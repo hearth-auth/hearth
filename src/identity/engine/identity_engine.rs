@@ -31,7 +31,7 @@ use crate::identity::types::{
     OrganizationMembership, OrganizationRole, Page, PendingAuthorizationRequest, ProtectedResource,
     ProtectedResourceReconcileReport, Realm, RealmStatus, RegisterProtectedResourceRequest,
     RegisterUserRequest, RegisterUserResponse, RetiringSigningKeyExport, RevocationExport,
-    Rfc8693Request, Rfc8693Response, ScimMappingExport, ScimMappingKind, Session, SessionContext,
+    Rfc8693Request, Rfc8693Response, ScimMappingExport, Session, SessionContext,
     UpdateAgentRequest, UpdateOrganizationRequest, UpdateProtectedResourceRequest,
     UpdateRealmRequest, UpdateUserRequest, User, UserStatus, Webhook,
 };
@@ -45,7 +45,7 @@ use crate::storage::StorageEngine;
 
 use super::retired_keys::KeyFamily;
 use super::{
-    audit_metadata, control, failure_count_is_forgotten, forget_failure_counts, parse_blob,
+    audit_metadata, failure_count_is_forgotten, forget_failure_counts, parse_blob,
     prune_rate_tracker, AttemptTracker, EmbeddedIdentityEngine, RateTrackerLastFailure,
     SamlStoredKey, StoredEmailChangeToken, StoredEmailReservation, StoredEmailVerification,
     StoredPromptNoneTracker, TokenIssuanceContext, CLOCK_SKEW_SECS,
@@ -1996,12 +1996,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &ImportUserRequest,
     ) -> Result<User, IdentityError> {
-        if keys::is_system_realm(realm_id) {
-            return Err(IdentityError::SystemRealmProtected {
-                operation: "import_user",
-            });
-        }
-        self.import_user_record(realm_id, request)
+        self.import_user_inner(realm_id, request)
     }
 
     fn import_users(
@@ -2029,45 +2024,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         pkcs8: &[u8],
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        let archived = SigningKey::from_pkcs8(pkcs8)?;
-        let sys_realm = keys::system_realm_id();
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
-
-        let current = self.get_or_load_realm_signing_key(&sys_realm)?;
-        let outcome = self.plan_system_key_import(&current, &archived, overwrite)?;
-        if outcome == ImportOutcome::Skipped {
-            return Ok(outcome);
-        }
-        let pristine = outcome == ImportOutcome::Created;
-
-        let kek = self
-            .config
-            .key_encryption_key
-            .as_ref()
-            .map(|k| k.as_bytes());
-        let plaintext = Zeroizing::new(archived.pkcs8_bytes().to_vec());
-        let stored = crate::identity::key_encryption::wrap_key(&plaintext, kek)?;
-        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
-        let mut puts = vec![(keys::encode_realm_signing_key(&sys_realm), stored)];
-        puts.extend(Self::retired_record_puts(
-            &sys_realm,
-            KeyFamily::Ed25519,
-            &[current.key_id().to_string()],
-            now_secs,
-        ));
-        let (epoch, epoch_entry) = self.realm_key_epoch_bump_locked(&sys_realm);
-        puts.push(epoch_entry);
-        self.storage
-            .put_batch(&sys_realm, &puts)
-            .map_err(Self::storage_err)?;
-        self.evict_realm_key_caches_locked(&sys_realm, epoch);
-        tracing::warn!(
-            new_kid = %archived.key_id(),
-            replaced_kid = %current.key_id(),
-            pristine,
-            "system realm signing key restored from a backup archive"
-        );
-        Ok(outcome)
+        self.import_system_realm_signing_key_inner(pkcs8, overwrite)
     }
 
     fn preview_system_realm_signing_key(
@@ -2210,17 +2167,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &ImportClientRequest,
     ) -> Result<(), IdentityError> {
-        if keys::is_system_realm(realm_id) {
-            return Err(IdentityError::SystemRealmProtected {
-                operation: "import_client",
-            });
-        }
-        let client = self.build_imported_client(request)?;
-        if client.id_token_signed_response_alg() == crate::identity::oidc::IdTokenSigningAlg::Rs256
-        {
-            self.load_realm_id_token_rsa_key(realm_id)?;
-        }
-        Ok(())
+        self.validate_import_client_inner(realm_id, request)
     }
 
     fn import_client(
@@ -2228,46 +2175,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &ImportClientRequest,
     ) -> Result<OAuthClient, IdentityError> {
-        if keys::is_system_realm(realm_id) {
-            return Err(IdentityError::SystemRealmProtected {
-                operation: "import_client",
-            });
-        }
-        if let Some(id) = &request.id {
-            if self
-                .storage
-                .get(realm_id, &keys::encode_oauth_client(id))
-                .map_err(Self::storage_err)?
-                .is_some()
-            {
-                return Err(IdentityError::InvalidInput {
-                    reason: "a client with this id already exists".to_string(),
-                });
-            }
-        }
-        let client = self.build_imported_client(request)?;
-        if client.id_token_signed_response_alg() == crate::identity::oidc::IdTokenSigningAlg::Rs256
-        {
-            self.ensure_realm_id_token_rsa_key(realm_id)?;
-        }
-        let key = keys::encode_oauth_client(client.client_id());
-        let client_bytes =
-            serde_json::to_vec(&client).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        self.storage
-            .put(realm_id, &key, &client_bytes)
-            .map_err(Self::storage_err)?;
-
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::ClientRegistered,
-            "client",
-            &client.client_id().as_uuid().to_string(),
-        )?;
-
-        Ok(client)
+        self.import_client_inner(realm_id, request)
     }
 
     fn create_organization(
@@ -2333,11 +2241,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         org: &Organization,
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        self.import_one_record(
-            realm_id,
-            crate::identity::ImportRecords::Organizations(std::slice::from_ref(org)),
-            overwrite,
-        )
+        self.import_organization_inner(realm_id, org, overwrite)
     }
 
     fn export_all_organization_memberships(
@@ -2345,14 +2249,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         visit: &mut crate::core::ExportVisitor<'_, OrganizationMembership>,
     ) -> Result<(), IdentityError> {
-        self.walk_prefix(
-            realm_id,
-            &keys::membership_org_scan_prefix(),
-            &mut |_, value| match serde_json::from_slice::<OrganizationMembership>(value) {
-                Ok(membership) => visit(membership),
-                Err(_) => std::ops::ControlFlow::Continue(()),
-            },
-        )
+        self.export_all_organization_memberships_inner(realm_id, visit)
     }
 
     fn import_organization_membership(
@@ -2361,13 +2258,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         membership: &OrganizationMembership,
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        self.import_one_record(
-            realm_id,
-            crate::identity::ImportRecords::OrganizationMemberships(std::slice::from_ref(
-                membership,
-            )),
-            overwrite,
-        )
+        self.import_organization_membership_inner(realm_id, membership, overwrite)
     }
 
     fn export_all_consents(
@@ -2375,22 +2266,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         visit: &mut crate::core::ExportVisitor<'_, ConsentExport>,
     ) -> Result<(), IdentityError> {
-        self.walk_prefix(
-            realm_id,
-            &keys::oauth_consent_scan_prefix(),
-            &mut |key, value| {
-                let (Ok(storage_key), Ok(record)) = (
-                    String::from_utf8(key.to_vec()),
-                    serde_json::from_slice::<ConsentRecord>(value),
-                ) else {
-                    return std::ops::ControlFlow::Continue(());
-                };
-                visit(ConsentExport {
-                    storage_key,
-                    record,
-                })
-            },
-        )
+        self.export_all_consents_inner(realm_id, visit)
     }
 
     fn import_consent(
@@ -2399,29 +2275,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         consent: &ConsentExport,
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        self.import_one_record(
-            realm_id,
-            crate::identity::ImportRecords::Consents(std::slice::from_ref(consent)),
-            overwrite,
-        )
+        self.import_consent_inner(realm_id, consent, overwrite)
     }
 
     fn export_all_agents(&self, realm_id: &RealmId) -> Result<Vec<AgentExport>, IdentityError> {
-        let prefix = keys::agent_id_scan_prefix();
-        let end = keys::prefix_end(&prefix);
-        let entries = self
-            .storage
-            .scan(realm_id, &prefix, &end)
-            .map_err(Self::storage_err)?;
-        let mut out = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let Ok(agent) = serde_json::from_slice::<Agent>(&entry.value) else {
-                continue;
-            };
-            let credentials = self.list_agent_credentials(realm_id, agent.id())?;
-            out.push(AgentExport { agent, credentials });
-        }
-        Ok(out)
+        self.export_all_agents_inner(realm_id)
     }
 
     fn import_agent(
@@ -2430,32 +2288,14 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         export: &AgentExport,
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        self.import_one_record(
-            realm_id,
-            crate::identity::ImportRecords::Agents(std::slice::from_ref(export)),
-            overwrite,
-        )
+        self.import_agent_inner(realm_id, export, overwrite)
     }
 
     fn export_all_identity_providers(
         &self,
         realm_id: &RealmId,
     ) -> Result<Vec<crate::identity::federation::IdpConfig>, IdentityError> {
-        let prefix = keys::fed_idp_scan_prefix();
-        let end = keys::prefix_end(&prefix);
-        let entries = self
-            .storage
-            .scan(realm_id, &prefix, &end)
-            .map_err(Self::storage_err)?;
-        let mut out = Vec::with_capacity(entries.len());
-        for entry in entries {
-            if let Ok(idp) =
-                serde_json::from_slice::<crate::identity::federation::IdpConfig>(&entry.value)
-            {
-                out.push(idp);
-            }
-        }
-        Ok(out)
+        self.export_all_identity_providers_inner(realm_id)
     }
 
     fn import_identity_provider(
@@ -2464,31 +2304,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         idp: &crate::identity::federation::IdpConfig,
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        if keys::is_system_realm(realm_id) {
-            return Err(IdentityError::SystemRealmProtected {
-                operation: "import_identity_provider",
-            });
-        }
-        let key = keys::encode_idp_key(&idp.id);
-        let exists = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?
-            .is_some();
-        if exists && !overwrite {
-            return Ok(ImportOutcome::Skipped);
-        }
-        let bytes = serde_json::to_vec(idp).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .put(realm_id, &key, &bytes)
-            .map_err(Self::storage_err)?;
-        Ok(if exists {
-            ImportOutcome::Overwritten
-        } else {
-            ImportOutcome::Created
-        })
+        self.import_identity_provider_inner(realm_id, idp, overwrite)
     }
 
     fn export_all_federation_links(
@@ -2496,23 +2312,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         visit: &mut crate::core::ExportVisitor<'_, FederationLinkExport>,
     ) -> Result<(), IdentityError> {
-        self.walk_prefix(
-            realm_id,
-            &keys::fed_ext_fwd_scan_prefix(),
-            &mut |key, value| {
-                let (Some((user_id, idp_id)), Ok(external_sub)) = (
-                    keys::decode_federation_ext_fwd(key),
-                    String::from_utf8(value.to_vec()),
-                ) else {
-                    return std::ops::ControlFlow::Continue(());
-                };
-                visit(FederationLinkExport {
-                    user_id,
-                    idp_id,
-                    external_sub,
-                })
-            },
-        )
+        self.export_all_federation_links_inner(realm_id, visit)
     }
 
     fn import_federation_link(
@@ -2521,27 +2321,11 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         link: &FederationLinkExport,
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        self.import_one_record(
-            realm_id,
-            crate::identity::ImportRecords::FederationLinks(std::slice::from_ref(link)),
-            overwrite,
-        )
+        self.import_federation_link_inner(realm_id, link, overwrite)
     }
 
     fn export_all_webhooks(&self, realm_id: &RealmId) -> Result<Vec<Webhook>, IdentityError> {
-        let prefix = keys::webhook_id_scan_prefix();
-        let end = keys::prefix_end(&prefix);
-        let entries = self
-            .storage
-            .scan(realm_id, &prefix, &end)
-            .map_err(Self::storage_err)?;
-        let mut out = Vec::with_capacity(entries.len());
-        for entry in entries {
-            if let Ok(webhook) = serde_json::from_slice::<Webhook>(&entry.value) {
-                out.push(webhook);
-            }
-        }
-        Ok(out)
+        self.export_all_webhooks_inner(realm_id)
     }
 
     fn import_webhook(
@@ -2550,26 +2334,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         webhook: &Webhook,
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        let key = keys::encode_webhook_id(webhook.id());
-        let exists = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?
-            .is_some();
-        if exists && !overwrite {
-            return Ok(ImportOutcome::Skipped);
-        }
-        let bytes = serde_json::to_vec(webhook).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .put(realm_id, &key, &bytes)
-            .map_err(Self::storage_err)?;
-        Ok(if exists {
-            ImportOutcome::Overwritten
-        } else {
-            ImportOutcome::Created
-        })
+        self.import_webhook_inner(realm_id, webhook, overwrite)
     }
 
     fn export_realm_saml_key(
@@ -2635,38 +2400,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         visit: &mut crate::core::ExportVisitor<'_, ScimMappingExport>,
     ) -> Result<(), IdentityError> {
-        use std::ops::ControlFlow;
-        for (kind, prefix, decode) in [
-            (
-                ScimMappingKind::User,
-                keys::scim_ext_user_scan_prefix(),
-                keys::decode_scim_ext_user_external_id as fn(&[u8]) -> Option<String>,
-            ),
-            (
-                ScimMappingKind::Group,
-                keys::scim_ext_group_scan_prefix(),
-                keys::decode_scim_ext_group_external_id as fn(&[u8]) -> Option<String>,
-            ),
-        ] {
-            let mut stopped = false;
-            self.walk_prefix(realm_id, &prefix, &mut |key, value| {
-                let (Some(external_id), Ok(bytes)) = (decode(key), <[u8; 16]>::try_from(value))
-                else {
-                    return ControlFlow::Continue(());
-                };
-                let flow = visit(ScimMappingExport {
-                    kind,
-                    external_id,
-                    subject_id: uuid::Uuid::from_bytes(bytes),
-                });
-                stopped = flow.is_break();
-                flow
-            })?;
-            if stopped {
-                break;
-            }
-        }
-        Ok(())
+        self.export_all_scim_mappings_inner(realm_id, visit)
     }
 
     fn import_scim_mapping(
@@ -2675,11 +2409,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         mapping: &ScimMappingExport,
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        self.import_one_record(
-            realm_id,
-            crate::identity::ImportRecords::ScimMappings(std::slice::from_ref(mapping)),
-            overwrite,
-        )
+        self.import_scim_mapping_inner(realm_id, mapping, overwrite)
     }
 
     fn export_all_invitations(
@@ -2687,14 +2417,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         visit: &mut crate::core::ExportVisitor<'_, OrganizationInvitation>,
     ) -> Result<(), IdentityError> {
-        self.walk_prefix(
-            realm_id,
-            &keys::invitation_id_scan_prefix(),
-            &mut |_, value| match serde_json::from_slice::<OrganizationInvitation>(value) {
-                Ok(invitation) => visit(invitation),
-                Err(_) => std::ops::ControlFlow::Continue(()),
-            },
-        )
+        self.export_all_invitations_inner(realm_id, visit)
     }
 
     fn import_invitation(
@@ -2703,11 +2426,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         invitation: &OrganizationInvitation,
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        self.import_one_record(
-            realm_id,
-            crate::identity::ImportRecords::Invitations(std::slice::from_ref(invitation)),
-            overwrite,
-        )
+        self.import_invitation_inner(realm_id, invitation, overwrite)
     }
 
     fn export_revocations(
@@ -2715,65 +2434,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         visit: &mut crate::core::ExportVisitor<'_, RevocationExport>,
     ) -> Result<(), IdentityError> {
-        use std::ops::ControlFlow;
-        let now_secs = self.clock.now().as_micros() / 1_000_000;
-        let mut walk = |prefix: Vec<u8>,
-                        pick: &dyn Fn(String, &[u8]) -> Option<RevocationExport>|
-         -> Result<bool, IdentityError> {
-            let mut stopped = false;
-            self.walk_prefix(realm_id, &prefix, &mut |key, value| {
-                let id =
-                    String::from_utf8_lossy(key.get(prefix.len()..).unwrap_or(&[])).into_owned();
-                let Some(record) = pick(id, value) else {
-                    return ControlFlow::Continue(());
-                };
-                let flow = visit(record);
-                stopped = flow.is_break();
-                flow
-            })?;
-            Ok(stopped)
-        };
-        if walk(keys::revoked_jti_scan_prefix(), &|jti, value| {
-            let exp = control::decode_revoked_jti_expiry(value);
-            (exp == i64::MAX || now_secs < exp).then(|| RevocationExport::Jti {
-                jti,
-                exp: (exp != i64::MAX).then_some(exp),
-            })
-        })? {
-            return Ok(());
-        }
-        if walk(keys::blocked_dpop_jkt_scan_prefix(), &|jkt, _| {
-            Some(RevocationExport::DpopJkt { jkt })
-        })? {
-            return Ok(());
-        }
-        if walk(keys::aat_revoked_jti_scan_prefix(), &|jti, _| {
-            Some(RevocationExport::AatJti { jti })
-        })? {
-            return Ok(());
-        }
-        if walk(keys::ra_generation_scan_prefix(), &|user_id, value| {
-            let generation = <[u8; 8]>::try_from(value).map_or(0, u64::from_le_bytes);
-            (generation != 0).then_some(RevocationExport::RaGeneration {
-                user_id,
-                generation,
-            })
-        })? {
-            return Ok(());
-        }
-        for kind in keys::RA_CONSUMED_KINDS {
-            if walk(keys::consumed_ra_scan_prefix(kind), &|hash, value| {
-                let expires_at = i64::from_le_bytes(<[u8; 8]>::try_from(value).ok()?);
-                (now_secs < expires_at).then(|| RevocationExport::RaConsumed {
-                    marker: kind.to_string(),
-                    hash,
-                    expires_at,
-                })
-            })? {
-                return Ok(());
-            }
-        }
-        Ok(())
+        self.export_revocations_inner(realm_id, visit)
     }
 
     fn import_revocation(
@@ -2782,49 +2443,14 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         revocation: &RevocationExport,
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        self.import_one_record(
-            realm_id,
-            crate::identity::ImportRecords::Revocations(std::slice::from_ref(revocation)),
-            overwrite,
-        )
+        self.import_revocation_inner(realm_id, revocation, overwrite)
     }
 
     fn export_retiring_signing_keys(
         &self,
         realm_id: &RealmId,
     ) -> Result<Vec<RetiringSigningKeyExport>, IdentityError> {
-        let sys_realm = keys::system_realm_id();
-        let prefix = keys::realm_retiring_key_scan_prefix(realm_id);
-        let end = keys::prefix_end(&prefix);
-        let entries = self
-            .storage
-            .scan(&sys_realm, &prefix, &end)
-            .map_err(Self::storage_err)?;
-        let kek = self
-            .config
-            .key_encryption_key
-            .as_ref()
-            .map(|k| k.as_bytes());
-        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
-        let mut out = Vec::new();
-        for entry in entries {
-            let Some(deadline_secs) = keys::parse_retiring_key_deadline(&entry.key) else {
-                continue;
-            };
-            if deadline_secs <= now_secs {
-                continue;
-            }
-            let Some(key_id) = keys::parse_retiring_key_id(&entry.key) else {
-                continue;
-            };
-            let plaintext = crate::identity::key_encryption::unwrap_key_strict(&entry.value, kek)?;
-            out.push(RetiringSigningKeyExport {
-                key_id,
-                deadline_secs,
-                pkcs8: plaintext.to_vec(),
-            });
-        }
-        Ok(out)
+        self.export_retiring_signing_keys_inner(realm_id)
     }
 
     fn import_retiring_signing_key(
@@ -2833,42 +2459,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         key: &RetiringSigningKeyExport,
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
-        if key.deadline_secs <= now_secs {
-            return Ok(ImportOutcome::Skipped);
-        }
-        let usable = SigningKey::from_pkcs8(&key.pkcs8)?;
-        if usable.key_id() != key.key_id {
-            return Err(IdentityError::InvalidInput {
-                reason: "retiring signing key's key_id does not match its key material".to_string(),
-            });
-        }
-        self.refuse_purged_retiring_key(realm_id, KeyFamily::Ed25519, usable.key_id())?;
-        let sys_realm = keys::system_realm_id();
-        let storage_key = keys::encode_realm_retiring_key(realm_id, key.deadline_secs, &key.key_id);
-        let exists = self
-            .storage
-            .get(&sys_realm, &storage_key)
-            .map_err(Self::storage_err)?
-            .is_some();
-        if exists && !overwrite {
-            return Ok(ImportOutcome::Skipped);
-        }
-        let kek = self
-            .config
-            .key_encryption_key
-            .as_ref()
-            .map(|k| k.as_bytes());
-        let body = crate::identity::key_encryption::wrap_key(&key.pkcs8, kek)?;
-        self.storage
-            .put(&sys_realm, &storage_key, &body)
-            .map_err(Self::storage_err)?;
-        self.realm_retiring_keys.remove(realm_id);
-        Ok(if exists {
-            ImportOutcome::Overwritten
-        } else {
-            ImportOutcome::Created
-        })
+        self.import_retiring_signing_key_inner(realm_id, key, overwrite)
     }
 
     fn add_member(
@@ -3649,17 +3240,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         visit: &mut crate::core::ExportVisitor<'_, User>,
     ) -> Result<(), IdentityError> {
-        let mut failure = None;
-        self.walk_prefix(realm_id, &keys::user_id_scan_prefix(), &mut |_, value| {
-            match Self::deserialize_user(value) {
-                Ok(user) => visit(user),
-                Err(e) => {
-                    failure = Some(e);
-                    std::ops::ControlFlow::Break(())
-                }
-            }
-        })?;
-        failure.map_or(Ok(()), Err)
+        self.export_all_users_inner(realm_id, visit)
     }
 
     fn export_all_credentials(
@@ -3667,26 +3248,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         visit: &mut crate::core::ExportVisitor<'_, crate::identity::CredentialExport>,
     ) -> Result<(), IdentityError> {
-        use crate::identity::credentials::StoredCredential;
-        use std::ops::ControlFlow;
-        let prefix = keys::credential_scan_prefix();
-        self.walk_prefix(realm_id, &prefix, &mut |key, value| {
-            let Ok(stored) = crate::codec::decode::<StoredCredential>(value) else {
-                return ControlFlow::Continue(());
-            };
-            let Some(uuid) = key
-                .get(prefix.len()..)
-                .and_then(|b| std::str::from_utf8(b).ok())
-                .and_then(|s| uuid::Uuid::parse_str(s).ok())
-            else {
-                return ControlFlow::Continue(());
-            };
-            visit(crate::identity::CredentialExport {
-                user_id: UserId::new(uuid),
-                phc_string: stored.hash,
-                created_at_micros: stored.created_at,
-            })
-        })
+        self.export_all_credentials_inner(realm_id, visit)
     }
 
     fn export_all_mfa_factors(
@@ -3694,71 +3256,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         visit: &mut crate::core::ExportVisitor<'_, crate::identity::MfaFactorExport>,
     ) -> Result<(), IdentityError> {
-        use crate::identity::MfaFactorExport;
-        use std::ops::ControlFlow;
-
-        let mut failure = None;
-        let mut stopped = false;
-
-        let prefix = keys::mfa_totp_scan_prefix();
-        self.walk_prefix(realm_id, &prefix, &mut |key, _| {
-            let Some(uuid) = key
-                .get(prefix.len()..)
-                .and_then(|b| std::str::from_utf8(b).ok())
-                .and_then(|s| uuid::Uuid::parse_str(s).ok())
-            else {
-                tracing::warn!("skipping TOTP export: unparseable user id in storage key");
-                return ControlFlow::Continue(());
-            };
-            let user_id = UserId::new(uuid);
-            let factor = self
-                .load_mfa_state(realm_id, &user_id)
-                .map(|state| state.map(|state| MfaFactorExport::Totp { user_id, state }));
-            match factor {
-                Ok(None) => ControlFlow::Continue(()),
-                Ok(Some(factor)) => {
-                    let flow = visit(factor);
-                    stopped = flow.is_break();
-                    flow
-                }
-                Err(e) => {
-                    failure = Some(e);
-                    ControlFlow::Break(())
-                }
-            }
-        })?;
-        if let Some(e) = failure {
-            return Err(e);
-        }
-        if stopped {
-            return Ok(());
-        }
-
-        let prefix = keys::webauthn_credential_scan_prefix();
-        self.walk_prefix(realm_id, &prefix, &mut |key, value| {
-            let Some(uuid) = key
-                .get(prefix.len()..)
-                .and_then(|b| std::str::from_utf8(b).ok())
-                .and_then(|s| s.split_once(':'))
-                .and_then(|(uuid_str, _)| uuid::Uuid::parse_str(uuid_str).ok())
-            else {
-                tracing::warn!("skipping passkey export: unparseable user id in storage key");
-                return ControlFlow::Continue(());
-            };
-            let stored: crate::identity::webauthn::StoredWebAuthnCredential =
-                match serde_json::from_slice(value) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        tracing::warn!(err = %e, "skipping passkey export: undecodable record");
-                        return ControlFlow::Continue(());
-                    }
-                };
-            visit(MfaFactorExport::Passkey {
-                user_id: UserId::new(uuid),
-                credential: stored,
-            })
-        })?;
-        failure.map_or(Ok(()), Err)
+        self.export_all_mfa_factors_inner(realm_id, visit)
     }
 
     fn import_mfa_factor(
@@ -3767,11 +3265,7 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         factor: &crate::identity::MfaFactorExport,
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        self.import_one_record(
-            realm_id,
-            crate::identity::ImportRecords::MfaFactors(std::slice::from_ref(factor)),
-            overwrite,
-        )
+        self.import_mfa_factor_inner(realm_id, factor, overwrite)
     }
 
     fn import_records(

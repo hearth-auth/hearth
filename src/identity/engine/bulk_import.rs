@@ -379,3 +379,83 @@ impl EmbeddedIdentityEngine {
         Ok(client)
     }
 }
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn import_user_inner(
+        &self,
+        realm_id: &RealmId,
+        request: &ImportUserRequest,
+    ) -> Result<User, IdentityError> {
+        if keys::is_system_realm(realm_id) {
+            return Err(IdentityError::SystemRealmProtected {
+                operation: "import_user",
+            });
+        }
+        self.import_user_record(realm_id, request)
+    }
+
+    pub(super) fn validate_import_client_inner(
+        &self,
+        realm_id: &RealmId,
+        request: &ImportClientRequest,
+    ) -> Result<(), IdentityError> {
+        if keys::is_system_realm(realm_id) {
+            return Err(IdentityError::SystemRealmProtected {
+                operation: "import_client",
+            });
+        }
+        let client = self.build_imported_client(request)?;
+        if client.id_token_signed_response_alg() == crate::identity::oidc::IdTokenSigningAlg::Rs256
+        {
+            self.load_realm_id_token_rsa_key(realm_id)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn import_client_inner(
+        &self,
+        realm_id: &RealmId,
+        request: &ImportClientRequest,
+    ) -> Result<OAuthClient, IdentityError> {
+        if keys::is_system_realm(realm_id) {
+            return Err(IdentityError::SystemRealmProtected {
+                operation: "import_client",
+            });
+        }
+        if let Some(id) = &request.id {
+            if self
+                .storage
+                .get(realm_id, &keys::encode_oauth_client(id))
+                .map_err(Self::storage_err)?
+                .is_some()
+            {
+                return Err(IdentityError::InvalidInput {
+                    reason: "a client with this id already exists".to_string(),
+                });
+            }
+        }
+        let client = self.build_imported_client(request)?;
+        if client.id_token_signed_response_alg() == crate::identity::oidc::IdTokenSigningAlg::Rs256
+        {
+            self.ensure_realm_id_token_rsa_key(realm_id)?;
+        }
+        let key = keys::encode_oauth_client(client.client_id());
+        let client_bytes =
+            serde_json::to_vec(&client).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        self.storage
+            .put(realm_id, &key, &client_bytes)
+            .map_err(Self::storage_err)?;
+
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::ClientRegistered,
+            "client",
+            &client.client_id().as_uuid().to_string(),
+        )?;
+
+        Ok(client)
+    }
+}

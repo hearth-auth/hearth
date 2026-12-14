@@ -45,6 +45,7 @@ mod protected_resources;
 mod rate_limit;
 mod realm_cascade;
 mod realms;
+mod record_export;
 mod refresh_commit;
 mod registration;
 mod required_actions;
