@@ -1,5 +1,6 @@
 use crate::identity::federation::saml::SamlError;
 
+mod convert;
 mod display;
 mod source;
 mod wire_codes;

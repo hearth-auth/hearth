@@ -1,23 +1,67 @@
-#![allow(dead_code)]
-
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use ring::rand::{generate, SystemRandom};
 use zeroize::Zeroizing;
-
-use crate::identity::IdentityError;
 
 const MAGIC: &[u8; 4] = b"HKEY";
 const VERSION_V1: u8 = 1;
 const NONCE_LEN: usize = 12;
 const HEADER_LEN: usize = 4 + 1 + NONCE_LEN;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KeyEnvelopeError {
+    NonceGeneration,
+    CipherInit,
+    Encryption,
+    NotEnveloped,
+    NoKek,
+    TooShort,
+    UnsupportedVersion(u8),
+    Decryption,
+}
+
+impl KeyEnvelopeError {
+    #[must_use]
+    pub fn reason(&self) -> String {
+        match self {
+            Self::NonceGeneration => "key envelope: nonce generation failed".into(),
+            Self::CipherInit => "key envelope: AES-256-GCM init failed".into(),
+            Self::Encryption => "key envelope: encryption failed".into(),
+            Self::NotEnveloped => "key material is not HKEY-enveloped on a deployment with \
+                                   key_encryption_key configured; refusing to use it"
+                .into(),
+            Self::NoKek => "key material has HKEY envelope but no key_encryption_key is \
+                            configured — set security.key_encryption_key in hearth.yaml \
+                            or the HEARTH_KEK environment variable"
+                .into(),
+            Self::TooShort => "HKEY envelope is too short — WAL entry may be corrupted".into(),
+            Self::UnsupportedVersion(version) => {
+                format!("unsupported HKEY envelope version {version}")
+            }
+            Self::Decryption => {
+                "HKEY decryption failed — wrong key_encryption_key or corrupted WAL entry".into()
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for KeyEnvelopeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "signing error: {}", self.reason())
+    }
+}
+
+impl std::error::Error for KeyEnvelopeError {}
+
 pub struct StorageKek(pub(crate) Zeroizing<[u8; 32]>);
 
 impl StorageKek {
+    #[must_use]
     pub fn new(bytes: [u8; 32]) -> Self {
         Self(Zeroizing::new(bytes))
     }
 
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
@@ -35,31 +79,28 @@ impl Clone for StorageKek {
     }
 }
 
-pub(crate) fn wrap_key(plaintext: &[u8], kek: Option<&[u8; 32]>) -> Result<Vec<u8>, IdentityError> {
+pub(crate) fn wrap_key(
+    plaintext: &[u8],
+    kek: Option<&[u8; 32]>,
+) -> Result<Vec<u8>, KeyEnvelopeError> {
     let Some(kek) = kek else {
         return Ok(plaintext.to_vec());
     };
 
     let rng = SystemRandom::new();
     let nonce_bytes: [u8; NONCE_LEN] = generate::<[u8; NONCE_LEN]>(&rng)
-        .map_err(|_| IdentityError::SigningError {
-            reason: "key envelope: nonce generation failed".into(),
-        })?
+        .map_err(|_| KeyEnvelopeError::NonceGeneration)?
         .expose();
 
     let unbound =
-        UnboundKey::new(&AES_256_GCM, kek.as_ref()).map_err(|_| IdentityError::SigningError {
-            reason: "key envelope: AES-256-GCM init failed".into(),
-        })?;
+        UnboundKey::new(&AES_256_GCM, kek.as_ref()).map_err(|_| KeyEnvelopeError::CipherInit)?;
     let aes_key = LessSafeKey::new(unbound);
     let nonce = Nonce::assume_unique_for_key(nonce_bytes);
 
     let mut ciphertext = plaintext.to_vec();
     aes_key
         .seal_in_place_append_tag(nonce, Aad::empty(), &mut ciphertext)
-        .map_err(|_| IdentityError::SigningError {
-            reason: "key envelope: encryption failed".into(),
-        })?;
+        .map_err(|_| KeyEnvelopeError::Encryption)?;
 
     let mut out = Vec::with_capacity(HEADER_LEN + ciphertext.len());
     out.extend_from_slice(MAGIC);
@@ -76,13 +117,9 @@ pub(crate) fn is_enveloped(bytes: &[u8]) -> bool {
 pub(crate) fn unwrap_key_strict(
     bytes: &[u8],
     kek: Option<&[u8; 32]>,
-) -> Result<Zeroizing<Vec<u8>>, IdentityError> {
+) -> Result<Zeroizing<Vec<u8>>, KeyEnvelopeError> {
     if kek.is_some() && !is_enveloped(bytes) {
-        return Err(IdentityError::SigningError {
-            reason: "key material is not HKEY-enveloped on a deployment with \
-                     key_encryption_key configured; refusing to use it"
-                .into(),
-        });
+        return Err(KeyEnvelopeError::NotEnveloped);
     }
     unwrap_key(bytes, kek)
 }
@@ -90,7 +127,7 @@ pub(crate) fn unwrap_key_strict(
 pub(crate) fn unwrap_key(
     bytes: &[u8],
     kek: Option<&[u8; 32]>,
-) -> Result<Zeroizing<Vec<u8>>, IdentityError> {
+) -> Result<Zeroizing<Vec<u8>>, KeyEnvelopeError> {
     if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
         if kek.is_some() {
             tracing::warn!(
@@ -102,24 +139,15 @@ pub(crate) fn unwrap_key(
         return Ok(Zeroizing::new(bytes.to_vec()));
     }
 
-    let kek = kek.ok_or_else(|| IdentityError::SigningError {
-        reason: "key material has HKEY envelope but no key_encryption_key is \
-                 configured — set security.key_encryption_key in hearth.yaml \
-                 or the HEARTH_KEK environment variable"
-            .into(),
-    })?;
+    let kek = kek.ok_or(KeyEnvelopeError::NoKek)?;
 
     if bytes.len() < HEADER_LEN + 16 {
-        return Err(IdentityError::SigningError {
-            reason: "HKEY envelope is too short — WAL entry may be corrupted".into(),
-        });
+        return Err(KeyEnvelopeError::TooShort);
     }
 
     let version = bytes[MAGIC.len()];
     if version != VERSION_V1 {
-        return Err(IdentityError::SigningError {
-            reason: format!("unsupported HKEY envelope version {version}"),
-        });
+        return Err(KeyEnvelopeError::UnsupportedVersion(version));
     }
 
     // SAFETY: slice bounds guaranteed by HEADER_LEN check above.
@@ -129,19 +157,14 @@ pub(crate) fn unwrap_key(
     let ciphertext = &bytes[HEADER_LEN..];
 
     let unbound =
-        UnboundKey::new(&AES_256_GCM, kek.as_ref()).map_err(|_| IdentityError::SigningError {
-            reason: "key envelope: AES-256-GCM init failed".into(),
-        })?;
+        UnboundKey::new(&AES_256_GCM, kek.as_ref()).map_err(|_| KeyEnvelopeError::CipherInit)?;
     let aes_key = LessSafeKey::new(unbound);
     let nonce = Nonce::assume_unique_for_key(nonce_bytes);
 
     let mut buf = ciphertext.to_vec();
     let plaintext_len = aes_key
         .open_in_place(nonce, Aad::empty(), &mut buf)
-        .map_err(|_| IdentityError::SigningError {
-            reason: "HKEY decryption failed — wrong key_encryption_key or corrupted WAL entry"
-                .into(),
-        })?
+        .map_err(|_| KeyEnvelopeError::Decryption)?
         .len();
     buf.truncate(plaintext_len);
 
@@ -191,7 +214,7 @@ mod tests {
     fn encrypted_requires_kek_to_read() {
         let wrapped = wrap_key(b"secret", Some(&fixed_kek())).expect("wrap");
         let err = unwrap_key(&wrapped, None).expect_err("should fail without KEK");
-        assert!(matches!(err, IdentityError::SigningError { .. }));
+        assert!(matches!(err, KeyEnvelopeError::NoKek));
     }
 
     #[test]
@@ -199,7 +222,7 @@ mod tests {
         let wrapped = wrap_key(b"secret", Some(&fixed_kek())).expect("wrap");
         let bad_kek = [0xCC; 32];
         let err = unwrap_key(&wrapped, Some(&bad_kek)).expect_err("wrong KEK");
-        assert!(matches!(err, IdentityError::SigningError { .. }));
+        assert!(matches!(err, KeyEnvelopeError::Decryption));
     }
 
     #[test]
@@ -225,7 +248,7 @@ mod tests {
         let plaintext = b"\x30\x26legacy-pkcs8";
         let err = unwrap_key_strict(plaintext, Some(&fixed_kek()))
             .expect_err("strict mode must refuse unenveloped material");
-        assert!(matches!(err, IdentityError::SigningError { .. }));
+        assert!(matches!(err, KeyEnvelopeError::NotEnveloped));
         assert!(unwrap_key(plaintext, Some(&fixed_kek())).is_ok());
     }
 
@@ -250,6 +273,59 @@ mod tests {
         let wrapped = wrap_key(b"data", Some(&fixed_kek())).expect("wrap");
         let truncated = &wrapped[..HEADER_LEN];
         let err = unwrap_key(truncated, Some(&fixed_kek())).expect_err("too short");
-        assert!(matches!(err, IdentityError::SigningError { .. }));
+        assert!(matches!(err, KeyEnvelopeError::TooShort));
+    }
+
+    #[test]
+    fn an_envelope_written_before_the_move_still_opens() {
+        let stored = "484b455901b9e5dda4f0582a68b4c2cd589cd4aa36877e7ceebb8f40a6bd3ffc\
+                      5e5fb141fa211a83a4066b0e5af6c2df4e898901";
+        let bytes: Vec<u8> = (0..stored.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&stored[i..i + 2], 16).expect("hex"))
+            .collect();
+        assert!(is_enveloped(&bytes));
+        let plaintext = unwrap_key_strict(&bytes, Some(&[0x42; 32])).expect("unwrap");
+        assert_eq!(plaintext.as_slice(), b"hearth-envelope-pin");
+    }
+
+    #[test]
+    fn an_envelope_is_magic_version_nonce_then_sealed_plaintext_and_tag() {
+        let plaintext = b"layout-pin";
+        let wrapped = wrap_key(plaintext, Some(&fixed_kek())).expect("wrap");
+        assert_eq!(&wrapped[..4], b"HKEY");
+        assert_eq!(wrapped[4], 1);
+        assert_eq!(wrapped.len(), 4 + 1 + 12 + plaintext.len() + 16);
+    }
+
+    #[test]
+    fn unsupported_version_is_refused() {
+        let mut wrapped = wrap_key(b"data", Some(&fixed_kek())).expect("wrap");
+        wrapped[4] = 2;
+        let err = unwrap_key(&wrapped, Some(&fixed_kek())).expect_err("version 2");
+        assert_eq!(err, KeyEnvelopeError::UnsupportedVersion(2));
+    }
+
+    #[test]
+    fn error_text_keeps_the_signing_error_wording() {
+        assert_eq!(
+            KeyEnvelopeError::Decryption.to_string(),
+            "signing error: HKEY decryption failed — wrong key_encryption_key or corrupted \
+             WAL entry"
+        );
+        assert_eq!(
+            KeyEnvelopeError::UnsupportedVersion(7).to_string(),
+            "signing error: unsupported HKEY envelope version 7"
+        );
+        assert_eq!(
+            KeyEnvelopeError::NotEnveloped.reason(),
+            "key material is not HKEY-enveloped on a deployment with key_encryption_key \
+             configured; refusing to use it"
+        );
+        assert_eq!(
+            KeyEnvelopeError::NoKek.reason(),
+            "key material has HKEY envelope but no key_encryption_key is configured — set \
+             security.key_encryption_key in hearth.yaml or the HEARTH_KEK environment variable"
+        );
     }
 }

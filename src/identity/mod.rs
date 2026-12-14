@@ -14,7 +14,6 @@ pub mod federation;
 pub mod hibp;
 pub mod kdf_gate;
 pub mod kek_rotation;
-pub mod key_encryption;
 pub(crate) mod keys;
 pub(crate) mod magic_link;
 pub mod mcp;
@@ -64,6 +63,7 @@ pub mod keys_test_helpers {
     }
 }
 
+pub use crate::storage::kek as key_encryption;
 pub use credentials::{
     hash_password, validate_argon2_cost, verify_password_with_pepper, CleartextPassword,
     CredentialConfig, PepperConfig, PepperKey, StoredCredential, ARGON2_MAX_MEMORY_KIB,

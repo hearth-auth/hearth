@@ -144,7 +144,7 @@ impl EmbeddedAuditEngine {
     }
 
     fn realm_is_known(&self, realm_id: &RealmId) -> Result<bool, AuditError> {
-        let system = crate::identity::keys::system_realm_id();
+        let system = RealmId::system();
         if *realm_id == system
             || self
                 .chain_locks
@@ -156,7 +156,7 @@ impl EmbeddedAuditEngine {
         }
         Ok(self
             .storage
-            .get(&system, &crate::identity::keys::encode_realm_id(realm_id))?
+            .get(&system, &crate::core::encode_realm_id(realm_id))?
             .is_some())
     }
 
@@ -171,11 +171,10 @@ impl EmbeddedAuditEngine {
         let storage_key = keys::audit_hmac_key();
         let key_bytes: [u8; 32] = match self.storage.get(realm_id, &storage_key)? {
             Some(raw) => {
-                let plaintext =
-                    crate::identity::key_encryption::unwrap_key_strict(&raw, self.kek.as_ref())
-                        .map_err(|e| AuditError::Serialization {
-                            reason: format!("audit HMAC key unwrap failed: {e}"),
-                        })?;
+                let plaintext = crate::storage::kek::unwrap_key_strict(&raw, self.kek.as_ref())
+                    .map_err(|e| AuditError::Serialization {
+                        reason: format!("audit HMAC key unwrap failed: {e}"),
+                    })?;
                 if plaintext.len() != 32 {
                     return Err(AuditError::Serialization {
                         reason: format!(
@@ -194,9 +193,11 @@ impl EmbeddedAuditEngine {
                 rng.fill(&mut key).map_err(|_| AuditError::Serialization {
                     reason: "failed to generate audit HMAC key".into(),
                 })?;
-                let wrapped = crate::identity::key_encryption::wrap_key(&key, self.kek.as_ref())
-                    .map_err(|e| AuditError::Serialization {
-                        reason: format!("audit HMAC key wrap failed: {e}"),
+                let wrapped =
+                    crate::storage::kek::wrap_key(&key, self.kek.as_ref()).map_err(|e| {
+                        AuditError::Serialization {
+                            reason: format!("audit HMAC key wrap failed: {e}"),
+                        }
                     })?;
                 self.storage.put(realm_id, &storage_key, &wrapped)?;
                 key
@@ -218,9 +219,11 @@ impl EmbeddedAuditEngine {
         let Some(raw) = self.storage.get(realm_id, &keys::audit_hmac_key())? else {
             return Ok(None);
         };
-        let plaintext = crate::identity::key_encryption::unwrap_key_strict(&raw, self.kek.as_ref())
-            .map_err(|e| AuditError::Serialization {
-                reason: format!("audit HMAC key unwrap failed: {e}"),
+        let plaintext =
+            crate::storage::kek::unwrap_key_strict(&raw, self.kek.as_ref()).map_err(|e| {
+                AuditError::Serialization {
+                    reason: format!("audit HMAC key unwrap failed: {e}"),
+                }
             })?;
         let key_bytes =
             <[u8; 32]>::try_from(plaintext.as_slice()).map_err(|_| AuditError::Serialization {
@@ -1562,12 +1565,12 @@ mod tests {
     #[test]
     fn known_realms_only_appends_for_a_stored_realm_and_the_system_realm() {
         let (_dir, engine, storage) = known_realms_engine();
-        let system = crate::identity::keys::system_realm_id();
+        let system = RealmId::system();
         let realm = RealmId::generate();
         storage
             .put(
                 &system,
-                &crate::identity::keys::encode_realm_id(&realm),
+                &crate::core::encode_realm_id(&realm),
                 b"realm record",
             )
             .expect("store realm record");
@@ -2502,7 +2505,7 @@ mod tests {
     #[test]
     fn both_paths_refuse_a_chain_key_wrapped_under_another_kek() {
         let (_dir, storage, realm_id) = kek_storage();
-        let foreign = crate::identity::key_encryption::wrap_key(&[0xCD; 32], Some(&OTHER_KEK))
+        let foreign = crate::storage::kek::wrap_key(&[0xCD; 32], Some(&OTHER_KEK))
             .expect("wrap under the other KEK");
         plant_chain_key(&storage, &realm_id, &foreign);
 
@@ -2547,7 +2550,7 @@ mod tests {
             .expect("get")
             .expect("chain key persisted");
         assert!(
-            crate::identity::key_encryption::is_enveloped(&stored),
+            crate::storage::kek::is_enveloped(&stored),
             "a KEK-configured engine must persist the chain key enveloped"
         );
 

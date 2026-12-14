@@ -149,10 +149,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
         "security.jwks_rps_limit",
         "src/protocol/admin_auth.rs (JwksRateLimiter), src/main.rs",
     ),
-    secret(
-        "security.key_encryption_key",
-        "src/identity/key_encryption.rs",
-    ),
+    secret("security.key_encryption_key", "src/storage/kek.rs"),
     key(
         "security.load_test_unthrottled",
         "src/main.rs (loopback-gated)",
