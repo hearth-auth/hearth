@@ -680,3 +680,5 @@ impl EmbeddedIdentityEngine {
         tracker.map_or(window, |t| t.max(window))
     }
 }
+
+impl MfaEngine for EmbeddedIdentityEngine {}

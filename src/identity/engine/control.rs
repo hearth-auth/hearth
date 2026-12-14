@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 
 pub(super) use super::sharded_cache::ClaimsCache;
 use super::sharded_cache::ShardedEpochMap;
+use super::EmbeddedIdentityEngine;
 use crate::core::{Clock, EpochCell, RealmId, SessionId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::prelude::*;
 use crate::identity::types::{Realm, RealmStatus, Session};
 use crate::storage::StorageEngine;
 
@@ -833,3 +835,5 @@ impl Drop for LocalBump<'_> {
         }
     }
 }
+
+impl EngineControl for EmbeddedIdentityEngine {}

@@ -48,8 +48,9 @@ Every module declared in `src/lib.rs` sits on one tier of [`structure/layers`](.
 
 ### 1.3 Inter-Layer Communication
 
-- Layers communicate through **trait interfaces** defined in each layer's `mod.rs`. Internal implementation details MUST NOT leak upward.
-- Each layer MUST define its public interface as traits and types in its `mod.rs`. Internal types MUST be `pub(crate)` or private.
+- Layers communicate through **trait interfaces** defined in each layer's `mod.rs` or in files that its `mod.rs` re-exports. Internal implementation details MUST NOT leak upward.
+- Each layer MUST define its public interface as traits and types in its `mod.rs`, or in files whose items its `mod.rs` re-exports. Internal types MUST be `pub(crate)` or private.
+- The identity engine interface is `IdentityEngine` (`src/identity/mod.rs`), a supertrait of one trait per domain in `src/identity/api/<domain>.rs` (`RealmEngine`, `UserEngine`, ...). `src/identity/prelude.rs` re-exports all of them: code that calls an engine method on the concrete `EmbeddedIdentityEngine` imports `identity::prelude::*`. A call on `dyn IdentityEngine` or on a type bound by it needs no import.
 - The storage engine MUST NOT expose WAL, memtable, or SST types to upper layers. It exposes a storage trait with get/put/delete/scan operations.
 - The RBAC engine MUST NOT expose storage internals or resolution graph state. It exposes role/group/assignment CRUD, `resolve_permissions()`, and `seed_realm()`. See [`AUTHORIZATION.md` § 6 (archived)](https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/docs/specs/AUTHORIZATION.md#6-engine-api--srcrbac) for the full trait.
 

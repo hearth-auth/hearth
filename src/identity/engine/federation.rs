@@ -376,3 +376,5 @@ impl EmbeddedIdentityEngine {
         Ok(out)
     }
 }
+
+impl FederationEngine for EmbeddedIdentityEngine {}

@@ -582,3 +582,5 @@ fn expired_if_past(mut record: ApprovalRequest, now: crate::core::Timestamp) -> 
     }
     record
 }
+
+impl DelegationEngine for EmbeddedIdentityEngine {}

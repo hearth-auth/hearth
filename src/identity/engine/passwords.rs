@@ -463,3 +463,5 @@ impl EmbeddedIdentityEngine {
         result
     }
 }
+
+impl CredentialEngine for EmbeddedIdentityEngine {}

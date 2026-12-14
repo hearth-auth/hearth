@@ -635,3 +635,5 @@ impl EmbeddedIdentityEngine {
         )
     }
 }
+
+impl RecordEngine for EmbeddedIdentityEngine {}

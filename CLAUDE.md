@@ -209,7 +209,7 @@ All UI code MUST comply with `docs/dev/THEME.md`. Read it before touching anythi
 - **Tokio only.** No other async runtime.
 - Blocking operations (file I/O, crypto hashing) use `spawn_blocking`.
 - Tokio tasks start only in the files listed in `structure/spawn.owners` (checked by `make structure-check`).
-- Protocol code calls identity only through `IdentityFacade` (`src/identity/facade.rs`); `spawn_blocking` and `IdentityEngine` are refused in `src/protocol/` (`make structure-check`).
+- Protocol code calls identity only through `IdentityFacade` (`src/identity/facade.rs`); `spawn_blocking`, `IdentityEngine`, its domain traits (`src/identity/api/`) and `identity::prelude` are refused in `src/protocol/` (`make structure-check`).
 - Config is immutable after startup — loaded into `Arc<Config>`.
 
 ## Dependency Policy

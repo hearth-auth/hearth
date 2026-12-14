@@ -427,3 +427,5 @@ impl EmbeddedIdentityEngine {
         ))
     }
 }
+
+impl OrganizationEngine for EmbeddedIdentityEngine {}

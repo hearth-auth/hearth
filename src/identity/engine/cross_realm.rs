@@ -6,7 +6,7 @@ use crate::identity::{keys, IdentityError};
 use super::EmbeddedIdentityEngine;
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn create_cross_realm_policy_inner(
+    pub(super) fn store_cross_realm_policy(
         &self,
         realm_id: &RealmId,
         request: &CreateCrossRealmPolicyRequest,
@@ -53,7 +53,7 @@ impl EmbeddedIdentityEngine {
         Ok(policy)
     }
 
-    pub(super) fn get_cross_realm_policy_inner(
+    pub(super) fn load_cross_realm_policy(
         &self,
         realm_id: &RealmId,
         policy_id: &str,
@@ -75,7 +75,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn list_cross_realm_policies_inner(
+    pub(super) fn load_cross_realm_policies(
         &self,
         realm_id: &RealmId,
     ) -> Result<Vec<CrossRealmTrustPolicy>, IdentityError> {
@@ -96,13 +96,13 @@ impl EmbeddedIdentityEngine {
             .collect()
     }
 
-    pub(super) fn delete_cross_realm_policy_inner(
+    pub(super) fn remove_cross_realm_policy(
         &self,
         realm_id: &RealmId,
         policy_id: &str,
     ) -> Result<(), IdentityError> {
         let policy = self
-            .get_cross_realm_policy_inner(realm_id, policy_id)?
+            .load_cross_realm_policy(realm_id, policy_id)?
             .ok_or(IdentityError::CrossRealmPolicyNotFound)?;
 
         let primary_key = keys::encode_cross_realm_policy(policy_id);
@@ -125,7 +125,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn check_cross_realm_policy_inner(
+    pub(super) fn cross_realm_policy_allows(
         &self,
         target_realm: &RealmId,
         source_realm: &RealmId,
@@ -144,7 +144,7 @@ impl EmbeddedIdentityEngine {
             let key_str = std::str::from_utf8(&entry.key).unwrap_or("");
             let policy_id = key_str.rsplit(':').next().unwrap_or(key_str);
 
-            if let Ok(Some(policy)) = self.get_cross_realm_policy_inner(target_realm, policy_id) {
+            if let Ok(Some(policy)) = self.load_cross_realm_policy(target_realm, policy_id) {
                 if let Some(exp) = policy.expires_at {
                     if now >= exp {
                         continue;
