@@ -190,7 +190,7 @@ impl EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn request_password_reset_inner(
+    pub(super) fn issue_password_reset(
         &self,
         realm_id: &RealmId,
         email: &str,
@@ -211,7 +211,7 @@ impl EmbeddedIdentityEngine {
         Ok(Some(token))
     }
 
-    pub(super) fn request_password_email_inner(
+    pub(super) fn issue_password_email(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -244,7 +244,7 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    pub(super) fn password_link_kind_inner(
+    pub(super) fn peek_password_link_kind(
         &self,
         realm_id: &RealmId,
         token: &str,
@@ -272,7 +272,7 @@ impl EmbeddedIdentityEngine {
         }))
     }
 
-    pub(super) fn reset_password_with_token_inner(
+    pub(super) fn redeem_password_link(
         &self,
         realm_id: &RealmId,
         token: &str,
