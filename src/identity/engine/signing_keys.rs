@@ -417,3 +417,51 @@ impl EmbeddedIdentityEngine {
         JwksDocument { keys }
     }
 }
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn import_system_realm_signing_key_inner(
+        &self,
+        pkcs8: &[u8],
+        overwrite: bool,
+    ) -> Result<ImportOutcome, IdentityError> {
+        let archived = SigningKey::from_pkcs8(pkcs8)?;
+        let sys_realm = keys::system_realm_id();
+        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+
+        let current = self.get_or_load_realm_signing_key(&sys_realm)?;
+        let outcome = self.plan_system_key_import(&current, &archived, overwrite)?;
+        if outcome == ImportOutcome::Skipped {
+            return Ok(outcome);
+        }
+        let pristine = outcome == ImportOutcome::Created;
+
+        let kek = self
+            .config
+            .key_encryption_key
+            .as_ref()
+            .map(|k| k.as_bytes());
+        let plaintext = Zeroizing::new(archived.pkcs8_bytes().to_vec());
+        let stored = crate::identity::key_encryption::wrap_key(&plaintext, kek)?;
+        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+        let mut puts = vec![(keys::encode_realm_signing_key(&sys_realm), stored)];
+        puts.extend(Self::retired_record_puts(
+            &sys_realm,
+            KeyFamily::Ed25519,
+            &[current.key_id().to_string()],
+            now_secs,
+        ));
+        let (epoch, epoch_entry) = self.realm_key_epoch_bump_locked(&sys_realm);
+        puts.push(epoch_entry);
+        self.storage
+            .put_batch(&sys_realm, &puts)
+            .map_err(Self::storage_err)?;
+        self.evict_realm_key_caches_locked(&sys_realm, epoch);
+        tracing::warn!(
+            new_kid = %archived.key_id(),
+            replaced_kid = %current.key_id(),
+            pristine,
+            "system realm signing key restored from a backup archive"
+        );
+        Ok(outcome)
+    }
+}
