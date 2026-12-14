@@ -28,12 +28,10 @@ use crate::identity::types::{
     CreateAgentRequest, CreateInvitationRequest, CreateOrganizationRequest, CreateUserRequest,
     DemoSeedOutcome, DemoSeedSpec, FederationLinkExport, ImportClientRequest, ImportUserRequest,
     ListAgentsQuery, Organization, OrganizationInvitation, OrganizationMembership,
-    OrganizationRole, Page, PendingAuthorizationRequest, ProtectedResource,
-    ProtectedResourceReconcileReport, RealmStatus, RegisterProtectedResourceRequest,
-    RegisterUserRequest, RegisterUserResponse, RetiringSigningKeyExport, RevocationExport,
-    Rfc8693Request, Rfc8693Response, ScimMappingExport, Session, SessionContext,
-    UpdateAgentRequest, UpdateOrganizationRequest, UpdateProtectedResourceRequest,
-    UpdateUserRequest, User, UserStatus, Webhook,
+    OrganizationRole, Page, PendingAuthorizationRequest, RealmStatus, RegisterUserRequest,
+    RegisterUserResponse, RetiringSigningKeyExport, RevocationExport, ScimMappingExport, Session,
+    SessionContext, UpdateAgentRequest, UpdateOrganizationRequest, UpdateUserRequest, User,
+    UserStatus, Webhook,
 };
 use crate::identity::validation;
 use crate::identity::webauthn::{
@@ -2769,10 +2767,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Ok(stats)
     }
 
-    fn flush_approval_webhook_outbox(&self, realm_id: &RealmId) -> (u64, u64) {
-        self.flush_approval_webhook_outbox_inner(realm_id)
-    }
-
     fn active_org_context(
         &self,
         realm_id: &RealmId,
@@ -3043,200 +3037,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
             .expect("dpop_nonce_cache poisoned");
         cache.insert(realm_id.clone(), secret);
         Ok(secret)
-    }
-
-    fn register_protected_resource(
-        &self,
-        realm_id: &RealmId,
-        request: &RegisterProtectedResourceRequest,
-    ) -> Result<ProtectedResource, IdentityError> {
-        self.register_protected_resource_inner(realm_id, request)
-    }
-
-    fn get_protected_resource(
-        &self,
-        realm_id: &RealmId,
-        resource_id: &crate::core::ResourceServerId,
-    ) -> Result<Option<ProtectedResource>, IdentityError> {
-        self.get_protected_resource_inner(realm_id, resource_id)
-    }
-
-    fn list_protected_resources(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<Vec<ProtectedResource>, IdentityError> {
-        self.list_protected_resources_inner(realm_id)
-    }
-
-    fn update_protected_resource(
-        &self,
-        realm_id: &RealmId,
-        resource_id: &crate::core::ResourceServerId,
-        request: &UpdateProtectedResourceRequest,
-    ) -> Result<ProtectedResource, IdentityError> {
-        self.update_protected_resource_inner(realm_id, resource_id, request)
-    }
-
-    fn delete_protected_resource(
-        &self,
-        realm_id: &RealmId,
-        resource_id: &crate::core::ResourceServerId,
-    ) -> Result<(), IdentityError> {
-        self.delete_protected_resource_inner(realm_id, resource_id)
-    }
-
-    fn canonical_protected_resource(
-        &self,
-        realm_id: &RealmId,
-        resource: &str,
-    ) -> Result<String, IdentityError> {
-        self.resolve_authorization_resource(realm_id, resource)
-            .map(|uri| uri.as_str().to_string())
-    }
-
-    fn reconcile_protected_resources(
-        &self,
-        realm_id: &RealmId,
-        declared: &[RegisterProtectedResourceRequest],
-    ) -> Result<ProtectedResourceReconcileReport, IdentityError> {
-        self.reconcile_protected_resources_inner(realm_id, declared)
-    }
-
-    fn rfc8693_token_exchange(
-        &self,
-        realm_id: &RealmId,
-        request: &Rfc8693Request,
-    ) -> Result<Rfc8693Response, IdentityError> {
-        self.rfc8693_token_exchange_inner(realm_id, request)
-    }
-
-    fn check_and_record_actor_jti(
-        &self,
-        realm_id: &RealmId,
-        jti: &str,
-        now_secs: i64,
-        exp_secs: i64,
-    ) -> Result<(), IdentityError> {
-        self.check_and_record_actor_jti_inner(realm_id, jti, now_secs, exp_secs)
-    }
-
-    fn list_delegation_grants(
-        &self,
-        realm_id: &RealmId,
-        user_sub: &str,
-    ) -> Result<Vec<crate::identity::types::DelegationGrantEntry>, IdentityError> {
-        self.list_delegation_grants_inner(realm_id, user_sub)
-    }
-
-    fn revoke_delegation_grant(
-        &self,
-        realm_id: &RealmId,
-        delegation_id: &str,
-        user_sub: &str,
-    ) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
-        self.revoke_delegation_grant_inner(realm_id, delegation_id, user_sub)
-    }
-
-    fn create_approval_request(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::types::CreateApprovalRequestInput,
-    ) -> Result<crate::identity::types::ApprovalRequest, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        let approval = self.create_approval_request_inner(realm_id, request)?;
-        self.notify_approval_webhook_inner(realm_id, &approval);
-        Ok(approval)
-    }
-    fn get_approval_request(
-        &self,
-        realm_id: &RealmId,
-        request_id: &str,
-    ) -> Result<crate::identity::types::ApprovalRequest, IdentityError> {
-        self.get_approval_request_inner(realm_id, request_id)
-    }
-    fn approve_approval_request(
-        &self,
-        realm_id: &RealmId,
-        request_id: &str,
-        capability_ttl_secs: Option<i64>,
-    ) -> Result<crate::identity::types::ApprovalRequestResponse, IdentityError> {
-        self.approve_approval_request_inner(realm_id, request_id, capability_ttl_secs)
-    }
-    fn deny_approval_request(
-        &self,
-        realm_id: &RealmId,
-        request_id: &str,
-        reason: Option<String>,
-    ) -> Result<crate::identity::types::ApprovalRequestResponse, IdentityError> {
-        self.deny_approval_request_inner(realm_id, request_id, reason)
-    }
-    fn list_approval_requests(
-        &self,
-        realm_id: &RealmId,
-        status_filter: Option<crate::identity::types::ApprovalRequestStatus>,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<crate::identity::types::Page<crate::identity::types::ApprovalRequest>, IdentityError>
-    {
-        self.list_approval_requests_inner(realm_id, status_filter, cursor, limit)
-    }
-
-    fn validate_capability_token(
-        &self,
-        realm_id: &RealmId,
-        token: &str,
-        tool_name: &str,
-        action: &str,
-        caller_sub: &str,
-    ) -> Result<crate::core::AgentId, IdentityError> {
-        self.validate_capability_token_inner(realm_id, token, tool_name, action, caller_sub)
-    }
-
-    fn issue_aat(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::types::IssueAatRequest,
-    ) -> Result<crate::identity::types::AatResponse, IdentityError> {
-        self.issue_aat_inner(realm_id, request)
-    }
-
-    fn derive_aat(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::types::DeriveAatRequest,
-    ) -> Result<crate::identity::types::AatResponse, IdentityError> {
-        self.derive_aat_inner(realm_id, request)
-    }
-
-    fn validate_aat(
-        &self,
-        realm_id: &RealmId,
-        aat: &str,
-        expected_aud: Option<&str>,
-    ) -> Result<crate::identity::types::AatClaims, IdentityError> {
-        self.parse_and_validate_aat(realm_id, aat, expected_aud)
-    }
-
-    fn revoke_aat(&self, realm_id: &RealmId, jti: &str) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
-        self.revoke_aat_inner(realm_id, jti)
-    }
-
-    fn issue_transaction_token(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::types::CreateTransactionTokenRequest,
-    ) -> Result<crate::identity::types::TransactionTokenResponse, IdentityError> {
-        self.issue_transaction_token_inner(realm_id, request)
-    }
-
-    fn consume_transaction_token(
-        &self,
-        realm_id: &RealmId,
-        token: &str,
-    ) -> Result<crate::identity::types::TransactionTokenClaims, IdentityError> {
-        self.consume_transaction_token_inner(realm_id, token)
     }
 
     fn block_dpop_jkt(&self, realm_id: &RealmId, jkt: &str) -> Result<(), IdentityError> {

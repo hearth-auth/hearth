@@ -9,7 +9,7 @@ use super::{audit_metadata, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
     #[allow(clippy::too_many_lines)]
-    pub(super) fn rfc8693_token_exchange_inner(
+    pub(super) fn exchange_rfc8693_token(
         &self,
         realm_id: &RealmId,
         request: &Rfc8693Request,
@@ -317,7 +317,7 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    pub(super) fn check_and_record_actor_jti_inner(
+    pub(super) fn claim_actor_jti(
         &self,
         realm_id: &RealmId,
         jti: &str,

@@ -15,7 +15,7 @@ const MAX_AAT_CHAIN_DEPTH: usize = 5;
 const AAT_TYP: &str = "aat+jwt";
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn issue_aat_inner(
+    pub(super) fn mint_aat(
         &self,
         realm_id: &RealmId,
         request: &IssueAatRequest,
@@ -72,7 +72,7 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    pub(super) fn derive_aat_inner(
+    pub(super) fn mint_derived_aat(
         &self,
         realm_id: &RealmId,
         request: &DeriveAatRequest,
@@ -204,7 +204,7 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    pub(super) fn revoke_aat_inner(
+    pub(super) fn mark_aat_revoked(
         &self,
         realm_id: &RealmId,
         jti: &str,
