@@ -805,7 +805,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: make test-quality
 
-      - name: make structure-check (comment ban, task owners, blocking facade, layers, typed JSON — #1017)
+      - name: make structure-check (comment ban, task owners, blocking facade, layers, typed JSON, file size — #1017)
         if: ${{ !cancelled() }}
         run: make structure-check
 
