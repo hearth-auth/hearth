@@ -4,7 +4,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ring::rand::SecureRandom;
 
-use crate::audit::{Actor, AuditAction, AuditContext, AuditEngine, AuditMetadata};
+use crate::audit::{AuditAction, AuditContext, AuditEngine, AuditMetadata};
 use crate::core::{
     AgentCredentialId, AgentId, ClientId, ImportOutcome, InvitationId, OrganizationId, RealmId,
     SessionId, Timestamp, UserId, WebhookId,
@@ -14,8 +14,8 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::magic_link::{self, MagicLinkResponse, StoredMagicLink};
 use crate::identity::oidc::{
-    AuthorizationRequest, AuthorizationResponse, CodeChallengeMethod, OidcDiscoveryDocument,
-    OidcTokenResponse, RefreshBindContext, RpLogoutRequest, RpLogoutResult, TokenExchangeRequest,
+    OidcDiscoveryDocument, OidcTokenResponse, RefreshBindContext, RpLogoutRequest, RpLogoutResult,
+    TokenExchangeRequest,
 };
 use crate::identity::prelude::*;
 use crate::identity::tokens::{self, JwksDocument, SigningKey, TokenClaims, TokenPair};
@@ -25,9 +25,9 @@ use crate::identity::types::{
     CreateAgentApiKeyRequest, CreateAgentApiKeyResponse, CreateAgentRequest,
     CreateInvitationRequest, CreateOrganizationRequest, CreateUserRequest, DemoSeedOutcome,
     DemoSeedSpec, ListAgentsQuery, Organization, OrganizationInvitation, OrganizationMembership,
-    OrganizationRole, Page, PendingAuthorizationRequest, RealmStatus, RegisterUserRequest,
-    RegisterUserResponse, Session, SessionContext, UpdateAgentRequest, UpdateOrganizationRequest,
-    UpdateUserRequest, User, UserStatus,
+    OrganizationRole, Page, RealmStatus, RegisterUserRequest, RegisterUserResponse, Session,
+    SessionContext, UpdateAgentRequest, UpdateOrganizationRequest, UpdateUserRequest, User,
+    UserStatus,
 };
 use crate::identity::validation;
 use crate::identity::webauthn::{
@@ -40,10 +40,9 @@ use super::retired_keys::KeyFamily;
 use super::{
     audit_metadata, failure_count_is_forgotten, forget_failure_counts, parse_blob,
     prune_rate_tracker, AttemptTracker, EmbeddedIdentityEngine, RateTrackerLastFailure,
-    StoredEmailChangeToken, StoredEmailReservation, StoredEmailVerification,
-    StoredPromptNoneTracker, TokenIssuanceContext, CLOCK_SKEW_SECS,
-    EMAIL_CHANGE_TOKEN_EXPIRY_MICROS, EMAIL_RESERVED_MICROS, EMAIL_VERIFY_EXPIRY_MICROS,
-    PROMPT_NONE_MAX_PROBES, PROMPT_NONE_WINDOW_MICROS, SESSION_PAGE_WALK_MAX,
+    StoredEmailChangeToken, StoredEmailReservation, StoredEmailVerification, TokenIssuanceContext,
+    CLOCK_SKEW_SECS, EMAIL_CHANGE_TOKEN_EXPIRY_MICROS, EMAIL_RESERVED_MICROS,
+    EMAIL_VERIFY_EXPIRY_MICROS, SESSION_PAGE_WALK_MAX,
 };
 
 impl IdentityEngine for EmbeddedIdentityEngine {
@@ -621,58 +620,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn authorize(
-        &self,
-        realm_id: &RealmId,
-        request: &AuthorizationRequest,
-    ) -> Result<AuthorizationResponse, IdentityError> {
-        self.authorize_inner(
-            realm_id,
-            request,
-            None,
-            crate::identity::MfaProof::None,
-            None,
-        )
-    }
-
-    fn authorization_scopes(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        client_id: &ClientId,
-        scope: &str,
-        resource: Option<&str>,
-        organization: Option<&str>,
-    ) -> Result<crate::identity::types::AuthorizationScopes, IdentityError> {
-        self.authorization_scopes_inner(realm_id, user_id, client_id, scope, resource, organization)
-    }
-
-    fn authorize_from_session(
-        &self,
-        realm_id: &RealmId,
-        request: &AuthorizationRequest,
-        mfa_proof: crate::identity::MfaProof,
-        session_id: Option<&SessionId>,
-    ) -> Result<AuthorizationResponse, IdentityError> {
-        self.authorize_inner(realm_id, request, None, mfa_proof, session_id)
-    }
-
-    fn authorize_non_interactive(
-        &self,
-        realm_id: &RealmId,
-        request: &AuthorizationRequest,
-        bearer: &TokenClaims,
-    ) -> Result<AuthorizationResponse, IdentityError> {
-        self.authorize_inner(
-            realm_id,
-            request,
-            Some(bearer),
-            crate::identity::MfaProof::None,
-            None,
-        )
-    }
-
-    #[allow(clippy::too_many_lines)]
     #[tracing::instrument(
         level = "info",
         skip(self, request),
@@ -737,15 +684,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.jwt_bearer_token_inner(realm_id, request)
     }
 
-    fn verify_jar(
-        &self,
-        realm_id: &RealmId,
-        client_id: &crate::core::ClientId,
-        request_jwt: &str,
-    ) -> Result<crate::identity::oidc::JarClaims, IdentityError> {
-        self.verify_jar_inner(realm_id, client_id, request_jwt)
-    }
-
     fn device_authorize(
         &self,
         realm_id: &RealmId,
@@ -803,22 +741,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         dpop_jkt: Option<&str>,
     ) -> Result<OidcTokenResponse, IdentityError> {
         self.poll_device_token_inner(realm_id, device_code, client_id, dpop_jkt)
-    }
-
-    fn push_authorization_request(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::oidc::PushedAuthorizationRequest,
-    ) -> Result<crate::identity::oidc::PushedAuthorizationResponse, IdentityError> {
-        self.push_authorization_request_inner(realm_id, request)
-    }
-
-    fn consume_par(
-        &self,
-        realm_id: &RealmId,
-        request_uri: &str,
-    ) -> Result<crate::identity::oidc::StoredPushedAuthorizationRequest, IdentityError> {
-        self.consume_par_inner(realm_id, request_uri)
     }
 
     fn revoke_token(
@@ -1551,69 +1473,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         Ok(user)
     }
 
-    fn check_silent_auth_probe(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        client_id: &str,
-        outcome: &str,
-    ) -> Result<(), IdentityError> {
-        let now = self.clock.now().as_micros();
-        let key = keys::encode_prompt_none_tracker(user_id);
-
-        let mut tracker = if let Some(bytes) = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?
-        {
-            serde_json::from_slice::<StoredPromptNoneTracker>(&bytes).unwrap_or(
-                StoredPromptNoneTracker {
-                    count: 0,
-                    window_start_micros: now,
-                },
-            )
-        } else {
-            StoredPromptNoneTracker {
-                count: 0,
-                window_start_micros: now,
-            }
-        };
-
-        if now - tracker.window_start_micros >= PROMPT_NONE_WINDOW_MICROS {
-            tracker.count = 0;
-            tracker.window_start_micros = now;
-        }
-
-        tracker.count = tracker.count.saturating_add(1);
-
-        if let Ok(bytes) = serde_json::to_vec(&tracker) {
-            let _ = self.storage.put(realm_id, &key, &bytes);
-        }
-
-        let audit_ctx = AuditContext {
-            actor: Actor::User(user_id.clone()),
-            metadata: Some(AuditMetadata::of(&audit_metadata::SilentAuthProbe {
-                user_id: user_id.as_uuid().to_string(),
-                client_id,
-                outcome,
-                probe_count: tracker.count,
-            })),
-        };
-        self.record_audit(
-            realm_id,
-            Some(&audit_ctx),
-            AuditAction::OidcSilentAuthProbed,
-            "user",
-            &user_id.as_uuid().to_string(),
-        )?;
-
-        if tracker.count > PROMPT_NONE_MAX_PROBES {
-            return Err(IdentityError::SilentAuthRateLimited);
-        }
-
-        Ok(())
-    }
-
     fn userinfo(
         &self,
         realm_id: &RealmId,
@@ -1730,62 +1589,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
     ) -> Result<usize, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.revoke_all_consents_for_user_inner(realm_id, user_id)
-    }
-
-    fn put_pending_authorization(
-        &self,
-        realm_id: &RealmId,
-        request: &PendingAuthorizationRequest,
-    ) -> Result<String, IdentityError> {
-        self.put_pending_authorization_inner(realm_id, request)
-    }
-
-    fn get_pending_authorization(
-        &self,
-        realm_id: &RealmId,
-        ticket: &str,
-    ) -> Result<Option<PendingAuthorizationRequest>, IdentityError> {
-        self.get_pending_authorization_inner(realm_id, ticket)
-    }
-
-    fn take_pending_authorization(
-        &self,
-        realm_id: &RealmId,
-        ticket: &str,
-    ) -> Result<PendingAuthorizationRequest, IdentityError> {
-        self.take_pending_authorization_inner(realm_id, ticket)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn issue_authorization_code(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        client_id: &ClientId,
-        redirect_uri: &str,
-        scope: &str,
-        state: &str,
-        code_challenge: Option<String>,
-        code_challenge_method: Option<CodeChallengeMethod>,
-        nonce: Option<String>,
-        amr_values: Vec<String>,
-        response_mode: Option<crate::identity::oidc::ResponseMode>,
-        jar_request: Option<String>,
-    ) -> Result<AuthorizationResponse, IdentityError> {
-        self.issue_authorization_code_inner(
-            realm_id,
-            user_id,
-            client_id,
-            redirect_uri,
-            scope,
-            state,
-            code_challenge,
-            code_challenge_method,
-            nonce,
-            amr_values,
-            response_mode,
-            jar_request,
-        )
     }
 
     fn import_system_realm_signing_key(
@@ -2418,14 +2221,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         }
 
         Ok(stats)
-    }
-
-    fn active_org_context(
-        &self,
-        realm_id: &RealmId,
-        org_id: Option<crate::core::OrganizationId>,
-    ) -> Option<crate::core::OrganizationId> {
-        Self::active_org_context(self, realm_id, org_id)
     }
 
     fn is_storage_healthy(&self) -> bool {
