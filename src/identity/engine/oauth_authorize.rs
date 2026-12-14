@@ -2,6 +2,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ring::rand::SecureRandom;
 
+use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{ClientId, RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
@@ -13,25 +14,13 @@ use crate::identity::prelude::*;
 use crate::identity::tokens::{issued_client_id, parse_issued_client_id, TokenClaims};
 use crate::identity::types::PendingAuthorizationRequest;
 
-use super::EmbeddedIdentityEngine;
 use super::CLOCK_SKEW_SECS;
+use super::{
+    audit_metadata, EmbeddedIdentityEngine, StoredPromptNoneTracker, PROMPT_NONE_MAX_PROBES,
+    PROMPT_NONE_WINDOW_MICROS,
+};
 
-#[allow(clippy::too_many_lines)]
 impl EmbeddedIdentityEngine {
-    pub(crate) fn active_org_context(
-        &self,
-        realm_id: &RealmId,
-        org_id: Option<crate::core::OrganizationId>,
-    ) -> Option<crate::core::OrganizationId> {
-        let org_id = org_id?;
-        match self.get_organization(realm_id, &org_id) {
-            Ok(Some(org)) if org.status() == crate::identity::OrganizationStatus::Active => {
-                Some(org_id)
-            }
-            _ => None,
-        }
-    }
-
     fn bearer_session_for(
         claims: &TokenClaims,
         request: &AuthorizationRequest,
@@ -51,7 +40,7 @@ impl EmbeddedIdentityEngine {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub(super) fn authorize_inner(
+    pub(super) fn run_authorization(
         &self,
         realm_id: &RealmId,
         request: &AuthorizationRequest,
@@ -336,8 +325,25 @@ impl EmbeddedIdentityEngine {
         )
         .with_response_mode(response_mode))
     }
+}
 
-    pub(super) fn verify_jar_inner(
+#[allow(clippy::too_many_lines)]
+impl AuthorizeEngine for EmbeddedIdentityEngine {
+    fn active_org_context(
+        &self,
+        realm_id: &RealmId,
+        org_id: Option<crate::core::OrganizationId>,
+    ) -> Option<crate::core::OrganizationId> {
+        let org_id = org_id?;
+        match self.get_organization(realm_id, &org_id) {
+            Ok(Some(org)) if org.status() == crate::identity::OrganizationStatus::Active => {
+                Some(org_id)
+            }
+            _ => None,
+        }
+    }
+
+    fn verify_jar(
         &self,
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
@@ -477,7 +483,7 @@ impl EmbeddedIdentityEngine {
         Ok(claims)
     }
 
-    pub(super) fn push_authorization_request_inner(
+    fn push_authorization_request(
         &self,
         realm_id: &RealmId,
         request: &crate::identity::oidc::PushedAuthorizationRequest,
@@ -624,7 +630,7 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    pub(super) fn consume_par_inner(
+    fn consume_par(
         &self,
         realm_id: &RealmId,
         request_uri: &str,
@@ -666,7 +672,7 @@ impl EmbeddedIdentityEngine {
         Ok(stored)
     }
 
-    pub(super) fn put_pending_authorization_inner(
+    fn put_pending_authorization(
         &self,
         realm_id: &RealmId,
         request: &PendingAuthorizationRequest,
@@ -682,7 +688,7 @@ impl EmbeddedIdentityEngine {
         Ok(ticket)
     }
 
-    pub(super) fn get_pending_authorization_inner(
+    fn get_pending_authorization(
         &self,
         realm_id: &RealmId,
         ticket: &str,
@@ -705,7 +711,7 @@ impl EmbeddedIdentityEngine {
         Ok(Some(pending))
     }
 
-    pub(super) fn take_pending_authorization_inner(
+    fn take_pending_authorization(
         &self,
         realm_id: &RealmId,
         ticket: &str,
@@ -724,7 +730,7 @@ impl EmbeddedIdentityEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn issue_authorization_code_inner(
+    fn issue_authorization_code(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -756,5 +762,127 @@ impl EmbeddedIdentityEngine {
             request: jar_request,
         };
         self.authorize(realm_id, &request)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn authorize(
+        &self,
+        realm_id: &RealmId,
+        request: &AuthorizationRequest,
+    ) -> Result<AuthorizationResponse, IdentityError> {
+        self.run_authorization(
+            realm_id,
+            request,
+            None,
+            crate::identity::MfaProof::None,
+            None,
+        )
+    }
+
+    fn authorization_scopes(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        client_id: &ClientId,
+        scope: &str,
+        resource: Option<&str>,
+        organization: Option<&str>,
+    ) -> Result<crate::identity::types::AuthorizationScopes, IdentityError> {
+        self.resolve_authorization_scopes(
+            realm_id,
+            user_id,
+            client_id,
+            scope,
+            resource,
+            organization,
+        )
+    }
+
+    fn authorize_from_session(
+        &self,
+        realm_id: &RealmId,
+        request: &AuthorizationRequest,
+        mfa_proof: crate::identity::MfaProof,
+        session_id: Option<&SessionId>,
+    ) -> Result<AuthorizationResponse, IdentityError> {
+        self.run_authorization(realm_id, request, None, mfa_proof, session_id)
+    }
+
+    fn authorize_non_interactive(
+        &self,
+        realm_id: &RealmId,
+        request: &AuthorizationRequest,
+        bearer: &TokenClaims,
+    ) -> Result<AuthorizationResponse, IdentityError> {
+        self.run_authorization(
+            realm_id,
+            request,
+            Some(bearer),
+            crate::identity::MfaProof::None,
+            None,
+        )
+    }
+
+    fn check_silent_auth_probe(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        client_id: &str,
+        outcome: &str,
+    ) -> Result<(), IdentityError> {
+        let now = self.clock.now().as_micros();
+        let key = keys::encode_prompt_none_tracker(user_id);
+
+        let mut tracker = if let Some(bytes) = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?
+        {
+            serde_json::from_slice::<StoredPromptNoneTracker>(&bytes).unwrap_or(
+                StoredPromptNoneTracker {
+                    count: 0,
+                    window_start_micros: now,
+                },
+            )
+        } else {
+            StoredPromptNoneTracker {
+                count: 0,
+                window_start_micros: now,
+            }
+        };
+
+        if now - tracker.window_start_micros >= PROMPT_NONE_WINDOW_MICROS {
+            tracker.count = 0;
+            tracker.window_start_micros = now;
+        }
+
+        tracker.count = tracker.count.saturating_add(1);
+
+        if let Ok(bytes) = serde_json::to_vec(&tracker) {
+            let _ = self.storage.put(realm_id, &key, &bytes);
+        }
+
+        let audit_ctx = AuditContext {
+            actor: Actor::User(user_id.clone()),
+            metadata: Some(AuditMetadata::of(&audit_metadata::SilentAuthProbe {
+                user_id: user_id.as_uuid().to_string(),
+                client_id,
+                outcome,
+                probe_count: tracker.count,
+            })),
+        };
+        self.record_audit(
+            realm_id,
+            Some(&audit_ctx),
+            AuditAction::OidcSilentAuthProbed,
+            "user",
+            &user_id.as_uuid().to_string(),
+        )?;
+
+        if tracker.count > PROMPT_NONE_MAX_PROBES {
+            return Err(IdentityError::SilentAuthRateLimited);
+        }
+
+        Ok(())
     }
 }

@@ -143,7 +143,7 @@ impl EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn authorization_scopes_inner(
+    pub(super) fn resolve_authorization_scopes(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
