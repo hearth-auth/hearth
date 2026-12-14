@@ -247,7 +247,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     key("security.tls.crl_paths", "src/protocol/tls.rs"),
     key(
         "security.tls.min_version",
-        "src/protocol/tls.rs, src/main.rs",
+        "src/protocol/tls.rs, src/cli/tls.rs",
     ),
 ];
 

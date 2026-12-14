@@ -28,33 +28,32 @@ use cli::config_cmd::{
     build_permission_registry, config_validation_report, effective_config_path, load_config,
     run_config_example, run_config_reconciliation, run_config_reload, run_config_validate,
 };
+use cli::email::{
+    build_email_sender, build_email_service, email_transport_label, maybe_upgrade_email_transport,
+};
 use cli::engines::{oidc_config_from, token_config_from};
 use cli::keys::{resolve_previous_kek, resolve_storage_kek};
 use cli::migrate::{run_migrate_auth0, run_migrate_keycloak, run_migrate_rotate_pepper};
 use cli::rbac::{log_orphaned_references, run_rbac_command};
+use cli::startup_panel::{
+    collect_storage_stats, dev_endpoints_missing_notice, log_verbose_startup_diagnostics,
+    print_startup_panel, StartupStats,
+};
+use cli::tls::{build_tls_acceptor, run_serve_tls, RegistrySwap};
 use tokio::sync::Notify;
 use tracing::{debug, error, info, warn};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
-use hearth::config::{Config, EmailTransport, StorageSection, TlsMinVersionYaml};
+use hearth::config::{Config, EmailTransport, StorageSection};
 use hearth::core::{Clock, SystemClock};
-use hearth::identity::email::mailcatcher::{
-    generate_password, MailcatcherSender, MailcatcherState,
-};
-use hearth::identity::email::mailgun::MailgunRegion;
-use hearth::identity::email::{
-    smtp_sender_from_config, ApiKey, EmailService, LoggingEmailSender, MailgunEmailSender,
-    MailtrapEmailSender, PostmarkEmailSender, SendgridEmailSender, SharedEmailSender,
-};
+use hearth::identity::email::mailcatcher::{generate_password, MailcatcherState};
+use hearth::identity::email::SharedEmailSender;
 use hearth::identity::onboarding::{self, OnboardingService};
 use hearth::identity::{
     EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RateLimitConfig, StartUpWindow,
 };
 use hearth::protocol::admin_auth::JwksRateLimiter;
 use hearth::protocol::http::{self, AppState};
-use hearth::protocol::tls::{
-    build_reloadable_server_config, ReloadableClientVerifier, ReloadableTlsConfig, TlsConfigParams,
-};
 use hearth::protocol::web::{self, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine, SvBumper};
 use hearth::storage::{CompactionConfig, EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -2258,170 +2257,6 @@ async fn run_serve(
     Ok(())
 }
 
-const HEARTH_LOGO: &str = "\n\
-\x20 ██   ██ ███████  █████  ██████  ████████ ██   ██\n\
-\x20 ██   ██ ██      ██   ██ ██   ██    ██    ██   ██\n\
-\x20 ███████ █████   ███████ ██████     ██    ███████\n\
-\x20 ██   ██ ██      ██   ██ ██  ██     ██    ██   ██\n\
-\x20 ██   ██ ███████ ██   ██ ██   ██    ██    ██   ██";
-
-struct StartupStats {
-    realm_count: usize,
-    federation_count: usize,
-    email_transport: &'static str,
-    tls: bool,
-    oidc_issuer: Option<String>,
-    cluster_peers: Option<usize>,
-    wal_size: Option<u64>,
-    sst_count: usize,
-    data_dir_bytes: u64,
-    startup_ms: u64,
-    rate_limiters_disabled: bool,
-}
-
-fn print_startup_panel(
-    addr: std::net::SocketAddr,
-    dev_mode: bool,
-    setup_token: Option<&str>,
-    mailcatcher: Option<(&str, &str)>,
-    stats: &StartupStats,
-) {
-    for line in build_startup_panel(addr, dev_mode, setup_token, mailcatcher, stats) {
-        tracing::info!("{line}");
-    }
-}
-
-fn dev_endpoints_missing_notice(dev_mode: bool, compiled_in: bool) -> Option<&'static str> {
-    (dev_mode && !compiled_in).then_some(
-        "--dev is active but this binary was built WITHOUT the `dev-endpoints` cargo \
-         feature: POST /admin/bootstrap and the /dev/seed-* routes are NOT available and \
-         answer 404. Rebuild with `cargo build --features dev-endpoints` (or run \
-         `make dev`) to get them; otherwise create the first admin through /ui/setup.",
-    )
-}
-
-fn build_startup_panel(
-    addr: std::net::SocketAddr,
-    dev_mode: bool,
-    setup_token: Option<&str>,
-    mailcatcher: Option<(&str, &str)>,
-    stats: &StartupStats,
-) -> Vec<String> {
-    let scheme = if stats.tls { "https" } else { "http" };
-    let base = format!("{scheme}://{addr}");
-    let dev_badge = if dev_mode { "  [dev]" } else { "" };
-    let mut lines: Vec<String> = Vec::new();
-    lines.push(String::new());
-    lines.push(HEARTH_LOGO.to_string());
-    lines.push("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━".to_string());
-    lines.push(format!(
-        "  Identity · Auth · RBAC   v{}{}",
-        env!("CARGO_PKG_VERSION"),
-        dev_badge
-    ));
-    if stats.rate_limiters_disabled {
-        lines.push("  ⚠  RATE LIMITERS DISABLED (load test mode)".to_string());
-    }
-    lines.push("  ─────────────────────────────────────────────────".to_string());
-    let dev_console = dev_mode && cfg!(feature = "dev-endpoints");
-    if dev_console {
-        lines.push(format!("  Dev:     {base}/dev  ← sign in here"));
-    }
-    lines.push(format!("  API:     {base}"));
-    lines.push(format!("  Admin:   {base}/ui/admin"));
-    if let Some(issuer) = &stats.oidc_issuer {
-        lines.push(format!("  Issuer:  {issuer}"));
-    }
-    if let Some(token) = setup_token.filter(|_| !dev_console) {
-        if dev_mode {
-            let preview: String = token.chars().take(8).collect();
-            lines.push(format!(
-                "  Setup:   {base}/ui/setup  (token prefix: {preview}… — read .setup_token for full token)"
-            ));
-        } else {
-            lines.push(format!(
-                "  Setup:   {base}/ui/setup  (token redacted in prod — read <data_dir>/.setup_token)"
-            ));
-        }
-    }
-    if let Some((inbox_url, password)) = mailcatcher {
-        if dev_mode {
-            lines.push(format!("  Mail:    {inbox_url}  pw: {password}"));
-        } else {
-            lines.push(format!("  Mail:    {inbox_url}"));
-        }
-    }
-    lines.push("  ─────────────────────────────────────────────────".to_string());
-    let mut env_line = format!(
-        "  Realms: {}   ·   Email: {}   ·   TLS: {}",
-        stats.realm_count,
-        stats.email_transport,
-        if stats.tls { "on" } else { "off" }
-    );
-    if stats.federation_count > 0 {
-        env_line.push_str(&format!("   ·   Connectors: {}", stats.federation_count));
-    }
-    if let Some(peers) = stats.cluster_peers {
-        env_line.push_str(&format!(
-            "   ·   Cluster: {} peer{}",
-            peers,
-            if peers == 1 { "" } else { "s" }
-        ));
-    }
-    lines.push(env_line);
-    let mut storage_parts: Vec<String> = Vec::new();
-    if let Some(wal) = stats.wal_size {
-        storage_parts.push(format!("WAL {}", fmt_bytes(wal)));
-    }
-    storage_parts.push(format!(
-        "{} SST{}",
-        stats.sst_count,
-        if stats.sst_count == 1 { "" } else { "s" }
-    ));
-    if stats.data_dir_bytes > 0 {
-        storage_parts.push(fmt_bytes(stats.data_dir_bytes));
-    }
-    lines.push(format!("  Storage: {}", storage_parts.join("  ·  ")));
-    lines.push(format!("  Startup: {} ms", stats.startup_ms));
-    lines.push("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n".to_string());
-    lines
-}
-
-fn collect_storage_stats(data_dir: &std::path::Path) -> (Option<u64>, usize, u64) {
-    let wal_size = std::fs::metadata(data_dir.join("hearth.wal"))
-        .ok()
-        .map(|m| m.len());
-    let (sst_count, total_bytes) = std::fs::read_dir(data_dir)
-        .ok()
-        .map(|entries| {
-            entries
-                .filter_map(|e| e.ok())
-                .filter_map(|e| {
-                    let path = e.path();
-                    let size = e.metadata().ok().map(|m| m.len()).unwrap_or(0);
-                    Some((path.extension()?.to_str()? == "sst", size))
-                })
-                .fold((0usize, 0u64), |(ssts, total), (is_sst, size)| {
-                    (ssts + usize::from(is_sst), total + size)
-                })
-        })
-        .unwrap_or((0, 0));
-    (wal_size, sst_count, total_bytes)
-}
-
-#[allow(clippy::cast_precision_loss)]
-// INVARIANT: precision loss is acceptable here — this function formats byte sizes
-// for human-readable display (e.g. "1.2 GB"). Sub-MB precision is irrelevant.
-fn fmt_bytes(bytes: u64) -> String {
-    if bytes >= 1_073_741_824 {
-        format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
-    } else if bytes >= 1_048_576 {
-        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
-    } else {
-        format!("{} KB", bytes / 1024)
-    }
-}
-
 fn build_captcha_provider(
     security: &hearth::config::SecurityYaml,
 ) -> Option<Arc<dyn hearth::abuse::challenge::CaptchaProvider>> {
@@ -2461,153 +2296,6 @@ fn build_captcha_provider(
             info!(site_key = %ts.site_key, "CAPTCHA: Cloudflare Turnstile enabled");
             Some(Arc::new(TurnstileCaptchaProvider::new(cfg)))
         }
-    }
-}
-
-fn email_transport_label(t: EmailTransport) -> &'static str {
-    match t {
-        EmailTransport::Log => "log",
-        EmailTransport::Smtp => "smtp",
-        EmailTransport::Sendgrid => "sendgrid",
-        EmailTransport::Postmark => "postmark",
-        EmailTransport::Mailgun => "mailgun",
-        EmailTransport::Mailtrap => "mailtrap",
-        EmailTransport::Mailcatcher => "mailcatcher",
-    }
-}
-
-fn build_email_sender(
-    config: &Config,
-    mailcatcher: Option<&Arc<MailcatcherState>>,
-    clock: Arc<dyn Clock>,
-) -> Result<SharedEmailSender, Box<dyn std::error::Error>> {
-    use hearth::identity::email::http::UreqTransport;
-
-    Ok(match config.email.transport {
-        EmailTransport::Mailcatcher => {
-            let state = mailcatcher
-                .cloned()
-                .ok_or("MailcatcherState must be pre-built before build_email_sender")?;
-            Arc::new(MailcatcherSender::new(state, clock))
-        }
-        EmailTransport::Log if config.dev_mode => Arc::new(LoggingEmailSender::new_dev()),
-        EmailTransport::Log => Arc::new(LoggingEmailSender::new()),
-        EmailTransport::Smtp => Arc::new(smtp_sender_from_config(&config.email)?),
-        EmailTransport::Sendgrid => {
-            let sg = config
-                .email
-                .sendgrid
-                .as_ref()
-                .ok_or("email.sendgrid block is required for sendgrid transport")?;
-            let from = config
-                .email
-                .from
-                .as_ref()
-                .ok_or("email.from is required for sendgrid transport")?;
-            Arc::new(SendgridEmailSender::new(
-                UreqTransport,
-                ApiKey::new(sg.api_key.clone()),
-                from.clone(),
-            ))
-        }
-        EmailTransport::Postmark => {
-            let pm = config
-                .email
-                .postmark
-                .as_ref()
-                .ok_or("email.postmark block is required for postmark transport")?;
-            let from = config
-                .email
-                .from
-                .as_ref()
-                .ok_or("email.from is required for postmark transport")?;
-            Arc::new(PostmarkEmailSender::new(
-                UreqTransport,
-                ApiKey::new(pm.server_token.clone()),
-                from.clone(),
-            ))
-        }
-        EmailTransport::Mailgun => {
-            let mg = config
-                .email
-                .mailgun
-                .as_ref()
-                .ok_or("email.mailgun block is required for mailgun transport")?;
-            let from = config
-                .email
-                .from
-                .as_ref()
-                .ok_or("email.from is required for mailgun transport")?;
-            let region = match mg.region {
-                hearth::config::MailgunRegion::Us => MailgunRegion::Us,
-                hearth::config::MailgunRegion::Eu => MailgunRegion::Eu,
-            };
-            Arc::new(MailgunEmailSender::new(
-                UreqTransport,
-                ApiKey::new(mg.api_key.clone()),
-                mg.domain.clone(),
-                from.clone(),
-                region,
-            ))
-        }
-        EmailTransport::Mailtrap => {
-            let mt = config
-                .email
-                .mailtrap
-                .as_ref()
-                .ok_or("email.mailtrap block is required for mailtrap transport")?;
-            let from = config
-                .email
-                .from
-                .as_ref()
-                .ok_or("email.from is required for mailtrap transport")?;
-            Arc::new(MailtrapEmailSender::new(
-                UreqTransport,
-                ApiKey::new(mt.api_key.clone()),
-                from.clone(),
-                mt.inbox_id,
-            ))
-        }
-    })
-}
-
-fn build_email_service(
-    sender: SharedEmailSender,
-    config: &Config,
-) -> Result<EmailService, Box<dyn std::error::Error>> {
-    let product_name = config.branding.product_name_or_default().to_string();
-    let logo_url = config.branding.logo_url.clone();
-    let branding = config.email.branding.clone().unwrap_or_default();
-    let default_logo_svg = String::from_utf8_lossy(web::HEARTH_WIDE_SVG).into_owned();
-    let templates_dir = config
-        .email
-        .templates_dir
-        .as_ref()
-        .map(std::path::Path::new);
-    Ok(EmailService::new(
-        sender,
-        product_name,
-        logo_url,
-        branding,
-        default_logo_svg,
-        templates_dir,
-    )?)
-}
-
-fn maybe_upgrade_email_transport(config: &mut Config) -> bool {
-    if !config.dev_mode {
-        return false;
-    }
-    match config.email.transport {
-        EmailTransport::Log => {
-            config.email.transport = EmailTransport::Mailcatcher;
-            false
-        }
-        EmailTransport::Smtp => {
-            config.email.transport = EmailTransport::Mailcatcher;
-            true
-        }
-        _ => false,
     }
 }
 
@@ -2676,140 +2364,6 @@ fn shared_drain_deadline(
 ) -> tokio::time::Instant {
     let fired_at = *signal.borrow();
     fired_at.unwrap_or_else(tokio::time::Instant::now) + drain
-}
-
-fn build_tls_acceptor(
-    config: &Config,
-    cert_path: &std::path::Path,
-    key_path: &std::path::Path,
-) -> Result<TlsListenerParts, Box<dyn std::error::Error>> {
-    let reloadable = ReloadableTlsConfig::load(cert_path.to_path_buf(), key_path.to_path_buf())
-        .map_err(|e| format!("failed to load TLS certificates: {e}"))?;
-    let params = TlsConfigParams {
-        resolver: Arc::new(reloadable.resolver()),
-        client_ca_path: config.server.tls_client_ca_path.clone(),
-        require_client_cert: config.server.tls_require_client_cert,
-        crl_paths: config.security.tls.crl_paths.clone(),
-        tls13_only: config.security.tls.min_version == TlsMinVersionYaml::Tls13,
-    };
-    let (server_config, client_verifier) = build_reloadable_server_config(params)
-        .map_err(|e| format!("failed to build TLS config: {e}"))?;
-    Ok(TlsListenerParts {
-        reloadable,
-        client_verifier,
-        acceptor: tokio_rustls::TlsAcceptor::from(Arc::new(server_config)),
-    })
-}
-
-struct TlsListenerParts {
-    reloadable: ReloadableTlsConfig,
-    client_verifier: Option<Arc<ReloadableClientVerifier>>,
-    acceptor: tokio_rustls::TlsAcceptor,
-}
-
-type RegistrySwap = Arc<hearth::core::SwapCell<hearth::rbac::registry::PermissionRegistry>>;
-
-#[allow(clippy::too_many_arguments)]
-async fn run_serve_tls(
-    addr: SocketAddr,
-    config: &Config,
-    app_router: axum::Router,
-    tls: TlsListenerParts,
-    shutdown_signal: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
-    identity_engine: Arc<dyn IdentityEngine>,
-    rbac_engine: Arc<dyn RbacEngine>,
-    permission_registry: RegistrySwap,
-    reload_config_path: Option<PathBuf>,
-    dev: bool,
-    reload_notify: Arc<Notify>,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
-    let signal = shutdown_requested(shutdown_signal);
-    tokio::spawn(async move {
-        signal.await;
-        drop(shutdown_tx);
-    });
-
-    let redirect_port = if config.server.port == 443 {
-        80
-    } else {
-        config.server.port.saturating_sub(1)
-    };
-    let redirect_addr: SocketAddr = format!("{}:{redirect_port}", config.server.bind_address)
-        .parse()
-        .map_err(|e| format!("invalid redirect bind address: {e}"))?;
-    let https_port = config.server.port;
-    let mut redirect_shutdown_rx = shutdown_rx.clone();
-    let redirect_listener = tokio::net::TcpListener::bind(redirect_addr)
-        .await
-        .map_err(|e| format!("failed to bind HTTP redirect listener on {redirect_addr}: {e}"))?;
-    let redirect_handle = tokio::spawn(async move {
-        let shutdown = async move {
-            let _ = redirect_shutdown_rx.changed().await;
-        };
-        if let Err(e) = http::serve_redirect(redirect_listener, https_port, shutdown).await {
-            warn!(error = %e, "HTTP redirect server failed");
-        }
-    });
-
-    #[cfg(unix)]
-    {
-        let reloadable_clone = Arc::new(tls.reloadable);
-        let client_verifier = tls.client_verifier;
-        let engine = identity_engine;
-        let rbac = rbac_engine;
-        let registry = permission_registry;
-        let cfg_path = reload_config_path;
-        let is_dev = dev;
-        tokio::spawn(async move {
-            let mut sig = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-                .expect("failed to register SIGHUP handler");
-            loop {
-                tokio::select! {
-                    _sig = sig.recv() => {
-                        info!("SIGHUP received, reloading TLS certificates and configuration");
-                    }
-                    () = reload_notify.notified() => {
-                        info!("programmatic reload triggered, reloading configuration");
-                    }
-                }
-                if let Err(e) = reloadable_clone.reload() {
-                    error!(error = %e, "TLS certificate reload failed, keeping old cert");
-                }
-                if let Some(verifier) = &client_verifier {
-                    if let Err(e) = verifier.reload() {
-                        error!(error = %e, "mTLS CRL reload failed, keeping previous CRLs");
-                    }
-                }
-                run_config_reconciliation(
-                    engine.as_ref(),
-                    rbac.as_ref(),
-                    cfg_path.as_deref(),
-                    is_dev,
-                    &registry,
-                );
-            }
-        });
-    }
-
-    let drain_secs = config.operational.shutdown_timeout_secs;
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    let drain_outcome = http::serve_tls_router(
-        listener,
-        app_router,
-        tls.acceptor,
-        shutdown_rx,
-        Duration::from_secs(drain_secs),
-    )
-    .await;
-
-    let _ = redirect_handle.await;
-
-    match drain_outcome {
-        Ok(()) => Ok(false),
-        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(true),
-        Err(e) => Err(e.into()),
-    }
 }
 
 fn run_realm_create() {
@@ -2920,65 +2474,6 @@ fn report_startup_fatal(msg: &str) {
         tracing::error!("{msg}");
     } else {
         eprintln!("{msg}");
-    }
-}
-
-fn log_verbose_startup_diagnostics(config: &Config, identity: &dyn IdentityEngine) {
-    use tracing::debug;
-
-    let issuer = config
-        .oidc
-        .issuer
-        .as_deref()
-        .or(config.token.issuer.as_deref())
-        .unwrap_or("(default)");
-    let tls_mode = match (&config.server.tls_cert_path, &config.server.tls_key_path) {
-        (Some(cert), Some(_)) => format!("enabled (cert: {})", cert.display()),
-        _ => "disabled".to_string(),
-    };
-    let email_transport = format!("{:?}", config.email.transport).to_ascii_lowercase();
-
-    debug!(
-        storage_path = %config.storage.data_dir,
-        bind = %format!("{}:{}", config.server.bind_address, config.server.port),
-        issuer,
-        tls = %tls_mode,
-        email_transport,
-        "verbose: resolved config"
-    );
-
-    debug!(
-        routes = "GET /health, /healthz, /readyz, /metrics, \
-                  POST /admin/bootstrap (dev), \
-                  /admin/api/* (users, realms, apps, roles, groups, webhooks, audit), \
-                  /.well-known/openid-configuration, \
-                  /authorize, /token, /register, /device_authorization, /introspect, /revoke, \
-                  /v1/me, /v1/me/permissions, \
-                  /ui/* (login, admin, static assets)",
-        "verbose: HTTP route groups"
-    );
-
-    match identity.list_realms(&hearth::core::PageRequest::new(0, 200)) {
-        Ok(page) => {
-            debug!(count = page.items.len(), "verbose: loaded realms");
-            for realm in &page.items {
-                let kid = identity
-                    .realm_jwks(realm.id())
-                    .ok()
-                    .and_then(|jwks| jwks.keys.into_iter().next())
-                    .map(|k| k.kid)
-                    .unwrap_or_else(|| "(no key)".to_string());
-                debug!(
-                    realm_name = %realm.name(),
-                    realm_id = %realm.id().as_uuid(),
-                    key_fingerprint = %kid,
-                    "verbose: realm key"
-                );
-            }
-        }
-        Err(e) => {
-            debug!(error = %e, "verbose: could not list realms for key diagnostics");
-        }
     }
 }
 
@@ -3136,26 +2631,6 @@ mod tests {
 
     use super::*;
     use crate::cli::config_cmd::tests::cluster_config_with_peers;
-    use hearth::config::{Config, EmailTransport};
-
-    #[test]
-    fn dev_mode_without_dev_endpoints_feature_names_the_fix() {
-        let notice = dev_endpoints_missing_notice(true, false)
-            .expect("--dev without the feature must produce a notice");
-        assert!(notice.contains("/admin/bootstrap"), "{notice}");
-        assert!(notice.contains("--features dev-endpoints"), "{notice}");
-    }
-
-    #[test]
-    fn dev_mode_with_dev_endpoints_feature_is_silent() {
-        assert_eq!(dev_endpoints_missing_notice(true, true), None);
-    }
-
-    #[test]
-    fn production_mode_never_mentions_dev_endpoints() {
-        assert_eq!(dev_endpoints_missing_notice(false, false), None);
-        assert_eq!(dev_endpoints_missing_notice(false, true), None);
-    }
 
     #[test]
     fn the_join_add_command_names_the_node_and_its_address() {
@@ -3303,162 +2778,6 @@ mod tests {
         );
     }
 
-    fn panel_stats(rate_limiters_disabled: bool) -> StartupStats {
-        StartupStats {
-            realm_count: 1,
-            federation_count: 0,
-            email_transport: "log",
-            tls: false,
-            oidc_issuer: None,
-            cluster_peers: None,
-            wal_size: None,
-            sst_count: 0,
-            data_dir_bytes: 0,
-            startup_ms: 1,
-            rate_limiters_disabled,
-        }
-    }
-
-    #[test]
-    fn startup_panel_shows_banner_when_rate_limiters_disabled() {
-        let addr = "127.0.0.1:8420".parse().expect("valid socket addr");
-        let lines = build_startup_panel(addr, true, None, None, &panel_stats(true));
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("RATE LIMITERS DISABLED (load test mode)")),
-            "panel must carry the unthrottled banner when the escape hatch is enabled: {lines:?}"
-        );
-    }
-
-    #[test]
-    fn startup_panel_omits_banner_when_rate_limiters_enabled() {
-        let addr = "127.0.0.1:8420".parse().expect("valid socket addr");
-        let lines = build_startup_panel(addr, true, None, None, &panel_stats(false));
-        assert!(
-            !lines.iter().any(|l| l.contains("RATE LIMITERS DISABLED")),
-            "panel must not mention disabled limiters during normal operation: {lines:?}"
-        );
-    }
-
-    fn panel_stats_tls(tls: bool) -> StartupStats {
-        StartupStats {
-            tls,
-            ..panel_stats(false)
-        }
-    }
-
-    #[test]
-    fn startup_panel_uses_https_urls_when_tls_is_enabled() {
-        let addr = "127.0.0.1:8420".parse().expect("valid socket addr");
-        let lines = build_startup_panel(addr, false, Some("tok"), None, &panel_stats_tls(true));
-        let urls: Vec<&String> = lines
-            .iter()
-            .filter(|l| l.contains("127.0.0.1:8420"))
-            .collect();
-        assert!(!urls.is_empty(), "panel must print at least one URL");
-        for line in &urls {
-            assert!(
-                line.contains("https://127.0.0.1:8420"),
-                "TLS is on, so every printed URL must be https — a plaintext URL against the \
-                 TLS listener does not connect at all: {line}"
-            );
-            assert!(
-                !line.contains("http://127.0.0.1:8420"),
-                "panel must not print a plaintext URL while TLS is enabled: {line}"
-            );
-        }
-    }
-
-    #[test]
-    fn startup_panel_points_a_dev_server_at_the_dev_console() {
-        let addr = "127.0.0.1:8420".parse().expect("valid socket addr");
-        let lines = build_startup_panel(addr, true, Some("tok"), None, &panel_stats_tls(false));
-        let has = |needle: &str| lines.iter().any(|l| l.contains(needle));
-        if cfg!(feature = "dev-endpoints") {
-            assert!(has("http://127.0.0.1:8420/dev"), "{lines:?}");
-            assert!(!has("Setup:"), "{lines:?}");
-        }
-        assert!(
-            has("http://127.0.0.1:8420/ui/admin"),
-            "the admin console URL, not the realm sign-in at /ui: {lines:?}"
-        );
-    }
-
-    #[test]
-    fn startup_panel_uses_http_urls_when_tls_is_disabled() {
-        let addr = "127.0.0.1:8420".parse().expect("valid socket addr");
-        let lines = build_startup_panel(addr, true, Some("tok"), None, &panel_stats_tls(false));
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("http://127.0.0.1:8420") && !l.contains("https://")),
-            "plaintext listener must still advertise http: {lines:?}"
-        );
-    }
-
-    #[test]
-    fn dev_mode_log_transport_upgraded_to_mailcatcher() {
-        let mut cfg = Config::dev();
-        cfg.email.transport = EmailTransport::Log;
-        let warned = maybe_upgrade_email_transport(&mut cfg);
-        assert_eq!(cfg.email.transport, EmailTransport::Mailcatcher);
-        assert!(!warned, "Log→Mailcatcher should not produce a warning");
-    }
-
-    #[test]
-    fn dev_mode_smtp_transport_upgraded_to_mailcatcher_with_warning() {
-        let mut cfg = Config::dev();
-        cfg.email.transport = EmailTransport::Smtp;
-        let warned = maybe_upgrade_email_transport(&mut cfg);
-        assert_eq!(cfg.email.transport, EmailTransport::Mailcatcher);
-        assert!(
-            warned,
-            "Smtp→Mailcatcher should return true so caller can warn"
-        );
-    }
-
-    #[test]
-    fn dev_mode_mailcatcher_unchanged() {
-        let mut cfg = Config::dev();
-        cfg.email.transport = EmailTransport::Mailcatcher;
-        let warned = maybe_upgrade_email_transport(&mut cfg);
-        assert_eq!(cfg.email.transport, EmailTransport::Mailcatcher);
-        assert!(!warned);
-    }
-
-    #[test]
-    fn dev_mode_production_transports_unchanged() {
-        for transport in [
-            EmailTransport::Sendgrid,
-            EmailTransport::Postmark,
-            EmailTransport::Mailgun,
-            EmailTransport::Mailtrap,
-        ] {
-            let mut cfg = Config::dev();
-            cfg.email.transport = transport;
-            let warned = maybe_upgrade_email_transport(&mut cfg);
-            assert_eq!(
-                cfg.email.transport, transport,
-                "production transport {transport:?} must not be overridden in dev mode"
-            );
-            assert!(!warned);
-        }
-    }
-
-    #[test]
-    fn non_dev_mode_does_not_upgrade_smtp() {
-        let mut cfg = Config::default();
-        cfg.email.transport = EmailTransport::Smtp;
-        let warned = maybe_upgrade_email_transport(&mut cfg);
-        assert_eq!(
-            cfg.email.transport,
-            EmailTransport::Smtp,
-            "non-dev mode must not override smtp"
-        );
-        assert!(!warned);
-    }
-
     #[test]
     fn dev_bind_check_not_dev_always_ok() {
         for bind in ["0.0.0.0", "::", "10.0.0.5", "127.0.0.1"] {
@@ -3583,40 +2902,6 @@ mod tests {
         assert!(
             DEV_MODE_BANNER.contains("full"),
             "the banner must say the setup URL is logged with the full token: {DEV_MODE_BANNER}"
-        );
-    }
-
-    #[test]
-    fn production_panel_points_at_the_setup_token_file() {
-        let addr = "127.0.0.1:8420".parse().expect("valid socket addr");
-        let lines = build_startup_panel(addr, false, Some("tok"), None, &panel_stats_tls(true));
-        let setup = lines
-            .iter()
-            .find(|l| l.contains("/ui/setup"))
-            .expect("the panel must print the setup URL");
-        assert!(
-            !setup.contains("HEARTH_SETUP_TOKEN"),
-            "HEARTH_SETUP_TOKEN is read by nothing: {setup}"
-        );
-        assert!(
-            setup.contains(".setup_token"),
-            "the panel must name the file the token is in: {setup}"
-        );
-        assert!(
-            !setup.contains("tok "),
-            "the token itself must not be printed: {setup}"
-        );
-    }
-
-    #[test]
-    fn setup_token_preview_is_8_chars_and_omits_full_token() {
-        let full_token = "abcdefghijklmnopqrstuvwxyz0123456789";
-        let preview: String = full_token.chars().take(8).collect();
-        assert_eq!(preview.len(), 8, "preview must be exactly 8 chars");
-        assert_eq!(&preview, "abcdefgh");
-        assert!(
-            !preview.contains(&full_token[8..]),
-            "preview must not include chars beyond the 8-char prefix"
         );
     }
 }
