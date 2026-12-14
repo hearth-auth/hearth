@@ -1,5 +1,6 @@
 src/audit/engine.rs 3783
 src/backup/import.rs 3656
+src/cli/serve.rs 2556
 src/cluster/engine.rs 3905
 src/cluster/network.rs 1704
 src/cluster/state_machine.rs 2679
@@ -16,7 +17,6 @@ src/identity/mod.rs 1990
 src/identity/oidc.rs 1567
 src/identity/tokens.rs 2241
 src/identity/webauthn.rs 2868
-src/main.rs 2907
 src/protocol/admin_auth.rs 1580
 src/protocol/http/oauth.rs 4276
 src/protocol/http/tests.rs 3772

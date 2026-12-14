@@ -335,6 +335,7 @@ hearth/
 ├── src/
 │   ├── lib.rs                  # Public library API (used by the in-process harness)
 │   ├── main.rs                 # Binary entry point
+│   ├── cli/                    # The binary's commands (serve, backup, config, ...)
 │   ├── storage/
 │   │   ├── mod.rs
 │   │   ├── wal.rs              # + inline #[cfg(test)] unit tests

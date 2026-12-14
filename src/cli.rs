@@ -8,5 +8,6 @@ pub(crate) mod engines;
 pub(crate) mod keys;
 pub(crate) mod migrate;
 pub(crate) mod rbac;
+pub(crate) mod serve;
 pub(crate) mod startup_panel;
 pub(crate) mod tls;
