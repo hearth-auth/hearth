@@ -1,6 +1,6 @@
 use super::*;
 use crate::cli::args::Cli;
-use crate::resolve_storage_kek;
+use crate::cli::keys::resolve_storage_kek;
 
 #[test]
 fn backup_create_refuses_a_data_dir_that_does_not_exist() {

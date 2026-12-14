@@ -1,4 +1,9 @@
+pub(crate) mod admin_token;
 pub(crate) mod alloc;
 pub(crate) mod args;
 pub(crate) mod backup;
 pub(crate) mod config_cmd;
+pub(crate) mod engines;
+pub(crate) mod keys;
+pub(crate) mod migrate;
+pub(crate) mod rbac;
