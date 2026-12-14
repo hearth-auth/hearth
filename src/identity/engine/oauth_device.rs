@@ -12,105 +12,8 @@ use crate::identity::tokens::{issued_client_id, Audience, TokenClaims};
 
 use super::EmbeddedIdentityEngine;
 
-#[allow(clippy::too_many_lines)]
 impl EmbeddedIdentityEngine {
-    pub(super) fn device_authorize_inner(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::oidc::DeviceAuthorizationRequest,
-    ) -> Result<crate::identity::oidc::DeviceAuthorizationResponse, IdentityError> {
-        use crate::identity::oidc::{DeviceCodeStatus, StoredDeviceCode};
-
-        let client_key = keys::encode_oauth_client(&request.client_id);
-        let client_bytes = self
-            .storage
-            .get(realm_id, &client_key)
-            .map_err(Self::storage_err)?
-            .ok_or(IdentityError::InvalidClient)?;
-        let client: OAuthClient =
-            serde_json::from_slice(&client_bytes).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        Self::refuse_inactive_client(&client)?;
-
-        if !client.allows_grant_type(crate::identity::oidc::GRANT_DEVICE_CODE) {
-            return Err(IdentityError::UnsupportedGrantType);
-        }
-
-        self.validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
-        let requested_scopes = super::scope_grant::scope_list(request.scope.as_deref());
-        self.grant_scopes(
-            realm_id,
-            &super::scope_grant::ScopeGrant {
-                user_id: None,
-                client: Some(&client),
-                requested: &requested_scopes,
-                resource: None,
-                org_id: None,
-                mode: crate::rbac::ScopeMode::Request,
-                narrowed: false,
-                issuing: false,
-            },
-        )?;
-
-        let rng = ring::rand::SystemRandom::new();
-        let mut device_code_bytes = [0u8; 32];
-        rng.fill(&mut device_code_bytes)
-            .map_err(|_| IdentityError::SigningError {
-                reason: "random generation failed".to_string(),
-            })?;
-        let device_code = URL_SAFE_NO_PAD.encode(device_code_bytes);
-
-        let user_code = Self::generate_user_code(&rng)?;
-
-        let now = self.clock.now();
-        let expires_in = self
-            .get_realm(realm_id)?
-            .and_then(|r| r.config().device_code_ttl_secs)
-            .unwrap_or(600_i64);
-        let interval = 5_i64;
-        let device_code_hash = Self::sha256_hex(device_code.as_bytes());
-
-        let stored = StoredDeviceCode {
-            device_code_hash: device_code_hash.clone(),
-            user_code: user_code.clone(),
-            client_id: request.client_id.clone(),
-            realm_id: realm_id.clone(),
-            scope: request.scope.clone(),
-            status: DeviceCodeStatus::Pending,
-            created_at: now,
-            expires_at: crate::core::Timestamp::from_micros(
-                now.as_micros() + expires_in * 1_000_000,
-            ),
-            interval,
-            last_polled_at: None,
-            mfa_proof: crate::identity::MfaProof::None,
-        };
-        let stored_bytes =
-            serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-
-        let dc_key = keys::encode_device_code(&device_code_hash);
-        self.storage
-            .put(realm_id, &dc_key, &stored_bytes)
-            .map_err(Self::storage_err)?;
-
-        let uc_key = keys::encode_user_code(&user_code);
-        self.storage
-            .put(realm_id, &uc_key, device_code_hash.as_bytes())
-            .map_err(Self::storage_err)?;
-
-        Ok(crate::identity::oidc::DeviceAuthorizationResponse {
-            device_code,
-            user_code,
-            verification_uri: format!("{}/ui/device", self.config.oidc.issuer),
-            expires_in,
-            interval,
-        })
-    }
-
-    pub(super) fn approve_device_inner(
+    pub(super) fn approve_device_code(
         &self,
         realm_id: &RealmId,
         user_code: &str,
@@ -238,8 +141,107 @@ impl EmbeddedIdentityEngine {
         }
         Ok(Some((dc_key, stored)))
     }
+}
 
-    pub(super) fn pending_device_authorization_inner(
+#[allow(clippy::too_many_lines)]
+impl DeviceFlowEngine for EmbeddedIdentityEngine {
+    fn device_authorize(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::oidc::DeviceAuthorizationRequest,
+    ) -> Result<crate::identity::oidc::DeviceAuthorizationResponse, IdentityError> {
+        use crate::identity::oidc::{DeviceCodeStatus, StoredDeviceCode};
+
+        let client_key = keys::encode_oauth_client(&request.client_id);
+        let client_bytes = self
+            .storage
+            .get(realm_id, &client_key)
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::InvalidClient)?;
+        let client: OAuthClient =
+            serde_json::from_slice(&client_bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        Self::refuse_inactive_client(&client)?;
+
+        if !client.allows_grant_type(crate::identity::oidc::GRANT_DEVICE_CODE) {
+            return Err(IdentityError::UnsupportedGrantType);
+        }
+
+        self.validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
+        let requested_scopes = super::scope_grant::scope_list(request.scope.as_deref());
+        self.grant_scopes(
+            realm_id,
+            &super::scope_grant::ScopeGrant {
+                user_id: None,
+                client: Some(&client),
+                requested: &requested_scopes,
+                resource: None,
+                org_id: None,
+                mode: crate::rbac::ScopeMode::Request,
+                narrowed: false,
+                issuing: false,
+            },
+        )?;
+
+        let rng = ring::rand::SystemRandom::new();
+        let mut device_code_bytes = [0u8; 32];
+        rng.fill(&mut device_code_bytes)
+            .map_err(|_| IdentityError::SigningError {
+                reason: "random generation failed".to_string(),
+            })?;
+        let device_code = URL_SAFE_NO_PAD.encode(device_code_bytes);
+
+        let user_code = Self::generate_user_code(&rng)?;
+
+        let now = self.clock.now();
+        let expires_in = self
+            .get_realm(realm_id)?
+            .and_then(|r| r.config().device_code_ttl_secs)
+            .unwrap_or(600_i64);
+        let interval = 5_i64;
+        let device_code_hash = Self::sha256_hex(device_code.as_bytes());
+
+        let stored = StoredDeviceCode {
+            device_code_hash: device_code_hash.clone(),
+            user_code: user_code.clone(),
+            client_id: request.client_id.clone(),
+            realm_id: realm_id.clone(),
+            scope: request.scope.clone(),
+            status: DeviceCodeStatus::Pending,
+            created_at: now,
+            expires_at: crate::core::Timestamp::from_micros(
+                now.as_micros() + expires_in * 1_000_000,
+            ),
+            interval,
+            last_polled_at: None,
+            mfa_proof: crate::identity::MfaProof::None,
+        };
+        let stored_bytes =
+            serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+
+        let dc_key = keys::encode_device_code(&device_code_hash);
+        self.storage
+            .put(realm_id, &dc_key, &stored_bytes)
+            .map_err(Self::storage_err)?;
+
+        let uc_key = keys::encode_user_code(&user_code);
+        self.storage
+            .put(realm_id, &uc_key, device_code_hash.as_bytes())
+            .map_err(Self::storage_err)?;
+
+        Ok(crate::identity::oidc::DeviceAuthorizationResponse {
+            device_code,
+            user_code,
+            verification_uri: format!("{}/ui/device", self.config.oidc.issuer),
+            expires_in,
+            interval,
+        })
+    }
+
+    fn pending_device_authorization(
         &self,
         realm_id: &RealmId,
         user_code: &str,
@@ -254,7 +256,7 @@ impl EmbeddedIdentityEngine {
             ))
     }
 
-    pub(super) fn deny_device_inner(
+    fn deny_device(
         &self,
         realm_id: &RealmId,
         user_code: &str,
@@ -302,7 +304,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn poll_device_token_inner(
+    fn poll_device_token(
         &self,
         realm_id: &RealmId,
         device_code: &str,
@@ -471,5 +473,29 @@ impl EmbeddedIdentityEngine {
                 ))
             }
         }
+    }
+
+    fn approve_device(
+        &self,
+        realm_id: &RealmId,
+        user_code: &str,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
+        self.approve_device_code(
+            realm_id,
+            user_code,
+            user_id,
+            crate::identity::MfaProof::None,
+        )
+    }
+
+    fn approve_device_from_session(
+        &self,
+        realm_id: &RealmId,
+        user_code: &str,
+        user_id: &UserId,
+        mfa_proof: crate::identity::MfaProof,
+    ) -> Result<(), IdentityError> {
+        self.approve_device_code(realm_id, user_code, user_id, mfa_proof)
     }
 }

@@ -68,8 +68,9 @@ pub mod keys_test_helpers {
 pub use crate::storage::kek as key_encryption;
 pub use api::{
     AccountFlowEngine, AgentEngine, AuthorizeEngine, ClientEngine, ConsentEngine, CredentialEngine,
-    DelegationEngine, EngineControl, FederationEngine, KeyEngine, MfaEngine, OAuthEngine,
-    OrganizationEngine, RealmEngine, RecordEngine, SessionEngine, TokenEngine, UserEngine,
+    DelegationEngine, DeviceFlowEngine, EngineControl, FederationEngine, KeyEngine, MfaEngine,
+    OAuthEngine, OrganizationEngine, RealmEngine, RecordEngine, SessionEngine, TokenEngine,
+    UserEngine,
 };
 pub use credentials::{
     hash_password, validate_argon2_cost, verify_password_with_pepper, CleartextPassword,
@@ -190,6 +191,7 @@ pub trait IdentityEngine:
     + OAuthEngine
     + ClientEngine
     + AuthorizeEngine
+    + DeviceFlowEngine
 {
     fn realm_jwks(&self, realm_id: &RealmId) -> Result<JwksDocument, IdentityError>;
 
@@ -486,48 +488,6 @@ pub trait IdentityEngine:
         realm_id: &RealmId,
         request: &JwtBearerRequest,
     ) -> Result<ClientCredentialsResponse, IdentityError>;
-
-    fn device_authorize(
-        &self,
-        realm_id: &RealmId,
-        request: &DeviceAuthorizationRequest,
-    ) -> Result<DeviceAuthorizationResponse, IdentityError>;
-
-    fn approve_device(
-        &self,
-        realm_id: &RealmId,
-        user_code: &str,
-        user_id: &UserId,
-    ) -> Result<(), IdentityError>;
-
-    fn approve_device_from_session(
-        &self,
-        realm_id: &RealmId,
-        user_code: &str,
-        user_id: &UserId,
-        mfa_proof: MfaProof,
-    ) -> Result<(), IdentityError>;
-
-    fn pending_device_authorization(
-        &self,
-        realm_id: &RealmId,
-        user_code: &str,
-    ) -> Result<Option<oidc::PendingDeviceAuthorization>, IdentityError>;
-
-    fn deny_device(
-        &self,
-        realm_id: &RealmId,
-        user_code: &str,
-        user_id: &UserId,
-    ) -> Result<(), IdentityError>;
-
-    fn poll_device_token(
-        &self,
-        realm_id: &RealmId,
-        device_code: &str,
-        client_id: &crate::core::ClientId,
-        dpop_jkt: Option<&str>,
-    ) -> Result<OidcTokenResponse, IdentityError>;
 
     fn revoke_token(
         &self,
