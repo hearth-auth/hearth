@@ -30,7 +30,7 @@ impl EmbeddedIdentityEngine {
             hearth_oauth_grant_type = "authorization_code",
         )
     )]
-    pub(super) fn exchange_authorization_code_inner(
+    pub(super) fn exchange_code_for_tokens(
         &self,
         realm_id: &RealmId,
         request: &TokenExchangeRequest,
@@ -521,7 +521,7 @@ impl EmbeddedIdentityEngine {
             hearth_oauth_grant_type = "client_credentials",
         )
     )]
-    pub(super) fn client_credentials_token_inner(
+    pub(super) fn issue_client_credentials_token(
         &self,
         realm_id: &RealmId,
         request: &crate::identity::oidc::ClientCredentialsRequest,
@@ -659,7 +659,7 @@ impl EmbeddedIdentityEngine {
             hearth_oauth_grant_type = "urn:ietf:params:oauth:grant-type:jwt-bearer",
         )
     )]
-    pub(super) fn jwt_bearer_token_inner(
+    pub(super) fn issue_jwt_bearer_token(
         &self,
         realm_id: &RealmId,
         request: &crate::identity::oidc::JwtBearerRequest,

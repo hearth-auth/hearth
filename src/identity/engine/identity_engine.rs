@@ -13,10 +13,7 @@ use crate::identity::credentials::{self, CleartextPassword};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::magic_link::{self, MagicLinkResponse, StoredMagicLink};
-use crate::identity::oidc::{
-    OidcDiscoveryDocument, OidcTokenResponse, RefreshBindContext, RpLogoutRequest, RpLogoutResult,
-    TokenExchangeRequest,
-};
+use crate::identity::oidc::RefreshBindContext;
 use crate::identity::prelude::*;
 use crate::identity::tokens::{self, JwksDocument, SigningKey, TokenClaims, TokenPair};
 use crate::identity::totp::TotpEnrollment;
@@ -617,114 +614,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
     fn jwks(&self) -> JwksDocument {
         self.jwks_inner()
-    }
-
-    #[allow(clippy::too_many_lines)]
-    #[tracing::instrument(
-        level = "info",
-        skip(self, request),
-        fields(
-            hearth_realm_id = %realm_id,
-            hearth_oauth_client_id = %request.client_id,
-            hearth_oauth_grant_type = "authorization_code",
-        )
-    )]
-    fn exchange_authorization_code(
-        &self,
-        realm_id: &RealmId,
-        request: &TokenExchangeRequest,
-    ) -> Result<OidcTokenResponse, IdentityError> {
-        self.exchange_authorization_code_inner(realm_id, request)
-    }
-
-    fn oidc_discovery(&self) -> OidcDiscoveryDocument {
-        self.oidc_discovery_inner()
-    }
-
-    fn realm_oidc_discovery(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<OidcDiscoveryDocument, IdentityError> {
-        self.realm_oidc_discovery_inner(realm_id)
-    }
-
-    #[tracing::instrument(
-        level = "info",
-        skip(self, request),
-        fields(
-            hearth_realm_id = %realm_id,
-            hearth_oauth_client_id = %request.client_id,
-            hearth_oauth_grant_type = "client_credentials",
-        )
-    )]
-    fn client_credentials_token(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::oidc::ClientCredentialsRequest,
-    ) -> Result<crate::identity::oidc::ClientCredentialsResponse, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        self.client_credentials_token_inner(realm_id, request)
-    }
-
-    #[tracing::instrument(
-        level = "info",
-        skip(self, request),
-        fields(
-            hearth_realm_id = %realm_id,
-            hearth_oauth_client_id = %request.client_id,
-            hearth_oauth_grant_type = "urn:ietf:params:oauth:grant-type:jwt-bearer",
-        )
-    )]
-    fn jwt_bearer_token(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::oidc::JwtBearerRequest,
-    ) -> Result<crate::identity::oidc::ClientCredentialsResponse, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        self.jwt_bearer_token_inner(realm_id, request)
-    }
-
-    fn revoke_token(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::oidc::TokenRevocationRequest,
-    ) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
-        self.revoke_token_inner(realm_id, request)
-    }
-
-    fn introspect_token(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::oidc::TokenIntrospectionRequest,
-    ) -> Result<crate::identity::oidc::IntrospectionResponse, IdentityError> {
-        self.require_serving_reads()?;
-        if self.require_active_realm(realm_id).is_err() {
-            return Ok(crate::identity::oidc::IntrospectionResponse::inactive());
-        }
-        self.introspect_token_inner(realm_id, request)
-    }
-
-    fn decide_token_permission(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::oidc::DecidePermissionRequest,
-    ) -> Result<crate::identity::oidc::DecidePermissionResponse, IdentityError> {
-        self.require_serving_reads()?;
-        if self.require_active_realm(realm_id).is_err() {
-            return Ok(crate::identity::oidc::DecidePermissionResponse { allowed: false });
-        }
-        self.decide_token_permission_inner(realm_id, request)
-    }
-
-    fn live_token_authority(
-        &self,
-        realm_id: &RealmId,
-        claims: &TokenClaims,
-        org_id: Option<&crate::core::OrganizationId>,
-        narrow_scope: Option<&str>,
-    ) -> Result<crate::identity::oidc::LiveTokenAuthority, IdentityError> {
-        self.live_token_authority_inner(realm_id, claims, org_id, narrow_scope)
     }
 
     #[cfg(feature = "dev-endpoints")]
@@ -1412,14 +1301,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         }
 
         Ok(user)
-    }
-
-    fn userinfo(
-        &self,
-        realm_id: &RealmId,
-        access_token: &str,
-    ) -> Result<crate::identity::oidc::UserInfoResponse, IdentityError> {
-        self.userinfo_inner(realm_id, access_token)
     }
 
     fn list_users(
@@ -2190,14 +2071,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         )?)))
     }
 
-    fn initiate_logout(
-        &self,
-        realm_id: &RealmId,
-        request: &RpLogoutRequest,
-    ) -> Result<RpLogoutResult, IdentityError> {
-        self.initiate_logout_inner(realm_id, request)
-    }
-
     fn issue_email_otp(
         &self,
         realm_id: &RealmId,
@@ -2391,5 +2264,3 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.validate_spiffe_svid_inner(realm_id, der_cert)
     }
 }
-
-impl OAuthEngine for EmbeddedIdentityEngine {}

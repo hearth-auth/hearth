@@ -6,8 +6,8 @@ use crate::identity::claims_config::ClaimTarget;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{
-    BackchannelTarget, FrontchannelTarget, OAuthClient, OidcDiscoveryDocument, RpLogoutRequest,
-    RpLogoutResult, StoredGrantFamily,
+    BackchannelTarget, FrontchannelTarget, OAuthClient, OidcDiscoveryDocument, OidcTokenResponse,
+    RpLogoutRequest, RpLogoutResult, StoredGrantFamily, TokenExchangeRequest,
 };
 use crate::identity::prelude::*;
 use crate::identity::tokens::{
@@ -35,21 +35,6 @@ fn token_client_for_introspection(claims: &TokenClaims) -> Option<String> {
 
 #[allow(clippy::too_many_lines)]
 impl EmbeddedIdentityEngine {
-    pub(super) fn oidc_discovery_inner(&self) -> OidcDiscoveryDocument {
-        self.build_discovery_document(&self.config.oidc.issuer.clone())
-    }
-
-    pub(super) fn realm_oidc_discovery_inner(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<OidcDiscoveryDocument, IdentityError> {
-        let realm = self
-            .get_realm(realm_id)?
-            .ok_or(IdentityError::RealmNotFound)?;
-        let issuer = format!("{}/realms/{}", self.config.oidc.issuer, realm.name());
-        Ok(self.build_discovery_document(&issuer))
-    }
-
     fn audit_token_reference(claims: &TokenClaims, token: &str) -> String {
         if let Some(jti) = claims.jti.as_deref().filter(|j| !j.is_empty()) {
             return format!("jti:{jti}");
@@ -93,7 +78,7 @@ impl EmbeddedIdentityEngine {
         Ok(false)
     }
 
-    pub(super) fn revoke_token_inner(
+    pub(super) fn revoke_presented_token(
         &self,
         realm_id: &RealmId,
         request: &crate::identity::oidc::TokenRevocationRequest,
@@ -192,7 +177,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn introspect_token_inner(
+    pub(super) fn introspect_presented_token(
         &self,
         realm_id: &RealmId,
         request: &crate::identity::oidc::TokenIntrospectionRequest,
@@ -295,7 +280,7 @@ impl EmbeddedIdentityEngine {
                         .map(crate::core::OrganizationId::new)
                 }),
             );
-            self.live_token_authority_inner(realm_id, &claims, org_id.as_ref(), None)
+            self.live_token_authority(realm_id, &claims, org_id.as_ref(), None)
                 .unwrap_or_default()
         };
 
@@ -409,7 +394,7 @@ impl EmbeddedIdentityEngine {
         Ok(family.client_id.as_ref() == Some(caller))
     }
 
-    pub(super) fn decide_token_permission_inner(
+    pub(super) fn decide_permission_for_token(
         &self,
         realm_id: &RealmId,
         request: &crate::identity::oidc::DecidePermissionRequest,
@@ -448,8 +433,7 @@ impl EmbeddedIdentityEngine {
         }
         let org_id = self.active_org_context(realm_id, token_org);
 
-        let Ok(authority) =
-            self.live_token_authority_inner(realm_id, &claims, org_id.as_ref(), None)
+        let Ok(authority) = self.live_token_authority(realm_id, &claims, org_id.as_ref(), None)
         else {
             return Ok(DENY);
         };
@@ -461,7 +445,101 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    pub(super) fn live_token_authority_inner(
+    fn userinfo_client(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+    ) -> Result<Option<OAuthClient>, IdentityError> {
+        let named: Option<ClientId> = if let Some(raw) = claims.client_id() {
+            Some(parse_issued_client_id(raw).ok_or(IdentityError::InvalidToken)?)
+        } else if let Some(fid) = claims.fid.as_deref() {
+            self.storage
+                .get(realm_id, &keys::encode_grant_family(fid))
+                .map_err(Self::storage_err)?
+                .and_then(|bytes| serde_json::from_slice::<StoredGrantFamily>(&bytes).ok())
+                .and_then(|family| family.client_id)
+        } else {
+            None
+        };
+        let Some(client_id) = named else {
+            return Ok(None);
+        };
+        if let Some(client) = self.get_client(realm_id, &client_id)? {
+            return Ok(Some(client));
+        }
+        let mut orphan = OAuthClient::new(
+            client_id,
+            "unknown".to_string(),
+            Vec::new(),
+            self.clock.now(),
+        );
+        orphan.set_trust_level(crate::identity::ClientTrustLevel::ThirdParty);
+        Ok(Some(orphan))
+    }
+
+    fn logout_hint_client(claims: &TokenClaims) -> Option<ClientId> {
+        let raw = match (&claims.azp, &claims.aud) {
+            (Some(azp), _) => azp.as_str(),
+            (None, Audience::Single(aud)) => aud.as_str(),
+            (None, Audience::Multi(list)) if list.len() == 1 => list[0].as_str(),
+            (None, Audience::Multi(_)) => return None,
+        };
+        parse_issued_client_id(raw)
+    }
+
+    pub(super) fn link_token_session(
+        &self,
+        realm_id: &RealmId,
+        token_session: &SessionId,
+        authorizing: &SessionId,
+    ) -> Result<(), IdentityError> {
+        let root = self
+            .session_parent(realm_id, authorizing)?
+            .unwrap_or_else(|| authorizing.clone());
+        self.storage
+            .put(
+                realm_id,
+                &keys::encode_session_parent(token_session),
+                root.as_uuid().to_string().as_bytes(),
+            )
+            .map_err(Self::storage_err)
+    }
+
+    fn session_parent(
+        &self,
+        realm_id: &RealmId,
+        token_session: &SessionId,
+    ) -> Result<Option<SessionId>, IdentityError> {
+        let bytes = self
+            .storage
+            .get(realm_id, &keys::encode_session_parent(token_session))
+            .map_err(Self::storage_err)?;
+        Ok(bytes
+            .as_deref()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            .map(SessionId::new))
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+impl OidcEndpointEngine for EmbeddedIdentityEngine {
+    fn oidc_discovery(&self) -> OidcDiscoveryDocument {
+        self.build_discovery_document(&self.config.oidc.issuer.clone())
+    }
+
+    fn realm_oidc_discovery(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<OidcDiscoveryDocument, IdentityError> {
+        let realm = self
+            .get_realm(realm_id)?
+            .ok_or(IdentityError::RealmNotFound)?;
+        let issuer = format!("{}/realms/{}", self.config.oidc.issuer, realm.name());
+        Ok(self.build_discovery_document(&issuer))
+    }
+
+    fn live_token_authority(
         &self,
         realm_id: &RealmId,
         claims: &TokenClaims,
@@ -569,39 +647,7 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    fn userinfo_client(
-        &self,
-        realm_id: &RealmId,
-        claims: &TokenClaims,
-    ) -> Result<Option<OAuthClient>, IdentityError> {
-        let named: Option<ClientId> = if let Some(raw) = claims.client_id() {
-            Some(parse_issued_client_id(raw).ok_or(IdentityError::InvalidToken)?)
-        } else if let Some(fid) = claims.fid.as_deref() {
-            self.storage
-                .get(realm_id, &keys::encode_grant_family(fid))
-                .map_err(Self::storage_err)?
-                .and_then(|bytes| serde_json::from_slice::<StoredGrantFamily>(&bytes).ok())
-                .and_then(|family| family.client_id)
-        } else {
-            None
-        };
-        let Some(client_id) = named else {
-            return Ok(None);
-        };
-        if let Some(client) = self.get_client(realm_id, &client_id)? {
-            return Ok(Some(client));
-        }
-        let mut orphan = OAuthClient::new(
-            client_id,
-            "unknown".to_string(),
-            Vec::new(),
-            self.clock.now(),
-        );
-        orphan.set_trust_level(crate::identity::ClientTrustLevel::ThirdParty);
-        Ok(Some(orphan))
-    }
-
-    pub(super) fn userinfo_inner(
+    fn userinfo(
         &self,
         realm_id: &RealmId,
         access_token: &str,
@@ -672,51 +718,7 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    fn logout_hint_client(claims: &TokenClaims) -> Option<ClientId> {
-        let raw = match (&claims.azp, &claims.aud) {
-            (Some(azp), _) => azp.as_str(),
-            (None, Audience::Single(aud)) => aud.as_str(),
-            (None, Audience::Multi(list)) if list.len() == 1 => list[0].as_str(),
-            (None, Audience::Multi(_)) => return None,
-        };
-        parse_issued_client_id(raw)
-    }
-
-    pub(super) fn link_token_session(
-        &self,
-        realm_id: &RealmId,
-        token_session: &SessionId,
-        authorizing: &SessionId,
-    ) -> Result<(), IdentityError> {
-        let root = self
-            .session_parent(realm_id, authorizing)?
-            .unwrap_or_else(|| authorizing.clone());
-        self.storage
-            .put(
-                realm_id,
-                &keys::encode_session_parent(token_session),
-                root.as_uuid().to_string().as_bytes(),
-            )
-            .map_err(Self::storage_err)
-    }
-
-    fn session_parent(
-        &self,
-        realm_id: &RealmId,
-        token_session: &SessionId,
-    ) -> Result<Option<SessionId>, IdentityError> {
-        let bytes = self
-            .storage
-            .get(realm_id, &keys::encode_session_parent(token_session))
-            .map_err(Self::storage_err)?;
-        Ok(bytes
-            .as_deref()
-            .and_then(|b| std::str::from_utf8(b).ok())
-            .and_then(|s| uuid::Uuid::parse_str(s).ok())
-            .map(SessionId::new))
-    }
-
-    pub(super) fn initiate_logout_inner(
+    fn initiate_logout(
         &self,
         realm_id: &RealmId,
         request: &RpLogoutRequest,
@@ -859,6 +861,93 @@ impl EmbeddedIdentityEngine {
             post_logout_redirect_uri,
             state: request.state.clone(),
         })
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tracing::instrument(
+        level = "info",
+        skip(self, request),
+        fields(
+            hearth_realm_id = %realm_id,
+            hearth_oauth_client_id = %request.client_id,
+            hearth_oauth_grant_type = "authorization_code",
+        )
+    )]
+    fn exchange_authorization_code(
+        &self,
+        realm_id: &RealmId,
+        request: &TokenExchangeRequest,
+    ) -> Result<OidcTokenResponse, IdentityError> {
+        self.exchange_code_for_tokens(realm_id, request)
+    }
+
+    #[tracing::instrument(
+        level = "info",
+        skip(self, request),
+        fields(
+            hearth_realm_id = %realm_id,
+            hearth_oauth_client_id = %request.client_id,
+            hearth_oauth_grant_type = "client_credentials",
+        )
+    )]
+    fn client_credentials_token(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::oidc::ClientCredentialsRequest,
+    ) -> Result<crate::identity::oidc::ClientCredentialsResponse, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.issue_client_credentials_token(realm_id, request)
+    }
+
+    #[tracing::instrument(
+        level = "info",
+        skip(self, request),
+        fields(
+            hearth_realm_id = %realm_id,
+            hearth_oauth_client_id = %request.client_id,
+            hearth_oauth_grant_type = "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        )
+    )]
+    fn jwt_bearer_token(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::oidc::JwtBearerRequest,
+    ) -> Result<crate::identity::oidc::ClientCredentialsResponse, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.issue_jwt_bearer_token(realm_id, request)
+    }
+
+    fn revoke_token(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::oidc::TokenRevocationRequest,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.revoke_presented_token(realm_id, request)
+    }
+
+    fn introspect_token(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::oidc::TokenIntrospectionRequest,
+    ) -> Result<crate::identity::oidc::IntrospectionResponse, IdentityError> {
+        self.require_serving_reads()?;
+        if self.require_active_realm(realm_id).is_err() {
+            return Ok(crate::identity::oidc::IntrospectionResponse::inactive());
+        }
+        self.introspect_presented_token(realm_id, request)
+    }
+
+    fn decide_token_permission(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::oidc::DecidePermissionRequest,
+    ) -> Result<crate::identity::oidc::DecidePermissionResponse, IdentityError> {
+        self.require_serving_reads()?;
+        if self.require_active_realm(realm_id).is_err() {
+            return Ok(crate::identity::oidc::DecidePermissionResponse { allowed: false });
+        }
+        self.decide_permission_for_token(realm_id, request)
     }
 }
 
