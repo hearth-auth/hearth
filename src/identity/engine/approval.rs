@@ -4,7 +4,9 @@ use crate::identity::approval_notifier;
 use crate::identity::prelude::*;
 use crate::identity::types::{
     ApprovalRequest, ApprovalRequestResponse, ApprovalRequestStatus, ApprovalWebhookPayload,
-    CapabilityTokenInfo, CreateApprovalRequestInput, Page,
+    CapabilityTokenInfo, CreateApprovalRequestInput, Page, ProtectedResource,
+    ProtectedResourceReconcileReport, RegisterProtectedResourceRequest, Rfc8693Request,
+    Rfc8693Response, UpdateProtectedResourceRequest,
 };
 use crate::identity::{keys, IdentityError};
 
@@ -21,7 +23,7 @@ struct ApprovalOutboxEntry<'a> {
 }
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn create_approval_request_inner(
+    pub(super) fn store_approval_request(
         &self,
         realm_id: &RealmId,
         request: &CreateApprovalRequestInput,
@@ -103,7 +105,124 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn get_approval_request_inner(
+    fn mint_capability_token(
+        &self,
+        realm_id: &RealmId,
+        request: &ApprovalRequest,
+        now_secs: i64,
+        ttl: i64,
+    ) -> Result<String, IdentityError> {
+        use crate::identity::tokens::TokenClaims;
+
+        let signing_key = self.get_signing_key_or_default(realm_id);
+        let jti = uuid::Uuid::new_v4().to_string();
+        let exp = now_secs + ttl;
+        let sub = request.agent_id.as_uuid().to_string();
+
+        let mut custom = CustomClaims::new();
+        custom.insert("approval_id", ClaimValue::text(request.request_id.clone()));
+        custom.insert("tool", ClaimValue::text(request.tool.clone()));
+        custom.insert("action", ClaimValue::text(request.action.clone()));
+
+        let claims = TokenClaims {
+            sub,
+            iss: self.config.token.issuer.clone(),
+            aud: crate::identity::tokens::Audience::Single("hearth:capability".to_string()),
+            exp,
+            iat: now_secs,
+            nbf: None,
+            sid: String::new(),
+            tid: realm_id.as_uuid().to_string(),
+            oid: None,
+            token_type: "capability".to_string(),
+            jti: Some(jti),
+            fid: None,
+            scope: Some(format!("tool.{}.{}", request.tool, request.action)),
+            nonce: None,
+            azp: None,
+            cnf: None,
+            roles: Vec::new(),
+            groups: Vec::new(),
+            org_groups: Vec::new(),
+            permissions: vec![
+                format!("tool.{}.{}", request.tool, request.action),
+                format!("approval.{}.approved", request.request_id),
+            ],
+            act: None,
+            amr: Vec::new(),
+            sv: None,
+            custom,
+        };
+
+        signing_key
+            .issue_token(&claims)
+            .map_err(|e| IdentityError::SigningError {
+                reason: e.to_string(),
+            })
+    }
+
+    pub(super) fn notify_approval_webhook(&self, realm_id: &RealmId, request: &ApprovalRequest) {
+        let cfg = match self
+            .get_realm(realm_id)
+            .ok()
+            .flatten()
+            .and_then(|r| r.config().approval_webhook.clone())
+        {
+            Some(c) => c,
+            None => return,
+        };
+
+        let delivery_id = format!("approval:{}", request.request_id);
+
+        let payload = ApprovalWebhookPayload {
+            delivery_id: delivery_id.clone(),
+            request_id: request.request_id.clone(),
+            agent_id: request.agent_id.as_uuid().to_string(),
+            tool: request.tool.clone(),
+            action: request.action.clone(),
+            context: request.context.clone(),
+            delegation_chain: request.delegation_chain.clone(),
+            approve_url: format!(
+                "{}/v1/approval-requests/{}/approve",
+                self.config.token.issuer.trim_end_matches('/'),
+                request.request_id
+            ),
+            deny_url: format!(
+                "{}/v1/approval-requests/{}/deny",
+                self.config.token.issuer.trim_end_matches('/'),
+                request.request_id
+            ),
+            expires_at_secs: request.expires_at.as_micros() / 1_000_000,
+        };
+
+        match self.approval_client.deliver(&cfg, &payload) {
+            Ok(()) => {
+                approval_notifier::log_delivery_success(&request.request_id, &cfg.url);
+                let outbox_key = keys::encode_approval_webhook_outbox(&request.request_id);
+                if let Err(e) = self.storage.delete(realm_id, &outbox_key) {
+                    tracing::warn!(
+                        request_id = %request.request_id,
+                        error = %e,
+                        "delivered approval webhook but failed to remove outbox entry"
+                    );
+                }
+            }
+            Err(reason) => {
+                approval_notifier::log_delivery_failure(&request.request_id, &reason);
+            }
+        }
+    }
+}
+
+fn expired_if_past(mut record: ApprovalRequest, now: crate::core::Timestamp) -> ApprovalRequest {
+    if record.status == ApprovalRequestStatus::Pending && record.expires_at <= now {
+        record.status = ApprovalRequestStatus::Expired;
+    }
+    record
+}
+
+impl DelegationEngine for EmbeddedIdentityEngine {
+    fn get_approval_request(
         &self,
         realm_id: &RealmId,
         request_id: &str,
@@ -121,7 +240,7 @@ impl EmbeddedIdentityEngine {
         Ok(expired_if_past(record, self.clock.now()))
     }
 
-    pub(super) fn approve_approval_request_inner(
+    fn approve_approval_request(
         &self,
         realm_id: &RealmId,
         request_id: &str,
@@ -207,7 +326,7 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    pub(super) fn deny_approval_request_inner(
+    fn deny_approval_request(
         &self,
         realm_id: &RealmId,
         request_id: &str,
@@ -278,7 +397,7 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    pub(super) fn list_approval_requests_inner(
+    fn list_approval_requests(
         &self,
         realm_id: &RealmId,
         status_filter: Option<ApprovalRequestStatus>,
@@ -347,119 +466,7 @@ impl EmbeddedIdentityEngine {
         Ok(Page { items, next_cursor })
     }
 
-    fn mint_capability_token(
-        &self,
-        realm_id: &RealmId,
-        request: &ApprovalRequest,
-        now_secs: i64,
-        ttl: i64,
-    ) -> Result<String, IdentityError> {
-        use crate::identity::tokens::TokenClaims;
-
-        let signing_key = self.get_signing_key_or_default(realm_id);
-        let jti = uuid::Uuid::new_v4().to_string();
-        let exp = now_secs + ttl;
-        let sub = request.agent_id.as_uuid().to_string();
-
-        let mut custom = CustomClaims::new();
-        custom.insert("approval_id", ClaimValue::text(request.request_id.clone()));
-        custom.insert("tool", ClaimValue::text(request.tool.clone()));
-        custom.insert("action", ClaimValue::text(request.action.clone()));
-
-        let claims = TokenClaims {
-            sub,
-            iss: self.config.token.issuer.clone(),
-            aud: crate::identity::tokens::Audience::Single("hearth:capability".to_string()),
-            exp,
-            iat: now_secs,
-            nbf: None,
-            sid: String::new(),
-            tid: realm_id.as_uuid().to_string(),
-            oid: None,
-            token_type: "capability".to_string(),
-            jti: Some(jti),
-            fid: None,
-            scope: Some(format!("tool.{}.{}", request.tool, request.action)),
-            nonce: None,
-            azp: None,
-            cnf: None,
-            roles: Vec::new(),
-            groups: Vec::new(),
-            org_groups: Vec::new(),
-            permissions: vec![
-                format!("tool.{}.{}", request.tool, request.action),
-                format!("approval.{}.approved", request.request_id),
-            ],
-            act: None,
-            amr: Vec::new(),
-            sv: None,
-            custom,
-        };
-
-        signing_key
-            .issue_token(&claims)
-            .map_err(|e| IdentityError::SigningError {
-                reason: e.to_string(),
-            })
-    }
-
-    pub(super) fn notify_approval_webhook_inner(
-        &self,
-        realm_id: &RealmId,
-        request: &ApprovalRequest,
-    ) {
-        let cfg = match self
-            .get_realm(realm_id)
-            .ok()
-            .flatten()
-            .and_then(|r| r.config().approval_webhook.clone())
-        {
-            Some(c) => c,
-            None => return,
-        };
-
-        let delivery_id = format!("approval:{}", request.request_id);
-
-        let payload = ApprovalWebhookPayload {
-            delivery_id: delivery_id.clone(),
-            request_id: request.request_id.clone(),
-            agent_id: request.agent_id.as_uuid().to_string(),
-            tool: request.tool.clone(),
-            action: request.action.clone(),
-            context: request.context.clone(),
-            delegation_chain: request.delegation_chain.clone(),
-            approve_url: format!(
-                "{}/v1/approval-requests/{}/approve",
-                self.config.token.issuer.trim_end_matches('/'),
-                request.request_id
-            ),
-            deny_url: format!(
-                "{}/v1/approval-requests/{}/deny",
-                self.config.token.issuer.trim_end_matches('/'),
-                request.request_id
-            ),
-            expires_at_secs: request.expires_at.as_micros() / 1_000_000,
-        };
-
-        match self.approval_client.deliver(&cfg, &payload) {
-            Ok(()) => {
-                approval_notifier::log_delivery_success(&request.request_id, &cfg.url);
-                let outbox_key = keys::encode_approval_webhook_outbox(&request.request_id);
-                if let Err(e) = self.storage.delete(realm_id, &outbox_key) {
-                    tracing::warn!(
-                        request_id = %request.request_id,
-                        error = %e,
-                        "delivered approval webhook but failed to remove outbox entry"
-                    );
-                }
-            }
-            Err(reason) => {
-                approval_notifier::log_delivery_failure(&request.request_id, &reason);
-            }
-        }
-    }
-
-    pub(super) fn flush_approval_webhook_outbox_inner(&self, realm_id: &RealmId) -> (u64, u64) {
+    fn flush_approval_webhook_outbox(&self, realm_id: &RealmId) -> (u64, u64) {
         if self
             .get_realm(realm_id)
             .ok()
@@ -493,11 +500,11 @@ impl EmbeddedIdentityEngine {
                 continue;
             };
 
-            let Ok(request) = self.get_approval_request_inner(realm_id, request_id) else {
+            let Ok(request) = self.get_approval_request(realm_id, request_id) else {
                 continue;
             };
 
-            self.notify_approval_webhook_inner(realm_id, &request);
+            self.notify_approval_webhook(realm_id, &request);
             match self.storage.get(realm_id, &entry.key) {
                 Ok(None) => delivered += 1,
                 _ => remaining += 1,
@@ -508,7 +515,7 @@ impl EmbeddedIdentityEngine {
         (delivered, remaining)
     }
 
-    pub(super) fn validate_capability_token_inner(
+    fn validate_capability_token(
         &self,
         realm_id: &RealmId,
         token: &str,
@@ -574,13 +581,154 @@ impl EmbeddedIdentityEngine {
 
         Ok(agent_id)
     }
-}
 
-fn expired_if_past(mut record: ApprovalRequest, now: crate::core::Timestamp) -> ApprovalRequest {
-    if record.status == ApprovalRequestStatus::Pending && record.expires_at <= now {
-        record.status = ApprovalRequestStatus::Expired;
+    fn register_protected_resource(
+        &self,
+        realm_id: &RealmId,
+        request: &RegisterProtectedResourceRequest,
+    ) -> Result<ProtectedResource, IdentityError> {
+        self.store_protected_resource(realm_id, request)
     }
-    record
-}
 
-impl DelegationEngine for EmbeddedIdentityEngine {}
+    fn get_protected_resource(
+        &self,
+        realm_id: &RealmId,
+        resource_id: &crate::core::ResourceServerId,
+    ) -> Result<Option<ProtectedResource>, IdentityError> {
+        self.load_protected_resource(realm_id, resource_id)
+    }
+
+    fn list_protected_resources(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<Vec<ProtectedResource>, IdentityError> {
+        self.load_protected_resources(realm_id)
+    }
+
+    fn update_protected_resource(
+        &self,
+        realm_id: &RealmId,
+        resource_id: &crate::core::ResourceServerId,
+        request: &UpdateProtectedResourceRequest,
+    ) -> Result<ProtectedResource, IdentityError> {
+        self.apply_protected_resource_update(realm_id, resource_id, request)
+    }
+
+    fn delete_protected_resource(
+        &self,
+        realm_id: &RealmId,
+        resource_id: &crate::core::ResourceServerId,
+    ) -> Result<(), IdentityError> {
+        self.remove_protected_resource(realm_id, resource_id)
+    }
+
+    fn reconcile_protected_resources(
+        &self,
+        realm_id: &RealmId,
+        declared: &[RegisterProtectedResourceRequest],
+    ) -> Result<ProtectedResourceReconcileReport, IdentityError> {
+        self.reconcile_declared_protected_resources(realm_id, declared)
+    }
+
+    fn canonical_protected_resource(
+        &self,
+        realm_id: &RealmId,
+        resource: &str,
+    ) -> Result<String, IdentityError> {
+        self.resolve_authorization_resource(realm_id, resource)
+            .map(|uri| uri.as_str().to_string())
+    }
+
+    fn rfc8693_token_exchange(
+        &self,
+        realm_id: &RealmId,
+        request: &Rfc8693Request,
+    ) -> Result<Rfc8693Response, IdentityError> {
+        self.exchange_rfc8693_token(realm_id, request)
+    }
+
+    fn check_and_record_actor_jti(
+        &self,
+        realm_id: &RealmId,
+        jti: &str,
+        now_secs: i64,
+        exp_secs: i64,
+    ) -> Result<(), IdentityError> {
+        self.claim_actor_jti(realm_id, jti, now_secs, exp_secs)
+    }
+
+    fn list_delegation_grants(
+        &self,
+        realm_id: &RealmId,
+        user_sub: &str,
+    ) -> Result<Vec<crate::identity::types::DelegationGrantEntry>, IdentityError> {
+        self.load_live_delegation_grants(realm_id, user_sub)
+    }
+
+    fn revoke_delegation_grant(
+        &self,
+        realm_id: &RealmId,
+        delegation_id: &str,
+        user_sub: &str,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.revoke_user_delegation_grant(realm_id, delegation_id, user_sub)
+    }
+
+    fn create_approval_request(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::types::CreateApprovalRequestInput,
+    ) -> Result<crate::identity::types::ApprovalRequest, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let approval = self.store_approval_request(realm_id, request)?;
+        self.notify_approval_webhook(realm_id, &approval);
+        Ok(approval)
+    }
+
+    fn issue_aat(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::types::IssueAatRequest,
+    ) -> Result<crate::identity::types::AatResponse, IdentityError> {
+        self.mint_aat(realm_id, request)
+    }
+
+    fn derive_aat(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::types::DeriveAatRequest,
+    ) -> Result<crate::identity::types::AatResponse, IdentityError> {
+        self.mint_derived_aat(realm_id, request)
+    }
+
+    fn validate_aat(
+        &self,
+        realm_id: &RealmId,
+        aat: &str,
+        expected_aud: Option<&str>,
+    ) -> Result<crate::identity::types::AatClaims, IdentityError> {
+        self.parse_and_validate_aat(realm_id, aat, expected_aud)
+    }
+
+    fn revoke_aat(&self, realm_id: &RealmId, jti: &str) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.mark_aat_revoked(realm_id, jti)
+    }
+
+    fn issue_transaction_token(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::types::CreateTransactionTokenRequest,
+    ) -> Result<crate::identity::types::TransactionTokenResponse, IdentityError> {
+        self.mint_transaction_token(realm_id, request)
+    }
+
+    fn consume_transaction_token(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<crate::identity::types::TransactionTokenClaims, IdentityError> {
+        self.redeem_transaction_token(realm_id, token)
+    }
+}

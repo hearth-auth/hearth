@@ -13,7 +13,7 @@ const TXN_TOKEN_TTL_SECS: i64 = 60;
 const TXN_TYP: &str = "txn+jwt";
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn issue_transaction_token_inner(
+    pub(super) fn mint_transaction_token(
         &self,
         realm_id: &RealmId,
         request: &CreateTransactionTokenRequest,
@@ -86,7 +86,7 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    pub(super) fn consume_transaction_token_inner(
+    pub(super) fn redeem_transaction_token(
         &self,
         realm_id: &RealmId,
         token: &str,

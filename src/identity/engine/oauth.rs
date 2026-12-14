@@ -428,7 +428,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    pub(super) fn list_delegation_grants_inner(
+    pub(super) fn load_live_delegation_grants(
         &self,
         realm_id: &RealmId,
         user_sub: &str,
@@ -477,7 +477,7 @@ impl EmbeddedIdentityEngine {
         Ok(out)
     }
 
-    pub(super) fn revoke_delegation_grant_inner(
+    pub(super) fn revoke_user_delegation_grant(
         &self,
         realm_id: &RealmId,
         delegation_id: &str,

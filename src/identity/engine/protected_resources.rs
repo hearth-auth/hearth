@@ -13,7 +13,7 @@ use crate::identity::types::{
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn register_protected_resource_inner(
+    pub(super) fn store_protected_resource(
         &self,
         realm_id: &RealmId,
         request: &RegisterProtectedResourceRequest,
@@ -75,7 +75,7 @@ impl EmbeddedIdentityEngine {
         Ok(resource)
     }
 
-    pub(super) fn get_protected_resource_inner(
+    pub(super) fn load_protected_resource(
         &self,
         realm_id: &RealmId,
         resource_id: &crate::core::ResourceServerId,
@@ -95,7 +95,7 @@ impl EmbeddedIdentityEngine {
         Ok(Some(resource))
     }
 
-    pub(super) fn list_protected_resources_inner(
+    pub(super) fn load_protected_resources(
         &self,
         realm_id: &RealmId,
     ) -> Result<Vec<ProtectedResource>, IdentityError> {
@@ -116,7 +116,7 @@ impl EmbeddedIdentityEngine {
         Ok(resources)
     }
 
-    pub(super) fn update_protected_resource_inner(
+    pub(super) fn apply_protected_resource_update(
         &self,
         realm_id: &RealmId,
         resource_id: &crate::core::ResourceServerId,
@@ -169,7 +169,7 @@ impl EmbeddedIdentityEngine {
         Ok(resource)
     }
 
-    pub(super) fn delete_protected_resource_inner(
+    pub(super) fn remove_protected_resource(
         &self,
         realm_id: &RealmId,
         resource_id: &crate::core::ResourceServerId,
@@ -213,7 +213,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn reconcile_protected_resources_inner(
+    pub(super) fn reconcile_declared_protected_resources(
         &self,
         realm_id: &RealmId,
         declared: &[RegisterProtectedResourceRequest],
