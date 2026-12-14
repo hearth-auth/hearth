@@ -101,7 +101,7 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
 Earlier revisions of this section said followers contain no cache-invalidation logic at all. That
 is no longer what the code does. Every node's identity engine is registered as the Raft state
 machine's replicated-write observer (`impl ReplicatedWriteObserver for EmbeddedIdentityEngine`,
-`src/identity/engine/mod.rs`), and on every replicated put **and** delete it forwards:
+`src/identity/engine/state.rs`), and on every replicated put **and** delete it forwards:
 
 - the row to the **RBAC engine**, which bumps the realm's decision-cache generation for role,
   permission and assignment rows (task 23.16) — so a role unassignment or permission revocation on

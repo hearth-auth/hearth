@@ -204,10 +204,10 @@ revoked must stop working on every node.
 Evidence:
 
 - Applied rows reach node-local caches through the Raft observer
-  (`src/identity/engine/mod.rs:1072-1160`): RBAC rows, the audit chain head, revoked JTIs,
+  (`src/identity/engine/state.rs:110-175`): RBAC rows, the audit chain head, revoked JTIs,
   the control epoch and realm signing-key epochs.
 - Session revoke and user deletion bump the control epoch (`bump_control_epoch`,
-  `mod.rs:5401`). On every other node the reloader then drops the session and token-claims
+  `src/identity/engine/epochs.rs:20`). On every other node the reloader then drops the session and token-claims
   caches (`src/identity/engine/control.rs:781-786`). Reloads are at least `RELOAD_MIN_SPACING`
   apart (`control.rs:122`).
 - An owed bump is retried with backoff. A node that becomes leader bumps the epoch once

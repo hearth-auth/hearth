@@ -1,20 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ring::rand::SecureRandom;
 use secrecy::ExposeSecret;
-use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::audit::{
     Actor, AuditAction, AuditContext, AuditEngine, AuditMetadata, CreateAuditEvent,
 };
 use crate::core::{
-    AgentId, ClientId, Clock, CustomClaims, EpochCell, ImportOutcome, OrganizationId, RealmId,
-    SessionId, UserId,
+    AgentId, ClientId, Clock, CustomClaims, ImportOutcome, OrganizationId, RealmId, SessionId,
+    UserId,
 };
 use crate::identity::claims_config::{
     resolve_claims_for_target, ClaimEvaluationContext, ClaimTarget,
@@ -23,240 +22,16 @@ use crate::identity::credentials::{self, CleartextPassword, CredentialConfig, St
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::session_version::SessionVersionStore;
-fn hex_encode(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-            use std::fmt::Write;
-            let _ = write!(s, "{b:02x}");
-            s
-        })
-}
-
-struct StackKeyBuf {
-    buf: [u8; 128],
-    len: usize,
-    overflow: bool,
-}
-
-impl StackKeyBuf {
-    fn new() -> Self {
-        Self {
-            buf: [0; 128],
-            len: 0,
-            overflow: false,
-        }
-    }
-
-    fn as_str(&self) -> Option<&str> {
-        if self.overflow {
-            return None;
-        }
-        std::str::from_utf8(&self.buf[..self.len]).ok()
-    }
-}
-
-impl std::fmt::Write for StackKeyBuf {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        let bytes = s.as_bytes();
-        let Some(end) = self.len.checked_add(bytes.len()) else {
-            self.overflow = true;
-            return Err(std::fmt::Error);
-        };
-        if end > self.buf.len() {
-            self.overflow = true;
-            return Err(std::fmt::Error);
-        }
-        self.buf[self.len..end].copy_from_slice(bytes);
-        self.len = end;
-        Ok(())
-    }
-}
-
-fn validate_agent_capabilities(caps: &[String]) -> Result<(), crate::identity::IdentityError> {
-    if caps.len() > 50 {
-        return Err(crate::identity::IdentityError::InvalidInput {
-            reason: format!("too many capabilities: max 50 allowed, got {}", caps.len()),
-        });
-    }
-    for cap in caps {
-        if cap.len() > 256 {
-            return Err(crate::identity::IdentityError::InvalidInput {
-                reason: "each capability string must not exceed 256 characters".to_string(),
-            });
-        }
-    }
-    Ok(())
-}
 
 use crate::identity::magic_link::{
     self, PasswordLinkPurpose, StoredPasswordReset, MAGIC_LINK_EXPIRY_MICROS,
     PASSWORD_RESET_EXPIRY_MICROS, SET_PASSWORD_EXPIRY_MICROS,
 };
 
-pub(crate) fn validate_claim_payload(
-    target: ClaimTarget,
-    roles: &[String],
-    groups: &[String],
-    permissions: &[String],
-) -> Result<(), IdentityError> {
-    const MAX_PERMISSIONS: usize = 100;
-    const MAX_ROLES: usize = 50;
-    const MAX_GROUPS: usize = 50;
-    const MAX_CLAIM_BYTES: usize = 8192;
-
-    let target_prefix = match target {
-        ClaimTarget::AccessToken => "access_token",
-        ClaimTarget::IdToken => "id_token",
-        ClaimTarget::UserInfo => "userinfo",
-    };
-
-    if permissions.len() > MAX_PERMISSIONS {
-        return Err(IdentityError::TokenTooLarge {
-            limit: format!("{target_prefix}_permissions_per_token"),
-            limit_value: MAX_PERMISSIONS,
-            actual: permissions.len(),
-        });
-    }
-    if roles.len() > MAX_ROLES {
-        return Err(IdentityError::TokenTooLarge {
-            limit: format!("{target_prefix}_roles_per_token"),
-            limit_value: MAX_ROLES,
-            actual: roles.len(),
-        });
-    }
-    if groups.len() > MAX_GROUPS {
-        return Err(IdentityError::TokenTooLarge {
-            limit: format!("{target_prefix}_groups_per_token"),
-            limit_value: MAX_GROUPS,
-            actual: groups.len(),
-        });
-    }
-
-    let payload = ClaimPayloadSize {
-        roles,
-        groups,
-        permissions,
-    };
-    let bytes = serde_json::to_vec(&payload).map_err(|e| IdentityError::Internal {
-        reason: format!("token size serialization failed: {e}"),
-    })?;
-    if bytes.len() > MAX_CLAIM_BYTES {
-        return Err(IdentityError::TokenTooLarge {
-            limit: format!("{target_prefix}_claims_bytes_per_token"),
-            limit_value: MAX_CLAIM_BYTES,
-            actual: bytes.len(),
-        });
-    }
-
-    Ok(())
-}
-
-const EMAIL_VERIFY_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
-
-const EMAIL_RESERVED_MICROS: i64 = 90 * 24 * 60 * 60 * 1_000_000;
-
-const EMAIL_CHANGE_TOKEN_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
-
-const PROMPT_NONE_WINDOW_MICROS: i64 = 60 * 60 * 1_000_000;
-
-const PROMPT_NONE_MAX_PROBES: u32 = 50;
-
-const SESSION_PAGE_WALK_MAX: usize = 2_000;
-
-#[derive(Default)]
-struct CreatedIndexWalk {
-    sessions: Vec<Session>,
-    first_walked: Option<SessionId>,
-    last_walked: Option<SessionId>,
-    more: bool,
-}
-
-const CLOCK_SKEW_SECS: i64 = 60;
-
-const CLIENT_TOKEN_CUTOFF_PREFIX: &str = "client-cutoff:";
-
-const AUDIENCE_TOKEN_CUTOFF_PREFIX: &str = "aud-cutoff:";
-
-const AUDIENCE_CUTOFF_HASH_HEX_LEN: usize = 32;
-
-fn audience_cutoff_hash_hex(aud: &str, out: &mut [u8; AUDIENCE_CUTOFF_HASH_HEX_LEN]) {
-    use sha2::Digest as _;
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = sha2::Sha256::digest(aud.as_bytes());
-    let (pairs, _) = out.as_chunks_mut::<2>();
-    for (pair, byte) in pairs.iter_mut().zip(digest.iter()) {
-        pair[0] = HEX[usize::from(byte >> 4)];
-        pair[1] = HEX[usize::from(byte & 0x0f)];
-    }
-}
-
-const EPOCH_SYNC_INTERVAL_MICROS: i64 = 200_000;
-
-const REALM_EPOCH_WINDOWS: usize = 1024;
-
-fn realm_epoch_window(realm_id: &RealmId) -> usize {
-    let (hi, lo) = realm_id.as_uuid().as_u64_pair();
-    #[allow(clippy::cast_possible_truncation)]
-    let hash = (hi ^ lo) as usize;
-    hash & (REALM_EPOCH_WINDOWS - 1)
-}
-
-const SESSION_CACHE_MAX: usize = 4096;
-
-const IMPORT_PIPELINE_DEPTH: usize = 64;
-
-const RESTORE_PIPELINE_DEPTH: usize = WRITE_PIPELINE_DEPTH;
-
-type ImportRows = Vec<(Vec<u8>, Vec<u8>)>;
-
-enum ImportSlot {
-    Done(Result<User, IdentityError>),
-    Pending(User, crate::audit::AuditPendingWrite),
-}
-
-impl ImportSlot {
-    fn leads_commit(&self) -> bool {
-        matches!(self, Self::Pending(_, pending) if pending.handle.leads_commit())
-    }
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct StoredEmailVerification {
-    user_id: String,
-    created_at_micros: i64,
-    used: bool,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct StoredEmailReservation {
-    reserved_at_micros: i64,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct StoredSlugReservation {
-    slug: String,
-    expires_at_micros: i64,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct StoredEmailChangeToken {
-    user_id: String,
-    new_email: String,
-    old_email: String,
-    created_at_micros: i64,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct StoredPromptNoneTracker {
-    count: u32,
-    window_start_micros: i64,
-}
-
 use crate::identity::oidc::{
-    OAuthClient, OidcConfig, OidcDiscoveryDocument, RefreshBindContext, StoredGrantFamily,
+    OAuthClient, OidcDiscoveryDocument, RefreshBindContext, StoredGrantFamily,
 };
-use crate::identity::tokens::{self, Audience, SigningKey, TokenClaims, TokenConfig, TokenPair};
+use crate::identity::tokens::{self, Audience, SigningKey, TokenClaims, TokenPair};
 use crate::identity::totp::{self, StoredMfaState};
 use crate::identity::types::{
     Agent, AgentOwner, AgentStatus, ConsentKey, CreateOrganizationRequest, CreateUserRequest,
@@ -270,410 +45,91 @@ use crate::identity::webauthn::{
 };
 use crate::identity::IdentityEngine;
 use crate::rbac::registry::{classify_scope_string, ScopeKind};
-use crate::storage::write_pipeline::WRITE_PIPELINE_DEPTH;
 use crate::storage::StorageEngine;
 
 pub(super) mod aat;
+mod account_email;
 mod advisory_lock;
+mod agents;
 pub(super) mod approval;
+mod audit_emit;
 mod audit_metadata;
 mod audit_record;
+mod bulk_import;
 pub(crate) mod client_jwks;
+mod config;
 mod consent;
 mod control;
 pub(super) mod cross_realm;
+mod encoding;
+mod epochs;
 mod grant_family_revocation;
 mod id_token_keys;
 mod identity_engine;
+mod lock_keys;
+mod mfa;
 mod mfa_single_use;
 pub(super) mod oauth;
 mod operator_token;
 mod orphan_audit;
+mod passkeys;
+mod prompt_none;
+mod rate_limit;
 mod realm_cascade;
+mod realms;
 mod refresh_commit;
 mod restore_records;
 mod retired_keys;
+mod saml;
 mod scim_paging;
 mod scope_grant;
 mod search_merge;
+mod sessions;
 mod sharded_cache;
+mod signing_keys;
 mod single_use;
 pub(super) mod spiffe;
 mod start_up_window;
+mod state;
+mod token_claims;
+mod token_validation;
 pub(super) mod txn;
 mod user_search;
 mod user_walk;
+
+use account_email::{
+    StoredEmailChangeToken, StoredEmailReservation, StoredEmailVerification,
+    EMAIL_CHANGE_TOKEN_EXPIRY_MICROS, EMAIL_RESERVED_MICROS, EMAIL_VERIFY_EXPIRY_MICROS,
+};
+use agents::validate_agent_capabilities;
+use bulk_import::{ImportRows, ImportSlot, IMPORT_PIPELINE_DEPTH, RESTORE_PIPELINE_DEPTH};
+pub use config::{IdentityConfig, RateLimitConfig, SessionConfig, TokenIssuanceContext};
+use encoding::{hex_encode, StackKeyBuf};
+use epochs::REALM_EPOCH_WINDOWS;
+use mfa::HeldSecondFactors;
+use passkeys::ClientDataChallenge;
+use prompt_none::{StoredPromptNoneTracker, PROMPT_NONE_MAX_PROBES, PROMPT_NONE_WINDOW_MICROS};
+use rate_limit::{
+    failure_count_is_forgotten, forget_failure_counts, parse_blob, prune_rate_tracker,
+    remaining_lockout, AttemptTracker, PasswordResetWatermark, RateTrackerBlob,
+    RateTrackerLastFailure,
+};
+use realms::StoredSlugReservation;
+pub(crate) use saml::SamlStoredKey;
+use sessions::{CreatedIndexWalk, SESSION_CACHE_MAX, SESSION_PAGE_WALK_MAX};
+use signing_keys::RetiringSigningKey;
+pub use state::EmbeddedIdentityEngine;
+pub(crate) use token_claims::validate_claim_payload;
+use token_validation::{
+    audience_cutoff_hash_hex, AUDIENCE_CUTOFF_HASH_HEX_LEN, AUDIENCE_TOKEN_CUTOFF_PREFIX,
+    CLIENT_TOKEN_CUTOFF_PREFIX, CLOCK_SKEW_SECS,
+};
 
 pub use start_up_window::StartUpWindow;
 
 use audit_record::AuditGap;
 use retired_keys::KeyFamily;
 use sharded_cache::ShardedEpochMap;
-
-#[derive(Clone, Debug, Default)]
-pub struct TokenIssuanceContext {
-    pub client_id: Option<crate::core::ClientId>,
-    pub granted_scopes: BTreeSet<String>,
-    pub oid: Option<String>,
-    pub resource: Option<crate::core::Uri>,
-    pub dpop_jkt: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct RateLimitConfig {
-    pub max_failed_attempts: u32,
-    pub lockout_duration_micros: i64,
-    pub ip_max_attempts: u32,
-    pub ip_window_micros: i64,
-}
-
-impl Default for RateLimitConfig {
-    fn default() -> Self {
-        Self {
-            max_failed_attempts: 5,
-            lockout_duration_micros: 5 * 60 * 1_000_000,
-            ip_max_attempts: 10,
-            ip_window_micros: 60 * 1_000_000,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct SessionConfig {
-    pub ttl_micros: i64,
-}
-
-impl Default for SessionConfig {
-    fn default() -> Self {
-        Self {
-            ttl_micros: 24 * 60 * 60 * 1_000_000,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct IdentityConfig {
-    pub default_status: UserStatus,
-    pub credential: CredentialConfig,
-    pub session: SessionConfig,
-    pub token: TokenConfig,
-    pub oidc: OidcConfig,
-    pub rate_limit: RateLimitConfig,
-    pub cleanup: crate::identity::cleanup::CleanupConfig,
-    pub cascade_chunk_size: usize,
-    pub cascade_background_threshold: usize,
-    pub reserved_slugs: Vec<String>,
-    pub slug_cooldown_secs: u64,
-    pub key_encryption_key: Option<crate::identity::key_encryption::StorageKek>,
-    pub max_act_chain_depth: u8,
-}
-
-impl Default for IdentityConfig {
-    fn default() -> Self {
-        Self {
-            default_status: UserStatus::Active,
-            credential: CredentialConfig::default(),
-            session: SessionConfig::default(),
-            token: TokenConfig::default(),
-            oidc: OidcConfig::default(),
-            rate_limit: RateLimitConfig::default(),
-            cleanup: crate::identity::cleanup::CleanupConfig::default(),
-            cascade_chunk_size: 200,
-            cascade_background_threshold: 1_000,
-            reserved_slugs: Vec::new(),
-            slug_cooldown_secs: 30 * 86_400,
-            key_encryption_key: None,
-            max_act_chain_depth: 3,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct HeldSecondFactors {
-    totp: bool,
-    email_otp: bool,
-    webauthn: bool,
-}
-
-impl HeldSecondFactors {
-    fn any(self) -> bool {
-        self.totp || self.email_otp || self.webauthn
-    }
-
-    fn any_besides_webauthn(self) -> bool {
-        self.totp || self.email_otp
-    }
-
-    fn any_besides_email_otp(self) -> bool {
-        self.totp || self.webauthn
-    }
-}
-
-#[derive(Debug, Clone)]
-struct AttemptTracker {
-    failed_count: u32,
-    last_failure_micros: i64,
-}
-
-fn remaining_lockout(
-    tracker: &AttemptTracker,
-    max_attempts: u32,
-    lockout_micros: i64,
-    now_micros: i64,
-) -> Option<std::time::Duration> {
-    if tracker.failed_count < max_attempts {
-        return None;
-    }
-    let left =
-        lockout_micros.saturating_sub(now_micros.saturating_sub(tracker.last_failure_micros));
-    u64::try_from(left)
-        .ok()
-        .filter(|&micros| micros > 0)
-        .map(std::time::Duration::from_micros)
-}
-
-const FAILURE_MEMORY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
-
-#[derive(Serialize, Deserialize)]
-struct RateTrackerBlob {
-    failed_count: u64,
-    last_failure_micros: i64,
-}
-
-#[derive(Deserialize)]
-struct RateTrackerLastFailure {
-    last_failure_micros: i64,
-}
-
-#[derive(Serialize, Deserialize)]
-struct PasswordResetWatermark {
-    #[serde(default)]
-    at_micros: i64,
-}
-
-#[derive(Serialize)]
-struct ClaimPayloadSize<'a> {
-    roles: &'a [String],
-    groups: &'a [String],
-    permissions: &'a [String],
-}
-
-#[derive(Deserialize)]
-struct ClientDataChallenge {
-    #[serde(default)]
-    challenge: Option<String>,
-}
-
-fn parse_blob(value: &[u8]) -> Option<(u32, i64)> {
-    let blob = serde_json::from_slice::<RateTrackerBlob>(value).ok()?;
-    Some((blob.failed_count as u32, blob.last_failure_micros))
-}
-
-fn failure_count_is_forgotten(
-    tracker: &AttemptTracker,
-    max_attempts: u32,
-    now_micros: i64,
-) -> bool {
-    tracker.failed_count < max_attempts
-        && now_micros.saturating_sub(tracker.last_failure_micros) >= FAILURE_MEMORY_MICROS
-}
-
-fn forget_failure_counts(
-    map: &mut HashMap<String, AttemptTracker>,
-    prefix: &str,
-    max_attempts: u32,
-    now_micros: i64,
-) -> u64 {
-    let before = map.len() as u64;
-    map.retain(|key, t| {
-        !(key.starts_with(prefix) && failure_count_is_forgotten(t, max_attempts, now_micros))
-    });
-    before.saturating_sub(map.len() as u64)
-}
-
-fn prune_rate_tracker(map: &mut HashMap<String, AttemptTracker>, cutoff_micros: i64) -> u64 {
-    let before = map.len() as u64;
-    map.retain(|_, t| t.last_failure_micros >= cutoff_micros);
-    before.saturating_sub(map.len() as u64)
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct SamlStoredKey {
-    pub(crate) pkcs8: Vec<u8>,
-    pub(crate) cert: Vec<u8>,
-}
-
-#[derive(Clone)]
-struct RetiringSigningKey {
-    deadline_secs: u64,
-    key: Arc<SigningKey>,
-}
-
-pub struct EmbeddedIdentityEngine {
-    storage: Arc<dyn StorageEngine>,
-    clock: Arc<dyn Clock>,
-    config: IdentityConfig,
-    rbac: Arc<dyn crate::rbac::RbacEngine>,
-    audit: Arc<dyn AuditEngine>,
-    dummy_hash: String,
-    dummy_hashes: Mutex<std::collections::HashMap<RealmId, String>>,
-    orphan_audit: orphan_audit::OrphanAuditLimiter,
-    scim_page_memo: scim_paging::PositionMemo,
-    signing_key: Arc<SigningKey>,
-    realm_signing_keys: Arc<ShardedEpochMap<RealmId, Arc<SigningKey>>>,
-    realm_retiring_keys: Arc<ShardedEpochMap<RealmId, Arc<Vec<RetiringSigningKey>>>>,
-    realm_id_token_rsa_keys: Arc<ShardedEpochMap<RealmId, Arc<tokens::RsaIdTokenSigningKey>>>,
-    realm_id_token_rsa_retiring_keys:
-        Arc<ShardedEpochMap<RealmId, Arc<Vec<id_token_keys::RetiringRsaIdTokenKey>>>>,
-    realm_key_epoch: Arc<ShardedEpochMap<RealmId, u64>>,
-    control: Arc<control::ControlPlane>,
-    control_worker: Vec<std::thread::JoinHandle<()>>,
-    epoch_sync_after: AtomicI64,
-    realm_epoch_due: Box<[AtomicI64]>,
-    realm_status_cache: Arc<EpochCell<HashMap<RealmId, RealmStatus>>>,
-    // INVARIANT: guard is always released inside a scoped block before any I/O or storage call.
-    realm_saml_keys: Mutex<HashMap<String, Arc<crate::identity::tokens::RsaSigningKey>>>,
-    // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    attempt_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    mfa_attempt_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    // INVARIANT: guard released before method returns; no .await in scope.
-    mfa_dek_cache: Mutex<HashMap<RealmId, [u8; 32]>>,
-    // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    magic_link_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    password_reset_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    registration_email_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    registration_ip_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    ip_login_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    webauthn_challenges: WebAuthnChallengeStore,
-    // INVARIANT: inner (per-user) guard held only across the sync count-check + create window; no .await in scope.
-    session_limit_locks: advisory_lock::AdvisoryLockMap,
-    // INVARIANT: inner (per-realm) guard held only across the sync JTI check-and-consume window; no .await in scope.
-    jti_locks: advisory_lock::AdvisoryLockMap,
-    token_redemption_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    // INVARIANT: outer guard released in scoped block before inner per-request lock is acquired.
-    // INVARIANT: inner (per-request) guard held only across the sync read-check-mint-write window; no .await in scope.
-    approval_locks: advisory_lock::AdvisoryLockMap,
-    // INVARIANT: outer guard released in scoped block before inner per-txn lock is acquired.
-    // INVARIANT: inner (per-txn) guard held only across the sync guard-read + sign + guard-write; no .await in scope.
-    txn_locks: advisory_lock::AdvisoryLockMap,
-    // INVARIANT: guard held for the entire sync realm lifecycle operation; released when the method returns.
-    realm_ops_lock: Mutex<()>,
-    // INVARIANT: guard held for the entire sync org write operation; released when the method returns.
-    org_write_lock: Mutex<()>,
-    search_merge_lock: Mutex<std::collections::HashMap<RealmId, Vec<u8>>>,
-    hibp: Arc<crate::identity::hibp::HibpClient>,
-    pre_token_client: Arc<crate::identity::pre_token_webhook::PreTokenWebhookClient>,
-    approval_client: Arc<crate::identity::approval_notifier::ApprovalWebhookClient>,
-    sv_store: Arc<SessionVersionStore>,
-    session_cache: Arc<control::SessionCache>,
-    session_cache_gen: Arc<AtomicU64>,
-    token_claims_cache: Arc<control::ClaimsCache>,
-    token_claims_cache_gen: Arc<AtomicU64>,
-    // INVARIANT: guard released before any I/O or storage call.
-    dpop_nonce_cache: Mutex<HashMap<RealmId, [u8; 32]>>,
-    blocked_dpop_jkt_cache: Arc<ShardedEpochMap<String, ()>>,
-    revoked_jti_cache: Arc<ShardedEpochMap<String, i64>>,
-    // INVARIANT: guard released before method returns; no .await in scope.
-    agent_rate_monitor: crate::abuse::agent_monitor::AgentRateMonitor,
-    // INVARIANT: outer guard released in scoped block before inner per-code lock is acquired.
-    // INVARIANT: inner (per-code) guard held only across the sync load + validate + delete window; no .await in scope.
-    code_exchange_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    session_row_locks: advisory_lock::AdvisoryLockMap,
-    // INVARIANT: inner (per-family) guard held only across the sync rotation window; no .await in scope.
-    grant_family_locks: advisory_lock::AdvisoryLockMap,
-    // INVARIANT: outer guard released inside otp_redemption_lock() before returning the inner Arc.
-    // INVARIANT: inner (per-code) guard held only across the sync verify window; no .await in scope.
-    otp_redemption_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-}
-
-impl std::fmt::Debug for EmbeddedIdentityEngine {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EmbeddedIdentityEngine")
-            .field("config", &self.config)
-            .finish_non_exhaustive()
-    }
-}
-
-impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
-    fn on_replicated_put(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) {
-        self.rbac.on_replicated_row(realm_id, key);
-        self.audit.on_replicated_row(realm_id, key);
-        if keys::is_system_realm(realm_id) && key == keys::encode_control_epoch().as_slice() {
-            match crate::storage::decode_u64_counter(Some(value)) {
-                Ok(epoch) => self.control.signal(epoch),
-                Err(err) => tracing::warn!(error = %err, "replicated control epoch is corrupted"),
-            }
-            return;
-        }
-        if keys::is_system_realm(realm_id) {
-            if let Some(rotated) = keys::parse_realm_key_epoch_realm(key) {
-                if let Ok(epoch) = <[u8; 8]>::try_from(value).map(u64::from_le_bytes) {
-                    self.observe_realm_key_epoch(&rotated, epoch);
-                }
-                return;
-            }
-        }
-        let prefix = keys::revoked_jti_scan_prefix();
-        if let Some(jti_bytes) = key.strip_prefix(prefix.as_slice()) {
-            let jti = String::from_utf8_lossy(jti_bytes);
-            self.control.apply(
-                Some(control::ControlOp::RevokeJti {
-                    key: control::revoked_jti_cache_key(realm_id, &jti),
-                    exp: control::decode_revoked_jti_expiry(value),
-                }),
-                None,
-            );
-        }
-    }
-
-    fn on_replicated_delete(&self, realm_id: &RealmId, key: &[u8]) {
-        self.rbac.on_replicated_row(realm_id, key);
-        self.audit.on_replicated_row(realm_id, key);
-        let prefix = keys::revoked_jti_scan_prefix();
-        if let Some(jti_bytes) = key.strip_prefix(prefix.as_slice()) {
-            let jti = String::from_utf8_lossy(jti_bytes);
-            self.control.apply(
-                Some(control::ControlOp::ForgetJti {
-                    key: control::revoked_jti_cache_key(realm_id, &jti),
-                }),
-                None,
-            );
-        }
-    }
-
-    fn on_leadership_acquired(&self) {
-        self.control.on_leadership_acquired();
-    }
-
-    fn on_replicated_reset(
-        &self,
-        store: &dyn StorageEngine,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        self.rbac.on_replicated_snapshot();
-        self.audit.on_replicated_snapshot();
-        self.control.reload_after_reset(store).map_err(|e| {
-            tracing::error!(
-                error = %e,
-                "failed to rebuild the control caches after snapshot install"
-            );
-            Box::new(e) as Box<dyn std::error::Error + Send + Sync>
-        })
-    }
-}
-
-impl Drop for EmbeddedIdentityEngine {
-    fn drop(&mut self) {
-        self.control.shutdown();
-        for worker in std::mem::take(&mut self.control_worker) {
-            let _ = worker.join();
-        }
-    }
-}
 
 impl EmbeddedIdentityEngine {
     fn claim_profile_overrides(
@@ -4088,158 +3544,6 @@ impl EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    fn bump_control_epoch(&self) {
-        self.publish_control(None);
-    }
-
-    fn publish_control(&self, op: Option<control::ControlOp>) {
-        let _in_flight = self.control.begin_local_bump();
-        let epoch = self.persist_control_epoch_bump();
-        self.control.apply(op, epoch);
-        if epoch.is_none() {
-            self.control.owe_bump();
-        }
-    }
-
-    fn persist_control_epoch_bump(&self) -> Option<u64> {
-        let sys_realm = keys::system_realm_id();
-        let key = keys::encode_control_epoch();
-        match self.storage.increment_u64(&sys_realm, &key) {
-            Ok(next) => Some(next),
-            Err(err) => {
-                crate::metrics::metrics()
-                    .control_epoch_bump_failures_total
-                    .inc();
-                tracing::error!(
-                    error = %err,
-                    "could not persist the control epoch bump: other nodes will not reload \
-                     for this control until the retried bump succeeds \
-                     (hearth_control_epoch_bumps_owed)"
-                );
-                None
-            }
-        }
-    }
-
-    fn sync_epochs_debounced(&self, realm_id: &RealmId) {
-        let now = self.clock.now().as_micros();
-        if Self::claim_window(&self.epoch_sync_after, now) {
-            self.sync_control_epoch();
-        }
-        if self.claim_realm_window(realm_id, now) {
-            self.sync_realm_key_epoch(realm_id);
-        }
-    }
-
-    fn claim_window(due_at: &AtomicI64, now: i64) -> bool {
-        let due = due_at.load(Ordering::Acquire);
-        now >= due
-            && due_at
-                .compare_exchange(
-                    due,
-                    now.saturating_add(EPOCH_SYNC_INTERVAL_MICROS),
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_ok()
-    }
-
-    fn claim_realm_window(&self, realm_id: &RealmId, now: i64) -> bool {
-        Self::claim_window(&self.realm_epoch_due[realm_epoch_window(realm_id)], now)
-    }
-
-    fn sync_control_epoch(&self) {
-        let sys_realm = keys::system_realm_id();
-        let key = keys::encode_control_epoch();
-        match self.storage.get(&sys_realm, &key) {
-            Ok(raw) => match crate::storage::decode_u64_counter(raw.as_deref()) {
-                Ok(persisted) => self.control.signal(persisted),
-                Err(err) => tracing::warn!(error = %err, "the control epoch row is corrupted"),
-            },
-            Err(err) => tracing::warn!(error = %err, "could not read the control epoch"),
-        }
-    }
-
-    fn read_persisted_key_epoch(&self, realm_id: &RealmId) -> u64 {
-        let sys_realm = keys::system_realm_id();
-        let epoch_key = keys::encode_realm_key_epoch(realm_id);
-        match self.storage.get(&sys_realm, &epoch_key) {
-            Ok(Some(bytes)) => <[u8; 8]>::try_from(bytes.as_slice())
-                .map(u64::from_le_bytes)
-                .unwrap_or(0),
-            Ok(None) => 0,
-            Err(err) => {
-                tracing::warn!(
-                    realm = %realm_id.as_uuid(),
-                    error = %err,
-                    "could not read the realm signing-key epoch; \
-                     keeping the cached key for this call"
-                );
-                self.realm_key_epoch.get(realm_id).unwrap_or(0)
-            }
-        }
-    }
-
-    fn sync_realm_key_epoch(&self, realm_id: &RealmId) {
-        let persisted = self.read_persisted_key_epoch(realm_id);
-        self.observe_realm_key_epoch(realm_id, persisted);
-    }
-
-    fn observe_realm_key_epoch(&self, realm_id: &RealmId, persisted: u64) {
-        let local = self.realm_key_epoch.get(realm_id).unwrap_or(0);
-        if persisted <= local {
-            return;
-        }
-        self.realm_key_epoch.insert(realm_id.clone(), persisted);
-        self.realm_signing_keys.remove(realm_id);
-        self.realm_retiring_keys.remove(realm_id);
-        self.realm_id_token_rsa_keys.remove(realm_id);
-        self.realm_id_token_rsa_retiring_keys.remove(realm_id);
-        self.flush_token_claims_cache();
-        tracing::info!(
-            realm = %realm_id.as_uuid(),
-            epoch = persisted,
-            "signing key rotated on another node; local key caches invalidated"
-        );
-    }
-
-    fn get_or_load_realm_signing_key(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<Arc<SigningKey>, IdentityError> {
-        if let Some(key) = self.realm_signing_keys.get(realm_id) {
-            return Ok(key);
-        }
-
-        let epoch_before = self.realm_key_epoch.get(realm_id).unwrap_or(0);
-
-        let sys_realm = keys::system_realm_id();
-        let key_storage_key = keys::encode_realm_signing_key(realm_id);
-        let raw = self
-            .storage
-            .get(&sys_realm, &key_storage_key)
-            .map_err(Self::storage_err)?
-            .ok_or(IdentityError::RealmNotFound)?;
-        let kek = self
-            .config
-            .key_encryption_key
-            .as_ref()
-            .map(|k| k.as_bytes());
-        let key_bytes = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)?;
-
-        let signing_key = Arc::new(SigningKey::from_pkcs8(&key_bytes)?);
-
-        self.realm_signing_keys
-            .insert(realm_id.clone(), Arc::clone(&signing_key));
-        if self.realm_key_epoch.get(realm_id).unwrap_or(0) != epoch_before {
-            self.realm_signing_keys.remove(realm_id);
-        }
-
-        Ok(signing_key)
-    }
-}
-
-impl EmbeddedIdentityEngine {
     fn bulk_revoke_sessions(&self, realm_id: &RealmId) {
         let mut after: Option<Vec<u8>> = None;
         loop {
@@ -4667,123 +3971,6 @@ impl EmbeddedIdentityEngine {
         }
         let heap_key = format!("{}:{}", realm_id.as_uuid(), jti);
         self.revoked_jti_cache.contains_key(heap_key.as_str())
-    }
-
-    fn emit_login_failed_audit(&self, realm_id: &RealmId, user_id: &UserId, attempt_count: u32) {
-        let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
-        let user_id_str = user_id.as_uuid().to_string();
-
-        let failed_ctx = AuditContext {
-            actor: Actor::Anonymous,
-            metadata: Some(AuditMetadata::of(&audit_metadata::LoginAttempts {
-                attempt_count,
-            })),
-        };
-        self.record_audit(
-            realm_id,
-            Some(&failed_ctx),
-            AuditAction::LoginFailed,
-            "credential",
-            &user_id_str,
-        )
-        .unwrap_or_else(AuditGap::already_failing);
-
-        if attempt_count >= max_attempts {
-            let locked_ctx = AuditContext {
-                actor: Actor::Anonymous,
-                metadata: Some(AuditMetadata::of(&audit_metadata::LoginLockout {
-                    attempt_count,
-                    lockout_duration_micros: lockout_micros,
-                })),
-            };
-            self.record_audit(
-                realm_id,
-                Some(&locked_ctx),
-                AuditAction::LoginLocked,
-                "credential",
-                &user_id_str,
-            )
-            .unwrap_or_else(AuditGap::already_failing);
-        }
-    }
-
-    fn emit_mfa_failed_audit(&self, realm_id: &RealmId, user_id: &UserId, factor: &str) {
-        let ctx = AuditContext {
-            actor: Actor::User(user_id.clone()),
-            metadata: Some(AuditMetadata::of(&audit_metadata::MfaFailure {
-                stage: "mfa",
-                factor,
-            })),
-        };
-        self.record_audit(
-            realm_id,
-            Some(&ctx),
-            AuditAction::LoginFailed,
-            "credential",
-            &user_id.as_uuid().to_string(),
-        )
-        .unwrap_or_else(AuditGap::already_failing);
-    }
-
-    fn jwt_bearer_jti_lock(&self, realm_id: &RealmId) -> advisory_lock::AdvisoryLock<'_> {
-        advisory_lock::AdvisoryLock::acquire(&self.jti_locks, &realm_id.as_uuid().to_string())
-    }
-
-    fn token_redemption_lock(&self, token_hash: &str) -> advisory_lock::AdvisoryLock<'_> {
-        advisory_lock::AdvisoryLock::acquire(&self.token_redemption_locks, token_hash)
-    }
-
-    fn code_exchange_lock(&self, code_hash: &str) -> advisory_lock::AdvisoryLock<'_> {
-        advisory_lock::AdvisoryLock::acquire(&self.code_exchange_locks, code_hash)
-    }
-
-    fn session_row_lock(
-        &self,
-        realm_id: &RealmId,
-        session_id: &SessionId,
-    ) -> advisory_lock::AdvisoryLock<'_> {
-        let key = format!("{}:{}", realm_id.as_uuid(), session_id.as_uuid());
-        advisory_lock::AdvisoryLock::acquire(&self.session_row_locks, &key)
-    }
-
-    fn grant_family_lock(&self, realm_id: &RealmId, fid: &str) -> advisory_lock::AdvisoryLock<'_> {
-        let key = format!("{}:{}", realm_id.as_uuid(), fid);
-        advisory_lock::AdvisoryLock::acquire(&self.grant_family_locks, &key)
-    }
-
-    fn mfa_state_lock_key(realm_id: &RealmId, user_id: &UserId) -> String {
-        format!("mfa-state:{}:{}", realm_id.as_uuid(), user_id.as_uuid())
-    }
-
-    fn pending_otp_lock_key(realm_id: &RealmId, channel: &str, nonce: &str) -> String {
-        format!("otp:{}:{channel}:{nonce}", realm_id.as_uuid())
-    }
-
-    fn otp_redemption_lock(&self, key: &str) -> Arc<Mutex<()>> {
-        let mut map = self
-            .otp_redemption_locks
-            .lock()
-            .expect("otp_redemption_locks poisoned");
-        if map.len() > Self::OTP_LOCK_MAP_PRUNE_THRESHOLD {
-            map.retain(|_, lock| Arc::strong_count(lock) > 1);
-        }
-        Arc::clone(
-            map.entry(key.to_string())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
-    }
-
-    fn approval_request_lock(&self, request_id: &str) -> advisory_lock::AdvisoryLock<'_> {
-        advisory_lock::AdvisoryLock::acquire(&self.approval_locks, request_id)
-    }
-
-    fn txn_advisory_lock(
-        &self,
-        realm_id: &RealmId,
-        txn_id: &str,
-    ) -> advisory_lock::AdvisoryLock<'_> {
-        let key = format!("{}:{}", realm_id.as_uuid(), txn_id);
-        advisory_lock::AdvisoryLock::acquire(&self.txn_locks, &key)
     }
 
     fn check_and_consume_jwt_bearer_jti(
