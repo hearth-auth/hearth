@@ -2,6 +2,7 @@ use crate::cluster::{SigningKeyCheck, SigningKeyProbe};
 use crate::identity::key_encryption::{unwrap_key_strict, StorageKek};
 use crate::identity::keys;
 use crate::identity::tokens::SigningKey;
+use crate::identity::IdentityError;
 use crate::storage::StorageEngine;
 
 pub struct GlobalSigningKeyProbe {
@@ -38,7 +39,10 @@ impl SigningKeyProbe for GlobalSigningKeyProbe {
             }
         };
         let kek = self.kek.as_ref().map(StorageKek::as_bytes);
-        match unwrap_key_strict(&raw, kek).and_then(|pkcs8| SigningKey::from_pkcs8(&pkcs8)) {
+        match unwrap_key_strict(&raw, kek)
+            .map_err(IdentityError::from)
+            .and_then(|pkcs8| SigningKey::from_pkcs8(&pkcs8))
+        {
             Ok(_) => SigningKeyCheck::Unwrapped,
             Err(e) => {
                 tracing::warn!(

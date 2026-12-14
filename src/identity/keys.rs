@@ -1,3 +1,4 @@
+pub(crate) use crate::core::encode_realm_id;
 use crate::core::{
     AgentCredentialId, AgentId, ClientId, IdpId, InvitationId, OrganizationId, RealmId,
     ResourceServerId, SessionId, UserId, WebhookId,
@@ -20,8 +21,6 @@ const CREDENTIAL_HISTORY_PREFIX: &str = "cred:history:";
 const OAUTH_CLIENT_PREFIX: &str = "oauth:client:";
 
 const OAUTH_CODE_PREFIX: &str = "oauth:code:";
-
-const REALM_ID_PREFIX: &str = "realm:id:";
 
 const REALM_KEY_PREFIX: &str = "realm:key:";
 
@@ -319,7 +318,7 @@ pub(crate) fn oauth_code_scan_prefix() -> Vec<u8> {
 }
 
 pub(crate) fn system_realm_id() -> RealmId {
-    RealmId::new(uuid::Uuid::nil())
+    RealmId::system()
 }
 
 pub(crate) const SYSTEM_REALM_NAME: &str = "system";
@@ -328,13 +327,9 @@ pub(crate) fn is_system_realm(realm_id: &RealmId) -> bool {
     *realm_id == system_realm_id()
 }
 
-pub(crate) fn encode_realm_id(realm_id: &RealmId) -> Vec<u8> {
-    format!("{REALM_ID_PREFIX}{}", realm_id.as_uuid()).into_bytes()
-}
-
 #[allow(dead_code)]
 pub(crate) fn realm_id_scan_prefix() -> Vec<u8> {
-    REALM_ID_PREFIX.as_bytes().to_vec()
+    crate::core::REALM_ID_PREFIX.as_bytes().to_vec()
 }
 
 pub(crate) fn encode_realm_name(name: &str) -> Vec<u8> {

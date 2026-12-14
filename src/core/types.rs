@@ -54,6 +54,13 @@ macro_rules! define_id_type {
 
 define_id_type!(RealmId, "realm_");
 
+impl RealmId {
+    #[must_use]
+    pub fn system() -> Self {
+        Self(Uuid::nil())
+    }
+}
+
 define_id_type!(UserId, "user_");
 
 define_id_type!(SessionId, "session_");

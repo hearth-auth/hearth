@@ -8,6 +8,7 @@ pub mod error;
 pub mod format;
 pub mod fs;
 mod heap;
+pub mod kek;
 mod key_count;
 mod key_merge;
 #[allow(dead_code)]
