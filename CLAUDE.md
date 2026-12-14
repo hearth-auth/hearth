@@ -167,6 +167,7 @@ Avoid false-confidence anti-patterns (vacuous `is_ok()`/`is_err()` asserts, zero
 - `clippy::unwrap_used` is **denied**. `unwrap()` permitted ONLY with `#[allow(clippy::unwrap_used)]` + `// INVARIANT:` comment. `expect()` only in tests and startup.
 - `rustfmt` with `rustfmt.toml` (max_width=100, edition=2021).
 - **No comments, doc comments included** (#1017). `make structure-check` enforces this in the paths listed in `structure/comments.paths`. Only a plain `// SAFETY:` or `// INVARIANT:` comment may stay. No `#[doc = ...]` attributes either.
+- A file under `src/` holds at most 1,500 lines, tests included (`make structure-check`). Split a larger one by topic into sibling files. `structure/file-size.baseline` lists the older oversized files with their ceilings: never raise a ceiling or add a line; lower or delete it when the file shrinks.
 - **No `println!`, `eprintln!`, or `log` crate.** Use `tracing` only.
 - Hot path MUST NOT log at `info` or above in steady state.
 - MUST NOT log passwords, tokens, keys, or PII.

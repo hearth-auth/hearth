@@ -2,6 +2,7 @@ mod blocking;
 mod comments;
 mod json_values;
 mod layers;
+mod sizes;
 mod spawns;
 
 use std::fs;
@@ -21,7 +22,8 @@ const USAGE: &str = "usage:
   cargo run -q -p xtask -- spawns check
   cargo run -q -p xtask -- blocking check
   cargo run -q -p xtask -- layers check
-  cargo run -q -p xtask -- json check";
+  cargo run -q -p xtask -- json check
+  cargo run -q -p xtask -- sizes check";
 
 const GUIDANCE: &str =
     "Hearth bans comments, doc comments included (https://github.com/hearth-auth/hearth/issues/1017).
@@ -83,6 +85,17 @@ Only the files listed in structure/json-value.owners may hold untyped JSON; add 
 reviewed change.
 Not checked: #[cfg(test)] items and test modules, tests/, and paths not listed.";
 
+const SIZE_GUIDANCE: &str = "A Rust file under src/ holds at most 1,500 lines, tests included
+(https://github.com/hearth-auth/hearth/issues/1017).
+Split a file that grows past the cap by topic into sibling files: foo.rs keeps the mod
+declarations and the items the topics share, foo/<topic>.rs holds one topic each. A mod.rs holds
+only trait definitions, re-exports and module declarations. Move an inline #[cfg(test)] mod tests
+into its own tests.rs next to the file.
+structure/file-size.baseline lists the files that were over the cap when the check came in, each
+with its ceiling. A listed file may not grow past its ceiling; lower the ceiling when it shrinks,
+and delete its line once it is at or under the cap. Do not add a line except in a reviewed change.
+Counted: every tracked .rs file under src/, physical lines.";
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -93,6 +106,7 @@ fn main() -> ExitCode {
         ["blocking", "check"] => check_blocking(),
         ["layers", "check"] => check_layers(),
         ["json", "check"] => check_json_values(),
+        ["sizes", "check"] => check_sizes(),
         _ => Err(USAGE.to_owned()),
     };
     match result {
@@ -307,6 +321,28 @@ fn check_json_values() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     writeln!(out, "\n{count} problem(s).\n\n{JSON_GUIDANCE}").map_err(|e| e.to_string())?;
+    Ok(ExitCode::FAILURE)
+}
+
+fn check_sizes() -> Result<ExitCode, String> {
+    let root = repo_root()?;
+    let baseline = fs::read_to_string(root.join(sizes::BASELINE))
+        .map_err(|error| format!("{}: {error}", sizes::BASELINE))?;
+    let mut files = Vec::new();
+    for file in rust_files(&root, &[PRODUCTION_CODE])? {
+        let lines = read(&root, &file)?.lines().count();
+        files.push((file, lines));
+    }
+    let problems = sizes::check(&files, &baseline);
+    if problems.is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut out = io::stdout().lock();
+    for problem in &problems {
+        writeln!(out, "{problem}").map_err(|e| e.to_string())?;
+    }
+    writeln!(out, "\n{} problem(s).\n\n{SIZE_GUIDANCE}", problems.len())
+        .map_err(|e| e.to_string())?;
     Ok(ExitCode::FAILURE)
 }
 
