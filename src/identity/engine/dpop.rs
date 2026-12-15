@@ -5,7 +5,7 @@ use crate::identity::keys;
 use super::{control, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
-    pub(in crate::identity) fn block_dpop_jkt_inner(
+    pub(in crate::identity) fn add_blocked_dpop_jkt(
         &self,
         realm_id: &RealmId,
         jkt: &str,
@@ -18,7 +18,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(in crate::identity) fn unblock_dpop_jkt_inner(
+    pub(in crate::identity) fn remove_blocked_dpop_jkt(
         &self,
         realm_id: &RealmId,
         jkt: &str,

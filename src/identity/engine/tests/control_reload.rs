@@ -488,7 +488,7 @@ fn system_realm_controls_survive_a_restart() {
             .expect("revocation row");
         engine.insert_revoked_jti_cache(&sys, "sys-jti", exp);
         engine
-            .block_dpop_jkt_inner(&sys, "sys-jkt")
+            .add_blocked_dpop_jkt(&sys, "sys-jkt")
             .expect("block a DPoP key in the system realm");
     }
 
@@ -611,7 +611,7 @@ fn writes_racing_a_reload_swap_are_not_lost() {
         .expect("row");
     engine.insert_revoked_jti_cache(&realm, "revoked-mid-reload", exp);
     engine
-        .block_dpop_jkt_inner(&realm, "jkt-mid-reload")
+        .add_blocked_dpop_jkt(&realm, "jkt-mid-reload")
         .expect("block");
     storage.delete(&realm, &deleted_key).expect("delete row");
     engine.on_replicated_delete(&realm, &deleted_key);
