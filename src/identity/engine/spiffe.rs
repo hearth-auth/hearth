@@ -13,7 +13,7 @@ const SPIFFE_SCHEME: &str = "spiffe://";
 const SPIFFE_AGENT_PATH_SEGMENT: &str = "/agent/";
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn register_spiffe_mapping_inner(
+    pub(super) fn store_spiffe_mapping(
         &self,
         realm_id: &RealmId,
         request: &RegisterSpiffeIdRequest,
@@ -70,7 +70,7 @@ impl EmbeddedIdentityEngine {
         Ok(mapping)
     }
 
-    pub(super) fn lookup_agent_by_spiffe_id_inner(
+    pub(super) fn load_spiffe_agent(
         &self,
         realm_id: &RealmId,
         spiffe_id: &str,
@@ -92,7 +92,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn delete_spiffe_mapping_inner(
+    pub(super) fn remove_spiffe_mapping(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
@@ -119,7 +119,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn validate_spiffe_svid_inner(
+    pub(super) fn verify_spiffe_svid(
         &self,
         realm_id: &RealmId,
         der_cert: &[u8],
@@ -131,7 +131,7 @@ impl EmbeddedIdentityEngine {
         check_cert_not_expired(der_cert, self.clock.now())?;
 
         let agent_id = self
-            .lookup_agent_by_spiffe_id_inner(realm_id, &spiffe_id)?
+            .load_spiffe_agent(realm_id, &spiffe_id)?
             .ok_or(IdentityError::SpiffeMappingNotFound)?;
 
         self.record_audit(
