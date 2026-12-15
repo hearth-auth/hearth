@@ -1,12 +1,16 @@
 use std::sync::Arc;
 
-use crate::audit::AuditEngine;
+use crate::audit::{AuditEngine, AuditMetadata};
 use crate::core::RealmId;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::prelude::*;
 use crate::storage::StorageEngine;
 
-use super::EmbeddedIdentityEngine;
+use super::{
+    audit_metadata, failure_count_is_forgotten, forget_failure_counts, parse_blob,
+    prune_rate_tracker, AttemptTracker, EmbeddedIdentityEngine, RateTrackerLastFailure,
+};
 
 impl EmbeddedIdentityEngine {
     pub(super) fn walk_prefix(
@@ -21,7 +25,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    pub fn read_view(
+    pub(super) fn open_read_view(
         &self,
         storage: Arc<dyn StorageEngine>,
         rbac: Arc<dyn crate::rbac::RbacEngine>,
@@ -53,5 +57,222 @@ impl EmbeddedIdentityEngine {
     #[inline]
     pub(super) fn require_serving_reads(&self) -> Result<(), IdentityError> {
         self.storage.serves_reads().map_err(Self::storage_err)
+    }
+}
+
+impl EngineControl for EmbeddedIdentityEngine {
+    #[allow(clippy::too_many_lines)]
+    fn sweep_expired(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<crate::identity::cleanup::CleanupStats, IdentityError> {
+        let mut stats = crate::identity::cleanup::sweep_expired(
+            realm_id,
+            self.storage.as_ref(),
+            self.clock.as_ref(),
+            &self.config.cleanup,
+        );
+
+        let now = self.clock.now().as_micros();
+        stats.rate_trackers_pruned += prune_rate_tracker(
+            &mut self
+                .magic_link_rate_trackers
+                .lock()
+                .expect("magic link tracker lock"),
+            now - Self::MAGIC_LINK_RATE_WINDOW_MICROS * 2,
+        );
+        stats.rate_trackers_pruned += prune_rate_tracker(
+            &mut self
+                .password_reset_rate_trackers
+                .lock()
+                .expect("password reset tracker lock"),
+            now - Self::PASSWORD_RESET_RATE_WINDOW_MICROS * 2,
+        );
+        stats.rate_trackers_pruned += prune_rate_tracker(
+            &mut self
+                .registration_email_rate_trackers
+                .lock()
+                .expect("registration email tracker lock"),
+            now - Self::REGISTRATION_RATE_WINDOW_MICROS * 2,
+        );
+        stats.rate_trackers_pruned += prune_rate_tracker(
+            &mut self
+                .registration_ip_rate_trackers
+                .lock()
+                .expect("registration ip tracker lock"),
+            now - Self::REGISTRATION_RATE_WINDOW_MICROS * 2,
+        );
+        stats.rate_trackers_pruned += prune_rate_tracker(
+            &mut self
+                .ip_login_rate_trackers
+                .lock()
+                .expect("ip login tracker lock"),
+            now - self.config.rate_limit.ip_window_micros * 2,
+        );
+
+        let rl_sweep_specs: &[(&[u8], i64)] = &[
+            (
+                &keys::ip_login_tracker_scan_prefix(),
+                self.config.rate_limit.ip_window_micros * 2,
+            ),
+            (
+                &keys::mfa_tracker_scan_prefix(),
+                Self::MFA_LOCKOUT_MICROS * 2,
+            ),
+            (
+                &keys::magic_link_rl_scan_prefix(),
+                Self::MAGIC_LINK_RATE_WINDOW_MICROS * 2,
+            ),
+            (
+                &keys::password_reset_rl_scan_prefix(),
+                Self::PASSWORD_RESET_RATE_WINDOW_MICROS * 2,
+            ),
+            (
+                &keys::registration_email_rl_scan_prefix(),
+                Self::REGISTRATION_RATE_WINDOW_MICROS * 2,
+            ),
+        ];
+        for (prefix, cutoff_age) in rl_sweep_specs {
+            let end = keys::prefix_end(prefix);
+            let Ok(entries) = self.storage.scan(realm_id, prefix, &end) else {
+                stats.errors += 1;
+                continue;
+            };
+            for entry in entries {
+                let Ok(RateTrackerLastFailure {
+                    last_failure_micros: last_micros,
+                }) = serde_json::from_slice(&entry.value)
+                else {
+                    continue;
+                };
+                if now - last_micros >= *cutoff_age {
+                    if self.storage.delete(realm_id, &entry.key).is_err() {
+                        stats.errors += 1;
+                    } else {
+                        stats.rate_trackers_pruned += 1;
+                    }
+                }
+            }
+        }
+
+        let (max_attempts, _) = self.effective_rate_limit(realm_id);
+        stats.rate_trackers_pruned += forget_failure_counts(
+            &mut self.attempt_trackers.lock().expect("tracker lock"),
+            &format!("{}:", realm_id.as_uuid()),
+            max_attempts,
+            now,
+        );
+        stats.rate_trackers_pruned += forget_failure_counts(
+            &mut self.mfa_attempt_trackers.lock().expect("mfa tracker lock"),
+            &format!("mfa:{}:", realm_id.as_uuid()),
+            Self::MFA_MAX_ATTEMPTS,
+            now,
+        );
+        let prefix = keys::attempt_tracker_scan_prefix();
+        match self
+            .storage
+            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+        {
+            Ok(entries) => {
+                for entry in entries {
+                    let Some((failed_count, last_failure_micros)) = parse_blob(&entry.value) else {
+                        continue;
+                    };
+                    let tracker = AttemptTracker {
+                        failed_count,
+                        last_failure_micros,
+                    };
+                    if !failure_count_is_forgotten(&tracker, max_attempts, now) {
+                        continue;
+                    }
+                    if self
+                        .storage
+                        .delete_node_local(realm_id, &entry.key)
+                        .is_err()
+                    {
+                        stats.errors += 1;
+                    }
+                }
+            }
+            Err(_) => stats.errors += 1,
+        }
+
+        match self.sweep_expired_sessions(realm_id) {
+            Ok(n) => stats.sessions_evicted += n,
+            Err(e) => {
+                stats.errors += 1;
+                tracing::warn!(
+                    realm = %realm_id,
+                    error = %e,
+                    "cleanup: expired-session sweep failed"
+                );
+            }
+        }
+
+        self.agent_rate_monitor
+            .prune_idle(std::time::Instant::now());
+
+        if stats.total_deleted() > 0 {
+            let metadata = Some(AuditMetadata::of(&audit_metadata::CleanupCounts {
+                auth_codes_deleted: stats.auth_codes_deleted,
+                device_codes_deleted: stats.device_codes_deleted,
+                pending_tickets_deleted: stats.pending_tickets_deleted,
+                grant_families_deleted: stats.grant_families_deleted,
+                rate_trackers_pruned: stats.rate_trackers_pruned,
+                sessions_evicted: stats.sessions_evicted,
+                sessions_deleted: stats.sessions_deleted,
+                errors: stats.errors,
+            }));
+            let ctx = crate::audit::context::AuditContext {
+                actor: crate::audit::context::Actor::System,
+                metadata,
+            };
+            self.record_audit(
+                realm_id,
+                Some(&ctx),
+                crate::audit::AuditAction::Cleanup,
+                "system",
+                &realm_id.to_string(),
+            )?;
+        }
+
+        Ok(stats)
+    }
+
+    fn merge_search_index(
+        &self,
+        realm_id: &RealmId,
+        max_entries: usize,
+    ) -> Result<usize, IdentityError> {
+        if !self.storage.accepts_writes() {
+            return Ok(0);
+        }
+        self.merge_search_outbox(realm_id, max_entries)
+    }
+
+    fn is_storage_healthy(&self) -> bool {
+        let probe_realm = keys::system_realm_id();
+        self.storage.get(&probe_realm, b"health:probe").is_ok()
+    }
+
+    fn is_write_fenced(&self) -> bool {
+        self.storage.is_write_fenced()
+    }
+
+    fn read_snapshot(&self) -> Result<Option<Arc<dyn StorageEngine>>, IdentityError> {
+        self.storage
+            .read_snapshot()
+            .map_err(|e| IdentityError::Storage(Box::new(e)))
+    }
+
+    fn read_view(
+        &self,
+        storage: Arc<dyn StorageEngine>,
+        rbac: Arc<dyn crate::rbac::RbacEngine>,
+        audit: Arc<dyn AuditEngine>,
+    ) -> Result<Option<Arc<dyn IdentityEngine>>, IdentityError> {
+        Ok(Some(Arc::new(EmbeddedIdentityEngine::open_read_view(
+            self, storage, rbac, audit,
+        )?)))
     }
 }
