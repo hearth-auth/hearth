@@ -156,8 +156,8 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-impl EmbeddedIdentityEngine {
-    pub(super) fn create_agent_inner(
+impl AgentEngine for EmbeddedIdentityEngine {
+    fn create_agent(
         &self,
         realm_id: &RealmId,
         request: &CreateAgentRequest,
@@ -267,7 +267,7 @@ impl EmbeddedIdentityEngine {
         Ok(agent)
     }
 
-    pub(super) fn get_agent_inner(
+    fn get_agent(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
@@ -289,7 +289,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn update_agent_inner(
+    fn update_agent(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
@@ -364,7 +364,7 @@ impl EmbeddedIdentityEngine {
         Ok(agent)
     }
 
-    pub(super) fn delete_agent_inner(
+    fn delete_agent(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
@@ -438,7 +438,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn list_agents_inner(
+    fn list_agents(
         &self,
         realm_id: &RealmId,
         query: &ListAgentsQuery,
@@ -522,7 +522,7 @@ impl EmbeddedIdentityEngine {
         Ok(Page { items, next_cursor })
     }
 
-    pub(super) fn suspend_agent_inner(
+    fn suspend_agent(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
@@ -535,7 +535,7 @@ impl EmbeddedIdentityEngine {
         self.suspend_agent_audited(realm_id, agent_id, audit_ctx.as_ref())
     }
 
-    pub(super) fn reactivate_agent_inner(
+    fn reactivate_agent(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
@@ -576,7 +576,7 @@ impl EmbeddedIdentityEngine {
         Ok(agent)
     }
 
-    pub(super) fn revoke_agent_inner(
+    fn revoke_agent(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
@@ -617,7 +617,7 @@ impl EmbeddedIdentityEngine {
         Ok(agent)
     }
 
-    pub(super) fn create_agent_api_key_inner(
+    fn create_agent_api_key(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
@@ -711,7 +711,7 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    pub(super) fn list_agent_credentials_inner(
+    fn list_agent_credentials(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
@@ -734,7 +734,7 @@ impl EmbeddedIdentityEngine {
         Ok(creds)
     }
 
-    pub(super) fn revoke_agent_credential_inner(
+    fn revoke_agent_credential(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
@@ -783,7 +783,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn verify_agent_api_key_inner(
+    fn verify_agent_api_key(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
@@ -850,6 +850,38 @@ impl EmbeddedIdentityEngine {
         }
         Ok(false)
     }
-}
 
-impl AgentEngine for EmbeddedIdentityEngine {}
+    fn register_spiffe_mapping(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::types::RegisterSpiffeIdRequest,
+    ) -> Result<crate::identity::types::SpiffeIdentityMapping, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.store_spiffe_mapping(realm_id, request)
+    }
+
+    fn lookup_agent_by_spiffe_id(
+        &self,
+        realm_id: &RealmId,
+        spiffe_id: &str,
+    ) -> Result<Option<AgentId>, IdentityError> {
+        self.load_spiffe_agent(realm_id, spiffe_id)
+    }
+
+    fn delete_spiffe_mapping(
+        &self,
+        realm_id: &RealmId,
+        agent_id: &AgentId,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.remove_spiffe_mapping(realm_id, agent_id)
+    }
+
+    fn validate_spiffe_svid(
+        &self,
+        realm_id: &RealmId,
+        der_cert: &[u8],
+    ) -> Result<AgentId, IdentityError> {
+        self.verify_spiffe_svid(realm_id, der_cert)
+    }
+}

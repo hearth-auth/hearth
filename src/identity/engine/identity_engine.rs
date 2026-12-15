@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::audit::{AuditAction, AuditContext};
-use crate::core::{AgentCredentialId, AgentId, RealmId, SessionId, UserId, WebhookId};
+use crate::core::{RealmId, SessionId, UserId, WebhookId};
 use crate::identity::credentials::{self, CleartextPassword};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
@@ -9,9 +9,8 @@ use crate::identity::oidc::RefreshBindContext;
 use crate::identity::prelude::*;
 use crate::identity::tokens::{TokenClaims, TokenPair};
 use crate::identity::types::{
-    Agent, AgentCredential, BulkResult, CreateAgentApiKeyRequest, CreateAgentApiKeyResponse,
-    CreateAgentRequest, CreateUserRequest, DemoSeedOutcome, DemoSeedSpec, ListAgentsQuery, Page,
-    RealmStatus, Session, SessionContext, UpdateAgentRequest, UpdateUserRequest, User, UserStatus,
+    BulkResult, CreateUserRequest, DemoSeedOutcome, DemoSeedSpec, RealmStatus, Session,
+    SessionContext, UpdateUserRequest, User, UserStatus,
 };
 use crate::identity::validation;
 
@@ -610,116 +609,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         self.delete_webhook_inner(realm_id, webhook_id)
     }
 
-    fn create_agent(
-        &self,
-        realm_id: &RealmId,
-        request: &CreateAgentRequest,
-        caller: Option<&crate::core::UserId>,
-    ) -> Result<Agent, IdentityError> {
-        self.create_agent_inner(realm_id, request, caller)
-    }
-
-    fn get_agent(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-    ) -> Result<Option<Agent>, IdentityError> {
-        self.get_agent_inner(realm_id, agent_id)
-    }
-
-    fn update_agent(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-        request: &UpdateAgentRequest,
-        caller: Option<&crate::core::UserId>,
-    ) -> Result<Agent, IdentityError> {
-        self.update_agent_inner(realm_id, agent_id, request, caller)
-    }
-
-    fn delete_agent(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-        caller: Option<&crate::core::UserId>,
-    ) -> Result<(), IdentityError> {
-        self.delete_agent_inner(realm_id, agent_id, caller)
-    }
-
-    fn list_agents(
-        &self,
-        realm_id: &RealmId,
-        query: &ListAgentsQuery,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<Page<Agent>, IdentityError> {
-        self.list_agents_inner(realm_id, query, cursor, limit)
-    }
-
-    fn suspend_agent(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-        caller: Option<&crate::core::UserId>,
-    ) -> Result<Agent, IdentityError> {
-        self.suspend_agent_inner(realm_id, agent_id, caller)
-    }
-
-    fn reactivate_agent(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-        caller: Option<&crate::core::UserId>,
-    ) -> Result<Agent, IdentityError> {
-        self.reactivate_agent_inner(realm_id, agent_id, caller)
-    }
-
-    fn revoke_agent(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-        caller: Option<&crate::core::UserId>,
-    ) -> Result<Agent, IdentityError> {
-        self.revoke_agent_inner(realm_id, agent_id, caller)
-    }
-
-    fn create_agent_api_key(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-        request: &CreateAgentApiKeyRequest,
-        caller: Option<&crate::core::UserId>,
-    ) -> Result<CreateAgentApiKeyResponse, IdentityError> {
-        self.create_agent_api_key_inner(realm_id, agent_id, request, caller)
-    }
-
-    fn list_agent_credentials(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-    ) -> Result<Vec<AgentCredential>, IdentityError> {
-        self.list_agent_credentials_inner(realm_id, agent_id)
-    }
-
-    fn revoke_agent_credential(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-        cred_id: &AgentCredentialId,
-        caller: Option<&crate::core::UserId>,
-    ) -> Result<(), IdentityError> {
-        self.revoke_agent_credential_inner(realm_id, agent_id, cred_id, caller)
-    }
-
-    fn verify_agent_api_key(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-        plaintext_key_hex: &str,
-    ) -> Result<bool, IdentityError> {
-        self.verify_agent_api_key_inner(realm_id, agent_id, plaintext_key_hex)
-    }
-
     fn sv_list_deltas(
         &self,
         realm_id: &RealmId,
@@ -839,39 +728,5 @@ impl IdentityEngine for EmbeddedIdentityEngine {
 
     fn unblock_dpop_jkt(&self, realm_id: &RealmId, jkt: &str) -> Result<(), IdentityError> {
         self.unblock_dpop_jkt_inner(realm_id, jkt)
-    }
-
-    fn register_spiffe_mapping(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::types::RegisterSpiffeIdRequest,
-    ) -> Result<crate::identity::types::SpiffeIdentityMapping, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        self.register_spiffe_mapping_inner(realm_id, request)
-    }
-
-    fn lookup_agent_by_spiffe_id(
-        &self,
-        realm_id: &RealmId,
-        spiffe_id: &str,
-    ) -> Result<Option<AgentId>, IdentityError> {
-        self.lookup_agent_by_spiffe_id_inner(realm_id, spiffe_id)
-    }
-
-    fn delete_spiffe_mapping(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-    ) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
-        self.delete_spiffe_mapping_inner(realm_id, agent_id)
-    }
-
-    fn validate_spiffe_svid(
-        &self,
-        realm_id: &RealmId,
-        der_cert: &[u8],
-    ) -> Result<AgentId, IdentityError> {
-        self.validate_spiffe_svid_inner(realm_id, der_cert)
     }
 }
