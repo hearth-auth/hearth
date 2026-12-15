@@ -69,8 +69,8 @@ pub use crate::storage::kek as key_encryption;
 pub use api::{
     AccountFlowEngine, AgentEngine, AuthorizeEngine, ClientEngine, ConsentEngine, CredentialEngine,
     DelegationEngine, DeviceFlowEngine, EngineControl, FederationEngine, KeyEngine, MfaEngine,
-    OidcEndpointEngine, OrganizationEngine, RealmEngine, RecordEngine, SessionEngine, TokenEngine,
-    UserEngine,
+    OidcEndpointEngine, OrganizationEngine, RealmEngine, RealmWebhookEngine, RecordEngine,
+    SessionEngine, TokenEngine, UserEngine,
 };
 pub use credentials::{
     hash_password, validate_argon2_cost, verify_password_with_pepper, CleartextPassword,
@@ -192,35 +192,6 @@ pub trait IdentityEngine:
     + AuthorizeEngine
     + DeviceFlowEngine
     + OidcEndpointEngine
+    + RealmWebhookEngine
 {
-    fn create_webhook(
-        &self,
-        realm_id: &RealmId,
-        req: &CreateWebhookRequest,
-    ) -> Result<Webhook, IdentityError>;
-
-    fn get_webhook(
-        &self,
-        realm_id: &RealmId,
-        webhook_id: &WebhookId,
-    ) -> Result<Option<Webhook>, IdentityError>;
-
-    fn list_webhooks(
-        &self,
-        realm_id: &RealmId,
-        page: &PageRequest,
-    ) -> Result<PagedResult<Webhook>, IdentityError>;
-
-    fn update_webhook(
-        &self,
-        realm_id: &RealmId,
-        webhook_id: &WebhookId,
-        req: &UpdateWebhookRequest,
-    ) -> Result<Webhook, IdentityError>;
-
-    fn delete_webhook(
-        &self,
-        realm_id: &RealmId,
-        webhook_id: &WebhookId,
-    ) -> Result<(), IdentityError>;
 }

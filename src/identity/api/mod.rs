@@ -17,6 +17,7 @@ mod records;
 mod sessions;
 mod tokens;
 mod users;
+mod webhooks;
 
 pub use account_flows::AccountFlowEngine;
 pub use agents::AgentEngine;
@@ -37,3 +38,4 @@ pub use records::RecordEngine;
 pub use sessions::SessionEngine;
 pub use tokens::TokenEngine;
 pub use users::UserEngine;
+pub use webhooks::RealmWebhookEngine;

@@ -5,8 +5,8 @@ use crate::identity::prelude::*;
 
 use super::EmbeddedIdentityEngine;
 
-impl EmbeddedIdentityEngine {
-    pub(super) fn create_webhook_inner(
+impl RealmWebhookEngine for EmbeddedIdentityEngine {
+    fn create_webhook(
         &self,
         realm_id: &RealmId,
         req: &crate::identity::CreateWebhookRequest,
@@ -34,7 +34,7 @@ impl EmbeddedIdentityEngine {
         Ok(webhook)
     }
 
-    pub(super) fn get_webhook_inner(
+    fn get_webhook(
         &self,
         realm_id: &RealmId,
         webhook_id: &WebhookId,
@@ -56,7 +56,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn list_webhooks_inner(
+    fn list_webhooks(
         &self,
         realm_id: &RealmId,
         page: &crate::core::PageRequest,
@@ -93,7 +93,7 @@ impl EmbeddedIdentityEngine {
         ))
     }
 
-    pub(super) fn update_webhook_inner(
+    fn update_webhook(
         &self,
         realm_id: &RealmId,
         webhook_id: &WebhookId,
@@ -124,7 +124,7 @@ impl EmbeddedIdentityEngine {
         Ok(updated)
     }
 
-    pub(super) fn delete_webhook_inner(
+    fn delete_webhook(
         &self,
         realm_id: &RealmId,
         webhook_id: &WebhookId,
