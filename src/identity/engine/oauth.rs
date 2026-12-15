@@ -334,7 +334,7 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    pub(super) fn bulk_create_users_inner(
+    pub(super) fn create_user_batch(
         &self,
         realm_id: &RealmId,
         requests: &[CreateUserRequest],
@@ -364,7 +364,7 @@ impl EmbeddedIdentityEngine {
         Ok(results)
     }
 
-    pub(super) fn bulk_disable_users_inner(
+    pub(super) fn disable_user_batch(
         &self,
         realm_id: &RealmId,
         user_ids: &[UserId],

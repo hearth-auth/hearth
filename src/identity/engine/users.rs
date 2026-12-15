@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 
 use crate::audit::{AuditAction, AuditContext};
 use crate::core::{AgentId, RealmId, SessionId, UserId};
+use crate::identity::credentials::{self, CleartextPassword};
 use crate::identity::error::IdentityError;
 use crate::identity::prelude::*;
 use crate::identity::types::{
-    AgentOwner, CreateUserRequest, OrganizationMembership, UpdateUserRequest, User, UserStatus,
+    AgentOwner, BulkResult, CreateUserRequest, DemoSeedOutcome, DemoSeedSpec,
+    OrganizationMembership, UpdateUserRequest, User, UserStatus,
 };
 use crate::identity::webauthn::StoredWebAuthnCredential;
 use crate::identity::{keys, validation};
@@ -711,8 +713,17 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-impl EmbeddedIdentityEngine {
-    pub(super) fn provision_federated_user_inner(
+impl UserEngine for EmbeddedIdentityEngine {
+    fn create_user(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateUserRequest,
+    ) -> Result<User, IdentityError> {
+        self.check_user_creation(realm_id, "create_user")?;
+        self.create_user_with_status(realm_id, request, self.config.default_status, None)
+    }
+
+    fn provision_federated_user(
         &self,
         realm_id: &RealmId,
         request: &CreateUserRequest,
@@ -727,7 +738,78 @@ impl EmbeddedIdentityEngine {
         self.create_user_record(realm_id, request, status, email_verified, None)
     }
 
-    pub(super) fn create_user_attributed_inner(
+    fn create_admin_user(&self, request: &CreateUserRequest) -> Result<User, IdentityError> {
+        let realm_id = keys::system_realm_id();
+        self.create_user_with_status(&realm_id, request, self.config.default_status, None)
+    }
+
+    fn get_user(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Option<User>, IdentityError> {
+        let _span = tracing::enabled!(tracing::Level::DEBUG).then(|| {
+            tracing::debug_span!(
+                "hearth.auth.user_lookup",
+                "enduser.id" = %user_id,
+                "hearth.realm_id" = %realm_id,
+            )
+            .entered()
+        });
+
+        let key = keys::encode_user_id(user_id);
+        let bytes = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?;
+
+        match bytes {
+            Some(data) => Ok(Some(Self::deserialize_user(&data)?)),
+            None => Ok(None),
+        }
+    }
+
+    fn get_user_by_email(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+    ) -> Result<Option<User>, IdentityError> {
+        let normalized = validation::validate_email(email)?;
+        let email_key = keys::encode_user_email(&normalized);
+
+        let id_bytes = self
+            .storage
+            .get(realm_id, &email_key)
+            .map_err(Self::storage_err)?;
+
+        let Some(id_bytes) = id_bytes else {
+            return Ok(None);
+        };
+
+        let user_id =
+            keys::decode_user_id_value(&id_bytes).ok_or_else(|| IdentityError::Serialization {
+                reason: "email index holds a malformed user id".to_string(),
+            })?;
+
+        self.get_user(realm_id, &user_id)
+    }
+
+    fn update_user(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        request: &UpdateUserRequest,
+    ) -> Result<User, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.update_user_impl(realm_id, user_id, request, None)
+    }
+
+    fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.delete_user_impl(realm_id, user_id, None)
+    }
+
+    fn create_user_attributed(
         &self,
         realm_id: &RealmId,
         request: &CreateUserRequest,
@@ -755,7 +837,28 @@ impl EmbeddedIdentityEngine {
         )
     }
 
-    pub(super) fn list_users_inner(
+    fn update_user_attributed(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        request: &UpdateUserRequest,
+        audit_ctx: &AuditContext,
+    ) -> Result<User, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.update_user_impl(realm_id, user_id, request, Some(audit_ctx))
+    }
+
+    fn delete_user_attributed(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        audit_ctx: &AuditContext,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.delete_user_impl(realm_id, user_id, Some(audit_ctx))
+    }
+
+    fn list_users(
         &self,
         realm_id: &RealmId,
         page: &crate::core::PageRequest,
@@ -785,7 +888,37 @@ impl EmbeddedIdentityEngine {
         ))
     }
 
-    pub(super) fn search_users_inner(
+    fn list_users_at_position(
+        &self,
+        realm_id: &RealmId,
+        position: u64,
+        limit: u32,
+    ) -> Result<crate::core::PagedResult<User>, IdentityError> {
+        self.user_position_page(realm_id, position, limit)
+    }
+
+    fn walk_users(
+        &self,
+        realm_id: &RealmId,
+        walk: crate::identity::search::UserWalk,
+        after: Option<&UserId>,
+        limit: u32,
+    ) -> Result<crate::identity::search::UserWalkPage, IdentityError> {
+        self.user_walk_page(realm_id, walk, after, limit)
+    }
+
+    fn user_page_by_cursor(
+        &self,
+        realm_id: &RealmId,
+        field: crate::identity::search::UserSortField,
+        dir: crate::identity::search::SortDir,
+        cursor: &crate::identity::search::UserPageCursor,
+        limit: u32,
+    ) -> Result<crate::identity::search::UserCursorPage, IdentityError> {
+        self.user_cursor_page(realm_id, field, dir, cursor, limit)
+    }
+
+    fn search_users(
         &self,
         realm_id: &RealmId,
         query: &str,
@@ -822,6 +955,130 @@ impl EmbeddedIdentityEngine {
             page.limit,
         ))
     }
-}
 
-impl UserEngine for EmbeddedIdentityEngine {}
+    fn bulk_create_users(
+        &self,
+        realm_id: &RealmId,
+        requests: &[CreateUserRequest],
+    ) -> Result<Vec<BulkResult<User>>, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.create_user_batch(realm_id, requests)
+    }
+
+    fn bulk_disable_users(
+        &self,
+        realm_id: &RealmId,
+        user_ids: &[UserId],
+    ) -> Result<Vec<BulkResult<()>>, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.disable_user_batch(realm_id, user_ids)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn seed_demo_users(
+        &self,
+        realm_id: &RealmId,
+        password: &CleartextPassword,
+        spec: &DemoSeedSpec,
+    ) -> Result<DemoSeedOutcome, IdentityError> {
+        if keys::is_system_realm(realm_id) {
+            return Err(IdentityError::SystemRealmProtected {
+                operation: "seed_demo_users",
+            });
+        }
+
+        const CHUNK: u64 = 2_000;
+
+        let count_key = keys::encode_demo_seed_count();
+        let current: u64 = match self
+            .storage
+            .get(realm_id, &count_key)
+            .map_err(Self::storage_err)?
+        {
+            Some(bytes) => std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
+            None => 0,
+        };
+
+        if current >= spec.target_count {
+            return Ok(DemoSeedOutcome {
+                created: 0,
+                total: current,
+                skipped: true,
+            });
+        }
+
+        let now = self.clock.now();
+        let cred_config = self.credential_config_for_realm(realm_id)?;
+        let stored = credentials::hash_password(password, &cred_config, now.as_micros())?;
+        let cred_bytes = Self::serialize_credential(&stored)?;
+
+        const PROGRESS_EVERY: u64 = 100_000;
+        let mut next_progress = current.saturating_add(PROGRESS_EVERY);
+
+        let mut next = current + 1;
+        while next <= spec.target_count {
+            let chunk_end = next.saturating_add(CHUNK - 1).min(spec.target_count);
+            let cap = usize::try_from((chunk_end - next + 1) * 3 + 1).unwrap_or(0);
+            let mut entries: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(cap);
+
+            for idx in next..=chunk_end {
+                let user_id = UserId::generate();
+                let email = format!("user{idx:07}@{}", spec.email_domain);
+                let display_name = format!("{} {idx}", spec.display_name_prefix);
+                let mut user = User::new(
+                    user_id.clone(),
+                    email.clone(),
+                    display_name,
+                    String::new(),
+                    String::new(),
+                    UserStatus::Active,
+                    Vec::new(),
+                    now,
+                    now,
+                );
+                user.set_email_verified(spec.email_verified);
+
+                let user_bytes = Self::serialize_user(&user)?;
+                let id_bytes = keys::encode_user_id_value(&user_id);
+                entries.push((keys::encode_user_email(&email), id_bytes));
+                entries.push((keys::encode_user_id(&user_id), user_bytes));
+                entries.push((keys::encode_credential_key(&user_id), cred_bytes.clone()));
+                entries.extend(crate::identity::user_index::index_writes(None, Some(&user)).0);
+            }
+
+            entries.push((count_key.clone(), chunk_end.to_string().into_bytes()));
+            self.storage
+                .put_batch(realm_id, &entries)
+                .map_err(Self::storage_err)?;
+
+            if chunk_end >= next_progress {
+                tracing::info!(
+                    realm = %realm_id.as_uuid(),
+                    seeded = chunk_end,
+                    target = spec.target_count,
+                    "demo seeding progress"
+                );
+                next_progress = chunk_end.saturating_add(PROGRESS_EVERY);
+            }
+
+            next = chunk_end + 1;
+        }
+
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::UserCreated,
+            "demo_seed",
+            &spec.target_count.to_string(),
+        )?;
+
+        Ok(DemoSeedOutcome {
+            created: spec.target_count - current,
+            total: spec.target_count,
+            skipped: false,
+        })
+    }
+}

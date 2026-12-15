@@ -54,7 +54,7 @@ impl PositionMemo {
 }
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn list_users_at_position_inner(
+    pub(super) fn user_position_page(
         &self,
         realm_id: &RealmId,
         position: u64,
