@@ -26,7 +26,6 @@ mod federation;
 mod grant_family;
 mod grant_family_revocation;
 mod id_token_keys;
-mod identity_engine;
 mod lock_keys;
 mod magic_links;
 mod memberships;

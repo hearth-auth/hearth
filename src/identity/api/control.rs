@@ -13,26 +13,18 @@ pub trait EngineControl: Send + Sync {
         max_entries: usize,
     ) -> Result<usize, IdentityError>;
 
-    fn is_storage_healthy(&self) -> bool {
-        true
-    }
+    fn is_storage_healthy(&self) -> bool;
 
-    fn is_write_fenced(&self) -> bool {
-        false
-    }
+    fn is_write_fenced(&self) -> bool;
 
     fn read_snapshot(
         &self,
-    ) -> Result<Option<std::sync::Arc<dyn crate::storage::StorageEngine>>, IdentityError> {
-        Ok(None)
-    }
+    ) -> Result<Option<std::sync::Arc<dyn crate::storage::StorageEngine>>, IdentityError>;
 
     fn read_view(
         &self,
-        _storage: std::sync::Arc<dyn crate::storage::StorageEngine>,
-        _rbac: std::sync::Arc<dyn crate::rbac::RbacEngine>,
-        _audit: std::sync::Arc<dyn crate::audit::AuditEngine>,
-    ) -> Result<Option<std::sync::Arc<dyn IdentityEngine>>, IdentityError> {
-        Ok(None)
-    }
+        storage: std::sync::Arc<dyn crate::storage::StorageEngine>,
+        rbac: std::sync::Arc<dyn crate::rbac::RbacEngine>,
+        audit: std::sync::Arc<dyn crate::audit::AuditEngine>,
+    ) -> Result<Option<std::sync::Arc<dyn IdentityEngine>>, IdentityError>;
 }
