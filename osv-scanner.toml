@@ -39,56 +39,23 @@
 # GHSA-g7r4-m6w7-qqqr suppressed `esbuild`, which is not installed in any
 # scanned lockfile. A suppression that matches nothing is coverage on paper.
 
-# guard: package=golang.org/x/crypto lockfile=sdks/go/go.mod
-[[IgnoredVulns]]
-id = "GO-2026-5932"
-reason = "golang.org/x/crypto/openpgp is unmaintained and unsafe by design. The advisory covers every x/crypto version (introduced 0, no fix) but only code that imports the openpgp packages. The Go SDK never does: `go list -deps -test ./...` in sdks/go shows x/crypto only as acme, acme/autocert (via labstack/echo), chacha20, chacha20poly1305, hkdf, sha3 and internals — no openpgp path (checked 2026-09-28, x/crypto v0.56.0). Revisit if any SDK dependency starts importing golang.org/x/crypto/openpgp; `go list -deps -test ./... | grep openpgp` must stay empty."
-
-# The next three entries cover copies BUNDLED inside the npm CLI package
+# The next entry covers a copy BUNDLED inside the npm CLI package
 # (node_modules/npm/node_modules/...), pulled in by @semantic-release/npm 13
 # (requires npm ^11.6.2) for the release workflow only (dev scope). npm ships
 # bundleDependencies inside its tarball, so a lockfile update or an
-# `overrides` entry cannot change them. The lockfile's npm is 11.21.1, the
+# `overrides` entry cannot change them. The lockfile's npm is 11.21.3, the
 # newest 11.x; npm 12 needs Node 22 and is outside @semantic-release/npm's
 # range. npm 11.21.1 bundles fixed brace-expansion, http-cache-semantics,
 # postcss-selector-parser, ip-address >= 10.7.1 and undici >= 6.28.1, so the
-# 12 ignores for those copies were removed on 2026-10-23. The release workflow
+# 12 ignores for those copies were removed on 2026-10-23. npm 11.21.3 bundles
+# ip-address 10.7.5, undici 6.29.1 and semver 7.8.6, so 6 more ignores were
+# removed on 2026-12-15. The release workflow
 # installs with `npm install --ignore-scripts` (semantic-release.yml).
-
-# guard: package=ip-address lockfile=package-lock.json
-[[IgnoredVulns]]
-id = "GHSA-rxp7-6hxx-x8q5"
-reason = "ip-address 10.7.2 bundled inside the npm CLI 11.21.1 (node_modules/npm/node_modules/ip-address, via npm's socks proxy support; release tooling, dev scope); the lockfile's own node_modules/ip-address is 10.7.4 (fixed). Checked 2026-10-23: npm 11.21.1 and 12.2.1 bundle 10.7.2, which is affected (< 10.7.4). Address6 strips a zone identifier in quadratic time from a crafted string of many `%` characters and a line terminator. npm reaches Address6 only through a SOCKS proxy, and the release job configures no SOCKS proxy. Revisit when npm bundles ip-address >= 10.7.4."
-
-# guard: package=undici lockfile=package-lock.json
-[[IgnoredVulns]]
-id = "GHSA-4qv8-2p9j-2685"
-reason = "undici 6.29.0 bundled inside the npm CLI 11.21.1 (node_modules/npm/node_modules/undici, used only by node-gyp to download Node headers; release tooling, dev scope); the lockfile's own copies are 6.29.1 and 7.30.1 (fixed). Checked 2026-10-23: 11.21.1 is the newest npm 11.x. Unbounded memory in undici's EventSource parser; node-gyp opens no EventSource, and the release job installs with --ignore-scripts, so node-gyp does not run. Revisit when npm bundles undici >= 6.29.1."
-
-# guard: package=undici lockfile=package-lock.json
-[[IgnoredVulns]]
-id = "GHSA-xjj6-f33q-929c"
-reason = "Same bundled undici 6.29.0 inside the npm CLI 11.21.1 (release tooling, dev scope); the lockfile's own copies are 6.29.1 and 7.30.1 (fixed). An unhandled error on a response with too many content-encodings lets a malicious server crash the client. Only node-gyp uses this copy, to download Node headers, and the release job installs with --ignore-scripts, so node-gyp does not run. Revisit when npm bundles undici >= 6.29.1."
-
-# guard: package=undici lockfile=package-lock.json
-[[IgnoredVulns]]
-id = "GHSA-qrxm-fqhp-jwvm"
-reason = "Same bundled undici 6.29.0 inside the npm CLI 11.21.1 (release tooling, dev scope); the lockfile's own copies are 6.29.1 and 7.30.1 (fixed). Checked 2026-10-27 (#677): 11.21.1 is still the newest npm 11.x, and inside npm's bundle only node-gyp depends on undici. node-gyp uses it only to download Node headers, and every release job installs with --ignore-scripts, so node-gyp does not run. A server that changes its certificate during a TLS 1.2 renegotiation can make the client loop (denial of service). Revisit when npm bundles undici >= 6.29.1."
-
-# guard: package=undici lockfile=package-lock.json
-[[IgnoredVulns]]
-id = "GHSA-9fm3-97px-rjf6"
-reason = "Same bundled undici 6.29.0 inside the npm CLI 11.21.1 (release tooling, dev scope); the lockfile's own copies are 6.29.1 and 7.30.1 (fixed). Checked 2026-10-27 (#677): 11.21.1 is still the newest npm 11.x, and inside npm's bundle only node-gyp depends on undici. node-gyp uses it only to download Node headers, and every release job installs with --ignore-scripts, so node-gyp does not run. The WebSocket client buffers automatic PONG replies without a bound (denial of service); node-gyp opens no WebSocket. Revisit when npm bundles undici >= 6.29.1."
-
-# guard: package=undici lockfile=package-lock.json
-[[IgnoredVulns]]
-id = "GHSA-2m5v-pch6-74hx"
-reason = "Same bundled undici 6.29.0 inside the npm CLI 11.21.1 (release tooling, dev scope); the lockfile's own copies are 6.29.1 and 7.30.1 (fixed). Checked 2026-10-27 (#677): 11.21.1 is still the newest npm 11.x, and inside npm's bundle only node-gyp depends on undici. node-gyp uses it only to download Node headers, and every release job installs with --ignore-scripts, so node-gyp does not run. An Agent drops some tls options, so a certificate check can be skipped. Revisit when npm bundles undici >= 6.29.1."
 
 # guard: package=glob lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-qxr8-q827-836c"
-reason = "glob 13.0.6 bundled inside the npm CLI 11.21.1 (release tooling, dev scope); no other copy in a scanned lockfile is in the affected range 13.0.5 to 14.0.5. The fix is glob 14.0.6, a major release (advisory published 2026-11-30), and no npm release bundles it yet; a lockfile cannot change a bundled copy. The flaw: `ignore` patterns lack the braceExpandMax limit that `pattern` has, so a crafted ignore pattern can make brace expansion use much memory. The attacker must supply the ignore pattern; inside npm's bundle glob matches npm's own patterns and the repository's files. Revisit when npm bundles glob >= 14.0.6."
+reason = "glob 13.0.6 bundled inside the npm CLI 11.21.3 (release tooling, dev scope); no other copy in a scanned lockfile is in the affected range 13.0.5 to 14.0.5. The fix is glob 14.0.6, a major release (advisory published 2026-11-30), and no npm release bundles it yet; a lockfile cannot change a bundled copy. The flaw: `ignore` patterns lack the braceExpandMax limit that `pattern` has, so a crafted ignore pattern can make brace expansion use much memory. The attacker must supply the ignore pattern; inside npm's bundle glob matches npm's own patterns and the repository's files. Revisit when npm bundles glob >= 14.0.6."
 
 # zod has no fixed 3.x release, and the root lockfile's only zod 3 dependent is
 # a local developer tool. Revisit when context-mode accepts zod 4.
@@ -133,7 +100,7 @@ reason = "minimatch below 11.0.1 in dev and build tooling only: sdks/typescript 
 # guard: package=glob lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-3g3m-2fjr-6pw4"
-reason = "glob 13.0.6 bundled inside the npm CLI 11.21.1 (release tooling, dev scope) and glob 13.0.3 pinned by the reflex-search 2.2.0 shrinkwrap (rimraf 6.1.3; dev scope). The fix exists only in glob 14.0.2, outside both dependents' ranges (checked 2026-10-30). The flaw is that a walk continues on the local filesystem after its caller aborts it with an AbortSignal; no input from outside is involved, and the only effect is extra work on a developer machine or the release runner. Revisit when npm bundles glob >= 14.0.2 and reflex-search updates rimraf."
+reason = "glob 13.0.6 bundled inside the npm CLI 11.21.3 (release tooling, dev scope) and glob 13.0.3 pinned by the reflex-search 2.2.0 shrinkwrap (rimraf 6.1.3; dev scope). The fix exists only in glob 14.0.2, outside both dependents' ranges (checked 2026-10-30). The flaw is that a walk continues on the local filesystem after its caller aborts it with an AbortSignal; no input from outside is involved, and the only effect is extra work on a developer machine or the release runner. Revisit when npm bundles glob >= 14.0.2 and reflex-search updates rimraf."
 
 # Advisories published on 2026-12-01. docs-site takes the fixed
 # http-proxy-middleware 2.0.12, terser 5.51.4, ws 7.5.14 and ws 8.23.1, and the
@@ -147,15 +114,15 @@ reason = "glob 13.0.6 bundled inside the npm CLI 11.21.1 (release tooling, dev s
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-25mm-r35j-6hgm"
-reason = "tar 7.5.22 bundled inside the npm CLI 11.21.1 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only copy in a scanned lockfile. The affected range is 7.5.22 up to 8.0.0, and the fix exists only in tar 8.0.0, a major release: npm 11.21.3 (the newest 11.x) and 12.2.3 still require tar ^7.5.22 (checked 2026-12-01), and a lockfile cannot change a bundled copy. The flaw: synchronous stream extraction (`tar.x({ sync: true })` without `file`, or a directly built UnpackSync) never emits end, finish or close after a failing entry, so a caller that waits for it hangs. Nothing in npm 11.21.1's bundle extracts synchronously: pacote and node-gyp call the async tar.x and tar.extract, and npm's own code and libnpmdiff only list or create archives (read 2026-12-01). Revisit when npm bundles tar >= 8.0.0."
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only copy in a scanned lockfile. The affected range is 7.5.22 up to 8.0.0, and the fix exists only in tar 8.0.0, a major release: npm 11.21.3 (the newest 11.x) and 12.2.3 still require tar ^7.5.22 (checked 2026-12-01), and a lockfile cannot change a bundled copy. The flaw: synchronous stream extraction (`tar.x({ sync: true })` without `file`, or a directly built UnpackSync) never emits end, finish or close after a failing entry, so a caller that waits for it hangs. Nothing in npm 11.21.1's bundle extracts synchronously: pacote and node-gyp call the async tar.x and tar.extract, and npm's own code and libnpmdiff only list or create archives (read 2026-12-01). Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=minimatch lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-c859-jr93-m5j4"
-reason = "minimatch 7.4.0 up to 11.0.8 in dev and build tooling only: root 10.2.5 bundled inside the npm CLI 11.21.1 and 10.2.6 pinned by the reflex-search 2.2.0 shrinkwrap (glob 13.0.3 via rimraf 6.1.3); sdks/typescript 10.2.6 (eslint 10.14.0 requires ^10.2.6, @eslint/config-array 0.23.5 ^10.2.4). The other copies (sdks/typescript 5.1.9 and 11.0.9, docs-site 3.1.5) are outside the range. The fix exists only in 11.0.8: npm 11.21.3 and 12.2.3 still require ^10.2.5, and reflex-search 2.3.1, its newest release, still pins 10.2.6 (checked 2026-12-01). The flaw is in minimatch.escape() only: it leaves a leading `!` or `#` and some backslash and brace cases unescaped, so an escaped string can match more or less than its literal text. No dependent here calls escape(): npm 11.21.1's bundle, rimraf 6.1.3, eslint 10.14.0 and @eslint/config-array 0.23.5 never do, and glob 13.0.3 and 13.0.6 only re-export it (read 2026-12-01). None ships: the TypeScript SDK's runtime dependencies are jose and openapi-fetch. Revisit when npm bundles minimatch >= 11.0.8 and reflex-search updates its shrinkwrap; the TypeScript SDK copy goes away with eslint 10.16.0, which requires minimatch ^11.0.5 and @eslint/config-array ^0.23.7."
+reason = "minimatch 7.4.0 up to 11.0.8 in dev and build tooling only: root 10.2.5 bundled inside the npm CLI 11.21.3 and 10.2.6 pinned by the reflex-search 2.2.0 shrinkwrap (glob 13.0.3 via rimraf 6.1.3); sdks/typescript 10.2.6 (eslint 10.14.0 requires ^10.2.6, @eslint/config-array 0.23.5 ^10.2.4). The other copies (sdks/typescript 5.1.9 and 11.0.9, docs-site 3.1.5) are outside the range. The fix exists only in 11.0.8: npm 11.21.3 and 12.2.3 still require ^10.2.5, and reflex-search 2.3.1, its newest release, still pins 10.2.6 (checked 2026-12-01). The flaw is in minimatch.escape() only: it leaves a leading `!` or `#` and some backslash and brace cases unescaped, so an escaped string can match more or less than its literal text. No dependent here calls escape(): npm 11.21.1's bundle, rimraf 6.1.3, eslint 10.14.0 and @eslint/config-array 0.23.5 never do, and glob 13.0.3 and 13.0.6 only re-export it (read 2026-12-01). None ships: the TypeScript SDK's runtime dependencies are jose and openapi-fetch. Revisit when npm bundles minimatch >= 11.0.8 and reflex-search updates its shrinkwrap; the TypeScript SDK copy goes away with eslint 10.16.0, which requires minimatch ^11.0.5 and @eslint/config-array ^0.23.7."
 
 # tar advisories published on the evening of 2026-12-01, after the batch above.
-# All hit one copy: tar 7.5.22 bundled inside the npm CLI 11.21.1 in the root
+# All hit one copy: tar 7.5.22 bundled inside the npm CLI 11.21.3 in the root
 # package-lock.json (release tooling, dev scope), pulled in by
 # @semantic-release/npm 13.2.0, which requires npm ^11.6.2. A lockfile cannot
 # change a bundled copy, and no npm release bundles a fixed tar: npm 11.21.3
@@ -183,102 +150,102 @@ reason = "minimatch 7.4.0 up to 11.0.8 in dev and build tooling only: root 10.2.
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-3wwj-8j6r-q339"
-reason = "tar 7.5.22 bundled inside the npm CLI 11.21.1 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0); the fix is tar 8.0.0, which no npm release bundles (npm 11.21.3 and 12.2.3 bundle 7.5.22, checked 2026-12-01). A symlink whose target goes through an earlier in-archive symlink and then `..` (`sub/up -> ..`, `esc -> sub/up/..`) is created pointing outside the extraction directory. Not reached: in CI this npm runs only `npm version`, which reads no archive, and its only extraction path, pacote on a developer's root `npm install`, drops every Link and SymbolicLink entry, so no link is created. Revisit when npm bundles tar >= 8.0.0."
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0); the fix is tar 8.0.0, which no npm release bundles (npm 11.21.3 and 12.2.3 bundle 7.5.22, checked 2026-12-01). A symlink whose target goes through an earlier in-archive symlink and then `..` (`sub/up -> ..`, `esc -> sub/up/..`) is created pointing outside the extraction directory. Not reached: in CI this npm runs only `npm version`, which reads no archive, and its only extraction path, pacote on a developer's root `npm install`, drops every Link and SymbolicLink entry, so no link is created. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-4pf9-5fpx-xmr6"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A directory and two symlinks leave a symlink whose target escapes the extraction directory through an in-archive symlink chain. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every link entry; the advisory itself notes that npm filters links from package artifacts. Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles. A directory and two symlinks leave a symlink whose target escapes the extraction directory through an in-archive symlink chain. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every link entry; the advisory itself notes that npm filters links from package artifacts. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-6wwr-g865-f46r"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A second symlink whose target goes through a first in-archive symlink and then `..` passes the lexical containment check but resolves outside the extraction root. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every Link and SymbolicLink entry. Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles. A second symlink whose target goes through a first in-archive symlink and then `..` passes the lexical containment check but resolves outside the extraction root. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every Link and SymbolicLink entry. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-72fp-85cc-g945"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A four-byte file with the zstd magic crashes a process that lists or extracts it on a Node runtime without native zstd (Node 18, 20, 21, 22.0-22.14, 23.0-23.7); availability only. Not reached: in CI this npm runs only `npm version` (no archive), on Node 22.15 or later; the worst case is a developer's root `npm install` on an old Node crashing on a malicious registry tarball. Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles. A four-byte file with the zstd magic crashes a process that lists or extracts it on a Node runtime without native zstd (Node 18, 20, 21, 22.0-22.14, 23.0-23.7); availability only. Not reached: in CI this npm runs only `npm version` (no archive), on Node 22.15 or later; the worst case is a developer's root `npm install` on an old Node crashing on a malicious registry tarball. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-7c32-79xj-j3jp"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.2, which no npm release bundles. Path-reservation bookkeeping grows with component count times path length, is not bounded for linkpath or long components, and is never released during an extraction, so a small archive exhausts memory or CPU; availability only. Not reached: in CI this npm runs only `npm version` (no archive); the worst case is a developer's root `npm install` stalling on a malicious registry tarball, which any current npm would do too. Revisit when npm bundles tar >= 8.0.2."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.2, which no npm release bundles. Path-reservation bookkeeping grows with component count times path length, is not bounded for linkpath or long components, and is never released during an extraction, so a small archive exhausts memory or CPU; availability only. Not reached: in CI this npm runs only `npm version` (no archive); the worst case is a developer's root `npm install` stalling on a malicious registry tarball, which any current npm would do too. Revisit when npm bundles tar >= 8.0.2."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-98v3-7xjr-fg83"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A Link or SymbolicLink entry whose linkpath is an ancestor or descendant of its own path leaves the path-reservation queue unsatisfiable, so async extraction hangs forever; availability only. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, filters link entries out in tar's parser before they are reserved (tar 7.5.22 parse.js, read 2026-12-01). Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles. A Link or SymbolicLink entry whose linkpath is an ancestor or descendant of its own path leaves the path-reservation queue unsatisfiable, so async extraction hangs forever; availability only. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, filters link entries out in tar's parser before they are reserved (tar 7.5.22 parse.js, read 2026-12-01). Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-ffhw-4r4q-5cwv"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A global PAX header's linkpath is copied onto every entry that tar.Parser or tar.list() returns, File and Directory entries included, with no warning under strict; the advisory lists tar.x as unaffected. Not reached: npm 11.21.1 extracts only through tar.x (pacote, node-gyp), and its tar.list callers (the pack/publish file summary, `npm diff`) read entry.path, never entry.linkpath (read 2026-12-01); in CI it runs only `npm version`. Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles. A global PAX header's linkpath is copied onto every entry that tar.Parser or tar.list() returns, File and Directory entries included, with no warning under strict; the advisory lists tar.x as unaffected. Not reached: npm 11.21.1 extracts only through tar.x (pacote, node-gyp), and its tar.list callers (the pack/publish file summary, `npm diff`) read entry.path, never entry.linkpath (read 2026-12-01); in CI it runs only `npm version`. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-gvrf-jx37-rjv5"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A `..` after a symlink the archive created earlier (`l1 -> .`, `esc -> l1/../..`) passes the lexical check and plants a symlink that points outside the extraction directory. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every Link and SymbolicLink entry. Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles. A `..` after a symlink the archive created earlier (`l1 -> .`, `esc -> l1/../..`) passes the lexical check and plants a symlink that points outside the extraction directory. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every Link and SymbolicLink entry. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-hqgx-p3r3-2cfg"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. On non-Windows hosts the containment check counts a backslash in a symlink target as a separator while the kernel does not, so a padded `..` run escapes the extraction directory. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every Link and SymbolicLink entry. Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles. On non-Windows hosts the containment check counts a backslash in a symlink target as a separator while the kernel does not, so a padded `..` run escapes the extraction directory. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every Link and SymbolicLink entry. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-jmj2-9c5q-vw73"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A symlink entry whose path ends in `/.` is checked one level shallower than where it is created, so one `..` of its target escapes the extraction directory. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every Link and SymbolicLink entry. Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles. A symlink entry whose path ends in `/.` is checked one level shallower than where it is created, so one `..` of its target escapes the extraction directory. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every Link and SymbolicLink entry. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-mhqm-9wj8-w7r4"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. The symlink containment check is lexical, so `s1 -> .` followed by `s2 -> s1/../secret.txt` passes it while the kernel resolves `s2` outside the extraction root. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every Link and SymbolicLink entry. Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles. The symlink containment check is lexical, so `s1 -> .` followed by `s2 -> s1/../secret.txt` passes it while the kernel resolves `s2` outside the extraction root. Not reached: in CI this npm runs only `npm version` (no archive), and pacote, its only extraction path, drops every Link and SymbolicLink entry. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-mpg7-vg3p-wc3m"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. A newline in a PAX value is read as a record boundary, so an archive can forge PAX records such as path; on Windows with npm's strip: 1 this overwrites an installed package's package.json and its injected postinstall runs. Not reached: in CI this npm runs only `npm version` (no archive) on Linux; its only extraction path, a developer's root `npm install` re-run by scripts/patch-shrinkwrap.js, passes --ignore-scripts, and on POSIX tar still keeps the forged path inside the package's own directory. Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles. A newline in a PAX value is read as a record boundary, so an archive can forge PAX records such as path; on Windows with npm's strip: 1 this overwrites an installed package's package.json and its injected postinstall runs. Not reached: in CI this npm runs only `npm version` (no archive) on Linux; its only extraction path, a developer's root `npm install` re-run by scripts/patch-shrinkwrap.js, passes --ignore-scripts, and on POSIX tar still keeps the forged path inside the package's own directory. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-p96f-8xj2-g85p"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. Consecutive PAX headers make node-tar treat a block inside a PAX body as a real entry, which another tar reader does not see and which can create or truncate a file inside the extraction directory. It matters only when a different tool inspects an archive before node-tar extracts it. Not reached: in CI this npm runs only `npm version` (no archive), and nothing here inspects the registry tarballs pacote extracts on a developer's root `npm install`. Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles. Consecutive PAX headers make node-tar treat a block inside a PAX body as a real entry, which another tar reader does not see and which can create or truncate a file inside the extraction directory. It matters only when a different tool inspects an archive before node-tar extracts it. Not reached: in CI this npm runs only `npm version` (no archive), and nothing here inspects the registry tarballs pacote extracts on a developer's root `npm install`. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-ph3c-p786-j4rp"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 7.5.24 (2026-11-26), which no npm release bundles: npm 11.21.3, the newest 11.x, was published on 2026-11-17 and bundles 7.5.22. A PAX size of Infinity passes validation, so every later entry is silently swallowed, and re-packing such an entry throws an uncaught exception; availability only. Not reached: in CI this npm runs only `npm version`, which neither reads nor re-packs an archive; the worst case is a developer's root `npm install` losing files of a malicious registry tarball. Revisit when npm bundles tar >= 7.5.24."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 7.5.24 (2026-11-26), which no npm release bundles: npm 11.21.3, the newest 11.x, was published on 2026-11-17 and bundles 7.5.22. A PAX size of Infinity passes validation, so every later entry is silently swallowed, and re-packing such an entry throws an uncaught exception; availability only. Not reached: in CI this npm runs only `npm version`, which neither reads nor re-packs an archive; the worst case is a developer's root `npm install` losing files of a malicious registry tarball. Revisit when npm bundles tar >= 7.5.24."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-qv2w-fc3h-pm27"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. ReadEntry still applies a PAX size to GNU and PAX meta entries, so node-tar frames an archive differently from other tar tools (a file a scanner did not see can be extracted) and can exceed its meta-entry memory limit. It matters only when a different tool inspects an archive before node-tar extracts it. Not reached: in CI this npm runs only `npm version` (no archive), and nothing here inspects the registry tarballs pacote extracts on a developer's root `npm install`. Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles. ReadEntry still applies a PAX size to GNU and PAX meta entries, so node-tar frames an archive differently from other tar tools (a file a scanner did not see can be extracted) and can exceed its meta-entry memory limit. It matters only when a different tool inspects an archive before node-tar extracts it. Not reached: in CI this npm runs only `npm version` (no archive), and nothing here inspects the registry tarballs pacote extracts on a developer's root `npm install`. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-rgjp-p5j7-w36x"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. PAX records are split on newlines instead of by their length prefix, so a newline in a value drops the real record and can forge path, size, linkpath, mode or mtime, which other tar readers see differently; default extraction stays inside the extraction root. Not reached: in CI this npm runs only `npm version` (no archive), and nothing here inspects the registry tarballs pacote extracts on a developer's root `npm install`. Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles. PAX records are split on newlines instead of by their length prefix, so a newline in a value drops the real record and can forge path, size, linkpath, mode or mtime, which other tar readers see differently; default extraction stays inside the extraction root. Not reached: in CI this npm runs only `npm version` (no archive), and nothing here inspects the registry tarballs pacote extracts on a developer's root `npm install`. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-wpwg-r92p-fjjh"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles. Name truncation at the first NUL misses a NUL followed by a line terminator, so the name keeps a NUL: async extraction throws and crashes a caller that does not catch it, and with strip other tools read a different name. Not reached: in CI this npm runs only `npm version` (no archive); the worst case is a developer's root `npm install` failing on a malicious registry tarball. Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles. Name truncation at the first NUL misses a NUL followed by a line terminator, so the name keeps a NUL: async extraction throws and crashes a caller that does not catch it, and with strip other tools read a different name. Not reached: in CI this npm runs only `npm version` (no archive); the worst case is a developer's root `npm install` failing on a malicious registry tarball. Revisit when npm bundles tar >= 8.0.0."
 
 # Two more tar advisories, published on 2026-12-02. Same single copy (tar
-# 7.5.22 bundled inside the npm CLI 11.21.1) and same reach as the block above.
+# 7.5.22 bundled inside the npm CLI 11.21.3) and same reach as the block above.
 # The fix is tar 8.0.0; npm 12.2.3 (latest) and 11.21.3 (newest 11.x) still
 # require tar ^7.5.22 (registry, checked 2026-12-03).
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-9hmx-4f52-v64x"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles (npm 12.2.3 and 11.21.3 require ^7.5.22, checked 2026-12-03). Output that stays under maxDecompressionRatio is still buffered in memory without backpressure when tar reads from a file, and zero-size entries queue without a limit, so a crafted archive can exhaust memory; availability only. Not reached: in CI this npm runs only `npm version`, which reads no archive; the worst case is a developer's root `npm install` running out of memory on a malicious registry tarball. Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles (npm 12.2.3 and 11.21.3 require ^7.5.22, checked 2026-12-03). Output that stays under maxDecompressionRatio is still buffered in memory without backpressure when tar reads from a file, and zero-size entries queue without a limit, so a crafted archive can exhaust memory; availability only. Not reached: in CI this npm runs only `npm version`, which reads no archive; the worst case is a developer's root `npm install` running out of memory on a malicious registry tarball. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-xm6h-2993-3ch9"
-reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.1; the fix is tar 8.0.0, which no npm release bundles (npm 12.2.3 and 11.21.3 require ^7.5.22, checked 2026-12-03). The maxDepth guard checks entry.path but not a symlink's linkpath, and PathReservations.getDirs() builds every parent prefix of a deep linkpath, so a tiny archive kills the process with an out-of-memory error; availability only. Not reached: in CI this npm runs only `npm version`, which reads no archive, and its only extraction path, pacote on a developer's root `npm install`, drops every Link and SymbolicLink entry in its filter, which tar checks before it reserves an entry's paths. Revisit when npm bundles tar >= 8.0.0."
+reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0.0, which no npm release bundles (npm 12.2.3 and 11.21.3 require ^7.5.22, checked 2026-12-03). The maxDepth guard checks entry.path but not a symlink's linkpath, and PathReservations.getDirs() builds every parent prefix of a deep linkpath, so a tiny archive kills the process with an out-of-memory error; availability only. Not reached: in CI this npm runs only `npm version`, which reads no archive, and its only extraction path, pacote on a developer's root `npm install`, drops every Link and SymbolicLink entry in its filter, which tar checks before it reserves an entry's paths. Revisit when npm bundles tar >= 8.0.0."
 
 # GHSA-g7r4-m6w7-qqqr (esbuild dev-server file read on Windows) was removed on
 # 2026-09-08 by audit 2026-08-28 §4.12#15. Its reason called esbuild an
@@ -314,7 +281,7 @@ reason = "chrono-tz-build is unmaintained (RustSec notice, 2026-11-18): all vers
 
 # Advisories published on 2026-12-04 and 2026-12-05. Same dev and build tooling
 # as the 2026-10-30 and 2026-12-01 batches above: the glob and tar copies are
-# bundled inside the npm CLI 11.21.1 and pinned by the reflex-search 2.2.0
+# bundled inside the npm CLI 11.21.3 and pinned by the reflex-search 2.2.0
 # shrinkwrap; the minimatch copy is a TypeScript SDK dev dependency. The glob and
 # tar fixes exist only in a new major version that no npm release bundles
 # (npm 11.21.3 is the newest 11.x, checked 2026-12-05). None of these packages
@@ -323,12 +290,12 @@ reason = "chrono-tz-build is unmaintained (RustSec notice, 2026-11-18): all vers
 # guard: package=glob lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-c6wh-w8c3-cv3g"
-reason = "glob 13.0.6 bundled inside the npm CLI 11.21.1 (release tooling, dev scope) and glob 13.0.3 pinned by the reflex-search 2.2.0 shrinkwrap (rimraf 6.1.3; dev scope). The affected range is up to 14.0.5 and the fix is glob 14.0.6, a major release (advisory published 2026-12-04) that no npm release bundles and reflex-search does not accept; a lockfile cannot change a bundled or shrinkwrapped copy. The flaw: an absolute `ignore` pattern is silently dropped when the root or cwd path contains a brace, so a glob call matches files it meant to exclude. The attacker must control the root or cwd path; inside npm's bundle and rimraf that path is the tool's own working directory, not outside input, and the only effect is a too-broad match on a developer machine or the release runner. Revisit when npm bundles glob >= 14.0.6 and reflex-search updates rimraf."
+reason = "glob 13.0.6 bundled inside the npm CLI 11.21.3 (release tooling, dev scope) and glob 13.0.3 pinned by the reflex-search 2.2.0 shrinkwrap (rimraf 6.1.3; dev scope). The affected range is up to 14.0.5 and the fix is glob 14.0.6, a major release (advisory published 2026-12-04) that no npm release bundles and reflex-search does not accept; a lockfile cannot change a bundled or shrinkwrapped copy. The flaw: an absolute `ignore` pattern is silently dropped when the root or cwd path contains a brace, so a glob call matches files it meant to exclude. The attacker must control the root or cwd path; inside npm's bundle and rimraf that path is the tool's own working directory, not outside input, and the only effect is a too-broad match on a developer machine or the release runner. Revisit when npm bundles glob >= 14.0.6 and reflex-search updates rimraf."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-9239-v992-p74f"
-reason = "tar 7.5.22 bundled inside the npm CLI 11.21.1 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only copy in a scanned lockfile. The affected range is below 8.0.0 and the fix exists only in tar 8.0.0, a major release: npm 11.21.3 and 12.2.3 still require tar ^7.5.22 (checked 2026-12-05), and a lockfile cannot change a bundled copy. The flaw: a crafted archive bypasses the maxDecompressionRatio guard and allocates unbounded memory, so a caller that extracts it can run out of memory; availability only. Not reached: in CI this npm runs only `npm version`, which reads no archive; the worst case is a developer's root `npm install` running out of memory on a malicious registry tarball, which any current npm would do too. Revisit when npm bundles tar >= 8.0.0."
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only copy in a scanned lockfile. The affected range is below 8.0.0 and the fix exists only in tar 8.0.0, a major release: npm 11.21.3 and 12.2.3 still require tar ^7.5.22 (checked 2026-12-05), and a lockfile cannot change a bundled copy. The flaw: a crafted archive bypasses the maxDecompressionRatio guard and allocates unbounded memory, so a caller that extracts it can run out of memory; availability only. Not reached: in CI this npm runs only `npm version`, which reads no archive; the worst case is a developer's root `npm install` running out of memory on a malicious registry tarball, which any current npm would do too. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=minimatch lockfile=sdks/typescript/package-lock.json
 [[IgnoredVulns]]
@@ -342,12 +309,12 @@ reason = "minimatch 11.0.9 in sdks/typescript (dev and build tooling only: eslin
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-343g-5v7x-x325"
-reason = "tar 7.5.22 bundled inside the npm CLI 11.21.1 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only copy in a scanned lockfile. The affected range is below 8.0.0, and the fix exists only in tar 8.0.0, a major release: npm 11.21.3 and 12.2.3 still require tar ^7.5.22 (checked 2026-12-08), and a lockfile cannot change a bundled copy. The flaw: during async extraction, an archive entry with a very long linkpath makes path reservation do quadratic work, and the process runs out of memory; availability only. Not reached: in CI this npm runs only `npm version --no-git-tag-version` (sdks/typescript/.releaserc.json sets npmPublish false and no tarballDir, so @semantic-release/npm 13.2.0 runs no pack, publish or whoami), and libnpmversion loads neither tar nor pacote (read 2026-12-08). The workflow's `npm ci` uses the runner's npm, not this copy. Revisit when npm bundles tar >= 8.0.0."
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only copy in a scanned lockfile. The affected range is below 8.0.0, and the fix exists only in tar 8.0.0, a major release: npm 11.21.3 and 12.2.3 still require tar ^7.5.22 (checked 2026-12-08), and a lockfile cannot change a bundled copy. The flaw: during async extraction, an archive entry with a very long linkpath makes path reservation do quadratic work, and the process runs out of memory; availability only. Not reached: in CI this npm runs only `npm version --no-git-tag-version` (sdks/typescript/.releaserc.json sets npmPublish false and no tarballDir, so @semantic-release/npm 13.2.0 runs no pack, publish or whoami), and libnpmversion loads neither tar nor pacote (read 2026-12-08). The workflow's `npm ci` uses the runner's npm, not this copy. Revisit when npm bundles tar >= 8.0.0."
 
 # guard: package=tar lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-5qxq-cgm8-6j7r"
-reason = "tar 7.5.22 bundled inside the npm CLI 11.21.1 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only copy in a scanned lockfile. The affected range is below 8.0.0, and the fix exists only in tar 8.0.0, a major release: npm 11.21.3 and 12.2.3 still require tar ^7.5.22 (checked 2026-12-08), and a lockfile cannot change a bundled copy. The flaw: during async extraction, a symlink entry with a deeply nested linkpath makes directory lookup quadratic, and the process runs out of memory; availability only. Not reached: in CI this npm runs only `npm version --no-git-tag-version` (sdks/typescript/.releaserc.json sets npmPublish false and no tarballDir, so @semantic-release/npm 13.2.0 runs no pack, publish or whoami), and libnpmversion loads neither tar nor pacote (read 2026-12-08). The workflow's `npm ci` uses the runner's npm, not this copy. Revisit when npm bundles tar >= 8.0.0."
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only copy in a scanned lockfile. The affected range is below 8.0.0, and the fix exists only in tar 8.0.0, a major release: npm 11.21.3 and 12.2.3 still require tar ^7.5.22 (checked 2026-12-08), and a lockfile cannot change a bundled copy. The flaw: during async extraction, a symlink entry with a deeply nested linkpath makes directory lookup quadratic, and the process runs out of memory; availability only. Not reached: in CI this npm runs only `npm version --no-git-tag-version` (sdks/typescript/.releaserc.json sets npmPublish false and no tarballDir, so @semantic-release/npm 13.2.0 runs no pack, publish or whoami), and libnpmversion loads neither tar nor pacote (read 2026-12-08). The workflow's `npm ci` uses the runner's npm, not this copy. Revisit when npm bundles tar >= 8.0.0."
 
 # Advisories published on 2026-12-10 against css-what 6.2.2 in docs-site
 # (CVE-2026-141399, CVE-2026-141400, CVE-2026-141401). The fix exists only in
