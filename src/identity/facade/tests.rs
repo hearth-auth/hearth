@@ -28,15 +28,13 @@ const NOT_ON_FACADE: &[&str] = &[
 
 fn trait_methods() -> BTreeSet<String> {
     let identity = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/identity");
-    let mut files = vec![identity.join("mod.rs")];
-    if let Ok(entries) = std::fs::read_dir(identity.join("api")) {
-        let mut api: Vec<_> = entries
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
-            .collect();
-        api.sort();
-        files.extend(api);
-    }
+    let mut files: Vec<_> = std::fs::read_dir(identity.join("api"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+        .collect();
+    files.sort();
+    files.push(identity.join("mod.rs"));
     let mut methods = BTreeSet::new();
     for file in files {
         let source = std::fs::read_to_string(&file).unwrap();

@@ -99,6 +99,8 @@ pub struct EmbeddedIdentityEngine {
     pub(super) otp_redemption_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
+impl crate::identity::IdentityEngine for EmbeddedIdentityEngine {}
+
 impl std::fmt::Debug for EmbeddedIdentityEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EmbeddedIdentityEngine")

@@ -32,19 +32,11 @@ pub trait CredentialEngine: Send + Sync {
         user_id: &UserId,
     ) -> Option<std::time::Duration>;
 
-    fn check_ip_login_rate_limit(
-        &self,
-        _realm_id: &RealmId,
-        _ip: &str,
-    ) -> Result<(), IdentityError> {
-        Ok(())
-    }
+    fn check_ip_login_rate_limit(&self, realm_id: &RealmId, ip: &str) -> Result<(), IdentityError>;
 
-    fn record_ip_login_attempt(&self, _realm_id: &RealmId, _ip: &str) {}
+    fn record_ip_login_attempt(&self, realm_id: &RealmId, ip: &str);
 
-    fn ip_login_retry_after_secs(&self, _realm_id: &RealmId, _ip: &str) -> u64 {
-        0
-    }
+    fn ip_login_retry_after_secs(&self, realm_id: &RealmId, ip: &str) -> u64;
 
     fn change_password(
         &self,
