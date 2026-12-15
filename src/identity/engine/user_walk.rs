@@ -15,7 +15,7 @@ fn after_key(mut key: Vec<u8>) -> Vec<u8> {
 }
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn walk_users_inner(
+    pub(super) fn user_walk_page(
         &self,
         realm_id: &RealmId,
         walk: UserWalk,
@@ -108,7 +108,7 @@ impl EmbeddedIdentityEngine {
         Ok(UserWalkPage { users, last, more })
     }
 
-    pub(super) fn user_page_by_cursor_inner(
+    pub(super) fn user_cursor_page(
         &self,
         realm_id: &RealmId,
         field: UserSortField,
