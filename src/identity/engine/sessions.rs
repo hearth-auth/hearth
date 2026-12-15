@@ -763,8 +763,27 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-impl EmbeddedIdentityEngine {
-    pub(super) fn revoke_session_inner(
+impl SessionEngine for EmbeddedIdentityEngine {
+    fn create_session(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        context: &SessionContext,
+    ) -> Result<Session, IdentityError> {
+        self.create_session_gated(realm_id, user_id, context, false)
+    }
+
+    fn get_session(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Option<Session>, IdentityError> {
+        Ok(self
+            .get_session_arc(realm_id, session_id)?
+            .map(|arc| (*arc).clone()))
+    }
+
+    fn revoke_session(
         &self,
         realm_id: &RealmId,
         session_id: &SessionId,
@@ -849,7 +868,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn refresh_session_inner(
+    fn refresh_session(
         &self,
         realm_id: &RealmId,
         session_id: &SessionId,
@@ -868,7 +887,7 @@ impl EmbeddedIdentityEngine {
         Ok(session)
     }
 
-    pub(super) fn list_sessions_by_user_inner(
+    fn list_sessions_by_user(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -916,7 +935,7 @@ impl EmbeddedIdentityEngine {
         ))
     }
 
-    pub(super) fn list_sessions_by_realm_inner(
+    fn list_sessions_by_realm(
         &self,
         realm_id: &RealmId,
         page: &crate::core::PageRequest,
@@ -947,7 +966,18 @@ impl EmbeddedIdentityEngine {
         ))
     }
 
-    pub(super) fn revoke_all_user_sessions_inner(
+    fn session_page_by_cursor(
+        &self,
+        realm_id: &RealmId,
+        dir: crate::identity::search::SortDir,
+        status: crate::identity::search::SessionStatusFilter,
+        cursor: &crate::identity::search::SessionPageCursor,
+        limit: u32,
+    ) -> Result<crate::identity::search::SessionCursorPage, IdentityError> {
+        self.session_page_walk(realm_id, dir, status, cursor, limit, SESSION_PAGE_WALK_MAX)
+    }
+
+    fn revoke_all_user_sessions(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -1008,6 +1038,32 @@ impl EmbeddedIdentityEngine {
 
         Ok(revoked)
     }
-}
 
-impl SessionEngine for EmbeddedIdentityEngine {}
+    fn sv_list_deltas(
+        &self,
+        realm_id: &RealmId,
+        since: u64,
+        limit: usize,
+    ) -> Result<Option<crate::identity::session_version::SvDeltaResponse>, IdentityError> {
+        self.list_sv_deltas(realm_id, since, limit)
+    }
+
+    fn sv_snapshot(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<crate::identity::session_version::SvSnapshotResponse, IdentityError> {
+        self.sv_store.snapshot(realm_id)
+    }
+
+    fn sv_bump_session(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<u64, IdentityError> {
+        self.bump_session_sv(realm_id, session_id)
+    }
+
+    fn sv_bump_all(&self, realm_id: &RealmId) -> Result<usize, IdentityError> {
+        self.bump_realm_sv(realm_id)
+    }
+}

@@ -6,83 +6,11 @@ use crate::identity::keys;
 use crate::identity::oidc::RefreshBindContext;
 use crate::identity::prelude::*;
 use crate::identity::tokens::{TokenClaims, TokenPair};
-use crate::identity::types::{RealmStatus, Session, SessionContext};
+use crate::identity::types::RealmStatus;
 
-use super::{EmbeddedIdentityEngine, TokenIssuanceContext, CLOCK_SKEW_SECS, SESSION_PAGE_WALK_MAX};
+use super::{EmbeddedIdentityEngine, TokenIssuanceContext, CLOCK_SKEW_SECS};
 
 impl IdentityEngine for EmbeddedIdentityEngine {
-    fn create_session(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        context: &SessionContext,
-    ) -> Result<Session, IdentityError> {
-        self.create_session_gated(realm_id, user_id, context, false)
-    }
-
-    fn get_session(
-        &self,
-        realm_id: &RealmId,
-        session_id: &SessionId,
-    ) -> Result<Option<Session>, IdentityError> {
-        Ok(self
-            .get_session_arc(realm_id, session_id)?
-            .map(|arc| (*arc).clone()))
-    }
-
-    fn revoke_session(
-        &self,
-        realm_id: &RealmId,
-        session_id: &SessionId,
-    ) -> Result<(), IdentityError> {
-        self.revoke_session_inner(realm_id, session_id)
-    }
-
-    fn refresh_session(
-        &self,
-        realm_id: &RealmId,
-        session_id: &SessionId,
-    ) -> Result<Session, IdentityError> {
-        self.refresh_session_inner(realm_id, session_id)
-    }
-
-    fn list_sessions_by_user(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        page: &crate::core::PageRequest,
-    ) -> Result<crate::core::PagedResult<Session>, IdentityError> {
-        self.list_sessions_by_user_inner(realm_id, user_id, page)
-    }
-
-    fn list_sessions_by_realm(
-        &self,
-        realm_id: &RealmId,
-        page: &crate::core::PageRequest,
-    ) -> Result<crate::core::PagedResult<Session>, IdentityError> {
-        self.list_sessions_by_realm_inner(realm_id, page)
-    }
-
-    fn session_page_by_cursor(
-        &self,
-        realm_id: &RealmId,
-        dir: crate::identity::search::SortDir,
-        status: crate::identity::search::SessionStatusFilter,
-        cursor: &crate::identity::search::SessionPageCursor,
-        limit: u32,
-    ) -> Result<crate::identity::search::SessionCursorPage, IdentityError> {
-        self.session_page_walk(realm_id, dir, status, cursor, limit, SESSION_PAGE_WALK_MAX)
-    }
-
-    fn revoke_all_user_sessions(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        keep: Option<&SessionId>,
-    ) -> Result<u32, IdentityError> {
-        self.revoke_all_user_sessions_inner(realm_id, user_id, keep)
-    }
-
     fn issue_tokens(
         &self,
         realm_id: &RealmId,
@@ -307,34 +235,6 @@ impl IdentityEngine for EmbeddedIdentityEngine {
         webhook_id: &WebhookId,
     ) -> Result<(), IdentityError> {
         self.delete_webhook_inner(realm_id, webhook_id)
-    }
-
-    fn sv_list_deltas(
-        &self,
-        realm_id: &RealmId,
-        since: u64,
-        limit: usize,
-    ) -> Result<Option<crate::identity::session_version::SvDeltaResponse>, IdentityError> {
-        self.sv_list_deltas_inner(realm_id, since, limit)
-    }
-
-    fn sv_snapshot(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<crate::identity::session_version::SvSnapshotResponse, IdentityError> {
-        self.sv_store.snapshot(realm_id)
-    }
-
-    fn sv_bump_session(
-        &self,
-        realm_id: &RealmId,
-        session_id: &SessionId,
-    ) -> Result<u64, IdentityError> {
-        self.sv_bump_session_inner(realm_id, session_id)
-    }
-
-    fn sv_bump_all(&self, realm_id: &RealmId) -> Result<usize, IdentityError> {
-        self.sv_bump_all_inner(realm_id)
     }
 
     fn check_and_record_dpop_jti(

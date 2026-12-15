@@ -95,7 +95,6 @@ use rate_limit::{
 };
 use realms::StoredSlugReservation;
 use retired_keys::KeyFamily;
-use sessions::SESSION_PAGE_WALK_MAX;
 use sharded_cache::ShardedEpochMap;
 use signing_keys::RetiringSigningKey;
 pub use start_up_window::StartUpWindow;

@@ -52,7 +52,7 @@ impl crate::rbac::SvBumper for EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn sv_list_deltas_inner(
+    pub(super) fn list_sv_deltas(
         &self,
         realm_id: &RealmId,
         since: u64,
@@ -70,7 +70,7 @@ impl EmbeddedIdentityEngine {
         self.sv_store.list_deltas(realm_id, since, limit)
     }
 
-    pub(super) fn sv_bump_session_inner(
+    pub(super) fn bump_session_sv(
         &self,
         realm_id: &RealmId,
         session_id: &SessionId,
@@ -88,7 +88,7 @@ impl EmbeddedIdentityEngine {
         self.sv_store.bump(realm_id, session_id, retention)
     }
 
-    pub(super) fn sv_bump_all_inner(&self, realm_id: &RealmId) -> Result<usize, IdentityError> {
+    pub(super) fn bump_realm_sv(&self, realm_id: &RealmId) -> Result<usize, IdentityError> {
         let retention = self.sv_retention_secs(realm_id);
         let enabled = self
             .get_realm(realm_id)
