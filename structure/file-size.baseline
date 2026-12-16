@@ -1,8 +1,1 @@
-src/protocol/admin_auth.rs 1580
-src/protocol/http/oauth.rs 3239
-src/protocol/web/account.rs 1517
-src/protocol/web/admin/orgs.rs 2159
-src/protocol/web/admin/realms.rs 2483
-src/protocol/web/admin/users.rs 3001
-src/protocol/web/required_action.rs 1916
 src/rbac/engine.rs 1650
