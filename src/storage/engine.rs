@@ -126,9 +126,8 @@ impl StorageConfig {
             },
             tiered_config: TieredConfig {
                 hot_tier_capacity,
-                eviction_batch_size: 64,
                 promote_sample_rate: PRODUCTION_PROMOTE_SAMPLE_RATE,
-                per_realm_metrics: true,
+                ..TieredConfig::default()
             },
             allow_missing_keks: false,
             compaction: CompactionConfig::default(),

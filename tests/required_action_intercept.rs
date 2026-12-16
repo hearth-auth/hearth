@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::body::{to_bytes, Body};
+use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use data_encoding::BASE64URL_NOPAD;
 use hearth::audit::EmbeddedAuditEngine;
@@ -269,12 +269,6 @@ fn ra_cookie_value(resp: &axum::response::Response) -> Option<String> {
         }
     }
     None
-}
-
-#[allow(dead_code)]
-async fn body_utf8(resp: axum::response::Response) -> String {
-    let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.expect("body");
-    String::from_utf8(bytes.to_vec()).expect("utf-8")
 }
 
 #[tokio::test]

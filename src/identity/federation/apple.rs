@@ -314,9 +314,6 @@ struct AppleIdTokenClaims {
     #[serde(default)]
     nbf: Option<i64>,
     #[serde(default)]
-    #[allow(dead_code)]
-    iat: Option<i64>,
-    #[serde(default)]
     azp: Option<String>,
     #[serde(default)]
     nonce: Option<String>,
@@ -753,7 +750,6 @@ mod tests {
             aud: Some(IdpAudience::One("com.example.app".to_string())),
             exp: now + 600,
             nbf: None,
-            iat: Some(now),
             azp: None,
             nonce: Some(nonce.to_string()),
             email: Some("alice@privaterelay.appleid.com".to_string()),
@@ -827,7 +823,6 @@ mod tests {
             aud: None,
             exp: 0,
             nbf: None,
-            iat: None,
             azp: None,
             nonce: None,
             email: None,
@@ -844,7 +839,6 @@ mod tests {
             aud: None,
             exp: 0,
             nbf: None,
-            iat: None,
             azp: None,
             nonce: None,
             email: None,

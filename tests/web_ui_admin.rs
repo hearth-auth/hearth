@@ -36,11 +36,8 @@ const COOKIE_SECRET_BYTES: [u8; 32] = [42u8; 32];
 struct TestRig {
     app: axum::Router,
     identity: Arc<dyn IdentityEngine>,
-    #[allow(dead_code)]
     authz: Arc<dyn RbacEngine>,
     realm_id: RealmId,
-    #[allow(dead_code)]
-    admin_user_id: hearth::core::UserId,
     admin_session_id: SessionId,
     non_admin_user_id: hearth::core::UserId,
     non_admin_session_id: SessionId,
@@ -200,7 +197,6 @@ fn build_rig() -> TestRig {
         identity,
         authz,
         realm_id: realm.id().clone(),
-        admin_user_id: admin_user.id().clone(),
         admin_session_id: admin_session.id().clone(),
         non_admin_user_id: non_admin_user.id().clone(),
         non_admin_session_id: non_admin_session.id().clone(),

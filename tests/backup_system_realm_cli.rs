@@ -28,7 +28,6 @@ struct Engines {
 }
 
 fn open(dir: &Path) -> Engines {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var("HEARTH_MASTER_KEY", MASTER_KEY);
     }

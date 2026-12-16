@@ -63,6 +63,7 @@ pub(crate) const PRODUCTION_PROMOTE_SAMPLE_RATE: u32 = 4;
 #[derive(Debug, Clone)]
 pub(crate) struct TieredConfig {
     pub hot_tier_capacity: usize,
+    #[cfg(test)]
     pub eviction_batch_size: usize,
     pub promote_sample_rate: u32,
     pub per_realm_metrics: bool,
@@ -72,6 +73,7 @@ impl Default for TieredConfig {
     fn default() -> Self {
         Self {
             hot_tier_capacity: 100_000,
+            #[cfg(test)]
             eviction_batch_size: 64,
             promote_sample_rate: 1,
             per_realm_metrics: true,
@@ -107,6 +109,7 @@ pub(crate) struct HotTier {
     hash_builder: DefaultHashBuilder,
     capacity: usize,
     shard_capacity: usize,
+    #[cfg(test)]
     sweep_cursor: AtomicUsize,
     promote_counter: AtomicU64,
     admitted_promotions: AtomicU64,
@@ -132,6 +135,7 @@ impl HotTier {
             hash_builder,
             capacity,
             shard_capacity: capacity.div_ceil(shard_count),
+            #[cfg(test)]
             sweep_cursor: AtomicUsize::new(0),
             promote_counter: AtomicU64::new(0),
             admitted_promotions: AtomicU64::new(0),
@@ -263,6 +267,7 @@ impl HotTier {
         shard.data.store(Arc::new(new_map));
     }
 
+    #[cfg(test)]
     pub(crate) fn clock_sweep_step(&self) -> Option<HotKey> {
         let shard =
             &self.shards[self.sweep_cursor.fetch_add(1, Ordering::Relaxed) % self.shards.len()];
@@ -318,6 +323,7 @@ impl HotTier {
         self.shards.iter().map(|s| s.data.load().len()).sum()
     }
 
+    #[cfg(test)]
     pub(crate) fn contains(&self, realm_id: &RealmId, key: &[u8]) -> bool {
         let hash = self.hash_key(realm_id, key);
         self.shards[self.shard_index(hash)]

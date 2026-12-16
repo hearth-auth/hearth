@@ -399,7 +399,6 @@ async fn create_with_duplicate_slug_re_renders_form_with_error() {
     );
 }
 
-#[allow(dead_code)]
 fn _ensure_realm_id_used_to_silence_dead_code(rig: &TestRig) {
     let _ = &rig.realm_id;
 }

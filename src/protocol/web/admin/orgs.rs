@@ -983,7 +983,6 @@ pub async fn admin_org_add_member(
 
 #[derive(Template)]
 #[template(path = "ui/admin/organizations/_member_picker_rows.html")]
-#[allow(dead_code)]
 struct MemberPickerRowsTemplate {
     realm_name: String,
     org_id: String,
@@ -991,16 +990,10 @@ struct MemberPickerRowsTemplate {
     query: String,
     next_cursor: Option<String>,
     csrf: Option<String>,
-    available_roles: Vec<AvailableRole>,
-    product_name: String,
-    logo_url: String,
-    realm_theme_url: Option<String>,
-    inline_theme_css: Option<String>,
 }
 
 #[derive(Template)]
 #[template(path = "ui/admin/organizations/_member_row.html")]
-#[allow(dead_code)]
 struct MemberRowTemplate {
     realm_name: String,
     org_id: String,
@@ -1081,7 +1074,6 @@ pub async fn admin_org_member_picker(
 
     let org_id_str = org_id.as_uuid().to_string();
 
-    let available_roles = build_org_available_roles(&state, target.id());
     render(&MemberPickerRowsTemplate {
         realm_name: target.0.name().to_string(),
         org_id: org_id_str,
@@ -1089,11 +1081,6 @@ pub async fn admin_org_member_picker(
         query,
         next_cursor,
         csrf: session.csrf.clone(),
-        available_roles,
-        product_name: String::new(),
-        logo_url: String::new(),
-        realm_theme_url: None,
-        inline_theme_css: None,
     })
 }
 
@@ -1740,14 +1727,9 @@ pub struct UserSearchParams {
 
 #[derive(Template)]
 #[template(path = "ui/admin/organizations/_user_search_results.html")]
-#[allow(dead_code)]
 struct UserSearchResultsTemplate {
     users: Vec<User>,
     query: String,
-    product_name: String,
-    logo_url: String,
-    realm_theme_url: Option<String>,
-    inline_theme_css: Option<String>,
 }
 
 pub async fn admin_api_user_search(
@@ -1775,14 +1757,7 @@ pub async fn admin_api_user_search(
             .unwrap_or_default()
     };
 
-    render(&UserSearchResultsTemplate {
-        users,
-        query,
-        product_name: String::new(),
-        logo_url: String::new(),
-        realm_theme_url: None,
-        inline_theme_css: None,
-    })
+    render(&UserSearchResultsTemplate { users, query })
 }
 
 #[derive(Template)]

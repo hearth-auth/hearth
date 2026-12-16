@@ -2,9 +2,6 @@ pub const SPEC_P99_ENGINE_TOKEN_VALIDATION_US: u64 = 500;
 
 pub const SPEC_P99_ENGINE_SESSION_LOOKUP_US: u64 = 100;
 
-#[allow(dead_code)]
-pub const SPEC_P99_ENGINE_PERMISSION_CHECK_US: u64 = 200;
-
 pub const SPEC_P99_ENGINE_USER_LOOKUP_US: u64 = 200;
 
 pub const SPEC_COLD_ENGINE_USER_LOOKUP_US: u64 = 5_000;
@@ -90,7 +87,6 @@ mod tests {
     fn engine_constants_match_performance_budgets() {
         assert_eq!(SPEC_P99_ENGINE_TOKEN_VALIDATION_US, 500);
         assert_eq!(SPEC_P99_ENGINE_SESSION_LOOKUP_US, 100);
-        assert_eq!(SPEC_P99_ENGINE_PERMISSION_CHECK_US, 200);
         assert_eq!(SPEC_P99_ENGINE_USER_LOOKUP_US, 200);
         assert_eq!(SPEC_P99_ENGINE_TOKEN_ISSUANCE_US, 5_000);
         assert_eq!(SPEC_COLD_ENGINE_USER_LOOKUP_US, 5_000);

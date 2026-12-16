@@ -133,7 +133,6 @@ fn a30_canonical_bytes_is_stable_across_signature_values() {
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn a30_backup_endpoint_allows_admin_with_export_capability() {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var(
             "HEARTH_MASTER_KEY",
@@ -172,7 +171,6 @@ fn a30_permission_set_without_hearth_export_fails_capability_check() {
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn a30_backup_endpoint_rate_limits_after_quota() {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var(
             "HEARTH_MASTER_KEY",
@@ -199,7 +197,6 @@ async fn a30_backup_endpoint_rate_limits_after_quota() {
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn a30_backup_endpoint_emits_watermark_audit_event() {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var(
             "HEARTH_MASTER_KEY",

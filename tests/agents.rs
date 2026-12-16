@@ -968,7 +968,6 @@ async fn agent_credential_quota_enforced() {
 
 #[tokio::test]
 async fn agent_endpoints_require_auth() {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var(
             "HEARTH_MASTER_KEY",
@@ -1051,7 +1050,6 @@ async fn agent_endpoints_require_auth() {
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn agent_endpoint_cross_realm_bola() {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var(
             "HEARTH_MASTER_KEY",
@@ -1204,7 +1202,6 @@ async fn agent_credential_audit_actor_attributed() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn agent_rest_crud_positive_http() {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var(
             "HEARTH_MASTER_KEY",
@@ -1395,7 +1392,6 @@ async fn agent_rest_crud_positive_http() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn agent_rest_list_supports_filters_and_cursor() {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var(
             "HEARTH_MASTER_KEY",
@@ -1524,7 +1520,6 @@ async fn agent_rest_list_supports_filters_and_cursor() {
 
 #[cfg(feature = "dev-endpoints")]
 async fn agent_lifecycle_fixture() -> (common::TestHarness, String, String, String, String) {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var(
             "HEARTH_MASTER_KEY",

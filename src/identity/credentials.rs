@@ -233,7 +233,7 @@ pub fn hash_password(
     })
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn verify_password(
     password: &CleartextPassword,
     credential: &StoredCredential,
@@ -1200,16 +1200,6 @@ mod tests {
 
     fn test_pepper_key() -> PepperKey {
         PepperKey::new(vec![0xABu8; 32]).expect("32 bytes is valid")
-    }
-
-    #[allow(dead_code)]
-    fn test_pepper_config(version: u32, key: PepperKey) -> PepperConfig {
-        PepperConfig {
-            active_version: version,
-            active_key: key,
-            previous_version: None,
-            previous_key: None,
-        }
     }
 
     #[test]

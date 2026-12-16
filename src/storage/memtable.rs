@@ -291,13 +291,6 @@ impl Memtable {
         Ok(())
     }
 
-    pub(crate) fn get(&self, realm_id: &RealmId, key: &[u8]) -> Option<Vec<u8>> {
-        match self.get_entry(realm_id, key) {
-            Some(MemtableValue::Data(v)) => Some(v),
-            Some(MemtableValue::Tombstone) | None => None,
-        }
-    }
-
     pub(crate) fn get_entry(&self, realm_id: &RealmId, key: &[u8]) -> Option<MemtableValue> {
         let composite = CompositeKey {
             realm_id: realm_id.clone(),
@@ -318,38 +311,6 @@ impl Memtable {
 
     pub(crate) fn approximate_size(&self) -> usize {
         self.approximate_size.load(Ordering::Relaxed)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn iter_realm(&self, realm_id: &RealmId) -> Vec<(Vec<u8>, MemtableValue)> {
-        let active = self.data.load_full();
-        let flushing = self.flushing.load_full();
-        let Some(parked) = flushing.as_ref() else {
-            return Self::scan_realm(&active, realm_id);
-        };
-        let mut merged: BTreeMap<Vec<u8>, MemtableValue> = BTreeMap::new();
-        for (k, v) in Self::scan_realm(parked, realm_id) {
-            merged.insert(k, v);
-        }
-        for (k, v) in Self::scan_realm(&active, realm_id) {
-            merged.insert(k, v);
-        }
-        merged.into_iter().collect()
-    }
-
-    #[cfg(test)]
-    fn scan_realm(
-        map: &SkipMap<CompositeKey, MemtableValue>,
-        realm_id: &RealmId,
-    ) -> Vec<(Vec<u8>, MemtableValue)> {
-        let start = CompositeKey {
-            realm_id: realm_id.clone(),
-            key: vec![],
-        };
-        entries_from(map, &start)
-            .take_while(|entry| entry.key().realm_id == *realm_id)
-            .map(|entry| (entry.key().key.clone(), entry.value().clone()))
-            .collect()
     }
 
     pub(crate) fn iter_realm_range(
@@ -456,25 +417,6 @@ impl Memtable {
         realms
     }
 
-    pub(crate) fn iter_all(&self) -> Vec<(CompositeKey, MemtableValue)> {
-        let active = self.data.load_full();
-        let flushing = self.flushing.load_full();
-        let Some(parked) = flushing.as_ref() else {
-            return active
-                .iter()
-                .map(|entry| (entry.key().clone(), entry.value().clone()))
-                .collect();
-        };
-        let mut merged: BTreeMap<CompositeKey, MemtableValue> = BTreeMap::new();
-        for entry in parked.iter() {
-            merged.insert(entry.key().clone(), entry.value().clone());
-        }
-        for entry in active.iter() {
-            merged.insert(entry.key().clone(), entry.value().clone());
-        }
-        merged.into_iter().collect()
-    }
-
     pub(crate) fn apply_wal_entry(&self, entry: &WalEntry) -> Result<(), StorageError> {
         match entry.operation {
             WalOperation::Put => self.put(&entry.realm_id, &entry.key, &entry.value),
@@ -507,21 +449,6 @@ impl Memtable {
                 Ok(())
             }
         }
-    }
-
-    pub(crate) fn clear(&self) -> Result<(), StorageError> {
-        let mut published = self
-            .write_lock
-            .lock()
-            .map_err(|_| StorageError::Io(std::io::Error::other("memtable mutex poisoned")))?;
-
-        self.data.store(Arc::new(SkipMap::new()));
-        self.flushing.store(None);
-        self.approximate_size.store(0, Ordering::Relaxed);
-        published.set(MemtableStateLabel::Active, 0, 0);
-        published.set(MemtableStateLabel::Flushing, 0, 0);
-
-        Ok(())
     }
 
     fn entry_size(key: &[u8], value: &MemtableValue) -> usize {
@@ -629,6 +556,79 @@ mod tests {
     use crate::core::{RealmId, Timestamp};
     use std::collections::{HashMap, HashSet};
     use std::sync::atomic::AtomicBool;
+
+    impl Memtable {
+        pub(crate) fn get(&self, realm_id: &RealmId, key: &[u8]) -> Option<Vec<u8>> {
+            match self.get_entry(realm_id, key) {
+                Some(MemtableValue::Data(v)) => Some(v),
+                Some(MemtableValue::Tombstone) | None => None,
+            }
+        }
+
+        pub(crate) fn iter_realm(&self, realm_id: &RealmId) -> Vec<(Vec<u8>, MemtableValue)> {
+            let active = self.data.load_full();
+            let flushing = self.flushing.load_full();
+            let Some(parked) = flushing.as_ref() else {
+                return Self::scan_realm(&active, realm_id);
+            };
+            let mut merged: BTreeMap<Vec<u8>, MemtableValue> = BTreeMap::new();
+            for (k, v) in Self::scan_realm(parked, realm_id) {
+                merged.insert(k, v);
+            }
+            for (k, v) in Self::scan_realm(&active, realm_id) {
+                merged.insert(k, v);
+            }
+            merged.into_iter().collect()
+        }
+
+        fn scan_realm(
+            map: &SkipMap<CompositeKey, MemtableValue>,
+            realm_id: &RealmId,
+        ) -> Vec<(Vec<u8>, MemtableValue)> {
+            let start = CompositeKey {
+                realm_id: realm_id.clone(),
+                key: vec![],
+            };
+            entries_from(map, &start)
+                .take_while(|entry| entry.key().realm_id == *realm_id)
+                .map(|entry| (entry.key().key.clone(), entry.value().clone()))
+                .collect()
+        }
+
+        pub(crate) fn iter_all(&self) -> Vec<(CompositeKey, MemtableValue)> {
+            let active = self.data.load_full();
+            let flushing = self.flushing.load_full();
+            let Some(parked) = flushing.as_ref() else {
+                return active
+                    .iter()
+                    .map(|entry| (entry.key().clone(), entry.value().clone()))
+                    .collect();
+            };
+            let mut merged: BTreeMap<CompositeKey, MemtableValue> = BTreeMap::new();
+            for entry in parked.iter() {
+                merged.insert(entry.key().clone(), entry.value().clone());
+            }
+            for entry in active.iter() {
+                merged.insert(entry.key().clone(), entry.value().clone());
+            }
+            merged.into_iter().collect()
+        }
+
+        pub(crate) fn clear(&self) -> Result<(), StorageError> {
+            let mut published = self
+                .write_lock
+                .lock()
+                .map_err(|_| StorageError::Io(std::io::Error::other("memtable mutex poisoned")))?;
+
+            self.data.store(Arc::new(SkipMap::new()));
+            self.flushing.store(None);
+            self.approximate_size.store(0, Ordering::Relaxed);
+            published.set(MemtableStateLabel::Active, 0, 0);
+            published.set(MemtableStateLabel::Flushing, 0, 0);
+
+            Ok(())
+        }
+    }
 
     #[test]
     fn insert_and_retrieve_single_key() {

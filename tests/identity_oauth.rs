@@ -98,7 +98,6 @@ fn grant_openid_consent(
         .expect("consent");
 }
 
-#[allow(dead_code)]
 fn register_test_client(engine: &EmbeddedIdentityEngine, realm: &RealmId) -> OAuthClient {
     engine
         .register_client(

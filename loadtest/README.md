@@ -691,8 +691,7 @@ make seed ARGS="--target-host http://127.0.0.1:8420 --users-per-realm 1000"
 ```
 
 Wiring per-subject ROPC across the demo users (so live tokens span many
-subjects) is a follow-up; the deterministic per-user credential API
-(`SeedParams::user_password`) already exists for it.
+subjects) is a follow-up.
 
 ## Explicitly out of scope
 

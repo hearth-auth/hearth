@@ -63,7 +63,6 @@ pub struct Flash {
     pub message: String,
 }
 
-#[allow(dead_code)]
 impl Flash {
     pub fn error(message: impl Into<String>) -> Self {
         Self {

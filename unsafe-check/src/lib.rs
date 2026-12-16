@@ -13,7 +13,6 @@
 //! Miri cannot run it), and if `Cargo.lock` here drifts from hearth's.
 
 // The modules' non-test items are hearth's API, which nothing here calls.
-#![allow(dead_code)]
 
 /// `EpochCell`: the hot path's epoch-reclaimed atomic `Arc` (task 26.5).
 #[path = "../../src/core/epoch_cell.rs"]

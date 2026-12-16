@@ -10,7 +10,9 @@ use crate::storage::encryption::{
     SST_FOOTER_BLOCK_INDEX,
 };
 use crate::storage::error::StorageError;
-use crate::storage::fs::{FileBacking, Fs, FsFile, RealFs};
+#[cfg(test)]
+use crate::storage::fs::RealFs;
+use crate::storage::fs::{FileBacking, Fs, FsFile};
 use crate::storage::key_merge::KeyCursor;
 use crate::storage::memtable::{CompositeKey, MemtableValue};
 
@@ -53,6 +55,7 @@ pub(crate) struct BloomFilter {
 }
 
 impl BloomFilter {
+    #[cfg(test)]
     fn build(entries: &[(CompositeKey, MemtableValue)]) -> Self {
         let mut filter = Self::empty_for(entries.len());
         for (key, _) in entries {
@@ -112,6 +115,7 @@ impl BloomFilter {
         self.bits.capacity()
     }
 
+    #[cfg(test)]
     fn insert(&mut self, realm_id: &RealmId, key: &[u8]) {
         let (h1, h2) = bloom_hashes(realm_id, key);
         self.insert_hashes(h1, h2);
@@ -577,13 +581,16 @@ impl Block {
 
 #[derive(Debug, Clone)]
 pub(crate) struct SstMetadata {
+    #[cfg(test)]
     pub entry_count: u32,
+    #[cfg(test)]
     pub file_size: u64,
 }
 
 pub(crate) struct SstWriter;
 
 impl SstWriter {
+    #[cfg(test)]
     pub(crate) fn write_sst(
         path: &Path,
         entries: &[(CompositeKey, MemtableValue)],
@@ -878,6 +885,7 @@ impl<'a> V4BodyWriter<'a> {
                 reason: "v4 writer: footer larger than 4 GiB".to_string(),
             })?;
         self.file.write_all(&footer_len.to_le_bytes())?;
+        #[cfg(test)]
         let file_size = footer_offset
             .saturating_add(footer_ct.len() as u64)
             .saturating_add(TRAILER_SIZE as u64);
@@ -891,7 +899,9 @@ impl<'a> V4BodyWriter<'a> {
         self.file.write_all(&base_header)?;
 
         Ok(SstMetadata {
+            #[cfg(test)]
             entry_count,
+            #[cfg(test)]
             file_size,
         })
     }
@@ -1253,7 +1263,6 @@ struct BlockedBody {
     dek: DataEncryptionKey,
     cache: Arc<BlockCache>,
     reader_id: u64,
-    max_entries: usize,
 }
 
 impl BlockedBody {
@@ -1485,6 +1494,7 @@ impl std::fmt::Debug for SstReader {
 }
 
 impl SstReader {
+    #[cfg(test)]
     pub(crate) fn open(
         path: &Path,
         sst_number: u64,
@@ -1647,7 +1657,6 @@ impl SstReader {
         backing: FileBacking,
         blocks_end: usize,
         partitions: Vec<Partition>,
-        max_entries: usize,
         key_range: Option<(CompositeKey, CompositeKey)>,
         entry_count: u32,
         sst_number: u64,
@@ -1662,7 +1671,6 @@ impl SstReader {
             dek: dek.clone_key(),
             cache,
             reader_id,
-            max_entries,
         });
         let resident_bytes = count_resident_bytes(&body, None, key_range.as_ref());
         Self {
@@ -1701,10 +1709,6 @@ impl SstReader {
             write_footer_key(&mut index_plaintext, &e.first_key);
             handle.write(&mut index_plaintext);
         }
-        let max_entries = index
-            .iter()
-            .map(|e| e.plaintext_len as usize / SST_MIN_ENTRY_BYTES)
-            .fold(0usize, usize::saturating_add);
         let partitions = match index.first() {
             None => Vec::new(),
             Some(first) => vec![Partition {
@@ -1720,7 +1724,6 @@ impl SstReader {
             backing,
             footer_offset,
             partitions,
-            max_entries,
             key_range,
             entry_count,
             sst_number,
@@ -1739,7 +1742,7 @@ impl SstReader {
     ) -> Result<Self, StorageError> {
         let (footer_offset, footer_plain) =
             Self::read_footer(&backing, stored_crc, sst_number, dek)?;
-        let (max_entries, partitions, key_range) = Self::parse_v4_footer(&footer_plain)?;
+        let (partitions, key_range) = Self::parse_v4_footer(&footer_plain)?;
         for partition in &partitions {
             for piece in std::iter::once(&partition.index).chain(&partition.filter) {
                 if let Piece::Stored(handle) = piece {
@@ -1751,7 +1754,6 @@ impl SstReader {
             backing,
             footer_offset,
             partitions,
-            max_entries,
             key_range,
             entry_count,
             sst_number,
@@ -1763,15 +1765,10 @@ impl SstReader {
     #[allow(clippy::type_complexity)]
     fn parse_v4_footer(
         data: &[u8],
-    ) -> Result<(usize, Vec<Partition>, Option<(CompositeKey, CompositeKey)>), StorageError> {
+    ) -> Result<(Vec<Partition>, Option<(CompositeKey, CompositeKey)>), StorageError> {
         let trunc = || StorageError::InvalidSstFormat {
             reason: "v4: truncated footer".to_string(),
         };
-        let entry_count = data
-            .get(0..8)
-            .and_then(|b| b.try_into().ok())
-            .map(u64::from_le_bytes)
-            .ok_or_else(trunc)?;
         let partition_count = data
             .get(8..12)
             .and_then(|b| b.try_into().ok())
@@ -1803,11 +1800,7 @@ impl SstReader {
         } else {
             None
         };
-        Ok((
-            usize::try_from(entry_count).unwrap_or(usize::MAX),
-            partitions,
-            key_range,
-        ))
+        Ok((partitions, key_range))
     }
 
     #[allow(clippy::type_complexity)]
@@ -1905,12 +1898,12 @@ impl SstReader {
         cmp(min, end_key).is_lt() && cmp(max, start_key).is_ge()
     }
 
+    #[cfg(test)]
     pub(crate) fn iter_all(&self) -> Result<Vec<(CompositeKey, MemtableValue)>, StorageError> {
         match &self.body {
             SstBody::Eager(entries) => Ok(entries.clone()),
             SstBody::Blocked(body) => {
-                let cap_bound = self.authenticated_max_entries();
-                let mut out = Vec::with_capacity((self.entry_count as usize).min(cap_bound));
+                let mut out = Vec::new();
                 let mut walk = BlockWalk::from_start(body, self.sst_number, true);
                 while let Some(block) = walk.next_block(None)? {
                     out.extend(block.block.data()?.iter().map(EntryRef::into_owned));
@@ -1960,6 +1953,7 @@ impl SstReader {
         Ok(realms)
     }
 
+    #[cfg(test)]
     pub(crate) fn iter_realm(
         &self,
         realm_id: &RealmId,
@@ -2155,13 +2149,6 @@ impl SstReader {
 
     pub(crate) fn entry_count(&self) -> u32 {
         self.entry_count
-    }
-
-    pub(crate) fn authenticated_max_entries(&self) -> usize {
-        match &self.body {
-            SstBody::Eager(entries) => entries.len(),
-            SstBody::Blocked(body) => body.max_entries,
-        }
     }
 
     pub(crate) fn sst_number(&self) -> u64 {
@@ -2396,6 +2383,7 @@ impl Iterator for KMergeIter<'_> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn compact(
     input_ssts: &[&SstReader],
     output_path: &Path,

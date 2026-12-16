@@ -126,7 +126,6 @@ pub(crate) fn encode_permission(realm_id: &RealmId, permission: &str) -> Vec<u8>
     format!("{PERM_PREFIX}{}:{permission}", realm_id.as_uuid()).into_bytes()
 }
 
-#[allow(dead_code)]
 pub(crate) fn permission_scan_prefix(realm_id: &RealmId) -> Vec<u8> {
     format!("{PERM_PREFIX}{}:", realm_id.as_uuid()).into_bytes()
 }
@@ -135,7 +134,6 @@ pub(crate) fn encode_scope(realm_id: &RealmId, scope_name: &str) -> Vec<u8> {
     format!("{SCOPE_PREFIX}{}:{scope_name}", realm_id.as_uuid()).into_bytes()
 }
 
-#[allow(dead_code)]
 pub(crate) fn scope_scan_prefix(realm_id: &RealmId) -> Vec<u8> {
     format!("{SCOPE_PREFIX}{}:", realm_id.as_uuid()).into_bytes()
 }
@@ -204,20 +202,6 @@ pub(crate) fn user_permission_scan_prefix(realm_id: &RealmId, user_id: &UserId) 
         "{USER_PERM_PREFIX}{}:{}:",
         realm_id.as_uuid(),
         user_id.as_uuid()
-    )
-    .into_bytes()
-}
-
-#[allow(dead_code)]
-pub(crate) fn user_permission_by_perm_scan_prefix(
-    realm_id: &RealmId,
-    permission: &str,
-    scope: &Scope,
-) -> Vec<u8> {
-    format!(
-        "{USER_PERM_BY_PERM_PREFIX}{}:{permission}:{}:",
-        realm_id.as_uuid(),
-        scope_key(scope)
     )
     .into_bytes()
 }

@@ -278,13 +278,11 @@ fn event_names(actions: &[AuditAction]) -> Vec<String> {
 
 #[derive(Template)]
 #[template(path = "ui/admin/webhooks/new.html")]
-#[allow(dead_code)]
 struct WebhookNewTemplate {
     realm_name: String,
     form_url: String,
     form_secret: String,
     form_enabled: bool,
-    subscribed_events: Vec<String>,
     available_event_types: Vec<WebhookEventType>,
     error: Option<String>,
     chrome: bool,
@@ -311,7 +309,6 @@ pub async fn admin_webhook_create_form(
         form_url: String::new(),
         form_secret: String::new(),
         form_enabled: true,
-        subscribed_events: Vec::new(),
         available_event_types: available_event_types(&[]),
         error: None,
         chrome: true,
@@ -384,7 +381,6 @@ pub async fn admin_webhook_create_submit(
             form_url: form.url.clone(),
             form_secret: form.secret.to_string(),
             form_enabled: form.enabled.is_some(),
-            subscribed_events: form.events.clone(),
             available_event_types: available_event_types(&form.events),
             error: Some(error),
             chrome: true,
@@ -565,14 +561,12 @@ pub async fn admin_webhook_test_ping(
 
 #[derive(Template)]
 #[template(path = "ui/admin/webhooks/edit.html")]
-#[allow(dead_code)]
 struct WebhookEditTemplate {
     webhook_id: String,
     realm_name: String,
     form_url: String,
     form_secret: String,
     form_enabled: bool,
-    subscribed_events: Vec<String>,
     available_event_types: Vec<WebhookEventType>,
     error: Option<String>,
     chrome: bool,
@@ -616,7 +610,6 @@ pub async fn admin_webhook_edit_form(
         form_secret: String::new(),
         form_enabled: sub.enabled,
         available_event_types: available_event_types(&subscribed),
-        subscribed_events: subscribed,
         error: None,
         chrome: true,
         active: "webhooks",
@@ -656,7 +649,6 @@ pub async fn admin_webhook_edit_submit(
             form_url: form.url.clone(),
             form_secret: form.secret.to_string(),
             form_enabled: form.enabled.is_some(),
-            subscribed_events: form.events.clone(),
             available_event_types: available_event_types(&form.events),
             error: Some(error),
             chrome: true,

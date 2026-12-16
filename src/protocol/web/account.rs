@@ -205,11 +205,6 @@ pub async fn account_change_password(
     }
 }
 
-#[allow(dead_code)]
-fn redirect_to_account() -> Response {
-    Redirect::to("/ui/account").into_response()
-}
-
 async fn render_with_password_error(
     state: &Arc<WebState>,
     session: &UiSession,

@@ -124,7 +124,6 @@ const SAML_STATE_PREFIX: &str = "saml:state:";
 
 const SAML_ASSERTION_PREFIX: &str = "saml:asn:";
 
-#[allow(dead_code)]
 const SCIM_EXT_USER_PREFIX: &str = "scim:ext_user:";
 
 const SCIM_EXT_USER_FWD_PREFIX: &str = "scim:ext_user_fwd:";
@@ -173,7 +172,6 @@ pub(crate) fn decode_user_record_key(key: &[u8]) -> Option<UserId> {
     uuid::Uuid::parse_str(text).ok().map(UserId::new)
 }
 
-#[allow(dead_code)]
 pub(crate) fn user_id_scan_prefix() -> Vec<u8> {
     USER_ID_PREFIX.as_bytes().to_vec()
 }
@@ -291,7 +289,6 @@ pub(crate) fn session_id_of_created_key(
     Some(SessionId::new(uuid::Uuid::from_bytes(id)))
 }
 
-#[allow(dead_code)]
 pub(crate) fn prefix_end(prefix: &[u8]) -> Vec<u8> {
     let mut end = prefix.to_vec();
     if let Some(last) = end.last_mut() {
@@ -326,7 +323,6 @@ pub(crate) fn is_system_realm(realm_id: &RealmId) -> bool {
     *realm_id == system_realm_id()
 }
 
-#[allow(dead_code)]
 pub(crate) fn realm_id_scan_prefix() -> Vec<u8> {
     crate::core::REALM_ID_PREFIX.as_bytes().to_vec()
 }
@@ -499,7 +495,6 @@ pub(crate) fn encode_device_code(device_code_hash: &str) -> Vec<u8> {
     format!("{DEVICE_CODE_PREFIX}{device_code_hash}").into_bytes()
 }
 
-#[allow(dead_code)]
 pub(crate) fn device_code_scan_prefix() -> Vec<u8> {
     DEVICE_CODE_PREFIX.as_bytes().to_vec()
 }
@@ -508,16 +503,10 @@ pub(crate) fn encode_user_code(user_code: &str) -> Vec<u8> {
     format!("{USER_CODE_PREFIX}{user_code}").into_bytes()
 }
 
-#[allow(dead_code)]
-pub(crate) fn user_code_scan_prefix() -> Vec<u8> {
-    USER_CODE_PREFIX.as_bytes().to_vec()
-}
-
 pub(crate) fn encode_mfa_totp_key(user_id: &UserId) -> Vec<u8> {
     format!("{MFA_TOTP_PREFIX}{}", user_id.as_uuid()).into_bytes()
 }
 
-#[allow(dead_code)]
 pub(crate) fn mfa_totp_scan_prefix() -> Vec<u8> {
     MFA_TOTP_PREFIX.as_bytes().to_vec()
 }
@@ -572,11 +561,6 @@ pub(crate) fn encode_email_change_token(token_hash: &str) -> Vec<u8> {
 
 pub(crate) fn encode_password_reset_token(token_hash: &str) -> Vec<u8> {
     format!("{PASSWORD_RESET_PREFIX}{token_hash}").into_bytes()
-}
-
-#[allow(dead_code)]
-pub(crate) fn password_reset_scan_prefix() -> Vec<u8> {
-    PASSWORD_RESET_PREFIX.as_bytes().to_vec()
 }
 
 pub(crate) fn encode_password_reset_watermark(user_id: &UserId) -> Vec<u8> {
@@ -688,11 +672,6 @@ pub(crate) fn encode_org_slug(slug: &str) -> Vec<u8> {
     format!("{ORG_SLUG_PREFIX}{slug}").into_bytes()
 }
 
-#[allow(dead_code)]
-pub(crate) fn org_slug_scan_prefix() -> Vec<u8> {
-    ORG_SLUG_PREFIX.as_bytes().to_vec()
-}
-
 pub(crate) fn encode_membership_by_org(org_id: &OrganizationId, user_id: &UserId) -> Vec<u8> {
     format!(
         "{ORGM_ORG_PREFIX}{}:user:{}",
@@ -723,11 +702,6 @@ pub(crate) fn membership_org_scan_prefix() -> Vec<u8> {
     ORGM_ORG_PREFIX.as_bytes().to_vec()
 }
 
-#[allow(dead_code)]
-pub(crate) fn membership_user_scan_prefix() -> Vec<u8> {
-    ORGM_USER_PREFIX.as_bytes().to_vec()
-}
-
 pub(crate) fn encode_invitation_id(invitation_id: &InvitationId) -> Vec<u8> {
     format!("{ORGI_ID_PREFIX}{}", invitation_id.as_uuid()).into_bytes()
 }
@@ -740,23 +714,8 @@ pub(crate) fn encode_invitation_token(token_hash: &str) -> Vec<u8> {
     format!("{ORGI_TOKEN_PREFIX}{token_hash}").into_bytes()
 }
 
-#[allow(dead_code)]
-pub(crate) fn invitation_token_scan_prefix() -> Vec<u8> {
-    ORGI_TOKEN_PREFIX.as_bytes().to_vec()
-}
-
 pub(crate) fn encode_invitation_org_email(org_id: &OrganizationId, email: &str) -> Vec<u8> {
     format!("{ORGI_ORG_PREFIX}{}:email:{email}", org_id.as_uuid()).into_bytes()
-}
-
-#[allow(dead_code)]
-pub(crate) fn invitation_org_prefix(org_id: &OrganizationId) -> Vec<u8> {
-    format!("{ORGI_ORG_PREFIX}{}:", org_id.as_uuid()).into_bytes()
-}
-
-#[allow(dead_code)]
-pub(crate) fn invitation_org_scan_prefix() -> Vec<u8> {
-    ORGI_ORG_PREFIX.as_bytes().to_vec()
 }
 
 pub(crate) fn encode_invitation_list(
@@ -775,11 +734,6 @@ pub(crate) fn invitation_list_prefix(org_id: &OrganizationId) -> Vec<u8> {
     format!("{ORGI_LIST_PREFIX}{}:", org_id.as_uuid()).into_bytes()
 }
 
-#[allow(dead_code)]
-pub(crate) fn invitation_list_scan_prefix() -> Vec<u8> {
-    ORGI_LIST_PREFIX.as_bytes().to_vec()
-}
-
 pub(crate) fn encode_idp_key(idp_id: &IdpId) -> Vec<u8> {
     format!("{FED_IDP_PREFIX}{}", idp_id.as_uuid()).into_bytes()
 }
@@ -792,18 +746,8 @@ pub(crate) fn encode_federation_state_key(state_token: &str) -> Vec<u8> {
     format!("{FED_STATE_PREFIX}{state_token}").into_bytes()
 }
 
-#[allow(dead_code)]
-pub(crate) fn fed_state_scan_prefix() -> Vec<u8> {
-    FED_STATE_PREFIX.as_bytes().to_vec()
-}
-
 pub(crate) fn encode_federation_confirm_key(ticket: &str) -> Vec<u8> {
     format!("{FED_CONFIRM_PREFIX}{ticket}").into_bytes()
-}
-
-#[allow(dead_code)]
-pub(crate) fn fed_confirm_scan_prefix() -> Vec<u8> {
-    FED_CONFIRM_PREFIX.as_bytes().to_vec()
 }
 
 pub(crate) fn encode_federation_ext_key(idp_id: &IdpId, external_sub: &str) -> Vec<u8> {
@@ -812,11 +756,6 @@ pub(crate) fn encode_federation_ext_key(idp_id: &IdpId, external_sub: &str) -> V
 
 pub(crate) fn encode_federation_ext_prefix_for_idp(idp_id: &IdpId) -> Vec<u8> {
     format!("{FED_EXT_PREFIX}{}:", idp_id.as_uuid()).into_bytes()
-}
-
-#[allow(dead_code)]
-pub(crate) fn fed_ext_scan_prefix() -> Vec<u8> {
-    FED_EXT_PREFIX.as_bytes().to_vec()
 }
 
 pub(crate) fn encode_federation_ext_fwd_key(user_id: &UserId, idp_id: &IdpId) -> Vec<u8> {
@@ -866,11 +805,6 @@ pub(crate) fn encode_scim_ext_user_fwd_key(user_id: &UserId) -> Vec<u8> {
     format!("{SCIM_EXT_USER_FWD_PREFIX}{}", user_id.as_uuid()).into_bytes()
 }
 
-#[allow(dead_code)]
-pub(crate) fn scim_ext_user_fwd_scan_prefix() -> Vec<u8> {
-    SCIM_EXT_USER_FWD_PREFIX.as_bytes().to_vec()
-}
-
 pub(crate) fn encode_scim_ext_group_key(external_id: &str) -> Vec<u8> {
     format!("{SCIM_EXT_GROUP_PREFIX}{external_id}").into_bytes()
 }
@@ -892,11 +826,6 @@ pub(crate) fn encode_scim_ext_group_fwd_key(org_id: &OrganizationId) -> Vec<u8> 
     format!("{SCIM_EXT_GROUP_FWD_PREFIX}{}", org_id.as_uuid()).into_bytes()
 }
 
-#[allow(dead_code)]
-pub(crate) fn scim_ext_group_fwd_scan_prefix() -> Vec<u8> {
-    SCIM_EXT_GROUP_FWD_PREFIX.as_bytes().to_vec()
-}
-
 pub(crate) fn encode_realm_saml_key(realm_id: &RealmId) -> Vec<u8> {
     format!("{REALM_SAML_KEY_PREFIX}{}", realm_id.as_uuid()).into_bytes()
 }
@@ -911,11 +840,6 @@ pub(crate) fn saml_state_scan_prefix() -> Vec<u8> {
 
 pub(crate) fn encode_saml_assertion_id(idp_id: &IdpId, assertion_id: &str) -> Vec<u8> {
     format!("{SAML_ASSERTION_PREFIX}{}:{assertion_id}", idp_id.as_uuid()).into_bytes()
-}
-
-#[allow(dead_code)]
-pub(crate) fn encode_saml_assertion_prefix_for_idp(idp_id: &IdpId) -> Vec<u8> {
-    format!("{SAML_ASSERTION_PREFIX}{}:", idp_id.as_uuid()).into_bytes()
 }
 
 pub(crate) fn saml_assertion_scan_prefix() -> Vec<u8> {
@@ -996,11 +920,6 @@ pub(crate) fn config_migration_progress_key(source_slug: &str, user_id: &UserId)
     .into_bytes()
 }
 
-#[allow(dead_code)]
-pub(crate) fn config_migration_progress_prefix(source_slug: &str) -> Vec<u8> {
-    format!("{CONFIG_MIGRATION_PROGRESS_PREFIX}{source_slug}:").into_bytes()
-}
-
 pub(crate) fn config_migration_completed_key(source_slug: &str) -> Vec<u8> {
     format!("config:migration:completed:{source_slug}").into_bytes()
 }
@@ -1041,11 +960,6 @@ pub(crate) fn encode_agent_owner_index(
 
 pub(crate) fn agent_owner_scan_prefix(owner_tag: &str, owner_uuid: &str) -> Vec<u8> {
     format!("{AGENT_OWNER_PREFIX}{owner_tag}:{owner_uuid}:").into_bytes()
-}
-
-#[allow(dead_code)]
-pub(crate) fn agent_owner_global_scan_prefix() -> Vec<u8> {
-    AGENT_OWNER_PREFIX.as_bytes().to_vec()
 }
 
 const AGENT_CRED_PREFIX: &str = "agt:cred:";
@@ -1168,7 +1082,6 @@ pub(crate) fn encode_par_request(request_uri_id: &str) -> Vec<u8> {
     format!("{PAR_PREFIX}{request_uri_id}").into_bytes()
 }
 
-#[allow(dead_code)]
 pub(crate) fn par_scan_prefix() -> Vec<u8> {
     PAR_PREFIX.as_bytes().to_vec()
 }
@@ -1422,7 +1335,6 @@ pub(crate) fn encode_approval_webhook_outbox(request_id: &str) -> Vec<u8> {
     format!("{APPROVAL_WEBHOOK_OUTBOX_PREFIX}{request_id}").into_bytes()
 }
 
-#[allow(dead_code)]
 pub(crate) fn approval_webhook_outbox_scan_prefix() -> Vec<u8> {
     APPROVAL_WEBHOOK_OUTBOX_PREFIX.as_bytes().to_vec()
 }
@@ -1504,6 +1416,18 @@ mod tests {
     use super::*;
     use crate::core::{ClientId, IdpId, InvitationId, OrganizationId, RealmId, SessionId};
     use uuid::Uuid;
+
+    fn fed_state_scan_prefix() -> Vec<u8> {
+        FED_STATE_PREFIX.as_bytes().to_vec()
+    }
+
+    fn fed_confirm_scan_prefix() -> Vec<u8> {
+        FED_CONFIRM_PREFIX.as_bytes().to_vec()
+    }
+
+    fn fed_ext_scan_prefix() -> Vec<u8> {
+        FED_EXT_PREFIX.as_bytes().to_vec()
+    }
 
     #[test]
     fn the_user_record_prefix_is_the_one_the_storage_engine_counts() {

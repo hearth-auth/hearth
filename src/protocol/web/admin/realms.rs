@@ -1486,7 +1486,6 @@ pub async fn admin_system_info(
 
 #[derive(Template)]
 #[template(path = "ui/admin/settings/editor.html")]
-#[allow(dead_code)]
 struct ConfigEditorTemplate {
     yaml_content: String,
     config_json: String,
@@ -1506,15 +1505,10 @@ struct ConfigEditorTemplate {
 
 #[derive(Template)]
 #[template(path = "ui/admin/settings/_diff_preview.html")]
-#[allow(dead_code)]
 struct DiffPreviewTemplate {
     diff: String,
     diff_lines: Vec<String>,
     error: Option<String>,
-    product_name: String,
-    logo_url: String,
-    realm_theme_url: Option<String>,
-    inline_theme_css: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1598,10 +1592,6 @@ pub async fn admin_config_editor_preview(
         diff,
         diff_lines,
         error: validation_error,
-        product_name: String::new(),
-        logo_url: String::new(),
-        realm_theme_url: None,
-        inline_theme_css: None,
     })
 }
 
@@ -1774,10 +1764,6 @@ pub async fn admin_config_editor_visual_preview(
                 diff: String::new(),
                 diff_lines: Vec::new(),
                 error: Some(e),
-                product_name: String::new(),
-                logo_url: String::new(),
-                realm_theme_url: None,
-                inline_theme_css: None,
             });
         }
     };
@@ -1799,10 +1785,6 @@ pub async fn admin_config_editor_visual_preview(
         diff,
         diff_lines,
         error: validation_error,
-        product_name: String::new(),
-        logo_url: String::new(),
-        realm_theme_url: None,
-        inline_theme_css: None,
     })
 }
 

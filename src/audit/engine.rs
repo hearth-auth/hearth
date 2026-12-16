@@ -2862,20 +2862,6 @@ mod property_tests {
         ]
     }
 
-    #[allow(dead_code)]
-    fn arb_create_event(realm_id: RealmId) -> impl Strategy<Value = CreateAuditEvent> {
-        ("[a-z]{3,8}", arb_action(), "[a-z]{3,8}", "[a-z0-9_]{3,12}").prop_map(
-            move |(actor, action, resource_type, resource_id)| CreateAuditEvent {
-                realm_id: realm_id.clone(),
-                actor,
-                action,
-                resource_type,
-                resource_id,
-                metadata: None,
-            },
-        )
-    }
-
     proptest! {
         #[test]
         fn event_count_matches_mutation_count(

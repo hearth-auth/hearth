@@ -119,7 +119,6 @@ pub fn evaluate_tool_access(
     }
 }
 
-#[allow(dead_code)]
 pub fn extract_tool_scopes(scope: &str) -> String {
     scope
         .split_whitespace()
