@@ -54,7 +54,6 @@ const DEV_MODE_BANNER: &str = "DEV MODE ACTIVE — security reductions in effect
      (3) the first-run setup URL is logged with its full setup token. \
      DO NOT expose this server on a non-loopback address.";
 
-#[allow(clippy::too_many_lines)]
 pub(crate) async fn run_serve(
     dev: bool,
     config_path: Option<PathBuf>,
@@ -75,8 +74,155 @@ pub(crate) async fn run_serve(
     };
     let serve_start = std::time::Instant::now();
 
+    apply_serve_overrides(
+        &mut config,
+        port_override,
+        bind_override.as_deref(),
+        verbose,
+    );
+    report_env_config_warnings(&config);
+
+    config.observability.dev_mode = config.dev_mode;
+    let _tracing_guard = hearth::telemetry::init(&config.observability);
+
+    log_startup_notices(&config);
+    check_admin_css()?;
+
+    let (shutdown_signal_tx, shutdown_signal_rx) =
+        tokio::sync::watch::channel::<Option<tokio::time::Instant>>(None);
+    let node = storage::open_storage(&config, &shutdown_signal_rx).await?;
+
+    let joined = || node.cluster.joined();
+    let add_command = config
+        .cluster
+        .as_ref()
+        .filter(|c| c.join_existing)
+        .map(join_add_command);
+    let mut engines =
+        identity::load_identity(&config, &node, &joined, add_command.as_deref()).await?;
+
+    let onboarding = setup::prepare_onboarding(&mut config, &node, &engines)?;
+
+    let reconciled = reconcile::reconcile_config(&config, &node, &mut engines, verbose).await?;
+
+    let audit_chain =
+        background::start_background_tasks(&config, &node, &engines, &shutdown_signal_rx);
+
+    let guards = guards::build_guards(&config)?;
+
+    let rate_limiters_disabled = guards.load_test_unthrottled;
+    let protocol = router::build_router(
+        &config,
+        config_path.as_deref(),
+        &node,
+        &engines,
+        &audit_chain,
+        reconciled,
+        guards,
+        &onboarding,
+    )?;
+
+    let (wh_shutdown_tx, wh_shutdown_rx) = tokio::sync::watch::channel(());
+    spawn_webhook_dispatcher(
+        Arc::clone(&audit_chain.webhook_engine),
+        Arc::clone(&node.clock),
+        audit_chain.webhook_rx,
+        wh_shutdown_rx,
+    );
+
+    let tls = match (&config.server.tls_cert_path, &config.server.tls_key_path) {
+        (Some(cert_path), Some(key_path)) => {
+            Some(build_tls_acceptor(&config, cert_path, key_path)?)
+        }
+        _ => None,
+    };
+
+    let pid_file_path = onboarding.data_dir.join("hearth.pid");
+    std::fs::write(&pid_file_path, std::process::id().to_string())
+        .unwrap_or_else(|e| warn!(error = %e, "failed to write PID file"));
+
+    if config.observability.log_format != "json" {
+        print_serve_panel(
+            &config,
+            dev,
+            &protocol,
+            &onboarding,
+            serve_start,
+            rate_limiters_disabled,
+        );
+    }
+
+    drop(node.start_up_reads);
+
+    let drain_secs = config.operational.shutdown_timeout_secs;
+    spawn_shutdown_listener(shutdown_signal_tx, drain_secs);
+
+    let mut drain_incomplete =
+        serve_until_shutdown(&config, dev, protocol, &engines, tls, &shutdown_signal_rx).await?;
+
+    if !drain_peer_listeners(node.raft_server, &shutdown_signal_rx, drain_secs).await {
+        drain_incomplete = true;
+    }
+    node.cluster.shutdown().await;
+
+    let _ = wh_shutdown_tx.send(());
+
+    flush_memtable_on_shutdown(node.storage.as_ref());
+
+    let _ = std::fs::remove_file(&pid_file_path);
+
+    if drain_incomplete {
+        error!("Hearth server stopped with an incomplete drain");
+        return Err("graceful drain did not complete within the shutdown timeout".into());
+    }
+
+    info!("Hearth server stopped");
+    Ok(())
+}
+
+fn spawn_shutdown_listener(
+    shutdown_signal_tx: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
+    drain_secs: u64,
+) {
+    tokio::spawn(async move {
+        wait_for_shutdown_signal().await;
+        info!(
+            drain_deadline_secs = drain_secs,
+            "shutdown signal received, draining in-flight requests on every listener"
+        );
+        let _ = shutdown_signal_tx.send(Some(tokio::time::Instant::now()));
+    });
+}
+
+async fn drain_peer_listeners(
+    raft_server: Option<tokio::task::JoinHandle<()>>,
+    shutdown_signal_rx: &ShutdownSignal,
+    drain_secs: u64,
+) -> bool {
+    let mut drained = true;
+    let deadline = shared_drain_deadline(shutdown_signal_rx, Duration::from_secs(drain_secs));
+    for (listener, handle) in [("Raft peer", raft_server)] {
+        let Some(handle) = handle else { continue };
+        if tokio::time::timeout_at(deadline, handle).await.is_err() {
+            warn!(
+                listener,
+                drain_deadline_secs = drain_secs,
+                "graceful drain deadline exceeded, forcing shutdown"
+            );
+            drained = false;
+        }
+    }
+    drained
+}
+
+fn apply_serve_overrides(
+    config: &mut hearth::config::Config,
+    port_override: Option<u16>,
+    bind_override: Option<&str>,
+    verbose: bool,
+) {
     if let Some(bind) = bind_override {
-        let (host, embedded_port) = split_bind_override(&bind);
+        let (host, embedded_port) = split_bind_override(bind);
         config.server.bind_address = host;
         if let Some(p) = embedded_port {
             config.server.port = p;
@@ -89,7 +235,9 @@ pub(crate) async fn run_serve(
     if verbose && config.observability.log_level.as_str() != "trace" {
         config.observability.log_level = "debug".to_string();
     }
+}
 
+fn report_env_config_warnings(config: &hearth::config::Config) {
     if !config.config_warnings.is_empty() {
         let n = config.config_warnings.len();
         if n > 3 {
@@ -112,10 +260,9 @@ pub(crate) async fn run_serve(
             report_startup_fatal(&format!("[hearth] config warnings: {inline}"));
         }
     }
+}
 
-    config.observability.dev_mode = config.dev_mode;
-    let _tracing_guard = hearth::telemetry::init(&config.observability);
-
+fn log_startup_notices(config: &hearth::config::Config) {
     if !config.config_warnings.is_empty() {
         let vars = config
             .config_warnings
@@ -182,7 +329,9 @@ pub(crate) async fn run_serve(
     {
         warn!("{notice}");
     }
+}
 
+fn check_admin_css() -> Result<(), Box<dyn std::error::Error>> {
     match web::assert_app_css_sane() {
         Ok(()) => {}
         Err(reason) => {
@@ -193,125 +342,86 @@ pub(crate) async fn run_serve(
             }
         }
     }
+    Ok(())
+}
 
-    let (shutdown_signal_tx, shutdown_signal_rx) =
-        tokio::sync::watch::channel::<Option<tokio::time::Instant>>(None);
-    let node = storage::open_storage(&config, &shutdown_signal_rx).await?;
-
-    let joined = || node.cluster.joined();
-    let add_command = config
-        .cluster
-        .as_ref()
-        .filter(|c| c.join_existing)
-        .map(join_add_command);
-    let mut engines =
-        identity::load_identity(&config, &node, &joined, add_command.as_deref()).await?;
-
-    let onboarding = setup::prepare_onboarding(&mut config, &node, &engines)?;
-
-    let reconciled = reconcile::reconcile_config(&config, &node, &mut engines, verbose).await?;
-
-    let audit_chain =
-        background::start_background_tasks(&config, &node, &engines, &shutdown_signal_rx);
-
-    let guards = guards::build_guards(&config)?;
-
-    let rate_limiters_disabled = guards.load_test_unthrottled;
-    let protocol = router::build_router(
-        &config,
-        config_path.as_deref(),
-        &node,
-        &engines,
-        &audit_chain,
-        reconciled,
-        guards,
-        &onboarding,
-    )?;
-
-    let (wh_shutdown_tx, wh_shutdown_rx) = tokio::sync::watch::channel(());
-    {
-        let wh_engine = Arc::clone(&audit_chain.webhook_engine);
-        let wh_clock = Arc::clone(&node.clock);
-        tokio::spawn(async move {
-            hearth::webhook::dispatcher::run_dispatcher(
-                wh_engine,
-                wh_clock,
-                audit_chain.webhook_rx,
-                wh_shutdown_rx,
-            )
-            .await;
-        });
-    }
-
-    let tls = match (&config.server.tls_cert_path, &config.server.tls_key_path) {
-        (Some(cert_path), Some(key_path)) => {
-            Some(build_tls_acceptor(&config, cert_path, key_path)?)
-        }
-        _ => None,
-    };
-
-    let pid_file_path = onboarding.data_dir.join("hearth.pid");
-    std::fs::write(&pid_file_path, std::process::id().to_string())
-        .unwrap_or_else(|e| warn!(error = %e, "failed to write PID file"));
-
-    if config.observability.log_format != "json" {
-        let mc_info = onboarding.mailcatcher_state.as_ref().map(|s| {
-            (
-                format!("http://{}/dev/mail", protocol.addr),
-                s.password.clone(),
-            )
-        });
-        let (wal_size, sst_count, data_dir_bytes) = collect_storage_stats(&onboarding.data_dir);
-        let stats = StartupStats {
-            realm_count: config.realms.as_ref().map(|r| r.len()).unwrap_or(0),
-            federation_count: config
-                .realms
-                .as_ref()
-                .map(|realms| {
-                    realms
-                        .values()
-                        .filter_map(|r| r.federation.as_ref())
-                        .map(|f| f.providers.len())
-                        .sum()
-                })
-                .unwrap_or(0),
-            email_transport: email_transport_label(config.email.transport),
-            tls: config.server.tls_cert_path.is_some(),
-            oidc_issuer: config.oidc.issuer.clone(),
-            cluster_peers: config.cluster.as_ref().map(|c| c.peers.len()),
-            wal_size,
-            sst_count,
-            data_dir_bytes,
-            startup_ms: u64::try_from(serve_start.elapsed().as_millis()).unwrap_or(u64::MAX),
-            rate_limiters_disabled,
-        };
-        print_startup_panel(
-            protocol.addr,
-            dev,
-            onboarding.setup_token.as_deref(),
-            mc_info.as_ref().map(|(u, p)| (u.as_str(), p.as_str())),
-            &stats,
-        );
-    }
-
-    drop(node.start_up_reads);
-
-    let mut drain_incomplete = false;
-
-    let drain_secs = config.operational.shutdown_timeout_secs;
+fn spawn_webhook_dispatcher(
+    wh_engine: Arc<dyn hearth::webhook::WebhookEngine>,
+    wh_clock: Arc<dyn hearth::core::Clock>,
+    webhook_rx: hearth::webhook::dispatcher::AuditEventReceiver,
+    wh_shutdown_rx: tokio::sync::watch::Receiver<()>,
+) {
     tokio::spawn(async move {
-        wait_for_shutdown_signal().await;
-        info!(
-            drain_deadline_secs = drain_secs,
-            "shutdown signal received, draining in-flight requests on every listener"
-        );
-        let _ = shutdown_signal_tx.send(Some(tokio::time::Instant::now()));
+        hearth::webhook::dispatcher::run_dispatcher(
+            wh_engine,
+            wh_clock,
+            webhook_rx,
+            wh_shutdown_rx,
+        )
+        .await;
     });
+}
 
+fn print_serve_panel(
+    config: &hearth::config::Config,
+    dev: bool,
+    protocol: &router::Protocol,
+    onboarding: &setup::Onboarding,
+    serve_start: std::time::Instant,
+    rate_limiters_disabled: bool,
+) {
+    let mc_info = onboarding.mailcatcher_state.as_ref().map(|s| {
+        (
+            format!("http://{}/dev/mail", protocol.addr),
+            s.password.clone(),
+        )
+    });
+    let (wal_size, sst_count, data_dir_bytes) = collect_storage_stats(&onboarding.data_dir);
+    let stats = StartupStats {
+        realm_count: config.realms.as_ref().map(|r| r.len()).unwrap_or(0),
+        federation_count: config
+            .realms
+            .as_ref()
+            .map(|realms| {
+                realms
+                    .values()
+                    .filter_map(|r| r.federation.as_ref())
+                    .map(|f| f.providers.len())
+                    .sum()
+            })
+            .unwrap_or(0),
+        email_transport: email_transport_label(config.email.transport),
+        tls: config.server.tls_cert_path.is_some(),
+        oidc_issuer: config.oidc.issuer.clone(),
+        cluster_peers: config.cluster.as_ref().map(|c| c.peers.len()),
+        wal_size,
+        sst_count,
+        data_dir_bytes,
+        startup_ms: u64::try_from(serve_start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        rate_limiters_disabled,
+    };
+    print_startup_panel(
+        protocol.addr,
+        dev,
+        onboarding.setup_token.as_deref(),
+        mc_info.as_ref().map(|(u, p)| (u.as_str(), p.as_str())),
+        &stats,
+    );
+}
+
+async fn serve_until_shutdown(
+    config: &hearth::config::Config,
+    dev: bool,
+    protocol: router::Protocol,
+    engines: &identity::Engines<'_>,
+    tls: Option<crate::cli::tls::TlsListenerParts>,
+    shutdown_signal_rx: &ShutdownSignal,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let drain_secs = config.operational.shutdown_timeout_secs;
     if let Some(tls) = tls {
         let tls_drain_incomplete = run_serve_tls(
             protocol.addr,
-            &config,
+            config,
             protocol.app_router,
             tls,
             shutdown_signal_rx.clone(),
@@ -323,76 +433,65 @@ pub(crate) async fn run_serve(
             Arc::clone(&protocol.reload_notify),
         )
         .await?;
-        drain_incomplete = tls_drain_incomplete;
-    } else {
-        #[cfg(unix)]
-        {
-            let engine = Arc::clone(&engines.identity);
-            let rbac = Arc::clone(&engines.rbac);
-            let cfg_path = protocol.reload_config_path.clone();
-            let is_dev = dev;
-            let notify = Arc::clone(&protocol.reload_notify);
-            let registry = Arc::clone(&engines.permission_registry);
-            tokio::spawn(async move {
-                let mut sig =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-                        .expect("failed to register SIGHUP handler");
-                loop {
-                    tokio::select! {
-                        _sig = sig.recv() => {
-                            info!("SIGHUP received, reloading configuration");
-                        }
-                        () = notify.notified() => {
-                            info!("programmatic reload triggered");
-                        }
-                    }
-                    run_config_reconciliation(
-                        engine.as_ref(),
-                        rbac.as_ref(),
-                        cfg_path.as_deref(),
-                        is_dev,
-                        &registry,
-                    );
-                }
-            });
-        }
-
-        let shutdown = shutdown_requested(shutdown_signal_rx.clone());
-        let deadline_rx = shutdown_signal_rx.clone();
-        tokio::select! {
-            result = http::serve_router(protocol.addr, protocol.app_router, shutdown) => {
-                result?;
-            }
-            () = async {
-                shutdown_requested(deadline_rx).await;
-                tokio::time::sleep(Duration::from_secs(drain_secs)).await;
-            } => {
-                warn!(
-                    drain_deadline_secs = drain_secs,
-                    "graceful drain deadline exceeded, forcing shutdown"
-                );
-                drain_incomplete = true;
-            }
-        }
+        return Ok(tls_drain_incomplete);
     }
+    #[cfg(unix)]
+    spawn_sighup_reloader(engines, &protocol, dev);
 
-    let deadline = shared_drain_deadline(&shutdown_signal_rx, Duration::from_secs(drain_secs));
-    for (listener, handle) in [("Raft peer", node.raft_server)] {
-        let Some(handle) = handle else { continue };
-        if tokio::time::timeout_at(deadline, handle).await.is_err() {
+    let mut drain_incomplete = false;
+    let shutdown = shutdown_requested(shutdown_signal_rx.clone());
+    let deadline_rx = shutdown_signal_rx.clone();
+    tokio::select! {
+        result = http::serve_router(protocol.addr, protocol.app_router, shutdown) => {
+            result?;
+        }
+        () = async {
+            shutdown_requested(deadline_rx).await;
+            tokio::time::sleep(Duration::from_secs(drain_secs)).await;
+        } => {
             warn!(
-                listener,
                 drain_deadline_secs = drain_secs,
                 "graceful drain deadline exceeded, forcing shutdown"
             );
             drain_incomplete = true;
         }
     }
-    node.cluster.shutdown().await;
+    Ok(drain_incomplete)
+}
 
-    let _ = wh_shutdown_tx.send(());
+#[cfg(unix)]
+fn spawn_sighup_reloader(engines: &identity::Engines<'_>, protocol: &router::Protocol, dev: bool) {
+    let engine = Arc::clone(&engines.identity);
+    let rbac = Arc::clone(&engines.rbac);
+    let cfg_path = protocol.reload_config_path.clone();
+    let is_dev = dev;
+    let notify = Arc::clone(&protocol.reload_notify);
+    let registry = Arc::clone(&engines.permission_registry);
+    tokio::spawn(async move {
+        let mut sig = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            .expect("failed to register SIGHUP handler");
+        loop {
+            tokio::select! {
+                _sig = sig.recv() => {
+                    info!("SIGHUP received, reloading configuration");
+                }
+                () = notify.notified() => {
+                    info!("programmatic reload triggered");
+                }
+            }
+            run_config_reconciliation(
+                engine.as_ref(),
+                rbac.as_ref(),
+                cfg_path.as_deref(),
+                is_dev,
+                &registry,
+            );
+        }
+    });
+}
 
-    match node.storage.flush_memtable() {
+fn flush_memtable_on_shutdown(storage: &dyn hearth::storage::StorageEngine) {
+    match storage.flush_memtable() {
         Ok(()) => info!("memtable flushed on shutdown"),
         Err(e) => {
             warn!(
@@ -401,16 +500,6 @@ pub(crate) async fn run_serve(
             );
         }
     }
-
-    let _ = std::fs::remove_file(&pid_file_path);
-
-    if drain_incomplete {
-        error!("Hearth server stopped with an incomplete drain");
-        return Err("graceful drain did not complete within the shutdown timeout".into());
-    }
-
-    info!("Hearth server stopped");
-    Ok(())
 }
 
 #[cfg(unix)]

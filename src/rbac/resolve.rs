@@ -13,6 +13,10 @@ use super::types::{
     UserPermissionGrant,
 };
 
+mod walk;
+
+use walk::{applicable_assignments, drop_archived_permissions, expand_additional_roles, WalkState};
+
 pub(crate) const MAX_GROUP_DEPTH: usize = 10;
 pub(crate) const MAX_GROUP_BREADTH: usize = 1000;
 pub(crate) const MAX_ROLE_DEPTH: usize = 10;
@@ -102,7 +106,6 @@ pub(crate) trait Resolver {
     ) -> Result<Vec<String>, RbacError>;
 }
 
-#[allow(clippy::too_many_lines)]
 pub(crate) fn resolve_full<R: Resolver + ?Sized>(
     resolver: &R,
     user_id: &UserId,
@@ -110,89 +113,24 @@ pub(crate) fn resolve_full<R: Resolver + ?Sized>(
     org_id: Option<&OrganizationId>,
 ) -> Result<ResolvedPermissions, RbacError> {
     let groups = bfs_groups(resolver, realm_id, user_id)?;
+    let assignments = applicable_assignments(resolver, realm_id, user_id, &groups, org_id)?;
 
-    let mut assignments: Vec<RoleAssignment> = Vec::new();
-    for ra in resolver.user_assignments(realm_id, user_id)? {
-        if assignment_applies(&ra, org_id) {
-            assignments.push(ra);
-        }
-    }
-    for gid in &groups {
-        for ra in resolver.group_assignments(realm_id, gid)? {
-            if assignment_applies(&ra, org_id) {
-                assignments.push(ra);
-            }
-        }
-    }
-
-    let mut role_names: BTreeSet<String> = BTreeSet::new();
-    let mut perms: BTreeSet<Permission> = BTreeSet::new();
-    let mut visited: HashSet<RoleId> = HashSet::new();
-    let mut path: HashSet<RoleId> = HashSet::new();
-    let mut orphans: BTreeSet<OrphanRef> = BTreeSet::new();
+    let mut state = WalkState::default();
     for ra in &assignments {
-        expand_role(
-            resolver,
-            realm_id,
-            &ra.role_id,
-            &mut RoleWalk {
-                role_names: &mut role_names,
-                perms: &mut perms,
-                visited: &mut visited,
-                path: &mut path,
-                orphans: &mut orphans,
-            },
-            0,
-        )?;
+        expand_role(resolver, realm_id, &ra.role_id, &mut state.walk(), 0)?;
     }
 
     for extra in resolver.user_permissions(realm_id, user_id)? {
         if extra_applies(&extra, org_id) {
-            perms.insert(extra.permission);
+            state.perms.insert(extra.permission);
         }
     }
 
     if let Some(oid) = org_id {
-        for name in resolver.additional_roles(realm_id, oid, user_id)? {
-            match resolver.get_role_id_by_name(realm_id, &name)? {
-                Some(rid) => {
-                    expand_role(
-                        resolver,
-                        realm_id,
-                        &rid,
-                        &mut RoleWalk {
-                            role_names: &mut role_names,
-                            perms: &mut perms,
-                            visited: &mut visited,
-                            path: &mut path,
-                            orphans: &mut orphans,
-                        },
-                        0,
-                    )?;
-                }
-                None => {
-                    orphans.insert(OrphanRef {
-                        kind: OrphanKind::RoleName,
-                        reference: name,
-                    });
-                }
-            }
-        }
+        expand_additional_roles(resolver, realm_id, oid, user_id, &mut state)?;
     }
 
-    let mut archived: Vec<Permission> = Vec::new();
-    for p in &perms {
-        if resolver.permission_archived(realm_id, p)? {
-            archived.push(p.clone());
-        }
-    }
-    for p in archived {
-        perms.remove(&p);
-        orphans.insert(OrphanRef {
-            kind: OrphanKind::Permission,
-            reference: p.as_str().to_string(),
-        });
-    }
+    drop_archived_permissions(resolver, realm_id, &mut state)?;
 
     let mut group_slugs: BTreeSet<String> = BTreeSet::new();
     for gid in &groups {
@@ -202,11 +140,11 @@ pub(crate) fn resolve_full<R: Resolver + ?Sized>(
     }
 
     Ok(ResolvedPermissions {
-        roles: role_names.into_iter().collect(),
+        roles: state.role_names.into_iter().collect(),
         groups: group_slugs.into_iter().collect(),
-        permissions: perms.into_iter().collect(),
+        permissions: state.perms.into_iter().collect(),
         granted_scopes: Vec::new(),
-        orphans: orphans.into_iter().collect(),
+        orphans: state.orphans.into_iter().collect(),
         scope_narrowed: false,
     })
 }

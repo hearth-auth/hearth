@@ -2,8 +2,6 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use fs2::FileExt as _;
-
 use crate::core::{Clock, EpochCell, RealmId, SystemClock};
 use crate::storage::encryption;
 use crate::storage::error::StorageError;
@@ -43,6 +41,8 @@ const SNAPSHOT_RESTORE_MARKER: &str = "SNAPSHOT_RESTORE_IN_PROGRESS";
 const SNAPSHOT_RESTORE_MARKER_TMP: &str = "SNAPSHOT_RESTORE_IN_PROGRESS.tmp";
 
 pub type RestoreFinisher<'a> = &'a dyn Fn(&EmbeddedStorageEngine, &str) -> Result<(), String>;
+
+mod open;
 
 static OPEN_DIRS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
@@ -234,57 +234,15 @@ impl EmbeddedStorageEngine {
         Self::open_inner(config, fs, None)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn open_inner(
         config: StorageConfig,
         fs: Arc<dyn Fs>,
         finish: Option<RestoreFinisher<'_>>,
     ) -> Result<Self, StorageError> {
-        fs.create_dir_all(&config.data_dir)?;
-
-        let canonical_dir = config
-            .data_dir
-            .canonicalize()
-            .unwrap_or_else(|_| config.data_dir.clone());
-        {
-            let mut dirs = OPEN_DIRS.lock().expect("OPEN_DIRS mutex poisoned");
-            if !dirs.insert(canonical_dir.clone()) {
-                return Err(StorageError::AlreadyLocked {
-                    data_dir: config.data_dir.clone(),
-                });
-            }
-        }
-        let dir_lock_guard = DirLockGuard(canonical_dir);
-
-        let lock_path = config.data_dir.join("LOCK");
-        let lock_file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock_path)
-            .map_err(StorageError::Io)?;
-        lock_file
-            .try_lock_exclusive()
-            .map_err(|_| StorageError::AlreadyLocked {
-                data_dir: config.data_dir.clone(),
-            })?;
+        let (dir_lock_guard, lock_file) = open::lock_data_dir(&config.data_dir, fs.as_ref())?;
 
         let marker_path = config.data_dir.join(SNAPSHOT_RESTORE_MARKER);
-        let torn = match fs.read(&marker_path) {
-            Ok(content) => {
-                let snapshot_id = String::from_utf8(content).unwrap_or_default();
-                let Some(finish) = finish else {
-                    return Err(StorageError::TornSnapshotRestore {
-                        marker_path,
-                        snapshot_id,
-                        finish_error: None,
-                    });
-                };
-                Some((snapshot_id, finish))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(StorageError::Io(e)),
-        };
+        let torn = open::torn_restore(&marker_path, fs.as_ref(), finish)?;
 
         super::format::check_or_init(&config.data_dir, fs.as_ref())?;
 
@@ -294,21 +252,7 @@ impl EmbeddedStorageEngine {
             config.dev_mode,
         )?);
 
-        let system_realm = RealmId::new(
-            uuid::Uuid::parse_str("00000000-0000-0000-0000-000000000001").map_err(|_| {
-                StorageError::Crypto {
-                    reason: "failed to parse system realm UUID".to_string(),
-                }
-            })?,
-        );
-
-        key_registry.ensure_kek_for_realm(&system_realm)?;
-        let system_kek = key_registry
-            .get_kek_for_realm(&system_realm)
-            .ok_or_else(|| StorageError::Crypto {
-                reason: "failed to get system KEK".to_string(),
-            })?;
-        let system_kek_id = key_registry.kek_id_for_realm(&system_realm);
+        let (system_realm, system_kek, system_kek_id) = open::system_kek(&key_registry)?;
 
         let open_started = std::time::Instant::now();
         let wal_path = config.data_dir.join("hearth.wal");
@@ -324,106 +268,24 @@ impl EmbeddedStorageEngine {
         let entries = wal.read_all()?;
         let wal_read = open_started.elapsed();
 
-        for p in fs.read_dir(&config.data_dir)? {
-            if p.extension()
-                .is_some_and(|ext| ext == "tmp" || ext == "staging")
-            {
-                match fs.remove_file(&p) {
-                    Ok(()) => tracing::warn!(
-                        path = %p.display(),
-                        "removed orphaned staging file left by an interrupted write"
-                    ),
-                    Err(e) => tracing::warn!(
-                        path = %p.display(),
-                        error = %e,
-                        "failed to remove orphaned staging file"
-                    ),
-                }
-            }
-        }
-
-        let mut sst_paths: Vec<(PathBuf, u64)> = fs
-            .read_dir(&config.data_dir)?
-            .into_iter()
-            .filter(|p| p.extension().is_some_and(|ext| ext == "sst"))
-            .filter_map(|p| {
-                let num = p.file_stem()?.to_str()?.parse::<u64>().ok()?;
-                Some((p, num))
-            })
-            .collect();
-        sst_paths.sort_by_key(|(_, num)| std::cmp::Reverse(*num));
+        open::remove_orphaned_staging_files(fs.as_ref(), &config.data_dir)?;
+        let sst_paths = open::sst_paths(fs.as_ref(), &config.data_dir)?;
 
         let block_cache = Arc::new(crate::storage::block_cache::BlockCache::new(
             config.block_cache_bytes,
         ));
 
-        let mut sst_readers = Vec::new();
-        let mut max_sst_num: u64 = 0;
-        for (path, sst_num) in &sst_paths {
-            let (kek_id, enc_header) = sst::read_encryption_header(path, &*fs)?;
-            let realm_for_kek = RealmId::new(uuid::Uuid::from_bytes(kek_id));
-            let kek = if let Some(k) = key_registry.get_kek_for_realm(&realm_for_kek) {
-                k
-            } else if config.allow_missing_keks {
-                tracing::warn!(
-                    path = %path.display(),
-                    realm = %realm_for_kek,
-                    "SST file skipped: KEK not found in registry"
-                );
-                continue;
-            } else {
-                return Err(StorageError::Crypto {
-                    reason: format!(
-                        "SST {} references KEK for realm {} but no KEK is registered; refusing to start",
-                        path.display(),
-                        realm_for_kek
-                    ),
-                });
-            };
-            let dek = match encryption::unwrap_dek(&enc_header, &kek) {
-                Ok(d) => d,
-                Err(e) => {
-                    if config.allow_missing_keks {
-                        tracing::warn!(
-                            path = %path.display(),
-                            error = %e,
-                            "SST file skipped: DEK unwrapping failed"
-                        );
-                        continue;
-                    }
-                    return Err(StorageError::Crypto {
-                        reason: format!("SST {} DEK unwrapping failed: {}", path.display(), e),
-                    });
-                }
-            };
-            let reader =
-                SstReader::open_with_fs(path, &*fs, *sst_num, &dek, Arc::clone(&block_cache))
-                    .map_err(|e| StorageError::Crypto {
-                        reason: format!("SST {} failed to open reader: {}", path.display(), e),
-                    })?;
-            max_sst_num = max_sst_num.max(*sst_num);
-            sst_readers.push(Arc::new(reader));
-        }
+        let (sst_readers, max_sst_num) = open::open_sst_readers(
+            &sst_paths,
+            fs.as_ref(),
+            &key_registry,
+            &block_cache,
+            config.allow_missing_keks,
+        )?;
 
         let ssts_opened = open_started.elapsed();
-        {
-            let replay_ssts = Arc::new(sst_readers.clone());
-            let ssts = || Arc::clone(&replay_ssts);
-            for entry in &entries {
-                key_count::replay_counted(&memtable, &ssts, entry)?;
-            }
-        }
-        tracing::info!(
-            wal_records = entries.len(),
-            sst_files = sst_readers.len(),
-            wal_read_ms = wal_read.as_millis(),
-            sst_open_ms = ssts_opened.saturating_sub(wal_read).as_millis(),
-            wal_replay_ms = open_started
-                .elapsed()
-                .saturating_sub(ssts_opened)
-                .as_millis(),
-            "storage engine opened"
-        );
+        open::replay_wal(&memtable, &sst_readers, &entries)?;
+        open::log_opened(&entries, &sst_readers, open_started, wal_read, ssts_opened);
         drop(entries);
 
         let hot_tier = HotTier::new(config.tiered_config);
@@ -434,69 +296,19 @@ impl EmbeddedStorageEngine {
         let flush_lock = Arc::new(Mutex::new(()));
         let sst_counter = Arc::new(std::sync::atomic::AtomicU64::new(max_sst_num + 1));
 
-        {
-            let cb_memtable = Arc::clone(&active_memtable);
-            let cb_sst_readers = Arc::clone(&sst_readers);
-            let cb_flush_lock = Arc::clone(&flush_lock);
-            let cb_sst_counter = Arc::clone(&sst_counter);
-            let cb_data_dir = config.data_dir.clone();
-            let cb_key_registry = Arc::clone(&key_registry);
-            let cb_system_realm = system_realm.clone();
-            let cb_fs = Arc::clone(&fs);
-            let cb_block_cache = Arc::clone(&block_cache);
-            let cb_allow_missing_keks = config.allow_missing_keks;
-
-            wal.set_pre_rotate_fn(move || {
-                let Ok(_guard) = cb_flush_lock.lock() else {
-                    return Err(StorageError::Io(std::io::Error::other(
-                        "flush mutex poisoned",
-                    )));
-                };
-                let flushed = cb_memtable.flush_streaming(|map| {
-                    let sst_num = cb_sst_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let sst_path = cb_data_dir.join(format!("{sst_num:06}.sst"));
-                    let system_kek = cb_key_registry
-                        .get_kek_for_realm(&cb_system_realm)
-                        .ok_or_else(|| StorageError::Crypto {
-                            reason: "system KEK not found during WAL rotation flush".to_string(),
-                        })?;
-                    let system_kek_id = cb_key_registry.kek_id_for_realm(&cb_system_realm);
-                    let dek = encryption::generate_dek()?;
-                    let enc_header = encryption::wrap_dek(&dek, &system_kek, system_kek_id)?;
-                    SstWriter::write_sst_with_fs(
-                        &sst_path,
-                        |sink| {
-                            for e in map.iter() {
-                                sink(e.key(), e.value())?;
-                            }
-                            Ok(())
-                        },
-                        &*cb_fs,
-                        sst_num,
-                        &dek,
-                        &enc_header,
-                    )?;
-                    let open = cb_sst_readers.load_full();
-                    let rebuilt = load_sst_readers(
-                        &*cb_fs,
-                        &cb_data_dir,
-                        &cb_key_registry,
-                        &cb_block_cache,
-                        cb_allow_missing_keks,
-                        &open,
-                    )?;
-                    drop(open);
-                    record_sst_readers(&rebuilt);
-                    cb_sst_readers.store(Arc::new(rebuilt));
-                    Ok(())
-                })?;
-                cb_sst_readers.reclaim();
-                if flushed {
-                    super::heap::release_free_heap();
-                }
-                Ok(())
-            });
-        }
+        let rotation = open::RotationFlush {
+            memtable: Arc::clone(&active_memtable),
+            sst_readers: Arc::clone(&sst_readers),
+            flush_lock: Arc::clone(&flush_lock),
+            sst_counter: Arc::clone(&sst_counter),
+            data_dir: config.data_dir.clone(),
+            key_registry: Arc::clone(&key_registry),
+            system_realm: system_realm.clone(),
+            fs: Arc::clone(&fs),
+            block_cache: Arc::clone(&block_cache),
+            allow_missing_keks: config.allow_missing_keks,
+        };
+        wal.set_pre_rotate_fn(move || rotation.run());
 
         let engine = Self {
             wal,

@@ -27,7 +27,6 @@ fn main() {
         .block_on(async_main());
 }
 
-#[allow(clippy::too_many_lines)]
 async fn async_main() {
     let cli = Cli::parse();
 
@@ -40,29 +39,7 @@ async fn async_main() {
             verbose,
         } => {
             if let Err(e) = run_serve(dev, config_path, port, bind, verbose).await {
-                match e.downcast::<hearth::storage::StorageError>() {
-                    Ok(storage_err) => {
-                        if let hearth::storage::StorageError::HostKeyMismatch {
-                            ref affected_realms,
-                        } = *storage_err
-                        {
-                            let realms = affected_realms.join(", ");
-                            report_startup_fatal(&format!(
-                                "FATAL: Realm KEKs could not be decrypted with the current \
-                                 HEARTH_MASTER_KEY.\nIf you recently rotated the master key, \
-                                 set HEARTH_PREVIOUS_MASTER_KEY to the previous value. If the \
-                                 previous key is unavailable, restore from backup.\n\
-                                 Affected realms: {realms}"
-                            ));
-                            std::process::exit(2);
-                        }
-                        report_startup_fatal(&format!("error: {storage_err}"));
-                    }
-                    Err(other) => {
-                        report_startup_fatal(&format!("error: {other}"));
-                    }
-                }
-                std::process::exit(1);
+                exit_on_serve_error(e);
             }
         }
         Commands::Realm { action } => match action {
@@ -84,190 +61,19 @@ async fn async_main() {
         },
         Commands::Migrate { source } => {
             let _tracing_guard = init_cli_tracing();
-            match source {
-                MigrateSource::Keycloak {
-                    file,
-                    data_dir,
-                    realm,
-                    dry_run,
-                } => {
-                    if let Err(e) =
-                        run_migrate_keycloak(&file, data_dir.as_deref(), realm.as_deref(), dry_run)
-                    {
-                        error!("{e}");
-                        std::process::exit(1);
-                    }
-                }
-                MigrateSource::Auth0 {
-                    file,
-                    data_dir,
-                    realm,
-                    dry_run,
-                } => {
-                    if let Err(e) =
-                        run_migrate_auth0(&file, data_dir.as_deref(), realm.as_deref(), dry_run)
-                    {
-                        error!("{e}");
-                        std::process::exit(1);
-                    }
-                }
-                MigrateSource::RotatePepper {
-                    data_dir,
-                    summary_only,
-                } => match run_migrate_rotate_pepper(&data_dir, summary_only) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        std::process::exit(1);
-                    }
-                    Err(e) => {
-                        error!("{e}");
-                        std::process::exit(2);
-                    }
-                },
-            }
+            run_migrate_command(source);
         }
-        Commands::Config { action } => match action {
-            ConfigAction::Reload { url, pid_file } => {
-                if let Err(e) = run_config_reload(url.as_deref(), pid_file.as_deref()) {
-                    tracing::error!("error: {e}");
-                    std::process::exit(1);
-                }
-            }
-            ConfigAction::Validate { file } => {
-                if run_config_validate(&file).is_err() {
-                    std::process::exit(1);
-                }
-            }
-            ConfigAction::Example { output } => {
-                if let Err(e) = run_config_example(output.as_ref()) {
-                    tracing::error!("error: {e}");
-                    std::process::exit(1);
-                }
-            }
-        },
+        Commands::Config { action } => run_config_command(action),
         Commands::Backup { action } => {
             let _tracing_guard = init_cli_tracing();
-            let code = match action {
-                BackupAction::Create {
-                    output,
-                    realm,
-                    include_audit,
-                    encrypt,
-                    sign_key,
-                    data_dir,
-                    config,
-                } => {
-                    match run_backup_create(
-                        output.as_deref(),
-                        realm.as_deref(),
-                        include_audit,
-                        encrypt,
-                        sign_key.as_deref(),
-                        &data_dir,
-                        config.as_deref(),
-                    ) {
-                        Ok(()) => 0,
-                        Err(e) => {
-                            tracing::error!("error: {e}");
-                            2
-                        }
-                    }
-                }
-                BackupAction::Restore {
-                    input,
-                    realm,
-                    mode,
-                    dry_run,
-                    skip_verify,
-                    allow_missing_signing_key,
-                    replace_system_signing_key,
-                    verify_key,
-                    allow_unsigned,
-                    data_dir,
-                    config,
-                } => {
-                    match run_backup_restore(
-                        &input,
-                        realm.as_deref(),
-                        &mode,
-                        RestoreFlags {
-                            dry_run,
-                            skip_verify,
-                            allow_missing_signing_key,
-                            allow_unsigned,
-                            replace_system_signing_key,
-                        },
-                        verify_key.as_deref(),
-                        &data_dir,
-                        config.as_deref(),
-                    ) {
-                        Ok(had_errors) => i32::from(had_errors),
-                        Err(e) => {
-                            tracing::error!("error: {e}");
-                            2
-                        }
-                    }
-                }
-                BackupAction::Verify { input } => match run_backup_verify(&input) {
-                    Ok(()) => 0,
-                    Err(e) => {
-                        tracing::error!("integrity failure: {e}");
-                        3
-                    }
-                },
-                BackupAction::Sign {
-                    input,
-                    key_file,
-                    output,
-                } => match run_backup_sign(&input, &key_file, output.as_deref()) {
-                    Ok(()) => 0,
-                    Err(e) => {
-                        tracing::error!("error: {e}");
-                        2
-                    }
-                },
-                BackupAction::Keygen { output } => match run_backup_keygen(&output) {
-                    Ok(()) => 0,
-                    Err(e) => {
-                        tracing::error!("error: {e}");
-                        2
-                    }
-                },
-                BackupAction::Inspect { input } => match run_backup_inspect(&input) {
-                    Ok(()) => 0,
-                    Err(e) => {
-                        tracing::error!("error: {e}");
-                        2
-                    }
-                },
-            };
+            let code = backup_exit_code(action);
             if code != 0 {
                 std::process::exit(code);
             }
         }
         Commands::Admin { action } => {
             init_cli_stderr_tracing();
-            let code = match action {
-                AdminAction::Token {
-                    user,
-                    ttl,
-                    data_dir,
-                    config,
-                    sole_cluster_node,
-                } => match run_admin_token(
-                    &user,
-                    &ttl,
-                    data_dir.as_deref(),
-                    config.as_deref(),
-                    sole_cluster_node,
-                ) {
-                    Ok(()) => 0,
-                    Err(e) => {
-                        tracing::error!("error: {e}");
-                        2
-                    }
-                },
-            };
+            let code = admin_exit_code(action);
             if code != 0 {
                 std::process::exit(code);
             }
@@ -288,6 +94,202 @@ async fn async_main() {
         Commands::Rbac { action } => {
             let _tracing_guard = init_cli_tracing();
             run_rbac_command(action);
+        }
+    }
+}
+
+fn exit_on_serve_error(e: Box<dyn std::error::Error>) -> ! {
+    match e.downcast::<hearth::storage::StorageError>() {
+        Ok(storage_err) => {
+            if let hearth::storage::StorageError::HostKeyMismatch {
+                ref affected_realms,
+            } = *storage_err
+            {
+                let realms = affected_realms.join(", ");
+                report_startup_fatal(&format!(
+                    "FATAL: Realm KEKs could not be decrypted with the current \
+                     HEARTH_MASTER_KEY.\nIf you recently rotated the master key, \
+                     set HEARTH_PREVIOUS_MASTER_KEY to the previous value. If the \
+                     previous key is unavailable, restore from backup.\n\
+                     Affected realms: {realms}"
+                ));
+                std::process::exit(2);
+            }
+            report_startup_fatal(&format!("error: {storage_err}"));
+        }
+        Err(other) => {
+            report_startup_fatal(&format!("error: {other}"));
+        }
+    }
+    std::process::exit(1);
+}
+
+fn run_migrate_command(source: MigrateSource) {
+    match source {
+        MigrateSource::Keycloak {
+            file,
+            data_dir,
+            realm,
+            dry_run,
+        } => {
+            if let Err(e) =
+                run_migrate_keycloak(&file, data_dir.as_deref(), realm.as_deref(), dry_run)
+            {
+                error!("{e}");
+                std::process::exit(1);
+            }
+        }
+        MigrateSource::Auth0 {
+            file,
+            data_dir,
+            realm,
+            dry_run,
+        } => {
+            if let Err(e) = run_migrate_auth0(&file, data_dir.as_deref(), realm.as_deref(), dry_run)
+            {
+                error!("{e}");
+                std::process::exit(1);
+            }
+        }
+        MigrateSource::RotatePepper {
+            data_dir,
+            summary_only,
+        } => match run_migrate_rotate_pepper(&data_dir, summary_only) {
+            Ok(true) => {}
+            Ok(false) => {
+                std::process::exit(1);
+            }
+            Err(e) => {
+                error!("{e}");
+                std::process::exit(2);
+            }
+        },
+    }
+}
+
+fn run_config_command(action: ConfigAction) {
+    match action {
+        ConfigAction::Reload { url, pid_file } => {
+            if let Err(e) = run_config_reload(url.as_deref(), pid_file.as_deref()) {
+                tracing::error!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        ConfigAction::Validate { file } => {
+            if run_config_validate(&file).is_err() {
+                std::process::exit(1);
+            }
+        }
+        ConfigAction::Example { output } => {
+            if let Err(e) = run_config_example(output.as_ref()) {
+                tracing::error!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
+fn backup_exit_code(action: BackupAction) -> i32 {
+    match action {
+        BackupAction::Create {
+            output,
+            realm,
+            include_audit,
+            encrypt,
+            sign_key,
+            data_dir,
+            config,
+        } => error_exit_code(run_backup_create(
+            output.as_deref(),
+            realm.as_deref(),
+            include_audit,
+            encrypt,
+            sign_key.as_deref(),
+            &data_dir,
+            config.as_deref(),
+        )),
+        BackupAction::Restore {
+            input,
+            realm,
+            mode,
+            dry_run,
+            skip_verify,
+            allow_missing_signing_key,
+            replace_system_signing_key,
+            verify_key,
+            allow_unsigned,
+            data_dir,
+            config,
+        } => {
+            match run_backup_restore(
+                &input,
+                realm.as_deref(),
+                &mode,
+                RestoreFlags {
+                    dry_run,
+                    skip_verify,
+                    allow_missing_signing_key,
+                    allow_unsigned,
+                    replace_system_signing_key,
+                },
+                verify_key.as_deref(),
+                &data_dir,
+                config.as_deref(),
+            ) {
+                Ok(had_errors) => i32::from(had_errors),
+                Err(e) => {
+                    tracing::error!("error: {e}");
+                    2
+                }
+            }
+        }
+        BackupAction::Verify { input } => match run_backup_verify(&input) {
+            Ok(()) => 0,
+            Err(e) => {
+                tracing::error!("integrity failure: {e}");
+                3
+            }
+        },
+        BackupAction::Sign {
+            input,
+            key_file,
+            output,
+        } => error_exit_code(run_backup_sign(&input, &key_file, output.as_deref())),
+        BackupAction::Keygen { output } => error_exit_code(run_backup_keygen(&output)),
+        BackupAction::Inspect { input } => error_exit_code(run_backup_inspect(&input)),
+    }
+}
+
+fn admin_exit_code(action: AdminAction) -> i32 {
+    match action {
+        AdminAction::Token {
+            user,
+            ttl,
+            data_dir,
+            config,
+            sole_cluster_node,
+        } => match run_admin_token(
+            &user,
+            &ttl,
+            data_dir.as_deref(),
+            config.as_deref(),
+            sole_cluster_node,
+        ) {
+            Ok(()) => 0,
+            Err(e) => {
+                tracing::error!("error: {e}");
+                2
+            }
+        },
+    }
+}
+
+fn error_exit_code(result: Result<(), Box<dyn std::error::Error>>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            tracing::error!("error: {e}");
+            2
         }
     }
 }

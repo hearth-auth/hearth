@@ -1749,7 +1749,6 @@ impl RealmYamlConfig {
         ids
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn to_realm_config(
         &self,
         realm_name: &str,
@@ -1757,30 +1756,110 @@ impl RealmYamlConfig {
         global_branding: Option<&EmailBranding>,
     ) -> Result<crate::identity::RealmConfig, Vec<crate::rbac::RegistryError>> {
         use crate::rbac::registry::RegistryError;
-        use std::collections::HashMap;
-        use uuid::Uuid;
 
-        let session_ttl_micros = self
-            .session_ttl
-            .as_deref()
-            .or(global.session_ttl.as_deref())
-            .and_then(|s| parse_duration_to_micros(s).ok());
+        let session_over_limit_policy = self.session_over_limit_policy(global)?;
+        let ttls = RealmTokenTtls::of(self.auth.as_ref());
 
-        let max_concurrent_sessions = self
-            .session_max_concurrent
-            .or(global.session_max_concurrent);
-        let idle_timeout_secs = self
-            .session_idle_timeout_secs
-            .or(global.session_idle_timeout_secs);
-        let absolute_timeout_secs = self
-            .session_absolute_timeout_secs
-            .or(global.session_absolute_timeout_secs);
+        let mut errors: Vec<RegistryError> = Vec::new();
+        ttls.check_caps(&mut errors);
+        let permissions = self.permission_definitions(&mut errors);
+        let scopes = self.scope_bundles(&mut errors);
+        let roles = self.domain_roles(&mut errors);
+        self.check_protected_resources(&mut errors);
+        let protected_resources = self.domain_protected_resources(&mut errors);
+        let managed_clients = self.managed_client_ids(realm_name, &mut errors);
+        let claim_profile = self.claim_profile(&managed_clients, &mut errors);
+        let groups = self.domain_groups();
+
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+
+        let registry = crate::rbac::registry::RealmPermissionRegistry {
+            permissions: permissions.clone(),
+            roles: roles.clone(),
+            scopes: scopes.clone(),
+            protected_resources: protected_resources.clone(),
+            claim_profile: claim_profile.clone(),
+        };
+        registry.validate()?;
+
+        let settings = RealmAuthSettings::of(self, global, global_branding);
+        Ok(crate::identity::RealmConfig {
+            session_ttl_micros: settings.session_ttl_micros,
+            password_memory_cost: settings.password_memory_cost,
+            password_time_cost: settings.password_time_cost,
+            email_branding: settings.email_branding,
+            web_theme_css: None,
+            web_theme_name: self.web_theme_name(),
+            mfa_required: settings.mfa_required.into(),
+            mfa_methods: settings.mfa_methods,
+            allowed_auth_methods: settings.allowed_auth_methods,
+            password_policy: settings.password_policy,
+            access_token_ttl_micros: ttls.access_token_ttl_micros,
+            refresh_token_ttl_micros: ttls.refresh_token_ttl_micros,
+            password_reset_token_ttl_micros: ttls.password_reset_token_ttl_micros,
+            magic_link_ttl_micros: ttls.magic_link_ttl_micros_parsed,
+            set_password_token_ttl_micros: ttls.set_password_token_ttl_micros,
+            device_code_ttl_secs: ttls.device_code_ttl_secs_parsed,
+            max_failed_logins: settings.max_failed_logins,
+            lockout_duration_micros: settings.lockout_duration_micros,
+            passkey_requires_mfa: settings.passkey_requires_mfa,
+            webauthn_required: settings.webauthn_required,
+            webauthn_resident_key: settings.webauthn_resident_key,
+            webauthn_user_verification: settings.webauthn_user_verification,
+            webauthn_attestation: settings.webauthn_attestation_policy,
+            registration_policy: settings.registration_policy,
+            dcr_policy: settings.dcr_policy,
+            federation_link_mode: self
+                .federation
+                .as_ref()
+                .and_then(|f| f.link_existing_accounts)
+                .map(LinkModeYaml::to_domain),
+            permissions,
+            roles,
+            scopes,
+            protected_resources,
+            claim_profile,
+            groups,
+            scim_bearer_token_hash: settings.scim_bearer_token_hash,
+            logo_url: None,
+            primary_color: None,
+            email_templates: std::collections::HashMap::new(),
+            attribute_definitions: self.attribute_definitions_domain(),
+            default_required_actions: Vec::new(),
+            breach_check: crate::identity::BreachCheckConfig::default(),
+            email_otp_expiry_seconds: None,
+            email_otp_max_attempts: None,
+            session_version: crate::identity::SessionVersionConfig::default(),
+            max_concurrent_sessions: settings.max_concurrent_sessions,
+            session_over_limit_policy,
+            idle_timeout_secs: settings.idle_timeout_secs,
+            absolute_timeout_secs: settings.absolute_timeout_secs,
+            cidr_policy: self.cidr_policy_domain(),
+            quotas: self.quota_config(),
+            pre_token_webhook: None,
+            approval_webhook: None,
+            mfa_required_roles: None,
+            tool_groups: self
+                .tool_registry
+                .as_ref()
+                .map(|r| r.groups.clone())
+                .unwrap_or_default(),
+        })
+    }
+
+    fn session_over_limit_policy(
+        &self,
+        global: &AuthConfig,
+    ) -> Result<crate::identity::SessionLimitPolicy, Vec<crate::rbac::RegistryError>> {
+        use crate::rbac::registry::RegistryError;
 
         let raw_policy = self
             .session_over_limit_policy
             .as_deref()
             .or(global.session_over_limit_policy.as_deref());
-        let session_over_limit_policy = match raw_policy {
+        let policy = match raw_policy {
             None | Some("reject_new") => raw_policy
                 .map_or_else(crate::identity::SessionLimitPolicy::default, |_| {
                     crate::identity::SessionLimitPolicy::RejectNew
@@ -1794,158 +1873,16 @@ impl RealmYamlConfig {
                 }]);
             }
         };
+        Ok(policy)
+    }
 
-        let password_memory_cost = self.password_memory_cost.or(global.password_memory_cost);
-        let password_time_cost = self.password_time_cost.or(global.password_time_cost);
+    fn permission_definitions(
+        &self,
+        errors: &mut Vec<crate::rbac::RegistryError>,
+    ) -> Vec<PermissionDefinition> {
+        use crate::rbac::registry::RegistryError;
 
-        let email_branding = self
-            .email
-            .as_ref()
-            .and_then(|e| e.branding.clone())
-            .or_else(|| global_branding.cloned());
-
-        let auth = self.auth.as_ref();
-        let scim_bearer_token_hash = self
-            .scim
-            .as_ref()
-            .and_then(|s| s.bearer_token.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(sha256_hex);
-
-        let mfa_required = Some(
-            auth.and_then(|a| a.mfa_required)
-                .or(global.mfa_required)
-                .unwrap_or(true),
-        );
-        let mfa_methods = auth
-            .and_then(|a| a.mfa_methods.clone())
-            .or_else(|| global.mfa_methods.clone());
-        let allowed_auth_methods = auth.and_then(|a| a.allowed_auth_methods.clone());
-        let passkey_requires_mfa = auth
-            .and_then(|a| a.passkey_requires_mfa)
-            .or(global.passkey_requires_mfa);
-
-        let password_policy = auth.and_then(|a| a.password_policy.as_ref()).map(|pp| {
-            crate::identity::PasswordPolicy {
-                min_length: pp.min_length,
-                require_uppercase: pp.require_uppercase,
-                require_number: pp.require_number,
-                require_special: pp.require_special,
-                not_username: pp.not_username,
-                not_email: pp.not_email,
-                history_depth: pp.history_depth,
-                max_age_days: pp.max_age_days,
-            }
-        });
-
-        let access_token_ttl_micros = auth
-            .and_then(|a| a.token.as_ref())
-            .and_then(|t| t.access_token_ttl.as_deref())
-            .and_then(|s| parse_duration_to_micros(s).ok());
-
-        let refresh_token_ttl_micros = auth
-            .and_then(|a| a.token.as_ref())
-            .and_then(|t| t.refresh_token_ttl.as_deref())
-            .and_then(|s| parse_duration_to_micros(s).ok());
-
-        let password_reset_token_ttl_micros = auth
-            .and_then(|a| a.token.as_ref())
-            .and_then(|t| t.password_reset_token_ttl.as_deref())
-            .and_then(|s| parse_duration_to_micros(s).ok());
-
-        let magic_link_ttl_micros_parsed = auth
-            .and_then(|a| a.token.as_ref())
-            .and_then(|t| t.magic_link_ttl.as_deref())
-            .and_then(|s| parse_duration_to_micros(s).ok());
-
-        let set_password_token_ttl_micros = auth
-            .and_then(|a| a.token.as_ref())
-            .and_then(|t| t.set_password_token_ttl.as_deref())
-            .and_then(|s| parse_duration_to_micros(s).ok());
-
-        let device_code_ttl_secs_parsed = auth
-            .and_then(|a| a.token.as_ref())
-            .and_then(|t| t.device_code_ttl.as_deref())
-            .and_then(|s| parse_duration_to_micros(s).ok())
-            .map(|us| us / 1_000_000);
-
-        let allow_unsafe_ttl = auth
-            .and_then(|a| a.token.as_ref())
-            .map(|t| t.allow_unsafe_ttl)
-            .unwrap_or(false);
-
-        let webauthn_attestation_policy = auth
-            .and_then(|a| a.webauthn_attestation.as_ref())
-            .map(WebAuthnAttestationYaml::to_domain);
-
-        let max_failed_logins = auth
-            .and_then(|a| a.rate_limit.as_ref())
-            .and_then(|r| r.max_failed_logins);
-
-        let lockout_duration_micros = auth
-            .and_then(|a| a.rate_limit.as_ref())
-            .and_then(|r| r.lockout_duration.as_deref())
-            .and_then(|s| parse_duration_to_micros(s).ok());
-
-        let registration_policy = auth
-            .and_then(|a| a.registration.as_ref())
-            .map(RegistrationPolicyYaml::to_domain);
-
-        let dcr_policy = auth
-            .and_then(|a| a.dcr.as_ref())
-            .map(DcrPolicyYaml::to_domain);
-
-        let mut errors: Vec<RegistryError> = Vec::new();
-
-        const PASSWORD_RESET_TTL_CAP_MICROS: i64 = 3_600 * 1_000_000;
-        const MAGIC_LINK_TTL_CAP_MICROS: i64 = 1_800 * 1_000_000;
-        const SET_PASSWORD_TTL_CAP_MICROS: i64 = 7 * 24 * 3_600 * 1_000_000;
-
-        if let Some(pr_ttl) = password_reset_token_ttl_micros {
-            if pr_ttl > PASSWORD_RESET_TTL_CAP_MICROS && !allow_unsafe_ttl {
-                errors.push(RegistryError::InvalidRealmConfigField {
-                    field: "auth.token.password_reset_token_ttl".to_string(),
-                    value: format!("{pr_ttl}µs"),
-                    reason: "exceeds 1h hard cap (A-14); set auth.token.allow_unsafe_ttl: true to override"
-                        .to_string(),
-                });
-            }
-        }
-        if let Some(sp_ttl) = set_password_token_ttl_micros {
-            if sp_ttl > SET_PASSWORD_TTL_CAP_MICROS && !allow_unsafe_ttl {
-                errors.push(RegistryError::InvalidRealmConfigField {
-                    field: "auth.token.set_password_token_ttl".to_string(),
-                    value: format!("{sp_ttl}µs"),
-                    reason: "exceeds 7d hard cap (A-14); set auth.token.allow_unsafe_ttl: true to override"
-                        .to_string(),
-                });
-            }
-        }
-        if let Some(ml_ttl) = magic_link_ttl_micros_parsed {
-            if ml_ttl > MAGIC_LINK_TTL_CAP_MICROS && !allow_unsafe_ttl {
-                errors.push(RegistryError::InvalidRealmConfigField {
-                    field: "auth.token.magic_link_ttl".to_string(),
-                    value: format!("{ml_ttl}µs"),
-                    reason: "exceeds 30m hard cap (A-14); set auth.token.allow_unsafe_ttl: true to override"
-                        .to_string(),
-                });
-            }
-        }
-        const DEVICE_CODE_TTL_CAP_SECS: i64 = 1_800;
-        if let Some(dc_ttl) = device_code_ttl_secs_parsed {
-            if dc_ttl > DEVICE_CODE_TTL_CAP_SECS && !allow_unsafe_ttl {
-                errors.push(RegistryError::InvalidRealmConfigField {
-                    field: "auth.token.device_code_ttl".to_string(),
-                    value: format!("{dc_ttl}s"),
-                    reason: "exceeds 30m hard cap (HSEC-008); set auth.token.allow_unsafe_ttl: true to override"
-                        .to_string(),
-                });
-            }
-        }
-
-        let permissions: Vec<PermissionDefinition> = self
-            .permissions
+        self.permissions
             .clone()
             .unwrap_or_default()
             .into_iter()
@@ -1966,10 +1903,13 @@ impl RealmYamlConfig {
                     }
                 },
             )
-            .collect();
+            .collect()
+    }
 
-        let scopes: Vec<ScopeBundle> = self
-            .scopes
+    fn scope_bundles(&self, errors: &mut Vec<crate::rbac::RegistryError>) -> Vec<ScopeBundle> {
+        use crate::rbac::registry::RegistryError;
+
+        self.scopes
             .clone()
             .unwrap_or_default()
             .into_iter()
@@ -1992,7 +1932,13 @@ impl RealmYamlConfig {
                     })
                     .collect(),
             })
-            .collect();
+            .collect()
+    }
+
+    fn domain_roles(&self, errors: &mut Vec<crate::rbac::RegistryError>) -> Vec<Role> {
+        use crate::rbac::registry::RegistryError;
+        use std::collections::HashMap;
+        use uuid::Uuid;
 
         let yaml_roles = self.roles.clone().unwrap_or_default();
         let name_to_id: HashMap<String, RoleId> = yaml_roles
@@ -2000,7 +1946,7 @@ impl RealmYamlConfig {
             .map(|r| (r.name.clone(), RoleId::generate()))
             .collect();
 
-        let roles: Vec<Role> = yaml_roles
+        yaml_roles
             .into_iter()
             .map(|role| {
                 let scope_kind = match role.scope_kind.as_deref() {
@@ -2046,7 +1992,11 @@ impl RealmYamlConfig {
                     updated_at: crate::core::Timestamp::from_micros(0),
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    fn check_protected_resources(&self, errors: &mut Vec<crate::rbac::RegistryError>) {
+        use crate::rbac::registry::RegistryError;
 
         let mut seen_uris: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (i, resource) in self
@@ -2092,9 +2042,15 @@ impl RealmYamlConfig {
                 });
             }
         }
+    }
 
-        let protected_resources: Vec<ProtectedResource> = self
-            .protected_resources
+    fn domain_protected_resources(
+        &self,
+        errors: &mut Vec<crate::rbac::RegistryError>,
+    ) -> Vec<ProtectedResource> {
+        use crate::rbac::registry::RegistryError;
+
+        self.protected_resources
             .clone()
             .unwrap_or_default()
             .into_iter()
@@ -2126,32 +2082,39 @@ impl RealmYamlConfig {
                     })
                     .collect(),
             })
-            .collect();
+            .collect()
+    }
 
-        let managed_clients = self.managed_client_ids(realm_name, &mut errors);
-        let claim_profile =
-            self.claims
-                .as_ref()
-                .map(|claims| crate::identity::claims_config::ClaimProfile {
-                    mappings: claims
-                        .mappings
-                        .iter()
-                        .filter_map(|m| match m.to_domain(&managed_clients) {
-                            Ok(mapping) => Some(mapping),
-                            Err(slug) => {
-                                errors.push(RegistryError::UnknownAllowedClient {
-                                    claim: m.claim.clone(),
-                                    slug,
-                                });
-                                None
-                            }
-                        })
-                        .collect(),
-                    updated_at: None,
-                });
+    fn claim_profile(
+        &self,
+        managed_clients: &std::collections::HashMap<String, crate::core::ClientId>,
+        errors: &mut Vec<crate::rbac::RegistryError>,
+    ) -> Option<crate::identity::claims_config::ClaimProfile> {
+        use crate::rbac::registry::RegistryError;
 
-        let groups: Vec<crate::rbac::Group> = self
-            .groups
+        self.claims
+            .as_ref()
+            .map(|claims| crate::identity::claims_config::ClaimProfile {
+                mappings: claims
+                    .mappings
+                    .iter()
+                    .filter_map(|m| match m.to_domain(managed_clients) {
+                        Ok(mapping) => Some(mapping),
+                        Err(slug) => {
+                            errors.push(RegistryError::UnknownAllowedClient {
+                                claim: m.claim.clone(),
+                                slug,
+                            });
+                            None
+                        }
+                    })
+                    .collect(),
+                updated_at: None,
+            })
+    }
+
+    fn domain_groups(&self) -> Vec<crate::rbac::Group> {
+        self.groups
             .clone()
             .unwrap_or_default()
             .into_iter()
@@ -2165,161 +2128,337 @@ impl RealmYamlConfig {
                 updated_at: crate::core::Timestamp::from_micros(0),
                 yaml_managed: true,
             })
-            .collect();
+            .collect()
+    }
 
-        if !errors.is_empty() {
-            return Err(errors);
-        }
+    fn web_theme_name(&self) -> Option<String> {
+        self.web
+            .as_ref()
+            .and_then(|w| w.theme.as_ref())
+            .map(|t| t.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
 
-        let registry = crate::rbac::registry::RealmPermissionRegistry {
-            permissions: permissions.clone(),
-            roles: roles.clone(),
-            scopes: scopes.clone(),
-            protected_resources: protected_resources.clone(),
-            claim_profile: claim_profile.clone(),
-        };
-        registry.validate()?;
+    fn attribute_definitions_domain(&self) -> Option<crate::identity::AttributeDefinitions> {
+        self.attribute_definitions
+            .as_ref()
+            .map(|defs| crate::identity::AttributeDefinitions {
+                users: defs
+                    .users
+                    .iter()
+                    .map(|d| crate::identity::AttributeDefinition {
+                        key: d.key.clone(),
+                        label: d.label.clone(),
+                        type_: match d.type_ {
+                            AttributeTypeYaml::String => crate::identity::AttributeType::String,
+                            AttributeTypeYaml::Number => crate::identity::AttributeType::Number,
+                            AttributeTypeYaml::Boolean => crate::identity::AttributeType::Boolean,
+                            AttributeTypeYaml::Enum => crate::identity::AttributeType::Enum,
+                        },
+                        required: d.required,
+                        description: d.description.clone(),
+                        enum_values: d.enum_values.clone(),
+                    })
+                    .collect(),
+                organizations: defs
+                    .organizations
+                    .iter()
+                    .map(|d| crate::identity::AttributeDefinition {
+                        key: d.key.clone(),
+                        label: d.label.clone(),
+                        type_: match d.type_ {
+                            AttributeTypeYaml::String => crate::identity::AttributeType::String,
+                            AttributeTypeYaml::Number => crate::identity::AttributeType::Number,
+                            AttributeTypeYaml::Boolean => crate::identity::AttributeType::Boolean,
+                            AttributeTypeYaml::Enum => crate::identity::AttributeType::Enum,
+                        },
+                        required: d.required,
+                        description: d.description.clone(),
+                        enum_values: d.enum_values.clone(),
+                    })
+                    .collect(),
+            })
+    }
 
-        Ok(crate::identity::RealmConfig {
-            session_ttl_micros,
-            password_memory_cost,
-            password_time_cost,
-            email_branding,
-            web_theme_css: None,
-            web_theme_name: self
-                .web
-                .as_ref()
-                .and_then(|w| w.theme.as_ref())
-                .map(|t| t.trim().to_string())
-                .filter(|s| !s.is_empty()),
-            mfa_required: mfa_required.into(),
-            mfa_methods,
-            allowed_auth_methods,
-            password_policy,
+    fn cidr_policy_domain(&self) -> Option<crate::identity::CidrPolicy> {
+        self.security
+            .as_ref()
+            .and_then(|s| s.cidr_policy.as_ref())
+            .map(|p| crate::identity::CidrPolicy {
+                allow: p.allow.clone(),
+                deny: p.deny.clone(),
+            })
+            .filter(|p| !p.is_empty())
+    }
+
+    fn quota_config(&self) -> Option<crate::identity::RealmQuotaConfig> {
+        self.quotas
+            .as_ref()
+            .map(|q| crate::identity::RealmQuotaConfig {
+                max_users: q.users,
+                max_orgs: q.orgs,
+                max_clients: q.clients,
+                max_agents: q.agents,
+                max_sessions: q.sessions,
+                max_audit_rows: q.audit_rows,
+                max_disk_bytes: q.disk_bytes,
+            })
+    }
+}
+
+struct RealmTokenTtls {
+    access_token_ttl_micros: Option<i64>,
+    refresh_token_ttl_micros: Option<i64>,
+    password_reset_token_ttl_micros: Option<i64>,
+    magic_link_ttl_micros_parsed: Option<i64>,
+    set_password_token_ttl_micros: Option<i64>,
+    device_code_ttl_secs_parsed: Option<i64>,
+    allow_unsafe_ttl: bool,
+}
+
+impl RealmTokenTtls {
+    fn of(auth: Option<&RealmAuthYaml>) -> Self {
+        let access_token_ttl_micros = auth
+            .and_then(|a| a.token.as_ref())
+            .and_then(|t| t.access_token_ttl.as_deref())
+            .and_then(|s| parse_duration_to_micros(s).ok());
+
+        let refresh_token_ttl_micros = auth
+            .and_then(|a| a.token.as_ref())
+            .and_then(|t| t.refresh_token_ttl.as_deref())
+            .and_then(|s| parse_duration_to_micros(s).ok());
+
+        let password_reset_token_ttl_micros = auth
+            .and_then(|a| a.token.as_ref())
+            .and_then(|t| t.password_reset_token_ttl.as_deref())
+            .and_then(|s| parse_duration_to_micros(s).ok());
+
+        let magic_link_ttl_micros_parsed = auth
+            .and_then(|a| a.token.as_ref())
+            .and_then(|t| t.magic_link_ttl.as_deref())
+            .and_then(|s| parse_duration_to_micros(s).ok());
+
+        let set_password_token_ttl_micros = auth
+            .and_then(|a| a.token.as_ref())
+            .and_then(|t| t.set_password_token_ttl.as_deref())
+            .and_then(|s| parse_duration_to_micros(s).ok());
+
+        let device_code_ttl_secs_parsed = auth
+            .and_then(|a| a.token.as_ref())
+            .and_then(|t| t.device_code_ttl.as_deref())
+            .and_then(|s| parse_duration_to_micros(s).ok())
+            .map(|us| us / 1_000_000);
+
+        let allow_unsafe_ttl = auth
+            .and_then(|a| a.token.as_ref())
+            .map(|t| t.allow_unsafe_ttl)
+            .unwrap_or(false);
+        Self {
             access_token_ttl_micros,
             refresh_token_ttl_micros,
             password_reset_token_ttl_micros,
-            magic_link_ttl_micros: magic_link_ttl_micros_parsed,
+            magic_link_ttl_micros_parsed,
             set_password_token_ttl_micros,
-            device_code_ttl_secs: device_code_ttl_secs_parsed,
-            max_failed_logins,
-            lockout_duration_micros,
-            passkey_requires_mfa,
-            webauthn_required: self
-                .auth
-                .as_ref()
-                .and_then(|a| a.webauthn_required)
-                .or(global.webauthn_required),
-            webauthn_resident_key: self
-                .auth
-                .as_ref()
-                .and_then(|a| a.webauthn_resident_key.clone())
-                .or_else(|| global.webauthn_resident_key.clone()),
-            webauthn_user_verification: self
-                .auth
-                .as_ref()
-                .and_then(|a| a.webauthn_user_verification.clone())
-                .or_else(|| global.webauthn_user_verification.clone()),
-            webauthn_attestation: webauthn_attestation_policy,
-            registration_policy,
-            dcr_policy,
-            federation_link_mode: self
-                .federation
-                .as_ref()
-                .and_then(|f| f.link_existing_accounts)
-                .map(LinkModeYaml::to_domain),
-            permissions,
-            roles,
-            scopes,
-            protected_resources,
-            claim_profile,
-            groups,
-            scim_bearer_token_hash,
-            logo_url: None,
-            primary_color: None,
-            email_templates: std::collections::HashMap::new(),
-            attribute_definitions: self.attribute_definitions.as_ref().map(|defs| {
-                crate::identity::AttributeDefinitions {
-                    users: defs
-                        .users
-                        .iter()
-                        .map(|d| crate::identity::AttributeDefinition {
-                            key: d.key.clone(),
-                            label: d.label.clone(),
-                            type_: match d.type_ {
-                                AttributeTypeYaml::String => crate::identity::AttributeType::String,
-                                AttributeTypeYaml::Number => crate::identity::AttributeType::Number,
-                                AttributeTypeYaml::Boolean => {
-                                    crate::identity::AttributeType::Boolean
-                                }
-                                AttributeTypeYaml::Enum => crate::identity::AttributeType::Enum,
-                            },
-                            required: d.required,
-                            description: d.description.clone(),
-                            enum_values: d.enum_values.clone(),
-                        })
-                        .collect(),
-                    organizations: defs
-                        .organizations
-                        .iter()
-                        .map(|d| crate::identity::AttributeDefinition {
-                            key: d.key.clone(),
-                            label: d.label.clone(),
-                            type_: match d.type_ {
-                                AttributeTypeYaml::String => crate::identity::AttributeType::String,
-                                AttributeTypeYaml::Number => crate::identity::AttributeType::Number,
-                                AttributeTypeYaml::Boolean => {
-                                    crate::identity::AttributeType::Boolean
-                                }
-                                AttributeTypeYaml::Enum => crate::identity::AttributeType::Enum,
-                            },
-                            required: d.required,
-                            description: d.description.clone(),
-                            enum_values: d.enum_values.clone(),
-                        })
-                        .collect(),
-                }
-            }),
-            default_required_actions: Vec::new(),
-            breach_check: crate::identity::BreachCheckConfig::default(),
-            email_otp_expiry_seconds: None,
-            email_otp_max_attempts: None,
-            session_version: crate::identity::SessionVersionConfig::default(),
+            device_code_ttl_secs_parsed,
+            allow_unsafe_ttl,
+        }
+    }
+
+    fn check_caps(&self, errors: &mut Vec<crate::rbac::RegistryError>) {
+        use crate::rbac::registry::RegistryError;
+
+        const PASSWORD_RESET_TTL_CAP_MICROS: i64 = 3_600 * 1_000_000;
+        const MAGIC_LINK_TTL_CAP_MICROS: i64 = 1_800 * 1_000_000;
+        const SET_PASSWORD_TTL_CAP_MICROS: i64 = 7 * 24 * 3_600 * 1_000_000;
+
+        if let Some(pr_ttl) = self.password_reset_token_ttl_micros {
+            if pr_ttl > PASSWORD_RESET_TTL_CAP_MICROS && !self.allow_unsafe_ttl {
+                errors.push(RegistryError::InvalidRealmConfigField {
+                field: "auth.token.password_reset_token_ttl".to_string(),
+                value: format!("{pr_ttl}µs"),
+                reason: "exceeds 1h hard cap (A-14); set auth.token.allow_unsafe_ttl: true to override"
+                    .to_string(),
+            });
+            }
+        }
+        if let Some(sp_ttl) = self.set_password_token_ttl_micros {
+            if sp_ttl > SET_PASSWORD_TTL_CAP_MICROS && !self.allow_unsafe_ttl {
+                errors.push(RegistryError::InvalidRealmConfigField {
+                field: "auth.token.set_password_token_ttl".to_string(),
+                value: format!("{sp_ttl}µs"),
+                reason: "exceeds 7d hard cap (A-14); set auth.token.allow_unsafe_ttl: true to override"
+                    .to_string(),
+            });
+            }
+        }
+        if let Some(ml_ttl) = self.magic_link_ttl_micros_parsed {
+            if ml_ttl > MAGIC_LINK_TTL_CAP_MICROS && !self.allow_unsafe_ttl {
+                errors.push(RegistryError::InvalidRealmConfigField {
+                field: "auth.token.magic_link_ttl".to_string(),
+                value: format!("{ml_ttl}µs"),
+                reason: "exceeds 30m hard cap (A-14); set auth.token.allow_unsafe_ttl: true to override"
+                    .to_string(),
+            });
+            }
+        }
+        const DEVICE_CODE_TTL_CAP_SECS: i64 = 1_800;
+        if let Some(dc_ttl) = self.device_code_ttl_secs_parsed {
+            if dc_ttl > DEVICE_CODE_TTL_CAP_SECS && !self.allow_unsafe_ttl {
+                errors.push(RegistryError::InvalidRealmConfigField {
+                field: "auth.token.device_code_ttl".to_string(),
+                value: format!("{dc_ttl}s"),
+                reason: "exceeds 30m hard cap (HSEC-008); set auth.token.allow_unsafe_ttl: true to override"
+                    .to_string(),
+            });
+            }
+        }
+    }
+}
+
+struct RealmAuthSettings {
+    session_ttl_micros: Option<i64>,
+    max_concurrent_sessions: Option<u32>,
+    idle_timeout_secs: Option<u32>,
+    absolute_timeout_secs: Option<u32>,
+    password_memory_cost: Option<u32>,
+    password_time_cost: Option<u32>,
+    email_branding: Option<EmailBranding>,
+    scim_bearer_token_hash: Option<String>,
+    mfa_required: Option<bool>,
+    mfa_methods: Option<Vec<String>>,
+    allowed_auth_methods: Option<Vec<String>>,
+    passkey_requires_mfa: Option<bool>,
+    password_policy: Option<crate::identity::PasswordPolicy>,
+    webauthn_required: Option<bool>,
+    webauthn_resident_key: Option<String>,
+    webauthn_user_verification: Option<String>,
+    webauthn_attestation_policy: Option<crate::identity::WebAuthnAttestationPolicy>,
+    max_failed_logins: Option<u32>,
+    lockout_duration_micros: Option<i64>,
+    registration_policy: Option<crate::identity::RegistrationPolicy>,
+    dcr_policy: Option<crate::identity::DcrPolicy>,
+}
+
+impl RealmAuthSettings {
+    fn of(
+        realm: &RealmYamlConfig,
+        global: &AuthConfig,
+        global_branding: Option<&EmailBranding>,
+    ) -> Self {
+        let session_ttl_micros = realm
+            .session_ttl
+            .as_deref()
+            .or(global.session_ttl.as_deref())
+            .and_then(|s| parse_duration_to_micros(s).ok());
+
+        let max_concurrent_sessions = realm
+            .session_max_concurrent
+            .or(global.session_max_concurrent);
+        let idle_timeout_secs = realm
+            .session_idle_timeout_secs
+            .or(global.session_idle_timeout_secs);
+        let absolute_timeout_secs = realm
+            .session_absolute_timeout_secs
+            .or(global.session_absolute_timeout_secs);
+
+        let password_memory_cost = realm.password_memory_cost.or(global.password_memory_cost);
+        let password_time_cost = realm.password_time_cost.or(global.password_time_cost);
+
+        let email_branding = realm
+            .email
+            .as_ref()
+            .and_then(|e| e.branding.clone())
+            .or_else(|| global_branding.cloned());
+
+        let auth = realm.auth.as_ref();
+        let scim_bearer_token_hash = realm
+            .scim
+            .as_ref()
+            .and_then(|s| s.bearer_token.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(sha256_hex);
+
+        let mfa_required = Some(
+            auth.and_then(|a| a.mfa_required)
+                .or(global.mfa_required)
+                .unwrap_or(true),
+        );
+        let mfa_methods = auth
+            .and_then(|a| a.mfa_methods.clone())
+            .or_else(|| global.mfa_methods.clone());
+        let allowed_auth_methods = auth.and_then(|a| a.allowed_auth_methods.clone());
+        let passkey_requires_mfa = auth
+            .and_then(|a| a.passkey_requires_mfa)
+            .or(global.passkey_requires_mfa);
+
+        let password_policy = password_policy_domain(auth);
+
+        let webauthn_attestation_policy = auth
+            .and_then(|a| a.webauthn_attestation.as_ref())
+            .map(WebAuthnAttestationYaml::to_domain);
+
+        let max_failed_logins = auth
+            .and_then(|a| a.rate_limit.as_ref())
+            .and_then(|r| r.max_failed_logins);
+
+        let lockout_duration_micros = auth
+            .and_then(|a| a.rate_limit.as_ref())
+            .and_then(|r| r.lockout_duration.as_deref())
+            .and_then(|s| parse_duration_to_micros(s).ok());
+
+        let registration_policy = auth
+            .and_then(|a| a.registration.as_ref())
+            .map(RegistrationPolicyYaml::to_domain);
+
+        let dcr_policy = auth
+            .and_then(|a| a.dcr.as_ref())
+            .map(DcrPolicyYaml::to_domain);
+
+        Self {
+            session_ttl_micros,
             max_concurrent_sessions,
-            session_over_limit_policy,
             idle_timeout_secs,
             absolute_timeout_secs,
-            cidr_policy: self
-                .security
-                .as_ref()
-                .and_then(|s| s.cidr_policy.as_ref())
-                .map(|p| crate::identity::CidrPolicy {
-                    allow: p.allow.clone(),
-                    deny: p.deny.clone(),
-                })
-                .filter(|p| !p.is_empty()),
-            quotas: self
-                .quotas
-                .as_ref()
-                .map(|q| crate::identity::RealmQuotaConfig {
-                    max_users: q.users,
-                    max_orgs: q.orgs,
-                    max_clients: q.clients,
-                    max_agents: q.agents,
-                    max_sessions: q.sessions,
-                    max_audit_rows: q.audit_rows,
-                    max_disk_bytes: q.disk_bytes,
-                }),
-            pre_token_webhook: None,
-            approval_webhook: None,
-            mfa_required_roles: None,
-            tool_groups: self
-                .tool_registry
-                .as_ref()
-                .map(|r| r.groups.clone())
-                .unwrap_or_default(),
-        })
+            password_memory_cost,
+            password_time_cost,
+            email_branding,
+            scim_bearer_token_hash,
+            mfa_required,
+            mfa_methods,
+            allowed_auth_methods,
+            passkey_requires_mfa,
+            password_policy,
+            webauthn_required: auth
+                .and_then(|a| a.webauthn_required)
+                .or(global.webauthn_required),
+            webauthn_resident_key: auth
+                .and_then(|a| a.webauthn_resident_key.clone())
+                .or_else(|| global.webauthn_resident_key.clone()),
+            webauthn_user_verification: auth
+                .and_then(|a| a.webauthn_user_verification.clone())
+                .or_else(|| global.webauthn_user_verification.clone()),
+            webauthn_attestation_policy,
+            max_failed_logins,
+            lockout_duration_micros,
+            registration_policy,
+            dcr_policy,
+        }
     }
+}
+
+fn password_policy_domain(auth: Option<&RealmAuthYaml>) -> Option<crate::identity::PasswordPolicy> {
+    auth.and_then(|a| a.password_policy.as_ref())
+        .map(|pp| crate::identity::PasswordPolicy {
+            min_length: pp.min_length,
+            require_uppercase: pp.require_uppercase,
+            require_number: pp.require_number,
+            require_special: pp.require_special,
+            not_username: pp.not_username,
+            not_email: pp.not_email,
+            history_depth: pp.history_depth,
+            max_age_days: pp.max_age_days,
+        })
 }
 
 fn make_group_slug(name: &str) -> String {

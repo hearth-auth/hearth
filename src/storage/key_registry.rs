@@ -459,7 +459,6 @@ fn rewrite_keys_file(
     Ok(fs.open_append(path)?)
 }
 
-#[allow(clippy::too_many_lines)]
 fn load_keks_from_file(
     path: &Path,
     host_key: &HostKey,
@@ -539,47 +538,63 @@ fn load_keks_from_file(
         }
 
         let encrypted_kek = &data[entry_start + 16 + 4..entry_start + 16 + 4 + entry_len];
-        let kek_id: KekId = {
-            let mut id = [0u8; KEK_ID_SIZE];
-            id.copy_from_slice(realm_id.as_uuid().as_bytes());
-            id
-        };
-        match decrypt_kek(encrypted_kek, host_key, kek_id) {
-            Ok(kek) => {
-                result.keks.insert(realm_id, kek);
-            }
-            Err(_) => {
-                if let Some(prev_key) = prev_host_key {
-                    match decrypt_kek(encrypted_kek, prev_key, kek_id) {
-                        Ok(kek) => {
-                            tracing::info!(
-                                realm_id = %realm_id,
-                                "decrypted KEK with previous host key; will re-encrypt"
-                            );
-                            result.needs_reencrypt.push(realm_id.clone());
-                            result.keks.insert(realm_id, kek);
-                        }
-                        Err(_) => {
-                            tracing::error!(
-                                realm_id = %realm_id,
-                                "hearth.keys: KEK cannot be decrypted with current or previous key"
-                            );
-                            result.failed.push(realm_id);
-                        }
-                    }
-                } else {
-                    tracing::error!(
-                        realm_id = %realm_id,
-                        "hearth.keys: KEK cannot be decrypted with current key; \
-                         set HEARTH_PREVIOUS_MASTER_KEY if you rotated the master key"
-                    );
-                    result.failed.push(realm_id);
-                }
-            }
-        }
+        decrypt_entry(
+            &mut result,
+            realm_id,
+            encrypted_kek,
+            host_key,
+            prev_host_key,
+        );
     }
 
     Ok(result)
+}
+
+fn decrypt_entry(
+    result: &mut LoadKeksResult,
+    realm_id: RealmId,
+    encrypted_kek: &[u8],
+    host_key: &HostKey,
+    prev_host_key: Option<&HostKey>,
+) {
+    let kek_id: KekId = {
+        let mut id = [0u8; KEK_ID_SIZE];
+        id.copy_from_slice(realm_id.as_uuid().as_bytes());
+        id
+    };
+    match decrypt_kek(encrypted_kek, host_key, kek_id) {
+        Ok(kek) => {
+            result.keks.insert(realm_id, kek);
+        }
+        Err(_) => {
+            if let Some(prev_key) = prev_host_key {
+                match decrypt_kek(encrypted_kek, prev_key, kek_id) {
+                    Ok(kek) => {
+                        tracing::info!(
+                            realm_id = %realm_id,
+                            "decrypted KEK with previous host key; will re-encrypt"
+                        );
+                        result.needs_reencrypt.push(realm_id.clone());
+                        result.keks.insert(realm_id, kek);
+                    }
+                    Err(_) => {
+                        tracing::error!(
+                            realm_id = %realm_id,
+                            "hearth.keys: KEK cannot be decrypted with current or previous key"
+                        );
+                        result.failed.push(realm_id);
+                    }
+                }
+            } else {
+                tracing::error!(
+                    realm_id = %realm_id,
+                    "hearth.keys: KEK cannot be decrypted with current key; \
+                     set HEARTH_PREVIOUS_MASTER_KEY if you rotated the master key"
+                );
+                result.failed.push(realm_id);
+            }
+        }
+    }
 }
 
 fn decode_hex(s: &str) -> Result<[u8; 32], ()> {

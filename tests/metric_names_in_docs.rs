@@ -24,7 +24,11 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-const METRIC_SOURCES: &[&str] = &["src/metrics.rs", "src/backup/marker.rs"];
+const METRIC_SOURCES: &[&str] = &[
+    "src/metrics.rs",
+    "src/metrics/groups.rs",
+    "src/backup/marker.rs",
+];
 
 fn defined() -> BTreeSet<String> {
     let mut names = BTreeSet::new();

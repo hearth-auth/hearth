@@ -333,6 +333,22 @@ fn a14_password_reset_ttl_over_1h_rejected() {
 }
 
 #[test]
+fn a14_ttl_cap_errors_name_the_override_key() {
+    let yaml = realm_yaml_with_ttl(Some("2h"), Some("1h"), false);
+    let errs = yaml
+        .to_realm_config("test", &AuthConfig::default(), None)
+        .expect_err("both TTLs are over their caps");
+    let messages: Vec<String> = errs.iter().map(|e| format!("{e:?}")).collect();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    for message in &messages {
+        assert!(
+            message.contains("set auth.token.allow_unsafe_ttl: true to override"),
+            "error must name the real override key: {message}"
+        );
+    }
+}
+
+#[test]
 fn a14_magic_link_ttl_over_30m_rejected() {
     let yaml = realm_yaml_with_ttl(None, Some("1h"), false);
     let result = yaml.to_realm_config("test", &AuthConfig::default(), None);
