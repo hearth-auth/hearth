@@ -406,7 +406,6 @@ async fn assign_action_emits_required_action_assigned_audit_event() {
 }
 
 #[tokio::test]
-#[allow(clippy::similar_names)]
 async fn cross_realm_patch_user_required_actions_is_forbidden() {
     let h = common::TestHarness::in_process().await.expect("harness");
 
@@ -420,7 +419,7 @@ async fn cross_realm_patch_user_required_actions_is_forbidden() {
     let uid_b = create_target_user_with_email(&h, &realm_b, "bola-target-b@ra-test.example").await;
 
     let realm_a_uuid = realm_a.as_uuid().to_string();
-    let realm_b_uuid = realm_b.as_uuid().to_string();
+    let target_realm_uuid = realm_b.as_uuid().to_string();
 
     let app = build_app(&h);
     let resp = app
@@ -428,7 +427,7 @@ async fn cross_realm_patch_user_required_actions_is_forbidden() {
             Request::builder()
                 .method("PATCH")
                 .uri(format!(
-                    "/admin/realms/{realm_b_uuid}/users/{uid_b}/required-actions"
+                    "/admin/realms/{target_realm_uuid}/users/{uid_b}/required-actions"
                 ))
                 .header("Authorization", format!("Bearer {admin_a_token}"))
                 .header("X-Realm-ID", realm_a_uuid)
@@ -447,7 +446,6 @@ async fn cross_realm_patch_user_required_actions_is_forbidden() {
 }
 
 #[tokio::test]
-#[allow(clippy::similar_names)]
 async fn cross_realm_patch_realm_config_is_forbidden() {
     let h = common::TestHarness::in_process().await.expect("harness");
 
@@ -461,14 +459,14 @@ async fn cross_realm_patch_realm_config_is_forbidden() {
         admin_token_with_email(&h, &realm_a, "bola-cfg-admin-a@ra-test.example").await;
 
     let realm_a_uuid = realm_a.as_uuid().to_string();
-    let realm_b_uuid = realm_b.as_uuid().to_string();
+    let target_realm_uuid = realm_b.as_uuid().to_string();
 
     let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
                 .method("PATCH")
-                .uri(format!("/admin/realms/{realm_b_uuid}/config"))
+                .uri(format!("/admin/realms/{target_realm_uuid}/config"))
                 .header("Authorization", format!("Bearer {admin_a_token}"))
                 .header("X-Realm-ID", realm_a_uuid)
                 .header("Content-Type", "application/json")

@@ -178,9 +178,8 @@ impl Drop for BlockCache {
 }
 
 fn publish_bytes(before: usize, after: usize) {
-    #[allow(clippy::cast_precision_loss)]
-    let delta = after as f64 - before as f64;
-    if delta != 0.0 {
+    let delta = crate::metrics::gauge_value(after) - crate::metrics::gauge_value(before);
+    if delta != 0 {
         crate::metrics::metrics()
             .storage_block_cache_bytes
             .add(delta);
@@ -421,7 +420,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::cast_precision_loss)]
     fn the_bytes_gauge_follows_inserts_and_evictions() {
         const WEIGHT: usize = 100;
         let gauge = || crate::metrics::metrics().storage_block_cache_bytes.get();
@@ -434,7 +432,7 @@ mod tests {
             cache.insert(*id, block(&realm, b"k", WEIGHT));
             assert_eq!(
                 gauge() - base,
-                cache.resident_bytes() as f64,
+                crate::metrics::gauge_value(cache.resident_bytes()),
                 "after insert {n}"
             );
         }
@@ -445,7 +443,11 @@ mod tests {
         );
 
         cache.insert(ids[9], block(&realm, b"k", WEIGHT));
-        assert_eq!(gauge() - base, (4 * WEIGHT) as f64, "a repeat insert");
+        assert_eq!(
+            gauge() - base,
+            crate::metrics::gauge_value(4 * WEIGHT),
+            "a repeat insert"
+        );
 
         let other_shard = (0_u32..1024)
             .map(|block_index| BlockId {
@@ -455,10 +457,13 @@ mod tests {
             .find(|id| cache.shard_idx(*id) != cache.shard_idx(ids[0]))
             .expect("the cache has more than one shard");
         cache.insert(other_shard, block(&realm, b"k", 3 * WEIGHT));
-        assert_eq!(gauge() - base, cache.resident_bytes() as f64);
+        assert_eq!(
+            gauge() - base,
+            crate::metrics::gauge_value(cache.resident_bytes())
+        );
         assert_eq!(cache.resident_bytes(), 7 * WEIGHT, "a second shard");
 
         drop(cache);
-        assert_eq!(gauge() - base, 0.0);
+        assert_eq!(gauge() - base, 0);
     }
 }

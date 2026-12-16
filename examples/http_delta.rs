@@ -1,8 +1,4 @@
-#![allow(
-    clippy::cast_precision_loss,
-    clippy::too_many_lines,
-    clippy::similar_names
-)]
+#![allow(clippy::too_many_lines)]
 
 use std::io::{Read, Write as IoWrite};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -670,8 +666,8 @@ struct Cell {
     ops_s: f64,
     p50_us: f64,
     p99_us: f64,
-    ok: u64,
-    total: u64,
+    ok: u32,
+    total: u32,
     statuses: Vec<(u16, u64)>,
 }
 
@@ -680,7 +676,7 @@ impl Cell {
         if self.total == 0 {
             0.0
         } else {
-            100.0 * self.ok as f64 / self.total as f64
+            100.0 * f64::from(self.ok) / f64::from(self.total)
         }
     }
 
@@ -753,7 +749,7 @@ where
             ok += o;
         }
         let mut cell = finish_cell(threads, lat, Vec::new(), elapsed, |_| true);
-        cell.ok = ok;
+        cell.ok = u32::try_from(ok).expect("requests per cell fit u32");
         cell
     })
 }
@@ -826,23 +822,26 @@ fn finish_cell<P: Fn(u16) -> bool>(
     elapsed: Duration,
     is_ok: P,
 ) -> Cell {
-    let total: u64 = lat.len() as u64;
-    let ok: u64 = statuses
-        .iter()
-        .filter(|(s, _)| is_ok(*s))
-        .map(|(_, n)| *n)
-        .sum();
+    let total = u32::try_from(lat.len()).expect("requests per cell fit u32");
+    let ok = u32::try_from(
+        statuses
+            .iter()
+            .filter(|(s, _)| is_ok(*s))
+            .map(|(_, n)| *n)
+            .sum::<u64>(),
+    )
+    .expect("requests per cell fit u32");
     lat.sort_unstable();
     let pct = |p: f64| -> f64 {
         if lat.is_empty() {
             return 0.0;
         }
-        let idx = ((lat.len() as f64 - 1.0) * p).round() as usize;
-        lat[idx] as f64 / 1_000.0
+        let idx = (f64::from(total - 1) * p).round() as usize;
+        Duration::from_nanos(lat[idx]).as_secs_f64() * 1e6
     };
     Cell {
         threads,
-        ops_s: total as f64 / elapsed.as_secs_f64(),
+        ops_s: f64::from(total) / elapsed.as_secs_f64(),
         p50_us: pct(0.50),
         p99_us: pct(0.99),
         ok: if statuses.is_empty() { total } else { ok },
@@ -883,10 +882,10 @@ impl HttpConn {
             filled += n;
             header_end = find_header_end(&self.buf[..filled]);
         }
-        let hend = header_end.expect("loop exits only once the terminator is found");
-        let head = &self.buf[..hend];
+        let header_len = header_end.expect("loop exits only once the terminator is found");
+        let head = &self.buf[..header_len];
         let status = parse_status(head);
-        let want = hend + content_length(head);
+        let want = header_len + content_length(head);
 
         while filled < want {
             let n = self.stream.read(&mut self.buf[filled..])?;

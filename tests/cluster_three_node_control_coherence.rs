@@ -1207,7 +1207,7 @@ impl StorageEngine for IncrementFault {
     }
 }
 
-fn owed_gauge() -> f64 {
+fn owed_gauge() -> i64 {
     hearth::metrics::metrics().control_epoch_bumps_owed.get()
 }
 
@@ -1264,7 +1264,7 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
         )
         .unwrap();
     cluster.converge().await;
-    assert!(owed_gauge() >= 1.0, "precondition: the lost bump is owed");
+    assert!(owed_gauge() >= 1, "precondition: the lost bump is owed");
     assert_eq!(
         probe.made.load(std::sync::atomic::Ordering::SeqCst),
         bumps_before_followers,
@@ -1308,7 +1308,7 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
     }
 
     poll::eventually(RELOAD_DEADLINE, async || match owed_gauge() {
-        owed if owed < 0.5 => Ok(()),
+        0 => Ok(()),
         owed => Err(format!(
             "the old leader still owes bumps it can never make: {owed}"
         )),

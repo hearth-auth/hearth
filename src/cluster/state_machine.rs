@@ -298,7 +298,6 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
     }
 
     #[instrument(skip(self, entries), name = "sm_apply")]
-    #[allow(clippy::cast_precision_loss)]
     async fn apply<I>(&mut self, entries: I) -> Result<Vec<HearthLogResponse>, StorageError<u64>>
     where
         I: IntoIterator<Item = openraft::Entry<HearthRaftConfig>> + Send,
@@ -343,11 +342,12 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
 
         let elapsed = start.elapsed();
         if count > 0 {
-            let throughput = count as f64 / elapsed.as_secs_f64();
+            let applied = u128::from(u64::try_from(count).unwrap_or(u64::MAX));
+            let entries_per_sec = applied * 1_000_000 / elapsed.as_micros().max(1);
             info!(
                 entries = count,
                 elapsed_ms = elapsed.as_millis(),
-                entries_per_sec = throughput as u64,
+                entries_per_sec,
                 "state machine apply complete"
             );
         }

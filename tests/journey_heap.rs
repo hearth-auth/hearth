@@ -604,9 +604,8 @@ fn background_work(rig: &Rig, round: usize) -> u64 {
     swept.consumed_markers_deleted + swept.grant_families_deleted + swept.auth_codes_deleted
 }
 
-#[allow(clippy::cast_precision_loss)]
 fn slope(xs: &[f64], ys: &[f64]) -> f64 {
-    let n = xs.len() as f64;
+    let n = f64::from(u32::try_from(xs.len()).expect("a few rounds"));
     let mx = xs.iter().sum::<f64>() / n;
     let my = ys.iter().sum::<f64>() / n;
     let sxy: f64 = xs.iter().zip(ys).map(|(x, y)| (x - mx) * (y - my)).sum();
@@ -615,7 +614,6 @@ fn slope(xs: &[f64], ys: &[f64]) -> f64 {
 }
 
 #[test]
-#[allow(clippy::cast_precision_loss)]
 fn the_live_heap_stays_level_under_the_soak_mix() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(WORKERS)
@@ -653,9 +651,12 @@ fn the_live_heap_stays_level_under_the_soak_mix() {
 
         let measured = &live[WARM_UP..];
         let xs: Vec<f64> = (0..measured.len())
-            .map(|i| (i * ROUND_JOURNEYS) as f64)
+            .map(|i| f64::from(u32::try_from(i * ROUND_JOURNEYS).expect("journeys fit u32")))
             .collect();
-        let ys: Vec<f64> = measured.iter().map(|&b| b as f64).collect();
+        let ys: Vec<f64> = measured
+            .iter()
+            .map(|&b| f64::from(i32::try_from(b - measured[0]).expect("the heap moved < 2 GiB")))
+            .collect();
         let per_journey = slope(&xs, &ys);
         let kib: Vec<String> = live.iter().map(|b| format!("{}", b / 1024)).collect();
         assert!(

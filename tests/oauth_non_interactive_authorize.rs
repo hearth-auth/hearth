@@ -55,7 +55,6 @@ impl DPopKey {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref())
     }
 
-    #[allow(clippy::similar_names)]
     fn resource_proof(&self, htm: &str, htu: &str, access_token: &str) -> String {
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
         let header =

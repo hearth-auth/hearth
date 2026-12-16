@@ -206,10 +206,9 @@ pub fn normalize_htu(htu: &str) -> Result<String, IdentityError> {
     Ok(without_query.to_string())
 }
 
-#[allow(clippy::similar_names)]
 pub fn validate_dpop_proof(
     proof_jwt: &str,
-    expected_htm: &str,
+    expected_method: &str,
     expected_htu: &str,
     now_secs: i64,
     expected_nonce: Option<&str>,
@@ -264,9 +263,12 @@ pub fn validate_dpop_proof(
         });
     }
 
-    if !claims.htm.eq_ignore_ascii_case(expected_htm) {
+    if !claims.htm.eq_ignore_ascii_case(expected_method) {
         return Err(IdentityError::InvalidDPopProof {
-            reason: format!("htm mismatch: expected {expected_htm}, got {}", claims.htm),
+            reason: format!(
+                "htm mismatch: expected {expected_method}, got {}",
+                claims.htm
+            ),
         });
     }
 

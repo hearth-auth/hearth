@@ -13,7 +13,7 @@ use crate::handle::SeedHandle;
 use crate::latency::{self, LatencyExtremes};
 use crate::report::{self, LoadReport, RampStep, RunMetadata, SoakBucket, SCHEMA_VERSION};
 use crate::saturate;
-use crate::scenarios::{self, ContextError, LoadContext, TierMissContext, Weights};
+use crate::scenarios::{self, LoadContext, MissingSeed, TierMissContext, Weights};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Mode {
@@ -194,7 +194,7 @@ pub struct LoadParams {
 pub enum LoadError {
     Io(std::io::Error),
     Parse(serde_json::Error),
-    Context(ContextError),
+    Context(MissingSeed),
     Goose(GooseError),
     Report(std::io::Error),
     TierMissConfig(String),
@@ -371,7 +371,6 @@ fn unhealthy_journeys(report: &LoadReport) -> Vec<String> {
 }
 
 fn format_mib(bytes: u64) -> String {
-    #[allow(clippy::cast_precision_loss)]
     let mib = bytes as f64 / (1024.0 * 1024.0);
     format!("{mib:.1} MiB")
 }
@@ -739,10 +738,7 @@ fn requests_per_second(metrics: &GooseMetrics) -> f64 {
     if metrics.duration == 0 {
         0.0
     } else {
-        #[allow(clippy::cast_precision_loss)]
-        {
-            total as f64 / metrics.duration as f64
-        }
+        total as f64 / metrics.duration as f64
     }
 }
 
@@ -814,7 +810,6 @@ pub(crate) fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-#[allow(clippy::field_reassign_with_default)]
 fn build_config(
     params: &LoadParams,
     host: String,

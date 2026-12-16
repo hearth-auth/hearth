@@ -48,7 +48,6 @@ impl DPopKey {
     }
 }
 
-#[allow(clippy::similar_names)]
 fn make_dpop_proof(key: &DPopKey, htm: &str, htu: &str, nonce: Option<&str>) -> String {
     let jwk = key.public_jwk_json();
     let header = serde_json::json!({
@@ -550,7 +549,6 @@ async fn dpop_nonce_secret_hex_decodes_correctly() {
     );
 }
 
-#[allow(clippy::similar_names)]
 fn make_resource_dpop_proof(key: &DPopKey, htm: &str, htu: &str, access_token: &str) -> String {
     use ring::digest;
     let jwk = key.public_jwk_json();

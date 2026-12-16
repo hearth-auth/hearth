@@ -1,4 +1,4 @@
-#![cfg_attr(not(feature = "dev-endpoints"), allow(dead_code, unused_imports))]
+#![cfg_attr(not(feature = "dev-endpoints"), allow(dead_code))]
 
 use super::*;
 use crate::audit::{AuditEngine, EmbeddedAuditEngine};

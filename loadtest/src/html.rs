@@ -7,7 +7,6 @@ use crate::latency::{LatencyExtremes, LatencyPercentiles, PercentileSnapshot};
 use crate::resources::ResourceReport;
 
 fn format_ms(us: u64) -> String {
-    #[allow(clippy::cast_precision_loss)]
     let ms = us as f64 / 1000.0;
     format!("{ms:.3}")
 }
@@ -194,7 +193,6 @@ pub fn prune_uninformative_panels(report: &str) -> String {
 }
 
 fn format_mib(bytes: u64) -> String {
-    #[allow(clippy::cast_precision_loss)]
     let mib = bytes as f64 / (1024.0 * 1024.0);
     format!("{mib:.1} MiB")
 }

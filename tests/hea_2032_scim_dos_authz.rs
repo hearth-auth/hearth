@@ -1,5 +1,3 @@
-#![allow(clippy::assertions_on_constants)]
-
 mod common;
 
 use std::sync::Arc;
@@ -226,13 +224,10 @@ async fn scim_put_user(
     app.clone().oneshot(req).await.expect("oneshot").status()
 }
 
-#[test]
-fn scim_max_scan_limit_is_declared_and_bounded() {
-    assert!(
-        SCIM_MAX_SCAN_LIMIT > 0 && SCIM_MAX_SCAN_LIMIT <= 1_000,
-        "SCIM_MAX_SCAN_LIMIT must be in (0, 1000] — got {SCIM_MAX_SCAN_LIMIT}"
-    );
-}
+const _: () = assert!(
+    SCIM_MAX_SCAN_LIMIT > 0 && SCIM_MAX_SCAN_LIMIT <= 1_000,
+    "SCIM_MAX_SCAN_LIMIT must be in (0, 1000]"
+);
 
 #[tokio::test]
 async fn scim_list_users_count_pagination_correct() {

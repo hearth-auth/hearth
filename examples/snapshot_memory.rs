@@ -1,5 +1,3 @@
-#![allow(clippy::cast_precision_loss)]
-
 #[cfg(not(target_env = "msvc"))]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
@@ -79,7 +77,7 @@ async fn measure<T, F: std::future::Future<Output = T>>(name: &str, phase: F) ->
     let out = phase.await;
     let elapsed = began.elapsed();
     let peak = sampler.finish();
-    let mib = |kib: u64| kib as f64 / 1024.0;
+    let mib = |kib: u64| f64::from(u32::try_from(kib).expect("memory fits u32 KiB")) / 1024.0;
     for (i, label) in ["RssAnon", "VmRSS"].iter().enumerate() {
         println!(
             "{name:<8} {label:<8} start {:>8.1} MiB  peak {:>8.1} MiB  extra {:>7.1} MiB  ({:.1} s)",
@@ -161,8 +159,8 @@ async fn main() {
             .expect("seed task")
     };
     println!(
-        "seeded {users} users: {:.0} MiB of rows in {:.0} s",
-        seeded as f64 / (1024.0 * 1024.0),
+        "seeded {users} users: {} MiB of rows in {:.0} s",
+        seeded / (1024 * 1024),
         began.elapsed().as_secs_f64()
     );
 
@@ -184,10 +182,7 @@ async fn main() {
     .await;
     let mut sent = snapshot.snapshot;
     let size = sent.seek(std::io::SeekFrom::End(0)).await.expect("seek");
-    println!(
-        "snapshot stream: {:.0} MiB",
-        size as f64 / (1024.0 * 1024.0)
-    );
+    println!("snapshot stream: {} MiB", size / (1024 * 1024));
 
     let follower = open(&follower_dir);
     let mut follower_sm = {

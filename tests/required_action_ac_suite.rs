@@ -623,7 +623,6 @@ async fn verify_email_completion_emits_audit_event() {
 }
 
 #[tokio::test]
-#[allow(clippy::similar_names)]
 async fn cross_user_verify_email_token_is_rejected() {
     let rig = build_rig(vec![]);
 
@@ -632,7 +631,7 @@ async fn cross_user_verify_email_token_is_rejected() {
         "user-a@example.com",
         vec![RequiredAction::VerifyEmail],
     );
-    let (user_b_id, cookie_b) = create_user_with_required_actions(
+    let (second_user_id, cookie_b) = create_user_with_required_actions(
         &rig,
         "user-b@example.com",
         vec![RequiredAction::VerifyEmail],
@@ -709,7 +708,7 @@ async fn cross_user_verify_email_token_is_rejected() {
 
     let user_b = rig
         .identity
-        .get_user(&rig.realm_id, &user_b_id)
+        .get_user(&rig.realm_id, &second_user_id)
         .expect("get user B")
         .expect("user B must exist");
     assert!(

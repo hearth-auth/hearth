@@ -437,10 +437,9 @@ fn publish(gauges: &mut ShardGauges, map: &HashMap<HotKey, HotEntry>) {
     );
 }
 
-fn add_change(gauge: &prometheus::Gauge, published: &mut usize, now: usize) {
-    #[allow(clippy::cast_precision_loss)]
-    let delta = now as f64 - *published as f64;
-    if delta != 0.0 {
+fn add_change(gauge: &prometheus::IntGauge, published: &mut usize, now: usize) {
+    let delta = crate::metrics::gauge_value(now) - crate::metrics::gauge_value(*published);
+    if delta != 0 {
         gauge.add(delta);
     }
     *published = now;
@@ -1155,7 +1154,7 @@ mod tests {
             }
 
             const ROUNDS: usize = 40;
-            let mut resident_total = 0usize;
+            let mut resident_total = 0u32;
             for i in 0..ROUNDS {
                 for key in &hot_keys {
                     if tier.get(&realm, key).is_none() {
@@ -1163,10 +1162,13 @@ mod tests {
                     }
                 }
                 tier.promote_now(&realm, &[200u8, i as u8], &[7u8; 8]);
-                resident_total += hot_keys.iter().filter(|k| tier.contains(&realm, k)).count();
+                resident_total += u32::try_from(
+                    hot_keys.iter().filter(|k| tier.contains(&realm, k)).count(),
+                )
+                .expect("the working set fits u32");
             }
-            #[allow(clippy::cast_precision_loss)]
-            let residency = resident_total as f64 / (ROUNDS * hot_keys.len()) as f64;
+            let lookups = u32::try_from(ROUNDS * hot_keys.len()).expect("lookups fit u32");
+            let residency = f64::from(resident_total) / f64::from(lookups);
             prop_assert!(
                 residency >= 0.90,
                 "actively-used working set residency {:.3} < 0.90 over {} rounds of \
@@ -1176,13 +1178,12 @@ mod tests {
         }
     }
 
-    fn entries_gauge_since(base: f64) -> f64 {
+    fn entries_gauge_since(base: i64) -> i64 {
         crate::metrics::metrics().storage_hot_tier_entries.get() - base
     }
 
-    #[allow(clippy::cast_precision_loss)]
-    fn as_gauge(n: usize) -> f64 {
-        n as f64
+    fn as_gauge(n: usize) -> i64 {
+        crate::metrics::gauge_value(n)
     }
 
     #[test]
@@ -1226,7 +1227,7 @@ mod tests {
         tier.promote_now(&realm, b"k4", b"v4");
         assert_eq!(entries_gauge_since(base), as_gauge(1));
         drop(tier);
-        assert_eq!(entries_gauge_since(base), 0.0);
+        assert_eq!(entries_gauge_since(base), 0);
     }
 
     #[test]
@@ -1252,14 +1253,14 @@ mod tests {
         }
         assert_eq!(entries_gauge_since(base), as_gauge(150));
         drop(tier);
-        assert_eq!(entries_gauge_since(base), 0.0);
+        assert_eq!(entries_gauge_since(base), 0);
     }
 
-    fn bytes_gauge_since(base: f64) -> f64 {
+    fn bytes_gauge_since(base: i64) -> i64 {
         crate::metrics::metrics().storage_hot_tier_bytes.get() - base
     }
 
-    fn heap_of(tier: &HotTier) -> f64 {
+    fn heap_of(tier: &HotTier) -> i64 {
         let arc = |len: usize| {
             std::alloc::Layout::new::<[AtomicUsize; 2]>()
                 .extend(std::alloc::Layout::array::<u8>(len).expect("layout"))
@@ -1298,11 +1299,11 @@ mod tests {
         tier.promote_now(&realm, b"key-2", &[7; 300]);
         let two = bytes_gauge_since(base);
         assert_eq!(two, heap_of(&tier));
-        assert!(two > 300.0, "the 300-byte value is counted: {two}");
+        assert!(two > 300, "the 300-byte value is counted: {two}");
 
         tier.promote_now(&realm, b"k1", &[1; 1000]);
         assert_eq!(bytes_gauge_since(base), heap_of(&tier), "a longer value");
-        assert!(bytes_gauge_since(base) > two + 900.0);
+        assert!(bytes_gauge_since(base) > two + 900);
 
         tier.promote_now(&realm, b"k3", b"v3");
         assert_eq!(tier.len(), 2, "capacity eviction made room for k3");
@@ -1322,7 +1323,7 @@ mod tests {
         tier.promote_now(&realm, b"k4", b"v4");
         assert_eq!(bytes_gauge_since(base), heap_of(&tier));
         drop(tier);
-        assert_eq!(bytes_gauge_since(base), 0.0);
+        assert_eq!(bytes_gauge_since(base), 0);
     }
 
     #[test]
@@ -1344,7 +1345,7 @@ mod tests {
             tier.promote_now(&realm, &i.to_be_bytes(), &value);
             let after = bytes_gauge_since(base);
             assert_eq!(after, heap_of(&tier), "after promote {i}");
-            if after - before > 1024.0 {
+            if after - before > 1024 {
                 table_steps += 1;
             }
         }
@@ -1358,6 +1359,6 @@ mod tests {
         }
         assert_eq!(bytes_gauge_since(base), heap_of(&tier));
         drop(tier);
-        assert_eq!(bytes_gauge_since(base), 0.0);
+        assert_eq!(bytes_gauge_since(base), 0);
     }
 }

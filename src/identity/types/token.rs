@@ -568,7 +568,6 @@ pub struct ProtectedResource {
 pub struct RegisterProtectedResourceRequest {
     pub resource_uri: String,
     pub display_name: String,
-    #[allow(clippy::struct_field_names)]
     pub scopes: Vec<String>,
     pub required_claims: Vec<String>,
     pub introspection_client_id: Option<ClientId>,

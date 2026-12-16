@@ -92,10 +92,7 @@ pub fn summarize(rows: &[JourneyRow], achieved_users: usize, achieved_rps: f64) 
     let failure_rate = if total_requests == 0 {
         0.0
     } else {
-        #[allow(clippy::cast_precision_loss)]
-        {
-            total_failures as f64 / total_requests as f64
-        }
+        total_failures as f64 / total_requests as f64
     };
 
     let (ceiling, ceiling_reason) = if failure_rate > GENERATOR_SATURATION_FAILURE_RATE {
@@ -220,17 +217,13 @@ pub fn tier_miss_report(
     let hot_request_fraction = if total_weight == 0 {
         0.0
     } else {
-        #[allow(clippy::cast_precision_loss)]
-        {
-            hot_weight as f64 / total_weight as f64
-        }
+        hot_weight as f64 / total_weight as f64
     };
 
     let expected_cold_miss_rate = hot_tier_capacity.map(|cap| {
         if corpus_size == 0 {
             0.0
         } else {
-            #[allow(clippy::cast_precision_loss)]
             let resident = (cap as f64 / corpus_size as f64).min(1.0);
             1.0 - resident
         }
@@ -277,7 +270,6 @@ pub fn percentile_ms(timing: &GooseRequestMetricTimingData, percent: f32) -> usi
     if timing.counter == 0 {
         return 0;
     }
-    #[allow(clippy::cast_precision_loss)]
     let target = ((timing.counter as f32) * percent).round() as usize;
     let mut cumulative = 0usize;
     for (&value, &count) in &timing.times {

@@ -60,7 +60,6 @@ impl DPopKey {
     }
 }
 
-#[allow(clippy::similar_names)]
 fn make_resource_dpop_proof(key: &DPopKey, htm: &str, htu: &str, access_token: &str) -> String {
     let jwk = key.public_jwk_json();
     let header = serde_json::json!({"alg": "ES256", "jwk": jwk, "typ": "dpop+jwt"});

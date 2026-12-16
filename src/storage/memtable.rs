@@ -63,11 +63,10 @@ impl PublishedSize {
             MemtableStateLabel::Active => &mut self.active,
             MemtableStateLabel::Flushing => &mut self.flushing,
         };
-        #[allow(clippy::cast_precision_loss)]
         crate::metrics::metrics().adjust_memtable_size(
             state,
-            entries as f64 - slot.0 as f64,
-            bytes as f64 - slot.1 as f64,
+            crate::metrics::gauge_value(entries) - crate::metrics::gauge_value(slot.0),
+            crate::metrics::gauge_value(bytes) - crate::metrics::gauge_value(slot.1),
         );
         *slot = (entries, bytes);
     }
@@ -1248,10 +1247,7 @@ mod tests {
         for i in prefill..(prefill + probe) {
             mt.put(realm, &i.to_be_bytes(), &value).expect("probe put");
         }
-        let elapsed = start.elapsed();
-        #[allow(clippy::cast_precision_loss)]
-        let nanos = elapsed.as_nanos() as f64 / f64::from(probe);
-        nanos
+        start.elapsed().as_secs_f64() * 1e9 / f64::from(probe)
     }
 
     #[test]
@@ -1396,12 +1392,12 @@ mod tests {
         }
     }
 
-    #[derive(Debug, Clone, Copy, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct SizeGauges {
-        active_entries: f64,
-        active_bytes: f64,
-        flushing_entries: f64,
-        flushing_bytes: f64,
+        active_entries: i64,
+        active_bytes: i64,
+        flushing_entries: i64,
+        flushing_bytes: i64,
     }
 
     impl SizeGauges {
@@ -1426,13 +1422,12 @@ mod tests {
             }
         }
 
-        #[allow(clippy::cast_precision_loss)]
         fn active(entries: usize, bytes: usize) -> Self {
             Self {
-                active_entries: entries as f64,
-                active_bytes: bytes as f64,
-                flushing_entries: 0.0,
-                flushing_bytes: 0.0,
+                active_entries: crate::metrics::gauge_value(entries),
+                active_bytes: crate::metrics::gauge_value(bytes),
+                flushing_entries: 0,
+                flushing_bytes: 0,
             }
         }
     }
@@ -1485,12 +1480,11 @@ mod tests {
             .expect("flush");
         assert!(flushed);
 
-        #[allow(clippy::cast_precision_loss)]
         let expected_during = SizeGauges {
-            active_entries: 0.0,
-            active_bytes: 0.0,
-            flushing_entries: 2.0,
-            flushing_bytes: size as f64,
+            active_entries: 0,
+            active_bytes: 0,
+            flushing_entries: 2,
+            flushing_bytes: crate::metrics::gauge_value(size),
         };
         assert_eq!(during, Some(expected_during));
         assert_eq!(SizeGauges::since(base), SizeGauges::active(0, 0));
@@ -1514,10 +1508,9 @@ mod tests {
         .expect("flush");
 
         let (during, active_size) = during.expect("closure ran");
-        #[allow(clippy::cast_precision_loss)]
         let expected_during = SizeGauges {
-            flushing_entries: 1.0,
-            flushing_bytes: parked_size as f64,
+            flushing_entries: 1,
+            flushing_bytes: crate::metrics::gauge_value(parked_size),
             ..SizeGauges::active(1, active_size)
         };
         assert_eq!(during, expected_during);

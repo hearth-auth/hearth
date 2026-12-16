@@ -232,7 +232,7 @@ pub struct OAuthClient {
     id_token_signed_response_alg: Option<IdTokenSigningAlg>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     dpop_bound_access_tokens: bool,
-    #[serde(default, skip_serializing_if = "mfa_setting_is_unset")]
+    #[serde(default, skip_serializing_if = "is_unset")]
     mfa_required: MfaSetting,
     #[serde(default)]
     grant_types_enforced: bool,
@@ -240,9 +240,8 @@ pub struct OAuthClient {
     require_pkce: bool,
 }
 
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn mfa_setting_is_unset(setting: &MfaSetting) -> bool {
-    *setting == MfaSetting::default()
+fn is_unset<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 fn default_require_pkce() -> bool {

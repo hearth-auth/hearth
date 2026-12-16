@@ -1,8 +1,4 @@
-#![allow(
-    clippy::cast_precision_loss,
-    clippy::too_many_lines,
-    clippy::similar_names
-)]
+#![allow(clippy::too_many_lines)]
 
 use std::io::Write as IoWrite;
 use std::path::{Path, PathBuf};
@@ -29,7 +25,7 @@ const MEASURE: Duration = Duration::from_secs(2);
 
 const BATCH: u64 = 64;
 
-const DEVICE_FSYNC_SAMPLES: u64 = 200;
+const DEVICE_FSYNC_SAMPLES: u32 = 200;
 
 const USERS: usize = 1_000;
 
@@ -309,14 +305,14 @@ impl Fixture {
                 let fsyncs_per_write = if point.ops == 0 {
                     0.0
                 } else {
-                    syncs as f64 / point.ops as f64
+                    cell_count(syncs) / cell_count(point.ops)
                 };
                 latencies_ns.sort_unstable();
                 let p99_us = if latencies_ns.is_empty() {
                     0.0
                 } else {
                     let idx = (latencies_ns.len() * 99 / 100).min(latencies_ns.len() - 1);
-                    latencies_ns[idx] as f64 / 1_000.0
+                    Duration::from_nanos(latencies_ns[idx]).as_secs_f64() * 1e6
                 };
                 (
                     threads,
@@ -337,11 +333,11 @@ impl Fixture {
             .map(
                 |(threads, ops, agg_ops_s, fsyncs_per_write, p99_us, phases)| {
                     let elapsed_s = if agg_ops_s > 0.0 {
-                        ops as f64 / agg_ops_s
+                        cell_count(ops) / agg_ops_s
                     } else {
                         0.0
                     };
-                    let ceiling_ops_s = threads as f64 * f / w_per_op;
+                    let ceiling_ops_s = cell_count(threads) * f / w_per_op;
                     let coalescing_efficiency = if ceiling_ops_s > 0.0 {
                         agg_ops_s / ceiling_ops_s
                     } else {
@@ -353,7 +349,7 @@ impl Fixture {
                             ops,
                             elapsed_s,
                             agg_ops_s,
-                            per_core_ops_s: agg_ops_s / threads as f64,
+                            per_core_ops_s: agg_ops_s / cell_count(threads),
                         },
                         fsyncs_per_write,
                         p99_us,
@@ -391,7 +387,7 @@ fn measure_device_fsyncs_per_sec(dir: &Path) -> std::io::Result<f64> {
     }
     let elapsed = t0.elapsed();
     let _ = std::fs::remove_file(path);
-    Ok(DEVICE_FSYNC_SAMPLES as f64 / elapsed.as_secs_f64().max(f64::MIN_POSITIVE))
+    Ok(f64::from(DEVICE_FSYNC_SAMPLES) / elapsed.as_secs_f64().max(f64::MIN_POSITIVE))
 }
 
 struct Point {
@@ -440,14 +436,15 @@ impl CommitPhases {
         if self.entries == 0 {
             return 0.0;
         }
-        (self.encrypt_ns + self.write_ns + self.signal_ns) as f64 / self.entries as f64
+        Duration::from_nanos(self.encrypt_ns + self.write_ns + self.signal_ns).as_secs_f64() * 1e9
+            / cell_count(self.entries)
     }
 
     fn fsync_ns_per_batch(self) -> f64 {
         if self.batches == 0 {
             return 0.0;
         }
-        self.fsync_ns as f64 / self.batches as f64
+        Duration::from_nanos(self.fsync_ns).as_secs_f64() * 1e9 / cell_count(self.batches)
     }
 }
 
@@ -478,7 +475,7 @@ impl OpResult {
         let xs: Vec<f64> = self
             .points
             .iter()
-            .map(|p| (p.threads as f64).ln())
+            .map(|p| cell_count(p.threads).ln())
             .collect();
         let ys: Vec<f64> = self
             .points
@@ -513,7 +510,7 @@ impl WriteResult {
         let xs: Vec<f64> = self
             .write_points
             .iter()
-            .map(|wp| (wp.point.threads as f64).ln())
+            .map(|wp| cell_count(wp.point.threads).ln())
             .collect();
         let ys: Vec<f64> = self
             .write_points
@@ -587,13 +584,13 @@ where
     });
     let _ = start;
     let elapsed_s = elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
-    let agg = total as f64 / elapsed_s;
+    let agg = cell_count(total) / elapsed_s;
     Point {
         threads,
         ops: total,
         elapsed_s,
         agg_ops_s: agg,
-        per_core_ops_s: agg / threads as f64,
+        per_core_ops_s: agg / cell_count(threads),
     }
 }
 
@@ -637,13 +634,13 @@ where
         (total, max_elapsed, all_lats)
     });
     let elapsed_s = elapsed.as_secs_f64().max(f64::MIN_POSITIVE);
-    let agg = total as f64 / elapsed_s;
+    let agg = cell_count(total) / elapsed_s;
     let point = Point {
         threads,
         ops: total,
         elapsed_s,
         agg_ops_s: agg,
-        per_core_ops_s: agg / threads as f64,
+        per_core_ops_s: agg / cell_count(threads),
     };
     (point, all_latencies)
 }
@@ -738,7 +735,7 @@ fn print_write_table(wr: &WriteResult) {
         } else {
             0.0
         };
-        let n = wp.phases.entries.max(1) as f64;
+        let n = cell_count(wp.phases.entries.max(1));
         let fsync_us = wp.phases.fsync_ns_per_batch() / 1_000.0;
         let serial_us = wp.phases.serial_ns_per_entry() * batch / 1_000.0;
         let cycle_us = fsync_us + serial_us;
@@ -752,9 +749,9 @@ fn print_write_table(wr: &WriteResult) {
             wp.point.threads,
             batch,
             fsync_us,
-            wp.phases.encrypt_ns as f64 / n,
-            wp.phases.write_ns as f64 / n,
-            wp.phases.signal_ns as f64 / n,
+            Duration::from_nanos(wp.phases.encrypt_ns).as_secs_f64() * 1e9 / n,
+            Duration::from_nanos(wp.phases.write_ns).as_secs_f64() * 1e9 / n,
+            Duration::from_nanos(wp.phases.signal_ns).as_secs_f64() * 1e9 / n,
             serial_us,
             cycle_us,
             share,
@@ -945,8 +942,15 @@ fn scaling_verdict(slope: f64, efficiency: f64) -> &'static str {
     }
 }
 
+fn cell_count<T: TryInto<u32>>(n: T) -> f64 {
+    n.try_into().map_or_else(
+        |_| panic!("a cell counts fewer than 2^32 events"),
+        f64::from,
+    )
+}
+
 fn linreg(xs: &[f64], ys: &[f64]) -> (f64, f64) {
-    let m = xs.len() as f64;
+    let m = cell_count(xs.len());
     let mean_x = xs.iter().sum::<f64>() / m;
     let mean_y = ys.iter().sum::<f64>() / m;
     let (mut sxx, mut sxy, mut syy) = (0.0, 0.0, 0.0);

@@ -509,7 +509,6 @@ impl DelegationEngine for EmbeddedIdentityEngine {
                 Ok(None) => delivered += 1,
                 _ => remaining += 1,
             }
-            #[allow(clippy::disallowed_methods)]
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         (delivered, remaining)

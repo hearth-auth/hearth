@@ -8,7 +8,7 @@ pub(crate) const RESTORE_PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 pub(crate) struct ProgressLine {
     pub(crate) records: u64,
     pub(crate) elapsed: Duration,
-    pub(crate) rate: f64,
+    pub(crate) rate: u64,
 }
 
 pub(crate) struct RestoreProgress {
@@ -49,7 +49,7 @@ impl RestoreProgress {
                 pass = self.pass,
                 member = self.member.as_str(),
                 records = line.records,
-                rate_per_s = line.rate.round(),
+                rate_per_s = line.rate,
                 elapsed_s = line.elapsed.as_secs(),
                 "restore progress"
             );
@@ -61,7 +61,7 @@ impl RestoreProgress {
         info!(
             pass = self.pass,
             records = self.records,
-            rate_per_s = rate(self.records, elapsed).round(),
+            rate_per_s = rate(self.records, elapsed),
             elapsed_s = elapsed.as_secs(),
             "restore pass done"
         );
@@ -84,15 +84,13 @@ impl RestoreProgress {
     }
 }
 
-fn rate(records: u64, elapsed: Duration) -> f64 {
-    let secs = elapsed.as_secs_f64();
-    if secs > 0.0 {
-        #[allow(clippy::cast_precision_loss)]
-        let records = records as f64;
-        records / secs
-    } else {
-        0.0
+fn rate(records: u64, elapsed: Duration) -> u64 {
+    let micros = elapsed.as_micros();
+    if micros == 0 {
+        return 0;
     }
+    let per_second = (u128::from(records) * 1_000_000 + micros / 2) / micros;
+    u64::try_from(per_second).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
@@ -111,7 +109,7 @@ mod tests {
             .expect("a line once 10 s have passed");
         assert_eq!(first.records, 2_000);
         assert_eq!(first.elapsed, Duration::from_secs(10));
-        assert!((first.rate - 200.0).abs() < 1e-9, "rate {}", first.rate);
+        assert_eq!(first.rate, 200, "rate {}", first.rate);
 
         assert_eq!(
             progress.observe(3_000, start + Duration::from_secs(19)),
@@ -122,7 +120,7 @@ mod tests {
             .expect("a line at 20 s");
         assert_eq!(second.records, 5_000);
         assert_eq!(second.elapsed, Duration::from_secs(20));
-        assert!((second.rate - 300.0).abs() < 1e-9, "rate {}", second.rate);
+        assert_eq!(second.rate, 300, "rate {}", second.rate);
     }
 
     #[test]
@@ -137,7 +135,7 @@ mod tests {
 
     #[test]
     fn the_rate_over_no_time_is_zero() {
-        assert!(rate(10, Duration::ZERO).abs() < f64::EPSILON);
-        assert!((rate(10, Duration::from_secs(2)) - 5.0).abs() < 1e-9);
+        assert_eq!(rate(10, Duration::ZERO), 0);
+        assert_eq!(rate(10, Duration::from_secs(2)), 5);
     }
 }

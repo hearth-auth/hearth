@@ -444,16 +444,15 @@ pub(super) fn format_ts(ts: crate::core::Timestamp) -> String {
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02} UTC")
 }
 
-#[allow(clippy::many_single_char_names)]
 pub(super) fn format_ts_iso(ts: crate::core::Timestamp) -> String {
     let secs = ts.as_micros().div_euclid(1_000_000);
     let rem = secs.rem_euclid(86_400);
     let days = secs.div_euclid(86_400);
-    let h = rem / 3600;
-    let m = (rem % 3600) / 60;
-    let s = rem % 60;
-    let (y, mo, d) = web_civil_from_days(days);
-    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    let (year, month, day) = web_civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
 pub(super) fn format_ts_relative(
@@ -482,7 +481,6 @@ pub(super) fn format_ts_relative(
     format!("{} {d}", MONTHS[mo_idx])
 }
 
-#[allow(clippy::similar_names)]
 fn web_civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);

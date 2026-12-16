@@ -21,13 +21,16 @@ use crate::storage::{
     ScanEntry, StorageDurabilityHandle, StorageDurabilityHandleKind, StorageEngine,
 };
 
-#[allow(clippy::cast_precision_loss)]
 fn record_sst_readers(readers: &[Arc<SstReader>]) {
     let metrics = crate::metrics::metrics();
-    metrics.storage_sst_files.set(readers.len() as f64);
+    metrics
+        .storage_sst_files
+        .set(crate::metrics::gauge_value(readers.len()));
     metrics
         .storage_sst_reader_bytes
-        .set(readers.iter().map(|r| r.resident_bytes()).sum::<usize>() as f64);
+        .set(crate::metrics::gauge_value(
+            readers.iter().map(|r| r.resident_bytes()).sum::<usize>(),
+        ));
 }
 
 pub(crate) struct PendingBatchHandle {
@@ -1180,7 +1183,7 @@ impl StorageEngine for EmbeddedStorageEngine {
         }
 
         let sst_readers = self.sst_readers.load_full();
-        let mut ssts_probed: u64 = 0;
+        let mut ssts_probed: u32 = 0;
         for reader in sst_readers.iter() {
             ssts_probed += 1;
             if let Some(value) = reader.get(realm_id, key)? {
@@ -3897,10 +3900,9 @@ mod tests {
         );
     }
 
-    #[allow(clippy::cast_precision_loss, clippy::similar_names)]
     #[test]
     fn partial_compaction_bounds_write_amplification_vs_full_merge() {
-        fn write_amp(n: u32, size_tiered: bool) -> u64 {
+        fn write_amp(n: u32, size_tiered: bool) -> u32 {
             const TRIGGER: usize = 8;
 
             let dir = tempfile::tempdir().expect("tempdir");
@@ -3932,38 +3934,38 @@ mod tests {
                     }
                 }
             }
-            engine.compaction_records_written()
+            u32::try_from(engine.compaction_records_written()).expect("records written fit u32")
         }
 
         const N: u32 = 100;
         const N2: u32 = 200;
 
-        let partial_n = write_amp(N, true);
-        let partial_2n = write_amp(N2, true);
-        let full_n = write_amp(N, false);
-        let full_2n = write_amp(N2, false);
+        let partial_small = write_amp(N, true);
+        let partial_large = write_amp(N2, true);
+        let full_small = write_amp(N, false);
+        let full_large = write_amp(N2, false);
 
-        let partial_amp_n = partial_n as f64 / f64::from(N);
-        let partial_amp_2n = partial_2n as f64 / f64::from(N2);
-        let full_amp_n = full_n as f64 / f64::from(N);
-        let full_amp_2n = full_2n as f64 / f64::from(N2);
+        let partial_amp_small = f64::from(partial_small) / f64::from(N);
+        let partial_amp_large = f64::from(partial_large) / f64::from(N2);
+        let full_amp_small = f64::from(full_small) / f64::from(N);
+        let full_amp_large = f64::from(full_large) / f64::from(N2);
 
         assert!(
-            full_amp_2n >= full_amp_n * 1.5,
+            full_amp_large >= full_amp_small * 1.5,
             "full-merge-on-trigger should show super-linear (quadratic) write amp: \
-             amp(N)={full_amp_n:.2} amp(2N)={full_amp_2n:.2}"
+             amp(N)={full_amp_small:.2} amp(2N)={full_amp_large:.2}"
         );
 
         assert!(
-            partial_amp_2n <= partial_amp_n * 1.4,
+            partial_amp_large <= partial_amp_small * 1.4,
             "size-tiered partial compaction must keep write amp ~flat (sub-quadratic): \
-             amp(N)={partial_amp_n:.2} amp(2N)={partial_amp_2n:.2}"
+             amp(N)={partial_amp_small:.2} amp(2N)={partial_amp_large:.2}"
         );
 
         assert!(
-            partial_2n * 2 <= full_2n,
+            partial_large * 2 <= full_large,
             "size-tiered partial compaction should rewrite far fewer records than \
-             full-merge-on-trigger at 2N: partial={partial_2n} full={full_2n}"
+             full-merge-on-trigger at 2N: partial={partial_large} full={full_large}"
         );
     }
 
@@ -5573,37 +5575,33 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::cast_precision_loss)]
     fn the_sst_reader_bytes_gauge_follows_the_live_reader_list() {
         let (_dir, engine) = engine_with_ssts(3);
         let live = |engine: &EmbeddedStorageEngine| {
-            engine
-                .sst_readers
-                .load()
-                .iter()
-                .map(|r| r.resident_bytes())
-                .sum::<usize>() as f64
+            crate::metrics::gauge_value(
+                engine
+                    .sst_readers
+                    .load()
+                    .iter()
+                    .map(|r| r.resident_bytes())
+                    .sum::<usize>(),
+            )
         };
         let gauge = || crate::metrics::metrics().storage_sst_reader_bytes.get();
 
         let flushed = live(&engine);
         assert!(
-            flushed > 0.0,
+            flushed > 0,
             "each SST holds a Bloom filter and a block index"
         );
-        assert!(
-            (gauge() - flushed).abs() < f64::EPSILON,
-            "after the flushes"
-        );
+        assert_eq!(gauge(), flushed, "after the flushes");
 
         assert_eq!(engine.compact_ssts(2).expect("compact"), 3);
         let compacted = live(&engine);
-        assert!(
-            (compacted - flushed).abs() > f64::EPSILON,
-            "one merged SST replaced three"
-        );
-        assert!(
-            (gauge() - compacted).abs() < f64::EPSILON,
+        assert_ne!(compacted, flushed, "one merged SST replaced three");
+        assert_eq!(
+            gauge(),
+            compacted,
             "after the compaction: gauge {}, readers {compacted}",
             gauge()
         );

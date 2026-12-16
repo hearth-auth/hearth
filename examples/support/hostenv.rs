@@ -1,4 +1,4 @@
-#![allow(dead_code, clippy::cast_precision_loss)]
+#![allow(dead_code)]
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -36,7 +36,7 @@ impl ClockProbe {
 }
 
 pub fn run_clock_probe(n_samples: usize) -> ClockProbe {
-    const UNITS: u64 = 5_000_000;
+    const UNITS: u32 = 5_000_000;
     const LCG_MUL: u64 = 6_364_136_223_846_793_005;
     const LCG_ADD: u64 = 1_442_695_040_888_963_407;
 
@@ -48,10 +48,10 @@ pub fn run_clock_probe(n_samples: usize) -> ClockProbe {
             acc = acc.wrapping_mul(LCG_MUL).wrapping_add(LCG_ADD);
         }
         let _ = std::hint::black_box(acc);
-        let elapsed_ns = t0.elapsed().as_nanos() as f64;
-        samples.push(elapsed_ns / UNITS as f64);
+        let elapsed_ns = t0.elapsed().as_secs_f64() * 1e9;
+        samples.push(elapsed_ns / f64::from(UNITS));
     }
-    let n = n_samples as f64;
+    let n = f64::from(u32::try_from(n_samples).expect("a few clock samples"));
     let mean = samples.iter().copied().sum::<f64>() / n;
     let max_drift_pct = if mean > 0.0 {
         samples
@@ -181,7 +181,7 @@ impl LoadSnapshot {
         if cpus == 0 {
             f64::NAN
         } else {
-            self.load1 / cpus as f64
+            self.load1 / f64::from(u32::try_from(cpus).expect("cpu count fits u32"))
         }
     }
 
@@ -217,19 +217,19 @@ impl ProcessCensus {
         let second = sample_procs();
         let cpu_second = total_cpu_stats();
 
-        let total_d = (cpu_second.1 - cpu_first.1) as f64;
-        let busy_d = (cpu_second.0 - cpu_first.0) as f64;
+        let total_d = jiffies_f64(cpu_second.1 - cpu_first.1);
+        let busy_d = jiffies_f64(cpu_second.0 - cpu_first.0);
         let steal_d = cpu_second.2 - cpu_first.2;
 
         let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         let per_core_jiffies = if total_d > 0.0 {
-            total_d / cpus as f64
+            total_d / f64::from(u32::try_from(cpus).expect("cpu count fits u32"))
         } else {
             f64::NAN
         };
 
         let steal_pct = if total_d > 0.0 {
-            100.0 * steal_d as f64 / total_d
+            100.0 * jiffies_f64(steal_d) / total_d
         } else {
             0.0
         };
@@ -239,7 +239,7 @@ impl ProcessCensus {
             .filter(|(pid, _)| *pid != exclude_pid)
             .filter_map(|(pid, (comm, jiffies, rss))| {
                 let prev = first.get(&pid).map_or(0, |p| p.1);
-                let delta = jiffies.saturating_sub(prev) as f64;
+                let delta = jiffies_f64(jiffies.saturating_sub(prev));
                 let cpu_pct = 100.0 * delta / per_core_jiffies;
                 (cpu_pct >= 0.5).then_some(ProcSample {
                     pid,
@@ -324,7 +324,8 @@ impl Verdict {
 pub fn evaluate(host: &HostProfile, load: &LoadSnapshot, census: &ProcessCensus) -> Verdict {
     let mut contention = Vec::new();
 
-    let bar = MAX_PRERUN_LOAD_PER_CPU * host.cpus as f64;
+    let bar =
+        MAX_PRERUN_LOAD_PER_CPU * f64::from(u32::try_from(host.cpus).expect("cpu count fits u32"));
     let within_bar = matches!(
         load.load1.partial_cmp(&bar),
         Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
@@ -377,6 +378,10 @@ fn read_opt(p: &str) -> Option<String> {
     std::fs::read_to_string(p)
         .ok()
         .map(|s| s.trim().to_string())
+}
+
+fn jiffies_f64(delta: u64) -> f64 {
+    f64::from(u32::try_from(delta).expect("a census interval spans fewer than 2^32 jiffies"))
 }
 
 fn total_cpu_stats() -> (u64, u64, u64) {

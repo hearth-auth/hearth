@@ -1,8 +1,33 @@
-use std::borrow::Borrow;
 use std::sync::Arc;
 
-#[allow(clippy::wildcard_imports)]
-use super::*;
+use super::prelude::*;
+use super::{
+    email, federation, oidc, ra_token, types, AgentExport, AgentId, AuditContext,
+    AuthenticationOptions, AuthorizationRequest, AuthorizationResponse, AuthorizationScopes,
+    BulkResult, CleartextPassword, ClientCredentialsRequest, ClientCredentialsResponse,
+    ClientExtensionResults, ClientId, CodeChallengeMethod, CompleteAuthenticationParams,
+    ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry, ConsentRecord,
+    CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest,
+    CreateWebhookRequest, DemoSeedOutcome, DemoSeedSpec, DeviceAuthorizationRequest,
+    DeviceAuthorizationResponse, FederationLinkExport, IdentityError, ImportClientRequest,
+    ImportOutcome, ImportUserRequest, IntrospectionResponse, InvitationId, JarClaims, JwksDocument,
+    JwtBearerRequest, MagicLinkResponse, MfaFactorExport, MfaProof, OAuthClient,
+    OidcDiscoveryDocument, OidcTokenResponse, OperatorToken, OperatorTokenIssuer, Organization,
+    OrganizationId, OrganizationInvitation, OrganizationMembership, OrganizationRole, Page,
+    PageRequest, PagedResult, PasswordEmail, PasswordEmailKind, PendingAuthorizationRequest,
+    PushedAuthorizationRequest, PushedAuthorizationResponse, Realm, RealmId, RealmStatus,
+    RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
+    RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
+    RevocationExport, ScimMappingExport, Session, SessionContext, SessionId, SignInMethod,
+    SvDeltaResponse, SvSnapshotResponse, Timestamp, TokenClaims, TokenExchangeRequest,
+    TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
+    TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
+    UpdateUserRequest, UpdateWebhookRequest, User, UserId, UserInfoResponse, VerificationOrigin,
+    WebAuthnAuthResult, WebAuthnCredentialInfo, Webhook, WebhookId,
+};
+
+mod carried;
+use carried::Carried;
 
 #[derive(Clone)]
 pub struct IdentityFacade {
@@ -27,152 +52,6 @@ impl<E: IdentityEngine + 'static> From<Arc<E>> for IdentityFacade {
         Self::new(engine)
     }
 }
-
-trait Carried {
-    type Owned: Send + 'static;
-    type Lent<'a>;
-    fn own(self) -> Self::Owned;
-    fn lend(owned: &Self::Owned) -> Self::Lent<'_>;
-}
-
-impl<T: ToOwned + ?Sized + 'static> Carried for &T
-where
-    T::Owned: Send + 'static,
-{
-    type Owned = T::Owned;
-    type Lent<'a> = &'a T;
-
-    fn own(self) -> T::Owned {
-        self.to_owned()
-    }
-
-    fn lend(owned: &T::Owned) -> &T {
-        owned.borrow()
-    }
-}
-
-impl<T: ToOwned + ?Sized + 'static> Carried for Option<&T>
-where
-    T::Owned: Send + 'static,
-{
-    type Owned = Option<T::Owned>;
-    type Lent<'a> = Option<&'a T>;
-
-    fn own(self) -> Option<T::Owned> {
-        self.map(ToOwned::to_owned)
-    }
-
-    fn lend(owned: &Option<T::Owned>) -> Option<&T> {
-        owned.as_ref().map(Borrow::borrow)
-    }
-}
-
-macro_rules! carried_by_move {
-    ($($secret:ty),* $(,)?) => {
-        $(
-            impl Carried for $secret {
-                type Owned = $secret;
-                type Lent<'a> = &'a $secret;
-
-                fn own(self) -> $secret {
-                    self
-                }
-
-                fn lend(owned: &$secret) -> &$secret {
-                    owned
-                }
-            }
-        )*
-    };
-}
-
-carried_by_move!(CleartextPassword, RegisterUserRequest);
-
-struct OwnedAuthenticationParams {
-    credential_id: Vec<u8>,
-    client_data_json: Vec<u8>,
-    authenticator_data: Vec<u8>,
-    signature: Vec<u8>,
-    user_handle: Option<Vec<u8>>,
-    origin: String,
-}
-
-impl Carried for CompleteAuthenticationParams<'_> {
-    type Owned = OwnedAuthenticationParams;
-    type Lent<'a> = CompleteAuthenticationParams<'a>;
-
-    fn own(self) -> OwnedAuthenticationParams {
-        OwnedAuthenticationParams {
-            credential_id: self.credential_id.to_vec(),
-            client_data_json: self.client_data_json.to_vec(),
-            authenticator_data: self.authenticator_data.to_vec(),
-            signature: self.signature.to_vec(),
-            user_handle: self.user_handle.map(<[u8]>::to_vec),
-            origin: self.origin.to_owned(),
-        }
-    }
-
-    fn lend(owned: &OwnedAuthenticationParams) -> CompleteAuthenticationParams<'_> {
-        CompleteAuthenticationParams {
-            credential_id: &owned.credential_id,
-            client_data_json: &owned.client_data_json,
-            authenticator_data: &owned.authenticator_data,
-            signature: &owned.signature,
-            user_handle: owned.user_handle.as_deref(),
-            origin: &owned.origin,
-        }
-    }
-}
-
-macro_rules! carried_by_value {
-    ($($value:ty),* $(,)?) => {
-        $(
-            impl Carried for $value {
-                type Owned = $value;
-                type Lent<'a> = $value;
-
-                fn own(self) -> $value {
-                    self
-                }
-
-                #[allow(clippy::clone_on_copy)]
-                fn lend(owned: &$value) -> $value {
-                    owned.clone()
-                }
-            }
-        )*
-    };
-}
-
-carried_by_value!(
-    bool,
-    u32,
-    u64,
-    usize,
-    i64,
-    Option<i64>,
-    Option<String>,
-    Vec<String>,
-    Timestamp,
-    std::time::Duration,
-    MfaProof,
-    Option<CodeChallengeMethod>,
-    Option<OrganizationId>,
-    Option<RealmId>,
-    Option<ResponseMode>,
-    Option<crate::identity::search::RealmSortField>,
-    Option<crate::identity::search::UserSortField>,
-    Option<types::ApprovalRequestStatus>,
-    OrganizationRole,
-    SignInMethod,
-    Vec<RequiredAction>,
-    VerificationOrigin,
-    crate::identity::search::SessionStatusFilter,
-    crate::identity::search::SortDir,
-    crate::identity::search::UserSortField,
-    crate::identity::search::UserWalk,
-    ra_token::OidcParams,
-);
 
 async fn off_thread<T: Send + 'static>(
     method: &'static str,

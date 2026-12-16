@@ -1,5 +1,3 @@
-#![allow(clippy::cast_precision_loss)]
-
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -54,22 +52,22 @@ const MAX_ALLOCS_PER_PROMOTE: f64 = 32.0;
 
 #[derive(Default)]
 struct Window {
-    admitted: u64,
-    allocs: usize,
+    admitted: u32,
+    allocs: u32,
     time: Duration,
     worst: Duration,
 }
 
 impl Window {
     fn allocs_per_promote(&self) -> f64 {
-        self.allocs as f64 / self.admitted.max(1) as f64
+        f64::from(self.allocs) / f64::from(self.admitted.max(1))
     }
 
     fn report(&self, label: &str) {
         let n = self.admitted.max(1);
         println!(
             "{label:>14}  {:>9.1} µs/promote  worst {:>9.1} µs  {:>9.0} allocs/promote",
-            self.time.as_secs_f64() * 1e6 / n as f64,
+            (self.time / n).as_secs_f64() * 1e6,
             self.worst.as_secs_f64() * 1e6,
             self.allocs_per_promote(),
         );
@@ -91,7 +89,8 @@ fn promote(engine: &EmbeddedStorageEngine, realm: &RealmId, key: &[u8], window: 
         assert!(value.is_some(), "every measured key was written");
         if promotions() > before {
             window.admitted += 1;
-            window.allocs += ALLOCS.load(Ordering::Relaxed) - allocs;
+            window.allocs += u32::try_from(ALLOCS.load(Ordering::Relaxed) - allocs)
+                .expect("allocations per promote fit u32");
             window.time += took;
             window.worst = window.worst.max(took);
             return;
@@ -150,11 +149,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let cached = promotions();
     let live_after = LIVE.load(Ordering::Relaxed);
+    let grown = live_after - live_before;
+    let grown_kib = u32::try_from(grown / 1024).expect("heap growth fits u32 KiB");
     println!(
-        "\nlive heap per cached entry: {:.0} bytes ({} entries, {:.1} MiB)",
-        (live_after - live_before) as f64 / cached.max(1) as f64,
+        "\nlive heap per cached entry: {} bytes ({} entries, {:.1} MiB)",
+        grown / usize::try_from(cached.max(1)).expect("entry count fits usize"),
         cached,
-        (live_after - live_before) as f64 / (1024.0 * 1024.0)
+        f64::from(grown_kib) / 1024.0
     );
 
     let mut window = Window::default();

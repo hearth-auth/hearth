@@ -197,7 +197,6 @@ impl SeedParams {
 }
 
 fn frac_of(count: u32, frac: f64) -> u32 {
-    #[allow(clippy::cast_precision_loss)]
     let n = (f64::from(count) * frac).round() as i64;
     n.clamp(0, i64::from(count)) as u32
 }

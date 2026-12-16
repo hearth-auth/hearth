@@ -35,11 +35,10 @@ use crate::cluster::wire::{self, APPEND_BATCH_BYTES, MAX_PEER_MESSAGE_BYTES};
 
 const SNAPSHOT_CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 
-#[allow(clippy::struct_field_names)]
 pub(crate) struct TlsCredentials {
-    pub(crate) cert_pem: Vec<u8>,
-    pub(crate) key_pem: Vec<u8>,
-    pub(crate) ca_pem: Vec<u8>,
+    pub(crate) cert: Vec<u8>,
+    pub(crate) key: Vec<u8>,
+    pub(crate) ca: Vec<u8>,
 }
 
 #[derive(Debug, Default)]
@@ -312,9 +311,9 @@ impl HearthNetworkFactory {
     ) -> Self {
         Self {
             creds: Arc::new(TlsCredentials {
-                cert_pem,
-                key_pem,
-                ca_pem,
+                cert: cert_pem,
+                key: key_pem,
+                ca: ca_pem,
             }),
             local: Arc::new(LocalIdentity {
                 node_id,
@@ -850,8 +849,8 @@ async fn connect_mtls(
     target: u64,
     addr: &str,
 ) -> Result<Channel, TransportError> {
-    let identity = Identity::from_pem(&creds.cert_pem, &creds.key_pem);
-    let verifier = NodeIdServerVerifier::new(&creds.ca_pem, target).map_err(TransportError::Tls)?;
+    let identity = Identity::from_pem(&creds.cert, &creds.key);
+    let verifier = NodeIdServerVerifier::new(&creds.ca, target).map_err(TransportError::Tls)?;
     let tls = ClientTlsConfig::new().identity(identity);
 
     let endpoint = format!("https://{addr}");

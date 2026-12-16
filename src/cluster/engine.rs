@@ -1705,10 +1705,9 @@ impl ClusterStorageAdapter {
 
     pub fn with_max_writes_in_flight(engine: Arc<ClusterEngine>, max: usize) -> Self {
         let max = max.max(1);
-        #[allow(clippy::cast_precision_loss)]
         crate::metrics::metrics()
             .storage_write_permits
-            .set(max as f64);
+            .set(crate::metrics::gauge_value(max));
         Self {
             engine,
             writes_in_flight: AtomicUsize::new(0),
@@ -1717,13 +1716,19 @@ impl ClusterStorageAdapter {
     }
 
     fn try_start_write(&self, ceiling: usize) -> Option<WriteInFlight<'_>> {
-        #[allow(deprecated)]
-        self.writes_in_flight
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                (n < ceiling).then_some(n + 1)
-            })
-            .ok()?;
-        Some(WriteInFlight::counted(&self.writes_in_flight))
+        let mut current = self.writes_in_flight.load(Ordering::SeqCst);
+        while current < ceiling {
+            match self.writes_in_flight.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Some(WriteInFlight::counted(&self.writes_in_flight)),
+                Err(actual) => current = actual,
+            }
+        }
+        None
     }
 
     fn audit_write_ceiling(&self) -> usize {
