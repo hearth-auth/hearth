@@ -165,6 +165,7 @@ Avoid false-confidence anti-patterns (vacuous `is_ok()`/`is_err()` asserts, zero
 
 - `clippy::pedantic` MUST pass (enforced via `-- -D warnings`). Allowed lints in `Cargo.toml`/`clippy.toml`.
 - `clippy::unwrap_used` is **denied**. `unwrap()` permitted ONLY with `#[allow(clippy::unwrap_used)]` + `// INVARIANT:` comment. `expect()` only in tests and startup.
+- Fix what a lint reports; do not silence it. `make structure-check` counts each lint named in `#[allow(...)]`, `#[expect(...)]` and `#[cfg_attr(..., allow(...))]`, in every tracked `.rs` file. `structure/allows.baseline` lists the older allows per file and lint with their counts: never raise a count or add a line; lower or delete it when you remove allows (`cargo run -q -p xtask -- allows baseline` prints the current counts).
 - `rustfmt` with `rustfmt.toml` (max_width=100, edition=2021).
 - **No comments, doc comments included** (#1017). `make structure-check` enforces this in the paths listed in `structure/comments.paths`. Only a plain `// SAFETY:` or `// INVARIANT:` comment may stay. No `#[doc = ...]` attributes either.
 - A file under `src/` holds at most 1,500 lines, tests included (`make structure-check`). Split a larger one by topic into sibling files. `structure/file-size.baseline` lists the older oversized files with their ceilings: never raise a ceiling or add a line; lower or delete it when the file shrinks.
