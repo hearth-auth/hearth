@@ -33,7 +33,6 @@ fn token_client_for_introspection(claims: &TokenClaims) -> Option<String> {
     None
 }
 
-#[allow(clippy::too_many_lines)]
 impl EmbeddedIdentityEngine {
     fn audit_token_reference(claims: &TokenClaims, token: &str) -> String {
         if let Some(jti) = claims.jti.as_deref().filter(|j| !j.is_empty()) {
@@ -196,69 +195,12 @@ impl EmbeddedIdentityEngine {
             return Ok(IntrospectionResponse::inactive());
         }
 
-        let caller_is_resource_server = match request.introspecting_client_id {
-            Some(ref cid) => self.is_resource_server_for_audience(realm_id, cid, &claims)?,
-            None => false,
-        };
-
-        if !claims.aud.contains(&self.config.token.audience) && !caller_is_resource_server {
+        if !self.introspection_caller_may_see(realm_id, request, &claims)? {
             return Ok(IntrospectionResponse::inactive());
         }
 
-        if let Some(cid) = request
-            .introspecting_client_id
-            .as_ref()
-            .filter(|_| !caller_is_resource_server)
-        {
-            let issued = issued_client_id(cid);
-            if let Some(token_azp) = claims.azp.as_deref() {
-                if token_azp != issued && !claims.aud.contains(issued.as_str()) {
-                    return Ok(IntrospectionResponse::inactive());
-                }
-            } else if claims.sid == "none" {
-                let own = crate::core::TokenSubject::parse(&claims.sub)
-                    == Some(crate::core::TokenSubject::Client(cid.clone()));
-                if !own && !claims.aud.contains(issued.as_str()) {
-                    return Ok(IntrospectionResponse::inactive());
-                }
-            } else if !claims.aud.contains(issued.as_str())
-                && !self.may_introspect_unbound_user_token(realm_id, cid, &claims)?
-            {
-                return Ok(IntrospectionResponse::inactive());
-            }
-        }
-
-        let now = self.clock.now();
-        let now_secs = now.as_micros() / 1_000_000;
-        if now_secs >= claims.exp {
+        if !self.introspected_token_is_live(realm_id, &claims)? {
             return Ok(IntrospectionResponse::inactive());
-        }
-        if claims.iat > now_secs + CLOCK_SKEW_SECS {
-            return Ok(IntrospectionResponse::inactive());
-        }
-        if claims.iat > claims.exp {
-            return Ok(IntrospectionResponse::inactive());
-        }
-        if let Some(nbf) = claims.nbf {
-            if now_secs < nbf - CLOCK_SKEW_SECS {
-                return Ok(IntrospectionResponse::inactive());
-            }
-        }
-
-        if self.is_token_jti_revoked(realm_id, &claims) {
-            return Ok(IntrospectionResponse::inactive());
-        }
-        if self.is_audience_cut_off(realm_id, &claims) {
-            return Ok(IntrospectionResponse::inactive());
-        }
-        if claims.sid != "none" {
-            let sid_str = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
-            if let Ok(uuid) = uuid::Uuid::parse_str(sid_str) {
-                let session_id = SessionId::new(uuid);
-                if self.get_session(realm_id, &session_id)?.is_none() {
-                    return Ok(IntrospectionResponse::inactive());
-                }
-            }
         }
 
         use crate::identity::oidc::AccessTokenAuthorization;
@@ -301,6 +243,86 @@ impl EmbeddedIdentityEngine {
             roles: live.roles,
             groups: live.groups,
         })
+    }
+
+    fn introspection_caller_may_see(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::oidc::TokenIntrospectionRequest,
+        claims: &TokenClaims,
+    ) -> Result<bool, IdentityError> {
+        let caller_is_resource_server = match request.introspecting_client_id {
+            Some(ref cid) => self.is_resource_server_for_audience(realm_id, cid, claims)?,
+            None => false,
+        };
+
+        if !claims.aud.contains(&self.config.token.audience) && !caller_is_resource_server {
+            return Ok(false);
+        }
+
+        if let Some(cid) = request
+            .introspecting_client_id
+            .as_ref()
+            .filter(|_| !caller_is_resource_server)
+        {
+            let issued = issued_client_id(cid);
+            if let Some(token_azp) = claims.azp.as_deref() {
+                if token_azp != issued && !claims.aud.contains(issued.as_str()) {
+                    return Ok(false);
+                }
+            } else if claims.sid == "none" {
+                let own = crate::core::TokenSubject::parse(&claims.sub)
+                    == Some(crate::core::TokenSubject::Client(cid.clone()));
+                if !own && !claims.aud.contains(issued.as_str()) {
+                    return Ok(false);
+                }
+            } else if !claims.aud.contains(issued.as_str())
+                && !self.may_introspect_unbound_user_token(realm_id, cid, claims)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn introspected_token_is_live(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+    ) -> Result<bool, IdentityError> {
+        let now = self.clock.now();
+        let now_secs = now.as_micros() / 1_000_000;
+        if now_secs >= claims.exp {
+            return Ok(false);
+        }
+        if claims.iat > now_secs + CLOCK_SKEW_SECS {
+            return Ok(false);
+        }
+        if claims.iat > claims.exp {
+            return Ok(false);
+        }
+        if let Some(nbf) = claims.nbf {
+            if now_secs < nbf - CLOCK_SKEW_SECS {
+                return Ok(false);
+            }
+        }
+
+        if self.is_token_jti_revoked(realm_id, claims) {
+            return Ok(false);
+        }
+        if self.is_audience_cut_off(realm_id, claims) {
+            return Ok(false);
+        }
+        if claims.sid != "none" {
+            let sid_str = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
+            if let Ok(uuid) = uuid::Uuid::parse_str(sid_str) {
+                let session_id = SessionId::new(uuid);
+                if self.get_session(realm_id, &session_id)?.is_none() {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     fn is_resource_server_for_audience(
@@ -520,9 +542,166 @@ impl EmbeddedIdentityEngine {
             .and_then(|s| uuid::Uuid::parse_str(s).ok())
             .map(SessionId::new))
     }
+
+    fn logout_subject(
+        &self,
+        realm_id: &RealmId,
+        request: &RpLogoutRequest,
+    ) -> Result<(SessionId, crate::core::UserId, Option<ClientId>), IdentityError> {
+        let subject = if let Some(hint) = &request.id_token_hint {
+            let claims = self.verify_realm_issued_id_token(realm_id, hint)?;
+            if let Some(ref client_id) = request.client_id {
+                if !claims.aud.contains(issued_client_id(client_id).as_str()) {
+                    return Err(IdentityError::ClientMismatch);
+                }
+            }
+            let sid = Self::parse_session_id_claim(&claims)?.ok_or(IdentityError::InvalidToken)?;
+            let uid = Self::parse_user_id_claim(&claims)?;
+            (sid, uid, Self::logout_hint_client(&claims))
+        } else if let Some(sid) = &request.session_id {
+            let session = self
+                .get_session(realm_id, sid)?
+                .ok_or(IdentityError::SessionNotFound)?;
+            (sid.clone(), session.user_id().clone(), None)
+        } else {
+            return Err(IdentityError::InvalidToken);
+        };
+        Ok(subject)
+    }
+
+    fn revoke_logout_sessions(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<(), IdentityError> {
+        match self.revoke_session(realm_id, session_id) {
+            Ok(()) | Err(IdentityError::SessionNotFound) => {}
+            Err(e) => return Err(e),
+        }
+        if let Some(parent) = self.session_parent(realm_id, session_id)? {
+            match self.revoke_session(realm_id, &parent) {
+                Ok(()) | Err(IdentityError::SessionNotFound) => {}
+                Err(e) => return Err(e),
+            }
+            self.storage
+                .delete(realm_id, &keys::encode_session_parent(session_id))
+                .map_err(Self::storage_err)?;
+        }
+        Ok(())
+    }
+
+    fn logout_targets(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+        user_id: &crate::core::UserId,
+    ) -> Result<(Vec<BackchannelTarget>, Vec<FrontchannelTarget>), IdentityError> {
+        let sfam_prefix = keys::encode_session_grant_family_prefix(session_id);
+        let sfam_end = keys::prefix_end(&sfam_prefix);
+
+        let mut backchannel_targets: Vec<BackchannelTarget> = Vec::new();
+        let mut frontchannel_targets: Vec<FrontchannelTarget> = Vec::new();
+
+        if let Ok(entries) = self.storage.scan(realm_id, &sfam_prefix, &sfam_end) {
+            let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
+            let issuer = self.realm_issuer_url(realm_id);
+            let now = self.clock.now();
+            let iat = now.as_micros() / 1_000_000;
+
+            let mut seen_client_ids = std::collections::HashSet::new();
+
+            for entry in &entries {
+                let family_id = match std::str::from_utf8(&entry.key[sfam_prefix.len()..]) {
+                    Ok(s) if !s.is_empty() => s,
+                    _ => continue,
+                };
+
+                let family_key = keys::encode_grant_family(family_id);
+                let fam = match self.storage.get(realm_id, &family_key) {
+                    Ok(Some(bytes)) => match serde_json::from_slice::<StoredGrantFamily>(&bytes) {
+                        Ok(f) => f,
+                        Err(_) => continue,
+                    },
+                    _ => continue,
+                };
+
+                let client_id = match fam.client_id {
+                    Some(id) => id,
+                    None => continue,
+                };
+
+                if !seen_client_ids.insert(client_id.clone()) {
+                    continue;
+                }
+
+                let client_key = keys::encode_oauth_client(&client_id);
+                let client = match self.storage.get(realm_id, &client_key) {
+                    Ok(Some(bytes)) => match serde_json::from_slice::<OAuthClient>(&bytes) {
+                        Ok(c) => c,
+                        Err(_) => continue,
+                    },
+                    _ => continue,
+                };
+
+                if let Some(bcl_uri) = client
+                    .backchannel_logout_uri()
+                    .filter(|u| validation::is_allowed_backchannel_logout_uri(u))
+                {
+                    let jti = uuid::Uuid::new_v4().to_string();
+                    let logout_claims = LogoutTokenClaims::new(
+                        issuer.clone(),
+                        user_id.to_string(),
+                        Audience::single(issued_client_id(&client_id)),
+                        session_id.to_string(),
+                        jti,
+                        iat,
+                    );
+                    if let Ok(token) = signing_key.issue_logout_token(&logout_claims) {
+                        backchannel_targets.push(BackchannelTarget {
+                            uri: bcl_uri.to_string(),
+                            logout_token: token,
+                        });
+                    }
+                }
+
+                if let Some(fcl_uri) = client
+                    .frontchannel_logout_uri()
+                    .filter(|u| validation::is_allowed_frontchannel_logout_uri(u))
+                {
+                    frontchannel_targets.push(FrontchannelTarget {
+                        uri: fcl_uri.to_string(),
+                        client_id: client_id.clone(),
+                    });
+                }
+            }
+        }
+        Ok((backchannel_targets, frontchannel_targets))
+    }
+
+    fn post_logout_redirect(
+        &self,
+        realm_id: &RealmId,
+        request: &RpLogoutRequest,
+        hint_client: Option<&ClientId>,
+    ) -> Option<String> {
+        request.post_logout_redirect_uri.as_ref().and_then(|uri| {
+            let Some(cid) = request.client_id.as_ref().or(hint_client) else {
+                tracing::debug!("end_session: no client named; post-logout redirect dropped");
+                return None;
+            };
+            let registered = matches!(
+                self.storage.get(realm_id, &keys::encode_oauth_client(cid)),
+                Ok(Some(bytes)) if serde_json::from_slice::<OAuthClient>(&bytes)
+                    .is_ok_and(|c| c.post_logout_redirect_uris().contains(uri))
+            );
+            if !registered {
+                tracing::debug!("end_session: post-logout redirect not registered; dropped");
+            }
+            registered.then(|| uri.clone())
+        })
+    }
 }
 
-#[allow(clippy::too_many_lines)]
 impl OidcEndpointEngine for EmbeddedIdentityEngine {
     fn oidc_discovery(&self) -> OidcDiscoveryDocument {
         self.build_discovery_document(&self.config.oidc.issuer.clone())
@@ -723,134 +902,15 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &RpLogoutRequest,
     ) -> Result<RpLogoutResult, IdentityError> {
-        let (session_id, user_id, hint_client) = if let Some(hint) = &request.id_token_hint {
-            let claims = self.verify_realm_issued_id_token(realm_id, hint)?;
-            if let Some(ref client_id) = request.client_id {
-                if !claims.aud.contains(issued_client_id(client_id).as_str()) {
-                    return Err(IdentityError::ClientMismatch);
-                }
-            }
-            let sid = Self::parse_session_id_claim(&claims)?.ok_or(IdentityError::InvalidToken)?;
-            let uid = Self::parse_user_id_claim(&claims)?;
-            (sid, uid, Self::logout_hint_client(&claims))
-        } else if let Some(sid) = &request.session_id {
-            let session = self
-                .get_session(realm_id, sid)?
-                .ok_or(IdentityError::SessionNotFound)?;
-            (sid.clone(), session.user_id().clone(), None)
-        } else {
-            return Err(IdentityError::InvalidToken);
-        };
+        let (session_id, user_id, hint_client) = self.logout_subject(realm_id, request)?;
 
-        match self.revoke_session(realm_id, &session_id) {
-            Ok(()) | Err(IdentityError::SessionNotFound) => {}
-            Err(e) => return Err(e),
-        }
-        if let Some(parent) = self.session_parent(realm_id, &session_id)? {
-            match self.revoke_session(realm_id, &parent) {
-                Ok(()) | Err(IdentityError::SessionNotFound) => {}
-                Err(e) => return Err(e),
-            }
-            self.storage
-                .delete(realm_id, &keys::encode_session_parent(&session_id))
-                .map_err(Self::storage_err)?;
-        }
+        self.revoke_logout_sessions(realm_id, &session_id)?;
 
-        let sfam_prefix = keys::encode_session_grant_family_prefix(&session_id);
-        let sfam_end = keys::prefix_end(&sfam_prefix);
+        let (backchannel_targets, frontchannel_targets) =
+            self.logout_targets(realm_id, &session_id, &user_id)?;
 
-        let mut backchannel_targets: Vec<BackchannelTarget> = Vec::new();
-        let mut frontchannel_targets: Vec<FrontchannelTarget> = Vec::new();
-
-        if let Ok(entries) = self.storage.scan(realm_id, &sfam_prefix, &sfam_end) {
-            let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
-            let issuer = self.realm_issuer_url(realm_id);
-            let now = self.clock.now();
-            let iat = now.as_micros() / 1_000_000;
-
-            let mut seen_client_ids = std::collections::HashSet::new();
-
-            for entry in &entries {
-                let family_id = match std::str::from_utf8(&entry.key[sfam_prefix.len()..]) {
-                    Ok(s) if !s.is_empty() => s,
-                    _ => continue,
-                };
-
-                let family_key = keys::encode_grant_family(family_id);
-                let fam = match self.storage.get(realm_id, &family_key) {
-                    Ok(Some(bytes)) => match serde_json::from_slice::<StoredGrantFamily>(&bytes) {
-                        Ok(f) => f,
-                        Err(_) => continue,
-                    },
-                    _ => continue,
-                };
-
-                let client_id = match fam.client_id {
-                    Some(id) => id,
-                    None => continue,
-                };
-
-                if !seen_client_ids.insert(client_id.clone()) {
-                    continue;
-                }
-
-                let client_key = keys::encode_oauth_client(&client_id);
-                let client = match self.storage.get(realm_id, &client_key) {
-                    Ok(Some(bytes)) => match serde_json::from_slice::<OAuthClient>(&bytes) {
-                        Ok(c) => c,
-                        Err(_) => continue,
-                    },
-                    _ => continue,
-                };
-
-                if let Some(bcl_uri) = client
-                    .backchannel_logout_uri()
-                    .filter(|u| validation::is_allowed_backchannel_logout_uri(u))
-                {
-                    let jti = uuid::Uuid::new_v4().to_string();
-                    let logout_claims = LogoutTokenClaims::new(
-                        issuer.clone(),
-                        user_id.to_string(),
-                        Audience::single(issued_client_id(&client_id)),
-                        session_id.to_string(),
-                        jti,
-                        iat,
-                    );
-                    if let Ok(token) = signing_key.issue_logout_token(&logout_claims) {
-                        backchannel_targets.push(BackchannelTarget {
-                            uri: bcl_uri.to_string(),
-                            logout_token: token,
-                        });
-                    }
-                }
-
-                if let Some(fcl_uri) = client
-                    .frontchannel_logout_uri()
-                    .filter(|u| validation::is_allowed_frontchannel_logout_uri(u))
-                {
-                    frontchannel_targets.push(FrontchannelTarget {
-                        uri: fcl_uri.to_string(),
-                        client_id: client_id.clone(),
-                    });
-                }
-            }
-        }
-
-        let post_logout_redirect_uri = request.post_logout_redirect_uri.as_ref().and_then(|uri| {
-            let Some(cid) = request.client_id.as_ref().or(hint_client.as_ref()) else {
-                tracing::debug!("end_session: no client named; post-logout redirect dropped");
-                return None;
-            };
-            let registered = matches!(
-                self.storage.get(realm_id, &keys::encode_oauth_client(cid)),
-                Ok(Some(bytes)) if serde_json::from_slice::<OAuthClient>(&bytes)
-                    .is_ok_and(|c| c.post_logout_redirect_uris().contains(uri))
-            );
-            if !registered {
-                tracing::debug!("end_session: post-logout redirect not registered; dropped");
-            }
-            registered.then(|| uri.clone())
-        });
+        let post_logout_redirect_uri =
+            self.post_logout_redirect(realm_id, request, hint_client.as_ref());
 
         Ok(RpLogoutResult {
             issuer: self.realm_issuer_url(realm_id),
@@ -863,7 +923,6 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
         })
     }
 
-    #[allow(clippy::too_many_lines)]
     #[tracing::instrument(
         level = "info",
         skip(self, request),

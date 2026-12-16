@@ -141,9 +141,130 @@ impl EmbeddedIdentityEngine {
         }
         Ok(Some((dc_key, stored)))
     }
+
+    fn redeem_approved_device_code(
+        &self,
+        realm_id: &RealmId,
+        client_id: &ClientId,
+        dpop_jkt: Option<&str>,
+        polling_client: &OAuthClient,
+        stored: &StoredDeviceCode,
+        dc_hash: &str,
+        user_id: &UserId,
+        poll_guard: std::sync::MutexGuard<'_, ()>,
+        now: crate::core::Timestamp,
+    ) -> Result<OidcTokenResponse, IdentityError> {
+        Self::require_dpop_for_bound_client(Some(polling_client), dpop_jkt)?;
+
+        if !self.claim_single_use(
+            realm_id,
+            &keys::encode_consumed_device_code(dc_hash),
+            stored.expires_at,
+        )? {
+            return Err(IdentityError::DeviceCodeExpired);
+        }
+        self.storage
+            .delete(realm_id, &keys::encode_device_code(dc_hash))
+            .map_err(Self::storage_err)?;
+        let uc_key = keys::encode_user_code(&stored.user_code);
+        if let Err(e) = self.storage.delete(realm_id, &uc_key) {
+            tracing::warn!(
+                error = %e,
+                "device code consumed but its user-code index entry was not removed"
+            );
+        }
+        drop(poll_guard);
+
+        self.device_token_response(realm_id, client_id, dpop_jkt, stored, user_id, now)
+    }
+
+    fn device_token_response(
+        &self,
+        realm_id: &RealmId,
+        client_id: &ClientId,
+        dpop_jkt: Option<&str>,
+        stored: &StoredDeviceCode,
+        user_id: &UserId,
+        now: crate::core::Timestamp,
+    ) -> Result<OidcTokenResponse, IdentityError> {
+        let device_client = self
+            .get_client(realm_id, client_id)?
+            .ok_or(IdentityError::InvalidClient)?;
+        if !device_client.allows_grant_type(crate::identity::oidc::GRANT_DEVICE_CODE) {
+            return Err(IdentityError::UnsupportedGrantType);
+        }
+        let id_token_signer = self.id_token_signer(
+            realm_id,
+            Some(&device_client),
+            self.get_or_load_realm_signing_key(realm_id)?,
+        )?;
+
+        let session = self.create_derived_session(realm_id, user_id, stored.mfa_proof)?;
+        let token_pair = self.issue_tokens_with_context(
+            realm_id,
+            user_id,
+            session.id(),
+            &super::TokenIssuanceContext {
+                client_id: Some(client_id.clone()),
+                granted_scopes: stored
+                    .scope
+                    .as_deref()
+                    .map(|s| s.split_whitespace().map(str::to_string).collect())
+                    .unwrap_or_default(),
+                dpop_jkt: dpop_jkt.map(str::to_string),
+                ..Default::default()
+            },
+        )?;
+
+        let iat = now.as_micros() / 1_000_000;
+        let id_token_claims = TokenClaims {
+            sub: user_id.to_string(),
+            iss: self.realm_issuer_url(realm_id),
+            aud: Audience::single(issued_client_id(client_id)),
+            exp: iat + self.config.token.access_token_ttl_secs,
+            iat,
+            nbf: None,
+            sid: session.id().to_string(),
+            tid: realm_id.to_string(),
+            oid: None,
+            token_type: "id_token".to_string(),
+            jti: Some(uuid::Uuid::new_v4().to_string()),
+            fid: None,
+            scope: stored.scope.clone(),
+            nonce: None,
+            azp: Some(issued_client_id(client_id)),
+            roles: Vec::new(),
+            groups: Vec::new(),
+            org_groups: Vec::new(),
+            permissions: Vec::new(),
+            act: None,
+            amr: Vec::new(),
+            cnf: None,
+            custom: CustomClaims::new(),
+            sv: None,
+        };
+        let id_token =
+            id_token_signer
+                .sign(&id_token_claims)
+                .map_err(|e| IdentityError::SigningError {
+                    reason: format!("failed to issue ID token: {e}"),
+                })?;
+
+        let refresh_token = if device_client.allows_refresh_token() {
+            token_pair.refresh_token().to_string()
+        } else {
+            String::new()
+        };
+        Ok(OidcTokenResponse::new(
+            token_pair.access_token().to_string(),
+            id_token,
+            if dpop_jkt.is_some() { "DPoP" } else { "Bearer" }.to_string(),
+            self.config.token.access_token_ttl_secs,
+            refresh_token,
+        ))
+    }
 }
 
-#[allow(clippy::too_many_lines)]
 impl DeviceFlowEngine for EmbeddedIdentityEngine {
     fn device_authorize(
         &self,
@@ -375,103 +496,17 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             DeviceCodeStatus::Pending => Err(IdentityError::AuthorizationPending),
             DeviceCodeStatus::Denied => Err(IdentityError::DeviceCodeDenied),
             DeviceCodeStatus::Expired => Err(IdentityError::DeviceCodeExpired),
-            DeviceCodeStatus::Approved { user_id } => {
-                Self::require_dpop_for_bound_client(Some(&polling_client), dpop_jkt)?;
-
-                if !self.claim_single_use(
-                    realm_id,
-                    &keys::encode_consumed_device_code(&dc_hash),
-                    stored.expires_at,
-                )? {
-                    return Err(IdentityError::DeviceCodeExpired);
-                }
-                self.storage
-                    .delete(realm_id, &dc_key)
-                    .map_err(Self::storage_err)?;
-                let uc_key = keys::encode_user_code(&stored.user_code);
-                if let Err(e) = self.storage.delete(realm_id, &uc_key) {
-                    tracing::warn!(
-                        error = %e,
-                        "device code consumed but its user-code index entry was not removed"
-                    );
-                }
-                drop(poll_guard);
-
-                let device_client = self
-                    .get_client(realm_id, client_id)?
-                    .ok_or(IdentityError::InvalidClient)?;
-                if !device_client.allows_grant_type(crate::identity::oidc::GRANT_DEVICE_CODE) {
-                    return Err(IdentityError::UnsupportedGrantType);
-                }
-                let id_token_signer = self.id_token_signer(
-                    realm_id,
-                    Some(&device_client),
-                    self.get_or_load_realm_signing_key(realm_id)?,
-                )?;
-
-                let session = self.create_derived_session(realm_id, user_id, stored.mfa_proof)?;
-                let token_pair = self.issue_tokens_with_context(
-                    realm_id,
-                    user_id,
-                    session.id(),
-                    &super::TokenIssuanceContext {
-                        client_id: Some(client_id.clone()),
-                        granted_scopes: stored
-                            .scope
-                            .as_deref()
-                            .map(|s| s.split_whitespace().map(str::to_string).collect())
-                            .unwrap_or_default(),
-                        dpop_jkt: dpop_jkt.map(str::to_string),
-                        ..Default::default()
-                    },
-                )?;
-
-                let iat = now.as_micros() / 1_000_000;
-                let id_token_claims = TokenClaims {
-                    sub: user_id.to_string(),
-                    iss: self.realm_issuer_url(realm_id),
-                    aud: Audience::single(issued_client_id(client_id)),
-                    exp: iat + self.config.token.access_token_ttl_secs,
-                    iat,
-                    nbf: None,
-                    sid: session.id().to_string(),
-                    tid: realm_id.to_string(),
-                    oid: None,
-                    token_type: "id_token".to_string(),
-                    jti: Some(uuid::Uuid::new_v4().to_string()),
-                    fid: None,
-                    scope: stored.scope.clone(),
-                    nonce: None,
-                    azp: Some(issued_client_id(client_id)),
-                    roles: Vec::new(),
-                    groups: Vec::new(),
-                    org_groups: Vec::new(),
-                    permissions: Vec::new(),
-                    act: None,
-                    amr: Vec::new(),
-                    cnf: None,
-                    custom: CustomClaims::new(),
-                    sv: None,
-                };
-                let id_token = id_token_signer.sign(&id_token_claims).map_err(|e| {
-                    IdentityError::SigningError {
-                        reason: format!("failed to issue ID token: {e}"),
-                    }
-                })?;
-
-                let refresh_token = if device_client.allows_refresh_token() {
-                    token_pair.refresh_token().to_string()
-                } else {
-                    String::new()
-                };
-                Ok(OidcTokenResponse::new(
-                    token_pair.access_token().to_string(),
-                    id_token,
-                    if dpop_jkt.is_some() { "DPoP" } else { "Bearer" }.to_string(),
-                    self.config.token.access_token_ttl_secs,
-                    refresh_token,
-                ))
-            }
+            DeviceCodeStatus::Approved { user_id } => self.redeem_approved_device_code(
+                realm_id,
+                client_id,
+                dpop_jkt,
+                &polling_client,
+                &stored,
+                &dc_hash,
+                user_id,
+                poll_guard,
+                now,
+            ),
         }
     }
 

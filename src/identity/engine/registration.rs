@@ -5,8 +5,8 @@ use crate::identity::error::IdentityError;
 use crate::identity::magic_link;
 use crate::identity::prelude::*;
 use crate::identity::types::{
-    CreateUserRequest, InvitationStatus, OrganizationInvitation, RealmStatus, RegisterUserRequest,
-    RegisterUserResponse, RegistrationPolicy, UserStatus,
+    CreateUserRequest, InvitationStatus, OrganizationInvitation, Realm, RealmStatus,
+    RegisterUserRequest, RegisterUserResponse, RegistrationPolicy, UserStatus,
 };
 use crate::identity::{keys, validation};
 
@@ -150,7 +150,6 @@ impl EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    #[allow(clippy::too_many_lines)]
     pub(super) fn register_user_account(
         &self,
         realm_id: &RealmId,
@@ -174,70 +173,10 @@ impl EmbeddedIdentityEngine {
             .clone()
             .unwrap_or_default();
 
-        let email = validation::validate_email(&request.email)?;
-        let first_name = validation::validate_name_part(&request.first_name, "First name")?;
-        let last_name = validation::validate_name_part(&request.last_name, "Last name")?;
-        let display_name = if request.display_name.trim().is_empty() {
-            let synthesized = format!("{first_name} {last_name}").trim().to_string();
-            if synthesized.is_empty() {
-                return Err(IdentityError::InvalidInput {
-                    reason: "Display name or first/last name is required".to_string(),
-                });
-            }
-            validation::validate_display_name(&synthesized)?
-        } else {
-            validation::validate_display_name(&request.display_name)?
-        };
-        validation::validate_password_length(request.password.as_bytes())?;
-        validation::validate_password_floor(request.password.as_bytes())?;
-        if let Some(pw_policy) = realm.config().password_policy.as_ref() {
-            validation::validate_password_against_policy(
-                request.password.as_bytes(),
-                pw_policy,
-                Some(&display_name),
-                Some(&email),
-            )?;
-        }
+        let profile = Self::validated_registration_profile(&realm, request)?;
+        let email = profile.email.clone();
 
-        match &policy {
-            RegistrationPolicy::Disabled => {
-                return Err(IdentityError::RegistrationDisabled);
-            }
-            RegistrationPolicy::Open => {}
-            RegistrationPolicy::DomainRestricted(allowed) => {
-                let at = email.find('@').ok_or_else(|| IdentityError::InvalidInput {
-                    reason: "email must contain '@'".to_string(),
-                })?;
-                let domain = &email[at + 1..];
-                let ok = allowed.iter().any(|d| d.eq_ignore_ascii_case(domain));
-                if !ok {
-                    return Err(IdentityError::RegistrationDomainNotAllowed {
-                        domain: domain.to_string(),
-                    });
-                }
-            }
-            RegistrationPolicy::InviteOnly => {
-                let Some(token) = request.invitation_token.as_deref() else {
-                    return Err(IdentityError::RegistrationRequiresInvitation);
-                };
-                let token_hash = Self::sha256_hex(token.as_bytes());
-                let key = keys::encode_invitation_token(&token_hash);
-                let bytes = self
-                    .storage
-                    .get(realm_id, &key)
-                    .map_err(Self::storage_err)?
-                    .ok_or(IdentityError::RegistrationRequiresInvitation)?;
-                let invitation: OrganizationInvitation =
-                    serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                        reason: e.to_string(),
-                    })?;
-                if !invitation.email().eq_ignore_ascii_case(&email)
-                    || invitation.status() != InvitationStatus::Pending
-                {
-                    return Err(IdentityError::RegistrationRequiresInvitation);
-                }
-            }
-        }
+        self.check_registration_policy(realm_id, &policy, &email, request)?;
 
         self.check_registration_rate_limit(realm_id, &email, request.client_ip.as_deref())?;
 
@@ -266,13 +205,7 @@ impl EmbeddedIdentityEngine {
 
         let user = self.create_user_with_status(
             realm_id,
-            &CreateUserRequest {
-                email: email.clone(),
-                display_name,
-                first_name,
-                last_name,
-                ..Default::default()
-            },
+            &profile,
             UserStatus::PendingVerification,
             None,
         )?;
@@ -305,5 +238,91 @@ impl EmbeddedIdentityEngine {
             user_id: new_user_id,
             verification_token,
         })
+    }
+
+    fn validated_registration_profile(
+        realm: &Realm,
+        request: &RegisterUserRequest,
+    ) -> Result<CreateUserRequest, IdentityError> {
+        let email = validation::validate_email(&request.email)?;
+        let first_name = validation::validate_name_part(&request.first_name, "First name")?;
+        let last_name = validation::validate_name_part(&request.last_name, "Last name")?;
+        let display_name = if request.display_name.trim().is_empty() {
+            let synthesized = format!("{first_name} {last_name}").trim().to_string();
+            if synthesized.is_empty() {
+                return Err(IdentityError::InvalidInput {
+                    reason: "Display name or first/last name is required".to_string(),
+                });
+            }
+            validation::validate_display_name(&synthesized)?
+        } else {
+            validation::validate_display_name(&request.display_name)?
+        };
+        validation::validate_password_length(request.password.as_bytes())?;
+        validation::validate_password_floor(request.password.as_bytes())?;
+        if let Some(pw_policy) = realm.config().password_policy.as_ref() {
+            validation::validate_password_against_policy(
+                request.password.as_bytes(),
+                pw_policy,
+                Some(&display_name),
+                Some(&email),
+            )?;
+        }
+        Ok(CreateUserRequest {
+            email,
+            display_name,
+            first_name,
+            last_name,
+            ..Default::default()
+        })
+    }
+
+    fn check_registration_policy(
+        &self,
+        realm_id: &RealmId,
+        policy: &RegistrationPolicy,
+        email: &str,
+        request: &RegisterUserRequest,
+    ) -> Result<(), IdentityError> {
+        match policy {
+            RegistrationPolicy::Disabled => {
+                return Err(IdentityError::RegistrationDisabled);
+            }
+            RegistrationPolicy::Open => {}
+            RegistrationPolicy::DomainRestricted(allowed) => {
+                let at = email.find('@').ok_or_else(|| IdentityError::InvalidInput {
+                    reason: "email must contain '@'".to_string(),
+                })?;
+                let domain = &email[at + 1..];
+                let ok = allowed.iter().any(|d| d.eq_ignore_ascii_case(domain));
+                if !ok {
+                    return Err(IdentityError::RegistrationDomainNotAllowed {
+                        domain: domain.to_string(),
+                    });
+                }
+            }
+            RegistrationPolicy::InviteOnly => {
+                let Some(token) = request.invitation_token.as_deref() else {
+                    return Err(IdentityError::RegistrationRequiresInvitation);
+                };
+                let token_hash = Self::sha256_hex(token.as_bytes());
+                let key = keys::encode_invitation_token(&token_hash);
+                let bytes = self
+                    .storage
+                    .get(realm_id, &key)
+                    .map_err(Self::storage_err)?
+                    .ok_or(IdentityError::RegistrationRequiresInvitation)?;
+                let invitation: OrganizationInvitation =
+                    serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                        reason: e.to_string(),
+                    })?;
+                if !invitation.email().eq_ignore_ascii_case(email)
+                    || invitation.status() != InvitationStatus::Pending
+                {
+                    return Err(IdentityError::RegistrationRequiresInvitation);
+                }
+            }
+        }
+        Ok(())
     }
 }

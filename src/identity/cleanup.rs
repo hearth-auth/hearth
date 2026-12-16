@@ -7,6 +7,8 @@ use crate::identity::oidc::{
 use crate::identity::types::PendingAuthorizationRequest;
 use crate::storage::StorageEngine;
 
+mod sweep_groups;
+
 #[derive(Debug, Clone)]
 pub struct CleanupConfig {
     pub enabled: bool,
@@ -97,7 +99,6 @@ fn record<E: std::fmt::Display>(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub(crate) fn sweep_expired(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -108,142 +109,12 @@ pub(crate) fn sweep_expired(
     let now = clock.now();
     let mut errors = 0_u64;
 
-    record(
-        realm_id,
-        &mut stats.auth_codes_deleted,
-        &mut errors,
-        "auth code",
-        sweep_auth_codes(realm_id, storage, now, config.max_per_type),
-    );
-    record(
-        realm_id,
-        &mut stats.device_codes_deleted,
-        &mut errors,
-        "device code",
-        sweep_device_codes(realm_id, storage, now, config.max_per_type),
-    );
-    record(
-        realm_id,
-        &mut stats.pending_tickets_deleted,
-        &mut errors,
-        "pending ticket",
-        sweep_pending_tickets(realm_id, storage, now, config.max_per_type),
-    );
-    record(
-        realm_id,
-        &mut stats.grant_families_deleted,
-        &mut errors,
-        "grant family",
-        sweep_grant_families(realm_id, storage, now),
-    );
-    record(
-        realm_id,
-        &mut stats.par_requests_deleted,
-        &mut errors,
-        "PAR request",
-        sweep_par_requests(realm_id, storage, now, config.max_per_type),
-    );
+    sweep_groups::sweep_short_lived_grants(realm_id, storage, now, config, &mut stats, &mut errors);
 
     let now_secs = now.as_micros() / 1_000_000;
-    record(
-        realm_id,
-        &mut stats.jar_jtis_deleted,
-        &mut errors,
-        "JAR JTI",
-        sweep_jar_jtis(realm_id, storage, now_secs),
-    );
-    record(
-        realm_id,
-        &mut stats.dpop_jtis_deleted,
-        &mut errors,
-        "DPoP JTI",
-        sweep_dpop_jtis(realm_id, storage, now_secs),
-    );
-    record(
-        realm_id,
-        &mut stats.actor_jtis_deleted,
-        &mut errors,
-        "actor JTI",
-        sweep_actor_jtis(realm_id, storage, now_secs),
-    );
-    record(
-        realm_id,
-        &mut stats.client_assertion_jtis_deleted,
-        &mut errors,
-        "client-assertion JTI",
-        sweep_client_assertion_jtis(realm_id, storage, now_secs),
-    );
-    record(
-        realm_id,
-        &mut stats.saml_states_deleted,
-        &mut errors,
-        "SAML request-state",
-        sweep_saml_states(realm_id, storage, now_secs),
-    );
-    record(
-        realm_id,
-        &mut stats.saml_assertions_deleted,
-        &mut errors,
-        "SAML replay-sentinel",
-        sweep_saml_assertions(realm_id, storage, now_secs),
-    );
-    record(
-        realm_id,
-        &mut stats.oidc_nonces_deleted,
-        &mut errors,
-        "OIDC nonce replay-sentinel",
-        sweep_oidc_nonces(realm_id, storage, now_secs),
-    );
-    record(
-        realm_id,
-        &mut stats.consumed_markers_deleted,
-        &mut errors,
-        "single-use redemption marker",
-        sweep_consumed_markers(realm_id, storage, now_secs),
-    );
-    record(
-        realm_id,
-        &mut stats.delegation_parent_rows_deleted,
-        &mut errors,
-        "delegation parent index",
-        sweep_delegation_parent_index(realm_id, storage, now_secs),
-    );
-    record(
-        realm_id,
-        &mut stats.aat_records_deleted,
-        &mut errors,
-        "AAT record",
-        sweep_aat_records(realm_id, storage, now_secs),
-    );
-    record(
-        realm_id,
-        &mut stats.revoked_jtis_deleted,
-        &mut errors,
-        "revoked-JTI blocklist",
-        sweep_revoked_jtis(realm_id, storage, now_secs),
-    );
+    sweep_groups::sweep_replay_sentinels(realm_id, storage, now_secs, &mut stats, &mut errors);
 
-    record(
-        realm_id,
-        &mut stats.session_family_rows_deleted,
-        &mut errors,
-        "session grant-family index",
-        sweep_session_family_index(realm_id, storage),
-    );
-    record(
-        realm_id,
-        &mut stats.sessions_deleted,
-        &mut errors,
-        "expired session",
-        sweep_sessions(realm_id, storage, now),
-    );
-    record(
-        realm_id,
-        &mut stats.session_parent_rows_deleted,
-        &mut errors,
-        "session parent link",
-        sweep_session_parent_links(realm_id, storage),
-    );
+    sweep_groups::sweep_session_rows(realm_id, storage, now, &mut stats, &mut errors);
 
     stats.errors = errors;
     stats

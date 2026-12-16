@@ -118,148 +118,47 @@ fn canonical_field_value(user: &User, field: &CanonicalUserField) -> Option<Clai
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn default_claim_profile() -> Vec<ClaimMapping> {
     vec![
-        ClaimMapping {
-            claim: "roles".to_string(),
-            source: ClaimSource::RolesFromAssignments,
-            include_in_access_token: true,
-            include_in_id_token: true,
-            include_in_userinfo: false,
-            first_party_only: true,
-            required_scopes: None,
-            allowed_clients: None,
-        },
-        ClaimMapping {
-            claim: "groups".to_string(),
-            source: ClaimSource::GroupsFromMemberships,
-            include_in_access_token: true,
-            include_in_id_token: true,
-            include_in_userinfo: false,
-            first_party_only: true,
-            required_scopes: None,
-            allowed_clients: None,
-        },
-        ClaimMapping {
-            claim: "permissions".to_string(),
-            source: ClaimSource::EffectivePermissions,
-            include_in_access_token: true,
-            include_in_id_token: false,
-            include_in_userinfo: false,
-            first_party_only: true,
-            required_scopes: None,
-            allowed_clients: None,
-        },
-        ClaimMapping {
-            claim: "email".to_string(),
-            source: ClaimSource::CanonicalUserField {
-                field: CanonicalUserField::Email,
-            },
-            include_in_access_token: false,
-            include_in_id_token: true,
-            include_in_userinfo: true,
-            first_party_only: false,
-            required_scopes: Some(vec!["email".to_string()]),
-            allowed_clients: None,
-        },
-        ClaimMapping {
-            claim: "name".to_string(),
-            source: ClaimSource::CanonicalUserField {
-                field: CanonicalUserField::DisplayName,
-            },
-            include_in_access_token: false,
-            include_in_id_token: true,
-            include_in_userinfo: true,
-            first_party_only: false,
-            required_scopes: Some(vec!["profile".to_string()]),
-            allowed_clients: None,
-        },
-        ClaimMapping {
-            claim: "given_name".to_string(),
-            source: ClaimSource::CanonicalUserField {
-                field: CanonicalUserField::FirstName,
-            },
-            include_in_access_token: false,
-            include_in_id_token: true,
-            include_in_userinfo: true,
-            first_party_only: false,
-            required_scopes: Some(vec!["profile".to_string()]),
-            allowed_clients: None,
-        },
-        ClaimMapping {
-            claim: "family_name".to_string(),
-            source: ClaimSource::CanonicalUserField {
-                field: CanonicalUserField::LastName,
-            },
-            include_in_access_token: false,
-            include_in_id_token: true,
-            include_in_userinfo: true,
-            first_party_only: false,
-            required_scopes: Some(vec!["profile".to_string()]),
-            allowed_clients: None,
-        },
-        ClaimMapping {
-            claim: "picture".to_string(),
-            source: ClaimSource::CanonicalUserField {
-                field: CanonicalUserField::Picture,
-            },
-            include_in_access_token: false,
-            include_in_id_token: true,
-            include_in_userinfo: true,
-            first_party_only: false,
-            required_scopes: Some(vec!["profile".to_string()]),
-            allowed_clients: None,
-        },
-        ClaimMapping {
-            claim: "locale".to_string(),
-            source: ClaimSource::CanonicalUserField {
-                field: CanonicalUserField::Locale,
-            },
-            include_in_access_token: false,
-            include_in_id_token: true,
-            include_in_userinfo: true,
-            first_party_only: false,
-            required_scopes: Some(vec!["profile".to_string()]),
-            allowed_clients: None,
-        },
-        ClaimMapping {
-            claim: "zoneinfo".to_string(),
-            source: ClaimSource::CanonicalUserField {
-                field: CanonicalUserField::Zoneinfo,
-            },
-            include_in_access_token: false,
-            include_in_id_token: true,
-            include_in_userinfo: true,
-            first_party_only: false,
-            required_scopes: Some(vec!["profile".to_string()]),
-            allowed_clients: None,
-        },
-        ClaimMapping {
-            claim: "phone_number".to_string(),
-            source: ClaimSource::CanonicalUserField {
-                field: CanonicalUserField::PhoneNumber,
-            },
-            include_in_access_token: false,
-            include_in_id_token: true,
-            include_in_userinfo: true,
-            first_party_only: false,
-            required_scopes: Some(vec!["phone".to_string()]),
-            allowed_clients: None,
-        },
-        ClaimMapping {
-            claim: "address".to_string(),
-            source: ClaimSource::CanonicalUserField {
-                field: CanonicalUserField::Address,
-            },
-            include_in_access_token: false,
-            include_in_id_token: true,
-            include_in_userinfo: true,
-            first_party_only: false,
-            required_scopes: Some(vec!["address".to_string()]),
-            allowed_clients: None,
-        },
+        first_party_claim("roles", ClaimSource::RolesFromAssignments, true),
+        first_party_claim("groups", ClaimSource::GroupsFromMemberships, true),
+        first_party_claim("permissions", ClaimSource::EffectivePermissions, false),
+        oidc_user_claim("email", CanonicalUserField::Email, "email"),
+        oidc_user_claim("name", CanonicalUserField::DisplayName, "profile"),
+        oidc_user_claim("given_name", CanonicalUserField::FirstName, "profile"),
+        oidc_user_claim("family_name", CanonicalUserField::LastName, "profile"),
+        oidc_user_claim("picture", CanonicalUserField::Picture, "profile"),
+        oidc_user_claim("locale", CanonicalUserField::Locale, "profile"),
+        oidc_user_claim("zoneinfo", CanonicalUserField::Zoneinfo, "profile"),
+        oidc_user_claim("phone_number", CanonicalUserField::PhoneNumber, "phone"),
+        oidc_user_claim("address", CanonicalUserField::Address, "address"),
     ]
+}
+
+fn first_party_claim(claim: &str, source: ClaimSource, include_in_id_token: bool) -> ClaimMapping {
+    ClaimMapping {
+        claim: claim.to_string(),
+        source,
+        include_in_access_token: true,
+        include_in_id_token,
+        include_in_userinfo: false,
+        first_party_only: true,
+        required_scopes: None,
+        allowed_clients: None,
+    }
+}
+
+fn oidc_user_claim(claim: &str, field: CanonicalUserField, scope: &str) -> ClaimMapping {
+    ClaimMapping {
+        claim: claim.to_string(),
+        source: ClaimSource::CanonicalUserField { field },
+        include_in_access_token: false,
+        include_in_id_token: true,
+        include_in_userinfo: true,
+        first_party_only: false,
+        required_scopes: Some(vec![scope.to_string()]),
+        allowed_clients: None,
+    }
 }
 
 #[must_use]

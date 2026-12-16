@@ -90,7 +90,6 @@ pub(super) fn prune_rate_tracker(
 }
 
 impl EmbeddedIdentityEngine {
-    #[allow(clippy::too_many_lines)]
     pub(super) fn restore_attempt_trackers_from_wal(&self) -> Result<(), IdentityError> {
         let sys_realm = keys::system_realm_id();
         let realm_prefix = keys::realm_id_scan_prefix();
@@ -110,229 +109,138 @@ impl EmbeddedIdentityEngine {
             if keys::is_system_realm(realm.id()) {
                 continue;
             }
-            let realm_id = realm.id();
-
-            {
-                let prefix = keys::attempt_tracker_scan_prefix();
-                let end = keys::prefix_end(&prefix);
-                let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
-                let mut map = self.attempt_trackers.lock().expect("tracker lock");
-                if let Ok(entries) = self.storage.scan(realm_id, &prefix, &end) {
-                    for entry in entries {
-                        let Some((failed_count, last_failure_micros)) = parse_blob(&entry.value)
-                        else {
-                            continue;
-                        };
-                        if failed_count >= max_attempts
-                            && now - last_failure_micros >= lockout_micros
-                        {
-                            continue;
-                        }
-                        if entry.key.len() <= prefix.len() {
-                            continue;
-                        }
-                        let Ok(uuid_str) = std::str::from_utf8(&entry.key[prefix.len()..]) else {
-                            continue;
-                        };
-                        let Ok(uuid) = uuid::Uuid::parse_str(uuid_str) else {
-                            continue;
-                        };
-                        let user_id = UserId::new(uuid);
-                        let mem_key = Self::tracker_key(realm_id, &user_id);
-                        map.insert(
-                            mem_key,
-                            AttemptTracker {
-                                failed_count,
-                                last_failure_micros,
-                            },
-                        );
-                    }
-                }
-            }
-
-            {
-                let prefix = keys::ip_login_tracker_scan_prefix();
-                let end = keys::prefix_end(&prefix);
-                let window = self.config.rate_limit.ip_window_micros;
-                let max_count = self.config.rate_limit.ip_max_attempts;
-                let mut map = self
-                    .ip_login_rate_trackers
-                    .lock()
-                    .expect("ip login tracker lock");
-                if let Ok(entries) = self.storage.scan(realm_id, &prefix, &end) {
-                    for entry in entries {
-                        let Some((failed_count, last_failure_micros)) = parse_blob(&entry.value)
-                        else {
-                            continue;
-                        };
-                        if failed_count >= max_count && now - last_failure_micros >= window {
-                            continue;
-                        }
-                        if entry.key.len() <= prefix.len() {
-                            continue;
-                        }
-                        let Ok(ip) = std::str::from_utf8(&entry.key[prefix.len()..]) else {
-                            continue;
-                        };
-                        let mem_key = Self::ip_login_tracker_key(realm_id, ip);
-                        map.insert(
-                            mem_key,
-                            AttemptTracker {
-                                failed_count,
-                                last_failure_micros,
-                            },
-                        );
-                    }
-                }
-            }
-
-            {
-                let prefix = keys::mfa_tracker_scan_prefix();
-                let end = keys::prefix_end(&prefix);
-                let mut map = self.mfa_attempt_trackers.lock().expect("mfa tracker lock");
-                if let Ok(entries) = self.storage.scan(realm_id, &prefix, &end) {
-                    for entry in entries {
-                        let Some((failed_count, last_failure_micros)) = parse_blob(&entry.value)
-                        else {
-                            continue;
-                        };
-                        if failed_count >= Self::MFA_MAX_ATTEMPTS
-                            && now - last_failure_micros >= Self::MFA_LOCKOUT_MICROS
-                        {
-                            continue;
-                        }
-                        if entry.key.len() <= prefix.len() {
-                            continue;
-                        }
-                        let Ok(uuid_str) = std::str::from_utf8(&entry.key[prefix.len()..]) else {
-                            continue;
-                        };
-                        let Ok(uuid) = uuid::Uuid::parse_str(uuid_str) else {
-                            continue;
-                        };
-                        let user_id = UserId::new(uuid);
-                        let mem_key = Self::mfa_tracker_key(realm_id, &user_id);
-                        map.insert(
-                            mem_key,
-                            AttemptTracker {
-                                failed_count,
-                                last_failure_micros,
-                            },
-                        );
-                    }
-                }
-            }
-
-            {
-                let prefix = keys::magic_link_rl_scan_prefix();
-                let end = keys::prefix_end(&prefix);
-                let mut map = self
-                    .magic_link_rate_trackers
-                    .lock()
-                    .expect("magic link tracker lock");
-                if let Ok(entries) = self.storage.scan(realm_id, &prefix, &end) {
-                    for entry in entries {
-                        let Some((failed_count, last_failure_micros)) = parse_blob(&entry.value)
-                        else {
-                            continue;
-                        };
-                        if failed_count >= Self::MAGIC_LINK_MAX_REQUESTS
-                            && now - last_failure_micros >= Self::MAGIC_LINK_RATE_WINDOW_MICROS
-                        {
-                            continue;
-                        }
-                        if entry.key.len() <= prefix.len() {
-                            continue;
-                        }
-                        let Ok(email_hash) = std::str::from_utf8(&entry.key[prefix.len()..]) else {
-                            continue;
-                        };
-                        let mem_key = Self::magic_link_tracker_key_hashed(realm_id, email_hash);
-                        map.insert(
-                            mem_key,
-                            AttemptTracker {
-                                failed_count,
-                                last_failure_micros,
-                            },
-                        );
-                    }
-                }
-            }
-
-            {
-                let prefix = keys::password_reset_rl_scan_prefix();
-                let end = keys::prefix_end(&prefix);
-                let mut map = self
-                    .password_reset_rate_trackers
-                    .lock()
-                    .expect("password reset tracker lock");
-                if let Ok(entries) = self.storage.scan(realm_id, &prefix, &end) {
-                    for entry in entries {
-                        let Some((failed_count, last_failure_micros)) = parse_blob(&entry.value)
-                        else {
-                            continue;
-                        };
-                        if failed_count >= Self::PASSWORD_RESET_MAX_REQUESTS
-                            && now - last_failure_micros >= Self::PASSWORD_RESET_RATE_WINDOW_MICROS
-                        {
-                            continue;
-                        }
-                        if entry.key.len() <= prefix.len() {
-                            continue;
-                        }
-                        let Ok(email_hash) = std::str::from_utf8(&entry.key[prefix.len()..]) else {
-                            continue;
-                        };
-                        let mem_key = Self::password_reset_tracker_key_hashed(realm_id, email_hash);
-                        map.insert(
-                            mem_key,
-                            AttemptTracker {
-                                failed_count,
-                                last_failure_micros,
-                            },
-                        );
-                    }
-                }
-            }
-
-            {
-                let prefix = keys::registration_email_rl_scan_prefix();
-                let end = keys::prefix_end(&prefix);
-                let mut map = self
-                    .registration_email_rate_trackers
-                    .lock()
-                    .expect("registration email tracker lock");
-                if let Ok(entries) = self.storage.scan(realm_id, &prefix, &end) {
-                    for entry in entries {
-                        let Some((failed_count, last_failure_micros)) = parse_blob(&entry.value)
-                        else {
-                            continue;
-                        };
-                        if failed_count >= Self::REGISTRATION_EMAIL_MAX_REQUESTS
-                            && now - last_failure_micros >= Self::REGISTRATION_RATE_WINDOW_MICROS
-                        {
-                            continue;
-                        }
-                        if entry.key.len() <= prefix.len() {
-                            continue;
-                        }
-                        let Ok(email_hash) = std::str::from_utf8(&entry.key[prefix.len()..]) else {
-                            continue;
-                        };
-                        let mem_key =
-                            Self::registration_email_tracker_key_hashed(realm_id, email_hash);
-                        map.insert(
-                            mem_key,
-                            AttemptTracker {
-                                failed_count,
-                                last_failure_micros,
-                            },
-                        );
-                    }
-                }
-            }
+            self.restore_realm_attempt_trackers(realm.id(), now);
         }
         Ok(())
+    }
+
+    fn restore_realm_attempt_trackers(&self, realm_id: &RealmId, now: i64) {
+        let user_key = |key: fn(&RealmId, &UserId) -> String| {
+            move |suffix: &str| {
+                let uuid = uuid::Uuid::parse_str(suffix).ok()?;
+                Some(key(realm_id, &UserId::new(uuid)))
+            }
+        };
+
+        let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
+        self.restore_tracker_rows(
+            realm_id,
+            &keys::attempt_tracker_scan_prefix(),
+            &mut self.attempt_trackers.lock().expect("tracker lock"),
+            (max_attempts, lockout_micros, now),
+            user_key(Self::tracker_key),
+        );
+
+        let rate_limit = &self.config.rate_limit;
+        self.restore_tracker_rows(
+            realm_id,
+            &keys::ip_login_tracker_scan_prefix(),
+            &mut self
+                .ip_login_rate_trackers
+                .lock()
+                .expect("ip login tracker lock"),
+            (rate_limit.ip_max_attempts, rate_limit.ip_window_micros, now),
+            |ip| Some(Self::ip_login_tracker_key(realm_id, ip)),
+        );
+
+        self.restore_tracker_rows(
+            realm_id,
+            &keys::mfa_tracker_scan_prefix(),
+            &mut self.mfa_attempt_trackers.lock().expect("mfa tracker lock"),
+            (Self::MFA_MAX_ATTEMPTS, Self::MFA_LOCKOUT_MICROS, now),
+            user_key(Self::mfa_tracker_key),
+        );
+
+        self.restore_tracker_rows(
+            realm_id,
+            &keys::magic_link_rl_scan_prefix(),
+            &mut self
+                .magic_link_rate_trackers
+                .lock()
+                .expect("magic link tracker lock"),
+            (
+                Self::MAGIC_LINK_MAX_REQUESTS,
+                Self::MAGIC_LINK_RATE_WINDOW_MICROS,
+                now,
+            ),
+            |email_hash| Some(Self::magic_link_tracker_key_hashed(realm_id, email_hash)),
+        );
+
+        self.restore_tracker_rows(
+            realm_id,
+            &keys::password_reset_rl_scan_prefix(),
+            &mut self
+                .password_reset_rate_trackers
+                .lock()
+                .expect("password reset tracker lock"),
+            (
+                Self::PASSWORD_RESET_MAX_REQUESTS,
+                Self::PASSWORD_RESET_RATE_WINDOW_MICROS,
+                now,
+            ),
+            |email_hash| {
+                Some(Self::password_reset_tracker_key_hashed(
+                    realm_id, email_hash,
+                ))
+            },
+        );
+
+        self.restore_tracker_rows(
+            realm_id,
+            &keys::registration_email_rl_scan_prefix(),
+            &mut self
+                .registration_email_rate_trackers
+                .lock()
+                .expect("registration email tracker lock"),
+            (
+                Self::REGISTRATION_EMAIL_MAX_REQUESTS,
+                Self::REGISTRATION_RATE_WINDOW_MICROS,
+                now,
+            ),
+            |email_hash| {
+                Some(Self::registration_email_tracker_key_hashed(
+                    realm_id, email_hash,
+                ))
+            },
+        );
+    }
+
+    fn restore_tracker_rows(
+        &self,
+        realm_id: &RealmId,
+        prefix: &[u8],
+        map: &mut HashMap<String, AttemptTracker>,
+        (max_count, window_micros, now): (u32, i64, i64),
+        mem_key: impl Fn(&str) -> Option<String>,
+    ) {
+        let end = keys::prefix_end(prefix);
+        let Ok(entries) = self.storage.scan(realm_id, prefix, &end) else {
+            return;
+        };
+        for entry in entries {
+            let Some((failed_count, last_failure_micros)) = parse_blob(&entry.value) else {
+                continue;
+            };
+            if failed_count >= max_count && now - last_failure_micros >= window_micros {
+                continue;
+            }
+            if entry.key.len() <= prefix.len() {
+                continue;
+            }
+            let Ok(suffix) = std::str::from_utf8(&entry.key[prefix.len()..]) else {
+                continue;
+            };
+            let Some(mem_key) = mem_key(suffix) else {
+                continue;
+            };
+            map.insert(
+                mem_key,
+                AttemptTracker {
+                    failed_count,
+                    last_failure_micros,
+                },
+            );
+        }
     }
 
     pub(super) fn tracker_key(realm_id: &RealmId, user_id: &UserId) -> String {

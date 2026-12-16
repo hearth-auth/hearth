@@ -18,7 +18,6 @@ pub fn canonicalize(xml: &[u8], enveloped: EnvelopedSignature) -> Result<Vec<u8>
     canonicalize_with_inherited(xml, enveloped, &BTreeMap::new())
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn canonicalize_with_inherited(
     xml: &[u8],
     enveloped: EnvelopedSignature,
@@ -28,119 +27,43 @@ pub fn canonicalize_with_inherited(
     let cfg = reader.config_mut();
     cfg.expand_empty_elements = false;
     cfg.trim_text(false);
-
-    let mut out: Vec<u8> = Vec::with_capacity(xml.len());
     let mut buf = Vec::new();
-    let mut emitted_stack: Vec<BTreeMap<Vec<u8>, Vec<u8>>> = vec![BTreeMap::new()];
-    let mut declared_stack: Vec<BTreeMap<Vec<u8>, Vec<u8>>> = vec![declared_inherited.clone()];
-    let mut skip_depth: Option<i32> = None;
-    let mut depth: i32 = 0;
-    let remove_at = match enveloped {
-        EnvelopedSignature::Keep => None,
-        EnvelopedSignature::RemoveAt(offset) => Some(offset),
+    let mut state = C14nState {
+        out: Vec::with_capacity(xml.len()),
+        emitted_stack: vec![BTreeMap::new()],
+        declared_stack: vec![declared_inherited.clone()],
+        skip_depth: None,
+        depth: 0,
+        remove_at: match enveloped {
+            EnvelopedSignature::Keep => None,
+            EnvelopedSignature::RemoveAt(offset) => Some(offset),
+        },
+        removed: false,
     };
-    let mut removed = false;
     loop {
         let pos_before = reader.buffer_position() as usize;
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => {
-                depth += 1;
-                if let Some(d) = skip_depth {
-                    if depth > d {
-                        emitted_stack.push(emitted_stack.last().cloned().unwrap_or_default());
-                        declared_stack.push(declared_stack.last().cloned().unwrap_or_default());
-                        buf.clear();
-                        continue;
-                    }
-                }
-
-                let (is_signature, rendered) =
-                    process_start(&e, &mut emitted_stack, &mut declared_stack, false)?;
-                if depth == 2 && remove_at == Some(pos_before) {
-                    if !is_signature {
-                        return Err(IdentityError::Saml(SamlError::Signature));
-                    }
-                    skip_depth = Some(depth);
-                    removed = true;
-                } else {
-                    out.extend_from_slice(rendered.as_bytes());
-                }
-            }
-            Ok(Event::Empty(e)) => {
-                depth += 1;
-                if let Some(d) = skip_depth {
-                    if depth > d {
-                        buf.clear();
-                        depth -= 1;
-                        continue;
-                    }
-                }
-                let (is_signature, rendered) =
-                    process_start(&e, &mut emitted_stack, &mut declared_stack, true)?;
-                if depth == 2 && remove_at == Some(pos_before) {
-                    if !is_signature {
-                        return Err(IdentityError::Saml(SamlError::Signature));
-                    }
-                    removed = true;
-                } else {
-                    out.extend_from_slice(rendered.as_bytes());
-                }
-                emitted_stack.pop();
-                declared_stack.pop();
-                depth -= 1;
-            }
-            Ok(Event::End(e)) => {
-                if let Some(d) = skip_depth {
-                    if depth == d {
-                        skip_depth = None;
-                        emitted_stack.pop();
-                        declared_stack.pop();
-                        depth -= 1;
-                        buf.clear();
-                        continue;
-                    }
-                    if depth > d {
-                        emitted_stack.pop();
-                        declared_stack.pop();
-                        depth -= 1;
-                        buf.clear();
-                        continue;
-                    }
-                }
-                out.push(b'<');
-                out.push(b'/');
-                out.extend_from_slice(e.name().as_ref());
-                out.push(b'>');
-                emitted_stack.pop();
-                declared_stack.pop();
-                depth -= 1;
-            }
+            Ok(Event::Start(e)) => state.start(&e, pos_before)?,
+            Ok(Event::Empty(e)) => state.empty(&e, pos_before)?,
+            Ok(Event::End(e)) => state.end(e.name().as_ref()),
             Ok(Event::Text(t)) => {
-                if skip_depth.is_some() {
-                    buf.clear();
-                    continue;
+                if state.skip_depth.is_none() {
+                    let raw = unescape_text(&t).map_err(|e| parse_err(e.to_string()))?;
+                    state.push_text(raw.as_ref());
                 }
-                let raw = unescape_text(&t).map_err(|e| parse_err(e.to_string()))?;
-                let escaped = escape_text(raw.as_ref());
-                out.extend_from_slice(escaped.as_bytes());
             }
             Ok(Event::GeneralRef(r)) => {
-                if skip_depth.is_some() {
-                    buf.clear();
-                    continue;
+                if state.skip_depth.is_none() {
+                    let resolved = resolve_entity_ref(&r)?;
+                    state.push_text(&resolved);
                 }
-                let resolved = resolve_entity_ref(&r)?;
-                let escaped = escape_text(&resolved);
-                out.extend_from_slice(escaped.as_bytes());
             }
             Ok(Event::CData(c)) => {
-                if skip_depth.is_some() {
-                    buf.clear();
-                    continue;
+                if state.skip_depth.is_none() {
+                    let s =
+                        std::str::from_utf8(c.as_ref()).map_err(|e| parse_err(e.to_string()))?;
+                    state.push_text(s);
                 }
-                let s = std::str::from_utf8(c.as_ref()).map_err(|e| parse_err(e.to_string()))?;
-                let escaped = escape_text(s);
-                out.extend_from_slice(escaped.as_bytes());
             }
             Ok(Event::Eof) => break,
             Ok(Event::Comment(_) | Event::Decl(_) | Event::PI(_)) => {}
@@ -152,13 +75,104 @@ pub fn canonicalize_with_inherited(
         buf.clear();
     }
 
-    if remove_at.is_some() && !removed {
+    if state.remove_at.is_some() && !state.removed {
         return Err(IdentityError::Saml(SamlError::Signature));
     }
-    Ok(out)
+    Ok(state.out)
 }
 
-#[allow(clippy::too_many_lines)]
+struct C14nState {
+    out: Vec<u8>,
+    emitted_stack: Vec<BTreeMap<Vec<u8>, Vec<u8>>>,
+    declared_stack: Vec<BTreeMap<Vec<u8>, Vec<u8>>>,
+    skip_depth: Option<i32>,
+    depth: i32,
+    remove_at: Option<usize>,
+    removed: bool,
+}
+
+impl C14nState {
+    fn start(&mut self, e: &BytesStart<'_>, pos_before: usize) -> Result<(), IdentityError> {
+        self.depth += 1;
+        if let Some(d) = self.skip_depth {
+            if self.depth > d {
+                self.emitted_stack
+                    .push(self.emitted_stack.last().cloned().unwrap_or_default());
+                self.declared_stack
+                    .push(self.declared_stack.last().cloned().unwrap_or_default());
+                return Ok(());
+            }
+        }
+
+        let (is_signature, rendered) =
+            process_start(e, &mut self.emitted_stack, &mut self.declared_stack, false)?;
+        if self.depth == 2 && self.remove_at == Some(pos_before) {
+            if !is_signature {
+                return Err(IdentityError::Saml(SamlError::Signature));
+            }
+            self.skip_depth = Some(self.depth);
+            self.removed = true;
+        } else {
+            self.out.extend_from_slice(rendered.as_bytes());
+        }
+        Ok(())
+    }
+
+    fn empty(&mut self, e: &BytesStart<'_>, pos_before: usize) -> Result<(), IdentityError> {
+        self.depth += 1;
+        if let Some(d) = self.skip_depth {
+            if self.depth > d {
+                self.depth -= 1;
+                return Ok(());
+            }
+        }
+        let (is_signature, rendered) =
+            process_start(e, &mut self.emitted_stack, &mut self.declared_stack, true)?;
+        if self.depth == 2 && self.remove_at == Some(pos_before) {
+            if !is_signature {
+                return Err(IdentityError::Saml(SamlError::Signature));
+            }
+            self.removed = true;
+        } else {
+            self.out.extend_from_slice(rendered.as_bytes());
+        }
+        self.emitted_stack.pop();
+        self.declared_stack.pop();
+        self.depth -= 1;
+        Ok(())
+    }
+
+    fn end(&mut self, name: &[u8]) {
+        if let Some(d) = self.skip_depth {
+            if self.depth == d {
+                self.skip_depth = None;
+                self.emitted_stack.pop();
+                self.declared_stack.pop();
+                self.depth -= 1;
+                return;
+            }
+            if self.depth > d {
+                self.emitted_stack.pop();
+                self.declared_stack.pop();
+                self.depth -= 1;
+                return;
+            }
+        }
+        self.out.push(b'<');
+        self.out.push(b'/');
+        self.out.extend_from_slice(name);
+        self.out.push(b'>');
+        self.emitted_stack.pop();
+        self.declared_stack.pop();
+        self.depth -= 1;
+    }
+
+    fn push_text(&mut self, text: &str) {
+        let escaped = escape_text(text);
+        self.out.extend_from_slice(escaped.as_bytes());
+    }
+}
+
 fn process_start(
     start: &BytesStart<'_>,
     emitted_stack: &mut Vec<BTreeMap<Vec<u8>, Vec<u8>>>,
@@ -168,24 +182,7 @@ fn process_start(
     let emitted_parent = emitted_stack.last().cloned().unwrap_or_default();
     let declared_parent = declared_stack.last().cloned().unwrap_or_default();
 
-    let mut source_ns: BTreeMap<Vec<u8>, Vec<u8>> = declared_parent.clone();
-    let mut regular_attrs: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-
-    for a in start.attributes().with_checks(false) {
-        let a = a.map_err(|e| parse_err(format!("bad attribute: {e}")))?;
-        let key = a.key.as_ref().to_vec();
-        let val = unescape_attr_value(&a)?.into_bytes();
-        if key == b"xmlns" || key.starts_with(b"xmlns:") {
-            let prefix = if key == b"xmlns" {
-                Vec::new()
-            } else {
-                key[6..].to_vec()
-            };
-            source_ns.insert(prefix, val);
-        } else {
-            regular_attrs.push((key, val));
-        }
-    }
+    let (source_ns, mut regular_attrs) = split_namespace_attrs(start, declared_parent)?;
 
     let name = start.name();
     let name_bytes = name.as_ref();
@@ -194,21 +191,7 @@ fn process_start(
         None => Vec::new(),
     };
 
-    let mut visible: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-    if let Some(uri) = source_ns.get(&elem_prefix) {
-        visible.insert(elem_prefix.clone(), uri.clone());
-    }
-    for (k, _) in &regular_attrs {
-        if let Some(i) = k.iter().position(|&b| b == b':') {
-            let pfx = k[..i].to_vec();
-            if pfx == b"xml" {
-                continue;
-            }
-            if let Some(uri) = source_ns.get(&pfx) {
-                visible.insert(pfx, uri.clone());
-            }
-        }
-    }
+    let visible = visible_namespaces(&source_ns, &elem_prefix, &regular_attrs);
 
     let mut emitted_decls: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     for (pfx, uri) in &visible {
@@ -232,11 +215,84 @@ fn process_start(
 
     regular_attrs.sort_by(|a, b| a.0.cmp(&b.0));
 
+    let out = render_start_tag(name_bytes, &emitted_decls, &regular_attrs, self_closing)?;
+
+    let is_signature = match (elem_prefix.as_slice(), source_ns.get(&elem_prefix)) {
+        (p, Some(uri)) if uri.as_slice() == ns::DS.as_bytes() => {
+            let local = if p.is_empty() {
+                name_bytes
+            } else {
+                &name_bytes[p.len() + 1..]
+            };
+            local == b"Signature"
+        }
+        _ => false,
+    };
+
+    Ok((is_signature, out))
+}
+
+type NamespacesAndAttrs = (BTreeMap<Vec<u8>, Vec<u8>>, Vec<(Vec<u8>, Vec<u8>)>);
+
+fn split_namespace_attrs(
+    start: &BytesStart<'_>,
+    declared_parent: BTreeMap<Vec<u8>, Vec<u8>>,
+) -> Result<NamespacesAndAttrs, IdentityError> {
+    let mut source_ns: BTreeMap<Vec<u8>, Vec<u8>> = declared_parent;
+    let mut regular_attrs: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+
+    for a in start.attributes().with_checks(false) {
+        let a = a.map_err(|e| parse_err(format!("bad attribute: {e}")))?;
+        let key = a.key.as_ref().to_vec();
+        let val = unescape_attr_value(&a)?.into_bytes();
+        if key == b"xmlns" || key.starts_with(b"xmlns:") {
+            let prefix = if key == b"xmlns" {
+                Vec::new()
+            } else {
+                key[6..].to_vec()
+            };
+            source_ns.insert(prefix, val);
+        } else {
+            regular_attrs.push((key, val));
+        }
+    }
+    Ok((source_ns, regular_attrs))
+}
+
+fn visible_namespaces(
+    source_ns: &BTreeMap<Vec<u8>, Vec<u8>>,
+    elem_prefix: &[u8],
+    regular_attrs: &[(Vec<u8>, Vec<u8>)],
+) -> BTreeMap<Vec<u8>, Vec<u8>> {
+    let mut visible: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+    if let Some(uri) = source_ns.get(elem_prefix) {
+        visible.insert(elem_prefix.to_vec(), uri.clone());
+    }
+    for (k, _) in regular_attrs {
+        if let Some(i) = k.iter().position(|&b| b == b':') {
+            let pfx = k[..i].to_vec();
+            if pfx == b"xml" {
+                continue;
+            }
+            if let Some(uri) = source_ns.get(&pfx) {
+                visible.insert(pfx, uri.clone());
+            }
+        }
+    }
+    visible
+}
+
+fn render_start_tag(
+    name_bytes: &[u8],
+    emitted_decls: &[(Vec<u8>, Vec<u8>)],
+    regular_attrs: &[(Vec<u8>, Vec<u8>)],
+    self_closing: bool,
+) -> Result<String, IdentityError> {
     let mut out = String::new();
     out.push('<');
     out.push_str(std::str::from_utf8(name_bytes).map_err(|e| parse_err(e.to_string()))?);
 
-    for (pfx, uri) in &emitted_decls {
+    for (pfx, uri) in emitted_decls {
         out.push(' ');
         if pfx.is_empty() {
             out.push_str("xmlns=\"");
@@ -250,7 +306,7 @@ fn process_start(
         ));
         out.push('"');
     }
-    for (k, v) in &regular_attrs {
+    for (k, v) in regular_attrs {
         out.push(' ');
         out.push_str(std::str::from_utf8(k).map_err(|e| parse_err(e.to_string()))?);
         out.push_str("=\"");
@@ -268,20 +324,7 @@ fn process_start(
     } else {
         out.push('>');
     }
-
-    let is_signature = match (elem_prefix.as_slice(), source_ns.get(&elem_prefix)) {
-        (p, Some(uri)) if uri.as_slice() == ns::DS.as_bytes() => {
-            let local = if p.is_empty() {
-                name_bytes
-            } else {
-                &name_bytes[p.len() + 1..]
-            };
-            local == b"Signature"
-        }
-        _ => false,
-    };
-
-    Ok((is_signature, out))
+    Ok(out)
 }
 
 #[cfg(test)]

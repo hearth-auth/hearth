@@ -2,14 +2,14 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::{ClientId, RealmId, SessionId, UserId};
+use crate::core::{ClientId, CustomClaims, RealmId, SessionId, UserId};
 use crate::identity::claims_config::ClaimTarget;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{OAuthClient, RefreshBindContext};
 use crate::identity::prelude::*;
 use crate::identity::tokens::{IssueTokenRequest, TokenClaims, TokenConfig, TokenPair};
-use crate::identity::types::{OrganizationStatus, RealmStatus};
+use crate::identity::types::{OrganizationStatus, RealmStatus, Session};
 
 use super::{
     audit_metadata, scope_grant, validate_claim_payload, EmbeddedIdentityEngine,
@@ -31,7 +31,6 @@ impl TokenEngine for EmbeddedIdentityEngine {
         )
     }
 
-    #[allow(clippy::too_many_lines)]
     fn issue_tokens_with_context(
         &self,
         realm_id: &RealmId,
@@ -51,34 +50,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
         }
 
         let now = self.clock.now();
-        let resolved_client = if let Some(ref cid) = ctx.client_id {
-            Some(
-                self.get_client(realm_id, cid)?
-                    .ok_or(IdentityError::InvalidClient)?,
-            )
-        } else {
-            None
-        };
-        let rbac_org = self.active_org_context(
-            realm_id,
-            ctx.oid
-                .as_deref()
-                .and_then(|oid| oid.parse::<crate::core::OrganizationId>().ok()),
-        );
-        let grant_scopes: Vec<String> = ctx.granted_scopes.iter().cloned().collect();
-        let resolved = self.grant_scopes(
-            realm_id,
-            &scope_grant::ScopeGrant {
-                user_id: Some(user_id),
-                client: resolved_client.as_ref(),
-                requested: &grant_scopes,
-                resource: ctx.resource.as_ref(),
-                org_id: rbac_org.as_ref(),
-                mode: crate::rbac::ScopeMode::Request,
-                narrowed: false,
-                issuing: true,
-            },
-        )?;
+        let (resolved_client, resolved) = self.issuance_scopes(realm_id, user_id, ctx)?;
         let granted_set: BTreeSet<String> = resolved.granted_scopes.iter().cloned().collect();
 
         let sentinel_client =
@@ -87,40 +59,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
 
         let oid_ref = ctx.oid.as_deref();
 
-        let org_slug_owned: Option<String> = if let Some(oid_str) = oid_ref {
-            match oid_str.parse::<crate::core::OrganizationId>() {
-                Ok(org_id) => match self.get_organization(realm_id, &org_id) {
-                    Ok(Some(org)) if org.status() != OrganizationStatus::Active => {
-                        return Err(IdentityError::OrganizationSuspended);
-                    }
-                    Ok(Some(org)) => Some(org.slug().to_string()),
-                    Ok(None) => {
-                        tracing::warn!(
-                            oid = oid_str,
-                            "org not found during token issuance; org_groups omitted"
-                        );
-                        None
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            oid = oid_str,
-                            error = %e,
-                            "org lookup failed during token issuance; org_groups omitted"
-                        );
-                        None
-                    }
-                },
-                Err(_) => {
-                    tracing::warn!(
-                        oid = oid_str,
-                        "oid is not a valid OrganizationId; org_groups omitted"
-                    );
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        let org_slug_owned = self.issuance_org_slug(realm_id, oid_ref)?;
         let org_slug_ref = org_slug_owned.as_deref();
 
         use crate::identity::oidc::AccessTokenAuthorization;
@@ -144,47 +83,17 @@ impl TokenEngine for EmbeddedIdentityEngine {
         validate_claim_payload(ClaimTarget::AccessToken, &roles, &groups, &permissions)?;
 
         let scope_str: String = resolved.granted_scopes.join(" ");
-        let client_id_str = ctx
-            .client_id
-            .as_ref()
-            .map(crate::identity::tokens::issued_client_id)
-            .unwrap_or_default();
-        let extra_claims = self.fire_pre_token_webhook(
+        let custom = self.issuance_custom_claims(
             realm_id,
-            &user_id.to_string(),
-            &client_id_str,
-            "password",
-            if scope_str.is_empty() {
-                None
-            } else {
-                Some(scope_str.as_str())
-            },
-            Some(&session_id.as_uuid().to_string()),
-            &roles,
-            &groups,
-            &permissions,
-            &custom,
+            user_id,
+            session_id,
+            ctx,
+            &scope_str,
+            (&roles, &groups, &permissions),
+            custom,
         )?;
-        let mut custom =
-            crate::identity::pre_token_webhook::merge_extra_claims(custom, extra_claims);
-        if let Some(ref cid) = ctx.client_id {
-            crate::identity::tokens::TokenClaims::insert_client_id(&mut custom, cid);
-        }
 
-        let token_audit_ctx = AuditContext {
-            actor: Actor::User(user_id.clone()),
-            metadata: Some(AuditMetadata::of(&audit_metadata::ClientOrigin {
-                ip: session.ip_address(),
-                ua: session.user_agent_raw(),
-            })),
-        };
-        self.record_audit(
-            realm_id,
-            Some(&token_audit_ctx),
-            AuditAction::TokenIssued,
-            "token",
-            &session_id.as_uuid().to_string(),
-        )?;
+        self.audit_token_issued(realm_id, user_id, session_id, &session)?;
         let (access_ttl_secs, refresh_ttl_secs) = self.effective_token_ttl_secs(realm_id);
         let effective_token_cfg = TokenConfig {
             access_token_ttl_secs: access_ttl_secs,
@@ -192,18 +101,13 @@ impl TokenEngine for EmbeddedIdentityEngine {
             ..self.config.token.clone()
         };
         let realm_issuer = self.realm_issuer_url(realm_id);
-        let effective_perms = if authz_mode == AccessTokenAuthorization::Embedded {
+        let embedded = authz_mode == AccessTokenAuthorization::Embedded;
+        let effective_perms = if embedded {
             &permissions
         } else {
             &empty_perm_strs
         };
-        let sv_claim = self.get_realm(realm_id).ok().flatten().and_then(|realm| {
-            if realm.config().session_version.enabled {
-                Some(self.get_session_sv(realm_id, session_id))
-            } else {
-                None
-            }
-        });
+        let sv_claim = self.session_version_claim(realm_id, session_id);
         let realm_signing_key = self.get_signing_key_or_default(realm_id);
         let family_id = uuid::Uuid::new_v4().to_string();
         let pair = realm_signing_key.issue_token_pair(&IssueTokenRequest {
@@ -214,16 +118,8 @@ impl TokenEngine for EmbeddedIdentityEngine {
             now,
             config: &effective_token_cfg,
             issuer_override: Some(realm_issuer),
-            roles: if authz_mode == AccessTokenAuthorization::Embedded {
-                &roles
-            } else {
-                &[]
-            },
-            groups: if authz_mode == AccessTokenAuthorization::Embedded {
-                &groups
-            } else {
-                &[]
-            },
+            roles: if embedded { &roles } else { &[] },
+            groups: if embedded { &groups } else { &[] },
             org_slug: org_slug_ref,
             permissions: effective_perms,
             custom,
@@ -238,37 +134,16 @@ impl TokenEngine for EmbeddedIdentityEngine {
             fid: Some(family_id.clone()),
         })?;
 
-        let family = crate::identity::oidc::StoredGrantFamily {
-            family_id: family_id.clone(),
-            current_refresh_hash: Self::sha256_hex(pair.refresh_token().as_bytes()),
-            session_id: session_id.clone(),
-            realm_id: realm_id.clone(),
-            revoked: false,
-            created_at: now,
-            expires_at: crate::core::Timestamp::from_micros(
-                now.as_micros() + effective_token_cfg.refresh_token_ttl_secs * 1_000_000,
-            ),
-            client_id: ctx.client_id.clone(),
-            resources: ctx.resource.iter().cloned().collect(),
-            amr_values: Vec::new(),
-            bound_jkt: ctx.dpop_jkt.clone(),
-            scope_narrowed: resolved.scope_narrowed,
-        };
-        let family_bytes =
-            serde_json::to_vec(&family).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        self.storage
-            .put(
-                realm_id,
-                &keys::encode_grant_family(&family_id),
-                &family_bytes,
-            )
-            .map_err(Self::storage_err)?;
-        let sfam_key = keys::encode_session_grant_family(session_id, &family_id);
-        self.storage
-            .put(realm_id, &sfam_key, &[])
-            .map_err(Self::storage_err)?;
+        self.store_issued_grant_family(
+            realm_id,
+            session_id,
+            ctx,
+            &family_id,
+            pair.refresh_token(),
+            now,
+            effective_token_cfg.refresh_token_ttl_secs,
+            resolved.scope_narrowed,
+        )?;
 
         Ok(pair)
     }
@@ -584,5 +459,193 @@ impl TokenEngine for EmbeddedIdentityEngine {
 
     fn unblock_dpop_jkt(&self, realm_id: &RealmId, jkt: &str) -> Result<(), IdentityError> {
         self.remove_blocked_dpop_jkt(realm_id, jkt)
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    fn issuance_scopes(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        ctx: &TokenIssuanceContext,
+    ) -> Result<(Option<OAuthClient>, crate::rbac::ResolvedPermissions), IdentityError> {
+        let resolved_client = if let Some(ref cid) = ctx.client_id {
+            Some(
+                self.get_client(realm_id, cid)?
+                    .ok_or(IdentityError::InvalidClient)?,
+            )
+        } else {
+            None
+        };
+        let rbac_org = self.active_org_context(
+            realm_id,
+            ctx.oid
+                .as_deref()
+                .and_then(|oid| oid.parse::<crate::core::OrganizationId>().ok()),
+        );
+        let grant_scopes: Vec<String> = ctx.granted_scopes.iter().cloned().collect();
+        let resolved = self.grant_scopes(
+            realm_id,
+            &scope_grant::ScopeGrant {
+                user_id: Some(user_id),
+                client: resolved_client.as_ref(),
+                requested: &grant_scopes,
+                resource: ctx.resource.as_ref(),
+                org_id: rbac_org.as_ref(),
+                mode: crate::rbac::ScopeMode::Request,
+                narrowed: false,
+                issuing: true,
+            },
+        )?;
+        Ok((resolved_client, resolved))
+    }
+
+    fn issuance_org_slug(
+        &self,
+        realm_id: &RealmId,
+        oid_ref: Option<&str>,
+    ) -> Result<Option<String>, IdentityError> {
+        Ok(if let Some(oid_str) = oid_ref {
+            match oid_str.parse::<crate::core::OrganizationId>() {
+                Ok(org_id) => match self.get_organization(realm_id, &org_id) {
+                    Ok(Some(org)) if org.status() != OrganizationStatus::Active => {
+                        return Err(IdentityError::OrganizationSuspended);
+                    }
+                    Ok(Some(org)) => Some(org.slug().to_string()),
+                    Ok(None) => {
+                        tracing::warn!(
+                            oid = oid_str,
+                            "org not found during token issuance; org_groups omitted"
+                        );
+                        None
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            oid = oid_str,
+                            error = %e,
+                            "org lookup failed during token issuance; org_groups omitted"
+                        );
+                        None
+                    }
+                },
+                Err(_) => {
+                    tracing::warn!(
+                        oid = oid_str,
+                        "oid is not a valid OrganizationId; org_groups omitted"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        })
+    }
+
+    fn issuance_custom_claims(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        session_id: &SessionId,
+        ctx: &TokenIssuanceContext,
+        scope_str: &str,
+        (roles, groups, permissions): (&[String], &[String], &[String]),
+        custom: CustomClaims,
+    ) -> Result<CustomClaims, IdentityError> {
+        let client_id_str = ctx
+            .client_id
+            .as_ref()
+            .map(crate::identity::tokens::issued_client_id)
+            .unwrap_or_default();
+        let extra_claims = self.fire_pre_token_webhook(
+            realm_id,
+            &user_id.to_string(),
+            &client_id_str,
+            "password",
+            if scope_str.is_empty() {
+                None
+            } else {
+                Some(scope_str)
+            },
+            Some(&session_id.as_uuid().to_string()),
+            roles,
+            groups,
+            permissions,
+            &custom,
+        )?;
+        let mut custom =
+            crate::identity::pre_token_webhook::merge_extra_claims(custom, extra_claims);
+        if let Some(ref cid) = ctx.client_id {
+            crate::identity::tokens::TokenClaims::insert_client_id(&mut custom, cid);
+        }
+        Ok(custom)
+    }
+
+    fn audit_token_issued(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        session_id: &SessionId,
+        session: &Session,
+    ) -> Result<(), IdentityError> {
+        let token_audit_ctx = AuditContext {
+            actor: Actor::User(user_id.clone()),
+            metadata: Some(AuditMetadata::of(&audit_metadata::ClientOrigin {
+                ip: session.ip_address(),
+                ua: session.user_agent_raw(),
+            })),
+        };
+        self.record_audit(
+            realm_id,
+            Some(&token_audit_ctx),
+            AuditAction::TokenIssued,
+            "token",
+            &session_id.as_uuid().to_string(),
+        )?;
+        Ok(())
+    }
+
+    fn store_issued_grant_family(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+        ctx: &TokenIssuanceContext,
+        family_id: &str,
+        refresh_token: &str,
+        now: crate::core::Timestamp,
+        refresh_ttl_secs: i64,
+        scope_narrowed: bool,
+    ) -> Result<(), IdentityError> {
+        let family = crate::identity::oidc::StoredGrantFamily {
+            family_id: family_id.to_string(),
+            current_refresh_hash: Self::sha256_hex(refresh_token.as_bytes()),
+            session_id: session_id.clone(),
+            realm_id: realm_id.clone(),
+            revoked: false,
+            created_at: now,
+            expires_at: crate::core::Timestamp::from_micros(
+                now.as_micros() + refresh_ttl_secs * 1_000_000,
+            ),
+            client_id: ctx.client_id.clone(),
+            resources: ctx.resource.iter().cloned().collect(),
+            amr_values: Vec::new(),
+            bound_jkt: ctx.dpop_jkt.clone(),
+            scope_narrowed,
+        };
+        let family_bytes =
+            serde_json::to_vec(&family).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        self.storage
+            .put(
+                realm_id,
+                &keys::encode_grant_family(family_id),
+                &family_bytes,
+            )
+            .map_err(Self::storage_err)?;
+        let sfam_key = keys::encode_session_grant_family(session_id, family_id);
+        self.storage
+            .put(realm_id, &sfam_key, &[])
+            .map_err(Self::storage_err)?;
+        Ok(())
     }
 }

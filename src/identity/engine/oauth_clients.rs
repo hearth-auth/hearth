@@ -14,55 +14,17 @@ use crate::identity::validation;
 use super::EmbeddedIdentityEngine;
 use super::CLOCK_SKEW_SECS;
 
-#[allow(clippy::too_many_lines)]
 impl EmbeddedIdentityEngine {
     pub(super) fn store_new_client(
         &self,
         realm_id: &RealmId,
         request: &RegisterClientRequest,
     ) -> Result<OAuthClient, IdentityError> {
-        if keys::is_system_realm(realm_id) {
-            return Err(IdentityError::SystemRealmProtected {
-                operation: "register_client",
-            });
-        }
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            if let Some(quotas) = &realm.config().quotas {
-                if let Some(max) = quotas.max_clients {
-                    let prefix = keys::oauth_client_scan_prefix();
-                    self.check_resource_quota(realm_id, "clients", &prefix, max)?;
-                }
-            }
-        }
+        self.check_client_registration_allowed(realm_id)?;
         let client_name = validation::validate_client_name(&request.client_name)?;
         refuse_password_grant(&request.grant_types)?;
 
-        let has_client_credentials = request
-            .grant_types
-            .contains(&"client_credentials".to_string());
-        let has_device_code = request
-            .grant_types
-            .contains(&"urn:ietf:params:oauth:grant-type:device_code".to_string());
-        let has_jwt_bearer = request
-            .grant_types
-            .contains(&"urn:ietf:params:oauth:grant-type:jwt-bearer".to_string());
-        if request.redirect_uris.is_empty()
-            && !has_client_credentials
-            && !has_device_code
-            && !has_jwt_bearer
-        {
-            return Err(IdentityError::InvalidInput {
-                reason: "at least one redirect URI is required".to_string(),
-            });
-        }
-        for uri in &request.redirect_uris {
-            if uri.trim().is_empty() {
-                return Err(IdentityError::InvalidInput {
-                    reason: "redirect URIs must not be empty".to_string(),
-                });
-            }
-            validation::validate_redirect_uri(uri)?;
-        }
+        check_registration_redirect_uris(&request.grant_types, &request.redirect_uris)?;
 
         let client_id = ClientId::generate();
         let now = self.clock.now();
@@ -73,20 +35,7 @@ impl EmbeddedIdentityEngine {
             request.grant_types.clone()
         };
 
-        let secret_hash = match (&request.client_secret, &request.generated_client_secret) {
-            (Some(_), Some(_)) => {
-                return Err(IdentityError::InvalidInput {
-                    reason: "client_secret and generated_client_secret are mutually exclusive"
-                        .to_string(),
-                });
-            }
-            (Some(secret), None) => Some(credentials::hash_raw_secret(
-                secret.as_bytes(),
-                &self.config.credential,
-            )?),
-            (None, Some(generated)) => Some(credentials::hash_generated_client_secret(generated)),
-            (None, None) => None,
-        };
+        let secret_hash = self.registered_client_secret_hash(request)?;
         let mut client = if let Some(secret_hash) = secret_hash {
             OAuthClient::new_confidential(
                 client_id.clone(),
@@ -107,6 +56,72 @@ impl EmbeddedIdentityEngine {
             c
         };
 
+        self.apply_registered_client_settings(realm_id, &mut client, request)?;
+
+        let client_bytes =
+            serde_json::to_vec(&client).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        let key = keys::encode_oauth_client(&client_id);
+        self.storage
+            .put(realm_id, &key, &client_bytes)
+            .map_err(Self::storage_err)?;
+
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::ClientRegistered,
+            "client",
+            &client_id.as_uuid().to_string(),
+        )?;
+
+        Ok(client)
+    }
+
+    fn check_client_registration_allowed(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+        if keys::is_system_realm(realm_id) {
+            return Err(IdentityError::SystemRealmProtected {
+                operation: "register_client",
+            });
+        }
+        if let Ok(Some(realm)) = self.get_realm(realm_id) {
+            if let Some(quotas) = &realm.config().quotas {
+                if let Some(max) = quotas.max_clients {
+                    let prefix = keys::oauth_client_scan_prefix();
+                    self.check_resource_quota(realm_id, "clients", &prefix, max)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn registered_client_secret_hash(
+        &self,
+        request: &RegisterClientRequest,
+    ) -> Result<Option<String>, IdentityError> {
+        let secret_hash = match (&request.client_secret, &request.generated_client_secret) {
+            (Some(_), Some(_)) => {
+                return Err(IdentityError::InvalidInput {
+                    reason: "client_secret and generated_client_secret are mutually exclusive"
+                        .to_string(),
+                });
+            }
+            (Some(secret), None) => Some(credentials::hash_raw_secret(
+                secret.as_bytes(),
+                &self.config.credential,
+            )?),
+            (None, Some(generated)) => Some(credentials::hash_generated_client_secret(generated)),
+            (None, None) => None,
+        };
+        Ok(secret_hash)
+    }
+
+    fn apply_registered_client_settings(
+        &self,
+        realm_id: &RealmId,
+        client: &mut OAuthClient,
+        request: &RegisterClientRequest,
+    ) -> Result<(), IdentityError> {
         client.set_require_consent(
             request.trust_level == crate::identity::ClientTrustLevel::ThirdParty,
         );
@@ -134,31 +149,13 @@ impl EmbeddedIdentityEngine {
             client.set_cors_origins(request.cors_origins.clone());
         }
         client.set_require_pkce(request.require_pkce);
-        Self::check_require_pkce(&client)?;
+        Self::check_require_pkce(client)?;
 
         client.set_id_token_signed_response_alg(self.resolve_client_id_token_alg(
             realm_id,
             request.id_token_signed_response_alg.as_deref(),
         )?);
-
-        let client_bytes =
-            serde_json::to_vec(&client).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        let key = keys::encode_oauth_client(&client_id);
-        self.storage
-            .put(realm_id, &key, &client_bytes)
-            .map_err(Self::storage_err)?;
-
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::ClientRegistered,
-            "client",
-            &client_id.as_uuid().to_string(),
-        )?;
-
-        Ok(client)
+        Ok(())
     }
 
     fn verify_client_assertion_signature(
@@ -317,6 +314,48 @@ impl EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
+        Self::apply_client_identity_update(&mut client, request)?;
+        Self::apply_client_logout_update(&mut client, request)?;
+        let archiving = request
+            .status
+            .is_some_and(|s| s != ApplicationStatus::Active)
+            && client.status() == ApplicationStatus::Active;
+        if let Some(status) = request.status {
+            client.set_status(status);
+        }
+        Self::apply_client_credential_update(&mut client, request)?;
+        if let Some(alg) = request.id_token_signed_response_alg.as_deref() {
+            client.set_id_token_signed_response_alg(
+                self.resolve_client_id_token_alg(realm_id, Some(alg))?,
+            );
+        }
+
+        let updated_bytes =
+            serde_json::to_vec(&client).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        self.storage
+            .put(realm_id, &key, &updated_bytes)
+            .map_err(Self::storage_err)?;
+        if archiving {
+            self.revoke_client_grants(realm_id, client_id)?;
+        }
+
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::ClientUpdated,
+            "client",
+            &client_id.as_uuid().to_string(),
+        )?;
+
+        Ok(client)
+    }
+
+    fn apply_client_identity_update(
+        client: &mut OAuthClient,
+        request: &crate::identity::oidc::UpdateClientRequest,
+    ) -> Result<(), IdentityError> {
         if let Some(name) = &request.client_name {
             let trimmed = name.trim();
             if trimmed.is_empty() {
@@ -371,6 +410,13 @@ impl EmbeddedIdentityEngine {
         if let Some(consent_spans_orgs) = request.consent_spans_orgs {
             client.set_consent_spans_orgs(consent_spans_orgs);
         }
+        Ok(())
+    }
+
+    fn apply_client_logout_update(
+        client: &mut OAuthClient,
+        request: &crate::identity::oidc::UpdateClientRequest,
+    ) -> Result<(), IdentityError> {
         if let Some(uri) = &request.backchannel_logout_uri {
             if let Some(value) = uri {
                 validation::validate_logout_uri("backchannel_logout_uri", value, false)?;
@@ -386,13 +432,13 @@ impl EmbeddedIdentityEngine {
         if let Some(uris) = &request.post_logout_redirect_uris {
             client.set_post_logout_redirect_uris(uris.clone());
         }
-        let archiving = request
-            .status
-            .is_some_and(|s| s != ApplicationStatus::Active)
-            && client.status() == ApplicationStatus::Active;
-        if let Some(status) = request.status {
-            client.set_status(status);
-        }
+        Ok(())
+    }
+
+    fn apply_client_credential_update(
+        client: &mut OAuthClient,
+        request: &crate::identity::oidc::UpdateClientRequest,
+    ) -> Result<(), IdentityError> {
         if let Some(pk) = &request.assertion_public_key {
             if let Some(key_str) = pk {
                 Self::check_assertion_public_key(key_str)?;
@@ -420,33 +466,8 @@ impl EmbeddedIdentityEngine {
         if let Some(require_pkce) = request.require_pkce {
             client.set_require_pkce(require_pkce);
         }
-        Self::check_require_pkce(&client)?;
-        if let Some(alg) = request.id_token_signed_response_alg.as_deref() {
-            client.set_id_token_signed_response_alg(
-                self.resolve_client_id_token_alg(realm_id, Some(alg))?,
-            );
-        }
-
-        let updated_bytes =
-            serde_json::to_vec(&client).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        self.storage
-            .put(realm_id, &key, &updated_bytes)
-            .map_err(Self::storage_err)?;
-        if archiving {
-            self.revoke_client_grants(realm_id, client_id)?;
-        }
-
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::ClientUpdated,
-            "client",
-            &client_id.as_uuid().to_string(),
-        )?;
-
-        Ok(client)
+        Self::check_require_pkce(client)?;
+        Ok(())
     }
 
     pub(super) fn remove_client(
@@ -794,4 +815,29 @@ impl ClientEngine for EmbeddedIdentityEngine {
 
         self.remove_client(realm_id, client_id)
     }
+}
+
+pub(super) fn check_registration_redirect_uris(
+    grant_types: &[String],
+    redirect_uris: &[String],
+) -> Result<(), IdentityError> {
+    let has_client_credentials = grant_types.contains(&"client_credentials".to_string());
+    let has_device_code =
+        grant_types.contains(&"urn:ietf:params:oauth:grant-type:device_code".to_string());
+    let has_jwt_bearer =
+        grant_types.contains(&"urn:ietf:params:oauth:grant-type:jwt-bearer".to_string());
+    if redirect_uris.is_empty() && !has_client_credentials && !has_device_code && !has_jwt_bearer {
+        return Err(IdentityError::InvalidInput {
+            reason: "at least one redirect URI is required".to_string(),
+        });
+    }
+    for uri in redirect_uris {
+        if uri.trim().is_empty() {
+            return Err(IdentityError::InvalidInput {
+                reason: "redirect URIs must not be empty".to_string(),
+            });
+        }
+        validation::validate_redirect_uri(uri)?;
+    }
+    Ok(())
 }
