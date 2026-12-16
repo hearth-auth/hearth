@@ -235,8 +235,9 @@ incompatible, startup MUST fail with a clear error directing the operator to re-
 - **Blast radius (as implemented):** the key-encryption key is **not** per realm. `KeyRegistry`
   is a realm-keyed map, but the storage engine only ever provisions and uses the **system
   realm's** KEK (`RealmId::nil()`) to wrap every WAL-segment and SST data-encryption key
-  (`src/storage/engine.rs` — `ensure_kek_for_realm(&system_realm)` at open, and
-  `get_kek_for_realm(&self.system_realm)` on the flush and both compaction paths). Recovering
+  (`src/storage/engine/open.rs` — `ensure_kek_for_realm(&system_realm)` at open, and
+  `get_kek_for_realm(&self.system_realm)` on the flush in `src/storage/engine.rs` and on both
+  compaction paths in `src/storage/engine/compaction.rs`). Recovering
   that one KEK unwraps every realm's on-disk data. Operators MUST size key-compromise blast
   radius against a single KEK, not against one KEK per tenant. Per-realm KEK provisioning is a
   future change; it is not shipped.
