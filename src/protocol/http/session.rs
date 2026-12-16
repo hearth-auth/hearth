@@ -35,7 +35,6 @@ struct EndSessionParams {
     state: Option<String>,
 }
 
-#[allow(clippy::too_many_lines)]
 async fn realm_end_session(
     State(state): State<Arc<AppState>>,
     Path(realm_name): Path<String>,
@@ -69,7 +68,6 @@ async fn realm_end_session(
     resp
 }
 
-#[allow(clippy::too_many_lines)]
 async fn end_session(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

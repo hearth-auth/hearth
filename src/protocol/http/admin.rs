@@ -1,5 +1,3 @@
-#![allow(clippy::too_many_lines)]
-
 use std::sync::Arc;
 
 use axum::extract::DefaultBodyLimit;
@@ -92,8 +90,16 @@ mod users;
 mod webhooks;
 
 pub(super) fn admin_api_routes() -> axum::Router<Arc<AppState>> {
-    use axum::routing::{delete, get, patch, post};
-    axum::Router::new()
+    let router = user_and_realm_routes(axum::Router::new());
+    let router = client_audit_role_and_org_routes(router);
+    let router = role_group_and_webhook_routes(router);
+    let router = backup_config_and_session_routes(router);
+    cluster_routes(router)
+}
+
+fn user_and_realm_routes(router: axum::Router<Arc<AppState>>) -> axum::Router<Arc<AppState>> {
+    use axum::routing::{get, post};
+    router
         .route("/users", get(admin_list_users).post(admin_create_user))
         .route("/users/bulk", post(admin_bulk_users))
         .route("/users/import", post(admin_import_users))
@@ -135,6 +141,13 @@ pub(super) fn admin_api_routes() -> axum::Router<Arc<AppState>> {
                 .put(admin_put_realm_email_template)
                 .delete(admin_delete_realm_email_template),
         )
+}
+
+fn client_audit_role_and_org_routes(
+    router: axum::Router<Arc<AppState>>,
+) -> axum::Router<Arc<AppState>> {
+    use axum::routing::{delete, get, post};
+    router
         .route(
             "/applications",
             get(admin_list_clients).post(admin_register_client),
@@ -197,6 +210,13 @@ pub(super) fn admin_api_routes() -> axum::Router<Arc<AppState>> {
             "/organizations/{id}/members/{user_id}/roles/{role_name}",
             delete(orgs::admin_remove_additional_role),
         )
+}
+
+fn role_group_and_webhook_routes(
+    router: axum::Router<Arc<AppState>>,
+) -> axum::Router<Arc<AppState>> {
+    use axum::routing::{delete, get};
+    router
         .route(
             "/roles/{id}",
             get(admin_get_role)
@@ -237,6 +257,13 @@ pub(super) fn admin_api_routes() -> axum::Router<Arc<AppState>> {
             "/webhooks/{id}/deliveries",
             get(admin_list_webhook_deliveries),
         )
+}
+
+fn backup_config_and_session_routes(
+    router: axum::Router<Arc<AppState>>,
+) -> axum::Router<Arc<AppState>> {
+    use axum::routing::{delete, get, patch, post};
+    router
         .route("/backup", post(admin_backup_create))
         .route(
             "/backup/restore",
@@ -263,6 +290,11 @@ pub(super) fn admin_api_routes() -> axum::Router<Arc<AppState>> {
         .route("/sessions/{id}", delete(admin_revoke_session))
         .route("/users/{id}/sessions", get(admin_list_user_sessions))
         .route("/realms/{realm_id}/sv-bump-all", post(admin_sv_bump_all))
+}
+
+fn cluster_routes(router: axum::Router<Arc<AppState>>) -> axum::Router<Arc<AppState>> {
+    use axum::routing::{delete, get, post};
+    router
         .route(
             "/cluster/bootstrap",
             post(crate::protocol::cluster_admin::admin_cluster_bootstrap),
@@ -293,7 +325,6 @@ pub(super) fn admin_api_routes() -> axum::Router<Arc<AppState>> {
             post(crate::protocol::cluster_admin::admin_cluster_replace_member),
         )
 }
-
 #[cfg(feature = "dev-endpoints")]
 fn bootstrap_quickstart(headers: &HeaderMap, access_token: &str, realm_id: &str) -> String {
     let host = headers
@@ -313,7 +344,6 @@ curl -fsS -X POST http://{host}/clients \
     )
 }
 
-#[allow(clippy::too_many_lines)]
 #[cfg(feature = "dev-endpoints")]
 pub(super) async fn admin_bootstrap(
     State(state): State<Arc<AppState>>,
@@ -330,137 +360,174 @@ pub(super) async fn admin_bootstrap(
     let realm = match crate::protocol::dev_accounts::create_dev_realm(&state.identity).await {
         Ok(t) => t,
         Err(crate::identity::IdentityError::DuplicateRealmName) => {
-            let bearer = match super::auth::extract_bearer_token(&headers) {
-                Ok(t) => t,
-                Err(e) => return e.into_response(),
-            };
-            let existing = match state
-                .identity
-                .get_realm_by_name(crate::protocol::dev_accounts::DEV_REALM_NAME)
-                .await
-            {
-                Ok(Some(r)) => r,
-                Ok(None) => {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({"error": "dev-realm missing after duplicate signal"})),
-                    )
-                        .into_response();
-                }
-                Err(e) => return identity_error_to_response(&e).into_response(),
-            };
-            let rid = existing.id().clone();
+            return rebootstrap_existing_dev_realm(&state, &headers).await;
+        }
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
 
-            let Ok(claims) = state.identity.validate_token(&rid, &bearer) else {
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    Json(serde_json::json!({"error": "invalid or expired token"})),
-                )
-                    .into_response();
-            };
-            let proof = claims
-                .sid
-                .parse::<crate::core::SessionId>()
-                .ok()
-                .and_then(|sid| state.identity.get_session(&rid, &sid).ok().flatten())
-                .map_or(crate::identity::MfaProof::None, |s| s.mfa_proof());
-            let mut totp_secret = String::new();
+    bootstrap_new_dev_realm(&state, &headers, realm.id().clone()).await
+}
 
-            if existing.status() != crate::identity::RealmStatus::Active {
-                if let Err(e) = state
-                    .identity
-                    .update_realm(
-                        &rid,
-                        &crate::identity::UpdateRealmRequest {
-                            status: Some(crate::identity::RealmStatus::Active),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                {
-                    return identity_error_to_response(&e).into_response();
-                }
-            }
-
-            let admin = match state
-                .identity
-                .get_user_by_email(&rid, crate::protocol::dev_accounts::DEV_REALM_ADMIN_EMAIL)
-            {
-                Ok(Some(u)) => u,
-                Ok(None) => {
-                    let (new_uid, secret) =
-                        match crate::protocol::dev_accounts::provision_dev_realm_admin(
-                            &state.identity,
-                            state.rbac.as_ref(),
-                            &rid,
-                            state.clock.now(),
-                        )
-                        .await
-                        {
-                            Ok(created) => created,
-                            Err(e) => return identity_error_to_response(&e).into_response(),
-                        };
-                    totp_secret = secret;
-                    match state.identity.get_user(&rid, &new_uid) {
-                        Ok(Some(u)) => u,
-                        Ok(None) => {
-                            return identity_error_to_response(
-                                &crate::identity::IdentityError::UserNotFound,
-                            )
-                            .into_response()
-                        }
-                        Err(e) => return identity_error_to_response(&e).into_response(),
-                    }
-                }
-                Err(e) => return identity_error_to_response(&e).into_response(),
-            };
-            let uid = admin.id().clone();
-            let session = match state
-                .identity
-                .create_session(&rid, &uid, &dev_session_context(proof))
-                .await
-            {
-                Ok(s) => s,
-                Err(e) => return identity_error_to_response(&e).into_response(),
-            };
-            let tokens = match state.identity.issue_tokens(&rid, &uid, session.id()).await {
-                Ok(t) => t,
-                Err(e) => return identity_error_to_response(&e).into_response(),
-            };
-            let rid_str = rid.as_uuid().to_string();
-            let at_str = tokens.access_token().to_string();
-            let qs = bootstrap_quickstart(&headers, &at_str, &rid_str);
-            let admin_totp_secret = dev_seed_system_admin(&state)
-                .await
-                .map(|(_, secret)| secret)
-                .unwrap_or_default();
-            let system_access_token = dev_system_admin_token(&state, proof)
-                .await
-                .unwrap_or_default();
+#[cfg(feature = "dev-endpoints")]
+async fn rebootstrap_existing_dev_realm(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> axum::response::Response {
+    let bearer = match super::auth::extract_bearer_token(headers) {
+        Ok(t) => t,
+        Err(e) => return e.into_response(),
+    };
+    let existing = match state
+        .identity
+        .get_realm_by_name(crate::protocol::dev_accounts::DEV_REALM_NAME)
+        .await
+    {
+        Ok(Some(r)) => r,
+        Ok(None) => {
             return (
-                StatusCode::OK,
-                Json(pb::BootstrapResponse {
-                    realm_id: rid_str,
-                    user_id: uid.as_uuid().to_string(),
-                    access_token: at_str,
-                    refresh_token: tokens.refresh_token().to_string(),
-                    quickstart: qs,
-                    admin_password: String::new(),
-                    system_access_token,
-                    system_realm_id: crate::identity::keys::system_realm_id()
-                        .as_uuid()
-                        .to_string(),
-                    totp_secret,
-                    admin_totp_secret,
-                }),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": "dev-realm missing after duplicate signal"})),
             )
                 .into_response();
         }
         Err(e) => return identity_error_to_response(&e).into_response(),
     };
+    let rid = existing.id().clone();
 
-    let realm_id = realm.id().clone();
+    let Ok(claims) = state.identity.validate_token(&rid, &bearer) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "invalid or expired token"})),
+        )
+            .into_response();
+    };
+    let proof = claims
+        .sid
+        .parse::<crate::core::SessionId>()
+        .ok()
+        .and_then(|sid| state.identity.get_session(&rid, &sid).ok().flatten())
+        .map_or(crate::identity::MfaProof::None, |s| s.mfa_proof());
 
+    if existing.status() != crate::identity::RealmStatus::Active {
+        if let Err(e) = state
+            .identity
+            .update_realm(
+                &rid,
+                &crate::identity::UpdateRealmRequest {
+                    status: Some(crate::identity::RealmStatus::Active),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
+            return identity_error_to_response(&e).into_response();
+        }
+    }
+
+    let (uid, totp_secret) = match existing_dev_realm_admin(state, &rid).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    rebootstrap_response(state, headers, &rid, &uid, totp_secret, proof).await
+}
+
+#[cfg(feature = "dev-endpoints")]
+async fn rebootstrap_response(
+    state: &AppState,
+    headers: &HeaderMap,
+    rid: &crate::core::RealmId,
+    uid: &crate::core::UserId,
+    totp_secret: String,
+    proof: crate::identity::MfaProof,
+) -> axum::response::Response {
+    let session = match state
+        .identity
+        .create_session(rid, uid, &dev_session_context(proof))
+        .await
+    {
+        Ok(s) => s,
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
+    let tokens = match state.identity.issue_tokens(rid, uid, session.id()).await {
+        Ok(t) => t,
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
+    let rid_str = rid.as_uuid().to_string();
+    let at_str = tokens.access_token().to_string();
+    let qs = bootstrap_quickstart(headers, &at_str, &rid_str);
+    let admin_totp_secret = dev_seed_system_admin(state)
+        .await
+        .map(|(_, secret)| secret)
+        .unwrap_or_default();
+    let system_access_token = dev_system_admin_token(state, proof)
+        .await
+        .unwrap_or_default();
+    (
+        StatusCode::OK,
+        Json(pb::BootstrapResponse {
+            realm_id: rid_str,
+            user_id: uid.as_uuid().to_string(),
+            access_token: at_str,
+            refresh_token: tokens.refresh_token().to_string(),
+            quickstart: qs,
+            admin_password: String::new(),
+            system_access_token,
+            system_realm_id: crate::identity::keys::system_realm_id()
+                .as_uuid()
+                .to_string(),
+            totp_secret,
+            admin_totp_secret,
+        }),
+    )
+        .into_response()
+}
+
+#[cfg(feature = "dev-endpoints")]
+async fn existing_dev_realm_admin(
+    state: &AppState,
+    rid: &crate::core::RealmId,
+) -> Result<(crate::core::UserId, String), axum::response::Response> {
+    let mut totp_secret = String::new();
+    let admin = match state
+        .identity
+        .get_user_by_email(rid, crate::protocol::dev_accounts::DEV_REALM_ADMIN_EMAIL)
+    {
+        Ok(Some(u)) => u,
+        Ok(None) => {
+            let (new_uid, secret) = match crate::protocol::dev_accounts::provision_dev_realm_admin(
+                &state.identity,
+                state.rbac.as_ref(),
+                rid,
+                state.clock.now(),
+            )
+            .await
+            {
+                Ok(created) => created,
+                Err(e) => return Err(identity_error_to_response(&e).into_response()),
+            };
+            totp_secret = secret;
+            match state.identity.get_user(rid, &new_uid) {
+                Ok(Some(u)) => u,
+                Ok(None) => {
+                    return Err(identity_error_to_response(
+                        &crate::identity::IdentityError::UserNotFound,
+                    )
+                    .into_response())
+                }
+                Err(e) => return Err(identity_error_to_response(&e).into_response()),
+            }
+        }
+        Err(e) => return Err(identity_error_to_response(&e).into_response()),
+    };
+    Ok((admin.id().clone(), totp_secret))
+}
+
+#[cfg(feature = "dev-endpoints")]
+async fn bootstrap_new_dev_realm(
+    state: &AppState,
+    headers: &HeaderMap,
+    realm_id: crate::core::RealmId,
+) -> axum::response::Response {
     let (user_id, totp_secret) = match crate::protocol::dev_accounts::provision_dev_realm_admin(
         &state.identity,
         state.rbac.as_ref(),
@@ -494,11 +561,11 @@ pub(super) async fn admin_bootstrap(
 
     let realm_id_str = realm_id.as_uuid().to_string();
     let access_token_str = tokens.access_token().to_string();
-    let quickstart = bootstrap_quickstart(&headers, &access_token_str, &realm_id_str);
+    let quickstart = bootstrap_quickstart(headers, &access_token_str, &realm_id_str);
 
     let (admin_password, admin_totp_secret) =
-        dev_seed_system_admin(&state).await.unwrap_or_default();
-    let system_access_token = dev_system_admin_token(&state, proof)
+        dev_seed_system_admin(state).await.unwrap_or_default();
+    let system_access_token = dev_system_admin_token(state, proof)
         .await
         .unwrap_or_default();
     (

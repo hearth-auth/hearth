@@ -1,5 +1,3 @@
-#![allow(clippy::too_many_lines)]
-
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -10,11 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::audit::CreateAuditEvent;
 use crate::core::{ClientId, FormSecret, RealmId, UserId};
-use crate::identity::JwtBearerRequest;
 use crate::protocol::client_info::{extract_client_ip, PeerAddr};
-use crate::protocol::convert::oauth::{
-    proto_authorize_to_domain, proto_client_creds_to_domain, proto_token_exchange_to_domain,
-};
+use crate::protocol::convert::oauth::proto_authorize_to_domain;
 use crate::protocol::proto::identity::v1 as pb;
 
 use super::{
@@ -22,6 +17,10 @@ use super::{
     extract_realm_id, identity_error_response, identity_error_to_response, kdf_shed_json_response,
     proto_to_rest_json, resolve_realm_by_name, validate_user_token_with_dpop, AppState,
 };
+
+mod token_grants;
+
+use token_grants::{realm_token_exchange, token_exchange};
 
 async fn allow_any_origin(mut response: Response) -> Response {
     response.headers_mut().insert(
@@ -1527,6 +1526,82 @@ async fn require_dcr_initial_access(
         .into_response())
 }
 
+async fn authorize_dynamic_registration(
+    state: &AppState,
+    realm_id: &RealmId,
+    method: &axum::http::Method,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
+    let realm = match state.identity.get_realm(realm_id).await {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": "realm not found"})),
+            )
+                .into_response());
+        }
+        Err(e) => return Err(identity_error_to_response(&e).into_response()),
+    };
+
+    let dcr_policy = realm.config().dcr_policy.clone().unwrap_or_default();
+
+    match dcr_policy {
+        crate::identity::DcrPolicy::Disabled => {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({"error": "dynamic client registration is disabled for this realm"})),
+            )
+                .into_response());
+        }
+        crate::identity::DcrPolicy::Open => {
+            tracing::warn!(
+                realm_id = %realm_id.as_uuid(),
+                "Open DCR policy allows unauthenticated client registration; \
+                 consider switching to `authenticated` mode"
+            );
+        }
+        crate::identity::DcrPolicy::Authenticated => {
+            let token = match extract_bearer_token(headers) {
+                Ok(t) => t,
+                Err((status, body)) => return Err((status, body).into_response()),
+            };
+            let htu = match super::auth::issuer(&state.identity).await {
+                Ok(issuer) => format!("{issuer}{}", uri.path()),
+                Err(response) => return Err(response),
+            };
+            let claims = match validate_user_token_with_dpop(
+                headers,
+                state,
+                realm_id,
+                &token,
+                method.as_str(),
+                &htu,
+            )
+            .await
+            {
+                Ok(claims) => claims,
+                Err(unavailable) if unavailable.0 == StatusCode::SERVICE_UNAVAILABLE => {
+                    return Err(unavailable.into_response());
+                }
+                Err(_) => {
+                    return Err((
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({
+                            "error": "unauthorized",
+                            "error_description": "a valid bearer token is required to register clients in this realm"
+                        })),
+                    )
+                        .into_response());
+                }
+            };
+            require_dcr_initial_access(state, realm_id, &claims).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn register_client_dynamic(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
@@ -1539,73 +1614,10 @@ async fn register_client_dynamic(
         Err(e) => return e.into_response(),
     };
 
-    let realm = match state.identity.get_realm(&realm_id).await {
-        Ok(Some(r)) => r,
-        Ok(None) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({"error": "realm not found"})),
-            )
-                .into_response();
-        }
-        Err(e) => return identity_error_to_response(&e).into_response(),
-    };
-
-    let dcr_policy = realm.config().dcr_policy.clone().unwrap_or_default();
-
-    match dcr_policy {
-        crate::identity::DcrPolicy::Disabled => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({"error": "dynamic client registration is disabled for this realm"})),
-            )
-                .into_response();
-        }
-        crate::identity::DcrPolicy::Open => {
-            tracing::warn!(
-                realm_id = %realm_id.as_uuid(),
-                "Open DCR policy allows unauthenticated client registration; \
-                 consider switching to `authenticated` mode"
-            );
-        }
-        crate::identity::DcrPolicy::Authenticated => {
-            let token = match extract_bearer_token(&headers) {
-                Ok(t) => t,
-                Err((status, body)) => return (status, body).into_response(),
-            };
-            let htu = match super::auth::issuer(&state.identity).await {
-                Ok(issuer) => format!("{issuer}{}", uri.path()),
-                Err(response) => return response,
-            };
-            let claims = match validate_user_token_with_dpop(
-                &headers,
-                &state,
-                &realm_id,
-                &token,
-                method.as_str(),
-                &htu,
-            )
-            .await
-            {
-                Ok(claims) => claims,
-                Err(unavailable) if unavailable.0 == StatusCode::SERVICE_UNAVAILABLE => {
-                    return unavailable.into_response();
-                }
-                Err(_) => {
-                    return (
-                        StatusCode::UNAUTHORIZED,
-                        Json(serde_json::json!({
-                            "error": "unauthorized",
-                            "error_description": "a valid bearer token is required to register clients in this realm"
-                        })),
-                    )
-                        .into_response();
-                }
-            };
-            if let Err(resp) = require_dcr_initial_access(&state, &realm_id, &claims).await {
-                return resp;
-            }
-        }
+    if let Err(resp) =
+        authorize_dynamic_registration(&state, &realm_id, &method, &uri, &headers).await
+    {
+        return resp;
     }
 
     let (body, extras) = match split_registration_body(body) {
@@ -2132,544 +2144,6 @@ async fn par_handler(
     }
 }
 
-async fn token_exchange(
-    State(state): State<Arc<AppState>>,
-    PeerAddr(peer_addr): PeerAddr,
-    headers: HeaderMap,
-    JsonOrForm(mut body): JsonOrForm<HttpTokenRequest>,
-) -> Response {
-    backfill_client_id(
-        &headers,
-        &mut body.client_id,
-        body.client_assertion_type.as_deref(),
-        body.client_assertion.as_deref(),
-    );
-
-    let maybe_client_id = body.client_id.parse::<uuid::Uuid>().ok().map(ClientId::new);
-    let maybe_realm_id = extract_realm_id(&headers).ok();
-
-    let mut resp = token_exchange_impl(Arc::clone(&state), headers.clone(), body, peer_addr).await;
-
-    if let (Some(ref realm_id), Some(ref client_id)) = (&maybe_realm_id, &maybe_client_id) {
-        apply_cors_to_response(&mut resp, &state, realm_id, client_id, &headers).await;
-    }
-
-    let now_secs = state.clock.now().as_secs();
-    let realm_secret = match maybe_realm_id.as_ref() {
-        Some(rid) => state.identity.get_realm_dpop_nonce_secret(rid).await.ok(),
-        None => None,
-    };
-    let nonce = realm_secret
-        .map(|s| crate::identity::dpop::current_dpop_nonce(&s, now_secs))
-        .unwrap_or_else(|| state.dpop.current_nonce(now_secs));
-    if let Ok(val) = axum::http::HeaderValue::from_str(&nonce) {
-        resp.headers_mut().insert("DPoP-Nonce", val);
-    }
-
-    resp
-}
-
-#[allow(clippy::too_many_lines)]
-async fn token_exchange_impl(
-    state: Arc<AppState>,
-    headers: HeaderMap,
-    body: HttpTokenRequest,
-    peer_addr: std::net::SocketAddr,
-) -> Response {
-    let realm_id = match extract_realm_id(&headers) {
-        Ok(t) => t,
-        Err(e) => return e.into_response(),
-    };
-
-    let client_ip = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
-
-    let rate_limited = match body.client_id.parse::<uuid::Uuid>() {
-        Ok(client_uuid) => check_token_rate_limit(&state, &realm_id, &ClientId::new(client_uuid)),
-        Err(_) => check_anonymous_token_rate_limit(&state, &realm_id, &client_ip),
-    };
-    if let Err(resp) = rate_limited {
-        return resp;
-    }
-
-    let assertion_presented = match screen_presented_assertion(
-        &headers,
-        body.client_secret.as_deref(),
-        body.client_assertion_type.as_deref(),
-        body.client_assertion.as_deref(),
-    ) {
-        Ok(presented) => presented.is_some(),
-        Err(resp) => return resp,
-    };
-
-    let grant_type = body.grant_type.as_deref().unwrap_or("authorization_code");
-
-    if assertion_presented && !GRANTS_AUTHENTICATING_CLIENT.contains(&grant_type) {
-        if let Err(resp) = verify_assertion_client(
-            &state,
-            &realm_id,
-            &headers,
-            Some(body.client_id.as_str()),
-            body.client_secret.as_deref(),
-            body.client_assertion_type.as_deref(),
-            body.client_assertion.as_deref(),
-        )
-        .await
-        {
-            return resp;
-        }
-    }
-
-    let now_secs = state.clock.now().as_secs();
-    let dpop_proof: Option<(String, Option<String>)> =
-        if let Some(proof) = headers.get("DPoP").and_then(|v| v.to_str().ok()) {
-            let expected_htu = match state.identity.oidc_discovery().await {
-                Ok(discovery) => discovery.token_endpoint,
-                Err(e) => return identity_error_to_response(&e).into_response(),
-            };
-            match crate::identity::dpop::validate_dpop_proof(
-                proof,
-                "POST",
-                &expected_htu,
-                now_secs,
-                None,
-                None,
-            ) {
-                Ok(validated) => {
-                    let nonce_valid = match validated.nonce.as_deref() {
-                        None => false,
-                        Some(n) => state
-                            .identity
-                            .get_realm_dpop_nonce_secret(&realm_id)
-                            .await
-                            .ok()
-                            .map(|s| crate::identity::dpop::is_valid_dpop_nonce(&s, n, now_secs))
-                            .unwrap_or_else(|| state.dpop.is_valid_nonce(n, now_secs)),
-                    };
-                    if !nonce_valid {
-                        return token_error_to_response(
-                            &crate::identity::error::IdentityError::DPopNonceInvalid,
-                        )
-                        .into_response();
-                    }
-                    let engine_jti = if GRANTS_CHECKING_DPOP_BINDING.contains(&grant_type) {
-                        Some(validated.jti)
-                    } else {
-                        if let Err(e) = state
-                            .identity
-                            .check_and_record_dpop_jti(&realm_id, &validated.jti, now_secs)
-                            .await
-                        {
-                            return token_error_to_response(&e).into_response();
-                        }
-                        None
-                    };
-                    Some((validated.jkt, engine_jti))
-                }
-                Err(e) => return token_error_to_response(&e).into_response(),
-            }
-        } else {
-            None
-        };
-    let (dpop_jkt, dpop_jti) = dpop_proof.map_or((None, None), |(jkt, jti)| (Some(jkt), jti));
-
-    match grant_type {
-        "authorization_code" => {
-            if let Err(resp) = enforce_confidential_client_auth(
-                &state,
-                &realm_id,
-                &headers,
-                &body.client_id,
-                body.client_secret.as_deref(),
-                ClientAssertion {
-                    assertion_type: body.client_assertion_type.as_deref(),
-                    assertion: body.client_assertion.as_deref(),
-                    check: AssertionCheck::ByEngine,
-                },
-            )
-            .await
-            {
-                return resp;
-            }
-
-            let (Some(code), Some(redirect_uri)) = (body.code, body.redirect_uri) else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error": "code and redirect_uri required for authorization_code grant"})),
-                )
-                    .into_response();
-            };
-
-            let proto_req = pb::TokenExchangeRequest {
-                client_id: body.client_id,
-                code: code.expose().to_string(),
-                redirect_uri,
-                code_verifier: body.code_verifier.as_deref().map(str::to_string),
-            };
-
-            let mut request = match proto_token_exchange_to_domain(&proto_req) {
-                Ok(r) => r,
-                Err(_) => return invalid_client_response(),
-            };
-            request.resource.clone_from(&body.resource);
-            request.dpop_jkt = dpop_jkt.clone();
-            request.client_assertion_type = body.client_assertion_type;
-            request.client_assertion = body.client_assertion.as_deref().map(str::to_string);
-
-            match state
-                .identity
-                .exchange_authorization_code(&realm_id, &request)
-                .await
-            {
-                Ok(response) => {
-                    crate::metrics::metrics()
-                        .tokens_issued_total
-                        .with_label_values(&[
-                            realm_id.as_uuid().to_string().as_str(),
-                            "authorization_code",
-                        ])
-                        .inc();
-                    crate::metrics::metrics().active_sessions.inc();
-                    let mut token_resp = pb::OidcTokenResponse::from(&response);
-                    if dpop_jkt.is_some() {
-                        token_resp.token_type = "DPoP".to_string();
-                    }
-                    (StatusCode::OK, Json(proto_to_rest_json(&token_resp))).into_response()
-                }
-                Err(e) => token_error_to_response(&e).into_response(),
-            }
-        }
-        "refresh_token" => {
-            let Some(refresh_token) = body.refresh_token else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error": "refresh_token required for refresh_token grant"})),
-                )
-                    .into_response();
-            };
-
-            let authenticated_client_id = if parse_basic_auth(&headers).is_some()
-                || !body.client_id.trim().is_empty()
-                || assertion_presented
-            {
-                match verify_endpoint_client_or_assertion(
-                    &state,
-                    &realm_id,
-                    &headers,
-                    Some(body.client_id.as_str()),
-                    body.client_secret.as_deref(),
-                    body.client_assertion_type.as_deref(),
-                    body.client_assertion.as_deref(),
-                )
-                .await
-                {
-                    Ok(cid) => Some(cid),
-                    Err(resp) => return resp,
-                }
-            } else {
-                None
-            };
-
-            let refresh_bind = crate::identity::RefreshBindContext {
-                authenticated_client_id,
-                dpop_jti,
-            };
-
-            match state
-                .identity
-                .refresh_tokens_for_resource(
-                    &realm_id,
-                    &refresh_token,
-                    dpop_jkt.as_deref(),
-                    Some(&refresh_bind),
-                    body.resource.as_deref(),
-                )
-                .await
-            {
-                Ok(tokens) => {
-                    crate::metrics::metrics()
-                        .tokens_issued_total
-                        .with_label_values(&[
-                            realm_id.as_uuid().to_string().as_str(),
-                            "refresh_token",
-                        ])
-                        .inc();
-                    let resp = pb::OidcTokenResponse {
-                        access_token: tokens.access_token().to_string(),
-                        id_token: String::new(),
-                        token_type: if dpop_jkt.is_some() { "DPoP" } else { "Bearer" }.to_string(),
-                        expires_in: 900,
-                        refresh_token: tokens.refresh_token().to_string(),
-                    };
-                    (StatusCode::OK, Json(proto_to_rest_json(&resp))).into_response()
-                }
-                Err(e) => refresh_error_to_response(&e).into_response(),
-            }
-        }
-        "client_credentials" => {
-            let (cc_client_id, cc_client_secret) = match resolve_client_credentials(
-                &headers,
-                Some(body.client_id.as_str()),
-                body.client_secret.as_deref(),
-            ) {
-                Ok(pair) => pair,
-                Err(resp) => return resp,
-            };
-            let proto_req = pb::ClientCredentialsRequest {
-                client_id: cc_client_id.unwrap_or_default(),
-                client_secret: cc_client_secret.unwrap_or_default(),
-                scope: body.scope,
-            };
-
-            let mut request = match proto_client_creds_to_domain(&proto_req) {
-                Ok(r) => r,
-                Err(_) => return invalid_client_response(),
-            };
-            request.resource.clone_from(&body.resource);
-            request.dpop_jkt = dpop_jkt.clone();
-            request.client_assertion_type = body.client_assertion_type;
-            request.client_assertion = body.client_assertion.as_deref().map(str::to_string);
-
-            let realm_str = realm_id.as_uuid().to_string();
-            match crate::identity::client_auth::client_credentials_token(
-                &state.identity,
-                &realm_id,
-                request,
-            )
-            .await
-            {
-                Ok(response) => {
-                    crate::metrics::metrics()
-                        .auth_attempts_total
-                        .with_label_values(&[realm_str.as_str(), "success"])
-                        .inc();
-                    crate::metrics::metrics()
-                        .tokens_issued_total
-                        .with_label_values(&[realm_str.as_str(), "client_credentials"])
-                        .inc();
-                    let mut cc_resp = pb::ClientCredentialsResponse::from(&response);
-                    if dpop_jkt.is_some() {
-                        cc_resp.token_type = "DPoP".to_string();
-                    }
-                    (StatusCode::OK, Json(proto_to_rest_json(&cc_resp))).into_response()
-                }
-                Err(e) => {
-                    crate::metrics::metrics()
-                        .auth_attempts_total
-                        .with_label_values(&[realm_str.as_str(), "failure"])
-                        .inc();
-                    identity_error_response(&e)
-                }
-            }
-        }
-        "urn:ietf:params:oauth:grant-type:device_code" => {
-            if let Err(resp) = enforce_confidential_client_auth(
-                &state,
-                &realm_id,
-                &headers,
-                &body.client_id,
-                body.client_secret.as_deref(),
-                ClientAssertion {
-                    assertion_type: body.client_assertion_type.as_deref(),
-                    assertion: body.client_assertion.as_deref(),
-                    check: AssertionCheck::Here,
-                },
-            )
-            .await
-            {
-                return resp;
-            }
-
-            let Some(device_code) = body.device_code else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(
-                        serde_json::json!({"error": "device_code required for device_code grant"}),
-                    ),
-                )
-                    .into_response();
-            };
-
-            let oauth_client_id = match body.client_id.parse::<uuid::Uuid>() {
-                Ok(u) => ClientId::new(u),
-                Err(_) => return invalid_client_response(),
-            };
-
-            match state
-                .identity
-                .poll_device_token(
-                    &realm_id,
-                    &device_code,
-                    &oauth_client_id,
-                    dpop_jkt.as_deref(),
-                )
-                .await
-            {
-                Ok(response) => {
-                    crate::metrics::metrics()
-                        .tokens_issued_total
-                        .with_label_values(&[
-                            realm_id.as_uuid().to_string().as_str(),
-                            "urn:ietf:params:oauth:grant-type:device_code",
-                        ])
-                        .inc();
-                    crate::metrics::metrics().active_sessions.inc();
-                    (
-                        StatusCode::OK,
-                        Json(proto_to_rest_json(&pb::OidcTokenResponse::from(&response))),
-                    )
-                        .into_response()
-                }
-                Err(e) => token_error_to_response(&e).into_response(),
-            }
-        }
-        "urn:ietf:params:oauth:grant-type:jwt-bearer" => {
-            let Some(assertion) = body.assertion else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error": "assertion required for jwt-bearer grant"})),
-                )
-                    .into_response();
-            };
-            let oauth_client_id = match body.client_id.parse::<uuid::Uuid>() {
-                Ok(u) => ClientId::new(u),
-                Err(_) => return invalid_client_response(),
-            };
-            let request = JwtBearerRequest {
-                client_id: oauth_client_id,
-                assertion: assertion.expose().to_string(),
-                scope: body.scope,
-                dpop_jkt: dpop_jkt.clone(),
-            };
-            match state.identity.jwt_bearer_token(&realm_id, &request).await {
-                Ok(response) => {
-                    crate::metrics::metrics()
-                        .tokens_issued_total
-                        .with_label_values(&[realm_id.as_uuid().to_string().as_str(), "jwt_bearer"])
-                        .inc();
-                    let token_resp = pb::OidcTokenResponse {
-                        access_token: response.access_token().to_string(),
-                        id_token: String::new(),
-                        token_type: if dpop_jkt.is_some() {
-                            "DPoP".to_string()
-                        } else {
-                            "Bearer".to_string()
-                        },
-                        expires_in: response.expires_in(),
-                        refresh_token: String::new(),
-                    };
-                    (StatusCode::OK, Json(proto_to_rest_json(&token_resp))).into_response()
-                }
-                Err(e) => token_error_to_response(&e).into_response(),
-            }
-        }
-        "urn:ietf:params:oauth:grant-type:token-exchange" => {
-            let authenticated_client_id = match verify_endpoint_client_or_assertion(
-                &state,
-                &realm_id,
-                &headers,
-                Some(body.client_id.as_str()),
-                body.client_secret.as_deref(),
-                body.client_assertion_type.as_deref(),
-                body.client_assertion.as_deref(),
-            )
-            .await
-            {
-                Ok(id) => id,
-                Err(resp) => return resp,
-            };
-
-            let subject_token = match body.subject_token {
-                Some(t) => t,
-                None => return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "error": "invalid_request",
-                        "error_description": "subject_token is required for token-exchange grant"
-                    })),
-                )
-                    .into_response(),
-            };
-            let request = crate::identity::Rfc8693Request {
-                client_id: authenticated_client_id,
-                subject_token: subject_token.expose().to_string(),
-                subject_token_type: body
-                    .subject_token_type
-                    .unwrap_or_else(|| "urn:ietf:params:oauth:token-type:access_token".to_string()),
-                actor_token: body.actor_token.as_deref().map(str::to_string),
-                actor_token_type: body.actor_token_type,
-                requested_token_type: body.requested_token_type,
-                scope: body.scope,
-                resource: body.resource,
-                audience: body.audience,
-                dpop_jkt: dpop_jkt.clone(),
-                dpop_jti,
-            };
-            match state
-                .identity
-                .rfc8693_token_exchange(&realm_id, &request)
-                .await
-            {
-                Ok(resp) => {
-                    crate::metrics::metrics()
-                        .tokens_issued_total
-                        .with_label_values(&[
-                            realm_id.as_uuid().to_string().as_str(),
-                            "token_exchange",
-                        ])
-                        .inc();
-                    (
-                        StatusCode::OK,
-                        Json(serde_json::json!({
-                            "access_token": resp.access_token,
-                            "issued_token_type": resp.issued_token_type,
-                            "token_type": resp.token_type,
-                            "expires_in": resp.expires_in,
-                            "scope": resp.scope,
-                        })),
-                    )
-                        .into_response()
-                }
-                Err(e) => token_error_to_response(&e).into_response(),
-            }
-        }
-        MAGIC_LINK_GRANT_TYPE => {
-            let Some(link_token) = body.token.clone() else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "error": "invalid_request",
-                        "error_description": "token is required for the magic-link grant"
-                    })),
-                )
-                    .into_response();
-            };
-            let user_agent = headers
-                .get(axum::http::header::USER_AGENT)
-                .and_then(|v| v.to_str().ok());
-            match exchange_magic_link(
-                &state,
-                &realm_id,
-                &link_token,
-                Some(client_ip.as_str()),
-                user_agent,
-            )
-            .await
-            {
-                Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
-                Err(e) => token_error_to_response(&e).into_response(),
-            }
-        }
-        _ => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "unsupported_grant_type",
-                "error_code": crate::protocol::error_codes::UNSUPPORTED_GRANT_TYPE,
-            })),
-        )
-            .into_response(),
-    }
-}
-
 async fn token_revocation(
     State(state): State<Arc<AppState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -2982,43 +2456,17 @@ async fn me_permissions(
             .into_response();
     };
 
-    let parse_org = |raw: &str| {
-        uuid::Uuid::parse_str(raw.strip_prefix("org_").unwrap_or(raw))
-            .ok()
-            .map(crate::core::OrganizationId::new)
-    };
-    let requested = match params.get("org_id") {
-        None => claims.oid.as_deref().and_then(parse_org),
-        Some(raw) => {
-            let Some(org) = parse_org(raw) else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "error": "invalid_request",
-                        "error_description": "org_id is not an organization ID",
-                    })),
-                )
-                    .into_response();
-            };
-            match state
-                .identity
-                .get_membership(&realm_id, &org, &user_id)
-                .await
-            {
-                Ok(Some(_)) => Some(org),
-                Ok(None) | Err(crate::identity::IdentityError::OrganizationNotFound) => {
-                    return (
-                        StatusCode::FORBIDDEN,
-                        Json(serde_json::json!({
-                            "error": "forbidden",
-                            "error_description": "not a member of this organization",
-                        })),
-                    )
-                        .into_response();
-                }
-                Err(e) => return identity_error_to_response(&e).into_response(),
-            }
-        }
+    let requested = match requested_permissions_org(
+        &state,
+        &realm_id,
+        &user_id,
+        claims.oid.as_deref(),
+        &params,
+    )
+    .await
+    {
+        Ok(org) => org,
+        Err(resp) => return resp,
     };
 
     let org_id = match state
@@ -3050,6 +2498,48 @@ async fn me_permissions(
         }),
     )
         .into_response()
+}
+
+fn parse_org_id(raw: &str) -> Option<crate::core::OrganizationId> {
+    uuid::Uuid::parse_str(raw.strip_prefix("org_").unwrap_or(raw))
+        .ok()
+        .map(crate::core::OrganizationId::new)
+}
+
+async fn requested_permissions_org(
+    state: &AppState,
+    realm_id: &RealmId,
+    user_id: &UserId,
+    token_org: Option<&str>,
+    params: &std::collections::HashMap<String, String>,
+) -> Result<Option<crate::core::OrganizationId>, Response> {
+    match params.get("org_id") {
+        None => Ok(token_org.and_then(parse_org_id)),
+        Some(raw) => {
+            let Some(org) = parse_org_id(raw) else {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": "invalid_request",
+                        "error_description": "org_id is not an organization ID",
+                    })),
+                )
+                    .into_response());
+            };
+            match state.identity.get_membership(realm_id, &org, user_id).await {
+                Ok(Some(_)) => Ok(Some(org)),
+                Ok(None) | Err(crate::identity::IdentityError::OrganizationNotFound) => Err((
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({
+                        "error": "forbidden",
+                        "error_description": "not a member of this organization",
+                    })),
+                )
+                    .into_response()),
+                Err(e) => Err(identity_error_to_response(&e).into_response()),
+            }
+        }
+    }
 }
 
 async fn self_list_consents(
@@ -3291,493 +2781,6 @@ async fn realm_authorize(
     }
 }
 
-#[allow(clippy::too_many_lines)]
-async fn realm_token_exchange(
-    State(state): State<Arc<AppState>>,
-    PeerAddr(peer_addr): PeerAddr,
-    Path(realm_name): Path<String>,
-    headers: HeaderMap,
-    JsonOrForm(mut body): JsonOrForm<HttpTokenRequest>,
-) -> Response {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
-        Ok(id) => id,
-        Err(e) => return e,
-    };
-    backfill_client_id(
-        &headers,
-        &mut body.client_id,
-        body.client_assertion_type.as_deref(),
-        body.client_assertion.as_deref(),
-    );
-
-    let client_ip = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
-
-    let rate_limited = match body.client_id.parse::<uuid::Uuid>() {
-        Ok(client_uuid) => check_token_rate_limit(&state, &realm_id, &ClientId::new(client_uuid)),
-        Err(_) => check_anonymous_token_rate_limit(&state, &realm_id, &client_ip),
-    };
-    if let Err(resp) = rate_limited {
-        return resp;
-    }
-
-    let assertion_presented = match screen_presented_assertion(
-        &headers,
-        body.client_secret.as_deref(),
-        body.client_assertion_type.as_deref(),
-        body.client_assertion.as_deref(),
-    ) {
-        Ok(presented) => presented.is_some(),
-        Err(resp) => return resp,
-    };
-    let grant_type = body.grant_type.as_deref().unwrap_or("authorization_code");
-
-    if assertion_presented && !GRANTS_AUTHENTICATING_CLIENT.contains(&grant_type) {
-        if let Err(resp) = verify_assertion_client(
-            &state,
-            &realm_id,
-            &headers,
-            Some(body.client_id.as_str()),
-            body.client_secret.as_deref(),
-            body.client_assertion_type.as_deref(),
-            body.client_assertion.as_deref(),
-        )
-        .await
-        {
-            return resp;
-        }
-    }
-
-    let now_secs = state.clock.now().as_secs();
-    let dpop_proof: Option<(String, Option<String>)> =
-        if let Some(proof) = headers.get("DPoP").and_then(|v| v.to_str().ok()) {
-            let base_issuer = match super::auth::issuer(&state.identity).await {
-                Ok(issuer) => issuer,
-                Err(response) => return response,
-            };
-            let expected_htu = format!("{base_issuer}/realms/{realm_name}/token");
-            match crate::identity::dpop::validate_dpop_proof(
-                proof,
-                "POST",
-                &expected_htu,
-                now_secs,
-                None,
-                None,
-            ) {
-                Ok(validated) => {
-                    let nonce_valid = match validated.nonce.as_deref() {
-                        None => false,
-                        Some(n) => state
-                            .identity
-                            .get_realm_dpop_nonce_secret(&realm_id)
-                            .await
-                            .ok()
-                            .map(|s| crate::identity::dpop::is_valid_dpop_nonce(&s, n, now_secs))
-                            .unwrap_or_else(|| state.dpop.is_valid_nonce(n, now_secs)),
-                    };
-                    if !nonce_valid {
-                        let mut err_resp = token_error_to_response(
-                            &crate::identity::error::IdentityError::DPopNonceInvalid,
-                        )
-                        .into_response();
-                        let current_nonce = state
-                            .identity
-                            .get_realm_dpop_nonce_secret(&realm_id)
-                            .await
-                            .ok()
-                            .map(|s| crate::identity::dpop::current_dpop_nonce(&s, now_secs))
-                            .unwrap_or_else(|| state.dpop.current_nonce(now_secs));
-                        if let Ok(val) = axum::http::HeaderValue::from_str(&current_nonce) {
-                            err_resp.headers_mut().insert("DPoP-Nonce", val);
-                        }
-                        return err_resp;
-                    }
-                    let engine_jti = if GRANTS_CHECKING_DPOP_BINDING.contains(&grant_type) {
-                        Some(validated.jti)
-                    } else {
-                        if let Err(e) = state
-                            .identity
-                            .check_and_record_dpop_jti(&realm_id, &validated.jti, now_secs)
-                            .await
-                        {
-                            return token_error_to_response(&e).into_response();
-                        }
-                        None
-                    };
-                    Some((validated.jkt, engine_jti))
-                }
-                Err(e) => return token_error_to_response(&e).into_response(),
-            }
-        } else {
-            None
-        };
-    let (dpop_jkt, dpop_jti) = dpop_proof.map_or((None, None), |(jkt, jti)| (Some(jkt), jti));
-
-    let mut resp = match grant_type {
-        "authorization_code" => {
-            if let Err(resp) = enforce_confidential_client_auth(
-                &state,
-                &realm_id,
-                &headers,
-                &body.client_id,
-                body.client_secret.as_deref(),
-                ClientAssertion {
-                    assertion_type: body.client_assertion_type.as_deref(),
-                    assertion: body.client_assertion.as_deref(),
-                    check: AssertionCheck::ByEngine,
-                },
-            )
-            .await
-            {
-                return resp;
-            }
-            let (Some(code), Some(redirect_uri)) = (body.code, body.redirect_uri) else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error": "code and redirect_uri required"})),
-                )
-                    .into_response();
-            };
-            let proto_req = pb::TokenExchangeRequest {
-                client_id: body.client_id,
-                code: code.expose().to_string(),
-                redirect_uri,
-                code_verifier: body.code_verifier.as_deref().map(str::to_string),
-            };
-            let mut request = match proto_token_exchange_to_domain(&proto_req) {
-                Ok(r) => r,
-                Err(_) => return invalid_client_response(),
-            };
-            request.resource.clone_from(&body.resource);
-            request.dpop_jkt = dpop_jkt.clone();
-            request.client_assertion_type = body.client_assertion_type;
-            request.client_assertion = body.client_assertion.as_deref().map(str::to_string);
-            match state
-                .identity
-                .exchange_authorization_code(&realm_id, &request)
-                .await
-            {
-                Ok(response) => {
-                    let mut token_resp = pb::OidcTokenResponse::from(&response);
-                    if dpop_jkt.is_some() {
-                        token_resp.token_type = "DPoP".to_string();
-                    }
-                    (StatusCode::OK, Json(proto_to_rest_json(&token_resp))).into_response()
-                }
-                Err(e) => token_error_to_response(&e).into_response(),
-            }
-        }
-        "refresh_token" => {
-            let Some(refresh_token) = body.refresh_token else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error": "refresh_token required"})),
-                )
-                    .into_response();
-            };
-            let authenticated_client_id = if parse_basic_auth(&headers).is_some()
-                || !body.client_id.trim().is_empty()
-                || assertion_presented
-            {
-                match verify_endpoint_client_or_assertion(
-                    &state,
-                    &realm_id,
-                    &headers,
-                    Some(body.client_id.as_str()),
-                    body.client_secret.as_deref(),
-                    body.client_assertion_type.as_deref(),
-                    body.client_assertion.as_deref(),
-                )
-                .await
-                {
-                    Ok(cid) => Some(cid),
-                    Err(resp) => return resp,
-                }
-            } else {
-                None
-            };
-            let refresh_bind = crate::identity::RefreshBindContext {
-                authenticated_client_id,
-                dpop_jti,
-            };
-            match state
-                .identity
-                .refresh_tokens_for_resource(
-                    &realm_id,
-                    &refresh_token,
-                    dpop_jkt.as_deref(),
-                    Some(&refresh_bind),
-                    body.resource.as_deref(),
-                )
-                .await
-            {
-                Ok(tokens) => {
-                    let resp = pb::OidcTokenResponse {
-                        access_token: tokens.access_token().to_string(),
-                        id_token: String::new(),
-                        token_type: if dpop_jkt.is_some() { "DPoP" } else { "Bearer" }.to_string(),
-                        expires_in: 900,
-                        refresh_token: tokens.refresh_token().to_string(),
-                    };
-                    (StatusCode::OK, Json(proto_to_rest_json(&resp))).into_response()
-                }
-                Err(e) => refresh_error_to_response(&e).into_response(),
-            }
-        }
-        "client_credentials" => {
-            let (cc_client_id, cc_client_secret) = match resolve_client_credentials(
-                &headers,
-                Some(body.client_id.as_str()),
-                body.client_secret.as_deref(),
-            ) {
-                Ok(pair) => pair,
-                Err(resp) => return resp,
-            };
-            let proto_req = pb::ClientCredentialsRequest {
-                client_id: cc_client_id.unwrap_or_default(),
-                client_secret: cc_client_secret.unwrap_or_default(),
-                scope: body.scope,
-            };
-            let mut request = match proto_client_creds_to_domain(&proto_req) {
-                Ok(r) => r,
-                Err(_) => return invalid_client_response(),
-            };
-            request.resource.clone_from(&body.resource);
-            request.dpop_jkt = dpop_jkt.clone();
-            request.client_assertion_type = body.client_assertion_type;
-            request.client_assertion = body.client_assertion.as_deref().map(str::to_string);
-            match crate::identity::client_auth::client_credentials_token(
-                &state.identity,
-                &realm_id,
-                request,
-            )
-            .await
-            {
-                Ok(response) => {
-                    let resp = pb::OidcTokenResponse {
-                        access_token: response.access_token().to_string(),
-                        id_token: String::new(),
-                        token_type: if dpop_jkt.is_some() {
-                            "DPoP".to_string()
-                        } else {
-                            "Bearer".to_string()
-                        },
-                        expires_in: response.expires_in(),
-                        refresh_token: String::new(),
-                    };
-                    (StatusCode::OK, Json(proto_to_rest_json(&resp))).into_response()
-                }
-                Err(e) => identity_error_response(&e),
-            }
-        }
-        "urn:ietf:params:oauth:grant-type:device_code" => {
-            if let Err(resp) = enforce_confidential_client_auth(
-                &state,
-                &realm_id,
-                &headers,
-                &body.client_id,
-                body.client_secret.as_deref(),
-                ClientAssertion {
-                    assertion_type: body.client_assertion_type.as_deref(),
-                    assertion: body.client_assertion.as_deref(),
-                    check: AssertionCheck::Here,
-                },
-            )
-            .await
-            {
-                return resp;
-            }
-
-            let Some(device_code) = body.device_code else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error": "device_code required"})),
-                )
-                    .into_response();
-            };
-            let oauth_client_id = match body.client_id.parse::<uuid::Uuid>() {
-                Ok(u) => ClientId::new(u),
-                Err(_) => return invalid_client_response(),
-            };
-            match state
-                .identity
-                .poll_device_token(
-                    &realm_id,
-                    &device_code,
-                    &oauth_client_id,
-                    dpop_jkt.as_deref(),
-                )
-                .await
-            {
-                Ok(response) => (
-                    StatusCode::OK,
-                    Json(proto_to_rest_json(&pb::OidcTokenResponse::from(&response))),
-                )
-                    .into_response(),
-                Err(e) => token_error_to_response(&e).into_response(),
-            }
-        }
-        "urn:ietf:params:oauth:grant-type:jwt-bearer" => {
-            let Some(assertion) = body.assertion else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error": "assertion required for jwt-bearer grant"})),
-                )
-                    .into_response();
-            };
-            let oauth_client_id = match body.client_id.parse::<uuid::Uuid>() {
-                Ok(u) => ClientId::new(u),
-                Err(_) => return invalid_client_response(),
-            };
-            let request = JwtBearerRequest {
-                client_id: oauth_client_id,
-                assertion: assertion.expose().to_string(),
-                scope: body.scope,
-                dpop_jkt: dpop_jkt.clone(),
-            };
-            match state.identity.jwt_bearer_token(&realm_id, &request).await {
-                Ok(response) => {
-                    crate::metrics::metrics()
-                        .tokens_issued_total
-                        .with_label_values(&[realm_id.as_uuid().to_string().as_str(), "jwt_bearer"])
-                        .inc();
-                    let token_resp = pb::OidcTokenResponse {
-                        access_token: response.access_token().to_string(),
-                        id_token: String::new(),
-                        token_type: if dpop_jkt.is_some() {
-                            "DPoP".to_string()
-                        } else {
-                            "Bearer".to_string()
-                        },
-                        expires_in: response.expires_in(),
-                        refresh_token: String::new(),
-                    };
-                    (StatusCode::OK, Json(proto_to_rest_json(&token_resp))).into_response()
-                }
-                Err(e) => token_error_to_response(&e).into_response(),
-            }
-        }
-        "urn:ietf:params:oauth:grant-type:token-exchange" => {
-            let authenticated_client_id = match verify_endpoint_client_or_assertion(
-                &state,
-                &realm_id,
-                &headers,
-                Some(body.client_id.as_str()),
-                body.client_secret.as_deref(),
-                body.client_assertion_type.as_deref(),
-                body.client_assertion.as_deref(),
-            )
-            .await
-            {
-                Ok(id) => id,
-                Err(resp) => return resp,
-            };
-            let subject_token = match body.subject_token {
-                Some(t) => t,
-                None => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({
-                            "error": "invalid_request",
-                            "error_description": "subject_token is required"
-                        })),
-                    )
-                        .into_response();
-                }
-            };
-            let request = crate::identity::Rfc8693Request {
-                client_id: authenticated_client_id,
-                subject_token: subject_token.expose().to_string(),
-                subject_token_type: body
-                    .subject_token_type
-                    .unwrap_or_else(|| "urn:ietf:params:oauth:token-type:access_token".to_string()),
-                actor_token: body.actor_token.as_deref().map(str::to_string),
-                actor_token_type: body.actor_token_type,
-                requested_token_type: body.requested_token_type,
-                scope: body.scope,
-                resource: body.resource,
-                audience: body.audience,
-                dpop_jkt: dpop_jkt.clone(),
-                dpop_jti,
-            };
-            match state
-                .identity
-                .rfc8693_token_exchange(&realm_id, &request)
-                .await
-            {
-                Ok(resp) => {
-                    crate::metrics::metrics()
-                        .tokens_issued_total
-                        .with_label_values(&[
-                            realm_id.as_uuid().to_string().as_str(),
-                            "token_exchange",
-                        ])
-                        .inc();
-                    (
-                        StatusCode::OK,
-                        Json(serde_json::json!({
-                            "access_token": resp.access_token,
-                            "issued_token_type": resp.issued_token_type,
-                            "token_type": resp.token_type,
-                            "expires_in": resp.expires_in,
-                            "scope": resp.scope,
-                        })),
-                    )
-                        .into_response()
-                }
-                Err(e) => token_error_to_response(&e).into_response(),
-            }
-        }
-        MAGIC_LINK_GRANT_TYPE => {
-            let Some(link_token) = body.token.clone() else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "error": "invalid_request",
-                        "error_description": "token is required for the magic-link grant"
-                    })),
-                )
-                    .into_response();
-            };
-            let user_agent = headers
-                .get(axum::http::header::USER_AGENT)
-                .and_then(|v| v.to_str().ok());
-            match exchange_magic_link(
-                &state,
-                &realm_id,
-                &link_token,
-                Some(client_ip.as_str()),
-                user_agent,
-            )
-            .await
-            {
-                Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
-                Err(e) => token_error_to_response(&e).into_response(),
-            }
-        }
-        _ => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "unsupported_grant_type",
-                "error_code": crate::protocol::error_codes::UNSUPPORTED_GRANT_TYPE,
-            })),
-        )
-            .into_response(),
-    };
-
-    let nonce = state
-        .identity
-        .get_realm_dpop_nonce_secret(&realm_id)
-        .await
-        .ok()
-        .map(|s| crate::identity::dpop::current_dpop_nonce(&s, now_secs))
-        .unwrap_or_else(|| state.dpop.current_nonce(now_secs));
-    if let Ok(val) = axum::http::HeaderValue::from_str(&nonce) {
-        resp.headers_mut().insert("DPoP-Nonce", val);
-    }
-
-    resp
-}
-
 async fn realm_token_revocation(
     State(state): State<Arc<AppState>>,
     Path(realm_name): Path<String>,
@@ -3988,91 +2991,15 @@ async fn realm_register_client_dynamic(
         Ok(id) => id,
         Err(e) => return e,
     };
-    let realm = match state.identity.get_realm(&realm_id).await {
-        Ok(Some(r)) => r,
-        Ok(None) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({"error": "realm not found"})),
-            )
-                .into_response()
-        }
-        Err(e) => return identity_error_to_response(&e).into_response(),
-    };
-    let dcr_policy = realm.config().dcr_policy.clone().unwrap_or_default();
-    match dcr_policy {
-        crate::identity::DcrPolicy::Disabled => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({"error": "dynamic client registration is disabled for this realm"})),
-            )
-                .into_response();
-        }
-        crate::identity::DcrPolicy::Open => {
-            tracing::warn!(
-                realm_id = %realm_id.as_uuid(),
-                "Open DCR policy allows unauthenticated client registration; \
-                 consider switching to `authenticated` mode"
-            );
-        }
-        crate::identity::DcrPolicy::Authenticated => {
-            let token = match extract_bearer_token(&headers) {
-                Ok(t) => t,
-                Err((status, body)) => return (status, body).into_response(),
-            };
-            let htu = match super::auth::issuer(&state.identity).await {
-                Ok(issuer) => format!("{issuer}{}", uri.path()),
-                Err(response) => return response,
-            };
-            let claims = match validate_user_token_with_dpop(
-                &headers,
-                &state,
-                &realm_id,
-                &token,
-                method.as_str(),
-                &htu,
-            )
-            .await
-            {
-                Ok(claims) => claims,
-                Err(unavailable) if unavailable.0 == StatusCode::SERVICE_UNAVAILABLE => {
-                    return unavailable.into_response();
-                }
-                Err(_) => {
-                    return (
-                        StatusCode::UNAUTHORIZED,
-                        Json(serde_json::json!({
-                            "error": "unauthorized",
-                            "error_description": "a valid bearer token is required to register clients in this realm"
-                        })),
-                    )
-                        .into_response();
-                }
-            };
-            if let Err(resp) = require_dcr_initial_access(&state, &realm_id, &claims).await {
-                return resp;
-            }
-        }
+    if let Err(resp) =
+        authorize_dynamic_registration(&state, &realm_id, &method, &uri, &headers).await
+    {
+        return resp;
     }
     let mut body = body;
-    let extras = {
-        let mut keys_only = serde_json::Map::new();
-        if let serde_json::Value::Object(map) = &mut body {
-            for field in [
-                "jwks",
-                "jwks_uri",
-                "token_endpoint_auth_method",
-                "dpop_bound_access_tokens",
-            ] {
-                if let Some(v) = map.remove(field) {
-                    keys_only.insert(field.to_string(), v);
-                }
-            }
-        }
-        match split_registration_body(serde_json::Value::Object(keys_only)) {
-            Ok((_, extras)) => extras,
-            Err(description) => return dcr_invalid_metadata(&description),
-        }
+    let extras = match realm_dcr_extras(&mut body) {
+        Ok(extras) => extras,
+        Err(resp) => return resp,
     };
     let auth_method = match resolve_dcr_auth_method(&extras, DcrAuthMethod::None) {
         Ok(m) => m,
@@ -4096,33 +3023,9 @@ async fn realm_register_client_dynamic(
                 .collect()
         })
         .unwrap_or_default();
-    let grant_types: Vec<String> = match body.get("grant_types") {
-        None | Some(serde_json::Value::Null) => vec!["authorization_code".to_string()],
-        Some(serde_json::Value::Array(items)) => {
-            let supported = match state.identity.oidc_discovery().await {
-                Ok(discovery) => discovery.grant_types_supported,
-                Err(e) => return identity_error_to_response(&e).into_response(),
-            };
-            let mut requested = Vec::with_capacity(items.len());
-            for item in items {
-                let Some(name) = item.as_str() else {
-                    return dcr_invalid_metadata("grant_types entries must be strings");
-                };
-                if !supported.iter().any(|s| s == name) {
-                    return dcr_invalid_metadata(&format!(
-                        "grant_type '{name}' is not supported by this authorization server"
-                    ));
-                }
-                if !requested.iter().any(|g: &String| g == name) {
-                    requested.push(name.to_string());
-                }
-            }
-            if requested.is_empty() {
-                return dcr_invalid_metadata("grant_types must not be empty");
-            }
-            requested
-        }
-        Some(_) => return dcr_invalid_metadata("grant_types must be an array of strings"),
+    let grant_types = match requested_dcr_grant_types(&state, &body).await {
+        Ok(grant_types) => grant_types,
+        Err(resp) => return resp,
     };
     let requested_id_token_alg = match body.get("id_token_signed_response_alg") {
         None | Some(serde_json::Value::Null) => None,
@@ -4165,32 +3068,94 @@ async fn realm_register_client_dynamic(
         require_pkce: true,
     };
     match state.identity.register_client(&realm_id, &request).await {
-        Ok(client) => {
-            let mut resp = serde_json::json!({
-                "client_id": client.client_id().as_uuid().to_string(),
-                "client_name": client.client_name(),
-                "redirect_uris": client.redirect_uris(),
-                "grant_types": client.grant_types(),
-                "id_token_signed_response_alg": client.id_token_signed_response_alg().as_str(),
-                "token_endpoint_auth_method": auth_method.as_str(),
-            });
-            if let Some(secret) = generated_secret {
-                resp["client_secret"] = serde_json::json!(secret);
-                resp["client_secret_expires_at"] = serde_json::json!(0);
-            }
-            if client.dpop_bound_access_tokens() {
-                resp["dpop_bound_access_tokens"] = serde_json::json!(true);
-            }
-            if let Some(jwks) = client
-                .jwks()
-                .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
-            {
-                resp["jwks"] = jwks;
-            }
-            (StatusCode::CREATED, Json(resp)).into_response()
-        }
+        Ok(client) => realm_dcr_response(&client, auth_method, generated_secret),
         Err(e) => dcr_engine_refusal(&e),
     }
+}
+
+fn realm_dcr_extras(body: &mut serde_json::Value) -> Result<RegistrationExtras, Response> {
+    let mut keys_only = serde_json::Map::new();
+    if let serde_json::Value::Object(map) = body {
+        for field in [
+            "jwks",
+            "jwks_uri",
+            "token_endpoint_auth_method",
+            "dpop_bound_access_tokens",
+        ] {
+            if let Some(v) = map.remove(field) {
+                keys_only.insert(field.to_string(), v);
+            }
+        }
+    }
+    match split_registration_body(serde_json::Value::Object(keys_only)) {
+        Ok((_, extras)) => Ok(extras),
+        Err(description) => Err(dcr_invalid_metadata(&description)),
+    }
+}
+
+async fn requested_dcr_grant_types(
+    state: &AppState,
+    body: &serde_json::Value,
+) -> Result<Vec<String>, Response> {
+    match body.get("grant_types") {
+        None | Some(serde_json::Value::Null) => Ok(vec!["authorization_code".to_string()]),
+        Some(serde_json::Value::Array(items)) => {
+            let supported = match state.identity.oidc_discovery().await {
+                Ok(discovery) => discovery.grant_types_supported,
+                Err(e) => return Err(identity_error_to_response(&e).into_response()),
+            };
+            let mut requested = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(name) = item.as_str() else {
+                    return Err(dcr_invalid_metadata("grant_types entries must be strings"));
+                };
+                if !supported.iter().any(|s| s == name) {
+                    return Err(dcr_invalid_metadata(&format!(
+                        "grant_type '{name}' is not supported by this authorization server"
+                    )));
+                }
+                if !requested.iter().any(|g: &String| g == name) {
+                    requested.push(name.to_string());
+                }
+            }
+            if requested.is_empty() {
+                return Err(dcr_invalid_metadata("grant_types must not be empty"));
+            }
+            Ok(requested)
+        }
+        Some(_) => Err(dcr_invalid_metadata(
+            "grant_types must be an array of strings",
+        )),
+    }
+}
+
+fn realm_dcr_response(
+    client: &crate::identity::OAuthClient,
+    auth_method: DcrAuthMethod,
+    generated_secret: Option<String>,
+) -> Response {
+    let mut resp = serde_json::json!({
+        "client_id": client.client_id().as_uuid().to_string(),
+        "client_name": client.client_name(),
+        "redirect_uris": client.redirect_uris(),
+        "grant_types": client.grant_types(),
+        "id_token_signed_response_alg": client.id_token_signed_response_alg().as_str(),
+        "token_endpoint_auth_method": auth_method.as_str(),
+    });
+    if let Some(secret) = generated_secret {
+        resp["client_secret"] = serde_json::json!(secret);
+        resp["client_secret_expires_at"] = serde_json::json!(0);
+    }
+    if client.dpop_bound_access_tokens() {
+        resp["dpop_bound_access_tokens"] = serde_json::json!(true);
+    }
+    if let Some(jwks) = client
+        .jwks()
+        .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+    {
+        resp["jwks"] = jwks;
+    }
+    (StatusCode::CREATED, Json(resp)).into_response()
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@
 set -euo pipefail
 
 CONFIG_FILE="src/config/validate.rs"
-DISPATCH_FILES=("src/protocol/http/oauth.rs")
+DISPATCH_FILES=("src/protocol/http/oauth.rs" "src/protocol/http/oauth/token_grants.rs")
 status=0
 
 # ── 1. Config allowlist ──────────────────────────────────────────────────────
