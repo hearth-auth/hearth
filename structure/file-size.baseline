@@ -21,7 +21,3 @@ src/protocol/web/admin/users.rs 3001
 src/protocol/web/required_action.rs 1916
 src/rbac/engine.rs 3399
 src/rbac/resolve.rs 1888
-src/storage/engine.rs 5771
-src/storage/memtable.rs 1574
-src/storage/sst.rs 4636
-src/storage/wal.rs 2569

@@ -18,7 +18,7 @@ Unit tests live alongside production code in `#[cfg(test)]` modules. They test i
 
 **Example locations**:
 ```
-src/storage/wal.rs         → #[cfg(test)] mod tests { ... }
+src/storage/wal.rs         → #[cfg(test)] mod tests;  (body in src/storage/wal/tests.rs)
 src/identity/credential.rs → #[cfg(test)] mod tests { ... }
 src/rbac/resolve.rs        → #[cfg(test)] mod tests { ... }
 ```

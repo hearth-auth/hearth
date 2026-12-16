@@ -76,9 +76,9 @@ Evidence:
   commit before openraft is told the I/O completed (`src/cluster/log_store.rs:356-388`). Each
   applied entry is one atomic `write_batch` with its applied index (`state_machine.rs:541-552`).
   The storage engine fsyncs every write in production (`SyncMode::EveryWrite`,
-  `src/storage/engine.rs:247-252`).
+  `src/storage/engine.rs:124-127`).
 - **W1 does not hold under `--dev`.** `StorageConfig::dev` uses `SyncMode::None`
-  (`src/storage/engine.rs:207-216`). A test of W1 MUST run a production storage config.
+  (`src/storage/engine.rs:101-104`). A test of W1 MUST run a production storage config.
 - **W3.** A timed-out proposal is not cancelled, so it can still commit (`engine.rs:838-850`).
   A forwarded write is retried only when it provably never entered a log (`engine.rs:826-836`).
   The mapping from cluster errors to the two `503` codes is in `engine.rs:1744-1765`.
