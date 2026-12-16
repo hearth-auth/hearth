@@ -23,7 +23,6 @@ struct LinkedRow {
 
 #[derive(Template)]
 #[template(path = "ui/account/linked_accounts.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct LinkedAccountsPage {
     linked: Vec<LinkedRow>,
     chrome: bool,

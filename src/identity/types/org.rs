@@ -36,7 +36,6 @@ pub struct Organization {
 }
 
 impl Organization {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         id: OrganizationId,
         name: String,
@@ -223,7 +222,6 @@ pub struct OrganizationInvitation {
 }
 
 impl OrganizationInvitation {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         id: InvitationId,
         org_id: OrganizationId,

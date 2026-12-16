@@ -82,7 +82,6 @@ impl TestAuthenticator {
         buf
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     fn build_auth_data_with_uv(
         &self,
         sign_count: u32,

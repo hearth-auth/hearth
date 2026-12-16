@@ -121,7 +121,6 @@ impl EmbeddedIdentityEngine {
         Ok(Some(PagedResult::new(items, total, page.offset, limit)))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn email_prefix_page(
         &self,
         realm_id: &RealmId,

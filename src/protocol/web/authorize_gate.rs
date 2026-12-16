@@ -110,7 +110,6 @@ pub(super) enum Gate {
     Consent,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_authorize_gates(
     state: &Arc<WebState>,
     realm: &RealmId,

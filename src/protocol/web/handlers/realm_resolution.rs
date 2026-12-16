@@ -71,13 +71,11 @@ pub(in crate::protocol::web) async fn resolve_for_source(
     }
 }
 
-#[allow(clippy::large_enum_variant)]
 pub(in crate::protocol::web) enum PreAuthRealm {
     Ok { realm: Realm, action_prefix: String },
     Handled(Response),
 }
 
-#[allow(clippy::needless_pass_by_value)]
 pub(in crate::protocol::web) async fn resolve_pre_auth_realm(
     state: &WebState,
     path_realm: Option<String>,

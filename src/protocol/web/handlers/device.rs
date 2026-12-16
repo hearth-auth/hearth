@@ -24,7 +24,6 @@ pub struct DeviceApproveParams {
 
 #[derive(Template)]
 #[template(path = "ui/device_approve.html")]
-#[allow(clippy::struct_excessive_bools)]
 pub struct DeviceApproveTemplate {
     pub chrome: bool,
     pub active: &'static str,

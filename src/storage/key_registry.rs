@@ -188,7 +188,6 @@ impl KeyRegistry {
         realm_id: &RealmId,
         encrypted_kek: &[u8],
     ) -> Result<(), StorageError> {
-        #[allow(clippy::cast_possible_truncation)]
         let entry_len = encrypted_kek.len() as u32;
 
         let mut entry = Vec::with_capacity(16 + 4 + encrypted_kek.len() + 4);
@@ -440,7 +439,6 @@ fn rewrite_keys_file(
             id
         };
         let encrypted = encrypt_kek(kek, host_key, kek_id)?;
-        #[allow(clippy::cast_possible_truncation)]
         let entry_len = encrypted.len() as u32;
 
         let mut entry = Vec::with_capacity(16 + 4 + encrypted.len() + 4);

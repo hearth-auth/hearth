@@ -130,7 +130,7 @@ fn magic_link_expired(state: &WebState, realm: &Realm, action_prefix: &str) -> R
     render_status(&tmpl, StatusCode::BAD_REQUEST)
 }
 
-#[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 async fn magic_link_redeem_impl(
     state: Arc<WebState>,
     headers: &HeaderMap,

@@ -121,7 +121,6 @@ enum SpliceContext {
     Block,
 }
 
-#[allow(clippy::struct_excessive_bools)]
 struct YamlLex {
     quote: Option<SpliceContext>,
     in_comment: bool,

@@ -34,7 +34,7 @@ pub(in crate::protocol::web) struct FederationButton {
 
 #[derive(Template)]
 #[template(path = "ui/login.html")]
-#[allow(clippy::struct_excessive_bools, dead_code)]
+#[allow(dead_code)]
 pub(super) struct LoginTemplate {
     error: Option<String>,
     return_to: Option<String>,
@@ -181,7 +181,6 @@ pub async fn admin_login_form(
     login_form_impl(state, headers, query, RealmSource::Admin, peer_addr).await
 }
 
-#[allow(clippy::needless_pass_by_value)]
 async fn login_form_impl(
     state: Arc<WebState>,
     headers: HeaderMap,
@@ -543,7 +542,7 @@ async fn login_submit_gated(
     }
 }
 
-#[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 async fn login_prepare(
     state: &Arc<WebState>,
     headers: &HeaderMap,
@@ -663,7 +662,7 @@ async fn login_prepare(
     })
 }
 
-#[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 async fn login_finish(
     state: Arc<WebState>,
     headers: HeaderMap,

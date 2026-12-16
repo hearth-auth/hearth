@@ -39,7 +39,6 @@ async fn dual_mode_in_process() {
     .await;
 }
 
-#[allow(clippy::unused_async)]
 async fn run_dual_mode_assertions(harness: TestHarness) {
     let realm = RealmId::generate();
 

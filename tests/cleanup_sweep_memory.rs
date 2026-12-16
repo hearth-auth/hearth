@@ -25,7 +25,6 @@ fn note(delta: i64) {
     }
 }
 
-#[allow(clippy::cast_possible_wrap)]
 fn bytes(n: usize) -> i64 {
     n as i64
 }

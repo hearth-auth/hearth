@@ -102,7 +102,6 @@ struct JwtHeader {
     typ: String,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn generate(
     user_id: &str,
     realm_id: &str,
@@ -134,7 +133,6 @@ pub fn generate(
     signing_key.sign_jwt(&claims, RA_TOKEN_TYPE)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn generate_browser(
     user_id: &str,
     realm_id: &str,

@@ -62,7 +62,6 @@ impl DPopKey {
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
         let header =
             serde_json::json!({"alg": "ES256", "jwk": self.public_jwk_json(), "typ": "dpop+jwt"});
-        #[allow(clippy::cast_possible_wrap)]
         let iat = SystemClock.now().as_secs();
         let ath = b64
             .encode(ring::digest::digest(&ring::digest::SHA256, access_token.as_bytes()).as_ref());

@@ -23,7 +23,6 @@ use super::setup::derive_base_url;
 
 #[derive(Template)]
 #[template(path = "ui/register.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct RegisterTemplate {
     disabled: bool,
     invite_only: bool,
@@ -47,7 +46,6 @@ struct RegisterTemplate {
 }
 
 impl RegisterTemplate {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         disabled: bool,
         invite_only: bool,
@@ -181,7 +179,7 @@ pub async fn register_form_scoped(
     register_form_impl(state, &headers, Some(realm_name)).await
 }
 
-#[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 async fn register_form_impl(
     state: Arc<WebState>,
     headers: &HeaderMap,
@@ -455,7 +453,7 @@ pub async fn register_submit_scoped(
     }
 }
 
-#[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 async fn register_submit_impl(
     state: Arc<WebState>,
     headers: HeaderMap,
@@ -602,7 +600,6 @@ pub async fn register_sent_scoped(
     register_sent_impl(state, Some(realm_name)).await
 }
 
-#[allow(clippy::needless_pass_by_value)]
 async fn register_sent_impl(state: Arc<WebState>, path_realm: Option<String>) -> Response {
     let action_prefix = match resolve_pre_auth_realm(&state, path_realm, false).await {
         PreAuthRealm::Ok { action_prefix, .. } => action_prefix,

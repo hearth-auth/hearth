@@ -25,7 +25,6 @@ use super::WebState;
 
 #[derive(Template)]
 #[template(path = "ui/account/index.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct AccountIndexTemplate {
     password_error: Option<String>,
     mfa_enabled: bool,
@@ -51,7 +50,6 @@ struct PasskeyRow {
 }
 
 impl AccountIndexTemplate {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         session: &UiSession,
         mfa_enabled: bool,
@@ -301,7 +299,6 @@ pub fn generate_qr_svg(provisioning_uri: &str) -> String {
 
 #[derive(Template)]
 #[template(path = "ui/account/totp.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct TotpEnrollTemplate {
     mfa_enabled: bool,
     secret_base32: String,
@@ -324,7 +321,6 @@ struct TotpEnrollTemplate {
 }
 
 impl TotpEnrollTemplate {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         session: &UiSession,
         mfa_enabled: bool,
@@ -1244,7 +1240,6 @@ struct AccountSessionRow {
 
 #[derive(Template)]
 #[template(path = "ui/account/sessions.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct AccountSessionsTemplate {
     sessions: Vec<AccountSessionRow>,
     chrome: bool,

@@ -163,7 +163,6 @@ async fn pending_required_actions(
     Ok(Some(actions))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn required_action_check_browser(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -456,7 +455,6 @@ pub async fn resume_oidc_flow(
     response
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn next_required_action(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -956,7 +954,6 @@ pub async fn verify_email_confirm_submit(
     )
 }
 
-#[allow(clippy::needless_pass_by_value)]
 async fn advance_flow(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -1063,7 +1060,6 @@ async fn clear_persisted_action(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn skip_satisfied_action(
     state: &Arc<WebState>,
     realm: &RealmId,

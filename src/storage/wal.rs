@@ -48,12 +48,10 @@ impl WalEntry {
         };
         buf.push(op_byte);
 
-        #[allow(clippy::cast_possible_truncation)]
         let key_len = self.key.len() as u32;
         buf.extend_from_slice(&key_len.to_le_bytes());
         buf.extend_from_slice(&self.key);
 
-        #[allow(clippy::cast_possible_truncation)]
         let val_len = self.value.len() as u32;
         buf.extend_from_slice(&val_len.to_le_bytes());
         buf.extend_from_slice(&self.value);
@@ -162,7 +160,6 @@ pub struct BatchEntry {
 
 pub fn encode_batch_payload(entries: &[BatchEntry]) -> Result<Vec<u8>, StorageError> {
     let mut buf = Vec::with_capacity(4 + entries.len() * 16);
-    #[allow(clippy::cast_possible_truncation)]
     let count = entries.len() as u32;
     buf.extend_from_slice(&count.to_le_bytes());
     for entry in entries {
@@ -176,11 +173,9 @@ pub fn encode_batch_payload(entries: &[BatchEntry]) -> Result<Vec<u8>, StorageEr
             }
         };
         buf.push(sub_op);
-        #[allow(clippy::cast_possible_truncation)]
         let k_len = entry.key.len() as u32;
         buf.extend_from_slice(&k_len.to_le_bytes());
         buf.extend_from_slice(&entry.key);
-        #[allow(clippy::cast_possible_truncation)]
         let v_len = entry.value.len() as u32;
         buf.extend_from_slice(&v_len.to_le_bytes());
         buf.extend_from_slice(&entry.value);
@@ -573,7 +568,6 @@ fn rebuild_truncated_segment(
         let nonce = counter_nonce(record_num);
         let aad = record_num.to_le_bytes();
         let ciphertext = encryption::encrypt_section(&plaintext, &new_dek, &nonce, &aad)?;
-        #[allow(clippy::cast_possible_truncation)]
         let payload_len = ciphertext.len() as u32;
         rebuilt.extend_from_slice(&payload_len.to_le_bytes());
         rebuilt.extend_from_slice(&ciphertext);
@@ -1003,7 +997,6 @@ impl Wal {
             .map_err(|_| StorageError::Io(std::io::Error::other("WAL mutex poisoned")))?;
 
         let file_size = file.seek(SeekFrom::End(0))?;
-        #[allow(clippy::cast_possible_truncation)]
         let approx_record_size = 4 + plaintext.len() as u64 + encryption::TAG_SIZE as u64 + 4;
         let rotated =
             if self.config.max_size > 0 && file_size + approx_record_size > self.config.max_size {
@@ -1051,7 +1044,6 @@ impl Wal {
             let ciphertext = encryption::encrypt_section(&plaintext, &dek, &nonce, &aad)?;
             let crc = crc32fast::hash(&ciphertext);
 
-            #[allow(clippy::cast_possible_truncation)]
             let payload_len = ciphertext.len() as u32;
             let mut buf = Vec::with_capacity(4 + ciphertext.len() + 4);
             buf.extend_from_slice(&payload_len.to_le_bytes());
@@ -1152,7 +1144,6 @@ impl Wal {
                 .map_err(|_| StorageError::Io(std::io::Error::other("WAL file mutex poisoned")))?;
 
             let file_size = file.seek(SeekFrom::End(0))?;
-            #[allow(clippy::cast_possible_truncation)]
             let approx_total: u64 = batch
                 .iter()
                 .map(|s| 4 + s.plaintext.len() as u64 + encryption::TAG_SIZE as u64 + 4)
@@ -1189,7 +1180,6 @@ impl Wal {
                 let nonce = counter_nonce(record_num);
                 let aad = record_num.to_le_bytes();
 
-                #[allow(clippy::cast_possible_truncation)]
                 let payload_len = (slot.plaintext.len() + encryption::TAG_SIZE) as u32;
                 buf.extend_from_slice(&payload_len.to_le_bytes());
 
@@ -1866,7 +1856,6 @@ mod tests {
     }
 
     fn frame_offset(data: &[u8], index: usize) -> usize {
-        #[allow(clippy::cast_possible_truncation)]
         let mut pos = V1_RECORD_OFFSET as usize;
         for _ in 0..index {
             let len =

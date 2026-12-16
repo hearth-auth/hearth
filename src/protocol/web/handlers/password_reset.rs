@@ -203,7 +203,6 @@ pub async fn admin_forgot_password_form(State(state): State<Arc<WebState>>) -> R
     forgot_password_form_impl(state, RealmSource::Admin).await
 }
 
-#[allow(clippy::needless_pass_by_value)]
 async fn forgot_password_form_impl(state: Arc<WebState>, source: RealmSource) -> Response {
     let (realm, action_prefix) = match resolve_for_source(&state, source, false).await {
         PreAuthRealm::Ok {
@@ -269,7 +268,6 @@ pub async fn admin_forgot_password_submit(
     forgot_password_submit_impl(state, headers, form, RealmSource::Admin, captcha_ok).await
 }
 
-#[allow(clippy::needless_pass_by_value)]
 async fn forgot_password_submit_impl(
     state: Arc<WebState>,
     headers: HeaderMap,
@@ -367,7 +365,6 @@ pub async fn admin_forgot_password_sent(State(state): State<Arc<WebState>>) -> R
     forgot_password_sent_impl(state, RealmSource::Admin).await
 }
 
-#[allow(clippy::needless_pass_by_value)]
 async fn forgot_password_sent_impl(state: Arc<WebState>, source: RealmSource) -> Response {
     let action_prefix = match resolve_for_source(&state, source, false).await {
         PreAuthRealm::Ok { action_prefix, .. } => action_prefix,
@@ -403,7 +400,6 @@ pub async fn admin_reset_password_form(
     reset_password_form_impl(state, &headers, RealmSource::Admin).await
 }
 
-#[allow(clippy::needless_pass_by_value)]
 async fn reset_password_form_impl(
     state: Arc<WebState>,
     headers: &HeaderMap,
@@ -600,7 +596,6 @@ async fn reset_password_submit_gated(
     }
 }
 
-#[allow(clippy::needless_pass_by_value)]
 async fn reset_password_submit_impl(
     state: Arc<WebState>,
     form: ResetPasswordFormData,

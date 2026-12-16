@@ -222,7 +222,6 @@ pub struct Webhook {
 }
 
 impl Webhook {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         id: WebhookId,
         realm_id: RealmId,
@@ -320,7 +319,6 @@ pub struct Agent {
 }
 
 impl Agent {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         id: AgentId,
         realm_id: RealmId,
@@ -468,7 +466,6 @@ pub struct AgentCredential {
 }
 
 impl AgentCredential {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         id: AgentCredentialId,
         agent_id: AgentId,

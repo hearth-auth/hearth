@@ -58,7 +58,6 @@ impl OrgListParams {
 
 #[derive(Template)]
 #[template(path = "ui/admin/organizations/list.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct OrgListTemplate {
     organizations: Vec<Organization>,
     pagination: PaginationView,

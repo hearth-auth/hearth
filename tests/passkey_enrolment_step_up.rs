@@ -90,7 +90,6 @@ mod webauthn_helper {
             buf
         }
 
-        #[allow(clippy::cast_possible_truncation)]
         fn build_auth_data(
             &self,
             sign_count: u32,

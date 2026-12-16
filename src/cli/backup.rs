@@ -230,7 +230,6 @@ fn warn_unexported_families(lead: &str) {
     );
 }
 
-#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct RestoreFlags {
     pub(crate) dry_run: bool,
     pub(crate) skip_verify: bool,

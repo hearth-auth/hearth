@@ -1198,7 +1198,6 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
         }
         "urn:ietf:params:oauth:grant-type:jwt-bearer" => {
             let issuer = format!("{}/realms/{}", id.oidc_discovery().issuer, fx.realm_name);
-            #[allow(clippy::cast_possible_wrap)]
             let now = now_secs() as i64;
             let jwt = fx.jwt_client.as_uuid().to_string();
             let assertion = fx

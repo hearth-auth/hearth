@@ -147,9 +147,7 @@ impl HotTier {
     }
 
     fn shard_index(&self, hash: u64) -> usize {
-        #[allow(clippy::cast_possible_truncation)]
-        let idx = ((hash >> 32) as usize) & (self.shards.len() - 1);
-        idx
+        ((hash >> 32) as usize) & (self.shards.len() - 1)
     }
 
     pub(crate) fn begin_fill(&self, realm_id: &RealmId, key: &[u8]) -> FillGuard {
@@ -1134,7 +1132,6 @@ mod tests {
 
             for _ in 0..500 {
                 let r = next_u64(&mut rng_state);
-                #[allow(clippy::cast_possible_truncation)]
                 let idx = (r as usize) / 10;
                 let key = if r % 10 < 8 {
                     &hot_keys[idx % hot_keys.len()]
@@ -1159,7 +1156,6 @@ mod tests {
                         tier.promote_now(&realm, key, &[42u8; 8]);
                     }
                 }
-                #[allow(clippy::cast_possible_truncation)]
                 tier.promote_now(&realm, &[200u8, i as u8], &[7u8; 8]);
                 resident_total += hot_keys.iter().filter(|k| tier.contains(&realm, k)).count();
             }

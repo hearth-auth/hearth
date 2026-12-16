@@ -478,7 +478,6 @@ pub(super) fn format_ts_relative(
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let mo_idx = (mo as usize).saturating_sub(1).min(11);
     format!("{} {d}", MONTHS[mo_idx])
 }
@@ -1680,7 +1679,6 @@ async fn serve_static(
 mod tests {
     use super::*;
 
-    #[allow(clippy::items_after_statements)]
     #[test]
     fn web_state_builder_is_clonable() {
         fn assert_clone<T: Clone>() {}

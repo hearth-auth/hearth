@@ -167,7 +167,6 @@ impl PostingBlock {
                     for bit in 0..8 {
                         if byte & (1 << bit) != 0 {
                             // INVARIANT: i < 8,192, so i * 8 + bit < 65,536.
-                            #[allow(clippy::cast_possible_truncation)]
                             offsets.insert((i * 8 + bit) as u16);
                         }
                     }
@@ -236,10 +235,7 @@ pub(crate) fn first_docid_of(bucket: u64) -> u64 {
 }
 
 pub(crate) fn offset_of(docid: u64) -> u16 {
-    // INVARIANT: the mask keeps 16 bits.
-    #[allow(clippy::cast_possible_truncation)]
-    let offset = (docid & 0xFFFF) as u16;
-    offset
+    (docid & 0xFFFF) as u16
 }
 
 #[cfg(test)]

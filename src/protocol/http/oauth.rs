@@ -1675,7 +1675,6 @@ async fn register_client_dynamic(
                 token_endpoint_auth_method: auth_method.as_str().to_string(),
                 jwks: client.jwks().and_then(|j| serde_json::from_str(j).ok()),
                 dpop_bound_access_tokens: client.dpop_bound_access_tokens(),
-                #[allow(clippy::cast_possible_truncation)]
                 client_id_issued_at: client.created_at().as_micros() / 1_000_000,
                 id_token_signed_response_alg: client
                     .id_token_signed_response_alg()

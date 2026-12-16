@@ -141,14 +141,12 @@ pub(crate) fn user_bulk_result_to_proto(
 ) -> pb::BulkResultEntry {
     match &r.result {
         Ok(user) => pb::BulkResultEntry {
-            #[allow(clippy::cast_possible_truncation)]
             index: r.index as u32,
             success: true,
             user: Some(pb::User::from(user)),
             error: None,
         },
         Err(err) => pb::BulkResultEntry {
-            #[allow(clippy::cast_possible_truncation)]
             index: r.index as u32,
             success: false,
             user: None,
@@ -160,14 +158,12 @@ pub(crate) fn user_bulk_result_to_proto(
 pub(crate) fn void_bulk_result_to_proto(r: &domain::BulkResult<()>) -> pb::BulkResultEntry {
     match &r.result {
         Ok(()) => pb::BulkResultEntry {
-            #[allow(clippy::cast_possible_truncation)]
             index: r.index as u32,
             success: true,
             user: None,
             error: None,
         },
         Err(err) => pb::BulkResultEntry {
-            #[allow(clippy::cast_possible_truncation)]
             index: r.index as u32,
             success: false,
             user: None,

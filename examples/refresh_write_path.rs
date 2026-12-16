@@ -133,11 +133,7 @@ fn percentile(sorted: &[Duration], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
     }
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
+    #[allow(clippy::cast_precision_loss)]
     let i = (((sorted.len() - 1) as f64) * p).round() as usize;
     sorted[i].as_secs_f64() * 1000.0
 }

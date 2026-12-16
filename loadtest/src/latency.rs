@@ -43,11 +43,7 @@ fn percentiles_from_counts(counts: &[u64], max_us: u64) -> Option<LatencyPercent
         return None;
     }
     let at = |fraction: f64| -> u64 {
-        #[allow(
-            clippy::cast_precision_loss,
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss
-        )]
+        #[allow(clippy::cast_precision_loss)]
         let rank = ((fraction * total as f64).ceil() as u64).max(1);
         let mut cum = 0u64;
         for (idx, &count) in counts.iter().enumerate() {

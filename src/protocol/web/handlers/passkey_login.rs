@@ -47,7 +47,6 @@ pub async fn passkey_login_begin_admin(
     passkey_login_begin_with_realm(state, headers, realm).await
 }
 
-#[allow(clippy::needless_pass_by_value)]
 async fn passkey_login_begin_impl(
     state: Arc<WebState>,
     headers: HeaderMap,
@@ -62,7 +61,6 @@ async fn passkey_login_begin_impl(
     passkey_login_begin_with_realm(state, headers, realm).await
 }
 
-#[allow(clippy::needless_pass_by_value)]
 async fn passkey_login_begin_with_realm(
     state: Arc<WebState>,
     headers: HeaderMap,
@@ -165,7 +163,6 @@ pub(super) fn guard_ip_of(session_ctx: &SessionContext) -> Option<std::net::IpAd
         .and_then(|s| s.parse::<std::net::IpAddr>().ok())
 }
 
-#[allow(clippy::needless_pass_by_value)]
 async fn passkey_login_complete_impl(
     state: Arc<WebState>,
     headers: HeaderMap,
@@ -182,7 +179,6 @@ async fn passkey_login_complete_impl(
     passkey_login_complete_with_realm(state, headers, body, realm, peer_addr).await
 }
 
-#[allow(clippy::needless_pass_by_value)]
 async fn passkey_login_complete_with_realm(
     state: Arc<WebState>,
     headers: HeaderMap,
@@ -370,7 +366,6 @@ async fn passkey_second_factor_gate(
     None
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn passkey_complete_for_user(
     state: &Arc<WebState>,
     realm: &Realm,

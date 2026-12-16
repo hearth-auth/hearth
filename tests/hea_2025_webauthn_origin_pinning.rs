@@ -116,7 +116,6 @@ mod webauthn_helper {
             buf
         }
 
-        #[allow(clippy::cast_possible_truncation)]
         fn build_auth_data(&self, sign_count: u32, include_credential: bool) -> Vec<u8> {
             let rp_id_hash = ring::digest::digest(&ring::digest::SHA256, self.rp_id.as_bytes());
             let mut data = Vec::new();

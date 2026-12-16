@@ -38,7 +38,6 @@ impl GroupListParams {
 
 #[derive(Template)]
 #[template(path = "ui/admin/groups/list.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct GroupListTemplate {
     groups: Vec<Group>,
     pagination: PaginationView,
@@ -161,7 +160,6 @@ pub async fn admin_groups_list(
 
 #[derive(Template)]
 #[template(path = "ui/admin/groups/new.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct GroupNewTemplate {
     error: Option<String>,
     realm_name: String,
@@ -370,7 +368,6 @@ pub struct GroupRoleAssignmentView {
 
 #[derive(Template)]
 #[template(path = "ui/admin/groups/detail.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct GroupDetailTemplate {
     group: Group,
     realm_name: String,
@@ -577,7 +574,6 @@ fn build_group_member_views(
 
 #[derive(Template)]
 #[template(path = "ui/admin/groups/edit.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct GroupEditTemplate {
     group: Group,
     realm_name: String,

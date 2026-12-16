@@ -11,7 +11,6 @@ pub(super) const REALM_EPOCH_WINDOWS: usize = 1024;
 
 pub(super) fn realm_epoch_window(realm_id: &RealmId) -> usize {
     let (hi, lo) = realm_id.as_uuid().as_u64_pair();
-    #[allow(clippy::cast_possible_truncation)]
     let hash = (hi ^ lo) as usize;
     hash & (REALM_EPOCH_WINDOWS - 1)
 }

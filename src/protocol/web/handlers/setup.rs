@@ -61,7 +61,6 @@ impl SetupTemplate {
 
 #[derive(Template)]
 #[template(path = "ui/setup_sent.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct SetupSentTemplate {
     show_log_fallback: bool,
     chrome: bool,

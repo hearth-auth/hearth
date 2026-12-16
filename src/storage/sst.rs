@@ -191,7 +191,6 @@ fn staging_path_for(path: &Path) -> std::path::PathBuf {
 
 fn write_footer_key(buf: &mut Vec<u8>, key: &CompositeKey) {
     buf.extend_from_slice(key.realm_id().as_uuid().as_bytes());
-    #[allow(clippy::cast_possible_truncation)]
     let len = key.key().len() as u32;
     buf.extend_from_slice(&len.to_le_bytes());
     buf.extend_from_slice(key.key());
@@ -644,14 +643,12 @@ impl SstWriter {
 
         buf.extend_from_slice(key.realm_id().as_uuid().as_bytes());
 
-        #[allow(clippy::cast_possible_truncation)]
         let key_len = key.key().len() as u32;
         buf.extend_from_slice(&key_len.to_le_bytes());
         buf.extend_from_slice(key.key());
 
         match value {
             MemtableValue::Data(v) => {
-                #[allow(clippy::cast_possible_truncation)]
                 let val_len = v.len() as u32;
                 buf.extend_from_slice(&val_len.to_le_bytes());
                 buf.extend_from_slice(v);
@@ -970,11 +967,9 @@ impl<'a> V3BodyWriter<'a> {
                 .ok_or_else(|| StorageError::InvalidSstFormat {
                     reason: "v3 writer: non-empty block without a first key".to_string(),
                 })?;
-        #[allow(clippy::cast_possible_truncation)]
         let block_index = self.index.len() as u32;
         let nonce = block_nonce(self.sst_number, block_index);
         let ct = encryption::encrypt_section(&self.block, self.dek, &nonce, &nonce)?;
-        #[allow(clippy::cast_possible_truncation)]
         self.index.push(BlockIndexEntry {
             first_key,
             file_offset: self.file_offset,
@@ -997,7 +992,6 @@ impl<'a> V3BodyWriter<'a> {
         self.pending = Vec::new();
 
         let mut footer = Vec::new();
-        #[allow(clippy::cast_possible_truncation)]
         footer.extend_from_slice(&(self.index.len() as u32).to_le_bytes());
         for e in &self.index {
             footer.extend_from_slice(&e.file_offset.to_le_bytes());
@@ -1013,7 +1007,6 @@ impl<'a> V3BodyWriter<'a> {
             }
             _ => footer.push(0),
         }
-        #[allow(clippy::cast_possible_truncation)]
         let bloom_byte_count = self.filter.bits.len() as u32;
         footer.extend_from_slice(&bloom_byte_count.to_le_bytes());
         if bloom_byte_count > 0 {
@@ -1029,7 +1022,6 @@ impl<'a> V3BodyWriter<'a> {
         self.file.write_all(&footer_ct)?;
 
         self.file.write_all(&footer_offset.to_le_bytes())?;
-        #[allow(clippy::cast_possible_truncation)]
         self.file
             .write_all(&(footer_ct.len() as u32).to_le_bytes())?;
         let file_size = footer_offset
@@ -1605,7 +1597,6 @@ impl SstReader {
             });
         }
         let trailer = &backing[len - TRAILER_SIZE..];
-        #[allow(clippy::cast_possible_truncation)]
         let footer_offset = u64::from_le_bytes(trailer[0..8].try_into().map_err(|_| {
             StorageError::InvalidSstFormat {
                 reason: "SST trailer: invalid footer offset".to_string(),
@@ -1652,7 +1643,6 @@ impl SstReader {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn open_blocked(
         backing: FileBacking,
         blocks_end: usize,
@@ -2244,7 +2234,6 @@ impl SstReader {
         }
 
         if let Some(expected_count) = expected_count {
-            #[allow(clippy::cast_possible_truncation)]
             let actual_count = entries.len() as u32;
             if actual_count != expected_count {
                 return Err(StorageError::InvalidSstFormat {
@@ -4142,7 +4131,6 @@ mod tests {
         let ct = encryption::encrypt_section(&plaintext, dek, &nonce, &aad).expect("encrypt");
         let mut out = Vec::new();
         out.extend_from_slice(SST_MAGIC);
-        #[allow(clippy::cast_possible_truncation)]
         out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
         out.extend_from_slice(&crc.to_le_bytes());
         out.extend_from_slice(&enc_header.to_bytes());
@@ -4170,7 +4158,6 @@ mod tests {
         let ct = encryption::encrypt_section(&plaintext, dek, &nonce, &aad).expect("encrypt");
         let mut out = Vec::new();
         out.extend_from_slice(SST_MAGIC_V2);
-        #[allow(clippy::cast_possible_truncation)]
         out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
         out.extend_from_slice(&crc.to_le_bytes());
         out.extend_from_slice(&enc_header.to_bytes());

@@ -15,7 +15,6 @@ const AUDIT_CHAIN_HEAD_KEY: &str = "audit:chain:head";
 const AUDIT_CHAIN_ANCHOR_PREFIX: &str = "audit:anchor:";
 
 fn timestamp_bytes(ts: Timestamp) -> [u8; 8] {
-    #[allow(clippy::cast_sign_loss)]
     (ts.as_micros() as u64).to_be_bytes()
 }
 
