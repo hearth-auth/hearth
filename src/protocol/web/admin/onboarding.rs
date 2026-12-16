@@ -234,7 +234,79 @@ pub struct AppCreateWizardForm {
     pub csrf: String,
 }
 
-#[allow(clippy::too_many_lines)]
+fn render_step_app_error(
+    state: &WebState,
+    session: &super::auth::UiSession,
+    form: &AppCreateWizardForm,
+    realm_name: String,
+    error: String,
+    app_name: String,
+    redirect_uri: String,
+) -> Response {
+    render(&StepAppTemplate {
+        product_name: state.product_name.clone(),
+        logo_url: state.logo_url.clone(),
+        realm_theme_url: state.realm_theme_url(),
+        inline_theme_css: state.inline_theme_css(),
+        csrf: session.csrf.clone(),
+        chrome: true,
+        active: "onboarding",
+        user_email: Some(session.user_email.clone()),
+        is_admin: true,
+        flash: None,
+        narrow: false,
+        realm_name,
+        error: Some(error),
+        form_app_name: app_name,
+        form_redirect_uri: redirect_uri,
+        form_grant_authorization_code: form.grant_authorization_code == "1",
+        form_grant_refresh_token: form.grant_refresh_token == "1",
+        form_grant_client_credentials: form.grant_client_credentials == "1",
+    })
+}
+
+fn wizard_register_client_request(
+    form: &AppCreateWizardForm,
+    app_name: &str,
+    redirect_uri: &str,
+) -> crate::identity::oidc::RegisterClientRequest {
+    let mut grant_types = Vec::new();
+    if form.grant_authorization_code == "1" {
+        grant_types.push("authorization_code".to_string());
+    }
+    if form.grant_refresh_token == "1" {
+        grant_types.push("refresh_token".to_string());
+    }
+    if form.grant_client_credentials == "1" {
+        grant_types.push("client_credentials".to_string());
+    }
+    if grant_types.is_empty() {
+        grant_types.push("authorization_code".to_string());
+    }
+
+    crate::identity::oidc::RegisterClientRequest {
+        client_name: app_name.to_string(),
+        redirect_uris: vec![redirect_uri.to_string()],
+        cors_origins: Vec::new(),
+        client_secret: None,
+        generated_client_secret: None,
+        grant_types,
+        require_consent: true,
+        client_logo_url: None,
+        slug: None,
+        trust_level: ClientTrustLevel::ThirdParty,
+        declared_scopes: Vec::new(),
+        consent_spans_orgs: false,
+        access_token_authorization: crate::identity::AccessTokenAuthorization::Embedded,
+        jwks: None,
+        jwks_uri: None,
+        id_token_signed_response_alg: None,
+        dpop_bound_access_tokens: false,
+        mfa_required: None,
+        require_pkce: true,
+    }
+}
+
 pub async fn admin_onboarding_app_post(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -253,26 +325,15 @@ pub async fn admin_onboarding_app_post(
     }
 
     if app_name.is_empty() || redirect_uri.is_empty() {
-        return render(&StepAppTemplate {
-            product_name: state.product_name.clone(),
-            logo_url: state.logo_url.clone(),
-            realm_theme_url: state.realm_theme_url(),
-            inline_theme_css: state.inline_theme_css(),
-            csrf: session.csrf.clone(),
-            chrome: true,
-            active: "onboarding",
-            user_email: Some(session.user_email.clone()),
-            is_admin: true,
-            flash: None,
-            narrow: false,
-            realm_name: realm_name.clone(),
-            error: Some("Application name and redirect URI are required.".to_string()),
-            form_app_name: app_name,
-            form_redirect_uri: redirect_uri,
-            form_grant_authorization_code: form.grant_authorization_code == "1",
-            form_grant_refresh_token: form.grant_refresh_token == "1",
-            form_grant_client_credentials: form.grant_client_credentials == "1",
-        });
+        return render_step_app_error(
+            &state,
+            &session,
+            &form,
+            realm_name.clone(),
+            "Application name and redirect URI are required.".to_string(),
+            app_name,
+            redirect_uri,
+        );
     }
 
     let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
@@ -280,41 +341,7 @@ pub async fn admin_onboarding_app_post(
         None => return handlers_common::not_found("Realm not found"),
     };
 
-    let mut grant_types = Vec::new();
-    if form.grant_authorization_code == "1" {
-        grant_types.push("authorization_code".to_string());
-    }
-    if form.grant_refresh_token == "1" {
-        grant_types.push("refresh_token".to_string());
-    }
-    if form.grant_client_credentials == "1" {
-        grant_types.push("client_credentials".to_string());
-    }
-    if grant_types.is_empty() {
-        grant_types.push("authorization_code".to_string());
-    }
-
-    let req = crate::identity::oidc::RegisterClientRequest {
-        client_name: app_name.clone(),
-        redirect_uris: vec![redirect_uri.clone()],
-        cors_origins: Vec::new(),
-        client_secret: None,
-        generated_client_secret: None,
-        grant_types,
-        require_consent: true,
-        client_logo_url: None,
-        slug: None,
-        trust_level: ClientTrustLevel::ThirdParty,
-        declared_scopes: Vec::new(),
-        consent_spans_orgs: false,
-        access_token_authorization: crate::identity::AccessTokenAuthorization::Embedded,
-        jwks: None,
-        jwks_uri: None,
-        id_token_signed_response_alg: None,
-        dpop_bound_access_tokens: false,
-        mfa_required: None,
-        require_pkce: true,
-    };
+    let req = wizard_register_client_request(&form, &app_name, &redirect_uri);
 
     match state.identity.register_client(&realm_id, &req).await {
         Ok(client) => {
@@ -334,26 +361,15 @@ pub async fn admin_onboarding_app_post(
         }
         Err(e) => {
             let msg = friendly_identity_error(&e);
-            render(&StepAppTemplate {
-                product_name: state.product_name.clone(),
-                logo_url: state.logo_url.clone(),
-                realm_theme_url: state.realm_theme_url(),
-                inline_theme_css: state.inline_theme_css(),
-                csrf: session.csrf.clone(),
-                chrome: true,
-                active: "onboarding",
-                user_email: Some(session.user_email.clone()),
-                is_admin: true,
-                flash: None,
-                narrow: false,
+            render_step_app_error(
+                &state,
+                &session,
+                &form,
                 realm_name,
-                error: Some(msg),
-                form_app_name: app_name,
-                form_redirect_uri: redirect_uri,
-                form_grant_authorization_code: form.grant_authorization_code == "1",
-                form_grant_refresh_token: form.grant_refresh_token == "1",
-                form_grant_client_credentials: form.grant_client_credentials == "1",
-            })
+                msg,
+                app_name,
+                redirect_uri,
+            )
         }
     }
 }
@@ -420,7 +436,122 @@ pub struct InviteWizardForm {
     pub csrf: String,
 }
 
-#[allow(clippy::too_many_lines)]
+fn render_step_invite_error(
+    state: &WebState,
+    session: &super::auth::UiSession,
+    realm_name: String,
+    error: String,
+    email: String,
+    role: String,
+) -> Response {
+    render(&StepInviteTemplate {
+        product_name: state.product_name.clone(),
+        logo_url: state.logo_url.clone(),
+        realm_theme_url: state.realm_theme_url(),
+        inline_theme_css: state.inline_theme_css(),
+        csrf: session.csrf.clone(),
+        chrome: true,
+        active: "onboarding",
+        user_email: Some(session.user_email.clone()),
+        is_admin: true,
+        flash: None,
+        narrow: false,
+        realm_name,
+        error: Some(error),
+        form_email: email,
+        form_role: role,
+        available_roles: vec!["admin".to_string(), "member".to_string()],
+    })
+}
+
+fn grant_onboarding_realm_admin(
+    state: &WebState,
+    realm_id: &RealmId,
+    realm_name: &str,
+    user: &User,
+) -> Result<(), String> {
+    if let Err(e) = state.rbac.seed_realm(realm_id) {
+        tracing::error!(error = %e, realm = %realm_name, "onboarding: seed_realm failed");
+        return Err(format!("Failed to initialise realm roles: {e}"));
+    }
+    let admin_role = match state.rbac.get_role_by_name(realm_id, "realm.admin") {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            tracing::error!(realm = %realm_name, "onboarding: realm.admin role not found after seed");
+            return Err(
+                "Role 'realm.admin' missing after seed — please contact support".to_string(),
+            );
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "onboarding: get_role_by_name failed");
+            return Err(format!("Failed to look up realm.admin role: {e}"));
+        }
+    };
+    if let Err(e) = state.rbac.assign_role(
+        realm_id,
+        &AssignRoleRequest {
+            subject: Subject::User(user.id().clone()),
+            role_id: admin_role.id.clone(),
+            scope: RbacScope::Realm,
+            assigned_by: None,
+        },
+    ) {
+        tracing::error!(error = %e, "onboarding: assign realm.admin failed");
+        return Err(format!("Failed to assign admin role: {e}"));
+    }
+    Ok(())
+}
+
+async fn send_onboarding_invitation(
+    state: &WebState,
+    realm_id: &RealmId,
+    realm_name: &str,
+    email: &str,
+) {
+    let base_url = state
+        .config
+        .as_ref()
+        .and_then(|c| c.onboarding.base_url.as_deref())
+        .unwrap_or("http://localhost:8420");
+
+    if let Ok(Some(token)) = state.identity.request_password_reset(realm_id, email).await {
+        let reset_url = format!(
+            "{}/ui/realms/{}/reset-password?token={}",
+            base_url.trim_end_matches('/'),
+            qenc(realm_name),
+            token
+        );
+        tracing::warn!(
+            reset_url = %crate::protocol::redact::Redact(&reset_url),
+            invited = %crate::identity::email::mask_email_address(email),
+            "onboarding: invitation link issued (configure email.transport to deliver it)"
+        );
+
+        if let Some(ref email_service) = state.email {
+            let realm_branding = state
+                .identity
+                .get_realm(realm_id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|r| r.config().email_branding.clone());
+
+            if let Err(e) = email_service.send_password_reset_email(
+                email,
+                &reset_url,
+                realm_branding.as_ref(),
+                None,
+                None,
+            ) {
+                tracing::warn!(
+                    error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
+                    "onboarding: invitation email delivery failed"
+                );
+            }
+        }
+    }
+}
+
 pub async fn admin_onboarding_invite_post(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -443,24 +574,14 @@ pub async fn admin_onboarding_invite_post(
     }
 
     if email.is_empty() {
-        return render(&StepInviteTemplate {
-            product_name: state.product_name.clone(),
-            logo_url: state.logo_url.clone(),
-            realm_theme_url: state.realm_theme_url(),
-            inline_theme_css: state.inline_theme_css(),
-            csrf: session.csrf.clone(),
-            chrome: true,
-            active: "onboarding",
-            user_email: Some(session.user_email.clone()),
-            is_admin: true,
-            flash: None,
-            narrow: false,
-            realm_name: realm_name.clone(),
-            error: Some("Email address is required.".to_string()),
-            form_email: email,
-            form_role: role,
-            available_roles: vec!["admin".to_string(), "member".to_string()],
-        });
+        return render_step_invite_error(
+            &state,
+            &session,
+            realm_name.clone(),
+            "Email address is required.".to_string(),
+            email,
+            role,
+        );
     }
 
     let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
@@ -483,128 +604,31 @@ pub async fn admin_onboarding_invite_post(
         Ok(u) => u,
         Err(e) => {
             let msg = friendly_identity_error(&e);
-            return render(&StepInviteTemplate {
-                product_name: state.product_name.clone(),
-                logo_url: state.logo_url.clone(),
-                realm_theme_url: state.realm_theme_url(),
-                inline_theme_css: state.inline_theme_css(),
-                csrf: session.csrf.clone(),
-                chrome: true,
-                active: "onboarding",
-                user_email: Some(session.user_email.clone()),
-                is_admin: true,
-                flash: None,
-                narrow: false,
-                realm_name: realm_name.clone(),
-                error: Some(msg),
-                form_email: email,
-                form_role: role,
-                available_roles: vec!["admin".to_string(), "member".to_string()],
-            });
+            return render_step_invite_error(
+                &state,
+                &session,
+                realm_name.clone(),
+                msg,
+                email,
+                role,
+            );
         }
     };
 
     if role == "admin" {
-        macro_rules! rbac_err {
-            ($msg:expr) => {
-                return render(&StepInviteTemplate {
-                    product_name: state.product_name.clone(),
-                    logo_url: state.logo_url.clone(),
-                    realm_theme_url: state.realm_theme_url(),
-                    inline_theme_css: state.inline_theme_css(),
-                    csrf: session.csrf.clone(),
-                    chrome: true,
-                    active: "onboarding",
-                    user_email: Some(session.user_email.clone()),
-                    is_admin: true,
-                    flash: None,
-                    narrow: false,
-                    realm_name: realm_name.clone(),
-                    error: Some($msg),
-                    form_email: email.clone(),
-                    form_role: role.clone(),
-                    available_roles: vec!["admin".to_string(), "member".to_string()],
-                })
-            };
-        }
-
-        if let Err(e) = state.rbac.seed_realm(&realm_id) {
-            tracing::error!(error = %e, realm = %realm_name, "onboarding: seed_realm failed");
-            rbac_err!(format!("Failed to initialise realm roles: {e}"));
-        }
-        let admin_role = match state.rbac.get_role_by_name(&realm_id, "realm.admin") {
-            Ok(Some(r)) => r,
-            Ok(None) => {
-                tracing::error!(realm = %realm_name, "onboarding: realm.admin role not found after seed");
-                rbac_err!(
-                    "Role 'realm.admin' missing after seed — please contact support".to_string()
-                );
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "onboarding: get_role_by_name failed");
-                rbac_err!(format!("Failed to look up realm.admin role: {e}"));
-            }
-        };
-        if let Err(e) = state.rbac.assign_role(
-            &realm_id,
-            &AssignRoleRequest {
-                subject: Subject::User(user.id().clone()),
-                role_id: admin_role.id.clone(),
-                scope: RbacScope::Realm,
-                assigned_by: None,
-            },
-        ) {
-            tracing::error!(error = %e, "onboarding: assign realm.admin failed");
-            rbac_err!(format!("Failed to assign admin role: {e}"));
+        if let Err(msg) = grant_onboarding_realm_admin(&state, &realm_id, &realm_name, &user) {
+            return render_step_invite_error(
+                &state,
+                &session,
+                realm_name.clone(),
+                msg,
+                email.clone(),
+                role.clone(),
+            );
         }
     }
 
-    let base_url = state
-        .config
-        .as_ref()
-        .and_then(|c| c.onboarding.base_url.as_deref())
-        .unwrap_or("http://localhost:8420");
-
-    if let Ok(Some(token)) = state
-        .identity
-        .request_password_reset(&realm_id, &email)
-        .await
-    {
-        let reset_url = format!(
-            "{}/ui/realms/{}/reset-password?token={}",
-            base_url.trim_end_matches('/'),
-            qenc(&realm_name),
-            token
-        );
-        tracing::warn!(
-            reset_url = %crate::protocol::redact::Redact(&reset_url),
-            invited = %crate::identity::email::mask_email_address(&email),
-            "onboarding: invitation link issued (configure email.transport to deliver it)"
-        );
-
-        if let Some(ref email_service) = state.email {
-            let realm_branding = state
-                .identity
-                .get_realm(&realm_id)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|r| r.config().email_branding.clone());
-
-            if let Err(e) = email_service.send_password_reset_email(
-                &email,
-                &reset_url,
-                realm_branding.as_ref(),
-                None,
-                None,
-            ) {
-                tracing::warn!(
-                    error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
-                    "onboarding: invitation email delivery failed"
-                );
-            }
-        }
-    }
+    send_onboarding_invitation(&state, &realm_id, &realm_name, &email).await;
 
     Redirect::to(&format!(
         "/ui/admin/onboarding/email?realm={}&invited={}&client_id={}&app={}",

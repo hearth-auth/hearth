@@ -164,7 +164,6 @@ pub async fn mfa_challenge_form(
     resp
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn mfa_challenge_submit(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -185,90 +184,16 @@ pub async fn mfa_challenge_submit(
         None => state.dev_mode,
     };
     if !csrf_ok {
-        let secure = state.is_secure_request(&headers);
-        let (csrf_value, csrf_cookie) = super::auth::fresh_csrf_cookie(secure);
-        let mut tmpl = MfaChallengeTemplate::new(
-            Some("Your session has expired. Please reload the page and try again.".to_string()),
-            state.product_name.clone(),
-            state.logo_url.clone(),
-            pending.return_to.clone(),
-        );
-        tmpl.csrf = Some(csrf_value);
-        tmpl.reload_url = Some(tmpl.form_action.clone());
-        let mut resp = render_status(&tmpl, StatusCode::UNPROCESSABLE_ENTITY);
-        append_cookie(&mut resp, &csrf_cookie);
-        return resp;
+        return challenge_csrf_expired_response(&state, &headers, &pending);
     }
 
     let code = form.code.trim();
-
-    let is_totp = code.len() == 6 && code.chars().all(|c| c.is_ascii_digit());
-    let verify_result = if is_totp {
-        state
-            .identity
-            .verify_totp(&pending.realm_id, &pending.user_id, code)
-            .await
-    } else {
-        let identity = state.identity.clone();
-        let realm_id = pending.realm_id.clone();
-        let user_id = pending.user_id.clone();
-        let candidate = code.to_string();
-        match gate()
-            .admitted(identity.verify_recovery_code(&realm_id, &user_id, &candidate))
-            .await
-        {
-            Ok(result) => result,
-            Err(KdfGateError::Overloaded { retry_after }) => {
-                return kdf_shed_html_response(
-                    &state,
-                    &headers,
-                    retry_after,
-                    None,
-                    pending.return_to.clone(),
-                    Some("/ui/mfa-challenge".to_string()),
-                );
-            }
-            Err(KdfGateError::Join(e)) => {
-                tracing::warn!(error = %e, "mfa-challenge: recovery-code task failed");
-                return internal_error_response();
-            }
-        }
+    let verify_result = match verify_challenge_code(&state, &headers, &pending, code).await {
+        Ok(result) => result,
+        Err(response) => return response,
     };
-
-    let product_name = state.product_name.clone();
-    let logo_url = state.logo_url.clone();
-    let return_to = pending.return_to.clone();
-    let mfa_err = |msg: String, status: StatusCode| {
-        let tmpl = MfaChallengeTemplate::new(
-            Some(msg),
-            product_name.clone(),
-            logo_url.clone(),
-            return_to.clone(),
-        );
-        render_status(&tmpl, status)
-    };
-
-    match verify_result {
-        Ok(()) => {}
-        Err(IdentityError::RateLimited) => {
-            return mfa_err(
-                "Too many failed attempts. Please wait a few minutes and try again.".to_string(),
-                StatusCode::TOO_MANY_REQUESTS,
-            );
-        }
-        Err(IdentityError::InvalidMfaCode | IdentityError::MfaNotEnabled) => {
-            return mfa_err(
-                "Invalid code. Please try again.".to_string(),
-                StatusCode::UNAUTHORIZED,
-            );
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "mfa-challenge: verification failed");
-            return mfa_err(
-                "Invalid code. Please try again.".to_string(),
-                StatusCode::UNAUTHORIZED,
-            );
-        }
+    if let Err(e) = verify_result {
+        return challenge_failure_response(&state, pending.return_to.clone(), e);
     }
 
     {
@@ -292,9 +217,108 @@ pub async fn mfa_challenge_submit(
         }
     }
 
+    match finish_mfa_sign_in(&state, &headers, &pending, session_ctx).await {
+        Ok(response) => response,
+        Err(e) => {
+            tracing::error!(error = %e, "mfa-challenge: create_session failed");
+            internal_error_response()
+        }
+    }
+}
+
+fn challenge_csrf_expired_response(
+    state: &WebState,
+    headers: &HeaderMap,
+    pending: &super::auth::MfaPending,
+) -> Response {
+    let secure = state.is_secure_request(headers);
+    let (csrf_value, csrf_cookie) = super::auth::fresh_csrf_cookie(secure);
+    let mut tmpl = MfaChallengeTemplate::new(
+        Some("Your session has expired. Please reload the page and try again.".to_string()),
+        state.product_name.clone(),
+        state.logo_url.clone(),
+        pending.return_to.clone(),
+    );
+    tmpl.csrf = Some(csrf_value);
+    tmpl.reload_url = Some(tmpl.form_action.clone());
+    let mut resp = render_status(&tmpl, StatusCode::UNPROCESSABLE_ENTITY);
+    append_cookie(&mut resp, &csrf_cookie);
+    resp
+}
+
+async fn verify_challenge_code(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    pending: &super::auth::MfaPending,
+    code: &str,
+) -> Result<Result<(), IdentityError>, Response> {
+    let is_totp = code.len() == 6 && code.chars().all(|c| c.is_ascii_digit());
+    if is_totp {
+        return Ok(state
+            .identity
+            .verify_totp(&pending.realm_id, &pending.user_id, code)
+            .await);
+    }
+    let identity = state.identity.clone();
+    let realm_id = pending.realm_id.clone();
+    let user_id = pending.user_id.clone();
+    let candidate = code.to_string();
+    match gate()
+        .admitted(identity.verify_recovery_code(&realm_id, &user_id, &candidate))
+        .await
+    {
+        Ok(result) => Ok(result),
+        Err(KdfGateError::Overloaded { retry_after }) => Err(kdf_shed_html_response(
+            state,
+            headers,
+            retry_after,
+            None,
+            pending.return_to.clone(),
+            Some("/ui/mfa-challenge".to_string()),
+        )),
+        Err(KdfGateError::Join(e)) => {
+            tracing::warn!(error = %e, "mfa-challenge: recovery-code task failed");
+            Err(internal_error_response())
+        }
+    }
+}
+
+fn challenge_failure_response(
+    state: &WebState,
+    return_to: Option<String>,
+    error: IdentityError,
+) -> Response {
+    let (message, status) = match error {
+        IdentityError::RateLimited => (
+            "Too many failed attempts. Please wait a few minutes and try again.",
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+        IdentityError::InvalidMfaCode | IdentityError::MfaNotEnabled => {
+            ("Invalid code. Please try again.", StatusCode::UNAUTHORIZED)
+        }
+        e => {
+            tracing::warn!(error = %e, "mfa-challenge: verification failed");
+            ("Invalid code. Please try again.", StatusCode::UNAUTHORIZED)
+        }
+    };
+    let tmpl = MfaChallengeTemplate::new(
+        Some(message.to_string()),
+        state.product_name.clone(),
+        state.logo_url.clone(),
+        return_to,
+    );
+    render_status(&tmpl, status)
+}
+
+async fn finish_mfa_sign_in(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    pending: &super::auth::MfaPending,
+    session_ctx: SessionContext,
+) -> Result<Response, IdentityError> {
     let now_ra = state.clock.now();
     if let Some(ra_response) = super::required_action::required_action_check_browser(
-        &state,
+        state,
         &pending.realm_id,
         &pending.user_id,
         pending.return_to.as_deref(),
@@ -304,16 +328,16 @@ pub async fn mfa_challenge_submit(
             ..session_ctx.clone()
         },
         pending.first_factor,
-        &headers,
+        headers,
         now_ra,
     )
     .await
     {
         state.set_current_realm(pending.realm_id.clone());
-        return ra_response;
+        return Ok(ra_response);
     }
 
-    revoke_prior_session_cookie(&state.identity, &headers, &state.cookie_secret).await;
+    revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
 
     let session_ctx = SessionContext {
         mfa_proof: MfaProof::Proved,
@@ -321,42 +345,34 @@ pub async fn mfa_challenge_submit(
         ..session_ctx
     };
 
-    match state
+    let session = state
         .identity
         .create_session(&pending.realm_id, &pending.user_id, &session_ctx)
-        .await
-    {
-        Ok(session) => {
-            let secure = state.is_secure_request(&headers);
-            let IssuedCookies {
-                session_cookie,
-                csrf_cookie,
-            } = issue_auth_cookies(
-                &state.cookie_secret,
-                &pending.realm_id,
-                session.id(),
-                secure,
-            );
+        .await?;
+    let secure = state.is_secure_request(headers);
+    let IssuedCookies {
+        session_cookie,
+        csrf_cookie,
+    } = issue_auth_cookies(
+        &state.cookie_secret,
+        &pending.realm_id,
+        session.id(),
+        secure,
+    );
 
-            let location = pending.return_to.as_deref().unwrap_or("/ui");
-            let mut response = Redirect::to(location).into_response();
-            append_cookie(&mut response, &session_cookie);
-            append_cookie(&mut response, &csrf_cookie);
-            append_cookie(&mut response, &clear_mfa_pending_cookie(secure));
-            append_cookie(
-                &mut response,
-                &super::auth::last_realm_cookie(
-                    &super::auth::last_realm_value(&state.identity, &pending.realm_id).await,
-                    secure,
-                ),
-            );
-            response
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "mfa-challenge: create_session failed");
-            internal_error_response()
-        }
-    }
+    let location = pending.return_to.as_deref().unwrap_or("/ui");
+    let mut response = Redirect::to(location).into_response();
+    append_cookie(&mut response, &session_cookie);
+    append_cookie(&mut response, &csrf_cookie);
+    append_cookie(&mut response, &clear_mfa_pending_cookie(secure));
+    append_cookie(
+        &mut response,
+        &super::auth::last_realm_cookie(
+            &super::auth::last_realm_value(&state.identity, &pending.realm_id).await,
+            secure,
+        ),
+    );
+    Ok(response)
 }
 
 pub(super) fn mfa_expired_response(product_name: String, logo_url: String) -> Response {
@@ -466,7 +482,6 @@ pub struct MfaEnrollRequiredForm {
     pub csrf: String,
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn mfa_enroll_required_submit(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -487,21 +502,7 @@ pub async fn mfa_enroll_required_submit(
         None => state.dev_mode,
     };
     if !csrf_ok {
-        let secure = state.is_secure_request(&headers);
-        let (csrf_value, csrf_cookie) = super::auth::fresh_csrf_cookie(secure);
-        let mut tmpl = MfaEnrollRequiredTemplate::new(
-            Some("Your session has expired. Please reload the page and try again.".to_string()),
-            String::new(),
-            String::new(),
-            String::new(),
-            Vec::new(),
-            state.product_name.clone(),
-            state.logo_url.clone(),
-        );
-        tmpl.csrf = Some(csrf_value);
-        let mut resp = render_status(&tmpl, StatusCode::UNPROCESSABLE_ENTITY);
-        append_cookie(&mut resp, &csrf_cookie);
-        return resp;
+        return enrol_csrf_expired_response(&state, &headers);
     }
 
     if let Some(refusal) = forced_enrolment_refusal(&state, &pending).await {
@@ -515,42 +516,9 @@ pub async fn mfa_enroll_required_submit(
     let verify_result = identity
         .verify_totp_enrollment(&realm_id, &user_id, &code)
         .await;
-
-    let err_status = |msg: &str, status: StatusCode| {
-        let tmpl = MfaEnrollRequiredTemplate::new(
-            Some(msg.to_string()),
-            String::new(),
-            String::new(),
-            String::new(),
-            Vec::new(),
-            state.product_name.clone(),
-            state.logo_url.clone(),
-        );
-        render_status(&tmpl, status)
-    };
-    let err_response = |msg: &str| err_status(msg, StatusCode::UNPROCESSABLE_ENTITY);
-
-    match verify_result {
-        Ok(()) => {}
-        Err(IdentityError::RateLimited) => {
-            return err_status(
-                "Too many failed attempts. Please wait a few minutes and try again.",
-                StatusCode::TOO_MANY_REQUESTS,
-            );
-        }
-        Err(IdentityError::InvalidMfaCode) => {
-            return err_response("Invalid code. Please re-scan the QR code and try again.");
-        }
-        Err(IdentityError::MfaNotEnabled) => {
-            return Redirect::to("/ui/mfa-enroll-required").into_response();
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "forced verify_totp_enrollment failed");
-            return err_response("Unable to activate MFA right now. Please try again.");
-        }
+    if let Err(e) = verify_result {
+        return enrol_failure_response(&state, e);
     }
-
-    let secure = state.is_secure_request(&headers);
 
     {
         let exp_secs = u64::try_from(state.clock.now().as_secs())
@@ -572,68 +540,66 @@ pub async fn mfa_enroll_required_submit(
         }
     }
 
-    let now_ra = state.clock.now();
-    if let Some(ra_response) = super::required_action::required_action_check_browser(
-        &state,
-        &pending.realm_id,
-        &pending.user_id,
-        pending.return_to.as_deref(),
-        &SessionContext {
-            mfa_proof: MfaProof::Proved,
-            sign_in: pending.first_factor.sign_in_method(),
-            ..session_ctx.clone()
-        },
-        pending.first_factor,
-        &headers,
-        now_ra,
-    )
-    .await
-    {
-        state.set_current_realm(pending.realm_id.clone());
-        return ra_response;
-    }
-
-    revoke_prior_session_cookie(&state.identity, &headers, &state.cookie_secret).await;
-
-    let session_ctx = SessionContext {
-        mfa_proof: MfaProof::Proved,
-        sign_in: pending.first_factor.sign_in_method(),
-        ..session_ctx
-    };
-
-    match state
-        .identity
-        .create_session(&pending.realm_id, &pending.user_id, &session_ctx)
-        .await
-    {
-        Ok(session) => {
-            let IssuedCookies {
-                session_cookie,
-                csrf_cookie,
-            } = issue_auth_cookies(
-                &state.cookie_secret,
-                &pending.realm_id,
-                session.id(),
-                secure,
-            );
-
-            let location = pending.return_to.as_deref().unwrap_or("/ui");
-            let mut response = Redirect::to(location).into_response();
-            append_cookie(&mut response, &session_cookie);
-            append_cookie(&mut response, &csrf_cookie);
-            append_cookie(&mut response, &clear_mfa_pending_cookie(secure));
-            append_cookie(
-                &mut response,
-                &super::auth::last_realm_cookie(
-                    &super::auth::last_realm_value(&state.identity, &pending.realm_id).await,
-                    secure,
-                ),
-            );
-            response
-        }
+    match finish_mfa_sign_in(&state, &headers, &pending, session_ctx).await {
+        Ok(response) => response,
         Err(e) => {
             tracing::error!(error = %e, "forced enrollment: create_session failed");
             internal_error_response()
+        }
+    }
+}
+
+fn enrol_error_page(state: &WebState, message: &str, status: StatusCode) -> Response {
+    let tmpl = MfaEnrollRequiredTemplate::new(
+        Some(message.to_string()),
+        String::new(),
+        String::new(),
+        String::new(),
+        Vec::new(),
+        state.product_name.clone(),
+        state.logo_url.clone(),
+    );
+    render_status(&tmpl, status)
+}
+
+fn enrol_csrf_expired_response(state: &WebState, headers: &HeaderMap) -> Response {
+    let secure = state.is_secure_request(headers);
+    let (csrf_value, csrf_cookie) = super::auth::fresh_csrf_cookie(secure);
+    let mut tmpl = MfaEnrollRequiredTemplate::new(
+        Some("Your session has expired. Please reload the page and try again.".to_string()),
+        String::new(),
+        String::new(),
+        String::new(),
+        Vec::new(),
+        state.product_name.clone(),
+        state.logo_url.clone(),
+    );
+    tmpl.csrf = Some(csrf_value);
+    let mut resp = render_status(&tmpl, StatusCode::UNPROCESSABLE_ENTITY);
+    append_cookie(&mut resp, &csrf_cookie);
+    resp
+}
+
+fn enrol_failure_response(state: &WebState, error: IdentityError) -> Response {
+    match error {
+        IdentityError::RateLimited => enrol_error_page(
+            state,
+            "Too many failed attempts. Please wait a few minutes and try again.",
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+        IdentityError::InvalidMfaCode => enrol_error_page(
+            state,
+            "Invalid code. Please re-scan the QR code and try again.",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        IdentityError::MfaNotEnabled => Redirect::to("/ui/mfa-enroll-required").into_response(),
+        e => {
+            tracing::warn!(error = %e, "forced verify_totp_enrollment failed");
+            enrol_error_page(
+                state,
+                "Unable to activate MFA right now. Please try again.",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
         }
     }
 }

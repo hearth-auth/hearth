@@ -351,15 +351,12 @@ fn sets_cookie(response: &Response, name: &str) -> bool {
         })
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn mfa_passkey_challenge_complete(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
     Json(body): Json<PasskeyLoginCompleteBody>,
 ) -> Response {
-    use base64::Engine as _;
-
     let pending = match pending_from_headers(&state, &headers) {
         Ok(p) => p,
         Err(resp) => return resp,
@@ -372,40 +369,10 @@ pub async fn mfa_passkey_challenge_complete(
         Err(resp) => return resp,
     };
 
-    let b64 = &base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let (Ok(credential_id), Ok(client_data_json), Ok(authenticator_data), Ok(signature)) = (
-        b64.decode(&body.credential_id),
-        b64.decode(&body.client_data_json),
-        b64.decode(&body.authenticator_data),
-        b64.decode(&body.signature),
-    ) else {
-        return json_error(StatusCode::BAD_REQUEST, "Malformed passkey response.");
-    };
-    let user_handle = body.user_handle.as_deref().and_then(|h| b64.decode(h).ok());
-    let origin = state.public_origin_str(&headers);
-    let params = CompleteAuthenticationParams {
-        credential_id: &credential_id,
-        client_data_json: &client_data_json,
-        authenticator_data: &authenticator_data,
-        signature: &signature,
-        user_handle: user_handle.as_deref(),
-        origin: &origin,
-    };
-    let result = match state
-        .identity
-        .complete_webauthn_authentication(realm.id(), params)
-        .await
-    {
+    let result = match verify_passkey_assertion(&state, &headers, &realm, &user, &body).await {
         Ok(r) => r,
-        Err(e) => {
-            tracing::warn!(error = %e, "mfa-passkey-challenge: assertion rejected");
-            return json_error(StatusCode::UNAUTHORIZED, "Passkey check failed.");
-        }
+        Err(resp) => return resp,
     };
-    if result.user_id() != user.id() {
-        tracing::warn!("mfa-passkey-challenge: assertion from another account's passkey");
-        return json_error(StatusCode::UNAUTHORIZED, "Passkey check failed.");
-    }
 
     let exp_secs = u64::try_from(state.clock.now().as_secs())
         .unwrap_or_default()
@@ -453,9 +420,75 @@ pub async fn mfa_passkey_challenge_complete(
     }
 
     revoke_prior_session_cookie(&state.identity, &headers, &state.cookie_secret).await;
+    start_passkey_mfa_session(&state, &realm, &user, &pending, &session_ctx, secure).await
+}
+
+async fn verify_passkey_assertion(
+    state: &WebState,
+    headers: &HeaderMap,
+    realm: &Realm,
+    user: &User,
+    body: &PasskeyLoginCompleteBody,
+) -> Result<crate::identity::WebAuthnAuthResult, Response> {
+    use base64::Engine as _;
+
+    let b64 = &base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let (Ok(credential_id), Ok(client_data_json), Ok(authenticator_data), Ok(signature)) = (
+        b64.decode(&body.credential_id),
+        b64.decode(&body.client_data_json),
+        b64.decode(&body.authenticator_data),
+        b64.decode(&body.signature),
+    ) else {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Malformed passkey response.",
+        ));
+    };
+    let user_handle = body.user_handle.as_deref().and_then(|h| b64.decode(h).ok());
+    let origin = state.public_origin_str(headers);
+    let params = CompleteAuthenticationParams {
+        credential_id: &credential_id,
+        client_data_json: &client_data_json,
+        authenticator_data: &authenticator_data,
+        signature: &signature,
+        user_handle: user_handle.as_deref(),
+        origin: &origin,
+    };
+    let result = match state
+        .identity
+        .complete_webauthn_authentication(realm.id(), params)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "mfa-passkey-challenge: assertion rejected");
+            return Err(json_error(
+                StatusCode::UNAUTHORIZED,
+                "Passkey check failed.",
+            ));
+        }
+    };
+    if result.user_id() != user.id() {
+        tracing::warn!("mfa-passkey-challenge: assertion from another account's passkey");
+        return Err(json_error(
+            StatusCode::UNAUTHORIZED,
+            "Passkey check failed.",
+        ));
+    }
+    Ok(result)
+}
+
+async fn start_passkey_mfa_session(
+    state: &WebState,
+    realm: &Realm,
+    user: &User,
+    pending: &MfaPending,
+    session_ctx: &SessionContext,
+    secure: bool,
+) -> Response {
     match state
         .identity
-        .create_session(realm.id(), user.id(), &session_ctx)
+        .create_session(realm.id(), user.id(), session_ctx)
         .await
     {
         Ok(session) => {

@@ -627,7 +627,134 @@ pub struct AppEditForm {
     pub csrf: String,
 }
 
-#[allow(clippy::too_many_lines)]
+fn edit_form_grant_types(form: &AppEditForm, existing: Option<&OAuthClient>) -> Vec<String> {
+    let mut grant_types = Vec::new();
+    if form.grant_authorization_code == "1" {
+        grant_types.push("authorization_code".to_string());
+    }
+    if form.grant_client_credentials == "1" {
+        grant_types.push("client_credentials".to_string());
+    }
+    if form.grant_refresh_token == "1" {
+        grant_types.push("refresh_token".to_string());
+    }
+    if form.grant_device_code == "1" {
+        grant_types.push("urn:ietf:params:oauth:grant-type:device_code".to_string());
+    }
+    if let Some(app) = existing {
+        for grant in app.grant_types() {
+            let managed = matches!(
+                grant.as_str(),
+                "authorization_code"
+                    | "client_credentials"
+                    | "refresh_token"
+                    | "urn:ietf:params:oauth:grant-type:device_code"
+            );
+            if !managed && !grant_types.contains(grant) {
+                grant_types.push(grant.clone());
+            }
+        }
+    }
+    if grant_types.is_empty() {
+        grant_types.push("authorization_code".to_string());
+    }
+    grant_types
+}
+
+fn build_app_update_request(
+    form: &AppEditForm,
+    existing: Option<&OAuthClient>,
+) -> UpdateClientRequest {
+    let redirect_uris: Vec<String> = form
+        .redirect_uris
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    let grant_types = edit_form_grant_types(form, existing);
+
+    let trust_level = if form.trust_level == "first_party" {
+        Some(ClientTrustLevel::FirstParty)
+    } else {
+        Some(ClientTrustLevel::ThirdParty)
+    };
+
+    let declared_scopes: Vec<String> = form
+        .declared_scopes
+        .split_whitespace()
+        .map(|s| s.to_string())
+        .collect();
+
+    let client_logo_url = if form.client_logo_url.is_empty() {
+        Some(None)
+    } else {
+        Some(Some(form.client_logo_url.clone()))
+    };
+
+    let slug = if form.slug.is_empty() {
+        None
+    } else {
+        Some(form.slug.clone())
+    };
+
+    use crate::identity::oidc::AccessTokenAuthorization;
+    let access_token_authorization = Some(match form.access_token_authorization.as_str() {
+        "introspection" => AccessTokenAuthorization::Introspection,
+        "decision" => AccessTokenAuthorization::Decision,
+        _ => AccessTokenAuthorization::Embedded,
+    });
+
+    UpdateClientRequest {
+        cors_origins: None,
+        require_pkce: None,
+        client_name: if form.client_name.is_empty() {
+            None
+        } else {
+            Some(form.client_name.clone())
+        },
+        redirect_uris: Some(redirect_uris),
+        grant_types: Some(grant_types),
+        require_consent: Some(form.require_consent == "1"),
+        client_logo_url,
+        slug,
+        trust_level,
+        declared_scopes: Some(declared_scopes),
+        consent_spans_orgs: None,
+        backchannel_logout_uri: None,
+        frontchannel_logout_uri: None,
+        post_logout_redirect_uris: None,
+        status: None,
+        assertion_public_key: None,
+        access_token_authorization,
+        id_token_signed_response_alg: changed_id_token_alg(
+            &form.id_token_signed_response_alg,
+            existing.map(OAuthClient::id_token_signed_response_alg),
+        ),
+        dpop_bound_access_tokens: None,
+        jwks: None,
+        mfa_required: None,
+    }
+}
+
+fn render_app_edit_invalid(
+    app: OAuthClient,
+    target: &TargetRealm,
+    session: &super::auth::UiSession,
+    state: &Arc<WebState>,
+    form: &AppEditForm,
+    reason: String,
+) -> Response {
+    let mut tpl = AppEditTemplate::from_client(app, &target.0, session, state);
+    tpl.error = Some(reason);
+    tpl.form_client_name = form.client_name.clone();
+    tpl.form_access_token_authorization = form.access_token_authorization.clone();
+    if !form.id_token_signed_response_alg.is_empty() {
+        tpl.form_id_token_signed_response_alg = form.id_token_signed_response_alg.clone();
+    }
+    render(&tpl)
+}
+
 pub async fn admin_app_edit_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -665,107 +792,7 @@ pub async fn admin_app_edit_submit(
         );
     }
 
-    let redirect_uris: Vec<String> = form
-        .redirect_uris
-        .lines()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
-        .collect();
-
-    let mut grant_types = Vec::new();
-    if form.grant_authorization_code == "1" {
-        grant_types.push("authorization_code".to_string());
-    }
-    if form.grant_client_credentials == "1" {
-        grant_types.push("client_credentials".to_string());
-    }
-    if form.grant_refresh_token == "1" {
-        grant_types.push("refresh_token".to_string());
-    }
-    if form.grant_device_code == "1" {
-        grant_types.push("urn:ietf:params:oauth:grant-type:device_code".to_string());
-    }
-    if let Some(app) = existing.as_ref() {
-        for grant in app.grant_types() {
-            let managed = matches!(
-                grant.as_str(),
-                "authorization_code"
-                    | "client_credentials"
-                    | "refresh_token"
-                    | "urn:ietf:params:oauth:grant-type:device_code"
-            );
-            if !managed && !grant_types.contains(grant) {
-                grant_types.push(grant.clone());
-            }
-        }
-    }
-    if grant_types.is_empty() {
-        grant_types.push("authorization_code".to_string());
-    }
-
-    let trust_level = if form.trust_level == "first_party" {
-        Some(ClientTrustLevel::FirstParty)
-    } else {
-        Some(ClientTrustLevel::ThirdParty)
-    };
-
-    let declared_scopes: Vec<String> = form
-        .declared_scopes
-        .split_whitespace()
-        .map(|s| s.to_string())
-        .collect();
-
-    let client_logo_url = if form.client_logo_url.is_empty() {
-        Some(None)
-    } else {
-        Some(Some(form.client_logo_url.clone()))
-    };
-
-    let slug = if form.slug.is_empty() {
-        None
-    } else {
-        Some(form.slug.clone())
-    };
-
-    use crate::identity::oidc::AccessTokenAuthorization;
-    let access_token_authorization = Some(match form.access_token_authorization.as_str() {
-        "introspection" => AccessTokenAuthorization::Introspection,
-        "decision" => AccessTokenAuthorization::Decision,
-        _ => AccessTokenAuthorization::Embedded,
-    });
-
-    let req = UpdateClientRequest {
-        cors_origins: None,
-        require_pkce: None,
-        client_name: if form.client_name.is_empty() {
-            None
-        } else {
-            Some(form.client_name.clone())
-        },
-        redirect_uris: Some(redirect_uris),
-        grant_types: Some(grant_types),
-        require_consent: Some(form.require_consent == "1"),
-        client_logo_url,
-        slug,
-        trust_level,
-        declared_scopes: Some(declared_scopes),
-        consent_spans_orgs: None,
-        backchannel_logout_uri: None,
-        frontchannel_logout_uri: None,
-        post_logout_redirect_uris: None,
-        status: None,
-        assertion_public_key: None,
-        access_token_authorization,
-        id_token_signed_response_alg: changed_id_token_alg(
-            &form.id_token_signed_response_alg,
-            existing
-                .as_ref()
-                .map(OAuthClient::id_token_signed_response_alg),
-        ),
-        dpop_bound_access_tokens: None,
-        jwks: None,
-        mfa_required: None,
-    };
+    let req = build_app_update_request(&form, existing.as_ref());
 
     let realm_name = target.0.name().to_string();
 
@@ -789,15 +816,7 @@ pub async fn admin_app_edit_submit(
         Err(IdentityError::InvalidInput { reason }) => {
             match state.identity.get_client(target.id(), &client_id).await {
                 Ok(Some(app)) => {
-                    let mut tpl = AppEditTemplate::from_client(app, &target.0, &session, &state);
-                    tpl.error = Some(reason);
-                    tpl.form_client_name = form.client_name.clone();
-                    tpl.form_access_token_authorization = form.access_token_authorization.clone();
-                    if !form.id_token_signed_response_alg.is_empty() {
-                        tpl.form_id_token_signed_response_alg =
-                            form.id_token_signed_response_alg.clone();
-                    }
-                    render(&tpl)
+                    render_app_edit_invalid(app, &target, &session, &state, &form, reason)
                 }
                 _ => super::handlers_common::server_error(),
             }

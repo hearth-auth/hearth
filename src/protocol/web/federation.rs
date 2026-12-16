@@ -12,7 +12,8 @@ use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{FormSecret, IdpId, RealmId, UserId};
 use crate::identity::federation::{
     compute_confirm_ticket_mac, compute_federation_state_mac, verify_confirm_ticket_mac,
-    verify_federation_state_mac, FederationOutcome, FederationService,
+    verify_federation_state_mac, ConfirmLinkTicket, ExternalIdentity, FederationOutcome,
+    FederationService,
 };
 use crate::identity::SessionContext;
 use crate::identity::{CreateUserRequest, IdentityError, UserStatus};
@@ -248,7 +249,6 @@ pub async fn callback_post(
     .await
 }
 
-#[allow(clippy::too_many_lines)]
 async fn callback_impl(
     state: Arc<WebState>,
     headers: HeaderMap,
@@ -335,7 +335,6 @@ async fn callback_impl(
     .await
 }
 
-#[allow(clippy::too_many_lines)]
 pub(super) async fn complete_federation_outcome(
     state: &Arc<WebState>,
     headers: &HeaderMap,
@@ -367,111 +366,135 @@ pub(super) async fn complete_federation_outcome(
             complete_login(state, headers, peer_addr, realm_id, &user_id, return_to).await
         }
         FederationOutcome::JitProvision(identity) => {
-            let email_taken = if identity.email.is_empty() {
-                false
-            } else {
-                match state.identity.get_user_by_email(realm_id, &identity.email) {
-                    Ok(Some(_)) => true,
-                    Ok(None) => false,
-                    Err(e) => {
-                        tracing::warn!(error = %e, "federation email collision lookup failed");
-                        return handlers_common::server_error();
-                    }
-                }
-            };
-            let synthetic = identity.email.is_empty() || email_taken;
-            let email = if synthetic {
-                synthetic_federation_email(bag_idp_id, &identity.external_sub)
-            } else {
-                identity.email.clone()
-            };
-            let display_name = if !identity.display_name.is_empty() {
-                identity.display_name.clone()
-            } else if let Some((local, _)) = email.split_once('@') {
-                if local.is_empty() {
-                    identity.external_sub.clone()
-                } else {
-                    local.to_string()
-                }
-            } else {
-                identity.external_sub.clone()
-            };
-            let req = CreateUserRequest {
-                email,
-                display_name,
-                first_name: identity.first_name.clone(),
-                last_name: identity.last_name.clone(),
-                attributes: Default::default(),
-            };
-            let created = if synthetic {
-                state.identity.create_user(realm_id, &req).await
-            } else {
-                state
-                    .identity
-                    .provision_federated_user(realm_id, &req, identity.email_verified)
-                    .await
-            };
-            let new_user = match created {
-                Ok(u) => u,
-                Err(e) => {
-                    tracing::warn!(error = %e, "JIT user create failed");
-                    return handlers_common::server_error();
-                }
-            };
-            if let Err(e) = state
-                .identity
-                .link_external_identity(
-                    realm_id,
-                    new_user.id(),
-                    &identity.idp_id,
-                    &identity.external_sub,
-                )
-                .await
-            {
-                tracing::warn!(error = %e, "JIT link failed");
-                return handlers_common::server_error();
-            }
-            audit_federation_jit(state, realm_id, &identity.idp_id, new_user.id());
-            audit_federation_linked(state, realm_id, &identity.idp_id, new_user.id(), "initial");
-            if new_user.status() == UserStatus::PendingVerification {
-                return await_email_verification(state, headers, realm_id, realm_name, &new_user)
-                    .await;
-            }
-            audit_federation_completed(state, realm_id, &identity.idp_id, new_user.id(), true);
-            complete_login(
-                state,
-                headers,
-                peer_addr,
-                realm_id,
-                new_user.id(),
-                return_to,
+            provision_jit_user_and_login(
+                state, headers, peer_addr, realm_id, realm_name, bag_idp_id, &identity, return_to,
             )
             .await
         }
         FederationOutcome::ConfirmLinkRequired(ticket) => {
-            let tag = compute_confirm_ticket_mac(
-                cookie_secret_32(state),
-                &ticket.user_id,
-                &ticket.ticket,
-            );
-            let secure_flag = if secure { "; Secure" } else { "" };
-            let cookie = format!(
-                "{CONFIRM_LINK_COOKIE}={}.{tag}; HttpOnly; Path=/ui; SameSite=Lax; Max-Age=600{secure_flag}",
-                ticket.ticket
-            );
-            let mut resp_headers = HeaderMap::new();
-            resp_headers.insert(
-                header::SET_COOKIE,
-                header::HeaderValue::from_str(&cookie)
-                    .unwrap_or_else(|_| header::HeaderValue::from_static("")),
-            );
-            (
-                resp_headers,
-                Redirect::to(&format!("/ui/realms/{realm_name}/federation/confirm-link")),
-            )
-                .into_response()
+            confirm_link_redirect(state, realm_name, &ticket, secure)
         }
     }
+}
+
+async fn provision_jit_user_and_login(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    peer_addr: SocketAddr,
+    realm_id: &RealmId,
+    realm_name: &str,
+    bag_idp_id: &IdpId,
+    identity: &ExternalIdentity,
+    return_to: &str,
+) -> Response {
+    let email_taken = if identity.email.is_empty() {
+        false
+    } else {
+        match state.identity.get_user_by_email(realm_id, &identity.email) {
+            Ok(Some(_)) => true,
+            Ok(None) => false,
+            Err(e) => {
+                tracing::warn!(error = %e, "federation email collision lookup failed");
+                return handlers_common::server_error();
+            }
+        }
+    };
+    let synthetic = identity.email.is_empty() || email_taken;
+    let email = if synthetic {
+        synthetic_federation_email(bag_idp_id, &identity.external_sub)
+    } else {
+        identity.email.clone()
+    };
+    let display_name = jit_display_name(identity, &email);
+    let req = CreateUserRequest {
+        email,
+        display_name,
+        first_name: identity.first_name.clone(),
+        last_name: identity.last_name.clone(),
+        attributes: Default::default(),
+    };
+    let created = if synthetic {
+        state.identity.create_user(realm_id, &req).await
+    } else {
+        state
+            .identity
+            .provision_federated_user(realm_id, &req, identity.email_verified)
+            .await
+    };
+    let new_user = match created {
+        Ok(u) => u,
+        Err(e) => {
+            tracing::warn!(error = %e, "JIT user create failed");
+            return handlers_common::server_error();
+        }
+    };
+    if let Err(e) = state
+        .identity
+        .link_external_identity(
+            realm_id,
+            new_user.id(),
+            &identity.idp_id,
+            &identity.external_sub,
+        )
+        .await
+    {
+        tracing::warn!(error = %e, "JIT link failed");
+        return handlers_common::server_error();
+    }
+    audit_federation_jit(state, realm_id, &identity.idp_id, new_user.id());
+    audit_federation_linked(state, realm_id, &identity.idp_id, new_user.id(), "initial");
+    if new_user.status() == UserStatus::PendingVerification {
+        return await_email_verification(state, headers, realm_id, realm_name, &new_user).await;
+    }
+    audit_federation_completed(state, realm_id, &identity.idp_id, new_user.id(), true);
+    complete_login(
+        state,
+        headers,
+        peer_addr,
+        realm_id,
+        new_user.id(),
+        return_to,
+    )
+    .await
+}
+
+fn jit_display_name(identity: &ExternalIdentity, email: &str) -> String {
+    if !identity.display_name.is_empty() {
+        identity.display_name.clone()
+    } else if let Some((local, _)) = email.split_once('@') {
+        if local.is_empty() {
+            identity.external_sub.clone()
+        } else {
+            local.to_string()
+        }
+    } else {
+        identity.external_sub.clone()
+    }
+}
+
+fn confirm_link_redirect(
+    state: &Arc<WebState>,
+    realm_name: &str,
+    ticket: &ConfirmLinkTicket,
+    secure: bool,
+) -> Response {
+    let tag = compute_confirm_ticket_mac(cookie_secret_32(state), &ticket.user_id, &ticket.ticket);
+    let secure_flag = if secure { "; Secure" } else { "" };
+    let cookie = format!(
+        "{CONFIRM_LINK_COOKIE}={}.{tag}; HttpOnly; Path=/ui; SameSite=Lax; Max-Age=600{secure_flag}",
+        ticket.ticket
+    );
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(
+        header::SET_COOKIE,
+        header::HeaderValue::from_str(&cookie)
+            .unwrap_or_else(|_| header::HeaderValue::from_static("")),
+    );
+    (
+        resp_headers,
+        Redirect::to(&format!("/ui/realms/{realm_name}/federation/confirm-link")),
+    )
+        .into_response()
 }
 
 #[derive(Debug, Deserialize)]

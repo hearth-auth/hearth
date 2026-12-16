@@ -179,7 +179,6 @@ pub async fn register_form_scoped(
     register_form_impl(state, &headers, Some(realm_name)).await
 }
 
-#[allow(clippy::too_many_lines)]
 async fn register_form_impl(
     state: Arc<WebState>,
     headers: &HeaderMap,
@@ -453,7 +452,6 @@ pub async fn register_submit_scoped(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 async fn register_submit_impl(
     state: Arc<WebState>,
     headers: HeaderMap,

@@ -1,5 +1,9 @@
 use super::*;
 
+mod audit_actions;
+
+use audit_actions::{action_category, action_label};
+
 #[derive(Debug, Default, Deserialize)]
 pub struct RealmListParams {
     pub page: Option<u32>,
@@ -292,254 +296,6 @@ pub struct AuditRow {
     pub previous_hash: String,
     pub hash: String,
     pub chain_valid: Option<bool>,
-}
-
-#[allow(clippy::too_many_lines)]
-fn action_label(action: &crate::audit::AuditAction) -> &'static str {
-    use crate::audit::AuditAction as A;
-    match action {
-        A::UserCreated => "User Created",
-        A::UserUpdated => "User Updated",
-        A::UserDeleted => "User Deleted",
-        A::CredentialSet => "Credential Set",
-        A::CredentialChanged => "Credential Changed",
-        A::CredentialVerified => "Credential Verified",
-        A::SessionCreated => "Session Created",
-        A::SessionRevoked => "Session Revoked",
-        A::SessionEvicted => "Session Evicted (Policy)",
-        A::AbuseDetected => "Abuse Detected",
-        A::OidcSilentAuthProbed => "OidcSilentAuth Probed",
-        A::EmailChangeConfirmed => "EmailChange Confirmed",
-        A::EmailChangeInitiated => "EmailChange Initiated",
-        A::TokenIssued => "Token Issued",
-        A::TokenRefreshed => "Token Refreshed",
-        A::RealmCreated => "Realm Created",
-        A::RealmUpdated => "Realm Updated",
-        A::RealmDeleted => "Realm Deleted",
-        A::ClientRegistered => "Client Registered",
-        A::AuthorizationCodeIssued => "Authorization Code Issued",
-        A::AuthorizationCodeExchanged => "Authorization Code Exchanged",
-        A::TupleWritten => "Tuple Written",
-        A::TupleDeleted => "Tuple Deleted",
-        A::ClientUpdated => "Client Updated",
-        A::ClientDeleted => "Client Deleted",
-        A::BulkUsersCreated => "Bulk Users Created",
-        A::BulkUsersDisabled => "Bulk Users Disabled",
-        A::OrgCreated => "Organization Created",
-        A::OrgUpdated => "Organization Updated",
-        A::OrgDeleted => "Organization Deleted",
-        A::InvitationCreated => "Invitation Created",
-        A::InvitationAccepted => "Invitation Accepted",
-        A::InvitationRevoked => "Invitation Revoked",
-        A::MfaRequirementChanged => "MFA Requirement Changed",
-        A::ClusterMemberAdded => "Cluster Member Added",
-        A::ClusterMemberPromoted => "Cluster Member Promoted",
-        A::ClusterMemberRemoved => "Cluster Member Removed",
-        A::ClusterMemberReplaced => "Cluster Member Replaced",
-        A::GroupCreated => "Group Created",
-        A::GroupUpdated => "Group Updated",
-        A::GroupDeleted => "Group Deleted",
-        A::GroupMemberAdded => "Group Member Added",
-        A::GroupMemberRemoved => "Group Member Removed",
-        A::GroupMemberRoleChanged => "Group Member Role Changed",
-        A::ConsentGranted => "Consent Granted",
-        A::ConsentDenied => "Consent Denied",
-        A::ConsentRevoked => "Consent Revoked",
-        A::FederationLoginStarted => "Federation Login Started",
-        A::FederationLoginCompleted => "Federation Login Completed",
-        A::FederationAccountLinked => "Federation Account Linked",
-        A::FederationAccountUnlinked => "Federation Account Unlinked",
-        A::FederationJitProvisioned => "Federation User JIT Provisioned",
-        A::SamlLoginInitiated => "SAML Login Initiated",
-        A::SamlLoginCompleted => "SAML Login Completed",
-        A::SamlLoginFailed => "SAML Login Failed",
-        A::SamlIdpAuthnRequestReceived => "SAML AuthnRequest Received",
-        A::SamlIdpResponseIssued => "SAML Response Issued",
-        A::SamlIdpInitiatedSso => "SAML IdP-Initiated SSO",
-        A::SamlSloRequested => "SAML Single Logout Requested",
-        A::SamlSloCompleted => "SAML Single Logout Completed",
-        A::ScimUserCreated => "SCIM User Created",
-        A::ScimUserUpdated => "SCIM User Updated",
-        A::ScimUserDeleted => "SCIM User Deleted",
-        A::ScimGroupCreated => "SCIM Group Created",
-        A::ScimGroupUpdated => "SCIM Group Updated",
-        A::ScimGroupDeleted => "SCIM Group Deleted",
-        A::RoleAssigned => "Role Assigned",
-        A::RoleRevoked => "Role Revoked",
-        A::OrphanedReferenceSkipped => "Orphaned Reference Skipped",
-        A::UserPermissionGranted => "User Permission Granted",
-        A::UserPermissionRevoked => "User Permission Revoked",
-        A::ClientConsentGranted => "Client Consent Granted",
-        A::ClientConsentRevoked => "Client Consent Revoked",
-        A::ConsentRequiredOnRefresh => "Consent Required on Refresh",
-        A::Cleanup => "Cleanup",
-        A::LoginFailed => "Login Failed",
-        A::LoginLocked => "Login Locked",
-        A::IpLoginLimitExceeded => "IP Login Limit Exceeded",
-        A::BackupCreated => "Backup Created",
-        A::BackupRestored => "Backup Restored",
-        A::RequiredActionAssigned => "Required Action Assigned",
-        A::RequiredActionRemoved => "Required Action Removed",
-        A::RequiredActionCompleted => "Required Action Completed",
-        A::RequiredActionAutoCleared => "Required Action Auto-Cleared",
-        A::PasswordCompromisedRejected => "Password Compromised Rejected",
-        A::BreachCheckUnavailable => "Breach Check Unavailable",
-        A::MfaEnabled => "MFA Enabled",
-        A::MfaDisabled => "MFA Disabled",
-        A::SessionLimitEnforced => "Session Limit Enforced",
-        A::SessionsRevoked => "All Sessions Revoked",
-        A::RealmExportWatermarked => "Realm Export (Watermarked)",
-        A::AgentCreated => "Agent Created",
-        A::AgentUpdated => "Agent Updated",
-        A::AgentSuspended => "Agent Suspended",
-        A::AgentReactivated => "Agent Reactivated",
-        A::AgentRevoked => "Agent Revoked",
-        A::AgentDeleted => "Agent Deleted",
-        A::AgentCredentialCreated => "Agent Credential Created",
-        A::AgentCredentialRevoked => "Agent Credential Revoked",
-        A::AgentDelegation => "Agent Delegation",
-        A::AgentToolInvocation => "Agent Tool Invocation",
-        A::ApprovalRequested => "Approval Requested",
-        A::ApprovalGranted => "Approval Granted",
-        A::ApprovalDenied => "Approval Denied",
-        A::AgentTokenRevoked => "Agent Token Revoked",
-        A::CrossRealmTrustCreated => "Cross-Realm Trust Created",
-        A::CrossRealmTrustRevoked => "Cross-Realm Trust Revoked",
-        A::ProtectedResourceRegistered => "Protected Resource Registered",
-        A::ProtectedResourceUpdated => "Protected Resource Updated",
-        A::ProtectedResourceDeleted => "Protected Resource Deleted",
-        A::AatIssued => "AAT Issued",
-        A::AatRevoked => "AAT Revoked",
-        A::TransactionTokenIssued => "Transaction Token Issued",
-        A::CrossRealmTokenIssued => "Cross-Realm Token Issued",
-        A::SpiffeIdMapped => "SPIFFE ID Mapped",
-        A::SpiffeAuthSuccess => "SPIFFE Auth Success",
-        A::AuditLogPruned => "Audit Log Pruned",
-    }
-}
-
-#[allow(clippy::too_many_lines)]
-fn action_category(action: &crate::audit::AuditAction) -> &'static str {
-    use crate::audit::AuditAction as A;
-    match action {
-        A::UserCreated
-        | A::UserUpdated
-        | A::UserDeleted
-        | A::CredentialSet
-        | A::CredentialChanged
-        | A::CredentialVerified
-        | A::BulkUsersCreated
-        | A::BulkUsersDisabled
-        | A::RequiredActionAssigned
-        | A::RequiredActionRemoved
-        | A::RequiredActionCompleted
-        | A::RequiredActionAutoCleared => "Identity",
-        A::SessionCreated
-        | A::SessionRevoked
-        | A::SessionsRevoked
-        | A::SessionEvicted
-        | A::AbuseDetected
-        | A::EmailChangeInitiated
-        | A::EmailChangeConfirmed
-        | A::OidcSilentAuthProbed
-        | A::TokenIssued
-        | A::TokenRefreshed
-        | A::LoginFailed
-        | A::LoginLocked
-        | A::IpLoginLimitExceeded => "Session",
-        A::ClientRegistered
-        | A::ClientUpdated
-        | A::ClientDeleted
-        | A::AuthorizationCodeIssued
-        | A::AuthorizationCodeExchanged
-        | A::ConsentGranted
-        | A::ConsentDenied
-        | A::ConsentRevoked
-        | A::ClientConsentGranted
-        | A::ClientConsentRevoked
-        | A::ConsentRequiredOnRefresh => "OAuth",
-        A::OrgCreated
-        | A::OrgUpdated
-        | A::OrgDeleted
-        | A::InvitationCreated
-        | A::InvitationAccepted
-        | A::InvitationRevoked
-        | A::GroupCreated
-        | A::GroupUpdated
-        | A::GroupDeleted
-        | A::GroupMemberAdded
-        | A::GroupMemberRemoved
-        | A::GroupMemberRoleChanged => "Organization",
-        A::RoleAssigned
-        | A::RoleRevoked
-        | A::UserPermissionGranted
-        | A::UserPermissionRevoked
-        | A::TupleWritten
-        | A::TupleDeleted
-        | A::OrphanedReferenceSkipped
-        | A::PasswordCompromisedRejected
-        | A::BreachCheckUnavailable
-        | A::MfaEnabled
-        | A::MfaDisabled
-        | A::MfaRequirementChanged => "Security",
-        A::RealmCreated
-        | A::RealmUpdated
-        | A::RealmDeleted
-        | A::ClusterMemberAdded
-        | A::ClusterMemberPromoted
-        | A::ClusterMemberRemoved
-        | A::ClusterMemberReplaced
-        | A::FederationLoginStarted
-        | A::FederationLoginCompleted
-        | A::FederationAccountLinked
-        | A::FederationAccountUnlinked
-        | A::FederationJitProvisioned
-        | A::SamlLoginInitiated
-        | A::SamlLoginCompleted
-        | A::SamlLoginFailed
-        | A::SamlIdpAuthnRequestReceived
-        | A::SamlIdpResponseIssued
-        | A::SamlIdpInitiatedSso
-        | A::SamlSloRequested
-        | A::SamlSloCompleted
-        | A::ScimUserCreated
-        | A::ScimUserUpdated
-        | A::ScimUserDeleted
-        | A::ScimGroupCreated
-        | A::ScimGroupUpdated
-        | A::ScimGroupDeleted
-        | A::BackupCreated
-        | A::BackupRestored
-        | A::RealmExportWatermarked
-        | A::Cleanup
-        | A::SessionLimitEnforced
-        | A::AgentCreated
-        | A::AgentUpdated
-        | A::AgentSuspended
-        | A::AgentReactivated
-        | A::AgentRevoked
-        | A::AgentDeleted
-        | A::AgentCredentialCreated
-        | A::AgentCredentialRevoked
-        | A::AgentDelegation
-        | A::AgentToolInvocation
-        | A::ApprovalRequested
-        | A::ApprovalGranted
-        | A::ApprovalDenied
-        | A::AgentTokenRevoked
-        | A::CrossRealmTrustCreated
-        | A::CrossRealmTrustRevoked
-        | A::ProtectedResourceRegistered
-        | A::ProtectedResourceUpdated
-        | A::ProtectedResourceDeleted
-        | A::AatIssued
-        | A::AatRevoked
-        | A::TransactionTokenIssued
-        | A::CrossRealmTokenIssued
-        | A::SpiffeIdMapped
-        | A::SpiffeAuthSuccess
-        | A::AuditLogPruned => "System",
-    }
 }
 
 fn build_metadata_pills(
@@ -878,7 +634,6 @@ struct AuditRowsTemplate {
     events: Vec<AuditRow>,
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn admin_audit_list(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -887,99 +642,12 @@ pub async fn admin_audit_list(
     htmx: super::templates::IsHtmx,
     Query(params): Query<AuditFilterParams>,
 ) -> Response {
-    let action = params
-        .action
-        .as_deref()
-        .and_then(|s| s.parse::<crate::audit::AuditAction>().ok());
-
-    let start_time = params
-        .start_date
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .and_then(parse_date_to_timestamp);
-    let end_time = params
-        .end_date
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .and_then(|d| parse_date_to_timestamp(d).map(|t| t.add_micros(86_400 * 1_000_000)));
-
     let limit = params.limit.unwrap_or(50).min(200);
-    let query = crate::audit::AuditQuery {
-        realm_id: target.id().clone(),
-        start_time,
-        end_time,
-        actor: params.actor.clone().filter(|s| !s.is_empty()),
-        action,
-        limit: Some(limit),
-        agent_id: None,
-        tool: None,
-    };
+    let query = audit_filter_query(target.id(), &params, limit);
 
     match state.audit.recent(&query) {
         Ok(events) => {
-            let mut actor_cache: std::collections::HashMap<String, (String, Option<String>)> =
-                std::collections::HashMap::new();
-            let mut resource_cache: std::collections::HashMap<
-                (String, String),
-                (String, Option<String>),
-            > = std::collections::HashMap::new();
-            let mut prev_hash = String::new();
-            let realm_name = target.0.name().to_string();
-            let now = state.clock.now();
-            let mut rows: Vec<AuditRow> = Vec::with_capacity(events.len());
-            for e in events.into_iter().rev() {
-                rows.push({
-                    let (actor_display, actor_url) = resolve_audit_actor(
-                        &state,
-                        target.id(),
-                        &realm_name,
-                        &e.actor,
-                        &mut actor_cache,
-                    );
-                    let (resource_display, resource_url) = resolve_audit_resource(
-                        &state,
-                        target.id(),
-                        &realm_name,
-                        &e.resource_type,
-                        &e.resource_id,
-                        &mut resource_cache,
-                    )
-                    .await;
-                    let metadata_json = e
-                        .metadata
-                        .as_ref()
-                        .and_then(|m| serde_json::to_string_pretty(m).ok())
-                        .unwrap_or_default();
-                    let (metadata_pills, metadata_extra) =
-                        build_metadata_pills(&e.action, e.metadata.as_ref());
-                    let hash = e.integrity_hash.clone();
-                    let previous_hash = std::mem::replace(&mut prev_hash, hash.clone());
-                    let action_label = action_label(&e.action);
-                    let action_category = action_category(&e.action);
-                    let action_high_severity = e.action.failure_policy()
-                        == crate::audit::AuditFailurePolicy::FailOperation;
-                    AuditRow {
-                        timestamp_display: format_ts(e.timestamp),
-                        timestamp_iso: super::super::format_ts_iso(e.timestamp),
-                        timestamp_relative: format_ts_relative(e.timestamp, now),
-                        action_label,
-                        action_category,
-                        action_high_severity,
-                        actor_display,
-                        actor_url,
-                        resource_display,
-                        resource_url,
-                        metadata_json,
-                        metadata_pills,
-                        metadata_extra,
-                        previous_hash,
-                        hash,
-                        chain_valid: None,
-                        event: e,
-                    }
-                });
-            }
-            rows.reverse();
+            let rows = build_audit_rows(&state, &target, events).await;
             if htmx.0 {
                 render(&AuditRowsTemplate { events: rows })
             } else {
@@ -1015,6 +683,101 @@ pub async fn admin_audit_list(
             super::handlers_common::server_error()
         }
     }
+}
+
+fn audit_filter_query(
+    realm_id: &RealmId,
+    params: &AuditFilterParams,
+    limit: usize,
+) -> crate::audit::AuditQuery {
+    let action = params
+        .action
+        .as_deref()
+        .and_then(|s| s.parse::<crate::audit::AuditAction>().ok());
+    let start_time = params
+        .start_date
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .and_then(parse_date_to_timestamp);
+    let end_time = params
+        .end_date
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .and_then(|d| parse_date_to_timestamp(d).map(|t| t.add_micros(86_400 * 1_000_000)));
+    crate::audit::AuditQuery {
+        realm_id: realm_id.clone(),
+        start_time,
+        end_time,
+        actor: params.actor.clone().filter(|s| !s.is_empty()),
+        action,
+        limit: Some(limit),
+        agent_id: None,
+        tool: None,
+    }
+}
+
+async fn build_audit_rows(
+    state: &Arc<WebState>,
+    target: &TargetRealm,
+    events: Vec<crate::audit::AuditEvent>,
+) -> Vec<AuditRow> {
+    let mut actor_cache: std::collections::HashMap<String, (String, Option<String>)> =
+        std::collections::HashMap::new();
+    let mut resource_cache: std::collections::HashMap<(String, String), (String, Option<String>)> =
+        std::collections::HashMap::new();
+    let mut prev_hash = String::new();
+    let realm_name = target.0.name().to_string();
+    let now = state.clock.now();
+    let mut rows: Vec<AuditRow> = Vec::with_capacity(events.len());
+    for e in events.into_iter().rev() {
+        rows.push({
+            let (actor_display, actor_url) =
+                resolve_audit_actor(state, target.id(), &realm_name, &e.actor, &mut actor_cache);
+            let (resource_display, resource_url) = resolve_audit_resource(
+                state,
+                target.id(),
+                &realm_name,
+                &e.resource_type,
+                &e.resource_id,
+                &mut resource_cache,
+            )
+            .await;
+            let metadata_json = e
+                .metadata
+                .as_ref()
+                .and_then(|m| serde_json::to_string_pretty(m).ok())
+                .unwrap_or_default();
+            let (metadata_pills, metadata_extra) =
+                build_metadata_pills(&e.action, e.metadata.as_ref());
+            let hash = e.integrity_hash.clone();
+            let previous_hash = std::mem::replace(&mut prev_hash, hash.clone());
+            let action_label = action_label(&e.action);
+            let action_category = action_category(&e.action);
+            let action_high_severity =
+                e.action.failure_policy() == crate::audit::AuditFailurePolicy::FailOperation;
+            AuditRow {
+                timestamp_display: format_ts(e.timestamp),
+                timestamp_iso: super::super::format_ts_iso(e.timestamp),
+                timestamp_relative: format_ts_relative(e.timestamp, now),
+                action_label,
+                action_category,
+                action_high_severity,
+                actor_display,
+                actor_url,
+                resource_display,
+                resource_url,
+                metadata_json,
+                metadata_pills,
+                metadata_extra,
+                previous_hash,
+                hash,
+                chain_valid: None,
+                event: e,
+            }
+        });
+    }
+    rows.reverse();
+    rows
 }
 
 pub async fn admin_audit_verify_integrity(
@@ -1145,7 +908,6 @@ pub async fn admin_api_audit_events(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn admin_audit_export(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1169,32 +931,8 @@ pub async fn admin_audit_export(
         },
     );
 
-    let action = params
-        .action
-        .as_deref()
-        .and_then(|s| s.parse::<crate::audit::AuditAction>().ok());
-    let start_time = params
-        .start_date
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .and_then(parse_date_to_timestamp);
-    let end_time = params
-        .end_date
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .and_then(|d| parse_date_to_timestamp(d).map(|t| t.add_micros(86_400 * 1_000_000)));
-
     let limit = params.limit.unwrap_or(10_000).min(10_000);
-    let query = crate::audit::AuditQuery {
-        realm_id: target.id().clone(),
-        start_time,
-        end_time,
-        actor: params.actor.filter(|s| !s.is_empty()),
-        action,
-        limit: Some(limit),
-        agent_id: None,
-        tool: None,
-    };
+    let query = audit_filter_query(target.id(), &params, limit);
 
     let use_csv = params.format.as_deref() == Some("csv");
     match state.audit.query(&query) {
@@ -1202,58 +940,9 @@ pub async fn admin_audit_export(
             let realm_slug = target.0.name().to_string();
             let today = format_today_date(state.clock.now());
             if use_csv {
-                let mut csv = String::with_capacity(events.len() * 128);
-                csv.push_str("id,timestamp,action,actor,resource_type,resource_id,metadata\n");
-                for e in &events {
-                    csv_append_field(&mut csv, e.id.as_uuid().to_string().as_str());
-                    csv.push(',');
-                    csv_append_field(&mut csv, &format!("{}", e.timestamp.as_micros()));
-                    csv.push(',');
-                    csv_append_field(&mut csv, e.action.as_str());
-                    csv.push(',');
-                    csv_append_field(&mut csv, &e.actor);
-                    csv.push(',');
-                    csv_append_field(&mut csv, &e.resource_type);
-                    csv.push(',');
-                    csv_append_field(&mut csv, &e.resource_id);
-                    csv.push(',');
-                    let meta = e
-                        .metadata
-                        .as_ref()
-                        .map_or_else(String::new, |m| m.to_string());
-                    csv_append_field(&mut csv, &meta);
-                    csv.push('\n');
-                }
-                let filename = format!("audit-{realm_slug}-{today}.csv");
-                let disposition = format!("attachment; filename=\"{filename}\"");
-                axum::response::Response::builder()
-                    .status(200)
-                    .header("Content-Type", "text/csv; charset=utf-8")
-                    .header("Content-Disposition", disposition)
-                    .body(axum::body::Body::from(csv))
-                    .unwrap_or_else(|_| super::handlers_common::server_error())
+                audit_export_csv(&events, &realm_slug, &today)
             } else {
-                let mut ndjson = String::with_capacity(events.len() * 256);
-                for e in &events {
-                    match serde_json::to_string(e) {
-                        Ok(line) => {
-                            ndjson.push_str(&line);
-                            ndjson.push('\n');
-                        }
-                        Err(err) => {
-                            tracing::warn!(error = %err, "audit export serialize failed");
-                            return super::handlers_common::server_error();
-                        }
-                    }
-                }
-                let filename = format!("audit-{realm_slug}-{today}.ndjson");
-                let disposition = format!("attachment; filename=\"{filename}\"");
-                axum::response::Response::builder()
-                    .status(200)
-                    .header("Content-Type", "application/x-ndjson")
-                    .header("Content-Disposition", disposition)
-                    .body(axum::body::Body::from(ndjson))
-                    .unwrap_or_else(|_| super::handlers_common::server_error())
+                audit_export_ndjson(&events, &realm_slug, &today)
             }
         }
         Err(e) => {
@@ -1261,6 +950,71 @@ pub async fn admin_audit_export(
             super::handlers_common::server_error()
         }
     }
+}
+
+fn audit_export_csv(
+    events: &[crate::audit::AuditEvent],
+    realm_slug: &str,
+    today: &str,
+) -> Response {
+    let mut csv = String::with_capacity(events.len() * 128);
+    csv.push_str("id,timestamp,action,actor,resource_type,resource_id,metadata\n");
+    for e in events {
+        csv_append_field(&mut csv, e.id.as_uuid().to_string().as_str());
+        csv.push(',');
+        csv_append_field(&mut csv, &format!("{}", e.timestamp.as_micros()));
+        csv.push(',');
+        csv_append_field(&mut csv, e.action.as_str());
+        csv.push(',');
+        csv_append_field(&mut csv, &e.actor);
+        csv.push(',');
+        csv_append_field(&mut csv, &e.resource_type);
+        csv.push(',');
+        csv_append_field(&mut csv, &e.resource_id);
+        csv.push(',');
+        let meta = e
+            .metadata
+            .as_ref()
+            .map_or_else(String::new, |m| m.to_string());
+        csv_append_field(&mut csv, &meta);
+        csv.push('\n');
+    }
+    let filename = format!("audit-{realm_slug}-{today}.csv");
+    let disposition = format!("attachment; filename=\"{filename}\"");
+    axum::response::Response::builder()
+        .status(200)
+        .header("Content-Type", "text/csv; charset=utf-8")
+        .header("Content-Disposition", disposition)
+        .body(axum::body::Body::from(csv))
+        .unwrap_or_else(|_| super::handlers_common::server_error())
+}
+
+fn audit_export_ndjson(
+    events: &[crate::audit::AuditEvent],
+    realm_slug: &str,
+    today: &str,
+) -> Response {
+    let mut ndjson = String::with_capacity(events.len() * 256);
+    for e in events {
+        match serde_json::to_string(e) {
+            Ok(line) => {
+                ndjson.push_str(&line);
+                ndjson.push('\n');
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "audit export serialize failed");
+                return super::handlers_common::server_error();
+            }
+        }
+    }
+    let filename = format!("audit-{realm_slug}-{today}.ndjson");
+    let disposition = format!("attachment; filename=\"{filename}\"");
+    axum::response::Response::builder()
+        .status(200)
+        .header("Content-Type", "application/x-ndjson")
+        .header("Content-Disposition", disposition)
+        .body(axum::body::Body::from(ndjson))
+        .unwrap_or_else(|_| super::handlers_common::server_error())
 }
 
 pub async fn admin_api_audit_config_get(
@@ -1996,7 +1750,45 @@ pub async fn admin_config_editor_visual_apply(
     .into_response()
 }
 
-#[allow(clippy::too_many_lines)]
+#[derive(Default)]
+struct DiffHunk {
+    lines: Vec<String>,
+    old_start: usize,
+    new_start: usize,
+    old_count: u32,
+    new_count: u32,
+}
+
+impl DiffHunk {
+    fn open_with_leading_context(&mut self, old_lines: &[&str], old_idx: usize, new_idx: usize) {
+        if self.lines.is_empty() {
+            self.old_start = old_idx.saturating_sub(3);
+            self.new_start = new_idx.saturating_sub(3);
+            let ctx_start = old_idx.saturating_sub(3);
+            for line in &old_lines[ctx_start..old_idx] {
+                self.lines.push(format!(" {line}"));
+                self.old_count += 1;
+                self.new_count += 1;
+            }
+        }
+    }
+
+    fn write_to(&self, output: &mut String) {
+        let _ = writeln!(
+            output,
+            "@@ -{},{} +{},{} @@",
+            self.old_start + 1,
+            self.old_count,
+            self.new_start + 1,
+            self.new_count,
+        );
+        for l in &self.lines {
+            output.push_str(l);
+            output.push('\n');
+        }
+    }
+}
+
 fn compute_unified_diff(old: &str, new: &str) -> String {
     let old_lines: Vec<&str> = old.lines().collect();
     let new_lines: Vec<&str> = new.lines().collect();
@@ -2011,11 +1803,7 @@ fn compute_unified_diff(old: &str, new: &str) -> String {
 
     let mut old_idx = 0;
     let mut new_idx = 0;
-    let mut hunk_lines: Vec<String> = Vec::new();
-    let mut hunk_old_start = 0usize;
-    let mut hunk_new_start = 0usize;
-    let mut hunk_old_count = 0u32;
-    let mut hunk_new_count = 0u32;
+    let mut hunk = DiffHunk::default();
     let mut trailing_context = 0u32;
 
     while old_idx < old_lines.len() || new_idx < new_lines.len() {
@@ -2023,27 +1811,16 @@ fn compute_unified_diff(old: &str, new: &str) -> String {
             && new_idx < new_lines.len()
             && old_lines[old_idx] == new_lines[new_idx]
         {
-            if !hunk_lines.is_empty() {
+            if !hunk.lines.is_empty() {
                 trailing_context += 1;
-                hunk_lines.push(format!(" {}", old_lines[old_idx]));
-                hunk_old_count += 1;
-                hunk_new_count += 1;
+                hunk.lines.push(format!(" {}", old_lines[old_idx]));
+                hunk.old_count += 1;
+                hunk.new_count += 1;
                 if trailing_context >= 3 {
-                    let _ = writeln!(
-                        output,
-                        "@@ -{},{} +{},{} @@",
-                        hunk_old_start + 1,
-                        hunk_old_count,
-                        hunk_new_start + 1,
-                        hunk_new_count,
-                    );
-                    for l in &hunk_lines {
-                        output.push_str(l);
-                        output.push('\n');
-                    }
-                    hunk_lines.clear();
-                    hunk_old_count = 0;
-                    hunk_new_count = 0;
+                    hunk.write_to(&mut output);
+                    hunk.lines.clear();
+                    hunk.old_count = 0;
+                    hunk.new_count = 0;
                     trailing_context = 0;
                 }
             }
@@ -2057,52 +1834,23 @@ fn compute_unified_diff(old: &str, new: &str) -> String {
                     .any(|l| *l == new_lines[new_idx]))
         {
             trailing_context = 0;
-            if hunk_lines.is_empty() {
-                hunk_old_start = old_idx.saturating_sub(3);
-                hunk_new_start = new_idx.saturating_sub(3);
-                let ctx_start = old_idx.saturating_sub(3);
-                for line in &old_lines[ctx_start..old_idx] {
-                    hunk_lines.push(format!(" {line}"));
-                    hunk_old_count += 1;
-                    hunk_new_count += 1;
-                }
-            }
-            hunk_lines.push(format!("+{}", new_lines[new_idx]));
-            hunk_new_count += 1;
+            hunk.open_with_leading_context(&old_lines, old_idx, new_idx);
+            hunk.lines.push(format!("+{}", new_lines[new_idx]));
+            hunk.new_count += 1;
             new_idx += 1;
         } else if old_idx < old_lines.len() {
             trailing_context = 0;
-            if hunk_lines.is_empty() {
-                hunk_old_start = old_idx.saturating_sub(3);
-                hunk_new_start = new_idx.saturating_sub(3);
-                let ctx_start = old_idx.saturating_sub(3);
-                for line in &old_lines[ctx_start..old_idx] {
-                    hunk_lines.push(format!(" {line}"));
-                    hunk_old_count += 1;
-                    hunk_new_count += 1;
-                }
-            }
-            hunk_lines.push(format!("-{}", old_lines[old_idx]));
-            hunk_old_count += 1;
+            hunk.open_with_leading_context(&old_lines, old_idx, new_idx);
+            hunk.lines.push(format!("-{}", old_lines[old_idx]));
+            hunk.old_count += 1;
             old_idx += 1;
         } else {
             new_idx += 1;
         }
     }
 
-    if !hunk_lines.is_empty() {
-        let _ = writeln!(
-            output,
-            "@@ -{},{} +{},{} @@",
-            hunk_old_start + 1,
-            hunk_old_count,
-            hunk_new_start + 1,
-            hunk_new_count,
-        );
-        for l in &hunk_lines {
-            output.push_str(l);
-            output.push('\n');
-        }
+    if !hunk.lines.is_empty() {
+        hunk.write_to(&mut output);
     }
 
     output

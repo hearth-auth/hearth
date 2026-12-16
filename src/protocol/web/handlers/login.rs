@@ -528,7 +528,6 @@ async fn login_submit_gated(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 async fn login_prepare(
     state: &Arc<WebState>,
     headers: &HeaderMap,
@@ -568,33 +567,7 @@ async fn login_prepare(
 
     let client_ip = session_ctx.ip_address.clone().unwrap_or_default();
 
-    let csrf_ok = match super::auth::csrf_cookie_value_from_headers(headers) {
-        Some(cookie_val) => super::auth::csrf_token_eq(cookie_val, &form.csrf),
-        None => state.dev_mode,
-    };
-    if !csrf_ok {
-        let secure = state.is_secure_request(headers);
-        return Err(render_ctx.csrf_error(&email, secure));
-    }
-
-    if let Some(origin_val) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        let expected = state.public_origin_str(headers);
-        if origin_val != expected {
-            tracing::warn!(
-                origin = origin_val,
-                expected = %expected,
-                "login: CSRF origin mismatch"
-            );
-            return Err(render_ctx.generic_error(&email));
-        }
-    }
-
-    if let Some(ref methods) = realm.config().allowed_auth_methods {
-        if !methods.iter().any(|m| m == "password") {
-            tracing::warn!(realm = %realm.id(), "login: password auth blocked by realm policy");
-            return Err(render_ctx.generic_error(&email));
-        }
-    }
+    check_login_request_allowed(state, headers, form, &realm, &render_ctx, &email)?;
 
     if state
         .identity
@@ -648,7 +621,44 @@ async fn login_prepare(
     })
 }
 
-#[allow(clippy::too_many_lines)]
+fn check_login_request_allowed(
+    state: &WebState,
+    headers: &HeaderMap,
+    form: &LoginForm,
+    realm: &Realm,
+    render_ctx: &LoginRenderCtx,
+    email: &str,
+) -> Result<(), Response> {
+    let csrf_ok = match super::auth::csrf_cookie_value_from_headers(headers) {
+        Some(cookie_val) => super::auth::csrf_token_eq(cookie_val, &form.csrf),
+        None => state.dev_mode,
+    };
+    if !csrf_ok {
+        let secure = state.is_secure_request(headers);
+        return Err(render_ctx.csrf_error(email, secure));
+    }
+
+    if let Some(origin_val) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        let expected = state.public_origin_str(headers);
+        if origin_val != expected {
+            tracing::warn!(
+                origin = origin_val,
+                expected = %expected,
+                "login: CSRF origin mismatch"
+            );
+            return Err(render_ctx.generic_error(email));
+        }
+    }
+
+    if let Some(ref methods) = realm.config().allowed_auth_methods {
+        if !methods.iter().any(|m| m == "password") {
+            tracing::warn!(realm = %realm.id(), "login: password auth blocked by realm policy");
+            return Err(render_ctx.generic_error(email));
+        }
+    }
+    Ok(())
+}
+
 async fn login_finish(
     state: Arc<WebState>,
     headers: HeaderMap,
@@ -672,59 +682,13 @@ async fn login_finish(
     };
 
     let Ok(Some(user)) = state.identity.get_user_by_email(realm.id(), &email) else {
-        state
-            .identity
-            .dummy_verify_password_for_realm(
-                realm.id(),
-                CleartextPassword::new(form.password.as_bytes().to_vec()),
-            )
-            .await;
-        state
-            .identity
-            .record_ip_login_attempt(realm.id(), &client_ip)
-            .await;
-        crate::protocol::audit_log::record(
-            state.audit.as_ref(),
-            &crate::audit::CreateAuditEvent {
-                realm_id: realm.id().clone(),
-                actor: "anonymous".to_string(),
-                action: crate::audit::AuditAction::LoginFailed,
-                resource_type: "credential".to_string(),
-                resource_id: "unknown".to_string(),
-                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-                    "reason": "unknown_account",
-                    "ip": client_ip,
-                }))),
-            },
-        );
-        state.abuse_guards.record_login_failure(guard_ip);
+        reject_unknown_account(&state, &realm, &form, &client_ip, guard_ip).await;
         return render_ctx.generic_error(&email);
     };
 
     let password = CleartextPassword::new(form.password.as_bytes().to_vec());
-    match state
-        .identity
-        .verify_password(realm.id(), user.id(), password)
-        .await
-    {
-        Ok(true) => state.abuse_guards.record_login_success(guard_ip),
-        Ok(false) => {
-            state
-                .identity
-                .record_ip_login_attempt(realm.id(), &client_ip)
-                .await;
-            state.abuse_guards.record_login_failure(guard_ip);
-            return render_ctx.generic_error(&email);
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "login: password verification failed");
-            state
-                .identity
-                .record_ip_login_attempt(realm.id(), &client_ip)
-                .await;
-            state.abuse_guards.record_login_failure(guard_ip);
-            return render_ctx.generic_error(&email);
-        }
+    if !verify_login_password(&state, &realm, &user, password, &client_ip, guard_ip).await {
+        return render_ctx.generic_error(&email);
     }
 
     if user.status() == crate::identity::UserStatus::PendingVerification {
@@ -752,46 +716,7 @@ async fn login_finish(
     };
     match step {
         Some(super::second_factor::SecondFactorStep::Totp) => {
-            let cookie = issue_mfa_pending_cookie(
-                &state.cookie_secret,
-                realm.id(),
-                user.id(),
-                return_to.as_deref(),
-                secure,
-                state.clock.now(),
-            );
-            state.set_current_realm(realm.id().clone());
-            let mut tmpl = LoginTemplate::new(
-                None,
-                return_to.clone(),
-                &render_ctx.action_prefix,
-                render_ctx.show_register,
-                render_ctx.locale,
-                render_ctx.product_name.clone(),
-                render_ctx.logo_url.clone(),
-            );
-            tmpl.show_totp = true;
-            tmpl.email = email.clone();
-            tmpl.realm_theme_url.clone_from(&render_ctx.realm_theme);
-            tmpl.inline_theme_css
-                .clone_from(&render_ctx.inline_theme_css);
-            let fresh_csrf = match super::auth::csrf_cookie_value_from_headers(&headers) {
-                Some(existing) => {
-                    tmpl.csrf = Some(existing.to_string());
-                    None
-                }
-                None => {
-                    let (value, csrf_cookie) = super::auth::fresh_csrf_cookie(secure);
-                    tmpl.csrf = Some(value);
-                    Some(csrf_cookie)
-                }
-            };
-            let mut response = render(&tmpl);
-            append_cookie(&mut response, &cookie);
-            if let Some(csrf_cookie) = fresh_csrf {
-                append_cookie(&mut response, &csrf_cookie);
-            }
-            return response;
+            return render_totp_step(&state, &headers, &realm, &user, &render_ctx, &email, secure);
         }
         Some(other) => {
             return super::second_factor::redirect_to_second_factor(
@@ -826,9 +751,153 @@ async fn login_finish(
 
     revoke_prior_session_cookie(&state.identity, &headers, &state.cookie_secret).await;
 
+    start_login_session(
+        &state,
+        &realm,
+        &user,
+        &session_ctx,
+        &render_ctx,
+        &email,
+        secure,
+    )
+    .await
+}
+
+async fn reject_unknown_account(
+    state: &WebState,
+    realm: &Realm,
+    form: &LoginForm,
+    client_ip: &str,
+    guard_ip: Option<std::net::IpAddr>,
+) {
+    state
+        .identity
+        .dummy_verify_password_for_realm(
+            realm.id(),
+            CleartextPassword::new(form.password.as_bytes().to_vec()),
+        )
+        .await;
+    state
+        .identity
+        .record_ip_login_attempt(realm.id(), client_ip)
+        .await;
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &crate::audit::CreateAuditEvent {
+            realm_id: realm.id().clone(),
+            actor: "anonymous".to_string(),
+            action: crate::audit::AuditAction::LoginFailed,
+            resource_type: "credential".to_string(),
+            resource_id: "unknown".to_string(),
+            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
+                "reason": "unknown_account",
+                "ip": client_ip,
+            }))),
+        },
+    );
+    state.abuse_guards.record_login_failure(guard_ip);
+}
+
+async fn verify_login_password(
+    state: &WebState,
+    realm: &Realm,
+    user: &crate::identity::User,
+    password: CleartextPassword,
+    client_ip: &str,
+    guard_ip: Option<std::net::IpAddr>,
+) -> bool {
     match state
         .identity
-        .create_session(realm.id(), user.id(), &session_ctx)
+        .verify_password(realm.id(), user.id(), password)
+        .await
+    {
+        Ok(true) => {
+            state.abuse_guards.record_login_success(guard_ip);
+            true
+        }
+        Ok(false) => {
+            state
+                .identity
+                .record_ip_login_attempt(realm.id(), client_ip)
+                .await;
+            state.abuse_guards.record_login_failure(guard_ip);
+            false
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "login: password verification failed");
+            state
+                .identity
+                .record_ip_login_attempt(realm.id(), client_ip)
+                .await;
+            state.abuse_guards.record_login_failure(guard_ip);
+            false
+        }
+    }
+}
+
+fn render_totp_step(
+    state: &WebState,
+    headers: &HeaderMap,
+    realm: &Realm,
+    user: &crate::identity::User,
+    render_ctx: &LoginRenderCtx,
+    email: &str,
+    secure: bool,
+) -> Response {
+    let cookie = issue_mfa_pending_cookie(
+        &state.cookie_secret,
+        realm.id(),
+        user.id(),
+        render_ctx.return_to.as_deref(),
+        secure,
+        state.clock.now(),
+    );
+    state.set_current_realm(realm.id().clone());
+    let mut tmpl = LoginTemplate::new(
+        None,
+        render_ctx.return_to.clone(),
+        &render_ctx.action_prefix,
+        render_ctx.show_register,
+        render_ctx.locale,
+        render_ctx.product_name.clone(),
+        render_ctx.logo_url.clone(),
+    );
+    tmpl.show_totp = true;
+    tmpl.email = email.to_owned();
+    tmpl.realm_theme_url.clone_from(&render_ctx.realm_theme);
+    tmpl.inline_theme_css
+        .clone_from(&render_ctx.inline_theme_css);
+    let fresh_csrf = match super::auth::csrf_cookie_value_from_headers(headers) {
+        Some(existing) => {
+            tmpl.csrf = Some(existing.to_string());
+            None
+        }
+        None => {
+            let (value, csrf_cookie) = super::auth::fresh_csrf_cookie(secure);
+            tmpl.csrf = Some(value);
+            Some(csrf_cookie)
+        }
+    };
+    let mut response = render(&tmpl);
+    append_cookie(&mut response, &cookie);
+    if let Some(csrf_cookie) = fresh_csrf {
+        append_cookie(&mut response, &csrf_cookie);
+    }
+    response
+}
+
+async fn start_login_session(
+    state: &WebState,
+    realm: &Realm,
+    user: &crate::identity::User,
+    session_ctx: &SessionContext,
+    render_ctx: &LoginRenderCtx,
+    email: &str,
+    secure: bool,
+) -> Response {
+    match state
+        .identity
+        .create_session(realm.id(), user.id(), session_ctx)
         .await
     {
         Ok(session) => {
@@ -839,7 +908,7 @@ async fn login_finish(
 
             state.set_current_realm(realm.id().clone());
 
-            let location = return_to.as_deref().unwrap_or("/ui");
+            let location = render_ctx.return_to.as_deref().unwrap_or("/ui");
             let mut response = Redirect::to(location).into_response();
             append_cookie(&mut response, &session_cookie);
             append_cookie(&mut response, &csrf_cookie);
@@ -856,11 +925,11 @@ async fn login_finish(
             "Your email is not verified yet. Check your inbox (or the server \
              logs) for the verification link and click it before signing in.",
             StatusCode::FORBIDDEN,
-            Some(&email),
+            Some(email),
         ),
         Err(e) => {
             tracing::warn!(error = %e, "login: create_session failed");
-            render_ctx.generic_error(&email)
+            render_ctx.generic_error(email)
         }
     }
 }
