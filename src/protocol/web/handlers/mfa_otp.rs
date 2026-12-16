@@ -133,7 +133,6 @@ fn otp_sent_prompt(factor: OtpFactor) -> String {
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn mfa_otp_challenge_form(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -194,38 +193,8 @@ pub async fn mfa_otp_challenge_form(
     };
     let (nonce, prompt) = match issued {
         Ok(v) => v,
-        Err(IdentityError::RateLimited) => {
-            let mut tmpl = MfaOtpChallengeTemplate::new(
-                Some(
-                    "Too many codes were requested. Wait a few minutes, then ask for a new one."
-                        .to_string(),
-                ),
-                String::new(),
-                state.product_name.clone(),
-                state.logo_url.clone(),
-            );
-            tmpl.csrf = Some(csrf_value);
-            let mut resp = render_status(&tmpl, StatusCode::TOO_MANY_REQUESTS);
-            if let Some(cookie) = fresh_cookie {
-                append_cookie(&mut resp, &cookie);
-            }
-            return resp;
-        }
         Err(e) => {
-            tracing::warn!(
-                error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
-                factor = factor.as_str(),
-                "mfa-otp-challenge: issue failed"
-            );
-            let tmpl = MfaOtpChallengeTemplate::new(
-                Some("We could not send a code right now. Please try again.".to_string()),
-                String::new(),
-                state.product_name.clone(),
-                state.logo_url.clone(),
-            );
-            let mut resp = render_status(&tmpl, StatusCode::INTERNAL_SERVER_ERROR);
-            append_cookie(&mut resp, &super::auth::clear_mfa_otp_cookie(secure));
-            return resp;
+            return otp_issue_failure_response(&state, factor, csrf_value, fresh_cookie, secure, e);
         }
     };
 
@@ -253,6 +222,47 @@ pub async fn mfa_otp_challenge_form(
     resp
 }
 
+fn otp_issue_failure_response(
+    state: &WebState,
+    factor: OtpFactor,
+    csrf_value: String,
+    fresh_cookie: Option<String>,
+    secure: bool,
+    error: IdentityError,
+) -> Response {
+    if matches!(error, IdentityError::RateLimited) {
+        let mut tmpl = MfaOtpChallengeTemplate::new(
+            Some(
+                "Too many codes were requested. Wait a few minutes, then ask for a new one."
+                    .to_string(),
+            ),
+            String::new(),
+            state.product_name.clone(),
+            state.logo_url.clone(),
+        );
+        tmpl.csrf = Some(csrf_value);
+        let mut resp = render_status(&tmpl, StatusCode::TOO_MANY_REQUESTS);
+        if let Some(cookie) = fresh_cookie {
+            append_cookie(&mut resp, &cookie);
+        }
+        return resp;
+    }
+    tracing::warn!(
+        error = %crate::protocol::redact::sanitize_log_text(&error.to_string()),
+        factor = factor.as_str(),
+        "mfa-otp-challenge: issue failed"
+    );
+    let tmpl = MfaOtpChallengeTemplate::new(
+        Some("We could not send a code right now. Please try again.".to_string()),
+        String::new(),
+        state.product_name.clone(),
+        state.logo_url.clone(),
+    );
+    let mut resp = render_status(&tmpl, StatusCode::INTERNAL_SERVER_ERROR);
+    append_cookie(&mut resp, &super::auth::clear_mfa_otp_cookie(secure));
+    resp
+}
+
 #[derive(Debug, Deserialize)]
 pub struct MfaOtpChallengeForm {
     #[serde(default)]
@@ -261,7 +271,6 @@ pub struct MfaOtpChallengeForm {
     pub csrf: String,
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn mfa_otp_challenge_submit(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -296,62 +305,31 @@ pub async fn mfa_otp_challenge_submit(
         return Redirect::to("/ui/mfa-otp-challenge").into_response();
     }
 
-    let otp_err = |msg: &str, status: StatusCode| {
-        let tmpl = MfaOtpChallengeTemplate::new(
-            Some(msg.to_string()),
-            String::new(),
-            state.product_name.clone(),
-            state.logo_url.clone(),
-        );
-        render_status(&tmpl, status)
-    };
-
     let csrf_ok = match cookie_value_from_headers(&headers, super::auth::CSRF_COOKIE) {
         Some(cookie_val) => super::auth::csrf_token_eq(cookie_val, &form.csrf),
         None => state.dev_mode,
     };
     if !csrf_ok {
-        return otp_err(
+        return otp_error_page(
+            &state,
             "Your session has expired. Please reload the page and try again.",
             StatusCode::UNPROCESSABLE_ENTITY,
         );
     }
 
-    if state
-        .identity
-        .check_second_factor_budget(&pending.realm_id, &pending.user_id)
-        .await
-        .is_err()
-    {
-        return otp_err(
-            "Too many failed attempts. Please wait a few minutes and try again.",
-            StatusCode::TOO_MANY_REQUESTS,
-        );
-    }
-
-    let now_ts = u64::try_from(state.clock.now().as_secs()).unwrap_or_default();
-    let verified = verify_login_otp(
+    let now_ts = match verify_otp_attempt(
         &state,
-        &pending.realm_id,
+        &pending,
         &user,
         factor,
         &challenge.otp_nonce,
         form.code.trim(),
-        now_ts,
     )
-    .await;
-    if let Err(e) = verified {
-        tracing::debug!(error = %e, "mfa-otp-challenge: verification failed");
-        state
-            .identity
-            .record_second_factor_failure(&pending.realm_id, &pending.user_id)
-            .await;
-        return otp_err("Invalid code. Please try again.", StatusCode::UNAUTHORIZED);
-    }
-    state
-        .identity
-        .clear_second_factor_failures(&pending.realm_id, &pending.user_id)
-        .await;
+    .await
+    {
+        Ok(now_ts) => now_ts,
+        Err(response) => return response,
+    };
 
     let exp_secs = now_ts.saturating_add(super::auth::MFA_PENDING_TTL_SECS);
     match state
@@ -392,6 +370,67 @@ pub async fn mfa_otp_challenge_submit(
     }
 
     finish_otp_login(&state, &headers, &pending, session_ctx).await
+}
+
+fn otp_error_page(state: &WebState, message: &str, status: StatusCode) -> Response {
+    let tmpl = MfaOtpChallengeTemplate::new(
+        Some(message.to_string()),
+        String::new(),
+        state.product_name.clone(),
+        state.logo_url.clone(),
+    );
+    render_status(&tmpl, status)
+}
+
+async fn verify_otp_attempt(
+    state: &Arc<WebState>,
+    pending: &super::auth::MfaPending,
+    user: &crate::identity::User,
+    factor: OtpFactor,
+    otp_nonce: &str,
+    code: &str,
+) -> Result<u64, Response> {
+    if state
+        .identity
+        .check_second_factor_budget(&pending.realm_id, &pending.user_id)
+        .await
+        .is_err()
+    {
+        return Err(otp_error_page(
+            state,
+            "Too many failed attempts. Please wait a few minutes and try again.",
+            StatusCode::TOO_MANY_REQUESTS,
+        ));
+    }
+
+    let now_ts = u64::try_from(state.clock.now().as_secs()).unwrap_or_default();
+    let verified = verify_login_otp(
+        state,
+        &pending.realm_id,
+        user,
+        factor,
+        otp_nonce,
+        code,
+        now_ts,
+    )
+    .await;
+    if let Err(e) = verified {
+        tracing::debug!(error = %e, "mfa-otp-challenge: verification failed");
+        state
+            .identity
+            .record_second_factor_failure(&pending.realm_id, &pending.user_id)
+            .await;
+        return Err(otp_error_page(
+            state,
+            "Invalid code. Please try again.",
+            StatusCode::UNAUTHORIZED,
+        ));
+    }
+    state
+        .identity
+        .clear_second_factor_failures(&pending.realm_id, &pending.user_id)
+        .await;
+    Ok(now_ts)
 }
 
 async fn verify_login_otp(

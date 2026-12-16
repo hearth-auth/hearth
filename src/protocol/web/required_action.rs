@@ -1,4 +1,7 @@
+mod email_otp;
 mod passkey;
+mod update_password;
+mod verify_email;
 
 use passkey::render_enroll_passkey_page;
 pub use passkey::{passkey_begin, passkey_complete, PasskeyRegistrationBody};
@@ -16,9 +19,7 @@ use crate::core::{ClientId, FormSecret, RealmId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::ra_token::{self, OidcParams};
 use crate::identity::RequiredAction;
-use crate::identity::{
-    CleartextPassword, MfaProof, SessionContext, SignInMethod, UpdateUserRequest,
-};
+use crate::identity::{MfaProof, SessionContext, SignInMethod, UpdateUserRequest};
 use crate::protocol::client_info::PeerAddr;
 use crate::protocol::web::auth::{issue_auth_cookies, FirstFactor, IssuedCookies};
 
@@ -644,22 +645,6 @@ pub(super) async fn mfa_requirement_for(
 }
 
 #[derive(Template)]
-#[template(path = "ui/required_action/verify_email.html")]
-struct VerifyEmailPageTemplate {
-    user_email: Option<String>,
-    chrome: bool,
-    active: &'static str,
-    is_admin: bool,
-    narrow: bool,
-    flash: Option<super::templates::Flash>,
-    csrf: Option<String>,
-    product_name: String,
-    logo_url: String,
-    realm_theme_url: Option<String>,
-    inline_theme_css: Option<String>,
-}
-
-#[derive(Template)]
 #[template(path = "ui/required_action/verify_email_expired.html")]
 struct VerifyEmailExpiredTemplate {
     chrome: bool,
@@ -675,39 +660,20 @@ struct VerifyEmailExpiredTemplate {
     inline_theme_css: Option<String>,
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn verify_email_page(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
 ) -> Response {
-    let Some(token) = read_ra_cookie(&headers) else {
-        return handlers_common::bad_request("No active required-action session");
-    };
-
-    let Some(realm_str) = ra_token::extract_realm_unchecked(&token) else {
-        return handlers_common::bad_request("Malformed RA session token");
-    };
-    let Ok(realm_uuid) = uuid::Uuid::parse_str(&realm_str) else {
-        return handlers_common::bad_request("Malformed realm in RA session token");
-    };
-    let realm = RealmId::new(realm_uuid);
-
     let now = state.clock.now();
-    let claims = match state.identity.validate_ra_token(&realm, &token, now).await {
-        Ok(c) => c,
-        Err(ra_token::RaTokenError::Expired) => {
-            return Redirect::to("/").into_response();
-        }
-        Err(_) => {
-            return handlers_common::bad_request("Invalid required-action session token");
-        }
+    let (realm, claims, _) = match validated_ra_session_at(&state, &headers, now).await {
+        Ok(session) => session,
+        Err(response) => return response,
     };
-
-    let Ok(user_uuid) = uuid::Uuid::parse_str(&claims.sub) else {
-        return handlers_common::server_error();
+    let user_id = match ra_claims_user_id(&claims) {
+        Ok(user_id) => user_id,
+        Err(response) => return response,
     };
-    let user_id = UserId::new(user_uuid);
     let secure = state.is_secure_request(&headers);
 
     let Ok(Some(user)) = state.identity.get_user(&realm, &user_id) else {
@@ -715,44 +681,7 @@ pub async fn verify_email_page(
     };
 
     if user.email_verified() {
-        if let Err(e) = state
-            .identity
-            .update_user(
-                &realm,
-                &user_id,
-                &UpdateUserRequest {
-                    required_actions: Some(
-                        user.required_actions()
-                            .iter()
-                            .filter(|&&a| a != RequiredAction::VerifyEmail)
-                            .copied()
-                            .collect(),
-                    ),
-                    ..Default::default()
-                },
-            )
-            .await
-        {
-            tracing::warn!(
-                error = %e,
-                "verify_email_page: auto-clear failed to update required_actions"
-            );
-        }
-
-        if let Err(e) = state.audit.append(&CreateAuditEvent {
-            realm_id: realm.clone(),
-            actor: user_id.as_uuid().to_string(),
-            action: AuditAction::RequiredActionAutoCleared,
-            resource_type: "user".to_string(),
-            resource_id: user_id.as_uuid().to_string(),
-            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-                "action_type": "VERIFY_EMAIL",
-                "reason": "email_already_verified"
-            }))),
-        }) {
-            tracing::warn!(error = %e, "verify_email_page: auto-clear audit append failed");
-        }
-
+        verify_email::auto_clear_verified_email(&state, &realm, &user_id, &user).await;
         return advance_flow(
             &state,
             &realm,
@@ -765,54 +694,8 @@ pub async fn verify_email_page(
         .await;
     }
 
-    match state
-        .identity
-        .issue_email_verification_token(&realm, &user_id)
-        .await
-    {
-        Ok(verify_token) => {
-            if let Some(email_svc) = state.email.as_ref() {
-                let base = state
-                    .config
-                    .as_ref()
-                    .and_then(|c| c.onboarding.base_url.as_deref())
-                    .unwrap_or("http://localhost")
-                    .trim_end_matches('/');
-                let verify_url = format!(
-                    "{base}/required-action/VERIFY_EMAIL/confirm?token={}",
-                    percent_encode_string(&verify_token)
-                );
-                if let Err(e) =
-                    email_svc.send_verification_email(user.email(), &verify_url, None, None, None)
-                {
-                    tracing::warn!(
-                        error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
-                        "verify_email_page: failed to send verification email"
-                    );
-                }
-            } else {
-                tracing::warn!("verify_email_page: no email transport configured");
-            }
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "verify_email_page: issue_email_verification_token failed");
-        }
-    }
-
-    let tmpl = VerifyEmailPageTemplate {
-        user_email: Some(user.email().to_string()),
-        chrome: false,
-        active: "",
-        is_admin: false,
-        narrow: true,
-        flash: None,
-        csrf: None,
-        product_name: state.product_name.clone(),
-        logo_url: state.logo_url.clone(),
-        realm_theme_url: state.realm_theme_url(),
-        inline_theme_css: state.inline_theme_css(),
-    };
-    render(&tmpl)
+    verify_email::send_verification_link(&state, &realm, &user_id, &user).await;
+    verify_email::render_verify_email_page(&state, &user)
 }
 
 pub async fn verify_email_confirm(
@@ -837,44 +720,21 @@ pub async fn verify_email_confirm(
     )
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn verify_email_confirm_submit(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
     Form(form): Form<super::handlers::LinkConfirmForm>,
 ) -> Response {
-    let Some(ra_cookie) = read_ra_cookie(&headers) else {
-        return handlers_common::bad_request("No active required-action session");
-    };
-
-    let Some(realm_str) = ra_token::extract_realm_unchecked(&ra_cookie) else {
-        return handlers_common::bad_request("Malformed RA session token");
-    };
-    let Ok(realm_uuid) = uuid::Uuid::parse_str(&realm_str) else {
-        return handlers_common::bad_request("Malformed realm in RA session token");
-    };
-    let realm = RealmId::new(realm_uuid);
-
     let now = state.clock.now();
-    let claims = match state
-        .identity
-        .validate_ra_token(&realm, &ra_cookie, now)
-        .await
-    {
-        Ok(c) => c,
-        Err(ra_token::RaTokenError::Expired) => {
-            return Redirect::to("/").into_response();
-        }
-        Err(_) => {
-            return handlers_common::bad_request("Invalid required-action session token");
-        }
+    let (realm, claims, _) = match validated_ra_session_at(&state, &headers, now).await {
+        Ok(session) => session,
+        Err(response) => return response,
     };
-
-    let Ok(user_uuid) = uuid::Uuid::parse_str(&claims.sub) else {
-        return handlers_common::server_error();
+    let user_id = match ra_claims_user_id(&claims) {
+        Ok(user_id) => user_id,
+        Err(response) => return response,
     };
-    let user_id = UserId::new(user_uuid);
     let secure = state.is_secure_request(&headers);
 
     let Some(verify_token) =
@@ -895,45 +755,7 @@ pub async fn verify_email_confirm_submit(
                         "Verification token does not match session",
                     );
                 }
-                if let Ok(Some(user)) = state.identity.get_user(&realm, &user_id) {
-                    let updated: Vec<RequiredAction> = user
-                        .required_actions()
-                        .iter()
-                        .filter(|&&a| a != RequiredAction::VerifyEmail)
-                        .copied()
-                        .collect();
-                    if let Err(e) = state
-                        .identity
-                        .update_user(
-                            &realm,
-                            &user_id,
-                            &UpdateUserRequest {
-                                required_actions: Some(updated),
-                                ..Default::default()
-                            },
-                        )
-                        .await
-                    {
-                        tracing::warn!(
-                            error = %e,
-                            "verify_email_confirm: failed to clear VERIFY_EMAIL from user record"
-                        );
-                    }
-                }
-
-                if let Err(e) = state.audit.append(&CreateAuditEvent {
-                    realm_id: realm.clone(),
-                    actor: user_id.as_uuid().to_string(),
-                    action: AuditAction::RequiredActionCompleted,
-                    resource_type: "user".to_string(),
-                    resource_id: user_id.as_uuid().to_string(),
-                    metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({ "action_type": "VERIFY_EMAIL" }),
-                    )),
-                }) {
-                    tracing::warn!(error = %e, "verify_email_confirm: audit append failed");
-                }
-
+                verify_email::record_email_verified(&state, &realm, &user_id).await;
                 advance_flow(
                     &state,
                     &realm,
@@ -1121,7 +943,6 @@ pub async fn update_password_page(
     render_update_password_form(&state, None, ra_form_token(&state, &headers))
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn update_password_submit(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -1133,33 +954,15 @@ pub async fn update_password_submit(
     }
     let secure = state.is_secure_request(&headers);
 
-    let Some(token) = read_ra_cookie(&headers) else {
-        return handlers_common::bad_request("No active required-action session");
-    };
-
-    let Some(realm_str) = ra_token::extract_realm_unchecked(&token) else {
-        return handlers_common::bad_request("Malformed RA session token");
-    };
-    let Ok(realm_uuid) = uuid::Uuid::parse_str(&realm_str) else {
-        return handlers_common::bad_request("Malformed realm in RA session token");
-    };
-    let realm = RealmId::new(realm_uuid);
-
     let now = state.clock.now();
-    let claims = match state.identity.validate_ra_token(&realm, &token, now).await {
-        Ok(c) => c,
-        Err(ra_token::RaTokenError::Expired) => {
-            return Redirect::to("/").into_response();
-        }
-        Err(_) => {
-            return handlers_common::bad_request("Invalid required-action session token");
-        }
+    let (realm, claims, token) = match validated_ra_session_at(&state, &headers, now).await {
+        Ok(session) => session,
+        Err(response) => return response,
     };
-
-    let Ok(user_uuid) = uuid::Uuid::parse_str(&claims.sub) else {
-        return handlers_common::server_error();
+    let user_id = match ra_claims_user_id(&claims) {
+        Ok(user_id) => user_id,
+        Err(response) => return response,
     };
-    let user_id = UserId::new(user_uuid);
     let csrf_echo = ra_form_token(&state, &headers);
 
     if *form.new_password != *form.confirm_password {
@@ -1170,117 +973,15 @@ pub async fn update_password_submit(
         );
     }
 
-    let current = CleartextPassword::new(form.current_password.as_bytes().to_vec());
-    let new_pw = CleartextPassword::new(form.new_password.as_bytes().to_vec());
-    let identity = state.identity.clone();
-    let realm_for_kdf = realm.clone();
-    let user_for_kdf = user_id.clone();
-    let ra_session_token = token.clone();
-    let ra_expires_at = Timestamp::from_micros(claims.exp.saturating_mul(1_000_000));
-    let change_result = match crate::identity::gate()
-        .admitted(identity.complete_required_password_update(
-            &realm_for_kdf,
-            &user_for_kdf,
-            &ra_session_token,
-            ra_expires_at,
-            current,
-            new_pw,
-        ))
-        .await
+    if let Err(response) = update_password::change_required_password(
+        &state, &headers, &realm, &user_id, &token, &claims, &form, csrf_echo,
+    )
+    .await
     {
-        Ok(r) => r,
-        Err(crate::identity::KdfGateError::Overloaded { retry_after }) => {
-            return super::handlers::kdf_shed_html_response(
-                &state,
-                &headers,
-                retry_after,
-                None,
-                None,
-                None,
-            );
-        }
-        Err(crate::identity::KdfGateError::Join(e)) => {
-            tracing::warn!(error = %e, "update_password_submit: KDF task panicked");
-            return render_update_password_form(
-                &state,
-                Some("Unable to update password. Please try again."),
-                csrf_echo,
-            );
-        }
-    };
-
-    match change_result {
-        Ok(()) => {}
-        Err(IdentityError::InvalidToken) => {
-            return handlers_common::bad_request(
-                "This required-action session was already used. Sign in again.",
-            );
-        }
-        Err(IdentityError::InvalidCredential { .. }) => {
-            return render_update_password_form(
-                &state,
-                Some("Current password is incorrect."),
-                csrf_echo,
-            );
-        }
-        Err(IdentityError::InvalidInput { reason }) => {
-            return render_update_password_form(&state, Some(&reason), csrf_echo);
-        }
-        Err(IdentityError::PasswordReused) => {
-            return render_update_password_form(
-                &state,
-                Some("That password was used recently — choose a different one."),
-                csrf_echo,
-            );
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "update_password_submit: change_password failed");
-            return render_update_password_form(
-                &state,
-                Some("Unable to update password. Please try again."),
-                csrf_echo,
-            );
-        }
+        return response;
     }
 
-    if let Ok(Some(user)) = state.identity.get_user(&realm, &user_id) {
-        let updated_actions: Vec<RequiredAction> = user
-            .required_actions()
-            .iter()
-            .filter(|&&a| a != RequiredAction::UpdatePassword)
-            .copied()
-            .collect();
-        if let Err(e) = state
-            .identity
-            .update_user(
-                &realm,
-                &user_id,
-                &UpdateUserRequest {
-                    required_actions: Some(updated_actions),
-                    ..Default::default()
-                },
-            )
-            .await
-        {
-            tracing::warn!(
-                error = %e,
-                "update_password_submit: failed to clear UPDATE_PASSWORD from user record"
-            );
-        }
-    }
-
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: realm.clone(),
-        actor: user_id.as_uuid().to_string(),
-        action: AuditAction::RequiredActionCompleted,
-        resource_type: "user".to_string(),
-        resource_id: user_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({ "action_type": "UPDATE_PASSWORD" }),
-        )),
-    }) {
-        tracing::warn!(error = %e, "update_password_submit: audit append failed");
-    }
+    update_password::record_password_updated(&state, &realm, &user_id).await;
 
     let mut claims = claims;
     if let Some(oidc) = claims.oidc_params.as_mut() {
@@ -1341,6 +1042,16 @@ async fn validated_ra_session(
     state: &Arc<WebState>,
     headers: &HeaderMap,
 ) -> Result<(RealmId, ra_token::RaClaims), Response> {
+    let now = state.clock.now();
+    let (realm, claims, _) = validated_ra_session_at(state, headers, now).await?;
+    Ok((realm, claims))
+}
+
+async fn validated_ra_session_at(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    now: Timestamp,
+) -> Result<(RealmId, ra_token::RaClaims, String), Response> {
     let Some(token) = read_ra_cookie(headers) else {
         return Err(handlers_common::bad_request(
             "No active required-action session",
@@ -1355,14 +1066,20 @@ async fn validated_ra_session(
         ));
     };
     let realm = RealmId::new(realm_uuid);
-    let now = state.clock.now();
     match state.identity.validate_ra_token(&realm, &token, now).await {
-        Ok(claims) => Ok((realm, claims)),
+        Ok(claims) => Ok((realm, claims, token)),
         Err(ra_token::RaTokenError::Expired) => Err(Redirect::to("/").into_response()),
         Err(_) => Err(handlers_common::bad_request(
             "Invalid required-action session token",
         )),
     }
+}
+
+fn ra_claims_user_id(claims: &ra_token::RaClaims) -> Result<UserId, Response> {
+    let Ok(user_uuid) = uuid::Uuid::parse_str(&claims.sub) else {
+        return Err(handlers_common::server_error());
+    };
+    Ok(UserId::new(user_uuid))
 }
 
 const RA_FORM_PURPOSE: &str = "hearth-ra-form";
@@ -1573,7 +1290,6 @@ pub async fn enroll_email_otp_send(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn enroll_email_otp_verify_submit(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -1583,30 +1299,15 @@ pub async fn enroll_email_otp_verify_submit(
     if read_ra_cookie(&headers).is_some() && !ra_form_ok(&state, &headers, &form.csrf) {
         return ra_form_refused();
     }
-    let Some(token) = read_ra_cookie(&headers) else {
-        return handlers_common::bad_request("No active required-action session");
-    };
-    let Some(realm_str) = ra_token::extract_realm_unchecked(&token) else {
-        return handlers_common::bad_request("Malformed RA session token");
-    };
-    let Ok(realm_uuid) = uuid::Uuid::parse_str(&realm_str) else {
-        return handlers_common::bad_request("Malformed realm in RA session token");
-    };
-    let realm = RealmId::new(realm_uuid);
     let now = state.clock.now();
-    let claims = match state.identity.validate_ra_token(&realm, &token, now).await {
-        Ok(c) => c,
-        Err(ra_token::RaTokenError::Expired) => {
-            return Redirect::to("/").into_response();
-        }
-        Err(_) => {
-            return handlers_common::bad_request("Invalid required-action session token");
-        }
+    let (realm, claims, _) = match validated_ra_session_at(&state, &headers, now).await {
+        Ok(session) => session,
+        Err(response) => return response,
     };
-    let Ok(user_uuid) = uuid::Uuid::parse_str(&claims.sub) else {
-        return handlers_common::server_error();
+    let user_id = match ra_claims_user_id(&claims) {
+        Ok(user_id) => user_id,
+        Err(response) => return response,
     };
-    let user_id = UserId::new(user_uuid);
     let secure = state.is_secure_request(&headers);
 
     let email = match state.identity.get_user(&realm, &user_id) {
@@ -1644,41 +1345,10 @@ pub async fn enroll_email_otp_verify_submit(
         }
     }
 
-    let updated_actions: Vec<RequiredAction> = claims
-        .pending_actions
-        .iter()
-        .filter(|&&a| a != RequiredAction::EnrollEmailOtp)
-        .copied()
-        .collect();
-
-    if let Err(e) = state
-        .identity
-        .update_user(
-            &realm,
-            &user_id,
-            &UpdateUserRequest {
-                email_otp_enabled: Some(true),
-                required_actions: Some(updated_actions.clone()),
-                ..Default::default()
-            },
-        )
-        .await
+    if let Err(response) =
+        email_otp::record_email_otp_enrolled(&state, &realm, &user_id, &claims).await
     {
-        tracing::warn!(error = %e, "enroll_email_otp_verify_submit: update_user failed");
-        return handlers_common::server_error();
-    }
-
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: realm.clone(),
-        actor: user_id.as_uuid().to_string(),
-        action: AuditAction::RequiredActionCompleted,
-        resource_type: "user".to_string(),
-        resource_id: user_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({ "action_type": "ENROLL_EMAIL_OTP" }),
-        )),
-    }) {
-        tracing::warn!(error = %e, "enroll_email_otp_verify_submit: audit append failed");
+        return response;
     }
 
     let mut claims = claims;
@@ -2017,7 +1687,6 @@ pub async fn enroll_mfa_page(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn enroll_mfa_submit(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,

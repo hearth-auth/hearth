@@ -539,7 +539,6 @@ fn parse_consent_form(body: &[u8]) -> ConsentSubmitForm {
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn consent_submit(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -551,170 +550,203 @@ pub async fn consent_submit(
         return resp;
     }
 
-    let Some(cookie_value) = read_ticket_cookie(&headers) else {
-        return handlers_common::bad_request("consent ticket invalid");
+    let pending = match take_verified_pending(&state, &session, &headers, &form.ticket).await {
+        Ok(pending) => pending,
+        Err(response) => return response,
     };
-    let Some(ticket_from_cookie) =
-        validate_ticket_cookie(&state.cookie_secret, &session.user_id, &cookie_value)
-    else {
-        return handlers_common::bad_request("consent ticket invalid");
-    };
-    if !cookie_ticket_matches(&ticket_from_cookie, &form.ticket) {
-        return handlers_common::bad_request("consent ticket invalid");
-    }
-
-    let pending = match state
-        .identity
-        .take_pending_authorization(&session.realm_id, &form.ticket)
-        .await
-    {
-        Ok(p) => p,
-        Err(IdentityError::ConsentTicketNotFound | IdentityError::ConsentTicketExpired) => {
-            return handlers_common::bad_request("consent ticket invalid");
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "take_pending_authorization failed");
-            return handlers_common::server_error();
-        }
-    };
-
-    if pending.user_id != session.user_id {
-        return handlers_common::bad_request("consent ticket invalid");
-    }
-
-    if pending.realm_id != session.realm_id {
-        return handlers_common::bad_request("consent ticket invalid");
-    }
 
     let clear_cookie =
         format!("{CONSENT_TICKET_COOKIE}=; HttpOnly; Path=/ui; SameSite=Lax; Max-Age=0");
 
     match form.decision.as_str() {
         "approve" => {
-            let requested: BTreeSet<&String> = pending.requested_scopes.iter().collect();
-            let approved = canonicalize_scopes(form.scopes.clone());
-            for s in &approved {
-                if !requested.contains(&s) {
-                    return handlers_common::bad_request("scope not in original request");
-                }
-            }
-
-            let method = parse_method(pending.code_challenge_method.as_deref().unwrap_or(""));
-            let response_mode = parse_response_mode(pending.response_mode.as_deref());
-            let (Some(code_challenge_method), Some(response_mode)) = (method, response_mode) else {
-                let mut err_response = authorization_error_redirect(
-                    &state,
-                    &session.realm_id,
-                    &ErrorReturn {
-                        redirect_uri: &pending.redirect_uri,
-                        state: &pending.state,
-                        response_mode: None,
-                    },
-                    "invalid_request",
-                    "unsupported_response_mode",
-                )
-                .await;
-                append_cookie(&mut err_response, &clear_cookie);
-                return err_response;
-            };
-            let params = AuthorizeParams {
-                client_id: pending.client_id.clone(),
-                redirect_uri: pending.redirect_uri.clone(),
-                scope: approved.join(" "),
-                state: pending.state.clone(),
-                code_challenge: pending.code_challenge.clone(),
-                code_challenge_method,
-                nonce: pending.nonce.clone(),
-                prompt: String::new(),
-                response_mode,
-                resource: pending.resource.clone(),
-                organization: pending.organization.clone(),
-                mfa_proof: session.mfa_proof,
-                sign_in: session.sign_in,
-                session_id: Some(session.session_id.clone()),
-            };
-            let refusal = match super::authorize_gate::mfa_use_gate(
-                &state,
-                &session.realm_id,
-                &session,
-                &params,
-            )
-            .await
-            {
-                Some(refusal) => Some(refusal),
-                None => {
-                    super::required_action::required_action_intercept(
-                        &state,
-                        &session.realm_id,
-                        &session.user_id,
-                        &params,
-                        state.is_secure_request(&headers),
-                        state.clock.now(),
-                    )
-                    .await
-                }
-            };
-            if let Some(mut refusal) = refusal {
-                append_cookie(&mut refusal, &clear_cookie);
-                return refusal;
-            }
-
-            let Some(key) = pending_consent_key(&pending) else {
-                return handlers_common::bad_request("consent ticket invalid");
-            };
-            let grant = crate::identity::ConsentGrant {
-                key,
-                scopes: approved.clone(),
-                via: crate::identity::ConsentSurface::Web,
-            };
-            if let Err(e) = state
-                .identity
-                .grant_consent(&session.realm_id, &grant)
-                .await
-            {
-                tracing::warn!(error = %e, "grant_consent failed");
-                return handlers_common::server_error();
-            }
-
-            let mut response = issue_code(
-                &state,
-                &session.realm_id,
-                &session.user_id,
-                &params,
-                &params.scope,
-                pending.amr_values.clone(),
-            )
-            .await;
-            append_cookie(&mut response, &clear_cookie);
-            response
+            approve_consent(&state, &session, &headers, &form, &pending, &clear_cookie).await
         }
-        _ => {
-            audit_consent_event(
-                &state,
-                &session.realm_id,
-                &session.user_id,
-                &pending.client_id,
-                AuditAction::ConsentDenied,
-                &pending.requested_scopes,
-                "self",
-            );
-            let response_mode = parse_response_mode(pending.response_mode.as_deref()).flatten();
-            let mut response = authorization_error_redirect(
-                &state,
-                &session.realm_id,
-                &ErrorReturn {
-                    redirect_uri: &pending.redirect_uri,
-                    state: &pending.state,
-                    response_mode: response_mode.as_ref(),
-                },
-                "access_denied",
-                "user denied authorization",
-            )
-            .await;
-            append_cookie(&mut response, &clear_cookie);
-            response
+        _ => deny_consent(&state, &session, &pending, &clear_cookie).await,
+    }
+}
+
+async fn take_verified_pending(
+    state: &Arc<WebState>,
+    session: &UiSession,
+    headers: &axum::http::HeaderMap,
+    ticket: &str,
+) -> Result<PendingAuthorizationRequest, Response> {
+    let Some(cookie_value) = read_ticket_cookie(headers) else {
+        return Err(handlers_common::bad_request("consent ticket invalid"));
+    };
+    let Some(ticket_from_cookie) =
+        validate_ticket_cookie(&state.cookie_secret, &session.user_id, &cookie_value)
+    else {
+        return Err(handlers_common::bad_request("consent ticket invalid"));
+    };
+    if !cookie_ticket_matches(&ticket_from_cookie, ticket) {
+        return Err(handlers_common::bad_request("consent ticket invalid"));
+    }
+
+    let pending = match state
+        .identity
+        .take_pending_authorization(&session.realm_id, ticket)
+        .await
+    {
+        Ok(p) => p,
+        Err(IdentityError::ConsentTicketNotFound | IdentityError::ConsentTicketExpired) => {
+            return Err(handlers_common::bad_request("consent ticket invalid"));
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "take_pending_authorization failed");
+            return Err(handlers_common::server_error());
+        }
+    };
+
+    if pending.user_id != session.user_id {
+        return Err(handlers_common::bad_request("consent ticket invalid"));
+    }
+
+    if pending.realm_id != session.realm_id {
+        return Err(handlers_common::bad_request("consent ticket invalid"));
+    }
+    Ok(pending)
+}
+
+async fn approve_consent(
+    state: &Arc<WebState>,
+    session: &UiSession,
+    headers: &axum::http::HeaderMap,
+    form: &ConsentSubmitForm,
+    pending: &PendingAuthorizationRequest,
+    clear_cookie: &str,
+) -> Response {
+    let requested: BTreeSet<&String> = pending.requested_scopes.iter().collect();
+    let approved = canonicalize_scopes(form.scopes.clone());
+    for s in &approved {
+        if !requested.contains(&s) {
+            return handlers_common::bad_request("scope not in original request");
         }
     }
+
+    let method = parse_method(pending.code_challenge_method.as_deref().unwrap_or(""));
+    let response_mode = parse_response_mode(pending.response_mode.as_deref());
+    let (Some(code_challenge_method), Some(response_mode)) = (method, response_mode) else {
+        let mut err_response = authorization_error_redirect(
+            state,
+            &session.realm_id,
+            &ErrorReturn {
+                redirect_uri: &pending.redirect_uri,
+                state: &pending.state,
+                response_mode: None,
+            },
+            "invalid_request",
+            "unsupported_response_mode",
+        )
+        .await;
+        append_cookie(&mut err_response, clear_cookie);
+        return err_response;
+    };
+    let params = AuthorizeParams {
+        client_id: pending.client_id.clone(),
+        redirect_uri: pending.redirect_uri.clone(),
+        scope: approved.join(" "),
+        state: pending.state.clone(),
+        code_challenge: pending.code_challenge.clone(),
+        code_challenge_method,
+        nonce: pending.nonce.clone(),
+        prompt: String::new(),
+        response_mode,
+        resource: pending.resource.clone(),
+        organization: pending.organization.clone(),
+        mfa_proof: session.mfa_proof,
+        sign_in: session.sign_in,
+        session_id: Some(session.session_id.clone()),
+    };
+    let refusal = consent_gate_refusal(state, session, headers, &params).await;
+    if let Some(mut refusal) = refusal {
+        append_cookie(&mut refusal, clear_cookie);
+        return refusal;
+    }
+
+    let Some(key) = pending_consent_key(pending) else {
+        return handlers_common::bad_request("consent ticket invalid");
+    };
+    let grant = crate::identity::ConsentGrant {
+        key,
+        scopes: approved.clone(),
+        via: crate::identity::ConsentSurface::Web,
+    };
+    if let Err(e) = state
+        .identity
+        .grant_consent(&session.realm_id, &grant)
+        .await
+    {
+        tracing::warn!(error = %e, "grant_consent failed");
+        return handlers_common::server_error();
+    }
+
+    let mut response = issue_code(
+        state,
+        &session.realm_id,
+        &session.user_id,
+        &params,
+        &params.scope,
+        pending.amr_values.clone(),
+    )
+    .await;
+    append_cookie(&mut response, clear_cookie);
+    response
+}
+
+async fn consent_gate_refusal(
+    state: &Arc<WebState>,
+    session: &UiSession,
+    headers: &axum::http::HeaderMap,
+    params: &AuthorizeParams,
+) -> Option<Response> {
+    match super::authorize_gate::mfa_use_gate(state, &session.realm_id, session, params).await {
+        Some(refusal) => Some(refusal),
+        None => {
+            super::required_action::required_action_intercept(
+                state,
+                &session.realm_id,
+                &session.user_id,
+                params,
+                state.is_secure_request(headers),
+                state.clock.now(),
+            )
+            .await
+        }
+    }
+}
+
+async fn deny_consent(
+    state: &Arc<WebState>,
+    session: &UiSession,
+    pending: &PendingAuthorizationRequest,
+    clear_cookie: &str,
+) -> Response {
+    audit_consent_event(
+        state,
+        &session.realm_id,
+        &session.user_id,
+        &pending.client_id,
+        AuditAction::ConsentDenied,
+        &pending.requested_scopes,
+        "self",
+    );
+    let response_mode = parse_response_mode(pending.response_mode.as_deref()).flatten();
+    let mut response = authorization_error_redirect(
+        state,
+        &session.realm_id,
+        &ErrorReturn {
+            redirect_uri: &pending.redirect_uri,
+            state: &pending.state,
+            response_mode: response_mode.as_ref(),
+        },
+        "access_denied",
+        "user denied authorization",
+    )
+    .await;
+    append_cookie(&mut response, clear_cookie);
+    response
 }
 
 fn optional(s: &str) -> Option<String> {

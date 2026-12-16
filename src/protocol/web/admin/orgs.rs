@@ -1,5 +1,9 @@
 use super::*;
 
+mod invitations;
+
+use invitations::send_resent_invitation_email;
+
 pub struct MemberRbacRole {
     pub assignment_id: String,
     pub role_id: String,
@@ -292,7 +296,6 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for CreateOrgForm {
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn admin_org_create_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -350,34 +353,7 @@ pub async fn admin_org_create_submit(
         Ok(org) => {
             audit_org_event(&state, &session, &target.0, org.id(), "create");
             if session.realm_id == *target.id() {
-                match state
-                    .identity
-                    .add_member(
-                        target.id(),
-                        org.id(),
-                        &session.user_id,
-                        OrganizationRole::Owner,
-                    )
-                    .await
-                {
-                    Ok(_) => {
-                        mirror_org_member_added(
-                            &state,
-                            &session,
-                            target.id(),
-                            org.id(),
-                            &session.user_id,
-                            OrganizationRole::Owner,
-                        );
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            error = %e,
-                            org_id = %org.id().as_uuid(),
-                            "auto-add creator as owner failed; org was created without an owner"
-                        );
-                    }
-                }
+                add_creator_as_org_owner(&state, &session, target.id(), org.id()).await;
             }
             Redirect::to(&format!(
                 "/ui/admin/realms/{}/organizations/{}",
@@ -386,52 +362,88 @@ pub async fn admin_org_create_submit(
             ))
             .into_response()
         }
-        Err(IdentityError::DuplicateOrgSlug) => render(&OrgNewTemplate {
-            error: Some("An organization with that slug already exists.".to_string()),
-            realm_name: realm_name.clone(),
-            form_name: form.name,
-            form_slug: form.slug,
-            form_description: form.description,
-            form_max_members: form.max_members,
-            form_mfa_required: form.mfa_required,
-            attr_definitions: attr_definitions.clone(),
-            chrome: true,
-            active: "organizations",
-            user_email: Some(session.user_email.clone()),
-            is_admin: true,
-            flash: None,
-            csrf: session.csrf.clone(),
-            narrow: false,
-            product_name: state.product_name.clone(),
-            logo_url: state.logo_url.clone(),
-            realm_theme_url: state.realm_theme_url(),
-            inline_theme_css: state.inline_theme_css(),
-        }),
+        Err(IdentityError::DuplicateOrgSlug) => render_org_create_error(
+            &state,
+            &session,
+            realm_name,
+            form,
+            attr_definitions,
+            "An organization with that slug already exists.".to_string(),
+        ),
         Err(e) => {
             tracing::warn!(error = %e, "create_organization failed");
-            render(&OrgNewTemplate {
-                error: Some(format!("Unable to create organization: {e}")),
-                realm_name: realm_name.clone(),
-                form_name: form.name,
-                form_slug: form.slug,
-                form_description: form.description,
-                form_max_members: form.max_members,
-                form_mfa_required: form.mfa_required,
+            render_org_create_error(
+                &state,
+                &session,
+                realm_name,
+                form,
                 attr_definitions,
-                chrome: true,
-                active: "organizations",
-                user_email: Some(session.user_email.clone()),
-                is_admin: true,
-                flash: None,
-                csrf: session.csrf.clone(),
-                narrow: false,
-                product_name: state.product_name.clone(),
-                logo_url: state.logo_url.clone(),
-                realm_theme_url: state.realm_theme_url(),
-                inline_theme_css: state.inline_theme_css(),
-            })
+                format!("Unable to create organization: {e}"),
+            )
         }
     }
+}
+
+async fn add_creator_as_org_owner(
+    state: &Arc<WebState>,
+    session: &super::auth::UiSession,
+    realm_id: &RealmId,
+    org_id: &OrganizationId,
+) {
+    match state
+        .identity
+        .add_member(realm_id, org_id, &session.user_id, OrganizationRole::Owner)
+        .await
+    {
+        Ok(_) => {
+            mirror_org_member_added(
+                state,
+                session,
+                realm_id,
+                org_id,
+                &session.user_id,
+                OrganizationRole::Owner,
+            );
+        }
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                org_id = %org_id.as_uuid(),
+                "auto-add creator as owner failed; org was created without an owner"
+            );
+        }
+    }
+}
+
+fn render_org_create_error(
+    state: &WebState,
+    session: &super::auth::UiSession,
+    realm_name: String,
+    form: CreateOrgForm,
+    attr_definitions: Vec<crate::identity::AttributeDefinition>,
+    error: String,
+) -> Response {
+    render(&OrgNewTemplate {
+        error: Some(error),
+        realm_name,
+        form_name: form.name,
+        form_slug: form.slug,
+        form_description: form.description,
+        form_max_members: form.max_members,
+        form_mfa_required: form.mfa_required,
+        attr_definitions,
+        chrome: true,
+        active: "organizations",
+        user_email: Some(session.user_email.clone()),
+        is_admin: true,
+        flash: None,
+        csrf: session.csrf.clone(),
+        narrow: false,
+        product_name: state.product_name.clone(),
+        logo_url: state.logo_url.clone(),
+        realm_theme_url: state.realm_theme_url(),
+        inline_theme_css: state.inline_theme_css(),
+    })
 }
 
 pub struct MemberView {
@@ -475,7 +487,6 @@ pub struct OrgDetailParams {
     pub tab: Option<String>,
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn admin_org_detail(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -508,32 +519,7 @@ pub async fn admin_org_detail(
     let available_roles = build_org_available_roles(&state, target.id());
     let org_id_str = org_id.as_uuid().to_string();
 
-    let owner_count = memberships
-        .iter()
-        .filter(|m| m.role() == OrganizationRole::Owner)
-        .count();
-
-    let members: Vec<MemberWithAccess> = memberships
-        .into_iter()
-        .map(|m| {
-            let is_last_owner = m.role() == OrganizationRole::Owner && owner_count == 1;
-            let (name, email) = state
-                .identity
-                .get_user(target.id(), m.user_id())
-                .ok()
-                .flatten()
-                .map_or_else(
-                    || (m.user_id().as_uuid().to_string(), String::from("(unknown)")),
-                    |u| (u.display_name().to_string(), u.email().to_string()),
-                );
-            let view = MemberView {
-                membership: m,
-                user_name: name,
-                user_email: email,
-            };
-            build_member_with_access(&state, target.id(), &org_id, view, is_last_owner)
-        })
-        .collect();
+    let members = org_members_with_access(&state, target.id(), &org_id, memberships);
 
     let invitations = state
         .identity
@@ -542,16 +528,7 @@ pub async fn admin_org_detail(
         .map(|p| p.items)
         .unwrap_or_default();
 
-    let flash = super::templates::take_flash_cookie(&headers).or_else(|| {
-        params.flash.clone().map(|msg| {
-            let kind = params.flash_kind.as_deref().unwrap_or("success");
-            if kind == "error" {
-                Flash::error(msg)
-            } else {
-                Flash::success(msg)
-            }
-        })
-    });
+    let flash = org_detail_flash(&headers, &params);
 
     let max_members = org.config().max_members;
     let member_count = members.len();
@@ -596,6 +573,53 @@ pub async fn admin_org_detail(
         }
     }
     response
+}
+
+fn org_members_with_access(
+    state: &Arc<WebState>,
+    realm_id: &RealmId,
+    org_id: &OrganizationId,
+    memberships: Vec<OrganizationMembership>,
+) -> Vec<MemberWithAccess> {
+    let owner_count = memberships
+        .iter()
+        .filter(|m| m.role() == OrganizationRole::Owner)
+        .count();
+
+    memberships
+        .into_iter()
+        .map(|m| {
+            let is_last_owner = m.role() == OrganizationRole::Owner && owner_count == 1;
+            let (name, email) = state
+                .identity
+                .get_user(realm_id, m.user_id())
+                .ok()
+                .flatten()
+                .map_or_else(
+                    || (m.user_id().as_uuid().to_string(), String::from("(unknown)")),
+                    |u| (u.display_name().to_string(), u.email().to_string()),
+                );
+            let view = MemberView {
+                membership: m,
+                user_name: name,
+                user_email: email,
+            };
+            build_member_with_access(state, realm_id, org_id, view, is_last_owner)
+        })
+        .collect()
+}
+
+fn org_detail_flash(headers: &axum::http::HeaderMap, params: &OrgDetailParams) -> Option<Flash> {
+    super::templates::take_flash_cookie(headers).or_else(|| {
+        params.flash.clone().map(|msg| {
+            let kind = params.flash_kind.as_deref().unwrap_or("success");
+            if kind == "error" {
+                Flash::error(msg)
+            } else {
+                Flash::success(msg)
+            }
+        })
+    })
 }
 
 #[derive(Template)]
@@ -1578,7 +1602,6 @@ pub async fn admin_org_status_toggle(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn admin_org_resend_invite(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -1652,53 +1675,15 @@ pub async fn admin_org_resend_invite(
         .await
     {
         Ok((_invitation, token)) => {
-            let mut delivery = InviteDelivery::NoTransport;
-            if let Some(ref email_service) = state.email {
-                let org_name = state
-                    .identity
-                    .get_organization(target.id(), &org_id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map_or_else(|| "your organization".to_string(), |o| o.name().to_string());
-                let base_url = state
-                    .config
-                    .as_ref()
-                    .and_then(|c| c.onboarding.base_url.clone())
-                    .unwrap_or_else(|| "https://hearth.local".to_string());
-                let accept_url = format!("{base_url}/ui/accept-invitation?token={token}");
-                let realm_branding = state
-                    .identity
-                    .get_realm(target.id())
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|t| t.config().email_branding.clone());
-                let stored_invitation = state
-                    .identity
-                    .get_realm(target.id())
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|t| t.config().email_templates.get("invitation").cloned());
-                if let Err(e) = email_service.send_invitation_email(
-                    &email,
-                    &accept_url,
-                    &org_name,
-                    &session.user_email,
-                    realm_branding.as_ref(),
-                    stored_invitation.as_ref(),
-                    None,
-                ) {
-                    tracing::warn!(
-                        error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
-                        "failed to send resend invitation email"
-                    );
-                    delivery = InviteDelivery::TransportFailed;
-                } else {
-                    delivery = InviteDelivery::Delivered;
-                }
-            }
+            let delivery = send_resent_invitation_email(
+                &state,
+                &session,
+                target.id(),
+                &org_id,
+                &email,
+                &token,
+            )
+            .await;
             let (msg, kind) = invite_flash(&email, "resent", delivery);
             org_redirect_flash(&org_id, target.0.name(), &msg, kind, secure)
         }

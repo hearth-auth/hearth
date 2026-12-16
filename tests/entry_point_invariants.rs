@@ -62,7 +62,7 @@ const fn ep(
     }
 }
 
-const WEB: &str = "src/protocol/web/mod.rs";
+const WEB: &str = "src/protocol/web/routes.rs";
 const OAUTH: &str = "src/protocol/http/oauth.rs";
 const ADVANCED: &str = "src/protocol/http/advanced.rs";
 const AGENTS: &str = "src/protocol/http/agents.rs";
@@ -478,7 +478,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "src/protocol/web/mod.rs",
+        "src/protocol/web/routes.rs",
         &[
             "GET /admin closure",
             "GET /ui/ closure",

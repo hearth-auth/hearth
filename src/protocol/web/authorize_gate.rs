@@ -244,7 +244,6 @@ pub(super) async fn refuse_if_silent(
     Some(authorization_error_redirect(state, realm, &error_return, error, description).await)
 }
 
-#[allow(clippy::too_many_lines)]
 async fn consent_gate(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -269,48 +268,9 @@ async fn consent_gate(
         response_mode: params.response_mode.as_ref(),
     };
 
-    let granted = match state
-        .identity
-        .authorization_scopes(
-            realm,
-            user_id,
-            &params.client_id,
-            &params.scope,
-            params.resource.as_deref(),
-            params.organization.as_deref(),
-        )
-        .await
-    {
+    let granted = match resolve_granted_scopes(state, realm, user_id, params, &error_return).await {
         Ok(granted) => granted,
-        Err(crate::identity::IdentityError::OrganizationAccessDenied) => {
-            return authorization_error_redirect(
-                state,
-                realm,
-                &error_return,
-                "access_denied",
-                ORGANIZATION_DENIED,
-            )
-            .await;
-        }
-        Err(crate::identity::IdentityError::InvalidScope { .. }) => {
-            return authorization_error_redirect(
-                state,
-                realm,
-                &error_return,
-                "invalid_scope",
-                "a requested scope is not available",
-            )
-            .await;
-        }
-        Err(crate::identity::IdentityError::InvalidTarget { .. }) => {
-            return handlers_common::bad_request(
-                "invalid_target: resource is not a registered protected resource",
-            );
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "authorize: scope resolution failed");
-            return handlers_common::server_error();
-        }
+        Err(response) => return response,
     };
     let mut granted_params = params.clone();
     granted_params.scope = granted.scopes.join(" ");
@@ -330,19 +290,17 @@ async fn consent_gate(
         } else {
             "consent_required"
         };
-        if let Err(crate::identity::IdentityError::SilentAuthRateLimited) = state
-            .identity
-            .check_silent_auth_probe(realm, user_id, &client_id_str, outcome)
-            .await
+        if let Some(response) = silent_probe_limit_redirect(
+            state,
+            realm,
+            user_id,
+            &client_id_str,
+            outcome,
+            &error_return,
+        )
+        .await
         {
-            return authorization_error_redirect(
-                state,
-                realm,
-                &error_return,
-                "login_required",
-                "silent auth rate limit exceeded",
-            )
-            .await;
+            return response;
         }
     }
 
@@ -370,7 +328,113 @@ async fn consent_gate(
         .await;
     }
 
-    let pending = PendingAuthorizationRequest {
+    let pending =
+        pending_consent_request(realm, user_id, params, requested_scopes, amr_values, now);
+    let ticket = match state
+        .identity
+        .put_pending_authorization(realm, &pending)
+        .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!(error = %e, "put_pending_authorization failed");
+            return handlers_common::server_error();
+        }
+    };
+    let cookie = issue_ticket_cookie(&state.cookie_secret, user_id, &ticket, secure);
+    let mut response = Redirect::to("/ui/oauth/consent").into_response();
+    append_cookie(&mut response, &cookie);
+    response
+}
+
+async fn resolve_granted_scopes(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    user_id: &UserId,
+    params: &AuthorizeParams,
+    error_return: &ErrorReturn<'_>,
+) -> Result<crate::identity::AuthorizationScopes, Response> {
+    match state
+        .identity
+        .authorization_scopes(
+            realm,
+            user_id,
+            &params.client_id,
+            &params.scope,
+            params.resource.as_deref(),
+            params.organization.as_deref(),
+        )
+        .await
+    {
+        Ok(granted) => Ok(granted),
+        Err(crate::identity::IdentityError::OrganizationAccessDenied) => {
+            Err(authorization_error_redirect(
+                state,
+                realm,
+                error_return,
+                "access_denied",
+                ORGANIZATION_DENIED,
+            )
+            .await)
+        }
+        Err(crate::identity::IdentityError::InvalidScope { .. }) => {
+            Err(authorization_error_redirect(
+                state,
+                realm,
+                error_return,
+                "invalid_scope",
+                "a requested scope is not available",
+            )
+            .await)
+        }
+        Err(crate::identity::IdentityError::InvalidTarget { .. }) => {
+            Err(handlers_common::bad_request(
+                "invalid_target: resource is not a registered protected resource",
+            ))
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "authorize: scope resolution failed");
+            Err(handlers_common::server_error())
+        }
+    }
+}
+
+async fn silent_probe_limit_redirect(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    user_id: &UserId,
+    client_id_str: &str,
+    outcome: &str,
+    error_return: &ErrorReturn<'_>,
+) -> Option<Response> {
+    if let Err(crate::identity::IdentityError::SilentAuthRateLimited) = state
+        .identity
+        .check_silent_auth_probe(realm, user_id, client_id_str, outcome)
+        .await
+    {
+        return Some(
+            authorization_error_redirect(
+                state,
+                realm,
+                error_return,
+                "login_required",
+                "silent auth rate limit exceeded",
+            )
+            .await,
+        );
+    }
+    None
+}
+
+fn pending_consent_request(
+    realm: &RealmId,
+    user_id: &UserId,
+    params: &AuthorizeParams,
+    requested_scopes: Vec<String>,
+    amr_values: Vec<String>,
+    now: Timestamp,
+) -> PendingAuthorizationRequest {
+    PendingAuthorizationRequest {
         realm_id: realm.clone(),
         user_id: user_id.clone(),
         client_id: params.client_id.clone(),
@@ -391,22 +455,7 @@ async fn consent_gate(
         amr_values,
         created_at: now,
         expires_at: now.add_micros(CONSENT_TICKET_TTL_SECS * 1_000_000),
-    };
-    let ticket = match state
-        .identity
-        .put_pending_authorization(realm, &pending)
-        .await
-    {
-        Ok(t) => t,
-        Err(e) => {
-            tracing::warn!(error = %e, "put_pending_authorization failed");
-            return handlers_common::server_error();
-        }
-    };
-    let cookie = issue_ticket_cookie(&state.cookie_secret, user_id, &ticket, secure);
-    let mut response = Redirect::to("/ui/oauth/consent").into_response();
-    append_cookie(&mut response, &cookie);
-    response
+    }
 }
 
 pub(super) async fn issue_code(
