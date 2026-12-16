@@ -1,0 +1,449 @@
+use std::io::BufRead;
+
+use crate::core::RealmId;
+use crate::identity::federation::IdpConfig;
+use crate::identity::{
+    AgentExport, ConsentExport, FederationLinkExport, IdentityError, ImportRecords,
+    MfaFactorExport, Organization, OrganizationInvitation, OrganizationMembership,
+    RetiringSigningKeyExport, RevocationExport, ScimMappingExport,
+};
+use crate::rbac::{
+    Group, GroupMembershipEdge, PermissionRecord, RbacImportRecords, Role, RoleAssignment,
+    ScopeExport,
+};
+use crate::webhook::WebhookSubscription;
+use tracing::warn;
+
+use super::{
+    each, engine_results, read_small, restore_records, BackupClient, BackupError, BackupUserLine,
+    Conflict, NdjsonRecords, RealmRestore, RestoreMode, RESTORE_USER_BATCH,
+};
+
+impl RealmRestore<'_> {
+    pub(super) fn restore_principal_member(
+        &mut self,
+        name: &str,
+        path: &str,
+        member: &mut dyn BufRead,
+        realm_id: &RealmId,
+    ) -> Result<bool, BackupError> {
+        let importer = self.importer;
+        let opts = self.opts;
+        let overwrite = opts.mode == RestoreMode::Overwrite;
+        let report = &mut self.report;
+        let progress = &mut self.progress;
+        match name {
+            "users.ndjson" => {
+                let mut batch = Vec::new();
+                for line in NdjsonRecords::<BackupUserLine>::new(member) {
+                    batch.push(line?.into_request()?);
+                    if batch.len() == RESTORE_USER_BATCH {
+                        importer.import_user_batch(&batch, realm_id, opts, report)?;
+                        progress.add(batch.len() as u64);
+                        batch.clear();
+                    }
+                }
+                importer.import_user_batch(&batch, realm_id, opts, report)?;
+                progress.add(batch.len() as u64);
+            }
+            "mfa_factors.ndjson" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.mfa_factors,
+                |batch: &[MfaFactorExport]| {
+                    engine_results(importer.identity.import_records(
+                        realm_id,
+                        ImportRecords::MfaFactors(batch),
+                        overwrite,
+                    ))
+                },
+            )?,
+            "clients.ndjson" => {
+                for client in NdjsonRecords::<BackupClient>::new(member) {
+                    importer.import_client_line(client?, realm_id, opts, report)?;
+                    progress.add(1);
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    pub(super) fn restore_rbac_model_member(
+        &mut self,
+        name: &str,
+        path: &str,
+        member: &mut dyn BufRead,
+        realm_id: &RealmId,
+    ) -> Result<bool, BackupError> {
+        let importer = self.importer;
+        let opts = self.opts;
+        let overwrite = opts.mode == RestoreMode::Overwrite;
+        let report = &mut self.report;
+        let progress = &mut self.progress;
+        match name {
+            "permissions.ndjson" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.permissions,
+                each(|record: &PermissionRecord| {
+                    importer
+                        .rbac
+                        .import_permission(realm_id, record, overwrite)
+                        .map_err(|e| BackupError::Engine(e.to_string()))
+                }),
+            )?,
+            "roles.ndjson" => {
+                restore_records(
+                    member,
+                    path,
+                    opts,
+                    progress,
+                    &mut report.roles,
+                    each(|role: &Role| {
+                        importer
+                            .rbac
+                            .import_role(realm_id, role, overwrite)
+                            .map_err(|e| BackupError::Engine(e.to_string()))
+                    }),
+                )?;
+            }
+            "scopes.ndjson" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.scopes,
+                each(|scope: &ScopeExport| {
+                    importer
+                        .rbac
+                        .import_scope(realm_id, scope, overwrite)
+                        .map_err(|e| BackupError::Engine(e.to_string()))
+                }),
+            )?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    pub(super) fn restore_rbac_grant_member(
+        &mut self,
+        name: &str,
+        path: &str,
+        member: &mut dyn BufRead,
+        realm_id: &RealmId,
+    ) -> Result<bool, BackupError> {
+        let importer = self.importer;
+        let opts = self.opts;
+        let overwrite = opts.mode == RestoreMode::Overwrite;
+        let report = &mut self.report;
+        let progress = &mut self.progress;
+        match name {
+            "groups.ndjson" => {
+                restore_records(
+                    member,
+                    path,
+                    opts,
+                    progress,
+                    &mut report.groups,
+                    |batch: &[Group]| {
+                        engine_results(importer.rbac.import_records(
+                            realm_id,
+                            RbacImportRecords::Groups(batch),
+                            overwrite,
+                        ))
+                    },
+                )?;
+            }
+            "assignments.ndjson" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.assignments,
+                |batch: &[RoleAssignment]| {
+                    engine_results(importer.rbac.import_records(
+                        realm_id,
+                        RbacImportRecords::Assignments(batch),
+                        overwrite,
+                    ))
+                },
+            )?,
+            "group_memberships.ndjson" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.group_memberships,
+                |batch: &[GroupMembershipEdge]| {
+                    engine_results(importer.rbac.import_records(
+                        realm_id,
+                        RbacImportRecords::GroupMemberships(batch),
+                        overwrite,
+                    ))
+                },
+            )?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    pub(super) fn restore_organization_member(
+        &mut self,
+        name: &str,
+        path: &str,
+        member: &mut dyn BufRead,
+        realm_id: &RealmId,
+    ) -> Result<bool, BackupError> {
+        let importer = self.importer;
+        let opts = self.opts;
+        let overwrite = opts.mode == RestoreMode::Overwrite;
+        let report = &mut self.report;
+        let progress = &mut self.progress;
+        match name {
+            "organizations.ndjson" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.organizations,
+                |batch: &[Organization]| {
+                    engine_results(importer.identity.import_records(
+                        realm_id,
+                        ImportRecords::Organizations(batch),
+                        overwrite,
+                    ))
+                },
+            )?,
+            "organization_memberships.ndjson" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.organization_memberships,
+                |batch: &[OrganizationMembership]| {
+                    engine_results(importer.identity.import_records(
+                        realm_id,
+                        ImportRecords::OrganizationMemberships(batch),
+                        overwrite,
+                    ))
+                },
+            )?,
+            "consents.ndjson" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.consents,
+                |batch: &[ConsentExport]| {
+                    engine_results(importer.identity.import_records(
+                        realm_id,
+                        ImportRecords::Consents(batch),
+                        overwrite,
+                    ))
+                },
+            )?,
+            "agents.ndjson" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.agents,
+                |batch: &[AgentExport]| {
+                    engine_results(importer.identity.import_records(
+                        realm_id,
+                        ImportRecords::Agents(batch),
+                        overwrite,
+                    ))
+                },
+            )?,
+            "invitations.ndjson" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.invitations,
+                |batch: &[OrganizationInvitation]| {
+                    engine_results(importer.identity.import_records(
+                        realm_id,
+                        ImportRecords::Invitations(batch),
+                        overwrite,
+                    ))
+                },
+            )?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    pub(super) fn restore_federation_member(
+        &mut self,
+        name: &str,
+        path: &str,
+        member: &mut dyn BufRead,
+        realm_id: &RealmId,
+    ) -> Result<bool, BackupError> {
+        let importer = self.importer;
+        let opts = self.opts;
+        let overwrite = opts.mode == RestoreMode::Overwrite;
+        let report = &mut self.report;
+        let progress = &mut self.progress;
+        match name {
+            "identity_providers.ndjson" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.identity_providers,
+                each(|idp: &IdpConfig| {
+                    importer
+                        .identity
+                        .import_identity_provider(realm_id, idp, overwrite)
+                        .map_err(|e| BackupError::Engine(e.to_string()))
+                }),
+            )?,
+            "federation_links.ndjson" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.federation_links,
+                |batch: &[FederationLinkExport]| {
+                    engine_results(importer.identity.import_records(
+                        realm_id,
+                        ImportRecords::FederationLinks(batch),
+                        overwrite,
+                    ))
+                },
+            )?,
+            "scim_mappings.ndjson" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.scim_mappings,
+                |batch: &[ScimMappingExport]| {
+                    engine_results(importer.identity.import_records(
+                        realm_id,
+                        ImportRecords::ScimMappings(batch),
+                        overwrite,
+                    ))
+                },
+            )?,
+            "saml_signing_key.json" => {
+                let plaintext = read_small(member, path)?;
+                if !opts.dry_run {
+                    match importer
+                        .identity
+                        .import_realm_saml_key(realm_id, &plaintext)
+                    {
+                        Ok(()) => {}
+                        Err(e @ IdentityError::SystemRealmProtected { .. }) => {
+                            warn!(member = %path, err = %e, "record refused");
+                            report.conflicts.push(Conflict {
+                                entity_type: "saml_signing_key".to_string(),
+                                identifier: path.to_string(),
+                                reason: e.to_string(),
+                            });
+                        }
+                        Err(e) => return Err(BackupError::Engine(e.to_string())),
+                    }
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    pub(super) fn restore_webhook_and_key_member(
+        &mut self,
+        name: &str,
+        path: &str,
+        member: &mut dyn BufRead,
+        realm_id: &RealmId,
+    ) -> Result<bool, BackupError> {
+        let importer = self.importer;
+        let opts = self.opts;
+        let overwrite = opts.mode == RestoreMode::Overwrite;
+        let report = &mut self.report;
+        let progress = &mut self.progress;
+        match name {
+            "webhooks.ndjson" => {
+                let mut skipped = 0u64;
+                for record in NdjsonRecords::<serde::de::IgnoredAny>::new(member) {
+                    record?;
+                    skipped += 1;
+                    progress.add(1);
+                }
+                report.webhooks.skipped += skipped;
+                if skipped > 0 {
+                    warn!(
+                        realm = self.realm_slug,
+                        count = skipped,
+                        "archive webhooks from the old identity store never delivered and are \
+                         not restored; create them again under /admin/webhooks"
+                    );
+                }
+            }
+            "webhook_subscriptions.ndjson" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.webhook_subscriptions,
+                each(|sub: &WebhookSubscription| {
+                    importer
+                        .webhooks
+                        .import(realm_id, sub, overwrite)
+                        .map_err(|e| BackupError::Engine(e.to_string()))
+                }),
+            )?,
+            "revocations.ndjson" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.revocations,
+                |batch: &[RevocationExport]| {
+                    engine_results(importer.identity.import_records(
+                        realm_id,
+                        ImportRecords::Revocations(batch),
+                        overwrite,
+                    ))
+                },
+            )?,
+            "retiring_signing_keys.json" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.retiring_signing_keys,
+                each(|key: &RetiringSigningKeyExport| {
+                    importer
+                        .identity
+                        .import_retiring_signing_key(realm_id, key, overwrite)
+                        .map_err(|e| BackupError::Engine(e.to_string()))
+                }),
+            )?,
+            "retiring_id_token_signing_keys.json" => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.retiring_id_token_signing_keys,
+                each(|key: &RetiringSigningKeyExport| {
+                    importer
+                        .identity
+                        .import_retiring_id_token_rsa_key(realm_id, key, overwrite)
+                        .map_err(|e| BackupError::Engine(e.to_string()))
+                }),
+            )?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}

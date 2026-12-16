@@ -11,7 +11,6 @@ use crate::cli::engines::cli_storage_config;
 use crate::cli::engines::cli_webhook_engine;
 use crate::cli::keys::resolve_cli_kek;
 
-#[allow(clippy::too_many_lines)]
 pub(crate) fn run_backup_create(
     output: Option<&std::path::Path>,
     realm_filter: Option<&str>,
@@ -25,7 +24,6 @@ pub(crate) fn run_backup_create(
 
     let signer = sign_key.map(load_backup_signing_key).transpose()?;
     use hearth::core::RealmId;
-    use uuid::Uuid;
     let clock = SystemClock;
 
     if !data_dir.exists() {
@@ -52,29 +50,7 @@ pub(crate) fn run_backup_create(
     };
 
     let filter_id: Option<RealmId> = realm_filter
-        .map(|s| {
-            if let Ok(uuid) = Uuid::parse_str(s) {
-                return Ok(RealmId::new(uuid));
-            }
-            let batch = hearth::core::MAX_PAGE_LIMIT;
-            let mut offset = 0u64;
-            loop {
-                let page = identity
-                    .list_realms(&hearth::core::PageRequest::new(offset, batch))
-                    .map_err(|e| format!("list_realms: {e}"))?;
-                let n = page.items.len() as u64;
-                for realm in &page.items {
-                    if realm.name() == s {
-                        return Ok(realm.id().clone());
-                    }
-                }
-                if n == 0 || offset + n >= page.total {
-                    break;
-                }
-                offset += n;
-            }
-            Err(format!("realm '{s}' not found"))
-        })
+        .map(|s| find_realm_id(identity.as_ref(), s))
         .transpose()
         .map_err(|e: String| e)?;
 
@@ -98,50 +74,11 @@ pub(crate) fn run_backup_create(
         let realms_to_export: Vec<RealmId> = if let Some(id) = filter_id {
             vec![id]
         } else {
-            let mut ids = Vec::new();
-            let batch = hearth::core::MAX_PAGE_LIMIT;
-            let mut offset = 0u64;
-            loop {
-                let page = identity
-                    .list_realms(&hearth::core::PageRequest::new(offset, batch))
-                    .map_err(|e| format!("list_realms: {e}"))?;
-                let n = page.items.len() as u64;
-                for realm in &page.items {
-                    ids.push(realm.id().clone());
-                }
-                if n == 0 || offset + n >= page.total {
-                    break;
-                }
-                offset += n;
-            }
-
-            let system_id = RealmId::new(Uuid::nil());
-            if !ids.is_empty()
-                && !ids.contains(&system_id)
-                && identity
-                    .get_realm(&system_id)
-                    .map_err(|e| format!("get_realm(system): {e}"))?
-                    .is_some()
-            {
-                ids.push(system_id);
-            }
-
-            ids
+            all_realm_ids(identity.as_ref())?
         };
 
         if realms_to_export.is_empty() {
-            return Err(match realm_filter {
-                Some(name) => format!(
-                    "no realm named '{name}' in '{}' — nothing to export",
-                    data_dir.display()
-                ),
-                None => format!(
-                    "no realms found in '{}' — nothing to export. Check --data-dir points at the \
-                 store you meant.",
-                    data_dir.display()
-                ),
-            }
-            .into());
+            return Err(nothing_to_export(realm_filter, data_dir));
         }
 
         for realm_id in &realms_to_export {
@@ -155,27 +92,7 @@ pub(crate) fn run_backup_create(
             realm_manifests.push(realm_manifest);
         }
 
-        let passphrase =
-            if let Some(passphrase) = hearth::backup::passphrase::passphrase_from_env()? {
-                passphrase
-            } else if encrypt {
-                let p = rpassword::prompt_password("Enter backup passphrase: ")?;
-                let c = rpassword::prompt_password("Confirm passphrase: ")?;
-                if p != c {
-                    return Err("passphrases do not match".into());
-                }
-                if p.is_empty() {
-                    return Err("passphrase must not be empty".into());
-                }
-                secrecy::SecretString::from(p)
-            } else {
-                return Err(format!(
-                "backup encryption is mandatory: set {} or use --encrypt (HEARTH_MASTER_KEY is \
-                 not the backup passphrase)",
-                hearth::backup::passphrase::BACKUP_PASSPHRASE_ENV
-            )
-                .into());
-            };
+        let passphrase = backup_passphrase(encrypt)?;
         let (wrapped_dek_b64, wrapping_params) =
             BackupExporter::wrap_dek(&dek, &passphrase).map_err(|e| format!("DEK wrap: {e}"))?;
         let mut manifest = BackupManifest::new(realm_manifests, clock.now());
@@ -193,16 +110,26 @@ pub(crate) fn run_backup_create(
         let _ = std::fs::remove_file(&out_path);
         return Err(e);
     }
+    report_backup_written(data_dir, &out_path, signer.as_ref(), clock.now());
+    Ok(())
+}
+
+fn report_backup_written(
+    data_dir: &std::path::Path,
+    out_path: &std::path::Path,
+    signer: Option<&hearth::backup::BackupSigningKey>,
+    now: hearth::core::Timestamp,
+) {
     if let Err(e) = hearth::backup::marker::record_success(
         data_dir,
         hearth::backup::marker::BackupSource::Offline,
-        clock.now(),
+        now,
     ) {
         warn!(error = %e, "the backup succeeded, but its time was not recorded for /metrics");
     }
 
     tracing::info!("Backup written to: {}", out_path.display());
-    if let Some(key) = &signer {
+    if let Some(key) = signer {
         tracing::info!(
             "Manifest signed; restore verifies it with verify_key {}",
             key.verify_key_b64()
@@ -216,7 +143,109 @@ pub(crate) fn run_backup_create(
         );
     }
     warn_unexported_families("This archive does NOT contain");
-    Ok(())
+}
+
+fn nothing_to_export(
+    realm_filter: Option<&str>,
+    data_dir: &std::path::Path,
+) -> Box<dyn std::error::Error> {
+    match realm_filter {
+        Some(name) => format!(
+            "no realm named '{name}' in '{}' — nothing to export",
+            data_dir.display()
+        ),
+        None => format!(
+            "no realms found in '{}' — nothing to export. Check --data-dir points at the \
+         store you meant.",
+            data_dir.display()
+        ),
+    }
+    .into()
+}
+
+fn find_realm_id(
+    identity: &dyn hearth::identity::IdentityEngine,
+    name: &str,
+) -> Result<hearth::core::RealmId, String> {
+    if let Ok(uuid) = uuid::Uuid::parse_str(name) {
+        return Ok(hearth::core::RealmId::new(uuid));
+    }
+    let batch = hearth::core::MAX_PAGE_LIMIT;
+    let mut offset = 0u64;
+    loop {
+        let page = identity
+            .list_realms(&hearth::core::PageRequest::new(offset, batch))
+            .map_err(|e| format!("list_realms: {e}"))?;
+        let n = page.items.len() as u64;
+        for realm in &page.items {
+            if realm.name() == name {
+                return Ok(realm.id().clone());
+            }
+        }
+        if n == 0 || offset + n >= page.total {
+            break;
+        }
+        offset += n;
+    }
+    Err(format!("realm '{name}' not found"))
+}
+
+fn all_realm_ids(
+    identity: &dyn hearth::identity::IdentityEngine,
+) -> Result<Vec<hearth::core::RealmId>, Box<dyn std::error::Error>> {
+    use hearth::core::RealmId;
+    let mut ids = Vec::new();
+    let batch = hearth::core::MAX_PAGE_LIMIT;
+    let mut offset = 0u64;
+    loop {
+        let page = identity
+            .list_realms(&hearth::core::PageRequest::new(offset, batch))
+            .map_err(|e| format!("list_realms: {e}"))?;
+        let n = page.items.len() as u64;
+        for realm in &page.items {
+            ids.push(realm.id().clone());
+        }
+        if n == 0 || offset + n >= page.total {
+            break;
+        }
+        offset += n;
+    }
+
+    let system_id = RealmId::new(uuid::Uuid::nil());
+    if !ids.is_empty()
+        && !ids.contains(&system_id)
+        && identity
+            .get_realm(&system_id)
+            .map_err(|e| format!("get_realm(system): {e}"))?
+            .is_some()
+    {
+        ids.push(system_id);
+    }
+
+    Ok(ids)
+}
+
+fn backup_passphrase(encrypt: bool) -> Result<secrecy::SecretString, Box<dyn std::error::Error>> {
+    if let Some(passphrase) = hearth::backup::passphrase::passphrase_from_env()? {
+        Ok(passphrase)
+    } else if encrypt {
+        let p = rpassword::prompt_password("Enter backup passphrase: ")?;
+        let c = rpassword::prompt_password("Confirm passphrase: ")?;
+        if p != c {
+            return Err("passphrases do not match".into());
+        }
+        if p.is_empty() {
+            return Err("passphrase must not be empty".into());
+        }
+        Ok(secrecy::SecretString::from(p))
+    } else {
+        Err(format!(
+            "backup encryption is mandatory: set {} or use --encrypt (HEARTH_MASTER_KEY is \
+             not the backup passphrase)",
+            hearth::backup::passphrase::BACKUP_PASSPHRASE_ENV
+        )
+        .into())
+    }
 }
 
 fn warn_unexported_families(lead: &str) {

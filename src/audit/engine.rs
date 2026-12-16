@@ -15,6 +15,10 @@ use super::keys;
 use super::types::{AuditAction, AuditEvent, AuditQuery, AuditRetentionConfig, CreateAuditEvent};
 use super::AuditEngine;
 
+mod import_stream;
+
+use import_stream::{ImportRun, WrittenChunk};
+
 const GENESIS_HASH: &str = "genesis";
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -767,18 +771,16 @@ impl AuditEngine for EmbeddedAuditEngine {
         }))
     }
 
-    #[allow(clippy::too_many_lines)]
     fn import_event_stream(
         &self,
         realm_id: &RealmId,
         plan: &super::AuditImportPlan,
         events: &mut dyn Iterator<Item = AuditEvent>,
     ) -> Result<super::AuditImportOutcome, AuditError> {
-        let mut outcome = super::AuditImportOutcome::default();
         let mut pending: Option<Vec<AuditEvent>> =
             Some((&mut *events).take(IMPORT_CHUNK).collect());
         if pending.as_ref().is_some_and(Vec::is_empty) {
-            return Ok(outcome);
+            return Ok(super::AuditImportOutcome::default());
         }
         let import_lock = self.realm_import_lock(realm_id);
         let _import = import_lock.lock().expect("realm import lock poisoned");
@@ -787,14 +789,22 @@ impl AuditEngine for EmbeddedAuditEngine {
         let (known, newest) = self.held_event_ids(realm_id)?;
 
         let now = self.clock.now();
-        let mut restamp = !plan.ascending() || plan.newest().is_some_and(|n| n > now);
-        let mut stamp = newest.map_or(now, |n| n.max(now));
-        let mut last_written: Option<Timestamp> = None;
-        let mut newest_written: Option<Timestamp> = None;
-
         let chain_lock = self.realm_chain_lock(realm_id);
-        let mut batch: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(IMPORT_CHUNK * 3 + 1);
-        let mut our_seq: Option<u64> = None;
+        let mut run = ImportRun {
+            engine: self,
+            realm_id,
+            hmac_key: &hmac_key,
+            known: &known,
+            chain_lock: &chain_lock,
+            now,
+            restamp: !plan.ascending() || plan.newest().is_some_and(|n| n > now),
+            stamp: newest.map_or(now, |n| n.max(now)),
+            last_written: None,
+            newest_written: None,
+            our_seq: None,
+            batch: Vec::with_capacity(IMPORT_CHUNK * 3 + 1),
+            outcome: super::AuditImportOutcome::default(),
+        };
         let mut anchored = false;
         loop {
             let chunk = match pending.take() {
@@ -807,110 +817,27 @@ impl AuditEngine for EmbeddedAuditEngine {
                     chunk
                 }
             };
-            let (head, written, handle) = {
-                let mut cached = chain_lock.lock().expect("realm chain lock poisoned");
-                let mut head = match cached.as_ref() {
-                    Some(h) => h.clone(),
-                    None => self.load_or_init_head(realm_id, &hmac_key)?,
-                };
-                let interleaved = match our_seq {
-                    None => head.count > 0,
-                    Some(seq) => head.seq != seq,
-                };
-                if interleaved {
-                    restamp = true;
-                    stamp = stamp.max(self.clock.now());
-                }
-                let mut written = 0u64;
-                for source in &chunk {
-                    if known.contains(&source.id) {
-                        outcome.duplicates += 1;
-                        continue;
-                    }
-                    if !restamp
-                        && (source.timestamp > now
-                            || last_written.is_some_and(|last| source.timestamp < last))
-                    {
-                        tracing::warn!(
-                            realm = %realm_id,
-                            "audit import: the events do not match their plan; stamping the \
-                             rest with the import time"
-                        );
-                        restamp = true;
-                        stamp = stamp.max(newest_written.unwrap_or(stamp));
-                    }
-                    let timestamp = if restamp { stamp } else { source.timestamp };
-                    last_written = Some(timestamp);
-                    newest_written = newest_written.max(Some(timestamp));
-                    let mut event = AuditEvent {
-                        id: source.id.clone(),
-                        realm_id: realm_id.clone(),
-                        actor: source.actor.clone(),
-                        action: source.action.clone(),
-                        resource_type: source.resource_type.clone(),
-                        resource_id: source.resource_id.clone(),
-                        timestamp,
-                        metadata: Some(restore_marked_metadata(
-                            source.metadata.as_ref(),
-                            source.timestamp,
-                        )),
-                        integrity_hash: String::new(),
-                    };
-                    event.integrity_hash =
-                        Self::compute_hmac_hash(&hmac_key, &head.last_hash, &event);
-                    let seq = head.seq + 1;
-                    let primary_key = keys::encode_event_key(event.timestamp, seq, &event.id);
-                    batch.push((primary_key.clone(), encode_event(&event)?));
-                    batch.push((
-                        keys::encode_actor_index(&event.actor, event.timestamp, &event.id),
-                        primary_key.clone(),
-                    ));
-                    batch.push((
-                        keys::encode_action_index(
-                            event.action.as_str(),
-                            event.timestamp,
-                            &event.id,
-                        ),
-                        primary_key,
-                    ));
-                    head = Self::signed_head(
-                        &hmac_key,
-                        head.anchor.clone(),
-                        event.integrity_hash,
-                        seq,
-                        head.count + 1,
-                    );
-                    written += 1;
-                }
-                if written == 0 {
-                    continue;
-                }
-                batch.push((keys::chain_head_key(), Self::head_bytes(&head)?));
-                let enqueued = self.storage.enqueue_batch(realm_id, &batch);
-                batch.clear();
-                let handle = match enqueued {
-                    Ok(h) => h,
-                    Err(e) => {
-                        *cached = None;
-                        return Err(AuditError::from(e));
-                    }
-                };
-                *cached = Some(head.clone());
-                (head, written, handle)
+            let Some(WrittenChunk {
+                head,
+                written,
+                handle,
+            }) = run.write_chunk(&chunk)?
+            else {
+                continue;
             };
             if let Err(e) = self.storage.await_batch_durable(handle) {
                 *chain_lock.lock().expect("realm chain lock poisoned") = None;
                 return Err(AuditError::from(e));
             }
-            our_seq = Some(head.seq);
-            outcome.imported += written;
+            run.our_seq = Some(head.seq);
+            run.outcome.imported += written;
             if !anchored {
                 Self::record_chain_anchor(self.storage.as_ref(), realm_id);
                 anchored = true;
             }
         }
-        outcome.restamped = restamp;
-        Ok(outcome)
+        run.outcome.restamped = run.restamp;
+        Ok(run.outcome)
     }
 
     fn query(&self, query: &AuditQuery) -> Result<Vec<AuditEvent>, AuditError> {

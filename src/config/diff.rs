@@ -279,11 +279,30 @@ pub enum ConfigDiff {
 }
 
 #[must_use]
-#[allow(clippy::too_many_lines)]
 pub fn compute_diff(old: &ConfigSnapshot, new: &Config) -> Vec<ConfigDiff> {
     let new_snap = ConfigSnapshot::of(new);
     let mut diffs = Vec::new();
 
+    diff_realm_presence(old, &new_snap, &mut diffs);
+    diff_global_settings(old, &new_snap, &mut diffs);
+
+    if let (Some(old_realms), Some(new_realms)) = (&old.realms, &new_snap.realms) {
+        for (realm_name, new_rs) in new_realms {
+            let Some(old_rs) = old_realms.get(realm_name) else {
+                continue;
+            };
+            diff_realm_contents(realm_name, old_rs, new_rs, &mut diffs);
+        }
+    }
+
+    diffs
+}
+
+fn diff_realm_presence(
+    old: &ConfigSnapshot,
+    new_snap: &ConfigSnapshot,
+    diffs: &mut Vec<ConfigDiff>,
+) {
     match (&old.realms, &new_snap.realms) {
         (Some(prev), Some(curr)) => {
             for name in curr.keys() {
@@ -309,7 +328,13 @@ pub fn compute_diff(old: &ConfigSnapshot, new: &Config) -> Vec<ConfigDiff> {
         }
         (None, None) => {}
     }
+}
 
+fn diff_global_settings(
+    old: &ConfigSnapshot,
+    new_snap: &ConfigSnapshot,
+    diffs: &mut Vec<ConfigDiff>,
+) {
     if old.email_transport != new_snap.email_transport {
         diffs.push(ConfigDiff::EmailTransportChanged {
             old: old.email_transport.clone(),
@@ -354,80 +379,77 @@ pub fn compute_diff(old: &ConfigSnapshot, new: &Config) -> Vec<ConfigDiff> {
             new: new_snap.storage_data_dir.clone(),
         });
     }
+}
 
-    if let (Some(old_realms), Some(new_realms)) = (&old.realms, &new_snap.realms) {
-        for (realm_name, new_rs) in new_realms {
-            let Some(old_rs) = old_realms.get(realm_name) else {
-                continue;
-            };
-
-            if old_rs.settings_hash != new_rs.settings_hash {
-                diffs.push(ConfigDiff::RealmSettingsChanged {
-                    realm: realm_name.clone(),
-                });
-            }
-
-            for slug in new_rs.org_slugs.difference(&old_rs.org_slugs) {
-                diffs.push(ConfigDiff::OrgAdded {
-                    realm: realm_name.clone(),
-                    slug: slug.clone(),
-                });
-            }
-            for slug in old_rs.org_slugs.difference(&new_rs.org_slugs) {
-                diffs.push(ConfigDiff::OrgRemoved {
-                    realm: realm_name.clone(),
-                    slug: slug.clone(),
-                });
-            }
-
-            for key in new_rs.app_keys.difference(&old_rs.app_keys) {
-                diffs.push(ConfigDiff::ApplicationAdded {
-                    realm: realm_name.clone(),
-                    key: key.clone(),
-                });
-            }
-            for key in old_rs.app_keys.difference(&new_rs.app_keys) {
-                diffs.push(ConfigDiff::ApplicationRemoved {
-                    realm: realm_name.clone(),
-                    key: key.clone(),
-                });
-            }
-
-            for name in new_rs.role_names.difference(&old_rs.role_names) {
-                diffs.push(ConfigDiff::RoleAdded {
-                    realm: realm_name.clone(),
-                    name: name.clone(),
-                });
-            }
-            for name in old_rs.role_names.difference(&new_rs.role_names) {
-                diffs.push(ConfigDiff::RoleRemoved {
-                    realm: realm_name.clone(),
-                    name: name.clone(),
-                });
-            }
-
-            for name in new_rs.group_names.difference(&old_rs.group_names) {
-                diffs.push(ConfigDiff::GroupAdded {
-                    realm: realm_name.clone(),
-                    name: name.clone(),
-                });
-            }
-            for name in old_rs.group_names.difference(&new_rs.group_names) {
-                diffs.push(ConfigDiff::GroupRemoved {
-                    realm: realm_name.clone(),
-                    name: name.clone(),
-                });
-            }
-
-            if !old_rs.rotate_signing_key && new_rs.rotate_signing_key {
-                diffs.push(ConfigDiff::RealmSigningKeyRotationRequested {
-                    realm: realm_name.clone(),
-                });
-            }
-        }
+fn diff_realm_contents(
+    realm_name: &str,
+    old_rs: &RealmSnapshot,
+    new_rs: &RealmSnapshot,
+    diffs: &mut Vec<ConfigDiff>,
+) {
+    if old_rs.settings_hash != new_rs.settings_hash {
+        diffs.push(ConfigDiff::RealmSettingsChanged {
+            realm: realm_name.to_string(),
+        });
     }
 
-    diffs
+    for slug in new_rs.org_slugs.difference(&old_rs.org_slugs) {
+        diffs.push(ConfigDiff::OrgAdded {
+            realm: realm_name.to_string(),
+            slug: slug.clone(),
+        });
+    }
+    for slug in old_rs.org_slugs.difference(&new_rs.org_slugs) {
+        diffs.push(ConfigDiff::OrgRemoved {
+            realm: realm_name.to_string(),
+            slug: slug.clone(),
+        });
+    }
+
+    for key in new_rs.app_keys.difference(&old_rs.app_keys) {
+        diffs.push(ConfigDiff::ApplicationAdded {
+            realm: realm_name.to_string(),
+            key: key.clone(),
+        });
+    }
+    for key in old_rs.app_keys.difference(&new_rs.app_keys) {
+        diffs.push(ConfigDiff::ApplicationRemoved {
+            realm: realm_name.to_string(),
+            key: key.clone(),
+        });
+    }
+
+    for name in new_rs.role_names.difference(&old_rs.role_names) {
+        diffs.push(ConfigDiff::RoleAdded {
+            realm: realm_name.to_string(),
+            name: name.clone(),
+        });
+    }
+    for name in old_rs.role_names.difference(&new_rs.role_names) {
+        diffs.push(ConfigDiff::RoleRemoved {
+            realm: realm_name.to_string(),
+            name: name.clone(),
+        });
+    }
+
+    for name in new_rs.group_names.difference(&old_rs.group_names) {
+        diffs.push(ConfigDiff::GroupAdded {
+            realm: realm_name.to_string(),
+            name: name.clone(),
+        });
+    }
+    for name in old_rs.group_names.difference(&new_rs.group_names) {
+        diffs.push(ConfigDiff::GroupRemoved {
+            realm: realm_name.to_string(),
+            name: name.clone(),
+        });
+    }
+
+    if !old_rs.rotate_signing_key && new_rs.rotate_signing_key {
+        diffs.push(ConfigDiff::RealmSigningKeyRotationRequested {
+            realm: realm_name.to_string(),
+        });
+    }
 }
 
 #[cfg(test)]

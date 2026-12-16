@@ -14,18 +14,20 @@ use crate::identity::keys::{
     config_migration_history_key, config_migration_history_scan_prefix, config_orphan_key,
     config_orphan_scan_prefix, config_snapshot_key, prefix_end,
 };
-use crate::identity::oidc::{ApplicationStatus, UpdateClientRequest};
 use crate::identity::{
-    CleartextPassword, CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest,
-    DemoSeedSpec, IdentityEngine, ImportClientRequest, OrganizationConfig, OrganizationStatus,
-    Realm, RealmConfig, RealmStatus, UpdateOrganizationRequest, UpdateRealmRequest,
-    UpdateUserRequest, UserStatus,
+    CleartextPassword, CreateRealmRequest, CreateUserRequest, DemoSeedSpec, IdentityEngine, Realm,
+    RealmConfig, RealmStatus, UpdateRealmRequest, UpdateUserRequest, User, UserStatus,
 };
-use crate::rbac::{
-    AssignRoleRequest, Group, GroupId, Permission, ProtectedResource, RbacEngine, Scope,
-    ScopeBundle, Subject,
-};
+use crate::rbac::{AssignRoleRequest, RbacEngine, Scope, Subject};
 use crate::storage::{StorageEngine, StorageError};
+
+mod applications;
+mod organizations;
+mod rbac;
+
+use applications::DesiredApp;
+use organizations::DesiredOrg;
+use rbac::reconcile_rbac_for_realm;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OrphanRecord {
@@ -224,176 +226,6 @@ fn seed_realm_or_log(rbac: &dyn RbacEngine, realm_id: &RealmId, realm_name: &str
     }
 }
 
-#[allow(clippy::too_many_lines)]
-fn reconcile_rbac_for_realm(
-    rbac: &dyn RbacEngine,
-    realm_id: &RealmId,
-    realm_name: &str,
-    yaml_cfg: &RealmYamlConfig,
-) {
-    let perm_count = yaml_cfg.permissions.as_ref().map_or(0, Vec::len);
-    let role_count = yaml_cfg.roles.as_ref().map_or(0, Vec::len);
-    let scope_count = yaml_cfg.scopes.as_ref().map_or(0, Vec::len);
-    tracing::info!(
-        realm = realm_name,
-        permissions = perm_count,
-        roles = role_count,
-        scopes = scope_count,
-        "reconciling YAML RBAC"
-    );
-
-    let yaml_perm_names: std::collections::HashSet<String> = yaml_cfg
-        .permissions
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .map(|p| p.name.clone())
-        .collect();
-
-    if let Some(perms) = yaml_cfg.permissions.as_ref() {
-        let names: Vec<String> = perms.iter().map(|p| p.name.clone()).collect();
-        if let Err(e) = rbac.reconcile_permissions(realm_id, &names) {
-            tracing::warn!(
-                realm = realm_name,
-                error = %e,
-                "failed to reconcile YAML permissions"
-            );
-        }
-    }
-
-    if yaml_cfg.permissions.is_some() {
-        if let Err(e) = rbac.archive_removed_permissions(realm_id, &yaml_perm_names) {
-            tracing::warn!(
-                realm = realm_name,
-                error = %e,
-                "failed to archive removed permissions"
-            );
-        }
-    }
-
-    let yaml_role_names: std::collections::HashSet<String> = yaml_cfg
-        .roles
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .map(|r| r.name.clone())
-        .collect();
-
-    if let Some(roles) = yaml_cfg.roles.as_ref() {
-        let specs: Vec<crate::rbac::RoleSpec> = roles
-            .iter()
-            .map(|r| crate::rbac::RoleSpec {
-                name: r.name.clone(),
-                description: r.description.clone(),
-                permissions: r.permissions.clone(),
-                parent_names: r.parents.clone(),
-                scope_kind: match r.scope_kind.as_deref() {
-                    Some("organization") => crate::rbac::RoleScopeKind::Organization,
-                    Some("any") => crate::rbac::RoleScopeKind::Any,
-                    _ => crate::rbac::RoleScopeKind::Realm,
-                },
-            })
-            .collect();
-        for spec in &specs {
-            if let Err(e) = rbac.reconcile_roles(realm_id, std::slice::from_ref(spec)) {
-                tracing::warn!(
-                    realm = realm_name,
-                    role = %spec.name,
-                    error = %e,
-                    "failed to reconcile YAML role"
-                );
-            }
-        }
-    }
-
-    if yaml_cfg.roles.is_some() {
-        if let Err(e) = rbac.archive_removed_roles(realm_id, &yaml_role_names) {
-            tracing::warn!(
-                realm = realm_name,
-                error = %e,
-                "failed to archive removed roles"
-            );
-        }
-    }
-
-    let specs: Vec<crate::rbac::ScopeSpec> = yaml_cfg
-        .scopes
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .map(|s| crate::rbac::ScopeSpec {
-            name: s.name.clone(),
-            permissions: Some(s.permissions.clone()),
-        })
-        .collect();
-    if let Err(e) = rbac.reconcile_scopes(realm_id, &specs) {
-        tracing::warn!(
-            realm = realm_name,
-            error = %e,
-            "failed to reconcile YAML scope bundles"
-        );
-    }
-
-    let domain_resources: Vec<ProtectedResource> = yaml_cfg
-        .protected_resources
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .map(|r| ProtectedResource {
-            resource_uri: r.resource_uri.clone(),
-            display_name: r.display_name.clone(),
-            scopes: r
-                .scopes
-                .iter()
-                .map(|b| ScopeBundle {
-                    name: b.name.clone(),
-                    display_name: b.display_name.clone(),
-                    description: b.description.clone(),
-                    permissions: b
-                        .permissions
-                        .iter()
-                        .filter_map(|p| Permission::new(p.clone()).ok())
-                        .collect(),
-                })
-                .collect(),
-        })
-        .collect();
-    if let Err(e) = rbac.reconcile_protected_resources(realm_id, &domain_resources) {
-        tracing::warn!(
-            realm = realm_name,
-            error = %e,
-            "failed to reconcile YAML protected resources"
-        );
-    }
-
-    if let Some(groups) = yaml_cfg.groups.as_ref() {
-        let domain_groups: Vec<Group> = groups
-            .iter()
-            .map(|g| Group {
-                id: GroupId::generate(),
-                realm_id: realm_id.clone(),
-                name: g.name.clone(),
-                slug: g.slug.clone().unwrap_or_else(|| {
-                    let mut slug = g.name.to_lowercase().replace(' ', "-");
-                    slug.truncate(63);
-                    slug
-                }),
-                description: g.description.clone(),
-                created_at: Timestamp::from_micros(0),
-                updated_at: Timestamp::from_micros(0),
-                yaml_managed: true,
-            })
-            .collect();
-        if let Err(e) = rbac.reconcile_groups(realm_id, &domain_groups) {
-            tracing::warn!(
-                realm = realm_name,
-                error = %e,
-                "failed to reconcile YAML groups"
-            );
-        }
-    }
-}
-
 fn reconcile_protected_resources_for_realm(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
@@ -429,7 +261,6 @@ fn reconcile_protected_resources_for_realm(
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)]
 fn reconcile_seed_users(
     engine: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
@@ -438,130 +269,160 @@ fn reconcile_seed_users(
     seed_users: &[SeedUserYamlConfig],
 ) {
     for user_cfg in seed_users {
-        match engine.get_user_by_email(realm_id, &user_cfg.email) {
-            Ok(Some(_)) => {
-                tracing::trace!(
-                    realm = realm_name,
-                    email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                    "seed user already exists; skipping"
-                );
-                continue;
-            }
-            Err(e) => {
-                tracing::warn!(
-                    realm = realm_name,
-                    email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                    error = %e,
-                    "seed user: get_user_by_email failed; skipping"
-                );
-                continue;
-            }
-            Ok(None) => {}
-        }
-
-        let user = match engine.create_user(
-            realm_id,
-            &CreateUserRequest {
-                email: user_cfg.email.clone(),
-                display_name: user_cfg.display_name.clone(),
-                first_name: String::new(),
-                last_name: String::new(),
-                attributes: Default::default(),
-            },
-        ) {
-            Ok(u) => u,
-            Err(e) => {
-                tracing::warn!(
-                    realm = realm_name,
-                    email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                    error = %e,
-                    "seed user: create_user failed; skipping"
-                );
-                continue;
-            }
+        let Some(user) = create_seed_user(engine, realm_id, realm_name, user_cfg) else {
+            continue;
         };
-
-        let required_actions = if user_cfg.email_verified {
-            Some(Vec::new())
-        } else {
-            None
-        };
-        if let Err(e) = engine.update_user(
-            realm_id,
-            user.id(),
-            &UpdateUserRequest {
-                status: Some(UserStatus::Active),
-                required_actions,
-                ..Default::default()
-            },
-        ) {
-            tracing::warn!(
-                realm = realm_name,
-                email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                error = %e,
-                "seed user: update_user (activate) failed"
-            );
-        }
-
-        if let Err(e) = engine.set_password(
-            realm_id,
-            user.id(),
-            &CleartextPassword::from_string(user_cfg.password.clone()),
-        ) {
-            tracing::warn!(
-                realm = realm_name,
-                email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                error = %e,
-                "seed user: set_password failed"
-            );
-        }
-
-        for role_name in &user_cfg.roles {
-            match rbac.get_role_by_name(realm_id, role_name) {
-                Ok(Some(role)) => {
-                    if let Err(e) = rbac.assign_role(
-                        realm_id,
-                        &AssignRoleRequest {
-                            subject: Subject::User(user.id().clone()),
-                            role_id: role.id.clone(),
-                            scope: Scope::Realm,
-                            assigned_by: None,
-                        },
-                    ) {
-                        tracing::warn!(
-                            realm = realm_name,
-                            email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                            role = role_name,
-                            error = %e,
-                            "seed user: assign_role failed"
-                        );
-                    }
-                }
-                Ok(None) => {
-                    tracing::warn!(
-                        realm = realm_name,
-                        email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                        role = role_name,
-                        "seed user: role not found; skipping assignment"
-                    );
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        realm = realm_name,
-                        email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                        role = role_name,
-                        error = %e,
-                        "seed user: get_role_by_name failed; skipping assignment"
-                    );
-                }
-            }
-        }
+        activate_seed_user(engine, realm_id, realm_name, user_cfg, &user);
+        assign_seed_user_roles(rbac, realm_id, realm_name, user_cfg, &user);
 
         tracing::info!(
             realm = realm_name,
             email = %crate::identity::email::mask_email_address(&user_cfg.email),
             "created seed user"
         );
+    }
+}
+
+fn create_seed_user(
+    engine: &dyn IdentityEngine,
+    realm_id: &RealmId,
+    realm_name: &str,
+    user_cfg: &SeedUserYamlConfig,
+) -> Option<User> {
+    match engine.get_user_by_email(realm_id, &user_cfg.email) {
+        Ok(Some(_)) => {
+            tracing::trace!(
+                realm = realm_name,
+                email = %crate::identity::email::mask_email_address(&user_cfg.email),
+                "seed user already exists; skipping"
+            );
+            return None;
+        }
+        Err(e) => {
+            tracing::warn!(
+                realm = realm_name,
+                email = %crate::identity::email::mask_email_address(&user_cfg.email),
+                error = %e,
+                "seed user: get_user_by_email failed; skipping"
+            );
+            return None;
+        }
+        Ok(None) => {}
+    }
+
+    let user = match engine.create_user(
+        realm_id,
+        &CreateUserRequest {
+            email: user_cfg.email.clone(),
+            display_name: user_cfg.display_name.clone(),
+            first_name: String::new(),
+            last_name: String::new(),
+            attributes: Default::default(),
+        },
+    ) {
+        Ok(u) => u,
+        Err(e) => {
+            tracing::warn!(
+                realm = realm_name,
+                email = %crate::identity::email::mask_email_address(&user_cfg.email),
+                error = %e,
+                "seed user: create_user failed; skipping"
+            );
+            return None;
+        }
+    };
+    Some(user)
+}
+
+fn activate_seed_user(
+    engine: &dyn IdentityEngine,
+    realm_id: &RealmId,
+    realm_name: &str,
+    user_cfg: &SeedUserYamlConfig,
+    user: &User,
+) {
+    let required_actions = if user_cfg.email_verified {
+        Some(Vec::new())
+    } else {
+        None
+    };
+    if let Err(e) = engine.update_user(
+        realm_id,
+        user.id(),
+        &UpdateUserRequest {
+            status: Some(UserStatus::Active),
+            required_actions,
+            ..Default::default()
+        },
+    ) {
+        tracing::warn!(
+            realm = realm_name,
+            email = %crate::identity::email::mask_email_address(&user_cfg.email),
+            error = %e,
+            "seed user: update_user (activate) failed"
+        );
+    }
+
+    if let Err(e) = engine.set_password(
+        realm_id,
+        user.id(),
+        &CleartextPassword::from_string(user_cfg.password.clone()),
+    ) {
+        tracing::warn!(
+            realm = realm_name,
+            email = %crate::identity::email::mask_email_address(&user_cfg.email),
+            error = %e,
+            "seed user: set_password failed"
+        );
+    }
+}
+
+fn assign_seed_user_roles(
+    rbac: &dyn RbacEngine,
+    realm_id: &RealmId,
+    realm_name: &str,
+    user_cfg: &SeedUserYamlConfig,
+    user: &User,
+) {
+    for role_name in &user_cfg.roles {
+        match rbac.get_role_by_name(realm_id, role_name) {
+            Ok(Some(role)) => {
+                if let Err(e) = rbac.assign_role(
+                    realm_id,
+                    &AssignRoleRequest {
+                        subject: Subject::User(user.id().clone()),
+                        role_id: role.id.clone(),
+                        scope: Scope::Realm,
+                        assigned_by: None,
+                    },
+                ) {
+                    tracing::warn!(
+                        realm = realm_name,
+                        email = %crate::identity::email::mask_email_address(&user_cfg.email),
+                        role = role_name,
+                        error = %e,
+                        "seed user: assign_role failed"
+                    );
+                }
+            }
+            Ok(None) => {
+                tracing::warn!(
+                    realm = realm_name,
+                    email = %crate::identity::email::mask_email_address(&user_cfg.email),
+                    role = role_name,
+                    "seed user: role not found; skipping assignment"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    realm = realm_name,
+                    email = %crate::identity::email::mask_email_address(&user_cfg.email),
+                    role = role_name,
+                    error = %e,
+                    "seed user: get_role_by_name failed; skipping assignment"
+                );
+            }
+        }
     }
 }
 
@@ -827,7 +688,6 @@ fn is_deterministic_id(_realm_name: &str, client_id: &ClientId) -> bool {
     client_id.as_uuid().get_version_num() == 5
 }
 
-#[allow(clippy::too_many_lines)]
 pub(crate) fn reconcile_applications(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
@@ -836,269 +696,21 @@ pub(crate) fn reconcile_applications(
     report: &mut ReconcileReport,
 ) -> Result<(), IdentityError> {
     for (app_key, app_cfg) in apps {
-        let client_id = deterministic_client_id(realm_name, app_key);
-        let grant_types = app_cfg
-            .grant_types
-            .clone()
-            .unwrap_or_else(crate::identity::oidc::default_grant_types);
-        let redirect_uris = app_cfg.redirect_uris.clone().unwrap_or_default();
-
-        let cfg_require_consent = app_cfg.require_consent.unwrap_or(true);
-        let cfg_logo = app_cfg.client_logo_url.clone();
-        let cfg_post_logout = app_cfg
-            .post_logout_redirect_uris
-            .clone()
-            .unwrap_or_default();
-        let cfg_id_token_alg = app_cfg
-            .id_token_signed_response_alg
-            .clone()
-            .unwrap_or_else(|| {
-                crate::identity::IdTokenSigningAlg::EdDsa
-                    .as_str()
-                    .to_string()
-            });
-        let cfg_jwks = app_cfg.jwks_json();
-        let cfg_dpop = app_cfg.dpop_bound_access_tokens.unwrap_or(false);
-        let cfg_require_pkce = app_cfg.require_pkce.unwrap_or(true);
-        let cfg_mode = app_cfg.access_token_authorization.unwrap_or_default();
-
-        match engine.get_client(realm_id, &client_id) {
-            Ok(Some(existing)) => {
-                let was_archived = existing.status() == ApplicationStatus::Archived;
-                let name_changed = existing.client_name() != app_cfg.name;
-                let uris_changed = existing.redirect_uris() != redirect_uris;
-                let grants_changed = existing.grant_types() != grant_types;
-                let consent_changed = existing.require_consent() != cfg_require_consent;
-                let logo_changed = existing.client_logo_url() != cfg_logo.as_deref();
-                let dpop_changed = existing.dpop_bound_access_tokens() != cfg_dpop;
-                let pkce_changed = existing.require_pkce() != cfg_require_pkce;
-                let mode_changed = existing.access_token_authorization() != cfg_mode;
-                let jwks_changed = existing.jwks() != cfg_jwks.as_deref();
-                let post_logout_changed = existing.post_logout_redirect_uris() != cfg_post_logout;
-                let id_token_alg_changed =
-                    existing.id_token_signed_response_alg().as_str() != cfg_id_token_alg;
-
-                let jwks_after = if jwks_changed {
-                    cfg_jwks.as_deref()
-                } else {
-                    existing.jwks()
-                };
-                let public_after = existing.client_secret_hash().is_none()
-                    && existing.assertion_public_key().is_none()
-                    && existing.jwks_uri().is_none()
-                    && jwks_after.is_none();
-                if !existing.is_public() && public_after {
-                    let reason = "the change would remove the client's last credential \
-                                  (its jwks) and make it a public client; \
-                                  declare the jwks again, or give it a secret"
-                        .to_string();
-                    warn!(
-                        realm = realm_name,
-                        app = app_key,
-                        "refusing hearth.yaml change to application: {reason}"
-                    );
-                    report.applications.push(AppReconcileEntry {
-                        realm: realm_name.to_string(),
-                        app_key: app_key.clone(),
-                        action: AppReconcileAction::Refused { reason },
-                    });
-                    continue;
-                }
-
-                if was_archived
-                    || name_changed
-                    || uris_changed
-                    || grants_changed
-                    || consent_changed
-                    || logo_changed
-                    || dpop_changed
-                    || pkce_changed
-                    || mode_changed
-                    || jwks_changed
-                    || post_logout_changed
-                    || id_token_alg_changed
-                {
-                    engine.update_client_from_config(
-                        realm_id,
-                        &client_id,
-                        &UpdateClientRequest {
-                            client_name: if name_changed {
-                                Some(app_cfg.name.clone())
-                            } else {
-                                None
-                            },
-                            redirect_uris: if uris_changed {
-                                Some(redirect_uris)
-                            } else {
-                                None
-                            },
-                            grant_types: if grants_changed {
-                                Some(grant_types)
-                            } else {
-                                None
-                            },
-                            require_consent: if consent_changed {
-                                Some(cfg_require_consent)
-                            } else {
-                                None
-                            },
-                            client_logo_url: if logo_changed {
-                                Some(cfg_logo.clone())
-                            } else {
-                                None
-                            },
-                            dpop_bound_access_tokens: dpop_changed.then_some(cfg_dpop),
-                            require_pkce: pkce_changed.then_some(cfg_require_pkce),
-                            access_token_authorization: mode_changed.then_some(cfg_mode),
-                            jwks: jwks_changed.then(|| cfg_jwks.clone()),
-                            post_logout_redirect_uris: if post_logout_changed {
-                                Some(cfg_post_logout.clone())
-                            } else {
-                                None
-                            },
-                            id_token_signed_response_alg: id_token_alg_changed
-                                .then(|| cfg_id_token_alg.clone()),
-                            slug: Some(app_cfg.slug.clone().unwrap_or_else(|| app_key.clone())),
-                            trust_level: app_cfg.trust_level,
-                            declared_scopes: app_cfg.declared_scopes.clone(),
-                            consent_spans_orgs: app_cfg.consent_spans_orgs,
-                            status: if was_archived {
-                                Some(ApplicationStatus::Active)
-                            } else {
-                                None
-                            },
-                            ..Default::default()
-                        },
-                    )?;
-                    if was_archived {
-                        info!(
-                            realm = realm_name,
-                            app = app_key,
-                            "restored archived application from YAML"
-                        );
-                        report.applications.push(AppReconcileEntry {
-                            realm: realm_name.to_string(),
-                            app_key: app_key.clone(),
-                            action: AppReconcileAction::Restored,
-                        });
-                    } else {
-                        info!(
-                            realm = realm_name,
-                            app = app_key,
-                            "updated application from YAML"
-                        );
-                        report.applications.push(AppReconcileEntry {
-                            realm: realm_name.to_string(),
-                            app_key: app_key.clone(),
-                            action: AppReconcileAction::Updated,
-                        });
-                    }
-                }
-            }
+        let desired = DesiredApp::new(realm_name, app_key, app_cfg);
+        match engine.get_client(realm_id, desired.client_id()) {
+            Ok(Some(existing)) => applications::update_existing_application(
+                engine, realm_id, realm_name, desired, &existing, report,
+            )?,
             Ok(None) => {
-                let secret = if app_cfg.confidential.unwrap_or(false) {
-                    app_cfg.client_secret.clone()
-                } else {
-                    None
-                };
-
-                let needs_consent_override = !cfg_require_consent
-                    || cfg_logo.is_some()
-                    || cfg_dpop
-                    || cfg_jwks.is_some()
-                    || !cfg_post_logout.is_empty();
-                engine.import_client(
-                    realm_id,
-                    &ImportClientRequest {
-                        id: Some(client_id.clone()),
-                        client_name: app_cfg.name.clone(),
-                        redirect_uris,
-                        client_secret: secret,
-                        grant_types,
-                        slug: Some(app_cfg.slug.clone().unwrap_or_else(|| app_key.clone())),
-                        trust_level: app_cfg
-                            .trust_level
-                            .unwrap_or(crate::identity::ClientTrustLevel::FirstParty),
-                        declared_scopes: app_cfg.declared_scopes.clone().unwrap_or_default(),
-                        consent_spans_orgs: app_cfg.consent_spans_orgs.unwrap_or(false),
-                        id_token_signed_response_alg: Some(cfg_id_token_alg.clone()),
-                        require_consent: (needs_consent_override && app_cfg.trust_level.is_none())
-                            .then_some(cfg_require_consent),
-                        client_logo_url: cfg_logo.clone(),
-                        dpop_bound_access_tokens: cfg_dpop,
-                        access_token_authorization: cfg_mode,
-                        jwks: cfg_jwks.clone(),
-                        post_logout_redirect_uris: cfg_post_logout.clone(),
-                        require_pkce: Some(cfg_require_pkce),
-                        ..Default::default()
-                    },
-                )?;
-                info!(
-                    realm = realm_name,
-                    app = app_key,
-                    "created application from YAML"
-                );
-                report.applications.push(AppReconcileEntry {
-                    realm: realm_name.to_string(),
-                    app_key: app_key.clone(),
-                    action: AppReconcileAction::Created,
-                });
+                applications::create_application(engine, realm_id, realm_name, desired, report)?;
             }
             Err(e) => return Err(e),
         }
     }
 
-    let yaml_client_ids: std::collections::HashSet<ClientId> = apps
-        .keys()
-        .map(|k| deterministic_client_id(realm_name, k))
-        .collect();
-
-    {
-        let batch = crate::core::MAX_PAGE_LIMIT;
-        let mut offset = 0u64;
-        loop {
-            let page =
-                engine.list_clients(realm_id, &crate::core::PageRequest::new(offset, batch))?;
-            let n = page.items.len() as u64;
-            for client in &page.items {
-                let cid = client.client_id().clone();
-                if yaml_client_ids.contains(&cid)
-                    || !is_deterministic_id(realm_name, &cid)
-                    || client.status() == ApplicationStatus::Archived
-                {
-                    continue;
-                }
-                engine.update_client_from_config(
-                    realm_id,
-                    &cid,
-                    &UpdateClientRequest {
-                        status: Some(ApplicationStatus::Archived),
-                        ..Default::default()
-                    },
-                )?;
-                info!(
-                    realm = realm_name,
-                    client_id = %cid.as_uuid(),
-                    name = client.client_name(),
-                    "archived application removed from YAML"
-                );
-                report.applications.push(AppReconcileEntry {
-                    realm: realm_name.to_string(),
-                    app_key: client.client_name().to_string(),
-                    action: AppReconcileAction::Archived,
-                });
-            }
-            if n == 0 || offset + n >= page.total {
-                break;
-            }
-            offset += n;
-        }
-    }
-
-    Ok(())
+    applications::archive_removed_applications(engine, realm_id, realm_name, apps, report)
 }
 
-#[allow(clippy::too_many_lines)]
 pub(crate) fn reconcile_organizations(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
@@ -1107,140 +719,17 @@ pub(crate) fn reconcile_organizations(
     report: &mut ReconcileReport,
 ) -> Result<(), IdentityError> {
     for (slug, org_cfg) in orgs {
-        let yaml_config = OrganizationConfig {
-            max_members: org_cfg.config.as_ref().and_then(|c| c.max_members),
-            mfa_required: org_cfg
-                .config
-                .as_ref()
-                .and_then(|c| c.mfa_required)
-                .unwrap_or(false)
-                .into(),
-        };
-        let description = org_cfg.description.clone().unwrap_or_default();
-
+        let desired = DesiredOrg::new(slug, org_cfg);
         if let Some(existing) = engine.get_organization_by_slug(realm_id, slug)? {
-            let was_archived = existing.status() == OrganizationStatus::Archived;
-            let name_changed = existing.name() != org_cfg.name;
-            let desc_changed = existing.description() != description;
-            let config_changed = existing.config() != &yaml_config;
-
-            if was_archived || name_changed || desc_changed || config_changed {
-                engine.update_organization(
-                    realm_id,
-                    existing.id(),
-                    &UpdateOrganizationRequest {
-                        name: if name_changed {
-                            Some(org_cfg.name.clone())
-                        } else {
-                            None
-                        },
-                        description: if desc_changed {
-                            Some(description)
-                        } else {
-                            None
-                        },
-                        config: if config_changed {
-                            Some(yaml_config)
-                        } else {
-                            None
-                        },
-                        status: if was_archived {
-                            Some(OrganizationStatus::Active)
-                        } else {
-                            None
-                        },
-                        attributes: None,
-                    },
-                )?;
-                if was_archived {
-                    info!(
-                        realm = realm_name,
-                        org = slug,
-                        "restored archived organization from YAML"
-                    );
-                    report.organizations.push(OrgReconcileEntry {
-                        realm: realm_name.to_string(),
-                        slug: slug.clone(),
-                        action: OrgReconcileAction::Restored,
-                    });
-                } else {
-                    info!(
-                        realm = realm_name,
-                        org = slug,
-                        "updated organization from YAML"
-                    );
-                    report.organizations.push(OrgReconcileEntry {
-                        realm: realm_name.to_string(),
-                        slug: slug.clone(),
-                        action: OrgReconcileAction::Updated,
-                    });
-                }
-            }
-        } else {
-            engine.create_organization(
-                realm_id,
-                &CreateOrganizationRequest {
-                    name: org_cfg.name.clone(),
-                    slug: slug.clone(),
-                    description: Some(description),
-                    config: Some(yaml_config),
-                    attributes: std::collections::BTreeMap::new(),
-                },
+            organizations::update_existing_organization(
+                engine, realm_id, realm_name, desired, &existing, report,
             )?;
-            info!(
-                realm = realm_name,
-                org = slug,
-                "created organization from YAML"
-            );
-            report.organizations.push(OrgReconcileEntry {
-                realm: realm_name.to_string(),
-                slug: slug.clone(),
-                action: OrgReconcileAction::Created,
-            });
+        } else {
+            organizations::create_organization(engine, realm_id, realm_name, desired, report)?;
         }
     }
 
-    let yaml_slugs: std::collections::HashSet<&str> = orgs.keys().map(String::as_str).collect();
-    {
-        let batch = crate::core::MAX_PAGE_LIMIT;
-        let mut offset = 0u64;
-        loop {
-            let page = engine
-                .list_organizations(realm_id, &crate::core::PageRequest::new(offset, batch))?;
-            let n = page.items.len() as u64;
-            for org in &page.items {
-                if org.status() == OrganizationStatus::Archived {
-                    continue;
-                }
-                if !yaml_slugs.contains(org.slug()) {
-                    engine.update_organization(
-                        realm_id,
-                        org.id(),
-                        &UpdateOrganizationRequest {
-                            status: Some(OrganizationStatus::Archived),
-                            ..UpdateOrganizationRequest::default()
-                        },
-                    )?;
-                    info!(
-                        realm = realm_name,
-                        org = org.slug(),
-                        "archived organization removed from YAML"
-                    );
-                    report.organizations.push(OrgReconcileEntry {
-                        realm: realm_name.to_string(),
-                        slug: org.slug().to_string(),
-                        action: OrgReconcileAction::Archived,
-                    });
-                }
-            }
-            if n == 0 || offset + n >= page.total {
-                break;
-            }
-            offset += n;
-        }
-    }
-
-    Ok(())
+    organizations::archive_removed_organizations(engine, realm_id, realm_name, orgs, report)
 }
 
 pub(crate) fn reconcile_federation_for_realm(
@@ -1523,7 +1012,6 @@ pub fn save_snapshot(
     storage.put_batch(&sys, &[(key, bytes)])
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn apply_diff(
     diffs: &[ConfigDiff],
     config: &Config,
@@ -1534,59 +1022,15 @@ pub fn apply_diff(
     let mut consumed_rotations: Vec<String> = Vec::new();
     for diff in diffs {
         match diff {
-            ConfigDiff::RealmAdded(name) => {
-                info!(realm = %name, "config diff: realm added; reconcile_realms will create it");
-            }
-            ConfigDiff::RealmRemoved(name) => {
-                info!(realm = %name, "config diff: realm removed; reconcile_realms will archive it");
-            }
-
-            ConfigDiff::EmailTransportChanged { old, new } => {
-                info!(
-                    old,
-                    new, "config diff: email transport changed; no data migration needed"
-                );
-            }
-            ConfigDiff::SmtpPasswordRotated => {
-                info!("config diff: SMTP credentials rotated; no data migration needed");
-            }
-            ConfigDiff::TokenIssuerChanged { old, new } => {
-                info!(
-                    old = ?old,
-                    new = ?new,
-                    "config diff: token.issuer changed; existing tokens will fail iss validation"
-                );
-            }
-            ConfigDiff::TokenAudienceChanged { old, new } => {
-                info!(
-                    old = ?old,
-                    new = ?new,
-                    "config diff: token.audience changed; no data migration needed"
-                );
-            }
-            ConfigDiff::OidcIssuerChanged { old, new } => {
-                info!(
-                    old = ?old,
-                    new = ?new,
-                    "config diff: oidc.issuer changed; OIDC discovery metadata updated on next request"
-                );
-            }
-            ConfigDiff::StorageDataDirChanged { old, new } => {
-                warn!(
-                    old,
-                    new,
-                    "config diff: storage data_dir changed between startups — \
-                     this is likely a misconfiguration"
-                );
-            }
-
-            ConfigDiff::RealmSettingsChanged { realm } => {
-                info!(
-                    realm,
-                    "config diff: realm settings changed (session TTL / MFA / theme / token TTLs); \
-                     reconcile_realms will call update_realm"
-                );
-            }
+            ConfigDiff::RealmAdded(_)
+            | ConfigDiff::RealmRemoved(_)
+            | ConfigDiff::EmailTransportChanged { .. }
+            | ConfigDiff::SmtpPasswordRotated
+            | ConfigDiff::TokenIssuerChanged { .. }
+            | ConfigDiff::TokenAudienceChanged { .. }
+            | ConfigDiff::OidcIssuerChanged { .. }
+            | ConfigDiff::StorageDataDirChanged { .. }
+            | ConfigDiff::RealmSettingsChanged { .. } => log_informational_diff(diff),
 
             ConfigDiff::OrgAdded { realm, slug } => {
                 info!(
@@ -1656,6 +1100,74 @@ pub fn apply_diff(
         }
     }
     Ok(consumed_rotations)
+}
+
+fn log_informational_diff(diff: &ConfigDiff) {
+    match diff {
+        ConfigDiff::RealmAdded(name) => {
+            info!(realm = %name, "config diff: realm added; reconcile_realms will create it");
+        }
+        ConfigDiff::RealmRemoved(name) => {
+            info!(realm = %name, "config diff: realm removed; reconcile_realms will archive it");
+        }
+
+        ConfigDiff::EmailTransportChanged { old, new } => {
+            info!(
+                old,
+                new, "config diff: email transport changed; no data migration needed"
+            );
+        }
+        ConfigDiff::SmtpPasswordRotated => {
+            info!("config diff: SMTP credentials rotated; no data migration needed");
+        }
+        ConfigDiff::TokenIssuerChanged { old, new } => {
+            info!(
+                old = ?old,
+                new = ?new,
+                "config diff: token.issuer changed; existing tokens will fail iss validation"
+            );
+        }
+        ConfigDiff::TokenAudienceChanged { old, new } => {
+            info!(
+                old = ?old,
+                new = ?new,
+                "config diff: token.audience changed; no data migration needed"
+            );
+        }
+        ConfigDiff::OidcIssuerChanged { old, new } => {
+            info!(
+                old = ?old,
+                new = ?new,
+                "config diff: oidc.issuer changed; OIDC discovery metadata updated on next request"
+            );
+        }
+        ConfigDiff::StorageDataDirChanged { old, new } => {
+            warn!(
+                old,
+                new,
+                "config diff: storage data_dir changed between startups — \
+                 this is likely a misconfiguration"
+            );
+        }
+
+        ConfigDiff::RealmSettingsChanged { realm } => {
+            info!(
+                realm,
+                "config diff: realm settings changed (session TTL / MFA / theme / token TTLs); \
+                 reconcile_realms will call update_realm"
+            );
+        }
+
+        ConfigDiff::OrgAdded { .. }
+        | ConfigDiff::OrgRemoved { .. }
+        | ConfigDiff::ApplicationAdded { .. }
+        | ConfigDiff::ApplicationRemoved { .. }
+        | ConfigDiff::RoleAdded { .. }
+        | ConfigDiff::RoleRemoved { .. }
+        | ConfigDiff::GroupAdded { .. }
+        | ConfigDiff::GroupRemoved { .. }
+        | ConfigDiff::RealmSigningKeyRotationRequested { .. } => {}
+    }
 }
 
 const DEFAULT_REFRESH_TOKEN_TTL_SECS: u64 = 7 * 86_400;
@@ -1854,43 +1366,19 @@ fn apply_rbac_changes(
     reconcile_rbac_for_realm(rbac, realm.id(), realm_name, realm_yaml);
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn detect_orphaned_realms(
     engine: &dyn IdentityEngine,
     config: &Config,
     storage: &dyn StorageEngine,
     now: Timestamp,
 ) -> Vec<OrphanRecord> {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
 
-    let mut resolved_slugs: HashSet<String> = HashSet::new();
-    if let Some(yaml_realms) = config.realms.as_ref() {
-        for (slug, yaml_cfg) in yaml_realms {
-            if let Some(src) = yaml_cfg.migrate_from.as_deref() {
-                resolved_slugs.insert(src.to_string());
-            }
-            if yaml_cfg.archive_drop.unwrap_or(false) {
-                resolved_slugs.insert(slug.clone());
-            }
-        }
-    }
+    let resolved_slugs = resolved_orphan_slugs(config);
 
     let sys = crate::identity::keys::system_realm_id();
 
-    let orphan_prefix = config_orphan_scan_prefix();
-    let orphan_end = prefix_end(&orphan_prefix);
-    let existing: HashMap<String, OrphanRecord> = storage
-        .scan(&sys, &orphan_prefix, &orphan_end)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|entry| {
-            let slug = std::str::from_utf8(&entry.key[orphan_prefix.len()..])
-                .ok()?
-                .to_string();
-            let record: OrphanRecord = serde_json::from_slice(&entry.value).ok()?;
-            Some((slug, record))
-        })
-        .collect();
+    let existing = stored_orphan_records(storage, &sys);
 
     let mut current: HashMap<String, OrphanRecord> = HashMap::new();
     {
@@ -1913,38 +1401,9 @@ pub fn detect_orphaned_realms(
                 if resolved_slugs.contains(&slug) {
                     continue;
                 }
-
-                let user_count: u64 = engine
-                    .list_users(realm.id(), &crate::core::PageRequest::new(0, 1))
-                    .map(|p| p.total)
-                    .unwrap_or(0);
-                if user_count == 0 {
-                    continue;
+                if let Some(record) = orphan_record(engine, realm, slug.clone(), &existing, now) {
+                    current.insert(slug, record);
                 }
-
-                let org_count: u64 = engine
-                    .list_organizations(realm.id(), &crate::core::PageRequest::new(0, 1))
-                    .map(|p| p.total)
-                    .unwrap_or(0);
-
-                let detected_at = existing
-                    .get(&slug)
-                    .map(|r| r.detected_at.clone())
-                    .unwrap_or_else(|| {
-                        crate::config::diff::format_unix_secs_as_rfc3339(
-                            u64::try_from(now.as_secs()).unwrap_or_default(),
-                        )
-                    });
-
-                current.insert(
-                    slug.clone(),
-                    OrphanRecord {
-                        realm_slug: slug,
-                        detected_at,
-                        user_count,
-                        org_count,
-                    },
-                );
             }
             if n == 0 || offset + n >= page.total {
                 break;
@@ -1953,7 +1412,92 @@ pub fn detect_orphaned_realms(
         }
     }
 
-    for (slug, record) in &current {
+    persist_orphan_records(storage, &sys, &existing, &current);
+
+    current.into_values().collect()
+}
+
+fn resolved_orphan_slugs(config: &Config) -> std::collections::HashSet<String> {
+    use std::collections::HashSet;
+
+    let mut resolved_slugs: HashSet<String> = HashSet::new();
+    if let Some(yaml_realms) = config.realms.as_ref() {
+        for (slug, yaml_cfg) in yaml_realms {
+            if let Some(src) = yaml_cfg.migrate_from.as_deref() {
+                resolved_slugs.insert(src.to_string());
+            }
+            if yaml_cfg.archive_drop.unwrap_or(false) {
+                resolved_slugs.insert(slug.clone());
+            }
+        }
+    }
+    resolved_slugs
+}
+
+fn stored_orphan_records(
+    storage: &dyn StorageEngine,
+    sys: &RealmId,
+) -> HashMap<String, OrphanRecord> {
+    let orphan_prefix = config_orphan_scan_prefix();
+    let orphan_end = prefix_end(&orphan_prefix);
+    storage
+        .scan(sys, &orphan_prefix, &orphan_end)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|entry| {
+            let slug = std::str::from_utf8(&entry.key[orphan_prefix.len()..])
+                .ok()?
+                .to_string();
+            let record: OrphanRecord = serde_json::from_slice(&entry.value).ok()?;
+            Some((slug, record))
+        })
+        .collect()
+}
+
+fn orphan_record(
+    engine: &dyn IdentityEngine,
+    realm: &Realm,
+    slug: String,
+    existing: &HashMap<String, OrphanRecord>,
+    now: Timestamp,
+) -> Option<OrphanRecord> {
+    let user_count: u64 = engine
+        .list_users(realm.id(), &crate::core::PageRequest::new(0, 1))
+        .map(|p| p.total)
+        .unwrap_or(0);
+    if user_count == 0 {
+        return None;
+    }
+
+    let org_count: u64 = engine
+        .list_organizations(realm.id(), &crate::core::PageRequest::new(0, 1))
+        .map(|p| p.total)
+        .unwrap_or(0);
+
+    let detected_at = existing
+        .get(&slug)
+        .map(|r| r.detected_at.clone())
+        .unwrap_or_else(|| {
+            crate::config::diff::format_unix_secs_as_rfc3339(
+                u64::try_from(now.as_secs()).unwrap_or_default(),
+            )
+        });
+
+    Some(OrphanRecord {
+        realm_slug: slug,
+        detected_at,
+        user_count,
+        org_count,
+    })
+}
+
+fn persist_orphan_records(
+    storage: &dyn StorageEngine,
+    sys: &RealmId,
+    existing: &HashMap<String, OrphanRecord>,
+    current: &HashMap<String, OrphanRecord>,
+) {
+    for (slug, record) in current {
         if !existing.contains_key(slug) {
             warn!(
                 realm = slug,
@@ -1967,7 +1511,7 @@ pub fn detect_orphaned_realms(
         }
         match serde_json::to_vec(record) {
             Ok(bytes) => {
-                if let Err(e) = storage.put(&sys, &config_orphan_key(slug), &bytes) {
+                if let Err(e) = storage.put(sys, &config_orphan_key(slug), &bytes) {
                     warn!(realm = slug, error = %e, "orphan detection: failed to write orphan record");
                 }
             }
@@ -1979,7 +1523,7 @@ pub fn detect_orphaned_realms(
 
     for slug in existing.keys() {
         if !current.contains_key(slug) {
-            if let Err(e) = storage.delete(&sys, &config_orphan_key(slug)) {
+            if let Err(e) = storage.delete(sys, &config_orphan_key(slug)) {
                 warn!(realm = slug, error = %e, "orphan detection: failed to delete resolved orphan record");
             } else {
                 info!(
@@ -1989,8 +1533,6 @@ pub fn detect_orphaned_realms(
             }
         }
     }
-
-    current.into_values().collect()
 }
 
 pub fn load_orphaned_realms(storage: &dyn StorageEngine) -> Vec<OrphanRecord> {

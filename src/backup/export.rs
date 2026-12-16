@@ -14,7 +14,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::audit::AuditEngine;
 use crate::core::{ExportVisitor, RealmId};
 use crate::identity::prelude::*;
-use crate::identity::{CredentialExport, User};
+use crate::identity::{CredentialExport, Realm, User};
 use crate::rbac::RbacEngine;
 use crate::webhook::{WebhookEngine, WebhookQuery};
 
@@ -204,7 +204,6 @@ impl BackupExporter {
     }
 
     #[instrument(skip(self, writer, opts, dek), fields(realm = %realm_id))]
-    #[allow(clippy::too_many_lines)]
     fn export_realm(
         &self,
         realm_id: &RealmId,
@@ -212,9 +211,10 @@ impl BackupExporter {
         opts: &ExportOptions,
         dek: &[u8; 32],
     ) -> Result<RealmManifest, BackupError> {
-        let engine = |e: &dyn std::fmt::Display| BackupError::Engine(e.to_string());
-
-        let realm = self.identity.get_realm(realm_id).map_err(|e| engine(&e))?;
+        let realm = self
+            .identity
+            .get_realm(realm_id)
+            .map_err(|e| engine_error(&e))?;
         let slug = realm
             .as_ref()
             .map(|r| slugify(r.name()))
@@ -227,25 +227,55 @@ impl BackupExporter {
             prefix: &prefix,
         };
 
-        if let Some(ref r) = realm {
+        self.export_realm_keys(realm_id, realm.as_ref(), &mut out)?;
+        let audit_chain_included = self.export_audit(realm_id, opts, &mut out, &mut counts)?;
+        self.export_principals(realm_id, &mut out, &mut counts)?;
+        self.export_access_model(realm_id, &mut out, &mut counts)?;
+        self.export_integrations(realm_id, &mut out, &mut counts)?;
+        self.export_lifecycle_records(realm_id, &mut out, &mut counts)?;
+
+        Ok(RealmManifest {
+            realm_id: realm_id.as_uuid().to_string(),
+            slug,
+            record_counts: counts,
+            audit_chain_included,
+        })
+    }
+
+    fn export_realm_keys(
+        &self,
+        realm_id: &RealmId,
+        realm: Option<&Realm>,
+        out: &mut MemberOutput<'_>,
+    ) -> Result<(), BackupError> {
+        if let Some(r) = realm {
             out.bytes("realm.json", &Zeroizing::new(serde_json::to_vec_pretty(r)?))?;
         }
 
         let pkcs8 = Zeroizing::new(
             self.identity
                 .export_realm_signing_key_pkcs8(realm_id)
-                .map_err(|e| engine(&e))?,
+                .map_err(|e| engine_error(&e))?,
         );
         out.bytes("signing_key.json", &pkcs8)?;
 
         if let Some(rsa_pkcs8) = self
             .identity
             .export_realm_id_token_rsa_key(realm_id)
-            .map_err(|e| engine(&e))?
+            .map_err(|e| engine_error(&e))?
         {
             out.bytes("id_token_signing_key.json", &rsa_pkcs8)?;
         }
+        Ok(())
+    }
 
+    fn export_audit(
+        &self,
+        realm_id: &RealmId,
+        opts: &ExportOptions,
+        out: &mut MemberOutput<'_>,
+        counts: &mut RecordCounts,
+    ) -> Result<bool, BackupError> {
         let mut audit_chain_included = false;
         if opts.include_audit {
             let (events, spooled) = out.ndjson_spooled("audit.ndjson", |visit| {
@@ -256,7 +286,7 @@ impl BackupExporter {
                 let material = self
                     .audit
                     .export_chain_material(realm_id)
-                    .map_err(|e| engine(&e))?
+                    .map_err(|e| engine_error(&e))?
                     .ok_or_else(|| {
                         BackupError::Engine(
                             "realm has audit events but no chain material; refusing to write an \
@@ -272,7 +302,15 @@ impl BackupExporter {
                 audit_chain_included = true;
             }
         }
+        Ok(audit_chain_included)
+    }
 
+    fn export_principals(
+        &self,
+        realm_id: &RealmId,
+        out: &mut MemberOutput<'_>,
+        counts: &mut RecordCounts,
+    ) -> Result<(), BackupError> {
         let mut credentials = 0;
         counts.users = out.ndjson("users.ndjson", |visit| {
             visit_users_with_credentials(self.identity.as_ref(), realm_id, visit, &mut credentials)
@@ -287,10 +325,18 @@ impl BackupExporter {
             visit_offset_pages(visit, |page| {
                 self.identity
                     .list_clients(realm_id, &page)
-                    .map_err(|e| engine(&e))
+                    .map_err(|e| engine_error(&e))
             })
         })?;
+        Ok(())
+    }
 
+    fn export_access_model(
+        &self,
+        realm_id: &RealmId,
+        out: &mut MemberOutput<'_>,
+        counts: &mut RecordCounts,
+    ) -> Result<(), BackupError> {
         counts.permissions = out.ndjson("permissions.ndjson", |visit| {
             visit_vec(visit, self.rbac.export_all_permissions(realm_id))
         })?;
@@ -300,7 +346,7 @@ impl BackupExporter {
                 self.rbac
                     .list_roles(realm_id, cursor, 500)
                     .map(|p| (p.items, p.next_cursor))
-                    .map_err(|e| engine(&e))
+                    .map_err(|e| engine_error(&e))
             })
         })?;
 
@@ -308,7 +354,7 @@ impl BackupExporter {
             visit_offset_pages(visit, |page| {
                 self.rbac
                     .list_groups(realm_id, &page)
-                    .map_err(|e| engine(&e))
+                    .map_err(|e| engine_error(&e))
             })
         })?;
 
@@ -316,7 +362,7 @@ impl BackupExporter {
             visit_offset_pages(visit, |page| {
                 self.identity
                     .list_organizations(realm_id, &page)
-                    .map_err(|e| engine(&e))
+                    .map_err(|e| engine_error(&e))
             })
         })?;
 
@@ -333,7 +379,15 @@ impl BackupExporter {
                 self.identity
                     .export_all_organization_memberships(realm_id, visit)
             })?;
+        Ok(())
+    }
 
+    fn export_integrations(
+        &self,
+        realm_id: &RealmId,
+        out: &mut MemberOutput<'_>,
+        counts: &mut RecordCounts,
+    ) -> Result<(), BackupError> {
         counts.consents = out.ndjson("consents.ndjson", |visit| {
             self.identity.export_all_consents(realm_id, visit)
         })?;
@@ -363,7 +417,7 @@ impl BackupExporter {
         if let Some(saml_key) = self
             .identity
             .export_realm_saml_key(realm_id)
-            .map_err(|e| engine(&e))?
+            .map_err(|e| engine_error(&e))?
         {
             out.bytes("saml_signing_key.json", &saml_key)?;
         }
@@ -371,7 +425,15 @@ impl BackupExporter {
         counts.scim_mappings = out.ndjson("scim_mappings.ndjson", |visit| {
             self.identity.export_all_scim_mappings(realm_id, visit)
         })?;
+        Ok(())
+    }
 
+    fn export_lifecycle_records(
+        &self,
+        realm_id: &RealmId,
+        out: &mut MemberOutput<'_>,
+        counts: &mut RecordCounts,
+    ) -> Result<(), BackupError> {
         counts.invitations = out.ndjson("invitations.ndjson", |visit| {
             self.identity.export_all_invitations(realm_id, visit)
         })?;
@@ -395,14 +457,12 @@ impl BackupExporter {
         counts.scopes = out.ndjson("scopes.ndjson", |visit| {
             visit_vec(visit, self.rbac.export_all_scopes(realm_id))
         })?;
-
-        Ok(RealmManifest {
-            realm_id: realm_id.as_uuid().to_string(),
-            slug,
-            record_counts: counts,
-            audit_chain_included,
-        })
+        Ok(())
     }
+}
+
+fn engine_error(e: &dyn std::fmt::Display) -> BackupError {
+    BackupError::Engine(e.to_string())
 }
 
 struct MemberOutput<'a> {
