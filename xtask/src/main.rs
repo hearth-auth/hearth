@@ -1,3 +1,4 @@
+mod allows;
 mod blocking;
 mod comments;
 mod json_values;
@@ -23,7 +24,9 @@ const USAGE: &str = "usage:
   cargo run -q -p xtask -- blocking check
   cargo run -q -p xtask -- layers check
   cargo run -q -p xtask -- json check
-  cargo run -q -p xtask -- sizes check";
+  cargo run -q -p xtask -- sizes check
+  cargo run -q -p xtask -- allows check
+  cargo run -q -p xtask -- allows baseline";
 
 const GUIDANCE: &str =
     "Hearth bans comments, doc comments included (https://github.com/hearth-auth/hearth/issues/1017).
@@ -97,6 +100,17 @@ with its ceiling. A listed file may not grow past its ceiling; lower the ceiling
 and delete its line once it is at or under the cap. Do not add a line except in a reviewed change.
 Counted: every tracked .rs file under src/, physical lines.";
 
+const ALLOW_GUIDANCE: &str = "Hearth code fixes what a lint reports; it does not silence the lint
+(https://github.com/hearth-auth/hearth/issues/1017). Each #[allow(...)], #[expect(...)] and
+allow(...) inside #[cfg_attr(...)] counts once per lint it names, in every tracked .rs file except
+@generated ones.
+structure/allows.baseline lists the allows that were in the tree when the check came in: one line
+per file and lint, with its count as the ceiling. A file may not go over a ceiling, and may not add
+an allow for a lint it has no line for. When you fix allows, lower the ceiling to the new count,
+and delete the line at zero. Do not add a line or raise a ceiling except in a reviewed change.
+To print the baseline for the tree as it is now:
+  cargo run -q -p xtask -- allows baseline";
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -108,6 +122,8 @@ fn main() -> ExitCode {
         ["layers", "check"] => check_layers(),
         ["json", "check"] => check_json_values(),
         ["sizes", "check"] => check_sizes(),
+        ["allows", "check"] => check_allows(),
+        ["allows", "baseline"] => print_allows_baseline(),
         _ => Err(USAGE.to_owned()),
     };
     match result {
@@ -350,6 +366,39 @@ fn check_sizes() -> Result<ExitCode, String> {
     writeln!(out, "\n{} problem(s).\n\n{SIZE_GUIDANCE}", problems.len())
         .map_err(|e| e.to_string())?;
     Ok(ExitCode::FAILURE)
+}
+
+fn find_allows(root: &Path) -> Result<Vec<(String, Vec<allows::Allow>)>, String> {
+    let mut files = Vec::new();
+    for file in rust_files(root, &[])? {
+        let found = allows::find(&read(root, &file)?).map_err(|error| format!("{file}:{error}"))?;
+        files.push((file, found));
+    }
+    Ok(files)
+}
+
+fn check_allows() -> Result<ExitCode, String> {
+    let root = repo_root()?;
+    let baseline = fs::read_to_string(root.join(allows::BASELINE))
+        .map_err(|error| format!("{}: {error}", allows::BASELINE))?;
+    let problems = allows::check(&find_allows(&root)?, &baseline);
+    if problems.is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut out = io::stdout().lock();
+    for problem in &problems {
+        writeln!(out, "{problem}").map_err(|e| e.to_string())?;
+    }
+    writeln!(out, "\n{} problem(s).\n\n{ALLOW_GUIDANCE}", problems.len())
+        .map_err(|e| e.to_string())?;
+    Ok(ExitCode::FAILURE)
+}
+
+fn print_allows_baseline() -> Result<ExitCode, String> {
+    let root = repo_root()?;
+    let mut out = io::stdout().lock();
+    write!(out, "{}", allows::baseline(&find_allows(&root)?)).map_err(|e| e.to_string())?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn strip_comments(paths: &[&str]) -> Result<ExitCode, String> {

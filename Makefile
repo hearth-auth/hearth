@@ -245,6 +245,7 @@ structure-check:
 	cargo run -q -p xtask -- layers check || status=1; \
 	cargo run -q -p xtask -- json check || status=1; \
 	cargo run -q -p xtask -- sizes check || status=1; \
+	cargo run -q -p xtask -- allows check || status=1; \
 	exit $$status
 
 # ── Unsafe code (docs/dev/ARCHITECTURE.md §9.2) ────────────────

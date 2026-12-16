@@ -58,7 +58,7 @@ pub fn strip(source: &str) -> String {
     stripped
 }
 
-fn generated(source: &str) -> bool {
+pub fn generated(source: &str) -> bool {
     source
         .lines()
         .next()
