@@ -20,7 +20,7 @@ Unit tests live alongside production code in `#[cfg(test)]` modules. They test i
 ```
 src/storage/wal.rs         → #[cfg(test)] mod tests;  (body in src/storage/wal/tests.rs)
 src/identity/credential.rs → #[cfg(test)] mod tests { ... }
-src/rbac/resolve.rs        → #[cfg(test)] mod tests { ... }
+src/rbac/resolve.rs        → #[cfg(test)] mod tests;  (body in src/rbac/resolve/tests.rs)
 ```
 
 **Convention**: Every public function in an internal module has at least one unit test. Every bug fix adds a regression test before the fix.

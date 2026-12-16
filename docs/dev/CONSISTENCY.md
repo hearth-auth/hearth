@@ -70,8 +70,8 @@ promise; the idempotent retry has no spec yet.
 Evidence:
 
 - **W1, W2.** Every replicated write becomes a `RaftCommand` and is proposed with
-  `Raft::client_write` (`src/cluster/engine.rs:926`). The leader answers after commit and its
-  own apply. A follower forwards the command to the leader (`engine.rs:851-917`) and answers
+  `Raft::client_write` (`src/cluster/engine/forwarding.rs:114`). The leader answers after commit and its
+  own apply. A follower forwards the command to the leader (`engine/forwarding.rs:187-298`) and answers
   only after its own state machine has applied the same index. Each Raft log append is a redb
   commit before openraft is told the I/O completed (`src/cluster/log_store.rs:356-388`). Each
   applied entry is one atomic `write_batch` with its applied index (`state_machine.rs:541-552`).
@@ -436,7 +436,7 @@ skew; C1 needs VMs.
 W5 has no Jepsen test. The only replicated counter is the control epoch, and no API returns
 its value; `/metrics` exports only `hearth_control_epoch_bump_failures_total` and
 `hearth_control_epoch_bumps_owed`. Every election also bumps it, so a final count could not
-separate test bumps from election bumps. The unit tests in `src/cluster/state_machine.rs`
+separate test bumps from election bumps. The unit tests in `src/cluster/state_machine/tests.rs`
 (`increment_command_returns_successive_values`, `a_replayed_increment_is_not_counted_twice`)
 cover W5, including a replayed entry. A Jepsen test needs a counter an API can read back.
 

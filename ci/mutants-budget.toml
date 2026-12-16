@@ -128,6 +128,9 @@ files = [
     "src/rbac/resolve.rs",
     "src/rbac/resolution_cache.rs",
     "src/rbac/engine.rs",
+    "src/rbac/engine/lookups.rs",
+    "src/rbac/engine/resolver.rs",
+    "src/rbac/engine/staging.rs",
 ]
 tests = [
     "rbac_engine",

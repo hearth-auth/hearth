@@ -1,8 +1,3 @@
-src/audit/engine.rs 3783
-src/backup/import.rs 3656
-src/cluster/engine.rs 3905
-src/cluster/network.rs 1704
-src/cluster/state_machine.rs 2679
 src/config/reconcile.rs 2131
 src/config/types.rs 3052
 src/config/validate.rs 3636
@@ -19,5 +14,4 @@ src/protocol/web/admin/orgs.rs 2159
 src/protocol/web/admin/realms.rs 2483
 src/protocol/web/admin/users.rs 3001
 src/protocol/web/required_action.rs 1916
-src/rbac/engine.rs 3399
-src/rbac/resolve.rs 1888
+src/rbac/engine.rs 1650

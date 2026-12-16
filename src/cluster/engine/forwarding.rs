@@ -1,0 +1,360 @@
+use openraft::error::{ClientWriteError, RaftError};
+use openraft::metrics::WaitError;
+use openraft::raft::ClientWriteResponse;
+use tracing::warn;
+
+use crate::cluster::network::ForwardFailure;
+use crate::cluster::types::{
+    ForwardedWriteOutcome, HearthLogResponse, HearthRaftConfig, RaftCommand,
+};
+use crate::cluster::wire::{self, MAX_COMMAND_BYTES};
+use crate::metrics::ForwardedWriteOutcomeLabel;
+
+use super::{ClusterEngine, ClusterError, Forwarding, FORWARD_GRACE};
+
+fn check_command_size(cmd: &RaftCommand) -> Result<(), ClusterError> {
+    let size = cmd.wire_size_estimate();
+    if size > MAX_COMMAND_BYTES {
+        return Err(ClusterError::CommandTooLarge {
+            size,
+            limit: MAX_COMMAND_BYTES,
+        });
+    }
+    Ok(())
+}
+enum LocalProposal {
+    NotLeader(Option<u64>),
+    Failed(ClusterError),
+}
+enum ForwardAttempt {
+    Committed {
+        log_index: u64,
+        response: HearthLogResponse,
+    },
+    Retryable(Option<u64>),
+    Failed(ClusterError),
+}
+const MAX_ROUTING_ROUNDS: usize = 4;
+impl ClusterEngine {
+    pub(super) async fn propose(&self, cmd: RaftCommand) -> Result<(), ClusterError> {
+        self.propose_with_response(cmd).await.map(|_| ())
+    }
+
+    pub(super) async fn propose_with_response(
+        &self,
+        cmd: RaftCommand,
+    ) -> Result<HearthLogResponse, ClusterError> {
+        let raft = self.raft.as_ref().ok_or_else(|| {
+            ClusterError::Raft("propose called on single-node engine".to_string())
+        })?;
+        check_command_size(&cmd)?;
+        let deadline = tokio::time::Instant::now() + self.write_timeout + FORWARD_GRACE;
+        let mut forwards = 0_u8;
+        let mut refused_by: Option<u64> = None;
+        let mut named: Option<u64> = None;
+
+        for _ in 0..MAX_ROUTING_ROUNDS {
+            let hint = match self.propose_local(raft, cmd.clone()).await {
+                Ok(resp) => return Ok(resp.data),
+                Err(LocalProposal::NotLeader(hint)) => hint,
+                Err(LocalProposal::Failed(e)) => return Err(e),
+            };
+            let Some(forwarding) = self.forwarding.as_ref() else {
+                return Err(ClusterError::NotLeader {
+                    leader_addr: self.current_leader_addr(),
+                });
+            };
+            let leader = match named.take().or(hint).filter(|l| Some(*l) != refused_by) {
+                Some(leader) => leader,
+                None => self.await_leader(raft, refused_by, deadline).await?,
+            };
+            if Some(leader) == self.self_node_id {
+                continue;
+            }
+            self.await_cluster_id(deadline).await?;
+            let leader_addr = self.node_addr(leader);
+            forwards += 1;
+            match self
+                .forward_once(forwarding, leader, &leader_addr, &cmd, deadline)
+                .await
+            {
+                ForwardAttempt::Committed {
+                    log_index,
+                    response,
+                } => {
+                    let applied = self.await_applied(raft, log_index).await;
+                    crate::metrics::metrics().record_forwarded_write(if applied.is_ok() {
+                        ForwardedWriteOutcomeLabel::Committed
+                    } else {
+                        ForwardedWriteOutcomeLabel::NotAppliedLocally
+                    });
+                    applied?;
+                    return Ok(response);
+                }
+                ForwardAttempt::Retryable(next) if forwards < 2 => {
+                    refused_by = Some(leader);
+                    named = next;
+                }
+                ForwardAttempt::Retryable(_) => {
+                    return Err(ClusterError::NotLeader { leader_addr });
+                }
+                ForwardAttempt::Failed(e) => return Err(e),
+            }
+        }
+        Err(ClusterError::NotLeader {
+            leader_addr: self.current_leader_addr(),
+        })
+    }
+
+    async fn propose_local(
+        &self,
+        raft: &openraft::Raft<HearthRaftConfig>,
+        cmd: RaftCommand,
+    ) -> Result<ClientWriteResponse<HearthRaftConfig>, LocalProposal> {
+        let Ok(outcome) = tokio::time::timeout(self.write_timeout, raft.client_write(cmd)).await
+        else {
+            let timeout_ms = u64::try_from(self.write_timeout.as_millis()).unwrap_or(u64::MAX);
+            let leader_addr = self.current_leader_addr();
+            warn!(
+                timeout_ms,
+                leader_addr = %leader_addr,
+                "replicated write did not reach quorum commit within the configured bound"
+            );
+            return Err(LocalProposal::Failed(ClusterError::WriteTimeout {
+                timeout_ms,
+                leader_addr,
+            }));
+        };
+        outcome.map_err(|e| match e {
+            RaftError::APIError(ClientWriteError::ForwardToLeader(fwd)) => {
+                LocalProposal::NotLeader(fwd.leader_id)
+            }
+            other => LocalProposal::Failed(ClusterError::Raft(other.to_string())),
+        })
+    }
+
+    async fn await_leader(
+        &self,
+        raft: &openraft::Raft<HearthRaftConfig>,
+        exclude: Option<u64>,
+        deadline: tokio::time::Instant,
+    ) -> Result<u64, ClusterError> {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let found = raft
+            .wait(Some(remaining))
+            .metrics(
+                |m| m.current_leader.is_some_and(|l| Some(l) != exclude),
+                "a leader to forward a write to",
+            )
+            .await;
+        match found.ok().and_then(|m| m.current_leader) {
+            Some(leader) => Ok(leader),
+            None => Err(ClusterError::NotLeader {
+                leader_addr: self.current_leader_addr(),
+            }),
+        }
+    }
+
+    async fn await_cluster_id(&self, deadline: tokio::time::Instant) -> Result<(), ClusterError> {
+        let Some(identity) = self.cluster_identity.as_ref() else {
+            return Ok(());
+        };
+        if identity.await_forwardable(deadline).await {
+            return Ok(());
+        }
+        warn!(
+            "a leader offered this node a cluster ID that it has not adopted within the write \
+             bound; no write was forwarded"
+        );
+        Err(ClusterError::NotLeader {
+            leader_addr: self.current_leader_addr(),
+        })
+    }
+
+    pub(super) fn node_addr(&self, node: u64) -> String {
+        let Some(raft) = &self.raft else {
+            return "unknown".to_string();
+        };
+        let metrics = raft.metrics().borrow().clone();
+        let addr = metrics
+            .membership_config
+            .nodes()
+            .find(|(id, _)| **id == node)
+            .map_or_else(|| "unknown".to_string(), |(_, n)| n.addr.clone());
+        addr
+    }
+
+    async fn forward_once(
+        &self,
+        forwarding: &Forwarding,
+        leader: u64,
+        leader_addr: &str,
+        cmd: &RaftCommand,
+        deadline: tokio::time::Instant,
+    ) -> ForwardAttempt {
+        let (attempt, label) = self
+            .forward_once_unrecorded(forwarding, leader, leader_addr, cmd, deadline)
+            .await;
+        if let Some(label) = label {
+            crate::metrics::metrics().record_forwarded_write(label);
+        }
+        attempt
+    }
+
+    async fn forward_once_unrecorded(
+        &self,
+        forwarding: &Forwarding,
+        leader: u64,
+        leader_addr: &str,
+        cmd: &RaftCommand,
+        deadline: tokio::time::Instant,
+    ) -> (ForwardAttempt, Option<ForwardedWriteOutcomeLabel>) {
+        use ForwardedWriteOutcomeLabel as L;
+        let payload = match wire::encode(cmd) {
+            Ok(p) => p,
+            Err(e) => {
+                return (
+                    ForwardAttempt::Failed(ClusterError::Raft(format!(
+                        "could not encode a write to forward: {e}"
+                    ))),
+                    Some(L::Rejected),
+                )
+            }
+        };
+        let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let unknown = |reason: String| {
+            ForwardAttempt::Failed(ClusterError::ForwardOutcomeUnknown {
+                leader_addr: leader_addr.to_string(),
+                reason,
+            })
+        };
+        let answer = match forwarding
+            .client
+            .forward(leader, leader_addr, payload, timeout)
+            .await
+        {
+            Ok(answer) => answer,
+            Err(ForwardFailure::NotSent(e)) => {
+                warn!(leader, leader_addr, error = %e, "could not reach the leader to forward a write");
+                return (ForwardAttempt::Retryable(None), Some(L::Unreachable));
+            }
+            Err(ForwardFailure::Unsupported(e)) => {
+                return (
+                    ForwardAttempt::Failed(ClusterError::ForwardRejected {
+                        leader_addr: leader_addr.to_string(),
+                        reason: format!(
+                            "the leader runs a Hearth build without follower write forwarding \
+                             ({e}); mixed-version clusters are not supported"
+                        ),
+                    }),
+                    Some(L::Rejected),
+                );
+            }
+            Err(ForwardFailure::Unknown(e)) => {
+                warn!(
+                    leader,
+                    leader_addr,
+                    error = %e,
+                    "lost the leader's answer to a forwarded write; its outcome is unknown"
+                );
+                return (unknown(e.to_string()), Some(L::OutcomeUnknown));
+            }
+        };
+        match wire::decode::<ForwardedWriteOutcome>(&answer) {
+            Ok(ForwardedWriteOutcome::Committed {
+                log_index,
+                response,
+            }) => (
+                ForwardAttempt::Committed {
+                    log_index,
+                    response,
+                },
+                None,
+            ),
+            Ok(ForwardedWriteOutcome::NotLeader { leader_id }) => {
+                (ForwardAttempt::Retryable(leader_id), Some(L::NotLeader))
+            }
+            Ok(ForwardedWriteOutcome::Busy) => (
+                ForwardAttempt::Failed(ClusterError::LeaderBusy {
+                    leader_addr: leader_addr.to_string(),
+                }),
+                Some(L::Busy),
+            ),
+            Ok(ForwardedWriteOutcome::Rejected { reason }) => (
+                ForwardAttempt::Failed(ClusterError::ForwardRejected {
+                    leader_addr: leader_addr.to_string(),
+                    reason,
+                }),
+                Some(L::Rejected),
+            ),
+            Ok(ForwardedWriteOutcome::Unknown { reason }) => {
+                (unknown(reason), Some(L::OutcomeUnknown))
+            }
+            Err(_) => (
+                unknown("the leader's answer could not be decoded".to_string()),
+                Some(L::OutcomeUnknown),
+            ),
+        }
+    }
+
+    async fn await_applied(
+        &self,
+        raft: &openraft::Raft<HearthRaftConfig>,
+        log_index: u64,
+    ) -> Result<(), ClusterError> {
+        match raft
+            .wait(Some(self.write_timeout))
+            .applied_index_at_least(Some(log_index), "a forwarded write to apply locally")
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(WaitError::Timeout(..)) => Err(ClusterError::NotAppliedLocally {
+                log_index,
+                timeout_ms: u64::try_from(self.write_timeout.as_millis()).unwrap_or(u64::MAX),
+            }),
+            Err(WaitError::ShuttingDown) => Err(ClusterError::Raft(
+                "this node's Raft core stopped while a forwarded write was being applied"
+                    .to_string(),
+            )),
+        }
+    }
+
+    pub(super) async fn serve_forwarded_write(&self, payload: &[u8]) -> ForwardedWriteOutcome {
+        let (Some(raft), Some(forwarding)) = (self.raft.as_ref(), self.forwarding.as_ref()) else {
+            return ForwardedWriteOutcome::Rejected {
+                reason: "this node does not run in cluster mode".to_string(),
+            };
+        };
+        let Ok(_permit) = forwarding.permits.try_acquire() else {
+            return ForwardedWriteOutcome::Busy;
+        };
+        let Ok(cmd) = wire::decode::<RaftCommand>(payload) else {
+            return ForwardedWriteOutcome::Rejected {
+                reason: "the forwarded command could not be decoded (are all nodes on the same \
+                         Hearth build?)"
+                    .to_string(),
+            };
+        };
+        if let Err(e) = check_command_size(&cmd) {
+            return ForwardedWriteOutcome::Rejected {
+                reason: e.to_string(),
+            };
+        }
+        if raft.metrics().borrow().running_state.is_err() {
+            return ForwardedWriteOutcome::NotLeader { leader_id: None };
+        }
+        let cmd = cmd.restamped(self.leader_timestamp_now());
+        match self.propose_local(raft, cmd).await {
+            Ok(resp) => ForwardedWriteOutcome::Committed {
+                log_index: resp.log_id.index,
+                response: resp.data,
+            },
+            Err(LocalProposal::NotLeader(leader_id)) => ForwardedWriteOutcome::NotLeader {
+                leader_id: leader_id.filter(|l| Some(*l) != self.self_node_id),
+            },
+            Err(LocalProposal::Failed(e)) => ForwardedWriteOutcome::Unknown {
+                reason: e.to_string(),
+            },
+        }
+    }
+}

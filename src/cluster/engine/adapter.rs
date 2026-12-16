@@ -1,0 +1,476 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use crate::core::RealmId;
+use crate::storage::{EmbeddedStorageEngine, ScanEntry, StorageEngine};
+
+use super::{ClusterEngine, ClusterError, DEFAULT_MAX_WRITES_IN_FLIGHT};
+
+pub struct ClusterStorageAdapter {
+    engine: Arc<ClusterEngine>,
+    pub(super) writes_in_flight: AtomicUsize,
+    max_writes_in_flight: usize,
+}
+
+impl ClusterStorageAdapter {
+    pub fn new(engine: Arc<ClusterEngine>) -> Self {
+        Self::with_max_writes_in_flight(engine, DEFAULT_MAX_WRITES_IN_FLIGHT)
+    }
+
+    pub fn with_max_writes_in_flight(engine: Arc<ClusterEngine>, max: usize) -> Self {
+        let max = max.max(1);
+        crate::metrics::metrics()
+            .storage_write_permits
+            .set(crate::metrics::gauge_value(max));
+        Self {
+            engine,
+            writes_in_flight: AtomicUsize::new(0),
+            max_writes_in_flight: max,
+        }
+    }
+
+    pub(super) fn try_start_write(&self, ceiling: usize) -> Option<WriteInFlight<'_>> {
+        let mut current = self.writes_in_flight.load(Ordering::SeqCst);
+        while current < ceiling {
+            match self.writes_in_flight.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Some(WriteInFlight::counted(&self.writes_in_flight)),
+                Err(actual) => current = actual,
+            }
+        }
+        None
+    }
+
+    pub(super) fn audit_write_ceiling(&self) -> usize {
+        self.max_writes_in_flight.saturating_mul(2)
+    }
+
+    fn single_node_write<T>(
+        &self,
+        write: impl FnOnce(&EmbeddedStorageEngine) -> Result<T, crate::storage::StorageError>,
+    ) -> Option<Result<T, crate::storage::StorageError>> {
+        self.single_node_write_below(self.max_writes_in_flight, write)
+    }
+
+    fn single_node_write_below<T>(
+        &self,
+        ceiling: usize,
+        write: impl FnOnce(&EmbeddedStorageEngine) -> Result<T, crate::storage::StorageError>,
+    ) -> Option<Result<T, crate::storage::StorageError>> {
+        if self.engine.raft.is_some() {
+            return None;
+        }
+        let Some(_in_flight) = self.try_start_write(ceiling) else {
+            crate::metrics::metrics().storage_writes_shed_total.inc();
+            return Some(Err(crate::storage::StorageError::ClusterUnavailable {
+                cause: crate::storage::ClusterUnavailableCause::WriteLimit,
+                reason: format!(
+                    "{ceiling} single-node writes already in progress (storage.max_writes_in_flight)"
+                ),
+            }));
+        };
+        Some(tokio::task::block_in_place(|| write(&self.engine.inner)))
+    }
+
+    fn point_read<T>(
+        &self,
+        read: impl FnOnce(&EmbeddedStorageEngine) -> Result<T, crate::storage::StorageError>,
+    ) -> Result<T, crate::storage::StorageError> {
+        if self.engine.raft.is_none() {
+            return self
+                .engine
+                .read_inline(read)
+                .map_err(cluster_to_storage_err);
+        }
+        tokio::task::block_in_place(|| self.engine.read_inline(read))
+            .map_err(cluster_to_storage_err)
+    }
+}
+
+pub(super) struct WriteInFlight<'a>(&'a AtomicUsize);
+
+impl<'a> WriteInFlight<'a> {
+    fn counted(count: &'a AtomicUsize) -> Self {
+        crate::metrics::metrics().storage_writes_in_flight.inc();
+        Self(count)
+    }
+}
+
+impl Drop for WriteInFlight<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+        crate::metrics::metrics().storage_writes_in_flight.dec();
+    }
+}
+pub fn is_not_leader(err: &crate::storage::StorageError) -> bool {
+    matches!(
+        err,
+        crate::storage::StorageError::ClusterUnavailable {
+            cause: crate::storage::ClusterUnavailableCause::NoLeader,
+            ..
+        }
+    )
+}
+
+pub(crate) fn cluster_to_storage_err(e: ClusterError) -> crate::storage::StorageError {
+    use crate::storage::{ClusterUnavailableCause as Cause, StorageError};
+    let unavailable = |cause, e: &ClusterError| StorageError::ClusterUnavailable {
+        cause,
+        reason: format!("raft: {e}"),
+    };
+    match e {
+        ClusterError::Storage(se) => se,
+        ClusterError::NotLeader { .. } => unavailable(Cause::NoLeader, &e),
+        ClusterError::LeaderBusy { .. } => unavailable(Cause::LeaderBusy, &e),
+        ClusterError::ReadsFenced { cause, .. } => unavailable(cause, &e),
+        ClusterError::WriteTimeout { .. }
+        | ClusterError::ForwardOutcomeUnknown { .. }
+        | ClusterError::NotAppliedLocally { .. }
+        | ClusterError::MembershipOutcomeUnknown { .. } => {
+            StorageError::ClusterWriteOutcomeUnknown {
+                reason: format!("raft: {e}"),
+            }
+        }
+        e @ (ClusterError::CommandTooLarge { .. }
+        | ClusterError::ForwardRejected { .. }
+        | ClusterError::AlreadyInitialized(_)
+        | ClusterError::NotTheInitialiser { .. }
+        | ClusterError::JoinsExisting
+        | ClusterError::MembershipRefused(_)) => {
+            StorageError::Io(std::io::Error::other(format!("raft: {e}")))
+        }
+        ClusterError::Raft(msg) => StorageError::Io(std::io::Error::other(format!("raft: {msg}"))),
+    }
+}
+
+impl StorageEngine for ClusterStorageAdapter {
+    fn accepts_writes(&self) -> bool {
+        self.engine.accepts_writes()
+    }
+
+    fn serves_reads(&self) -> Result<(), crate::storage::StorageError> {
+        if self.engine.reads_ok() {
+            Ok(())
+        } else {
+            Err(cluster_to_storage_err(self.engine.reads_fenced()))
+        }
+    }
+
+    fn put_node_local(
+        &self,
+        realm_id: &RealmId,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<(), crate::storage::StorageError> {
+        self.engine.inner.put(realm_id, key, value)
+    }
+
+    fn delete_node_local(
+        &self,
+        realm_id: &RealmId,
+        key: &[u8],
+    ) -> Result<(), crate::storage::StorageError> {
+        self.engine.inner.delete(realm_id, key)
+    }
+
+    fn get(
+        &self,
+        realm_id: &RealmId,
+        key: &[u8],
+    ) -> Result<Option<Vec<u8>>, crate::storage::StorageError> {
+        self.point_read(|inner| inner.get(realm_id, key))
+    }
+
+    fn get_uncached(
+        &self,
+        realm_id: &RealmId,
+        key: &[u8],
+    ) -> Result<Option<Vec<u8>>, crate::storage::StorageError> {
+        self.point_read(|inner| inner.get_uncached(realm_id, key))
+    }
+
+    fn put(
+        &self,
+        realm_id: &RealmId,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<(), crate::storage::StorageError> {
+        if let Some(done) = self.single_node_write(|inner| inner.put(realm_id, key, value)) {
+            return done;
+        }
+        let engine = Arc::clone(&self.engine);
+        let realm_id = realm_id.clone();
+        let key = key.to_vec();
+        let value = value.to_vec();
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current()
+                .block_on(async move { engine.put(&realm_id, &key, &value).await })
+        })
+        .map_err(cluster_to_storage_err)
+    }
+
+    fn delete(&self, realm_id: &RealmId, key: &[u8]) -> Result<(), crate::storage::StorageError> {
+        if let Some(done) = self.single_node_write(|inner| inner.delete(realm_id, key)) {
+            return done;
+        }
+        let engine = Arc::clone(&self.engine);
+        let realm_id = realm_id.clone();
+        let key = key.to_vec();
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current()
+                .block_on(async move { engine.delete(&realm_id, &key).await })
+        })
+        .map_err(cluster_to_storage_err)
+    }
+
+    fn scan(
+        &self,
+        realm_id: &RealmId,
+        start: &[u8],
+        end: &[u8],
+    ) -> Result<Vec<ScanEntry>, crate::storage::StorageError> {
+        tokio::task::block_in_place(|| {
+            self.engine
+                .read_inline(|inner| inner.scan(realm_id, start, end))
+        })
+        .map_err(cluster_to_storage_err)
+    }
+
+    fn scan_keys(
+        &self,
+        realm_id: &RealmId,
+        start: &[u8],
+        end: &[u8],
+    ) -> Result<Vec<Vec<u8>>, crate::storage::StorageError> {
+        tokio::task::block_in_place(|| {
+            self.engine
+                .read_inline(|inner| inner.scan_keys(realm_id, start, end))
+        })
+        .map_err(cluster_to_storage_err)
+    }
+
+    fn visit_keys(
+        &self,
+        realm_id: &RealmId,
+        start: &[u8],
+        end: &[u8],
+        visit: &mut dyn FnMut(&[u8]) -> std::ops::ControlFlow<()>,
+    ) -> Result<(), crate::storage::StorageError> {
+        tokio::task::block_in_place(|| {
+            self.engine
+                .read_inline(|inner| inner.visit_keys(realm_id, start, end, visit))
+        })
+        .map_err(cluster_to_storage_err)
+    }
+
+    fn visit_entries(
+        &self,
+        realm_id: &RealmId,
+        start: &[u8],
+        end: &[u8],
+        visit: &mut crate::storage::EntryVisitor<'_>,
+    ) -> Result<(), crate::storage::StorageError> {
+        tokio::task::block_in_place(|| {
+            self.engine
+                .read_inline(|inner| inner.visit_entries(realm_id, start, end, visit))
+        })
+        .map_err(cluster_to_storage_err)
+    }
+
+    fn count_prefix(
+        &self,
+        realm_id: &RealmId,
+        prefix: &[u8],
+        cap: u64,
+    ) -> Result<u64, crate::storage::StorageError> {
+        tokio::task::block_in_place(|| {
+            self.engine
+                .read_inline(|inner| inner.count_prefix(realm_id, prefix, cap))
+        })
+        .map_err(cluster_to_storage_err)
+    }
+
+    fn scan_prefix_paged(
+        &self,
+        realm_id: &RealmId,
+        prefix: &[u8],
+        offset: u64,
+        limit: u32,
+        cap: u64,
+    ) -> Result<(Vec<ScanEntry>, u64), crate::storage::StorageError> {
+        tokio::task::block_in_place(|| {
+            self.engine
+                .read_inline(|inner| inner.scan_prefix_paged(realm_id, prefix, offset, limit, cap))
+        })
+        .map_err(cluster_to_storage_err)
+    }
+
+    fn is_write_fenced(&self) -> bool {
+        self.engine.inner.is_write_fenced()
+    }
+
+    fn put_batch(
+        &self,
+        realm_id: &RealmId,
+        entries: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<(), crate::storage::StorageError> {
+        if let Some(done) = self.single_node_write(|inner| inner.put_batch(realm_id, entries)) {
+            return done;
+        }
+        let engine = Arc::clone(&self.engine);
+        let realm_id = realm_id.clone();
+        let entries = entries.to_vec();
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current()
+                .block_on(async move { engine.put_batch(&realm_id, &entries).await })
+        })
+        .map_err(cluster_to_storage_err)
+    }
+
+    fn enqueue_batch(
+        &self,
+        realm_id: &RealmId,
+        entries: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<crate::storage::StorageDurabilityHandle, crate::storage::StorageError> {
+        if let Some(done) = self.single_node_write(|inner| inner.enqueue_batch(realm_id, entries)) {
+            return done;
+        }
+        self.put_batch(realm_id, entries)?;
+        Ok(crate::storage::StorageDurabilityHandle(
+            crate::storage::StorageDurabilityHandleKind::Immediate,
+        ))
+    }
+
+    fn enqueue_audit_batch(
+        &self,
+        realm_id: &RealmId,
+        entries: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<crate::storage::StorageDurabilityHandle, crate::storage::StorageError> {
+        if let Some(done) = self.single_node_write_below(self.audit_write_ceiling(), |inner| {
+            inner.enqueue_batch(realm_id, entries)
+        }) {
+            return done;
+        }
+        self.enqueue_batch(realm_id, entries)
+    }
+
+    fn await_batch_durable(
+        &self,
+        handle: crate::storage::StorageDurabilityHandle,
+    ) -> Result<(), crate::storage::StorageError> {
+        let _in_flight = self.engine.raft.is_none().then(|| {
+            self.writes_in_flight.fetch_add(1, Ordering::SeqCst);
+            WriteInFlight::counted(&self.writes_in_flight)
+        });
+        tokio::task::block_in_place(|| self.engine.inner.await_batch_durable(handle))
+    }
+
+    fn write_batch(
+        &self,
+        realm_id: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<(), crate::storage::StorageError> {
+        if let Some(done) =
+            self.single_node_write(|inner| inner.write_batch(realm_id, puts, deletes))
+        {
+            return done;
+        }
+        let engine = Arc::clone(&self.engine);
+        let realm_id = realm_id.clone();
+        let puts = puts.to_vec();
+        let deletes = deletes.to_vec();
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current()
+                .block_on(async move { engine.write_batch(&realm_id, &puts, &deletes).await })
+        })
+        .map_err(cluster_to_storage_err)
+    }
+
+    fn read_snapshot(
+        &self,
+    ) -> Result<Option<Arc<dyn StorageEngine>>, crate::storage::StorageError> {
+        self.engine.read_snapshot()
+    }
+
+    fn put_if_absent(
+        &self,
+        realm_id: &RealmId,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<bool, crate::storage::StorageError> {
+        if let Some(done) =
+            self.single_node_write(|inner| inner.put_if_absent(realm_id, key, value))
+        {
+            return done;
+        }
+        let engine = Arc::clone(&self.engine);
+        let realm_id = realm_id.clone();
+        let key = key.to_vec();
+        let value = value.to_vec();
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current()
+                .block_on(async move { engine.put_if_absent(&realm_id, &key, &value).await })
+        })
+        .map_err(cluster_to_storage_err)
+    }
+
+    fn enqueue_batch_if_absent(
+        &self,
+        realm_id: &RealmId,
+        guard_key: &[u8],
+        guard_value: &[u8],
+        entries: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<Option<crate::storage::StorageDurabilityHandle>, crate::storage::StorageError> {
+        if let Some(done) = self.single_node_write(|inner| {
+            inner.enqueue_batch_if_absent(realm_id, guard_key, guard_value, entries)
+        }) {
+            return done;
+        }
+        if !self.put_if_absent(realm_id, guard_key, guard_value)? {
+            return Ok(None);
+        }
+        self.enqueue_batch(realm_id, entries).map(Some)
+    }
+
+    fn increment_u64(
+        &self,
+        realm_id: &RealmId,
+        key: &[u8],
+    ) -> Result<u64, crate::storage::StorageError> {
+        if let Some(done) = self.single_node_write(|inner| inner.increment_u64(realm_id, key)) {
+            return done;
+        }
+        let engine = Arc::clone(&self.engine);
+        let realm_id = realm_id.clone();
+        let key = key.to_vec();
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current()
+                .block_on(async move { engine.increment_u64(&realm_id, &key).await })
+        })
+        .map_err(cluster_to_storage_err)
+    }
+
+    fn list_realms(&self) -> Result<Vec<RealmId>, crate::storage::StorageError> {
+        self.engine.list_realms()
+    }
+
+    fn begin_snapshot_restore(
+        &self,
+        snapshot_id: &str,
+    ) -> Result<(), crate::storage::StorageError> {
+        self.engine.begin_snapshot_restore(snapshot_id)
+    }
+
+    fn complete_snapshot_restore(&self) -> Result<(), crate::storage::StorageError> {
+        self.engine.complete_snapshot_restore()
+    }
+
+    fn flush_memtable(&self) -> Result<(), crate::storage::StorageError> {
+        self.engine.flush_memtable()
+    }
+}
