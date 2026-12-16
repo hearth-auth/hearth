@@ -12,7 +12,6 @@ use ring::rand::SystemRandom;
 use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use tower::ServiceExt as _;
 
-#[allow(clippy::similar_names)]
 fn token_endpoint_proof(key: &EcdsaKeyPair, htu: &str, nonce: Option<&str>) -> String {
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let public = key.public_key().as_ref();

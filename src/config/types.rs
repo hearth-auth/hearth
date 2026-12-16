@@ -603,7 +603,6 @@ impl Default for AdaptiveBackoffYaml {
 }
 
 impl std::fmt::Debug for SecurityYaml {
-    #[allow(clippy::missing_fields_in_debug)]
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SecurityYaml")
             .field("rate_limiting", &self.rate_limiting)
@@ -1455,24 +1454,23 @@ pub struct CidrPolicyYaml {
     pub deny: Vec<String>,
 }
 
-#[allow(clippy::struct_field_names)]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RealmQuotaYaml {
-    #[serde(default)]
-    pub max_users: Option<u64>,
-    #[serde(default)]
-    pub max_orgs: Option<u64>,
-    #[serde(default)]
-    pub max_clients: Option<u64>,
-    #[serde(default)]
-    pub max_agents: Option<u64>,
-    #[serde(default)]
-    pub max_sessions: Option<u64>,
-    #[serde(default)]
-    pub max_audit_rows: Option<u64>,
-    #[serde(default)]
-    pub max_disk_bytes: Option<u64>,
+    #[serde(default, rename = "max_users")]
+    pub users: Option<u64>,
+    #[serde(default, rename = "max_orgs")]
+    pub orgs: Option<u64>,
+    #[serde(default, rename = "max_clients")]
+    pub clients: Option<u64>,
+    #[serde(default, rename = "max_agents")]
+    pub agents: Option<u64>,
+    #[serde(default, rename = "max_sessions")]
+    pub sessions: Option<u64>,
+    #[serde(default, rename = "max_audit_rows")]
+    pub audit_rows: Option<u64>,
+    #[serde(default, rename = "max_disk_bytes")]
+    pub disk_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -2304,13 +2302,13 @@ impl RealmYamlConfig {
                 .quotas
                 .as_ref()
                 .map(|q| crate::identity::RealmQuotaConfig {
-                    max_users: q.max_users,
-                    max_orgs: q.max_orgs,
-                    max_clients: q.max_clients,
-                    max_agents: q.max_agents,
-                    max_sessions: q.max_sessions,
-                    max_audit_rows: q.max_audit_rows,
-                    max_disk_bytes: q.max_disk_bytes,
+                    max_users: q.users,
+                    max_orgs: q.orgs,
+                    max_clients: q.clients,
+                    max_agents: q.agents,
+                    max_sessions: q.sessions,
+                    max_audit_rows: q.audit_rows,
+                    max_disk_bytes: q.disk_bytes,
                 }),
             pre_token_webhook: None,
             approval_webhook: None,
@@ -2704,7 +2702,6 @@ pub struct ValidationIssue {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(clippy::struct_field_names)]
 pub struct Config {
     #[serde(default)]
     pub server: ServerConfig,

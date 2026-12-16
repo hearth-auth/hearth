@@ -126,11 +126,21 @@ impl StorageEngine for FaultStorage {
         while self.hold_increments.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(5));
         }
-        #[allow(deprecated)]
-        let inject_panic = self
-            .panic_increments
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-            .is_ok();
+        let mut owed = self.panic_increments.load(Ordering::SeqCst);
+        let inject_panic = loop {
+            if owed == 0 {
+                break false;
+            }
+            match self.panic_increments.compare_exchange_weak(
+                owed,
+                owed - 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break true,
+                Err(actual) => owed = actual,
+            }
+        };
         assert!(!inject_panic, "injected panic in increment_u64");
         if self.not_leader_increments.load(Ordering::SeqCst) {
             return Err(crate::cluster::engine::cluster_to_storage_err(
@@ -903,14 +913,11 @@ fn a_bump_refused_as_not_leader_is_dropped_not_retried() {
         attempts,
         "a dropped bump must not be retried"
     );
-    #[allow(clippy::float_cmp)]
-    {
-        assert_eq!(
-            crate::metrics::metrics().control_epoch_bumps_owed.get(),
-            0.0,
-            "the owed gauge must not keep counting a dropped bump"
-        );
-    }
+    assert_eq!(
+        crate::metrics::metrics().control_epoch_bumps_owed.get(),
+        0,
+        "the owed gauge must not keep counting a dropped bump"
+    );
 }
 
 #[test]
@@ -1066,19 +1073,16 @@ fn the_owed_gauge_sums_every_engine_and_forgets_a_dropped_one() {
     suspend(&b, &realm_b);
     let owed = a.control.owed_bumps() + b.control.owed_bumps();
     assert!(owed >= 2, "precondition: both engines owe");
-    #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
-    {
-        assert_eq!(
-            owed_gauge(),
-            owed as f64,
-            "the gauge is the sum over engines"
-        );
-        let b_owed = b.control.owed_bumps();
-        drop(b);
-        assert_eq!(
-            owed_gauge(),
-            (owed - b_owed) as f64,
-            "a dropped engine's owed bumps leave the gauge"
-        );
-    }
+    assert_eq!(
+        owed_gauge(),
+        crate::metrics::gauge_value(owed),
+        "the gauge is the sum over engines"
+    );
+    let b_owed = b.control.owed_bumps();
+    drop(b);
+    assert_eq!(
+        owed_gauge(),
+        crate::metrics::gauge_value(owed - b_owed),
+        "a dropped engine's owed bumps leave the gauge"
+    );
 }

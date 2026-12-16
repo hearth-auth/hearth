@@ -36,7 +36,6 @@ pub async fn run_saturate(
         params.run_time,
     );
     if connections > token_count {
-        #[allow(clippy::cast_precision_loss)]
         let reuse = connections as f64 / token_count.max(1) as f64;
         println!(
             "  note: {connections} connections × {token_count} tokens \
@@ -117,7 +116,6 @@ pub async fn run_saturate(
 
     let total_req = total_requests.load(Ordering::Relaxed);
     let total_err = total_errors.load(Ordering::Relaxed);
-    #[allow(clippy::cast_precision_loss)]
     let achieved_rps = total_req as f64 / elapsed.as_secs_f64().max(0.001);
 
     let percentiles = latency::snapshot_percentiles();
@@ -306,7 +304,6 @@ fn cpu_pct(before: Option<u64>, after: Option<u64>, elapsed: Duration) -> Option
     if elapsed_secs <= 0.0 || num_cpus <= 0.0 {
         return None;
     }
-    #[allow(clippy::cast_precision_loss)]
     let cpu_secs = delta as f64 / 100.0;
     Some((cpu_secs / (elapsed_secs * num_cpus)) * 100.0)
 }

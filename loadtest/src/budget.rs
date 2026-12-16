@@ -72,10 +72,7 @@ pub fn failure_rate(failures: usize, requests: usize) -> f64 {
     if requests == 0 {
         0.0
     } else {
-        #[allow(clippy::cast_precision_loss)]
-        {
-            failures as f64 / requests as f64
-        }
+        failures as f64 / requests as f64
     }
 }
 

@@ -44,7 +44,6 @@ impl DPopKey {
     }
 }
 
-#[allow(clippy::similar_names)]
 fn make_proof(key: &DPopKey, htu: &str, access_token: &str, jti: &str) -> String {
     let header = serde_json::json!({
         "alg": "ES256",

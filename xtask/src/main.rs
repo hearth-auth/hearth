@@ -102,8 +102,9 @@ Counted: every tracked .rs file under src/, physical lines.";
 
 const ALLOW_GUIDANCE: &str = "Hearth code fixes what a lint reports; it does not silence the lint
 (https://github.com/hearth-auth/hearth/issues/1017). Each #[allow(...)], #[expect(...)] and
-allow(...) inside #[cfg_attr(...)] counts once per lint it names, in every tracked .rs file except
-@generated ones.
+allow(...) inside #[cfg_attr(...)] counts once per lint it names, in every tracked .rs file.
+Not counted: @generated files, and a file or mod whose only items are include!(\"...generated/...\")
+calls, because Hearth does not write that code.
 structure/allows.baseline lists the allows that were in the tree when the check came in: one line
 per file and lint, with its count as the ceiling. A file may not go over a ceiling, and may not add
 an allow for a lint it has no line for. When you fix allows, lower the ceiling to the new count,

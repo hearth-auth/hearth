@@ -183,6 +183,8 @@ impl KeyHashes {
 }
 
 type ParsedV2 = (Vec<(CompositeKey, MemtableValue)>, Option<BloomFilter>);
+type KeyRange = (CompositeKey, CompositeKey);
+type ParsedV3Footer = (Vec<BlockIndexEntry>, Option<KeyRange>, Option<BloomFilter>);
 
 fn staging_path_for(path: &Path) -> std::path::PathBuf {
     let mut name = path
@@ -1475,7 +1477,7 @@ pub(crate) struct SstReader {
     entry_count: u32,
     sst_number: u64,
     bloom_filter: Option<BloomFilter>,
-    key_range: Option<(CompositeKey, CompositeKey)>,
+    key_range: Option<KeyRange>,
     resident_bytes: usize,
 }
 
@@ -1657,7 +1659,7 @@ impl SstReader {
         backing: FileBacking,
         blocks_end: usize,
         partitions: Vec<Partition>,
-        key_range: Option<(CompositeKey, CompositeKey)>,
+        key_range: Option<KeyRange>,
         entry_count: u32,
         sst_number: u64,
         dek: &DataEncryptionKey,
@@ -1762,10 +1764,7 @@ impl SstReader {
         ))
     }
 
-    #[allow(clippy::type_complexity)]
-    fn parse_v4_footer(
-        data: &[u8],
-    ) -> Result<(Vec<Partition>, Option<(CompositeKey, CompositeKey)>), StorageError> {
+    fn parse_v4_footer(data: &[u8]) -> Result<(Vec<Partition>, Option<KeyRange>), StorageError> {
         let trunc = || StorageError::InvalidSstFormat {
             reason: "v4: truncated footer".to_string(),
         };
@@ -1803,17 +1802,7 @@ impl SstReader {
         Ok((partitions, key_range))
     }
 
-    #[allow(clippy::type_complexity)]
-    fn parse_v3_footer(
-        data: &[u8],
-    ) -> Result<
-        (
-            Vec<BlockIndexEntry>,
-            Option<(CompositeKey, CompositeKey)>,
-            Option<BloomFilter>,
-        ),
-        StorageError,
-    > {
+    fn parse_v3_footer(data: &[u8]) -> Result<ParsedV3Footer, StorageError> {
         let trunc = || StorageError::InvalidSstFormat {
             reason: "v3: truncated footer".to_string(),
         };

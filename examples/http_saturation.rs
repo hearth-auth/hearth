@@ -1,8 +1,4 @@
-#![allow(
-    clippy::cast_precision_loss,
-    clippy::too_many_lines,
-    clippy::similar_names
-)]
+#![allow(clippy::too_many_lines)]
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
@@ -453,7 +449,8 @@ fn percentile(sorted: &[u64], p: f64) -> u64 {
     if sorted.is_empty() {
         return 0;
     }
-    let rank = (p / 100.0 * (sorted.len() as f64 - 1.0)).round() as usize;
+    let last = u32::try_from(sorted.len() - 1).expect("samples per rung fit u32");
+    let rank = (p / 100.0 * f64::from(last)).round() as usize;
     sorted[rank.min(sorted.len() - 1)]
 }
 
@@ -551,7 +548,7 @@ fn classify(
 
 #[derive(Serialize)]
 struct RungResult {
-    offered_rate: u64,
+    offered_rate: u32,
     achieved_rate: f64,
     completed: u64,
     non_2xx: u64,
@@ -570,7 +567,7 @@ struct RungResult {
 fn detect_knee(rungs: &[RungResult]) -> Option<usize> {
     let mut knee = None;
     for (i, r) in rungs.iter().enumerate() {
-        let kept_up = r.achieved_rate >= r.offered_rate as f64 * KEEPUP_FRACTION;
+        let kept_up = r.achieved_rate >= f64::from(r.offered_rate) * KEEPUP_FRACTION;
         if r.attribution.grade == "ADMISSIBLE" && kept_up {
             knee = Some(i);
         }
@@ -607,10 +604,8 @@ fn process_cpu_seconds() -> f64 {
     }
 }
 
-fn num_cpus() -> usize {
-    thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
+fn num_cpus() -> u32 {
+    thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX))
 }
 
 struct NetSnapshot {
@@ -956,7 +951,7 @@ fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
 fn run_rung(
     target: &Target,
     corpus: &Arc<Corpus>,
-    offered_rate: u64,
+    offered_rate: u32,
     warmup: Duration,
     hold: Duration,
     conns: usize,
@@ -1035,12 +1030,12 @@ fn run_rung(
 
     let start = Instant::now();
     let total_window = warmup + hold;
-    let interval = Duration::from_secs_f64(1.0 / offered_rate as f64);
+    let interval = Duration::from_secs(1) / offered_rate;
     let cpu_start = process_cpu_seconds();
     let mut cpu_measure_start = cpu_start;
     let mut measure_wall_start = start;
     let mut net_snapshot_start: Option<NetSnapshot> = None;
-    let mut i: u64 = 0;
+    let mut i: u32 = 0;
     let mut turned_on = false;
     loop {
         let now = Instant::now();
@@ -1055,7 +1050,7 @@ fn run_rung(
             net_snapshot_start = Some(NetSnapshot::capture(net_dev));
             turned_on = true;
         }
-        let target_time = start + interval.mul_f64(i as f64);
+        let target_time = start + interval * i;
         if now < target_time {
             thread::sleep((target_time - now).min(Duration::from_millis(2)));
             continue;
@@ -1070,7 +1065,7 @@ fn run_rung(
 
     let measure_wall = measure_wall_start.elapsed().as_secs_f64().max(1e-9);
     let cpu_used = (process_cpu_seconds() - cpu_measure_start).max(0.0);
-    let cores = num_cpus() as f64;
+    let cores = f64::from(num_cpus());
     let generator_cores_used = cpu_used / measure_wall;
     let generator_headroom = if generator_cores_used <= 0.0 {
         cores
@@ -1098,9 +1093,9 @@ fn run_rung(
         lat.extend_from_slice(&st.latencies_us);
     }
     lat.sort_unstable();
-    let achieved_rate = completed as f64 / measure_wall;
+    let achieved_rate = rung_count(completed) / measure_wall;
     let denom = (completed + connect_errors + transport_errors).max(1);
-    let error_rate = (non_2xx + connect_errors + transport_errors) as f64 / denom as f64;
+    let error_rate = rung_count(non_2xx + connect_errors + transport_errors) / rung_count(denom);
 
     let net_delta = match net_snapshot_start {
         Some(start_snap) => {
@@ -1112,9 +1107,9 @@ fn run_rung(
                 softnet_time_squeeze: end_snap
                     .softnet_time_squeeze
                     .saturating_sub(start_snap.softnet_time_squeeze),
-                rx_pps: end_snap.rx_packets.saturating_sub(start_snap.rx_packets) as f64
+                rx_pps: rung_count(end_snap.rx_packets.saturating_sub(start_snap.rx_packets))
                     / measure_wall,
-                tx_pps: end_snap.tx_packets.saturating_sub(start_snap.tx_packets) as f64
+                tx_pps: rung_count(end_snap.tx_packets.saturating_sub(start_snap.tx_packets))
                     / measure_wall,
                 time_wait: end_snap.time_wait,
                 port_range_size: read_ephemeral_port_range_size(),
@@ -1144,11 +1139,15 @@ fn run_rung(
         transport_errors,
         error_rate,
         max_backlog: backlog.max_seen.load(Ordering::Relaxed),
-        p50_ms: percentile(&lat, 50.0) as f64 / 1000.0,
-        p99_ms: percentile(&lat, 99.0) as f64 / 1000.0,
-        p999_ms: percentile(&lat, 99.9) as f64 / 1000.0,
+        p50_ms: Duration::from_micros(percentile(&lat, 50.0)).as_secs_f64() * 1e3,
+        p99_ms: Duration::from_micros(percentile(&lat, 99.0)).as_secs_f64() * 1e3,
+        p999_ms: Duration::from_micros(percentile(&lat, 99.9)).as_secs_f64() * 1e3,
         attribution,
     }
+}
+
+fn rung_count(n: u64) -> f64 {
+    f64::from(u32::try_from(n).expect("a rung counts fewer than 2^32 events"))
 }
 
 fn connect(authority: &str) -> Option<TcpStream> {
@@ -1171,12 +1170,12 @@ fn real_main() -> Result<(), String> {
     let mut target_url = env_or(&args, "--target", "HEARTH_SAT_TARGET", "");
     let seed_path = arg(&args, "--seed-handle").ok_or("--seed-handle <path> is required")?;
     let plane = Plane::parse(&arg(&args, "--plane").unwrap_or_else(|| "read".into()))?;
-    let rungs: Vec<u64> = arg(&args, "--rungs")
+    let rungs: Vec<u32> = arg(&args, "--rungs")
         .unwrap_or_else(|| "500,1000,2000,4000,8000".into())
         .split(',')
         .map(|s| {
             s.trim()
-                .parse::<u64>()
+                .parse::<u32>()
                 .map_err(|_| format!("bad rung {s:?}"))
         })
         .collect::<Result<_, _>>()?;
@@ -1634,7 +1633,7 @@ mod tests {
         assert!(a.failing_conditions.iter().any(|c| c == "rate_limited"));
     }
 
-    fn rung(offered: u64, achieved: f64, _grade: &str, err: f64) -> RungResult {
+    fn rung(offered: u32, achieved: f64, _grade: &str, err: f64) -> RungResult {
         RungResult {
             offered_rate: offered,
             achieved_rate: achieved,

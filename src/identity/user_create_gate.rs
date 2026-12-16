@@ -53,10 +53,9 @@ impl UserCreateGate {
     #[must_use]
     pub fn new(config: UserCreateGateConfig) -> Self {
         let permits = config.max_in_flight.max(1);
-        #[allow(clippy::cast_precision_loss)]
         crate::metrics::metrics()
             .user_create_permits
-            .set(permits as f64);
+            .set(crate::metrics::gauge_value(permits));
         Self {
             semaphore: Arc::new(Semaphore::new(permits)),
             max_queue_wait: config.max_queue_wait,

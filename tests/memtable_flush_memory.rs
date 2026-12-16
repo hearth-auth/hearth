@@ -140,7 +140,6 @@ fn rss_anon_bytes() -> isize {
 }
 
 #[test]
-#[allow(clippy::cast_precision_loss)]
 fn a_memtable_flush_holds_no_copy_of_the_sst_in_memory() {
     let dir = tempfile::tempdir().expect("tempdir");
     let engine = open(&dir);
@@ -155,8 +154,8 @@ fn a_memtable_flush_holds_no_copy_of_the_sst_in_memory() {
     assert!(
         transient < flushed / 2,
         "the flush held {transient} bytes of extra heap for {flushed} flushed bytes \
-         ({:.2}x); a copy of the SST in memory is about 1x",
-        transient as f64 / flushed as f64
+         ({}%); a copy of the SST in memory is about 100%",
+        transient * 100 / flushed
     );
 }
 

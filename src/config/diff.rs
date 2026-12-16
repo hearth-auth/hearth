@@ -191,7 +191,6 @@ impl ConfigSnapshot {
     }
 }
 
-#[allow(clippy::many_single_char_names, clippy::similar_names)]
 pub(crate) fn format_unix_secs_as_rfc3339(secs: u64) -> String {
     let days = secs / 86_400;
     let time_of_day = secs % 86_400;

@@ -133,15 +133,21 @@ fn percentile(sorted: &[Duration], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
     }
-    #[allow(clippy::cast_precision_loss)]
-    let i = (((sorted.len() - 1) as f64) * p).round() as usize;
+    let i = (step_count(sorted.len() - 1) * p).round() as usize;
     sorted[i].as_secs_f64() * 1000.0
 }
 
-#[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
+fn step_count<T: TryInto<u32>>(n: T) -> f64 {
+    n.try_into().map_or_else(
+        |_| panic!("a step counts fewer than 2^32 events"),
+        f64::from,
+    )
+}
+
+#[allow(clippy::too_many_lines)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let delay_us: u64 = env_or("FSYNC_DELAY_US", 0);
-    let rates: Vec<u64> = std::env::var("RATES")
+    let rates: Vec<u32> = std::env::var("RATES")
         .unwrap_or_else(|_| "300,600,900,1200,1500".to_string())
         .split(',')
         .filter_map(|r| r.trim().parse().ok())
@@ -242,7 +248,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let sampler = {
             let sampling_done = Arc::clone(&sampling_done);
             thread::spawn(move || {
-                let (mut sum, mut n, mut peak) = (0.0, 0u64, 0.0f64);
+                let (mut sum, mut n, mut peak) = (0.0, 0u32, 0.0f64);
                 while !sampling_done.load(Ordering::Relaxed) {
                     let v = metrics.storage_writes_in_flight.get();
                     sum += v;
@@ -250,7 +256,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     peak = peak.max(v);
                     thread::sleep(Duration::from_micros(250));
                 }
-                (sum / n.max(1) as f64, peak)
+                (sum / f64::from(n.max(1)), peak)
             })
         };
 
@@ -261,7 +267,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cpu_time(),
         );
         let start = Instant::now();
-        let interval = Duration::from_secs_f64(1.0 / rate as f64);
+        let interval = Duration::from_secs(1) / rate;
         let mut next = start;
         while next < start + step {
             let now = Instant::now();
@@ -283,9 +289,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let prof = inner.wal_commit_profile();
         let syncs = inner.wal_sync_count() - syncs0;
         let records = prof.entries - prof0.entries;
-        let fsync_ms = (prof.fsync_ns - prof0.fsync_ns) as f64
-            / 1e6
-            / (prof.batches - prof0.batches).max(1) as f64;
+        let fsync_ms = Duration::from_nanos(prof.fsync_ns - prof0.fsync_ns).as_secs_f64() * 1e3
+            / step_count((prof.batches - prof0.batches).max(1));
         let shed = metrics.storage_writes_shed_total.get() - shed0;
         let cpu = cpu_time().saturating_sub(cpu0).as_secs_f64() / elapsed * 100.0;
 
@@ -301,21 +306,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         ok.sort();
-        let total = outcomes.len().max(1) as f64;
-        let records_s = records as f64 / elapsed;
+        let total = step_count(outcomes.len().max(1));
+        let records_s = step_count(records) / elapsed;
         println!(
             "{:>7} {:>8.1} {:>7.2} {:>7} {:>7} {:>7} {:>8.1} {:>10.1} {:>8.2} {:>9.0} {:>7.1} {:>7.1} {:>7.0} {:>10.0} {:>8.2} {:>6.0}",
             rate,
-            ok.len() as f64 / elapsed,
-            (retry + invalid + other) as f64 / total * 100.0,
+            step_count(ok.len()) / elapsed,
+            step_count(retry + invalid + other) / total * 100.0,
             retry,
             invalid,
             other,
             percentile(&ok, 0.50),
             percentile(&ok, 0.99),
-            records as f64 / total,
-            syncs as f64 / elapsed,
-            records as f64 / syncs.max(1) as f64,
+            step_count(records) / total,
+            step_count(syncs) / elapsed,
+            step_count(records) / step_count(syncs.max(1)),
             mean_in_flight,
             peak_in_flight,
             shed,

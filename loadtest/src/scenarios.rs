@@ -23,29 +23,28 @@ pub struct LoadContext {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-#[allow(clippy::enum_variant_names)]
-pub enum ContextError {
-    NoRealms,
-    NoLiveTokens,
-    NoUsers,
-    NoAdminToken,
-    NoConfidentialClient,
+pub enum MissingSeed {
+    Realms,
+    LiveTokens,
+    Users,
+    AdminToken,
+    ConfidentialClient,
 }
 
-impl std::fmt::Display for ContextError {
+impl std::fmt::Display for MissingSeed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoRealms => write!(f, "seed handle has no realms; run the seed step first"),
-            Self::NoLiveTokens => write!(
+            Self::Realms => write!(f, "seed handle has no realms; run the seed step first"),
+            Self::LiveTokens => write!(
                 f,
                 "seed handle has no live (non-revoked) tokens; increase --sessions-frac when seeding"
             ),
-            Self::NoUsers => write!(f, "seed handle has no seeded users; increase --users-per-realm"),
-            Self::NoAdminToken => write!(
+            Self::Users => write!(f, "seed handle has no seeded users; increase --users-per-realm"),
+            Self::AdminToken => write!(
                 f,
                 "seed handle has no admin token; re-run the seed step to regenerate the handle"
             ),
-            Self::NoConfidentialClient => write!(
+            Self::ConfidentialClient => write!(
                 f,
                 "seed handle has no confidential client (/introspect requires one); \
                  re-run the seed step to regenerate the handle"
@@ -54,11 +53,11 @@ impl std::fmt::Display for ContextError {
     }
 }
 
-impl std::error::Error for ContextError {}
+impl std::error::Error for MissingSeed {}
 
 impl LoadContext {
-    pub fn from_handle(handle: &SeedHandle) -> Result<Self, ContextError> {
-        let realm = handle.realms.first().ok_or(ContextError::NoRealms)?;
+    pub fn from_handle(handle: &SeedHandle) -> Result<Self, MissingSeed> {
+        let realm = handle.realms.first().ok_or(MissingSeed::Realms)?;
         let live_tokens: Vec<String> = realm
             .tokens
             .iter()
@@ -66,17 +65,17 @@ impl LoadContext {
             .map(|t| t.access_token.clone())
             .collect();
         if live_tokens.is_empty() {
-            return Err(ContextError::NoLiveTokens);
+            return Err(MissingSeed::LiveTokens);
         }
         let user_ids: Vec<String> = realm.users.iter().map(|u| u.id.clone()).collect();
         if user_ids.is_empty() {
-            return Err(ContextError::NoUsers);
+            return Err(MissingSeed::Users);
         }
         if handle.admin_token.is_empty() {
-            return Err(ContextError::NoAdminToken);
+            return Err(MissingSeed::AdminToken);
         }
         if realm.cc_client_id.is_empty() || realm.cc_client_secret.is_empty() {
-            return Err(ContextError::NoConfidentialClient);
+            return Err(MissingSeed::ConfidentialClient);
         }
         Ok(Self {
             realm_id: realm.realm_id.clone(),
@@ -688,7 +687,7 @@ mod tests {
         let h = handle_with(0, 3, 4);
         assert!(matches!(
             LoadContext::from_handle(&h),
-            Err(ContextError::NoLiveTokens)
+            Err(MissingSeed::LiveTokens)
         ));
     }
 
@@ -697,7 +696,7 @@ mod tests {
         let h = handle_with(2, 0, 0);
         assert!(matches!(
             LoadContext::from_handle(&h),
-            Err(ContextError::NoUsers)
+            Err(MissingSeed::Users)
         ));
     }
 
@@ -707,7 +706,7 @@ mod tests {
         h.realms.clear();
         assert!(matches!(
             LoadContext::from_handle(&h),
-            Err(ContextError::NoRealms)
+            Err(MissingSeed::Realms)
         ));
     }
 
@@ -717,7 +716,7 @@ mod tests {
         h.admin_token = String::new();
         assert!(matches!(
             LoadContext::from_handle(&h),
-            Err(ContextError::NoAdminToken)
+            Err(MissingSeed::AdminToken)
         ));
     }
 
@@ -728,7 +727,7 @@ mod tests {
         h.realms[0].cc_client_secret.clear();
         assert!(matches!(
             LoadContext::from_handle(&h),
-            Err(ContextError::NoConfidentialClient)
+            Err(MissingSeed::ConfidentialClient)
         ));
     }
 

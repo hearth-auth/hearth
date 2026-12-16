@@ -92,8 +92,8 @@ impl Collector for BackupStatusCollector {
 
     fn collect(&self) -> Vec<MetricFamily> {
         for source in BackupSource::ALL {
-            #[allow(clippy::cast_precision_loss)]
-            let secs = last_success(&self.data_dir, source).map_or(0.0, |s| s as f64);
+            let secs = last_success(&self.data_dir, source)
+                .map_or(0.0, |s| std::time::Duration::from_secs(s).as_secs_f64());
             self.last_success
                 .with_label_values(&[source.as_str()])
                 .set(secs);

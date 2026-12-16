@@ -60,20 +60,18 @@ impl KdfGate {
     #[must_use]
     pub fn new(config: KdfGateConfig) -> Self {
         let gate = Self::build(config, Pool::Shared);
-        #[allow(clippy::cast_precision_loss)]
         crate::metrics::metrics()
             .kdf_permits
-            .set(gate.permits as f64);
+            .set(crate::metrics::gauge_value(gate.permits));
         gate
     }
 
     #[must_use]
     pub fn new_admin(config: KdfGateConfig) -> Self {
         let gate = Self::build(config, Pool::Admin);
-        #[allow(clippy::cast_precision_loss)]
         crate::metrics::metrics()
             .kdf_admin_permits
-            .set(gate.permits as f64);
+            .set(crate::metrics::gauge_value(gate.permits));
         gate
     }
 
@@ -437,7 +435,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::float_cmp)]
     fn a_panicking_inline_op_releases_its_permit_and_gauge() {
         let gate = KdfGate::new_admin(KdfGateConfig {
             max_in_flight: 1,
@@ -458,7 +455,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[allow(clippy::float_cmp)]
     async fn a_cancelled_run_holds_its_permit_until_the_op_ends() {
         let gate = std::sync::Arc::new(KdfGate::new_admin(KdfGateConfig {
             max_in_flight: 1,
@@ -572,7 +568,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    #[allow(clippy::float_cmp)]
     async fn admin_shed_increments_admin_counter_not_shared() {
         let metrics = crate::metrics::metrics();
         let shared_before = metrics.kdf_shed_total.get();

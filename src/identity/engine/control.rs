@@ -803,17 +803,15 @@ pub(super) fn revoked_jti_cache_key(realm: &RealmId, jti: &str) -> String {
 }
 
 fn owed_gauge_add(n: u64) {
-    #[allow(clippy::cast_precision_loss)]
     crate::metrics::metrics()
         .control_epoch_bumps_owed
-        .add(n as f64);
+        .add(crate::metrics::gauge_value(n));
 }
 
 fn owed_gauge_sub(n: u64) {
-    #[allow(clippy::cast_precision_loss)]
     crate::metrics::metrics()
         .control_epoch_bumps_owed
-        .sub(n as f64);
+        .sub(crate::metrics::gauge_value(n));
 }
 
 impl Drop for ControlPlane {

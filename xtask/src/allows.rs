@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use syn::punctuated::Punctuated;
-use syn::visit::Visit;
-use syn::{Attribute, Meta, Token};
+use syn::visit::{self, Visit};
+use syn::{Attribute, Item, ItemMod, LitStr, Meta, Token};
 
 use crate::comments::generated;
 
@@ -22,6 +22,9 @@ pub fn find(source: &str) -> Result<Vec<Allow>, String> {
         let start = error.span().start();
         format!("{}:{}: {error}", start.line, start.column + 1)
     })?;
+    if includes_only_generated_code(&file.items) {
+        return Ok(Vec::new());
+    }
     let mut finder = Finder { allows: Vec::new() };
     finder.visit_file(&file);
     Ok(finder.allows)
@@ -32,6 +35,16 @@ struct Finder {
 }
 
 impl<'ast> Visit<'ast> for Finder {
+    fn visit_item_mod(&mut self, module: &'ast ItemMod) {
+        let generated = module
+            .content
+            .as_ref()
+            .is_some_and(|(_, items)| includes_only_generated_code(items));
+        if !generated {
+            visit::visit_item_mod(self, module);
+        }
+    }
+
     fn visit_attribute(&mut self, attribute: &'ast Attribute) {
         let line = attribute.pound_token.spans[0].start().line;
         let mut lints = Vec::new();
@@ -39,6 +52,20 @@ impl<'ast> Visit<'ast> for Finder {
         self.allows
             .extend(lints.into_iter().map(|lint| Allow { line, lint }));
     }
+}
+
+fn includes_only_generated_code(items: &[Item]) -> bool {
+    !items.is_empty()
+        && items.iter().all(|item| {
+            let Item::Macro(item) = item else {
+                return false;
+            };
+            item.mac.path.is_ident("include")
+                && item
+                    .mac
+                    .parse_body::<LitStr>()
+                    .is_ok_and(|path| path.value().contains("generated/"))
+        })
 }
 
 fn suppressed(meta: &Meta, lints: &mut Vec<String>) {
@@ -275,6 +302,27 @@ mod tests {
     fn ignores_other_attributes_and_text_in_strings() {
         let source = "#[derive(Debug)]\n#[deny(clippy::unwrap_used)]\nstruct A;\nconst B: &str = \"#[allow(dead_code)]\";\n";
         assert_eq!(found(source), Vec::<(usize, String)>::new());
+    }
+
+    #[test]
+    fn skips_a_file_that_only_includes_generated_code() {
+        let source = "#![allow(clippy::pedantic)]\n\ninclude!(\"generated/a.rs\");\n";
+        assert_eq!(found(source), Vec::<(usize, String)>::new());
+    }
+
+    #[test]
+    fn skips_a_module_that_only_includes_generated_code() {
+        let source = "pub mod a {\n    #[allow(clippy::too_many_lines)]\n    pub mod v1 {\n        include!(\"generated/a.rs\");\n        include!(\"generated/a.serde.rs\");\n    }\n}\n#[allow(dead_code)]\nfn b() {}\n";
+        assert_eq!(found(source), vec![(8, "dead_code".to_owned())]);
+    }
+
+    #[test]
+    fn counts_a_module_that_includes_generated_code_and_has_its_own_items() {
+        let source = "#[allow(clippy::too_many_lines)]\nmod v1 {\n    include!(\"generated/a.rs\");\n    fn b() {}\n}\n";
+        assert_eq!(
+            found(source),
+            vec![(1, "clippy::too_many_lines".to_owned())]
+        );
     }
 
     #[test]

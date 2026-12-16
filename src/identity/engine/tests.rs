@@ -2360,7 +2360,6 @@ fn delete_user_cascades_credential() {
 }
 
 #[test]
-#[allow(clippy::cast_precision_loss)]
 fn verify_nonexistent_user_takes_comparable_time() {
     let (_dir, engine, _clock) = setup_engine();
     let realm = create_test_realm(&engine);
@@ -2381,10 +2380,11 @@ fn verify_nonexistent_user_takes_comparable_time() {
     let _ = engine.verify_password(&realm, &UserId::generate(), &fake);
     let fake_time = start_fake.elapsed();
 
+    let tick = std::time::Duration::from_nanos(1);
     let ratio = if real_time > fake_time {
-        real_time.as_nanos() as f64 / fake_time.as_nanos().max(1) as f64
+        real_time.div_duration_f64(fake_time.max(tick))
     } else {
-        fake_time.as_nanos() as f64 / real_time.as_nanos().max(1) as f64
+        fake_time.div_duration_f64(real_time.max(tick))
     };
 
     assert!(
@@ -3165,7 +3165,7 @@ mod proptests {
 
         #[test]
         fn session_create_revoke_maintains_count(
-            n_create in 1..8usize,
+            n_create in 1..8u32,
             n_revoke_ratio in 0.0..1.0_f64,
         ) {
             let (_dir, engine, _clock) = setup_engine();
@@ -3189,8 +3189,7 @@ mod proptests {
                 prop_assert!(s.is_some(), "created session should be valid");
             }
 
-            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-            let n_revoke = (n_create as f64 * n_revoke_ratio) as usize;
+            let n_revoke = (f64::from(n_create) * n_revoke_ratio) as usize;
             for id in &session_ids[..n_revoke] {
                 engine.revoke_session(&realm, id).expect("revoke");
             }
@@ -3202,7 +3201,7 @@ mod proptests {
 
             prop_assert_eq!(
                 active_count,
-                n_create - n_revoke,
+                session_ids.len() - n_revoke,
                 "active count should be creates minus revokes"
             );
         }

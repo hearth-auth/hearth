@@ -61,7 +61,6 @@ fn key(i: usize) -> Vec<u8> {
 }
 
 #[test]
-#[allow(clippy::cast_precision_loss)]
 fn the_block_cache_holds_no_more_heap_than_its_budget() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut config = StorageConfig::dev(dir.path().to_path_buf());
@@ -90,8 +89,8 @@ fn the_block_cache_holds_no_more_heap_than_its_budget() {
     let limit = (CACHE_BYTES + CACHE_BYTES / 10).cast_signed();
     assert!(
         held <= limit,
-        "a full {CACHE_BYTES}-byte block cache held {held} bytes of heap ({:.2}x its budget)",
-        held as f64 / CACHE_BYTES as f64
+        "a full {CACHE_BYTES}-byte block cache held {held} bytes of heap ({}% of its budget)",
+        held * 100 / CACHE_BYTES.cast_signed()
     );
     assert!(
         held > (CACHE_BYTES / 2).cast_signed(),

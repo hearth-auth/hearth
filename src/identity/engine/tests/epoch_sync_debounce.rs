@@ -228,14 +228,15 @@ fn a_control_asserted_on_another_node_binds_within_one_debounce_window() {
     );
 }
 
-#[allow(clippy::type_complexity)]
-fn two_realms_and_a_rotation_elsewhere() -> (
-    tempfile::TempDir,
-    EmbeddedIdentityEngine,
-    Arc<FakeClock>,
-    (RealmId, String),
-    (RealmId, String),
-) {
+struct TwoRealms {
+    dir: tempfile::TempDir,
+    validator: EmbeddedIdentityEngine,
+    clock: Arc<FakeClock>,
+    busy: (RealmId, String),
+    quiet: (RealmId, String),
+}
+
+fn two_realms_and_a_rotation_elsewhere() -> TwoRealms {
     let dir = tempfile::tempdir().expect("tempdir");
     let storage = Arc::new(
         EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf())).expect("open"),
@@ -257,12 +258,24 @@ fn two_realms_and_a_rotation_elsewhere() -> (
     other_node
         .rotate_realm_signing_key(&quiet.0, 0)
         .expect("rotate B's key on the other node");
-    (dir, validator, clock, busy, quiet)
+    TwoRealms {
+        dir,
+        validator,
+        clock,
+        busy,
+        quiet,
+    }
 }
 
 #[test]
 fn a_busy_realm_does_not_starve_a_quiet_realms_key_epoch_reconciliation() {
-    let (_dir, validator, clock, busy, quiet) = two_realms_and_a_rotation_elsewhere();
+    let TwoRealms {
+        dir: _dir,
+        validator,
+        clock,
+        busy,
+        quiet,
+    } = two_realms_and_a_rotation_elsewhere();
 
     clock.advance(EPOCH_SYNC_INTERVAL_MICROS + 1);
     validator
@@ -283,7 +296,12 @@ fn a_busy_realm_does_not_starve_a_quiet_realms_key_epoch_reconciliation() {
 fn a_replicated_key_epoch_row_invalidates_the_realms_keys_at_once() {
     use crate::cluster::ReplicatedWriteObserver as _;
 
-    let (_dir, validator, _clock, _busy, quiet) = two_realms_and_a_rotation_elsewhere();
+    let TwoRealms {
+        dir: _dir,
+        validator,
+        quiet,
+        ..
+    } = two_realms_and_a_rotation_elsewhere();
     let sys_realm = keys::system_realm_id();
     let row = keys::encode_realm_key_epoch(&quiet.0);
     let value = validator

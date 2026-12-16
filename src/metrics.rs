@@ -3,7 +3,8 @@ use std::sync::OnceLock;
 use prometheus::core::{Collector, Desc};
 use prometheus::proto::MetricFamily;
 use prometheus::{
-    Counter, CounterVec, Gauge, GaugeVec, Histogram, HistogramOpts, HistogramVec, Opts, Registry,
+    Counter, CounterVec, Gauge, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntGauge,
+    IntGaugeVec, Opts, Registry,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,9 +111,9 @@ pub struct Metrics {
 
     pub storage_hot_tier_stale_fills_discarded_total: Counter,
 
-    pub storage_sst_files: Gauge,
+    pub storage_sst_files: IntGauge,
 
-    pub storage_sst_reader_bytes: Gauge,
+    pub storage_sst_reader_bytes: IntGauge,
 
     pub storage_wal_fsync_duration_seconds: Histogram,
 
@@ -122,27 +123,27 @@ pub struct Metrics {
 
     pub storage_compaction_last_success_timestamp_seconds: Gauge,
 
-    pub storage_memtable_entries: GaugeVec,
+    pub storage_memtable_entries: IntGaugeVec,
 
-    pub storage_memtable_bytes: GaugeVec,
+    pub storage_memtable_bytes: IntGaugeVec,
 
-    memtable_entries_by_state: [Gauge; 2],
+    memtable_entries_by_state: [IntGauge; 2],
 
-    memtable_bytes_by_state: [Gauge; 2],
+    memtable_bytes_by_state: [IntGauge; 2],
 
-    pub storage_hot_tier_entries: Gauge,
+    pub storage_hot_tier_entries: IntGauge,
 
-    pub storage_hot_tier_bytes: Gauge,
+    pub storage_hot_tier_bytes: IntGauge,
 
-    pub storage_block_cache_bytes: Gauge,
+    pub storage_block_cache_bytes: IntGauge,
 
     pub kdf_in_flight: Gauge,
 
     pub kdf_admin_in_flight: Gauge,
 
-    pub kdf_permits: Gauge,
+    pub kdf_permits: IntGauge,
 
-    pub kdf_admin_permits: Gauge,
+    pub kdf_admin_permits: IntGauge,
 
     pub kdf_queue_wait_seconds: Histogram,
 
@@ -154,7 +155,7 @@ pub struct Metrics {
 
     pub user_create_in_flight: Gauge,
 
-    pub user_create_permits: Gauge,
+    pub user_create_permits: IntGauge,
 
     pub user_create_queue_wait_seconds: Histogram,
 
@@ -162,12 +163,12 @@ pub struct Metrics {
 
     pub storage_writes_in_flight: Gauge,
 
-    pub storage_write_permits: Gauge,
+    pub storage_write_permits: IntGauge,
 
     pub storage_writes_shed_total: Counter,
 
     pub control_epoch_bump_failures_total: Counter,
-    pub control_epoch_bumps_owed: Gauge,
+    pub control_epoch_bumps_owed: IntGauge,
 
     pub cluster_forwarded_writes_total: CounterVec,
 }
@@ -482,7 +483,7 @@ impl Metrics {
             ))
             .expect("metric registration succeeds on a fresh registry");
 
-        let storage_sst_files = Gauge::new(
+        let storage_sst_files = IntGauge::new(
             "hearth_storage_sst_files",
             "Live SST file count backing the storage engine",
         )
@@ -491,7 +492,7 @@ impl Metrics {
             .register(Box::new(storage_sst_files.clone()))
             .expect("metric registration succeeds on a fresh registry");
 
-        let storage_sst_reader_bytes = Gauge::new(
+        let storage_sst_reader_bytes = IntGauge::new(
             "hearth_storage_sst_reader_bytes",
             "Heap held by the live SST readers: v4 partition lists, v3 block indexes and Bloom \
              filters, and key ranges",
@@ -557,7 +558,7 @@ impl Metrics {
             ))
             .expect("metric registration succeeds on a fresh registry");
 
-        let storage_memtable_entries = GaugeVec::new(
+        let storage_memtable_entries = IntGaugeVec::new(
             Opts::new(
                 "hearth_storage_memtable_entries",
                 "Entries held by the storage memtable (active map, or the map flushing to an SST)",
@@ -571,7 +572,7 @@ impl Metrics {
         let memtable_entries_by_state = MemtableStateLabel::ALL
             .map(|state| storage_memtable_entries.with_label_values(&[state.as_str()]));
 
-        let storage_memtable_bytes = GaugeVec::new(
+        let storage_memtable_bytes = IntGaugeVec::new(
             Opts::new(
                 "hearth_storage_memtable_bytes",
                 "Estimated bytes held by the storage memtable (active map, or the map flushing \
@@ -586,7 +587,7 @@ impl Metrics {
         let memtable_bytes_by_state = MemtableStateLabel::ALL
             .map(|state| storage_memtable_bytes.with_label_values(&[state.as_str()]));
 
-        let storage_hot_tier_entries = Gauge::new(
+        let storage_hot_tier_entries = IntGauge::new(
             "hearth_storage_hot_tier_entries",
             "Live hot-tier entry count",
         )
@@ -595,7 +596,7 @@ impl Metrics {
             .register(Box::new(storage_hot_tier_entries.clone()))
             .expect("metric registration succeeds on a fresh registry");
 
-        let storage_hot_tier_bytes = Gauge::new(
+        let storage_hot_tier_bytes = IntGauge::new(
             "hearth_storage_hot_tier_bytes",
             "Heap held by the hot tier's shard maps: tables plus cached keys and values",
         )
@@ -604,7 +605,7 @@ impl Metrics {
             .register(Box::new(storage_hot_tier_bytes.clone()))
             .expect("metric registration succeeds on a fresh registry");
 
-        let storage_block_cache_bytes = Gauge::new(
+        let storage_block_cache_bytes = IntGauge::new(
             "hearth_storage_block_cache_bytes",
             "Bytes the block cache charges against storage.block_cache_bytes",
         )
@@ -631,7 +632,7 @@ impl Metrics {
             .register(Box::new(kdf_admin_in_flight.clone()))
             .expect("metric registration succeeds on a fresh registry");
 
-        let kdf_permits = Gauge::new(
+        let kdf_permits = IntGauge::new(
             "hearth_kdf_permits",
             "Configured maximum concurrent Argon2id operations (permit count)",
         )
@@ -640,7 +641,7 @@ impl Metrics {
             .register(Box::new(kdf_permits.clone()))
             .expect("metric registration succeeds on a fresh registry");
 
-        let kdf_admin_permits = Gauge::new(
+        let kdf_admin_permits = IntGauge::new(
             "hearth_kdf_admin_permits",
             "Configured maximum concurrent Argon2id operations reserved for admin login",
         )
@@ -700,7 +701,7 @@ impl Metrics {
             .register(Box::new(user_create_in_flight.clone()))
             .expect("metric registration succeeds on a fresh registry");
 
-        let user_create_permits = Gauge::new(
+        let user_create_permits = IntGauge::new(
             "hearth_user_create_permits",
             "Configured maximum concurrent user creates (permit count)",
         )
@@ -739,7 +740,7 @@ impl Metrics {
             .register(Box::new(storage_writes_in_flight.clone()))
             .expect("metric registration succeeds on a fresh registry");
 
-        let storage_write_permits = Gauge::new(
+        let storage_write_permits = IntGauge::new(
             "hearth_storage_write_permits",
             "Configured maximum single-node storage writes in progress",
         )
@@ -767,7 +768,7 @@ impl Metrics {
             .register(Box::new(control_epoch_bump_failures_total.clone()))
             .expect("metric registration succeeds on a fresh registry");
 
-        let control_epoch_bumps_owed = Gauge::new(
+        let control_epoch_bumps_owed = IntGauge::new(
             "hearth_control_epoch_bumps_owed",
             "Controls whose control-epoch bump failed and is being retried; other nodes do \
              not enforce them until it succeeds",
@@ -868,23 +869,23 @@ impl Metrics {
         self.storage_get_hot_hit.inc();
     }
 
-    pub fn adjust_memtable_size(&self, state: MemtableStateLabel, entries: f64, bytes: f64) {
+    pub fn adjust_memtable_size(&self, state: MemtableStateLabel, entries: i64, bytes: i64) {
         let i = state.index();
-        if entries != 0.0 {
+        if entries != 0 {
             self.memtable_entries_by_state[i].add(entries);
         }
-        if bytes != 0.0 {
+        if bytes != 0 {
             self.memtable_bytes_by_state[i].add(bytes);
         }
     }
 
     #[must_use]
-    pub fn memtable_entries(&self, state: MemtableStateLabel) -> f64 {
+    pub fn memtable_entries(&self, state: MemtableStateLabel) -> i64 {
         self.memtable_entries_by_state[state.index()].get()
     }
 
     #[must_use]
-    pub fn memtable_bytes(&self, state: MemtableStateLabel) -> f64 {
+    pub fn memtable_bytes(&self, state: MemtableStateLabel) -> i64 {
         self.memtable_bytes_by_state[state.index()].get()
     }
 
@@ -892,14 +893,13 @@ impl Metrics {
         &self,
         outcome: &str,
         elapsed: std::time::Duration,
-        ssts_probed: u64,
+        ssts_probed: u32,
     ) {
         self.storage_get_total.with_label_values(&[outcome]).inc();
         self.storage_get_duration_seconds
             .with_label_values(&[outcome])
             .observe(elapsed.as_secs_f64());
-        #[allow(clippy::cast_precision_loss)]
-        self.storage_get_ssts_probed.observe(ssts_probed as f64);
+        self.storage_get_ssts_probed.observe(f64::from(ssts_probed));
     }
 
     pub fn mark_rate_limiters_disabled(&self, reason: &str) {
@@ -962,9 +962,12 @@ impl Metrics {
                 self.storage_compaction_duration_seconds
                     .with_label_values(&[kind.as_str()])
                     .observe(elapsed.as_secs_f64());
-                #[allow(clippy::cast_precision_loss)]
-                self.storage_compaction_last_success_timestamp_seconds
-                    .set(now.as_micros() as f64 / 1_000_000.0);
+                self.storage_compaction_last_success_timestamp_seconds.set(
+                    std::time::Duration::from_micros(
+                        u64::try_from(now.as_micros()).unwrap_or_default(),
+                    )
+                    .as_secs_f64(),
+                );
             }
             Err(()) => self
                 .storage_compactions_total
@@ -987,14 +990,14 @@ impl Metrics {
 
 struct DataDirSpaceCollector {
     data_dir: std::path::PathBuf,
-    available: Gauge,
-    total: Gauge,
+    available: IntGauge,
+    total: IntGauge,
 }
 
 impl DataDirSpaceCollector {
     fn new(data_dir: std::path::PathBuf) -> Self {
         let gauge =
-            |name: &str, help: &str| Gauge::new(name, help).expect("metric descriptor is valid");
+            |name: &str, help: &str| IntGauge::new(name, help).expect("metric descriptor is valid");
         Self {
             data_dir,
             available: gauge(
@@ -1024,11 +1027,8 @@ impl Collector for DataDirSpaceCollector {
         ) else {
             return Vec::new();
         };
-        #[allow(clippy::cast_precision_loss)]
-        {
-            self.available.set(available as f64);
-            self.total.set(total as f64);
-        }
+        self.available.set(gauge_value(available));
+        self.total.set(gauge_value(total));
         [&self.available, &self.total]
             .into_iter()
             .flat_map(Collector::collect)
@@ -1038,18 +1038,18 @@ impl Collector for DataDirSpaceCollector {
 
 struct AllocatorCollector {
     source: fn() -> Option<AllocatorStats>,
-    allocated: Gauge,
-    active: Gauge,
-    resident: Gauge,
-    metadata: Gauge,
-    retained: Gauge,
-    tcache: Gauge,
+    allocated: IntGauge,
+    active: IntGauge,
+    resident: IntGauge,
+    metadata: IntGauge,
+    retained: IntGauge,
+    tcache: IntGauge,
 }
 
 impl AllocatorCollector {
     fn new(source: fn() -> Option<AllocatorStats>) -> Self {
         let gauge =
-            |name: &str, help: &str| Gauge::new(name, help).expect("metric descriptor is valid");
+            |name: &str, help: &str| IntGauge::new(name, help).expect("metric descriptor is valid");
         Self {
             source,
             allocated: gauge(
@@ -1082,7 +1082,7 @@ impl AllocatorCollector {
         }
     }
 
-    fn gauges(&self) -> [&Gauge; 6] {
+    fn gauges(&self) -> [&IntGauge; 6] {
         [
             &self.allocated,
             &self.active,
@@ -1115,14 +1115,18 @@ impl Collector for AllocatorCollector {
             stats.tcache,
         ];
         for (gauge, bytes) in self.gauges().into_iter().zip(values) {
-            #[allow(clippy::cast_precision_loss)]
-            gauge.set(bytes as f64);
+            gauge.set(gauge_value(bytes));
         }
         self.gauges()
             .into_iter()
             .flat_map(Collector::collect)
             .collect()
     }
+}
+
+#[must_use]
+pub fn gauge_value<T: TryInto<i64>>(n: T) -> i64 {
+    n.try_into().unwrap_or(i64::MAX)
 }
 
 static INSTANCE: OnceLock<Metrics> = OnceLock::new();
@@ -1188,21 +1192,21 @@ mod tests {
             );
         }
 
-        metrics.adjust_memtable_size(MemtableStateLabel::Flushing, 3.0, 120.0);
-        metrics.adjust_memtable_size(MemtableStateLabel::Flushing, -1.0, -40.0);
+        metrics.adjust_memtable_size(MemtableStateLabel::Flushing, 3, 120);
+        metrics.adjust_memtable_size(MemtableStateLabel::Flushing, -1, -40);
         assert_eq!(
             (
                 metrics.memtable_entries(MemtableStateLabel::Flushing),
                 metrics.memtable_bytes(MemtableStateLabel::Flushing),
             ),
-            (2.0, 80.0)
+            (2, 80)
         );
         assert_eq!(
             (
                 metrics.memtable_entries(MemtableStateLabel::Active),
                 metrics.memtable_bytes(MemtableStateLabel::Active),
             ),
-            (0.0, 0.0)
+            (0, 0)
         );
     }
 

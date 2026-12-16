@@ -112,12 +112,18 @@ impl ReadGate {
 
     pub(crate) fn record_quorum_ack_at(&self, at_ms: u64) {
         let at_ms = at_ms.min(DEADLINE);
-        #[allow(deprecated)]
-        let _ = self
-            .quorum_ack_ms
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                (current == NO_ACK || at_ms > current).then_some(at_ms)
-            });
+        let mut current = self.quorum_ack_ms.load(Ordering::Acquire);
+        while current == NO_ACK || at_ms > current {
+            match self.quorum_ack_ms.compare_exchange_weak(
+                current,
+                at_ms,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(actual) => current = actual,
+            }
+        }
     }
 
     pub(crate) fn clear_quorum_ack(&self) {
@@ -157,13 +163,18 @@ impl ReadGate {
 
     pub(crate) fn record_contact_at(&self, at_ms: u64) {
         let deadline_ms = at_ms.saturating_add(self.threshold_ms).min(DEADLINE);
-        #[allow(deprecated)]
-        let _ = self
-            .word
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
-                (word & INSTALL_HOLD == 0 && deadline_ms > word & DEADLINE)
-                    .then_some((word & !DEADLINE) | deadline_ms)
-            });
+        let mut word = self.word.load(Ordering::Acquire);
+        while word & INSTALL_HOLD == 0 && deadline_ms > word & DEADLINE {
+            match self.word.compare_exchange_weak(
+                word,
+                (word & !DEADLINE) | deadline_ms,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(actual) => word = actual,
+            }
+        }
     }
 
     #[cfg(test)]

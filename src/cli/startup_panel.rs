@@ -155,14 +155,14 @@ pub(crate) fn collect_storage_stats(data_dir: &std::path::Path) -> (Option<u64>,
     (wal_size, sst_count, total_bytes)
 }
 
-#[allow(clippy::cast_precision_loss)]
-// INVARIANT: precision loss is acceptable here — this function formats byte sizes
-// for human-readable display (e.g. "1.2 GB"). Sub-MB precision is irrelevant.
 fn fmt_bytes(bytes: u64) -> String {
+    let tenths = |unit: u128| (u128::from(bytes) * 10 + unit / 2) / unit;
     if bytes >= 1_073_741_824 {
-        format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
+        let t = tenths(1_073_741_824);
+        format!("{}.{} GB", t / 10, t % 10)
     } else if bytes >= 1_048_576 {
-        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+        let t = tenths(1_048_576);
+        format!("{}.{} MB", t / 10, t % 10)
     } else {
         format!("{} KB", bytes / 1024)
     }
