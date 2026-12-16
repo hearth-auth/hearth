@@ -240,6 +240,6 @@ find = '''
 replace = '''
                 PreTokenWebhookErrorPolicy::FailClosed => {
                     let _ = e;
-                    Ok(BTreeMap::new())
+                    Ok(CustomClaims::new())
                 }
 '''
