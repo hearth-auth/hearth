@@ -6,8 +6,8 @@ examples/refresh_write_path.rs clippy::too_many_lines 1
 examples/saturation_throughput.rs clippy::too_many_lines 1
 examples/support/hostenv.rs dead_code 1
 src/audit/types.rs clippy::too_many_lines 1
-src/backup/import.rs clippy::too_many_lines 1
-src/cluster/state_machine.rs clippy::too_many_lines 1
+src/backup/import/tests/large_members.rs clippy::too_many_lines 1
+src/cluster/state_machine/tests.rs clippy::too_many_lines 1
 src/config/security_keys.rs dead_code 1
 src/core/time.rs clippy::disallowed_methods 1
 src/identity/credentials.rs dead_code 2
