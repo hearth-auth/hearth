@@ -1,8 +1,13 @@
 use super::*;
-use crate::core::{FakeClock, Timestamp};
-use crate::rbac::resolve::ScopeLookup;
-use crate::rbac::types::CycleKind;
-use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageError};
+use crate::core::{FakeClock, OrganizationId, RealmId, Timestamp, UserId};
+use crate::rbac::error::RbacError;
+use crate::rbac::prelude::*;
+use crate::rbac::resolve::{Resolver, ScopeLookup};
+use crate::rbac::types::{
+    AssignRoleRequest, CreateGroupRequest, CreateRoleRequest, CycleKind, GroupMember, Permission,
+    RoleId, RoleSubject, Scope, Subject, UpdateRoleRequest, UserPermissionGrant,
+};
+use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine, StorageError};
 
 fn mk_engine() -> (EmbeddedRbacEngine, RealmId) {
     let tmp = tempfile::tempdir().expect("tmp");
@@ -509,7 +514,7 @@ fn create_and_get_role_roundtrip() {
             },
         )
         .expect("create");
-    let fetched = RbacEngine::get_role(&engine, &realm, &role.id)
+    let fetched = RoleEngine::get_role(&engine, &realm, &role.id)
         .expect("get")
         .expect("some");
     assert_eq!(fetched.id, role.id);
@@ -923,11 +928,11 @@ fn delete_role_removes_name_index() {
             },
         )
         .expect("r");
-    RbacEngine::delete_role(&engine, &realm, &r.id, false).expect("delete");
-    assert!(RbacEngine::get_role(&engine, &realm, &r.id)
+    RoleEngine::delete_role(&engine, &realm, &r.id, false).expect("delete");
+    assert!(RoleEngine::get_role(&engine, &realm, &r.id)
         .expect("get")
         .is_none());
-    assert!(RbacEngine::get_role_by_name(&engine, &realm, "tmp")
+    assert!(RoleEngine::get_role_by_name(&engine, &realm, "tmp")
         .expect("get by name")
         .is_none());
 }

@@ -9,7 +9,7 @@ use hearth::identity::{
     ClientCredentialsRequest, CreateRealmRequest, EmbeddedIdentityEngine, IdentityConfig,
     RegisterClientRequest, TokenIntrospectionRequest,
 };
-use hearth::rbac::{EmbeddedRbacEngine, RbacEngine, ScopeSpec};
+use hearth::rbac::{prelude::*, EmbeddedRbacEngine, ScopeSpec};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 fn setup_oauth() -> (

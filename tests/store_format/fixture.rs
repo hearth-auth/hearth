@@ -11,7 +11,7 @@ use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
     EmbeddedIdentityEngine, IdentityConfig, SessionContext,
 };
-use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Subject, SvBumper};
+use hearth::rbac::{prelude::*, AssignRoleRequest, EmbeddedRbacEngine, Scope, Subject, SvBumper};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use serde::{Deserialize, Serialize};
 

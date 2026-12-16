@@ -3048,7 +3048,7 @@ mod writes_during_an_export {
         CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
         IdentityConfig, IdentityEngine,
     };
-    use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
+    use hearth::rbac::{prelude::*, EmbeddedRbacEngine};
     use hearth::storage::{
         EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine, StorageError,
     };

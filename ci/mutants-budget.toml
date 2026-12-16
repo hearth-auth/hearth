@@ -128,9 +128,17 @@ files = [
     "src/rbac/resolve.rs",
     "src/rbac/resolution_cache.rs",
     "src/rbac/engine.rs",
+    "src/rbac/engine/assignments.rs",
+    "src/rbac/engine/groups.rs",
+    "src/rbac/engine/lifecycle.rs",
     "src/rbac/engine/lookups.rs",
+    "src/rbac/engine/records.rs",
+    "src/rbac/engine/replication.rs",
+    "src/rbac/engine/resolution.rs",
     "src/rbac/engine/resolver.rs",
+    "src/rbac/engine/roles.rs",
     "src/rbac/engine/staging.rs",
+    "src/rbac/engine/user_grants.rs",
 ]
 tests = [
     "rbac_engine",
