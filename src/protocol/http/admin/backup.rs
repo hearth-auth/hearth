@@ -32,7 +32,6 @@ pub(super) struct BackupRestoreParams {
     dry_run: bool,
 }
 
-#[allow(clippy::too_many_lines)]
 pub(super) async fn admin_backup_create(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -150,7 +149,6 @@ fn restore_refusal_status(kind: crate::backup::RestoreRefusalKind) -> StatusCode
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub(super) async fn admin_backup_restore(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -197,48 +195,10 @@ pub(super) async fn admin_backup_restore(
         }
     };
 
-    let mut file_found = false;
-    'fields: while let Ok(Some(field)) = multipart.next_field().await {
-        if field.name().unwrap_or("") != "file" {
-            continue;
-        }
-        file_found = true;
-
-        use tokio::io::AsyncWriteExt as _;
-
-        let mut field = field;
-        loop {
-            match field.chunk().await {
-                Ok(Some(chunk)) => {
-                    if let Err(e) = async_tmp.write_all(&chunk).await {
-                        return (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(serde_json::json!({"error": format!("write tempfile: {e}")})),
-                        )
-                            .into_response();
-                    }
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({"error": format!("read upload: {e}")})),
-                    )
-                        .into_response();
-                }
-            }
-        }
-
-        if let Err(e) = async_tmp.flush().await {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": format!("flush tempfile: {e}")})),
-            )
-                .into_response();
-        }
-
-        break 'fields;
-    }
+    let file_found = match spool_restore_upload(&mut multipart, &mut async_tmp).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
 
     if !file_found {
         return (
@@ -276,7 +236,67 @@ pub(super) async fn admin_backup_restore(
         })
         .await;
 
-    let outcome = match &result {
+    record_restore_audit(&state, &auth, audit_metadata, &result);
+    restore_response(result, dry_run)
+}
+
+async fn spool_restore_upload(
+    multipart: &mut axum::extract::Multipart,
+    async_tmp: &mut tokio::fs::File,
+) -> Result<bool, axum::response::Response> {
+    let mut file_found = false;
+    'fields: while let Ok(Some(field)) = multipart.next_field().await {
+        if field.name().unwrap_or("") != "file" {
+            continue;
+        }
+        file_found = true;
+
+        use tokio::io::AsyncWriteExt as _;
+
+        let mut field = field;
+        loop {
+            match field.chunk().await {
+                Ok(Some(chunk)) => {
+                    if let Err(e) = async_tmp.write_all(&chunk).await {
+                        return Err((
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({"error": format!("write tempfile: {e}")})),
+                        )
+                            .into_response());
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({"error": format!("read upload: {e}")})),
+                    )
+                        .into_response());
+                }
+            }
+        }
+
+        if let Err(e) = async_tmp.flush().await {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": format!("flush tempfile: {e}")})),
+            )
+                .into_response());
+        }
+
+        break 'fields;
+    }
+
+    Ok(file_found)
+}
+
+fn record_restore_audit(
+    state: &AppState,
+    auth: &super::super::AdminAuth,
+    audit_metadata: serde_json::Value,
+    result: &RestoreResult,
+) {
+    let outcome = match result {
         Ok(_) => Some("completed"),
         Err(crate::backup::RestoreRefusal {
             attempted: true, ..
@@ -298,7 +318,14 @@ pub(super) async fn admin_backup_restore(
             },
         );
     }
+}
 
+type RestoreResult = Result<
+    std::collections::HashMap<String, crate::backup::ImportReport>,
+    crate::backup::RestoreRefusal,
+>;
+
+fn restore_response(result: RestoreResult, dry_run: bool) -> axum::response::Response {
     match result {
         Err(crate::backup::RestoreRefusal {
             kind,
@@ -320,58 +347,63 @@ pub(super) async fn admin_backup_restore(
             Json(serde_json::json!({"error": message})),
         )
             .into_response(),
-        Ok(reports) => {
-            let mut realms_restored = 0u64;
-            let mut counts = serde_json::Map::new();
-            let mut errors: Vec<serde_json::Value> = Vec::new();
+        Ok(reports) => restore_report_response(&reports, dry_run),
+    }
+}
 
-            for (slug, report) in &reports {
-                if report.realms.created > 0 || report.realms.overwritten > 0 {
-                    realms_restored += 1;
-                }
-                counts.insert(
-                    slug.clone(),
-                    serde_json::json!({
-                        "users": {
-                            "created": report.users.created,
-                            "skipped": report.users.skipped,
-                            "overwritten": report.users.overwritten,
-                            "errored": report.users.errored,
-                        },
-                        "mfa_factors": {
-                            "created": report.mfa_factors.created,
-                            "skipped": report.mfa_factors.skipped,
-                            "overwritten": report.mfa_factors.overwritten,
-                            "errored": report.mfa_factors.errored,
-                        },
-                        "clients": {
-                            "created": report.clients.created,
-                            "skipped": report.clients.skipped,
-                            "overwritten": report.clients.overwritten,
-                            "errored": report.clients.errored,
-                        },
-                    }),
-                );
-                for conflict in &report.conflicts {
-                    errors.push(serde_json::json!({
-                        "realm": slug,
-                        "entity_type": conflict.entity_type,
-                        "identifier": conflict.identifier,
-                        "reason": conflict.reason,
-                    }));
-                }
-            }
+fn restore_report_response(
+    reports: &std::collections::HashMap<String, crate::backup::ImportReport>,
+    dry_run: bool,
+) -> axum::response::Response {
+    let mut realms_restored = 0u64;
+    let mut counts = serde_json::Map::new();
+    let mut errors: Vec<serde_json::Value> = Vec::new();
 
-            (
-                StatusCode::OK,
-                Json(serde_json::json!({
-                    "realms_restored": realms_restored,
-                    "counts": counts,
-                    "errors": errors,
-                    "dry_run": dry_run,
-                })),
-            )
-                .into_response()
+    for (slug, report) in reports {
+        if report.realms.created > 0 || report.realms.overwritten > 0 {
+            realms_restored += 1;
+        }
+        counts.insert(
+            slug.clone(),
+            serde_json::json!({
+                "users": {
+                    "created": report.users.created,
+                    "skipped": report.users.skipped,
+                    "overwritten": report.users.overwritten,
+                    "errored": report.users.errored,
+                },
+                "mfa_factors": {
+                    "created": report.mfa_factors.created,
+                    "skipped": report.mfa_factors.skipped,
+                    "overwritten": report.mfa_factors.overwritten,
+                    "errored": report.mfa_factors.errored,
+                },
+                "clients": {
+                    "created": report.clients.created,
+                    "skipped": report.clients.skipped,
+                    "overwritten": report.clients.overwritten,
+                    "errored": report.clients.errored,
+                },
+            }),
+        );
+        for conflict in &report.conflicts {
+            errors.push(serde_json::json!({
+                "realm": slug,
+                "entity_type": conflict.entity_type,
+                "identifier": conflict.identifier,
+                "reason": conflict.reason,
+            }));
         }
     }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "realms_restored": realms_restored,
+            "counts": counts,
+            "errors": errors,
+            "dry_run": dry_run,
+        })),
+    )
+        .into_response()
 }

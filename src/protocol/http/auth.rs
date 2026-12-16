@@ -477,7 +477,6 @@ pub(crate) async fn issuer(identity: &crate::identity::IdentityFacade) -> Result
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub(crate) fn identity_error_to_response(
     err: &crate::identity::IdentityError,
 ) -> (StatusCode, Json<serde_json::Value>) {
@@ -517,7 +516,27 @@ pub(crate) fn identity_error_to_response(
         }
     }
 
-    let (status, message) = match err {
+    let (status, message) = identity_error_status(err);
+
+    if status == StatusCode::INTERNAL_SERVER_ERROR {
+        tracing::error!(
+            error = %crate::protocol::redact::LogSafeError(err),
+            "request failed with an internal error"
+        );
+    }
+
+    let error_code = crate::protocol::error_codes::for_identity_error(err);
+    (
+        status,
+        Json(serde_json::json!({"error": message, "error_code": error_code})),
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &'static str) {
+    use crate::identity::IdentityError;
+
+    match err {
         IdentityError::RealmNotFound | IdentityError::UserNotFound => {
             (StatusCode::NOT_FOUND, "not found")
         }
@@ -780,21 +799,9 @@ pub(crate) fn identity_error_to_response(
             (StatusCode::BAD_REQUEST, "spiffe_invalid")
         }
         IdentityError::SpiffeCertExpired => (StatusCode::UNAUTHORIZED, "spiffe_cert_expired"),
-    };
-
-    if status == StatusCode::INTERNAL_SERVER_ERROR {
-        tracing::error!(
-            error = %crate::protocol::redact::LogSafeError(err),
-            "request failed with an internal error"
-        );
     }
-
-    let error_code = crate::protocol::error_codes::for_identity_error(err);
-    (
-        status,
-        Json(serde_json::json!({"error": message, "error_code": error_code})),
-    )
 }
+
 pub(crate) fn credential_unavailable_response(
     err: &crate::identity::IdentityError,
 ) -> Option<(StatusCode, Json<serde_json::Value>)> {

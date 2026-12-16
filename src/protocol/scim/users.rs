@@ -584,22 +584,15 @@ pub async fn replace_user(
         Err(e) => return from_identity_error(&e).into_response(),
     };
 
-    match body.external_id.as_deref() {
-        Some(ext) if !ext.is_empty() => {
-            if let Err(e) = state
-                .identity
-                .set_scim_external_id(&auth.realm_id, &user_id, ext)
-                .await
-            {
-                return from_identity_error(&e).into_response();
-            }
-        }
-        _ => {
-            let _ = state
-                .identity
-                .clear_scim_external_id(&auth.realm_id, &user_id)
-                .await;
-        }
+    if let Err(resp) = sync_scim_external_id(
+        &state,
+        &auth.realm_id,
+        &user_id,
+        body.external_id.as_deref(),
+    )
+    .await
+    {
+        return resp;
     }
 
     audit(
@@ -611,24 +604,9 @@ pub async fn replace_user(
         body.external_id.as_deref(),
     );
 
-    let refreshed = state
-        .identity
-        .get_user(&auth.realm_id, &user_id)
-        .ok()
-        .flatten()
-        .unwrap_or(user);
-    let ext = state
-        .identity
-        .get_scim_external_id(&auth.realm_id, &user_id)
-        .await
-        .ok()
-        .flatten();
-    let version = user_version(&refreshed);
-    let scim = user_to_scim(&refreshed, ext, &base);
-    resource_response(&scim, &version)
+    refreshed_user_response(&state, &auth.realm_id, &user_id, user, &base).await
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn patch_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -684,11 +662,50 @@ pub async fn patch_user(
         return e.into_response();
     }
 
-    let (first_name, last_name) = match require_name(&scim) {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
+    let req = match patched_user_update(&scim, &existing) {
+        Ok(req) => req,
+        Err(resp) => return resp,
     };
-    let email = primary_email(&scim);
+
+    if let Err(e) = state
+        .identity
+        .update_user(&auth.realm_id, &user_id, &req)
+        .await
+    {
+        return from_identity_error(&e).into_response();
+    }
+
+    if scim.external_id != current_ext {
+        if let Err(resp) = sync_scim_external_id(
+            &state,
+            &auth.realm_id,
+            &user_id,
+            scim.external_id.as_deref(),
+        )
+        .await
+        {
+            return resp;
+        }
+    }
+
+    audit(
+        &state,
+        &auth.realm_id,
+        &auth.actor,
+        AuditAction::ScimUserUpdated,
+        &user_id,
+        scim.external_id.as_deref(),
+    );
+
+    refreshed_user_response(&state, &auth.realm_id, &user_id, existing, &base).await
+}
+
+fn patched_user_update(scim: &ScimUser, existing: &User) -> Result<UpdateUserRequest, Response> {
+    let (first_name, last_name) = match require_name(scim) {
+        Ok(v) => v,
+        Err(e) => return Err(e.into_response()),
+    };
+    let email = primary_email(scim);
     let status = if scim.active {
         UserStatus::Active
     } else {
@@ -727,62 +744,59 @@ pub async fn patch_user(
                 Some(synth)
             }
         });
-    let req = UpdateUserRequest {
+    Ok(UpdateUserRequest {
         display_name: display_name_final,
         ..req
-    };
+    })
+}
 
-    if let Err(e) = state
-        .identity
-        .update_user(&auth.realm_id, &user_id, &req)
-        .await
-    {
-        return from_identity_error(&e).into_response();
-    }
-
-    if scim.external_id != current_ext {
-        match scim.external_id.as_deref() {
-            Some(ext) if !ext.is_empty() => {
-                if let Err(e) = state
-                    .identity
-                    .set_scim_external_id(&auth.realm_id, &user_id, ext)
-                    .await
-                {
-                    return from_identity_error(&e).into_response();
-                }
-            }
-            _ => {
-                let _ = state
-                    .identity
-                    .clear_scim_external_id(&auth.realm_id, &user_id)
-                    .await;
+async fn sync_scim_external_id(
+    state: &AppState,
+    realm_id: &RealmId,
+    user_id: &UserId,
+    external_id: Option<&str>,
+) -> Result<(), Response> {
+    match external_id {
+        Some(ext) if !ext.is_empty() => {
+            if let Err(e) = state
+                .identity
+                .set_scim_external_id(realm_id, user_id, ext)
+                .await
+            {
+                return Err(from_identity_error(&e).into_response());
             }
         }
+        _ => {
+            let _ = state
+                .identity
+                .clear_scim_external_id(realm_id, user_id)
+                .await;
+        }
     }
+    Ok(())
+}
 
-    audit(
-        &state,
-        &auth.realm_id,
-        &auth.actor,
-        AuditAction::ScimUserUpdated,
-        &user_id,
-        scim.external_id.as_deref(),
-    );
-
+async fn refreshed_user_response(
+    state: &AppState,
+    realm_id: &RealmId,
+    user_id: &UserId,
+    fallback: User,
+    base: &ScimBase,
+) -> Response {
     let refreshed = state
         .identity
-        .get_user(&auth.realm_id, &user_id)
+        .get_user(realm_id, user_id)
         .ok()
         .flatten()
-        .unwrap_or(existing);
+        .unwrap_or(fallback);
     let ext = state
         .identity
-        .get_scim_external_id(&auth.realm_id, &user_id)
+        .get_scim_external_id(realm_id, user_id)
         .await
         .ok()
         .flatten();
     let version = user_version(&refreshed);
-    let scim = user_to_scim(&refreshed, ext, &base);
+    let scim = user_to_scim(&refreshed, ext, base);
     resource_response(&scim, &version)
 }
 

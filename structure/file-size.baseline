@@ -14,7 +14,7 @@ src/identity/oidc.rs 1567
 src/identity/tokens.rs 2241
 src/identity/webauthn.rs 2868
 src/protocol/admin_auth.rs 1580
-src/protocol/http/oauth.rs 4276
+src/protocol/http/oauth.rs 3239
 src/protocol/http/tests.rs 3772
 src/protocol/web/account.rs 1517
 src/protocol/web/admin/orgs.rs 2159

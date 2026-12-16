@@ -33,44 +33,7 @@ pub(super) async fn admin_list_users(
     }
 
     if let Some(q) = &params.search {
-        if q.trim().is_empty() {
-            return (
-                StatusCode::OK,
-                Json(serde_json::json!({"items": [], "next_cursor": null})),
-            )
-                .into_response();
-        }
-        return match state
-            .identity
-            .search_users(
-                &auth.realm_id,
-                q,
-                &params.as_page_request(),
-                None,
-                crate::identity::search::SortDir::default(),
-            )
-            .await
-        {
-            Ok(result) => {
-                let items: Vec<serde_json::Value> = result
-                    .items
-                    .iter()
-                    .map(|u| proto_to_rest_json(&pb::User::from(u)))
-                    .collect();
-                let next = result.offset + result.items.len() as u64;
-                let next_cursor: Option<String> = if next < result.total {
-                    Some(next.to_string())
-                } else {
-                    None
-                };
-                (
-                    StatusCode::OK,
-                    Json(serde_json::json!({"items": items, "next_cursor": next_cursor, "total": result.total})),
-                )
-                    .into_response()
-            }
-            Err(e) => identity_error_to_response(&e).into_response(),
-        };
+        return search_users_response(&state, &auth.realm_id, q, &params).await;
     }
 
     let after = match parse_user_cursor(params.cursor.as_deref()) {
@@ -93,66 +56,14 @@ pub(super) async fn admin_list_users(
         .await;
     }
 
-    let status_filter = if let Some(s) = &params.status {
-        match s.as_str() {
-            "active" => Some(crate::identity::UserStatus::Active),
-            "disabled" => Some(crate::identity::UserStatus::Disabled),
-            "pending_verification" => Some(crate::identity::UserStatus::PendingVerification),
-            _ => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error": "invalid status filter; expected active, disabled, or pending_verification"})),
-                )
-                    .into_response();
-            }
-        }
-    } else {
-        None
-    };
-
-    let attr_filter: Option<(String, String)> = params.attr.as_deref().and_then(|s| {
-        let (k, v) = s.split_once(':')?;
-        Some((k.to_owned(), v.to_owned()))
-    });
-    if params.attr.is_some() && attr_filter.is_none() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "invalid attr filter; expected key:value format"
-            })),
-        )
-            .into_response();
-    }
-
-    let email_norm = params.email.as_deref().map(str::to_lowercase);
-    let username_lower = params.username.as_deref().map(str::to_lowercase);
-    let matches = |u: &crate::identity::User| -> bool {
-        if let Some(ref ef) = email_norm {
-            if u.email() != ef.as_str() {
-                return false;
-            }
-        }
-        if let Some(ref uf) = username_lower {
-            if !u.display_name().to_lowercase().contains(uf.as_str()) {
-                return false;
-            }
-        }
-        if let Some(sf) = status_filter {
-            if u.status() != sf {
-                return false;
-            }
-        }
-        if let Some((ref ak, ref av)) = attr_filter {
-            if u.attributes().get(ak.as_str()).map(String::as_str) != Some(av.as_str()) {
-                return false;
-            }
-        }
-        true
+    let filter = match UserFieldFilter::from_params(&params) {
+        Ok(filter) => filter,
+        Err(resp) => return resp,
     };
 
     if let Some(email) = params.email.as_deref() {
         let user = match state.identity.get_user_by_email(&auth.realm_id, email) {
-            Ok(user) => user.filter(|u| matches(u)),
+            Ok(user) => user.filter(|u| filter.matches(u)),
             Err(e) => return identity_error_to_response(&e).into_response(),
         };
         let items: Vec<serde_json::Value> = user
@@ -168,23 +79,153 @@ pub(super) async fn admin_list_users(
             .into_response();
     }
 
-    let walk = status_filter.map_or(
+    walk_filtered_users(
+        &state,
+        &auth.realm_id,
+        &filter,
+        after,
+        params.effective_limit(),
+    )
+    .await
+}
+
+async fn search_users_response(
+    state: &AppState,
+    realm_id: &RealmId,
+    q: &str,
+    params: &PaginationParams,
+) -> Response {
+    if q.trim().is_empty() {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({"items": [], "next_cursor": null})),
+        )
+            .into_response();
+    }
+    match state
+        .identity
+        .search_users(
+            realm_id,
+            q,
+            &params.as_page_request(),
+            None,
+            crate::identity::search::SortDir::default(),
+        )
+        .await
+    {
+        Ok(result) => {
+            let items: Vec<serde_json::Value> = result
+                .items
+                .iter()
+                .map(|u| proto_to_rest_json(&pb::User::from(u)))
+                .collect();
+            let next = result.offset + result.items.len() as u64;
+            let next_cursor: Option<String> = if next < result.total {
+                Some(next.to_string())
+            } else {
+                None
+            };
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({"items": items, "next_cursor": next_cursor, "total": result.total})),
+            )
+                .into_response()
+        }
+        Err(e) => identity_error_to_response(&e).into_response(),
+    }
+}
+
+struct UserFieldFilter {
+    email_norm: Option<String>,
+    username_lower: Option<String>,
+    status: Option<crate::identity::UserStatus>,
+    attr: Option<(String, String)>,
+}
+
+impl UserFieldFilter {
+    fn from_params(params: &PaginationParams) -> Result<Self, Response> {
+        let status_filter = if let Some(s) = &params.status {
+            match s.as_str() {
+                "active" => Some(crate::identity::UserStatus::Active),
+                "disabled" => Some(crate::identity::UserStatus::Disabled),
+                "pending_verification" => Some(crate::identity::UserStatus::PendingVerification),
+                _ => {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({"error": "invalid status filter; expected active, disabled, or pending_verification"})),
+                    )
+                        .into_response());
+                }
+            }
+        } else {
+            None
+        };
+
+        let attr_filter: Option<(String, String)> = params.attr.as_deref().and_then(|s| {
+            let (k, v) = s.split_once(':')?;
+            Some((k.to_owned(), v.to_owned()))
+        });
+        if params.attr.is_some() && attr_filter.is_none() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "invalid attr filter; expected key:value format"
+                })),
+            )
+                .into_response());
+        }
+
+        Ok(Self {
+            email_norm: params.email.as_deref().map(str::to_lowercase),
+            username_lower: params.username.as_deref().map(str::to_lowercase),
+            status: status_filter,
+            attr: attr_filter,
+        })
+    }
+
+    fn matches(&self, u: &crate::identity::User) -> bool {
+        if let Some(ref ef) = self.email_norm {
+            if u.email() != ef.as_str() {
+                return false;
+            }
+        }
+        if let Some(ref uf) = self.username_lower {
+            if !u.display_name().to_lowercase().contains(uf.as_str()) {
+                return false;
+            }
+        }
+        if let Some(sf) = self.status {
+            if u.status() != sf {
+                return false;
+            }
+        }
+        if let Some((ref ak, ref av)) = self.attr {
+            if u.attributes().get(ak.as_str()).map(String::as_str) != Some(av.as_str()) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+async fn walk_filtered_users(
+    state: &AppState,
+    realm_id: &RealmId,
+    filter: &UserFieldFilter,
+    after: Option<UserId>,
+    limit: usize,
+) -> Response {
+    let walk = filter.status.map_or(
         crate::identity::search::UserWalk::All,
         crate::identity::search::UserWalk::Status,
     );
-    let limit = params.effective_limit();
     let mut items: Vec<serde_json::Value> = Vec::new();
     let mut cursor = after;
     let mut walked = 0usize;
     let next_cursor: Option<UserId> = loop {
         let step = match state
             .identity
-            .walk_users(
-                &auth.realm_id,
-                walk,
-                cursor.as_ref(),
-                crate::core::MAX_PAGE_LIMIT,
-            )
+            .walk_users(realm_id, walk, cursor.as_ref(), crate::core::MAX_PAGE_LIMIT)
             .await
         {
             Ok(step) => step,
@@ -192,7 +233,7 @@ pub(super) async fn admin_list_users(
         };
         walked += crate::core::MAX_PAGE_LIMIT as usize;
         let mut full: Option<UserId> = None;
-        for user in step.users.iter().filter(|u| matches(u)) {
+        for user in step.users.iter().filter(|u| filter.matches(u)) {
             items.push(proto_to_rest_json(&pb::User::from(user)));
             if items.len() >= limit {
                 full = Some(user.id().clone());
@@ -552,7 +593,6 @@ pub(super) struct HttpBulkUsersRequest {
     user_ids: Vec<String>,
 }
 
-#[allow(clippy::too_many_lines)]
 pub(super) async fn admin_bulk_users(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -567,118 +607,126 @@ pub(super) async fn admin_bulk_users(
     }
 
     match body.operation.as_str() {
-        "create" => {
-            let requests: Vec<crate::identity::CreateUserRequest> = body
-                .users
-                .into_iter()
-                .map(crate::identity::CreateUserRequest::from)
-                .collect();
-
-            let identity = state.identity.clone();
-            let realm_id = auth.realm_id.clone();
-            let outcome = match super::run_user_create_admitted(
-                async move { identity.bulk_create_users(&realm_id, &requests).await },
-                |e| {
-                    tracing::error!(error = %e, "admin_bulk_users create task failed");
-                    Err(crate::identity::IdentityError::Storage(Box::new(e)))
-                },
-            )
-            .await
-            {
-                Ok(outcome) => outcome,
-                Err(shed) => return shed,
-            };
-            match outcome {
-                Ok(results) => {
-                    crate::protocol::audit_log::record(
-                        state.audit.as_ref(),
-                        &CreateAuditEvent {
-                            realm_id: auth.realm_id.clone(),
-                            actor: auth.user_id.as_uuid().to_string(),
-                            action: crate::audit::AuditAction::BulkUsersCreated,
-                            resource_type: "user".to_string(),
-                            resource_id: format!("batch:{}", results.len()),
-                            metadata: Some(crate::audit::AuditMetadata::of(
-                                &serde_json::json!({"via": "admin_api"}),
-                            )),
-                        },
-                    );
-
-                    let proto_results: Vec<_> =
-                        results.iter().map(user_bulk_result_to_proto).collect();
-
-                    (
-                        StatusCode::OK,
-                        Json(proto_to_rest_json(&pb::BulkResult {
-                            results: proto_results,
-                        })),
-                    )
-                        .into_response()
-                }
-                Err(e) => identity_error_to_response(&e).into_response(),
-            }
-        }
-        "disable" => {
-            let mut user_ids = Vec::new();
-            for id_str in &body.user_ids {
-                match id_str.parse::<uuid::Uuid>() {
-                    Ok(uuid) => user_ids.push(UserId::new(uuid)),
-                    Err(_) => {
-                        return (
-                            StatusCode::BAD_REQUEST,
-                            Json(serde_json::json!({"error": "invalid user ID in list"})),
-                        )
-                            .into_response()
-                    }
-                }
-            }
-
-            for uid in &user_ids {
-                if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, uid).await
-                {
-                    return e.into_response();
-                }
-            }
-
-            match state
-                .identity
-                .bulk_disable_users(&auth.realm_id, &user_ids)
-                .await
-            {
-                Ok(results) => {
-                    crate::protocol::audit_log::record(
-                        state.audit.as_ref(),
-                        &CreateAuditEvent {
-                            realm_id: auth.realm_id.clone(),
-                            actor: auth.user_id.as_uuid().to_string(),
-                            action: crate::audit::AuditAction::BulkUsersDisabled,
-                            resource_type: "user".to_string(),
-                            resource_id: format!("batch:{}", results.len()),
-                            metadata: Some(crate::audit::AuditMetadata::of(
-                                &serde_json::json!({"via": "admin_api"}),
-                            )),
-                        },
-                    );
-
-                    let proto_results: Vec<_> =
-                        results.iter().map(void_bulk_result_to_proto).collect();
-
-                    (
-                        StatusCode::OK,
-                        Json(proto_to_rest_json(&pb::BulkResult {
-                            results: proto_results,
-                        })),
-                    )
-                        .into_response()
-                }
-                Err(e) => identity_error_to_response(&e).into_response(),
-            }
-        }
+        "create" => bulk_create_users_response(&state, &auth, body.users).await,
+        "disable" => bulk_disable_users_response(&state, &auth, &body.user_ids).await,
         _ => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": "invalid operation, expected 'create' or 'disable'"})),
         )
             .into_response(),
+    }
+}
+
+async fn bulk_create_users_response(
+    state: &AppState,
+    auth: &super::super::AdminAuth,
+    users: Vec<pb::CreateUserRequest>,
+) -> Response {
+    let requests: Vec<crate::identity::CreateUserRequest> = users
+        .into_iter()
+        .map(crate::identity::CreateUserRequest::from)
+        .collect();
+
+    let identity = state.identity.clone();
+    let realm_id = auth.realm_id.clone();
+    let outcome = match super::run_user_create_admitted(
+        async move { identity.bulk_create_users(&realm_id, &requests).await },
+        |e| {
+            tracing::error!(error = %e, "admin_bulk_users create task failed");
+            Err(crate::identity::IdentityError::Storage(Box::new(e)))
+        },
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(shed) => return shed,
+    };
+    match outcome {
+        Ok(results) => {
+            crate::protocol::audit_log::record(
+                state.audit.as_ref(),
+                &CreateAuditEvent {
+                    realm_id: auth.realm_id.clone(),
+                    actor: auth.user_id.as_uuid().to_string(),
+                    action: crate::audit::AuditAction::BulkUsersCreated,
+                    resource_type: "user".to_string(),
+                    resource_id: format!("batch:{}", results.len()),
+                    metadata: Some(crate::audit::AuditMetadata::of(
+                        &serde_json::json!({"via": "admin_api"}),
+                    )),
+                },
+            );
+
+            let proto_results: Vec<_> = results.iter().map(user_bulk_result_to_proto).collect();
+
+            (
+                StatusCode::OK,
+                Json(proto_to_rest_json(&pb::BulkResult {
+                    results: proto_results,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => identity_error_to_response(&e).into_response(),
+    }
+}
+
+async fn bulk_disable_users_response(
+    state: &AppState,
+    auth: &super::super::AdminAuth,
+    user_ids_raw: &[String],
+) -> Response {
+    let mut user_ids = Vec::new();
+    for id_str in user_ids_raw {
+        match id_str.parse::<uuid::Uuid>() {
+            Ok(uuid) => user_ids.push(UserId::new(uuid)),
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": "invalid user ID in list"})),
+                )
+                    .into_response()
+            }
+        }
+    }
+
+    for uid in &user_ids {
+        if let Err(e) = require_user_admin_ceiling(state, auth, &auth.realm_id, uid).await {
+            return e.into_response();
+        }
+    }
+
+    match state
+        .identity
+        .bulk_disable_users(&auth.realm_id, &user_ids)
+        .await
+    {
+        Ok(results) => {
+            crate::protocol::audit_log::record(
+                state.audit.as_ref(),
+                &CreateAuditEvent {
+                    realm_id: auth.realm_id.clone(),
+                    actor: auth.user_id.as_uuid().to_string(),
+                    action: crate::audit::AuditAction::BulkUsersDisabled,
+                    resource_type: "user".to_string(),
+                    resource_id: format!("batch:{}", results.len()),
+                    metadata: Some(crate::audit::AuditMetadata::of(
+                        &serde_json::json!({"via": "admin_api"}),
+                    )),
+                },
+            );
+
+            let proto_results: Vec<_> = results.iter().map(void_bulk_result_to_proto).collect();
+
+            (
+                StatusCode::OK,
+                Json(proto_to_rest_json(&pb::BulkResult {
+                    results: proto_results,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
 
@@ -691,7 +739,6 @@ pub(super) struct PatchUserRequiredActionsBody {
     remove: Vec<serde_json::Value>,
 }
 
-#[allow(clippy::too_many_lines)]
 pub(super) async fn admin_patch_user_required_actions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -699,7 +746,7 @@ pub(super) async fn admin_patch_user_required_actions(
     Json(body): Json<PatchUserRequiredActionsBody>,
 ) -> impl IntoResponse {
     use crate::audit::AuditAction;
-    use crate::identity::{RequiredAction, UpdateUserRequest};
+    use crate::identity::UpdateUserRequest;
 
     let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
@@ -739,30 +786,11 @@ pub(super) async fn admin_patch_user_required_actions(
         return e.into_response();
     }
 
-    let parse_actions =
-        |arr: &[serde_json::Value]| -> Result<Vec<RequiredAction>, axum::response::Response> {
-            let mut out = Vec::with_capacity(arr.len());
-            for v in arr {
-                match serde_json::from_value::<RequiredAction>(v.clone()) {
-                    Ok(a) => out.push(a),
-                    Err(_) => {
-                        let s = v.as_str().unwrap_or("(non-string)");
-                        return Err((
-                            StatusCode::BAD_REQUEST,
-                            Json(serde_json::json!({"error": format!("unknown action type: {s}")})),
-                        )
-                            .into_response());
-                    }
-                }
-            }
-            Ok(out)
-        };
-
-    let add_actions = match parse_actions(&body.add) {
+    let add_actions = match parse_required_actions(&body.add) {
         Ok(v) => v,
         Err(e) => return e,
     };
-    let remove_actions = match parse_actions(&body.remove) {
+    let remove_actions = match parse_required_actions(&body.remove) {
         Ok(v) => v,
         Err(e) => return e,
     };
@@ -779,13 +807,7 @@ pub(super) async fn admin_patch_user_required_actions(
         Err(e) => return identity_error_to_response(&e).into_response(),
     };
 
-    let mut actions: Vec<RequiredAction> = user.required_actions().to_vec();
-    for a in &add_actions {
-        if !actions.contains(a) {
-            actions.push(*a);
-        }
-    }
-    actions.retain(|a| !remove_actions.contains(a));
+    let actions = merged_required_actions(user.required_actions(), &add_actions, &remove_actions);
 
     let updated = match state
         .identity
@@ -804,44 +826,88 @@ pub(super) async fn admin_patch_user_required_actions(
     };
 
     let admin_id = auth.user_id.as_uuid().to_string();
-    for a in &add_actions {
-        crate::protocol::audit_log::record(
-            state.audit.as_ref(),
-            &CreateAuditEvent {
-                realm_id: realm_id.clone(),
-                actor: admin_id.clone(),
-                action: AuditAction::RequiredActionAssigned,
-                resource_type: "user".to_string(),
-                resource_id: uid.as_uuid().to_string(),
-                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-                    "action_type": serde_json::to_value(a).unwrap_or(serde_json::Value::Null),
-                    "admin_id": admin_id,
-                    "via": "admin_api",
-                }))),
-            },
-        );
-    }
-    for a in &remove_actions {
-        crate::protocol::audit_log::record(
-            state.audit.as_ref(),
-            &CreateAuditEvent {
-                realm_id: realm_id.clone(),
-                actor: admin_id.clone(),
-                action: AuditAction::RequiredActionRemoved,
-                resource_type: "user".to_string(),
-                resource_id: uid.as_uuid().to_string(),
-                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-                    "action_type": serde_json::to_value(a).unwrap_or(serde_json::Value::Null),
-                    "admin_id": admin_id,
-                    "via": "admin_api",
-                }))),
-            },
-        );
-    }
+    record_required_action_changes(
+        &state,
+        &realm_id,
+        &uid,
+        &admin_id,
+        &AuditAction::RequiredActionAssigned,
+        &add_actions,
+    );
+    record_required_action_changes(
+        &state,
+        &realm_id,
+        &uid,
+        &admin_id,
+        &AuditAction::RequiredActionRemoved,
+        &remove_actions,
+    );
 
     (
         StatusCode::OK,
         Json(proto_to_rest_json(&pb::User::from(&updated))),
     )
         .into_response()
+}
+
+fn merged_required_actions(
+    current: &[crate::identity::RequiredAction],
+    add_actions: &[crate::identity::RequiredAction],
+    remove_actions: &[crate::identity::RequiredAction],
+) -> Vec<crate::identity::RequiredAction> {
+    let mut actions = current.to_vec();
+    for a in add_actions {
+        if !actions.contains(a) {
+            actions.push(*a);
+        }
+    }
+    actions.retain(|a| !remove_actions.contains(a));
+    actions
+}
+
+fn parse_required_actions(
+    arr: &[serde_json::Value],
+) -> Result<Vec<crate::identity::RequiredAction>, Response> {
+    let mut out = Vec::with_capacity(arr.len());
+    for v in arr {
+        match serde_json::from_value::<crate::identity::RequiredAction>(v.clone()) {
+            Ok(a) => out.push(a),
+            Err(_) => {
+                let s = v.as_str().unwrap_or("(non-string)");
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": format!("unknown action type: {s}")})),
+                )
+                    .into_response());
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn record_required_action_changes(
+    state: &AppState,
+    realm_id: &RealmId,
+    uid: &UserId,
+    admin_id: &str,
+    action: &crate::audit::AuditAction,
+    changed: &[crate::identity::RequiredAction],
+) {
+    for a in changed {
+        crate::protocol::audit_log::record(
+            state.audit.as_ref(),
+            &CreateAuditEvent {
+                realm_id: realm_id.clone(),
+                actor: admin_id.to_string(),
+                action: action.clone(),
+                resource_type: "user".to_string(),
+                resource_id: uid.as_uuid().to_string(),
+                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
+                    "action_type": serde_json::to_value(a).unwrap_or(serde_json::Value::Null),
+                    "admin_id": admin_id,
+                    "via": "admin_api",
+                }))),
+            },
+        );
+    }
 }

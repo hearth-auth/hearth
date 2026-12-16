@@ -259,14 +259,13 @@ async fn admin_set_realm_suspended(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub(super) async fn admin_patch_realm_config(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(realm_id_str): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    use crate::identity::{RequiredAction, UpdateRealmRequest};
+    use crate::identity::UpdateRealmRequest;
 
     let auth = match extract_admin_auth(&headers, &state).await {
         Ok(a) => a,
@@ -291,66 +290,13 @@ pub(super) async fn admin_patch_realm_config(
         Err(resp) => return resp,
     };
 
-    const KNOWN_KEYS: &[&str] = &[
-        "default_required_actions",
-        "mfa_methods",
-        "email_otp_expiry_seconds",
-        "email_otp_max_attempts",
-        "dcr_policy",
-    ];
-    if let Some(obj) = body.as_object() {
-        if let Some(unknown) = obj.keys().find(|k| !KNOWN_KEYS.contains(&k.as_str())) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": format!(
-                        "unknown field `{unknown}`; expected one of: {}",
-                        KNOWN_KEYS.join(", ")
-                    )
-                })),
-            )
-                .into_response();
-        }
-    } else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "body must be a JSON object"})),
-        )
-            .into_response();
+    if let Err(resp) = reject_unknown_realm_config_keys(&body) {
+        return resp;
     }
-
-    let action_strs: Option<Vec<serde_json::Value>> = match body.get("default_required_actions") {
-        None => None,
-        Some(serde_json::Value::Array(a)) => Some(a.clone()),
-        Some(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": "default_required_actions must be an array of action-type strings"
-                })),
-            )
-                .into_response();
-        }
+    let actions = match parse_default_required_actions(&body) {
+        Ok(a) => a,
+        Err(resp) => return resp,
     };
-
-    let mut actions: Option<Vec<RequiredAction>> = None;
-    if let Some(strs) = action_strs {
-        let mut parsed = Vec::with_capacity(strs.len());
-        for v in strs {
-            match serde_json::from_value::<RequiredAction>(v.clone()) {
-                Ok(a) => parsed.push(a),
-                Err(_) => {
-                    let s = v.as_str().unwrap_or("(non-string)");
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({"error": format!("unknown action type: {s}")})),
-                    )
-                        .into_response();
-                }
-            }
-        }
-        actions = Some(parsed);
-    }
 
     let realm = match state.identity.get_realm(&realm_id).await {
         Ok(Some(r)) => r,
@@ -369,38 +315,8 @@ pub(super) async fn admin_patch_realm_config(
         config.default_required_actions = actions;
     }
 
-    match body.get("mfa_methods") {
-        None | Some(serde_json::Value::Null) => {}
-        Some(serde_json::Value::Array(methods)) => {
-            let mut strs: Vec<String> = Vec::with_capacity(methods.len());
-            for v in methods {
-                let Some(s) = v.as_str() else {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({
-                            "error": "mfa_methods must be an array of strings"
-                        })),
-                    )
-                        .into_response();
-                };
-                strs.push(s.to_string());
-            }
-            if let Err(reason) = crate::config::check_mfa_methods(&strs) {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": reason })),
-                )
-                    .into_response();
-            }
-            config.mfa_methods = if strs.is_empty() { None } else { Some(strs) };
-        }
-        Some(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "mfa_methods must be an array of strings"})),
-            )
-                .into_response();
-        }
+    if let Err(resp) = apply_mfa_methods(&body, &mut config) {
+        return resp;
     }
     if let Some(v) = body["email_otp_expiry_seconds"].as_u64() {
         config.email_otp_expiry_seconds = Some(v);
@@ -410,34 +326,8 @@ pub(super) async fn admin_patch_realm_config(
             config.email_otp_max_attempts = Some(v as u32);
         }
     }
-    if let Some(v) = body.get("dcr_policy") {
-        use crate::identity::DcrPolicy;
-        if v.is_null() {
-            config.dcr_policy = None;
-        } else if let Some(s) = v.as_str() {
-            match s {
-                "disabled" => config.dcr_policy = Some(DcrPolicy::Disabled),
-                "open" => config.dcr_policy = Some(DcrPolicy::Open),
-                "authenticated" => config.dcr_policy = Some(DcrPolicy::Authenticated),
-                other => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({
-                            "error": format!("unknown dcr_policy value {other:?}; expected \"disabled\", \"open\", \"authenticated\", or null")
-                        })),
-                    )
-                        .into_response();
-                }
-            }
-        } else {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": "dcr_policy must be a string or null"
-                })),
-            )
-                .into_response();
-        }
+    if let Err(resp) = apply_dcr_policy(&body, &mut config) {
+        return resp;
     }
 
     match state
@@ -458,6 +348,153 @@ pub(super) async fn admin_patch_realm_config(
             .into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
+}
+
+fn reject_unknown_realm_config_keys(body: &serde_json::Value) -> Result<(), Response> {
+    const KNOWN_KEYS: &[&str] = &[
+        "default_required_actions",
+        "mfa_methods",
+        "email_otp_expiry_seconds",
+        "email_otp_max_attempts",
+        "dcr_policy",
+    ];
+    if let Some(obj) = body.as_object() {
+        if let Some(unknown) = obj.keys().find(|k| !KNOWN_KEYS.contains(&k.as_str())) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": format!(
+                        "unknown field `{unknown}`; expected one of: {}",
+                        KNOWN_KEYS.join(", ")
+                    )
+                })),
+            )
+                .into_response());
+        }
+    } else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "body must be a JSON object"})),
+        )
+            .into_response());
+    }
+    Ok(())
+}
+
+fn parse_default_required_actions(
+    body: &serde_json::Value,
+) -> Result<Option<Vec<crate::identity::RequiredAction>>, Response> {
+    use crate::identity::RequiredAction;
+
+    let action_strs: Option<Vec<serde_json::Value>> = match body.get("default_required_actions") {
+        None => None,
+        Some(serde_json::Value::Array(a)) => Some(a.clone()),
+        Some(_) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "default_required_actions must be an array of action-type strings"
+                })),
+            )
+                .into_response());
+        }
+    };
+
+    let mut actions: Option<Vec<RequiredAction>> = None;
+    if let Some(strs) = action_strs {
+        let mut parsed = Vec::with_capacity(strs.len());
+        for v in strs {
+            match serde_json::from_value::<RequiredAction>(v.clone()) {
+                Ok(a) => parsed.push(a),
+                Err(_) => {
+                    let s = v.as_str().unwrap_or("(non-string)");
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({"error": format!("unknown action type: {s}")})),
+                    )
+                        .into_response());
+                }
+            }
+        }
+        actions = Some(parsed);
+    }
+    Ok(actions)
+}
+
+fn apply_mfa_methods(
+    body: &serde_json::Value,
+    config: &mut crate::identity::RealmConfig,
+) -> Result<(), Response> {
+    match body.get("mfa_methods") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::Array(methods)) => {
+            let mut strs: Vec<String> = Vec::with_capacity(methods.len());
+            for v in methods {
+                let Some(s) = v.as_str() else {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({
+                            "error": "mfa_methods must be an array of strings"
+                        })),
+                    )
+                        .into_response());
+                };
+                strs.push(s.to_string());
+            }
+            if let Err(reason) = crate::config::check_mfa_methods(&strs) {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": reason })),
+                )
+                    .into_response());
+            }
+            config.mfa_methods = if strs.is_empty() { None } else { Some(strs) };
+        }
+        Some(_) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "mfa_methods must be an array of strings"})),
+            )
+                .into_response());
+        }
+    }
+    Ok(())
+}
+
+fn apply_dcr_policy(
+    body: &serde_json::Value,
+    config: &mut crate::identity::RealmConfig,
+) -> Result<(), Response> {
+    if let Some(v) = body.get("dcr_policy") {
+        use crate::identity::DcrPolicy;
+        if v.is_null() {
+            config.dcr_policy = None;
+        } else if let Some(s) = v.as_str() {
+            match s {
+                "disabled" => config.dcr_policy = Some(DcrPolicy::Disabled),
+                "open" => config.dcr_policy = Some(DcrPolicy::Open),
+                "authenticated" => config.dcr_policy = Some(DcrPolicy::Authenticated),
+                other => {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({
+                            "error": format!("unknown dcr_policy value {other:?}; expected \"disabled\", \"open\", \"authenticated\", or null")
+                        })),
+                    )
+                        .into_response());
+                }
+            }
+        } else {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "dcr_policy must be a string or null"
+                })),
+            )
+                .into_response());
+        }
+    }
+    Ok(())
 }
 
 fn parse_grace_period_secs(query: Option<&str>) -> Result<u64, Response> {
