@@ -46,7 +46,6 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-#[allow(clippy::too_many_lines)]
 impl EmbeddedIdentityEngine {
     pub(super) fn role_requires_mfa(
         &self,

@@ -250,7 +250,6 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         Ok(org)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn delete_organization(
         &self,
         realm_id: &RealmId,
@@ -261,122 +260,11 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             .get_organization(realm_id, org_id)?
             .ok_or(IdentityError::OrganizationNotFound)?;
 
-        let member_prefix = keys::membership_by_org_prefix(org_id);
-        let member_end = keys::prefix_end(&member_prefix);
-        let members = self
-            .storage
-            .scan(realm_id, &member_prefix, &member_end)
-            .map_err(Self::storage_err)?;
-
-        for entry in &members {
-            if let Ok(membership) = serde_json::from_slice::<OrganizationMembership>(&entry.value) {
-                let reverse_key = keys::encode_membership_by_user(membership.user_id(), org_id);
-                self.storage
-                    .delete(realm_id, &reverse_key)
-                    .map_err(Self::storage_err)?;
-            }
-            self.storage
-                .delete(realm_id, &entry.key)
-                .map_err(Self::storage_err)?;
-        }
-
-        let inv_list_prefix = keys::invitation_list_prefix(org_id);
-        let inv_list_end = keys::prefix_end(&inv_list_prefix);
-        let inv_list_entries = self
-            .storage
-            .scan(realm_id, &inv_list_prefix, &inv_list_end)
-            .map_err(Self::storage_err)?;
-
-        for entry in &inv_list_entries {
-            let key_str =
-                std::str::from_utf8(&entry.key).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            if let Some(inv_uuid_str) = key_str.rsplit(':').next() {
-                if let Ok(uuid) = uuid::Uuid::parse_str(inv_uuid_str) {
-                    let inv_id = InvitationId::new(uuid);
-                    let inv_key = keys::encode_invitation_id(&inv_id);
-                    if let Some(inv_bytes) = self
-                        .storage
-                        .get(realm_id, &inv_key)
-                        .map_err(Self::storage_err)?
-                    {
-                        if let Ok(invitation) =
-                            serde_json::from_slice::<OrganizationInvitation>(&inv_bytes)
-                        {
-                            let token_key = keys::encode_invitation_token(invitation.token_hash());
-                            self.storage
-                                .delete(realm_id, &token_key)
-                                .map_err(Self::storage_err)?;
-                            let email_key =
-                                keys::encode_invitation_org_email(org_id, invitation.email());
-                            self.storage
-                                .delete(realm_id, &email_key)
-                                .map_err(Self::storage_err)?;
-                        }
-                    }
-                    self.storage
-                        .delete(realm_id, &inv_key)
-                        .map_err(Self::storage_err)?;
-                }
-            }
-            self.storage
-                .delete(realm_id, &entry.key)
-                .map_err(Self::storage_err)?;
-        }
-
-        let slug_key = keys::encode_org_slug(org.slug());
-        self.storage
-            .delete(realm_id, &slug_key)
-            .map_err(Self::storage_err)?;
-
-        {
-            let now_micros = self.clock.now().as_micros();
-            let cooldown_micros = self.config.slug_cooldown_secs as i64 * 1_000_000;
-            let reservation = StoredSlugReservation {
-                slug: org.slug().to_string(),
-                expires_at_micros: now_micros + cooldown_micros,
-            };
-            if let Ok(bytes) = serde_json::to_vec(&reservation) {
-                let reservation_key = keys::encode_org_slug_reservation(realm_id, org.slug());
-                let _ = self.storage.put(realm_id, &reservation_key, &bytes);
-            }
-        }
-
-        let scim_fwd_key = keys::encode_scim_ext_group_fwd_key(org_id);
-        if let Some(ext_bytes) = self
-            .storage
-            .get(realm_id, &scim_fwd_key)
-            .map_err(Self::storage_err)?
-        {
-            if let Ok(ext_str) = std::str::from_utf8(&ext_bytes) {
-                let reverse_key = keys::encode_scim_ext_group_key(ext_str);
-                self.storage
-                    .delete(realm_id, &reverse_key)
-                    .map_err(Self::storage_err)?;
-            }
-            self.storage
-                .delete(realm_id, &scim_fwd_key)
-                .map_err(Self::storage_err)?;
-        }
-
-        {
-            let owner = AgentOwner::Organization(org_id.clone());
-            let prefix = keys::agent_owner_scan_prefix(owner.storage_tag(), &owner.uuid_str());
-            let end = keys::prefix_end(&prefix);
-            if let Ok(entries) = self.storage.scan(realm_id, &prefix, &end) {
-                for entry in &entries {
-                    if let Ok(key_str) = std::str::from_utf8(&entry.key) {
-                        if let Some(uuid_str) = key_str.rsplit(':').next() {
-                            if let Ok(uuid) = uuid::Uuid::parse_str(uuid_str) {
-                                let aid = AgentId::new(uuid);
-                                let _ = self.delete_agent(realm_id, &aid, None);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        self.delete_org_memberships(realm_id, org_id)?;
+        self.delete_org_invitations(realm_id, org_id)?;
+        self.release_org_slug(realm_id, &org)?;
+        self.delete_org_scim_link(realm_id, org_id)?;
+        self.delete_org_agents(realm_id, org_id);
 
         self.rbac
             .purge_org_roles_for_org(realm_id, org_id)
@@ -534,5 +422,150 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         limit: usize,
     ) -> Result<Page<OrganizationInvitation>, IdentityError> {
         self.load_invitations(realm_id, org_id, cursor, limit)
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    fn delete_org_memberships(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+    ) -> Result<(), IdentityError> {
+        let member_prefix = keys::membership_by_org_prefix(org_id);
+        let member_end = keys::prefix_end(&member_prefix);
+        let members = self
+            .storage
+            .scan(realm_id, &member_prefix, &member_end)
+            .map_err(Self::storage_err)?;
+
+        for entry in &members {
+            if let Ok(membership) = serde_json::from_slice::<OrganizationMembership>(&entry.value) {
+                let reverse_key = keys::encode_membership_by_user(membership.user_id(), org_id);
+                self.storage
+                    .delete(realm_id, &reverse_key)
+                    .map_err(Self::storage_err)?;
+            }
+            self.storage
+                .delete(realm_id, &entry.key)
+                .map_err(Self::storage_err)?;
+        }
+        Ok(())
+    }
+
+    fn delete_org_invitations(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+    ) -> Result<(), IdentityError> {
+        let inv_list_prefix = keys::invitation_list_prefix(org_id);
+        let inv_list_end = keys::prefix_end(&inv_list_prefix);
+        let inv_list_entries = self
+            .storage
+            .scan(realm_id, &inv_list_prefix, &inv_list_end)
+            .map_err(Self::storage_err)?;
+
+        for entry in &inv_list_entries {
+            let key_str =
+                std::str::from_utf8(&entry.key).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            if let Some(inv_uuid_str) = key_str.rsplit(':').next() {
+                if let Ok(uuid) = uuid::Uuid::parse_str(inv_uuid_str) {
+                    let inv_id = InvitationId::new(uuid);
+                    let inv_key = keys::encode_invitation_id(&inv_id);
+                    if let Some(inv_bytes) = self
+                        .storage
+                        .get(realm_id, &inv_key)
+                        .map_err(Self::storage_err)?
+                    {
+                        if let Ok(invitation) =
+                            serde_json::from_slice::<OrganizationInvitation>(&inv_bytes)
+                        {
+                            let token_key = keys::encode_invitation_token(invitation.token_hash());
+                            self.storage
+                                .delete(realm_id, &token_key)
+                                .map_err(Self::storage_err)?;
+                            let email_key =
+                                keys::encode_invitation_org_email(org_id, invitation.email());
+                            self.storage
+                                .delete(realm_id, &email_key)
+                                .map_err(Self::storage_err)?;
+                        }
+                    }
+                    self.storage
+                        .delete(realm_id, &inv_key)
+                        .map_err(Self::storage_err)?;
+                }
+            }
+            self.storage
+                .delete(realm_id, &entry.key)
+                .map_err(Self::storage_err)?;
+        }
+        Ok(())
+    }
+
+    fn release_org_slug(
+        &self,
+        realm_id: &RealmId,
+        org: &Organization,
+    ) -> Result<(), IdentityError> {
+        let slug_key = keys::encode_org_slug(org.slug());
+        self.storage
+            .delete(realm_id, &slug_key)
+            .map_err(Self::storage_err)?;
+
+        let now_micros = self.clock.now().as_micros();
+        let cooldown_micros = self.config.slug_cooldown_secs as i64 * 1_000_000;
+        let reservation = StoredSlugReservation {
+            slug: org.slug().to_string(),
+            expires_at_micros: now_micros + cooldown_micros,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&reservation) {
+            let reservation_key = keys::encode_org_slug_reservation(realm_id, org.slug());
+            let _ = self.storage.put(realm_id, &reservation_key, &bytes);
+        }
+        Ok(())
+    }
+
+    fn delete_org_scim_link(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+    ) -> Result<(), IdentityError> {
+        let scim_fwd_key = keys::encode_scim_ext_group_fwd_key(org_id);
+        if let Some(ext_bytes) = self
+            .storage
+            .get(realm_id, &scim_fwd_key)
+            .map_err(Self::storage_err)?
+        {
+            if let Ok(ext_str) = std::str::from_utf8(&ext_bytes) {
+                let reverse_key = keys::encode_scim_ext_group_key(ext_str);
+                self.storage
+                    .delete(realm_id, &reverse_key)
+                    .map_err(Self::storage_err)?;
+            }
+            self.storage
+                .delete(realm_id, &scim_fwd_key)
+                .map_err(Self::storage_err)?;
+        }
+        Ok(())
+    }
+
+    fn delete_org_agents(&self, realm_id: &RealmId, org_id: &OrganizationId) {
+        let owner = AgentOwner::Organization(org_id.clone());
+        let prefix = keys::agent_owner_scan_prefix(owner.storage_tag(), &owner.uuid_str());
+        let end = keys::prefix_end(&prefix);
+        if let Ok(entries) = self.storage.scan(realm_id, &prefix, &end) {
+            for entry in &entries {
+                if let Ok(key_str) = std::str::from_utf8(&entry.key) {
+                    if let Some(uuid_str) = key_str.rsplit(':').next() {
+                        if let Ok(uuid) = uuid::Uuid::parse_str(uuid_str) {
+                            let aid = AgentId::new(uuid);
+                            let _ = self.delete_agent(realm_id, &aid, None);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -492,7 +492,6 @@ impl EmbeddedIdentityEngine {
         )
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(super) fn create_session_gated(
         &self,
         realm_id: &RealmId,
@@ -514,19 +513,7 @@ impl EmbeddedIdentityEngine {
         }
 
         if !derived {
-            if !context.mfa_proof.satisfies_mfa_required()
-                && self.effective_mfa_requirement(realm_id, user_id, None)?
-            {
-                return Err(IdentityError::MfaRequired);
-            }
-
-            if !context.mfa_proof.satisfies_webauthn_required() {
-                if let Ok(Some(realm)) = self.get_realm(realm_id) {
-                    if realm.config().webauthn_required.unwrap_or(false) {
-                        return Err(IdentityError::MfaRequired);
-                    }
-                }
-            }
+            self.check_session_mfa_policy(realm_id, user_id, context)?;
         }
 
         let user = self
@@ -539,32 +526,78 @@ impl EmbeddedIdentityEngine {
         }
 
         if !derived {
-            match context.mfa_proof {
-                crate::identity::MfaProof::Proved | crate::identity::MfaProof::ProvedWebAuthn => {}
-                crate::identity::MfaProof::None => {
-                    if self.held_second_factors(realm_id, user_id)?.any() {
-                        return Err(IdentityError::MfaRequired);
-                    }
-                }
-                crate::identity::MfaProof::EmailOtp => {
-                    if self
-                        .held_second_factors(realm_id, user_id)?
-                        .any_besides_email_otp()
-                    {
-                        return Err(IdentityError::MfaRequired);
-                    }
-                }
-                crate::identity::MfaProof::PasskeyPossession => {
-                    if self
-                        .held_second_factors(realm_id, user_id)?
-                        .any_besides_webauthn()
-                    {
-                        return Err(IdentityError::MfaRequired);
-                    }
+            self.check_held_second_factors(realm_id, user_id, context)?;
+        }
+
+        self.enforce_session_limit(realm_id, user_id)?;
+
+        let session = self.new_session(realm_id, user_id, context);
+
+        self.persist_new_session(realm_id, user_id, context, &session)?;
+
+        Ok(session)
+    }
+
+    fn check_session_mfa_policy(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        context: &SessionContext,
+    ) -> Result<(), IdentityError> {
+        if !context.mfa_proof.satisfies_mfa_required()
+            && self.effective_mfa_requirement(realm_id, user_id, None)?
+        {
+            return Err(IdentityError::MfaRequired);
+        }
+
+        if !context.mfa_proof.satisfies_webauthn_required() {
+            if let Ok(Some(realm)) = self.get_realm(realm_id) {
+                if realm.config().webauthn_required.unwrap_or(false) {
+                    return Err(IdentityError::MfaRequired);
                 }
             }
         }
+        Ok(())
+    }
 
+    fn check_held_second_factors(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        context: &SessionContext,
+    ) -> Result<(), IdentityError> {
+        match context.mfa_proof {
+            crate::identity::MfaProof::Proved | crate::identity::MfaProof::ProvedWebAuthn => {}
+            crate::identity::MfaProof::None => {
+                if self.held_second_factors(realm_id, user_id)?.any() {
+                    return Err(IdentityError::MfaRequired);
+                }
+            }
+            crate::identity::MfaProof::EmailOtp => {
+                if self
+                    .held_second_factors(realm_id, user_id)?
+                    .any_besides_email_otp()
+                {
+                    return Err(IdentityError::MfaRequired);
+                }
+            }
+            crate::identity::MfaProof::PasskeyPossession => {
+                if self
+                    .held_second_factors(realm_id, user_id)?
+                    .any_besides_webauthn()
+                {
+                    return Err(IdentityError::MfaRequired);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn enforce_session_limit(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(limit) = realm.config().max_concurrent_sessions {
                 let policy = realm.config().session_over_limit_policy.clone();
@@ -652,7 +685,15 @@ impl EmbeddedIdentityEngine {
                 }
             }
         }
+        Ok(())
+    }
 
+    fn new_session(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        context: &SessionContext,
+    ) -> Session {
         let (idle_timeout_secs, absolute_timeout_secs, realm_session_ttl_micros) =
             if let Ok(Some(realm)) = self.get_realm(realm_id) {
                 (
@@ -670,7 +711,7 @@ impl EmbeddedIdentityEngine {
             .filter(|t| *t > 0)
             .unwrap_or(self.config.session.ttl_micros);
         let expires_at = now.add_micros(ttl_micros);
-        let session = Session::new(
+        Session::new(
             session_id.clone(),
             user_id.clone(),
             now,
@@ -678,17 +719,26 @@ impl EmbeddedIdentityEngine {
             context,
             idle_timeout_secs,
             absolute_timeout_secs,
-        );
+        )
+    }
 
-        let session_bytes = Self::serialize_session(&session)?;
+    fn persist_new_session(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        context: &SessionContext,
+        session: &Session,
+    ) -> Result<(), IdentityError> {
+        let session_id = session.id();
+        let session_bytes = Self::serialize_session(session)?;
         let id_key = keys::encode_session_id(session.id());
-        let user_session_key = keys::encode_user_session(user_id, &session_id);
+        let user_session_key = keys::encode_user_session(user_id, session_id);
         let mut session_kvs: Vec<(Vec<u8>, Vec<u8>)> = vec![
             (id_key, session_bytes),
-            (keys::encode_live_session(&session_id), Vec::new()),
+            (keys::encode_live_session(session_id), Vec::new()),
             (user_session_key, Vec::new()),
         ];
-        session_kvs.extend(Self::session_created_index_puts(&session));
+        session_kvs.extend(Self::session_created_index_puts(session));
 
         let session_audit_ctx = AuditContext {
             actor: Actor::User(user_id.clone()),
@@ -725,7 +775,7 @@ impl EmbeddedIdentityEngine {
                 } else {
                     (pending.on_success)();
                     if session.is_valid(self.clock.now()) {
-                        self.session_cache_insert(realm_id, &session);
+                        self.session_cache_insert(realm_id, session);
                     } else {
                         self.session_cache_invalidate(realm_id, session.id());
                     }
@@ -733,10 +783,10 @@ impl EmbeddedIdentityEngine {
                 dur.map_err(Self::storage_err)?;
             }
             Err(crate::audit::AuditError::MergedAppendNotSupported) => {
-                let user_session_key = keys::encode_user_session(user_id, &session_id);
+                let user_session_key = keys::encode_user_session(user_id, session_id);
                 let mut index = vec![(user_session_key, Vec::new())];
-                index.extend(Self::session_created_index_puts(&session));
-                self.persist_session_with(realm_id, &session, index)?;
+                index.extend(Self::session_created_index_puts(session));
+                self.persist_session_with(realm_id, session, index)?;
                 self.record_audit(
                     realm_id,
                     Some(&session_audit_ctx),
@@ -751,15 +801,14 @@ impl EmbeddedIdentityEngine {
                     "audit pre-enqueue failed for SessionCreated (LogOnly); \
                      falling back to session-only write"
                 );
-                let user_session_key = keys::encode_user_session(user_id, &session_id);
+                let user_session_key = keys::encode_user_session(user_id, session_id);
                 let mut index = vec![(user_session_key, Vec::new())];
-                index.extend(Self::session_created_index_puts(&session));
-                self.persist_session_with(realm_id, &session, index)?;
+                index.extend(Self::session_created_index_puts(session));
+                self.persist_session_with(realm_id, session, index)?;
                 let _ = self.audit.append(&audit_request);
             }
         }
-
-        Ok(session)
+        Ok(())
     }
 }
 

@@ -91,7 +91,6 @@ impl EmbeddedIdentityEngine {
             .unwrap_or(0)
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(super) fn sweep_realm_key_space(
         storage: &dyn StorageEngine,
         realm_id: &RealmId,

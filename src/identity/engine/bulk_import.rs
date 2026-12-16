@@ -245,39 +245,16 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(super) fn build_imported_client(
         &self,
         request: &ImportClientRequest,
     ) -> Result<OAuthClient, IdentityError> {
         let client_name = validation::validate_client_name(&request.client_name)?;
 
-        let has_client_credentials = request
-            .grant_types
-            .contains(&"client_credentials".to_string());
-        let has_device_code = request
-            .grant_types
-            .contains(&"urn:ietf:params:oauth:grant-type:device_code".to_string());
-        let has_jwt_bearer = request
-            .grant_types
-            .contains(&"urn:ietf:params:oauth:grant-type:jwt-bearer".to_string());
-        if request.redirect_uris.is_empty()
-            && !has_client_credentials
-            && !has_device_code
-            && !has_jwt_bearer
-        {
-            return Err(IdentityError::InvalidInput {
-                reason: "at least one redirect URI is required".to_string(),
-            });
-        }
-        for uri in &request.redirect_uris {
-            if uri.trim().is_empty() {
-                return Err(IdentityError::InvalidInput {
-                    reason: "redirect URIs must not be empty".to_string(),
-                });
-            }
-            validation::validate_redirect_uri(uri)?;
-        }
+        super::oauth_clients::check_registration_redirect_uris(
+            &request.grant_types,
+            &request.redirect_uris,
+        )?;
 
         let client_id = request.id.clone().unwrap_or_else(ClientId::generate);
 
@@ -288,23 +265,7 @@ impl EmbeddedIdentityEngine {
             request.grant_types.clone()
         };
 
-        let secret_hash = match (&request.client_secret, &request.client_secret_hash) {
-            (Some(_), Some(_)) => {
-                return Err(IdentityError::InvalidInput {
-                    reason: "client_secret and client_secret_hash are mutually exclusive"
-                        .to_string(),
-                });
-            }
-            (Some(secret), None) => Some(credentials::hash_raw_secret(
-                secret.as_bytes(),
-                &self.config.credential,
-            )?),
-            (None, Some(hash)) => {
-                credentials::validate_stored_client_secret_hash(hash)?;
-                Some(hash.clone())
-            }
-            (None, None) => None,
-        };
+        let secret_hash = self.imported_client_secret_hash(request)?;
         let mut client = if let Some(secret_hash) = secret_hash {
             OAuthClient::new_confidential(
                 client_id,
@@ -324,6 +285,38 @@ impl EmbeddedIdentityEngine {
             c.set_grant_types(grant_types);
             c
         };
+        Self::apply_imported_client_settings(&mut client, request)?;
+        Ok(client)
+    }
+
+    fn imported_client_secret_hash(
+        &self,
+        request: &ImportClientRequest,
+    ) -> Result<Option<String>, IdentityError> {
+        let secret_hash = match (&request.client_secret, &request.client_secret_hash) {
+            (Some(_), Some(_)) => {
+                return Err(IdentityError::InvalidInput {
+                    reason: "client_secret and client_secret_hash are mutually exclusive"
+                        .to_string(),
+                });
+            }
+            (Some(secret), None) => Some(credentials::hash_raw_secret(
+                secret.as_bytes(),
+                &self.config.credential,
+            )?),
+            (None, Some(hash)) => {
+                credentials::validate_stored_client_secret_hash(hash)?;
+                Some(hash.clone())
+            }
+            (None, None) => None,
+        };
+        Ok(secret_hash)
+    }
+
+    fn apply_imported_client_settings(
+        client: &mut OAuthClient,
+        request: &ImportClientRequest,
+    ) -> Result<(), IdentityError> {
         client.set_slug(
             request
                 .slug
@@ -375,8 +368,8 @@ impl EmbeddedIdentityEngine {
             request.id_token_signed_response_alg.as_deref(),
         )?);
         client.set_require_pkce(request.require_pkce.unwrap_or(true));
-        Self::check_require_pkce(&client)?;
-        Ok(client)
+        Self::check_require_pkce(client)?;
+        Ok(())
     }
 }
 

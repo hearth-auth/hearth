@@ -146,7 +146,6 @@ pub(super) fn realm_status_label(status: RealmStatus) -> &'static str {
 }
 
 impl EmbeddedIdentityEngine {
-    #[allow(clippy::too_many_lines)]
     pub(super) fn update_realm_impl(
         &self,
         realm_id: &RealmId,
@@ -483,7 +482,6 @@ impl RealmEngine for EmbeddedIdentityEngine {
         )
     }
 
-    #[allow(clippy::too_many_lines)]
     fn delete_realm(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {

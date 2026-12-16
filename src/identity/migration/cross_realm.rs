@@ -76,7 +76,6 @@ impl From<MigrationConflictError> for IdentityError {
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn execute_cross_realm_migration(
     engine: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
@@ -105,27 +104,9 @@ pub fn execute_cross_realm_migration(
         "starting cross-realm user migration"
     );
 
-    let mut user_ids: Vec<UserId> = Vec::new();
-    let mut after: Option<UserId> = None;
-    loop {
-        let step = match engine.walk_users(
-            src_realm_id,
-            UserWalk::All,
-            after.as_ref(),
-            crate::core::MAX_PAGE_LIMIT,
-        ) {
-            Ok(s) => s,
-            Err(e) => {
-                warn!(error = %e, src_slug, "failed to list source users; aborting migration");
-                return Ok(report);
-            }
-        };
-        user_ids.extend(step.users.iter().map(|u| u.id().clone()));
-        if !step.more || step.last.is_none() {
-            break;
-        }
-        after = step.last;
-    }
+    let Some(user_ids) = list_source_users(engine, src_realm_id, src_slug) else {
+        return Ok(report);
+    };
 
     if user_ids.is_empty() {
         if let Err(e) = storage.put(&sys, &completed_key, b"done") {
@@ -140,119 +121,27 @@ pub fn execute_cross_realm_migration(
     }
 
     if opts.on_conflict == MigrateConflictPolicy::Error {
-        for user_id in &user_ids {
-            let progress_key = keys::config_migration_progress_key(src_slug, user_id);
-            if storage.get(&sys, &progress_key).unwrap_or(None).is_some() {
-                continue;
-            }
-
-            let user = match engine.get_user(src_realm_id, user_id) {
-                Ok(Some(u)) => u,
-                _ => continue,
-            };
-            let email_key = keys::encode_user_email(user.email());
-            if storage
-                .get(dst_realm_id, &email_key)
-                .unwrap_or(None)
-                .is_some()
-            {
-                report.conflicts.push(user.email().to_string());
-            }
-        }
-        if !report.conflicts.is_empty() {
-            return Err(MigrationConflictError {
-                emails: report.conflicts.clone(),
-            });
-        }
+        check_destination_conflicts(
+            engine,
+            storage,
+            src_realm_id,
+            dst_realm_id,
+            src_slug,
+            &user_ids,
+            &mut report,
+        )?;
     }
 
     for user_id in &user_ids {
-        let progress_key = keys::config_migration_progress_key(src_slug, user_id);
-
-        if storage.get(&sys, &progress_key).unwrap_or(None).is_some() {
-            report.migrated += 1;
-            continue;
-        }
-
-        let user = match engine.get_user(src_realm_id, user_id) {
-            Ok(Some(u)) => u,
-            Ok(None) => continue,
-            Err(e) => {
-                warn!(error = %e, user_uuid = %user_id.as_uuid(), "failed to load user; skipping");
-                continue;
-            }
-        };
-
-        if opts.on_conflict == MigrateConflictPolicy::Skip {
-            let email_key = keys::encode_user_email(user.email());
-            if storage
-                .get(dst_realm_id, &email_key)
-                .unwrap_or(None)
-                .is_some()
-            {
-                warn!(
-                    email = %crate::identity::email::mask_email_address(user.email()),
-                    src_slug, "skipping user: already exists in destination realm"
-                );
-                report.skipped += 1;
-                continue;
-            }
-        }
-
-        let batch = match build_user_batch(user_id, user.email(), src_realm_id, storage) {
-            Ok(b) => b,
-            Err(e) => {
-                warn!(error = %e, user_uuid = %user_id.as_uuid(), "failed to build migration batch; skipping");
-                continue;
-            }
-        };
-
-        if batch.is_empty() {
-            if let Err(e) = storage.put(&sys, &progress_key, b"done") {
-                warn!(
-                    error = %e,
-                    user_uuid = %user_id.as_uuid(),
-                    "migration: failed to write per-user progress marker; \
-                     user may be re-processed on re-run"
-                );
-            }
-            report.migrated += 1;
-            continue;
-        }
-
-        if let Err(e) = storage.put_batch(dst_realm_id, &batch) {
-            warn!(error = %e, user_uuid = %user_id.as_uuid(), "failed to write user batch to destination; skipping");
-            continue;
-        }
-
-        let (translated, rbac_skipped) =
-            migrate_rbac_assignments(rbac, src_realm_id, dst_realm_id, user_id, opts);
-        report.role_assignments_translated += translated;
-        report.role_assignments_skipped += rbac_skipped;
-
-        if opts.orgs {
-            migrate_org_memberships(engine, src_realm_id, dst_realm_id, user_id);
-        }
-
-        if opts.move_semantics {
-            delete_source_user(user_id, user.email(), src_realm_id, storage);
-        }
-
-        if let Err(e) = storage.put(&sys, &progress_key, b"done") {
-            warn!(
-                error = %e,
-                user_uuid = %user_id.as_uuid(),
-                "migration: failed to write per-user progress marker; \
-                 user may be re-migrated on re-run"
-            );
-        }
-        report.migrated += 1;
-
-        info!(
-            user_uuid = %user_id.as_uuid(),
-            email = %crate::identity::email::mask_email_address(user.email()),
+        migrate_user(
+            engine,
+            rbac,
+            storage,
+            (src_realm_id, dst_realm_id),
             src_slug,
-            "user migrated"
+            opts,
+            user_id,
+            &mut report,
         );
     }
 
@@ -274,6 +163,172 @@ pub fn execute_cross_realm_migration(
     );
 
     Ok(report)
+}
+
+fn list_source_users(
+    engine: &dyn IdentityEngine,
+    src_realm_id: &RealmId,
+    src_slug: &str,
+) -> Option<Vec<UserId>> {
+    let mut user_ids: Vec<UserId> = Vec::new();
+    let mut after: Option<UserId> = None;
+    loop {
+        let step = match engine.walk_users(
+            src_realm_id,
+            UserWalk::All,
+            after.as_ref(),
+            crate::core::MAX_PAGE_LIMIT,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                warn!(error = %e, src_slug, "failed to list source users; aborting migration");
+                return None;
+            }
+        };
+        user_ids.extend(step.users.iter().map(|u| u.id().clone()));
+        if !step.more || step.last.is_none() {
+            break;
+        }
+        after = step.last;
+    }
+    Some(user_ids)
+}
+
+fn check_destination_conflicts(
+    engine: &dyn IdentityEngine,
+    storage: &dyn StorageEngine,
+    src_realm_id: &RealmId,
+    dst_realm_id: &RealmId,
+    src_slug: &str,
+    user_ids: &[UserId],
+    report: &mut CrossRealmMigrationReport,
+) -> Result<(), MigrationConflictError> {
+    let sys = keys::system_realm_id();
+    for user_id in user_ids {
+        let progress_key = keys::config_migration_progress_key(src_slug, user_id);
+        if storage.get(&sys, &progress_key).unwrap_or(None).is_some() {
+            continue;
+        }
+
+        let user = match engine.get_user(src_realm_id, user_id) {
+            Ok(Some(u)) => u,
+            _ => continue,
+        };
+        let email_key = keys::encode_user_email(user.email());
+        if storage
+            .get(dst_realm_id, &email_key)
+            .unwrap_or(None)
+            .is_some()
+        {
+            report.conflicts.push(user.email().to_string());
+        }
+    }
+    if !report.conflicts.is_empty() {
+        return Err(MigrationConflictError {
+            emails: report.conflicts.clone(),
+        });
+    }
+    Ok(())
+}
+
+fn migrate_user(
+    engine: &dyn IdentityEngine,
+    rbac: &dyn RbacEngine,
+    storage: &dyn StorageEngine,
+    (src_realm_id, dst_realm_id): (&RealmId, &RealmId),
+    src_slug: &str,
+    opts: &CrossRealmMigrateOptions,
+    user_id: &UserId,
+    report: &mut CrossRealmMigrationReport,
+) {
+    let sys = keys::system_realm_id();
+    let progress_key = keys::config_migration_progress_key(src_slug, user_id);
+
+    if storage.get(&sys, &progress_key).unwrap_or(None).is_some() {
+        report.migrated += 1;
+        return;
+    }
+
+    let user = match engine.get_user(src_realm_id, user_id) {
+        Ok(Some(u)) => u,
+        Ok(None) => return,
+        Err(e) => {
+            warn!(error = %e, user_uuid = %user_id.as_uuid(), "failed to load user; skipping");
+            return;
+        }
+    };
+
+    if opts.on_conflict == MigrateConflictPolicy::Skip {
+        let email_key = keys::encode_user_email(user.email());
+        if storage
+            .get(dst_realm_id, &email_key)
+            .unwrap_or(None)
+            .is_some()
+        {
+            warn!(
+                email = %crate::identity::email::mask_email_address(user.email()),
+                src_slug, "skipping user: already exists in destination realm"
+            );
+            report.skipped += 1;
+            return;
+        }
+    }
+
+    let batch = match build_user_batch(user_id, user.email(), src_realm_id, storage) {
+        Ok(b) => b,
+        Err(e) => {
+            warn!(error = %e, user_uuid = %user_id.as_uuid(), "failed to build migration batch; skipping");
+            return;
+        }
+    };
+
+    if batch.is_empty() {
+        if let Err(e) = storage.put(&sys, &progress_key, b"done") {
+            warn!(
+                error = %e,
+                user_uuid = %user_id.as_uuid(),
+                "migration: failed to write per-user progress marker; \
+                 user may be re-processed on re-run"
+            );
+        }
+        report.migrated += 1;
+        return;
+    }
+
+    if let Err(e) = storage.put_batch(dst_realm_id, &batch) {
+        warn!(error = %e, user_uuid = %user_id.as_uuid(), "failed to write user batch to destination; skipping");
+        return;
+    }
+
+    let (translated, rbac_skipped) =
+        migrate_rbac_assignments(rbac, src_realm_id, dst_realm_id, user_id, opts);
+    report.role_assignments_translated += translated;
+    report.role_assignments_skipped += rbac_skipped;
+
+    if opts.orgs {
+        migrate_org_memberships(engine, src_realm_id, dst_realm_id, user_id);
+    }
+
+    if opts.move_semantics {
+        delete_source_user(user_id, user.email(), src_realm_id, storage);
+    }
+
+    if let Err(e) = storage.put(&sys, &progress_key, b"done") {
+        warn!(
+            error = %e,
+            user_uuid = %user_id.as_uuid(),
+            "migration: failed to write per-user progress marker; \
+             user may be re-migrated on re-run"
+        );
+    }
+    report.migrated += 1;
+
+    info!(
+        user_uuid = %user_id.as_uuid(),
+        email = %crate::identity::email::mask_email_address(user.email()),
+        src_slug,
+        "user migrated"
+    );
 }
 
 type KvPair = (Vec<u8>, Vec<u8>);

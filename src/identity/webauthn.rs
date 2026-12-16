@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
 
+mod registration_checks;
+
 const CHALLENGE_SIZE: usize = 32;
 
 const CHALLENGE_EXPIRY_MICROS: i64 = 5 * 60 * 1_000_000;
@@ -733,7 +735,6 @@ pub(crate) fn registration_user_verified(
     Ok(auth_data.flags & 0x04 != 0)
 }
 
-#[allow(clippy::too_many_lines)]
 pub(crate) fn complete_registration(
     pending: &PendingWebAuthnChallenge,
     client_data_json: &[u8],
@@ -743,31 +744,7 @@ pub(crate) fn complete_registration(
     policy: Option<&crate::identity::WebAuthnAttestationPolicy>,
     client_extensions: &ClientExtensionResults,
 ) -> Result<(WebAuthnCredentialInfo, StoredWebAuthnCredential), IdentityError> {
-    let client_data = parse_client_data_json(client_data_json)?;
-
-    if client_data.r#type != "webauthn.create" {
-        return Err(IdentityError::WebAuthnRegistrationFailed {
-            reason: format!(
-                "expected type 'webauthn.create', got '{}'",
-                client_data.r#type
-            ),
-        });
-    }
-
-    if !client_challenge_matches(&client_data.challenge, &pending.challenge) {
-        return Err(IdentityError::WebAuthnRegistrationFailed {
-            reason: "challenge mismatch".to_string(),
-        });
-    }
-
-    if client_data.origin != origin {
-        return Err(IdentityError::WebAuthnRegistrationFailed {
-            reason: format!(
-                "origin mismatch: expected '{origin}', got '{}'",
-                client_data.origin
-            ),
-        });
-    }
+    registration_checks::check_registration_client_data(pending, client_data_json, origin)?;
 
     let att_obj = parse_attestation_object(attestation_object_bytes)?;
 
@@ -795,75 +772,20 @@ pub(crate) fn complete_registration(
 
     let (alg, _raw_key) = extract_public_key_bytes(&cred_data.cose_public_key)?;
 
-    match &att_obj.att_stmt {
-        AttestationStatement::None => {
-            if let Some(p) = policy {
-                if !p.allow_none {
-                    return Err(IdentityError::AttestationPolicyViolation {
-                        reason: "attestation format 'none' is not permitted by realm policy"
-                            .to_string(),
-                    });
-                }
-            }
-        }
-        AttestationStatement::PackedSelf { alg: stmt_alg, sig } => {
-            if *stmt_alg != alg {
-                return Err(IdentityError::InvalidAttestation {
-                    reason: format!(
-                        "packed self-attestation alg mismatch: stmt={stmt_alg}, key={alg}"
-                    ),
-                });
-            }
-            let client_data_hash = ring::digest::digest(&ring::digest::SHA256, client_data_json);
-            let mut signed_data = att_obj.auth_data.clone();
-            signed_data.extend_from_slice(client_data_hash.as_ref());
-            verify_signature(&cred_data.cose_public_key, &signed_data, sig)?;
-        }
-        AttestationStatement::PackedFull => {
-            return Err(IdentityError::InvalidAttestation {
-                reason: "packed attestation with x5c certificate chain is not supported"
-                    .to_string(),
-            });
-        }
-        AttestationStatement::Unsupported(fmt) => {
-            return Err(IdentityError::InvalidAttestation {
-                reason: format!("unsupported attestation format: {fmt}"),
-            });
-        }
-    }
+    registration_checks::check_attestation_statement(
+        &att_obj,
+        &cred_data,
+        alg,
+        client_data_json,
+        policy,
+    )?;
 
-    if let Some(p) = policy {
-        if !p.aaguid_allowlist.is_empty() {
-            let aaguid_uuid = uuid::Uuid::from_bytes(cred_data.aaguid);
-            let aaguid_str = aaguid_uuid.hyphenated().to_string();
-            if !p
-                .aaguid_allowlist
-                .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(&aaguid_str))
-            {
-                return Err(IdentityError::AttestationPolicyViolation {
-                    reason: format!(
-                        "authenticator AAGUID '{aaguid_str}' is not in the realm allowlist"
-                    ),
-                });
-            }
-        }
-
-        if p.require_prf && !parse_extensions_has_prf(&att_obj.auth_data) {
-            return Err(IdentityError::AttestationPolicyViolation {
-                reason: "realm policy requires PRF extension support; authenticator did not \
-                         report it"
-                    .to_string(),
-            });
-        }
-        if p.require_large_blob && !client_extensions.large_blob_supported() {
-            return Err(IdentityError::AttestationPolicyViolation {
-                reason: "realm policy requires largeBlob extension support; the client did not \
-                         report it"
-                    .to_string(),
-            });
-        }
-    }
+    registration_checks::check_registration_policy(
+        policy,
+        &cred_data,
+        &att_obj.auth_data,
+        client_extensions,
+    )?;
 
     let credential_id = cred_data.credential_id;
 

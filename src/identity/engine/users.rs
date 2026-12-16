@@ -262,7 +262,6 @@ impl EmbeddedIdentityEngine {
         Ok(items)
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(super) fn update_user_impl(
         &self,
         realm_id: &RealmId,
@@ -389,7 +388,6 @@ impl EmbeddedIdentityEngine {
         Ok(user)
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(super) fn delete_user_impl(
         &self,
         realm_id: &RealmId,
@@ -973,7 +971,6 @@ impl UserEngine for EmbeddedIdentityEngine {
         self.disable_user_batch(realm_id, user_ids)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn seed_demo_users(
         &self,
         realm_id: &RealmId,

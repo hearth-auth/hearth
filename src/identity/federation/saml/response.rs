@@ -412,7 +412,6 @@ pub struct ValidateParams<'a> {
     pub clock_skew_secs: i64,
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn extract_and_validate_assertion(
     resp: &SamlResponse,
     p: &ValidateParams<'_>,

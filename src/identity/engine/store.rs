@@ -60,56 +60,53 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-impl EngineControl for EmbeddedIdentityEngine {
-    #[allow(clippy::too_many_lines)]
-    fn sweep_expired(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<crate::identity::cleanup::CleanupStats, IdentityError> {
-        let mut stats = crate::identity::cleanup::sweep_expired(
-            realm_id,
-            self.storage.as_ref(),
-            self.clock.as_ref(),
-            &self.config.cleanup,
-        );
-
-        let now = self.clock.now().as_micros();
-        stats.rate_trackers_pruned += prune_rate_tracker(
+impl EmbeddedIdentityEngine {
+    fn prune_in_memory_rate_trackers(&self, now: i64) -> u64 {
+        let mut pruned = 0;
+        pruned += prune_rate_tracker(
             &mut self
                 .magic_link_rate_trackers
                 .lock()
                 .expect("magic link tracker lock"),
             now - Self::MAGIC_LINK_RATE_WINDOW_MICROS * 2,
         );
-        stats.rate_trackers_pruned += prune_rate_tracker(
+        pruned += prune_rate_tracker(
             &mut self
                 .password_reset_rate_trackers
                 .lock()
                 .expect("password reset tracker lock"),
             now - Self::PASSWORD_RESET_RATE_WINDOW_MICROS * 2,
         );
-        stats.rate_trackers_pruned += prune_rate_tracker(
+        pruned += prune_rate_tracker(
             &mut self
                 .registration_email_rate_trackers
                 .lock()
                 .expect("registration email tracker lock"),
             now - Self::REGISTRATION_RATE_WINDOW_MICROS * 2,
         );
-        stats.rate_trackers_pruned += prune_rate_tracker(
+        pruned += prune_rate_tracker(
             &mut self
                 .registration_ip_rate_trackers
                 .lock()
                 .expect("registration ip tracker lock"),
             now - Self::REGISTRATION_RATE_WINDOW_MICROS * 2,
         );
-        stats.rate_trackers_pruned += prune_rate_tracker(
+        pruned += prune_rate_tracker(
             &mut self
                 .ip_login_rate_trackers
                 .lock()
                 .expect("ip login tracker lock"),
             now - self.config.rate_limit.ip_window_micros * 2,
         );
+        pruned
+    }
 
+    fn sweep_persisted_rate_trackers(
+        &self,
+        realm_id: &RealmId,
+        now: i64,
+        stats: &mut crate::identity::cleanup::CleanupStats,
+    ) {
         let rl_sweep_specs: &[(&[u8], i64)] = &[
             (
                 &keys::ip_login_tracker_scan_prefix(),
@@ -154,7 +151,14 @@ impl EngineControl for EmbeddedIdentityEngine {
                 }
             }
         }
+    }
 
+    fn forget_attempt_failures(
+        &self,
+        realm_id: &RealmId,
+        now: i64,
+        stats: &mut crate::identity::cleanup::CleanupStats,
+    ) {
         let (max_attempts, _) = self.effective_rate_limit(realm_id);
         stats.rate_trackers_pruned += forget_failure_counts(
             &mut self.attempt_trackers.lock().expect("tracker lock"),
@@ -196,6 +200,54 @@ impl EngineControl for EmbeddedIdentityEngine {
             }
             Err(_) => stats.errors += 1,
         }
+    }
+
+    fn audit_cleanup(
+        &self,
+        realm_id: &RealmId,
+        stats: &crate::identity::cleanup::CleanupStats,
+    ) -> Result<(), IdentityError> {
+        let metadata = Some(AuditMetadata::of(&audit_metadata::CleanupCounts {
+            auth_codes_deleted: stats.auth_codes_deleted,
+            device_codes_deleted: stats.device_codes_deleted,
+            pending_tickets_deleted: stats.pending_tickets_deleted,
+            grant_families_deleted: stats.grant_families_deleted,
+            rate_trackers_pruned: stats.rate_trackers_pruned,
+            sessions_evicted: stats.sessions_evicted,
+            sessions_deleted: stats.sessions_deleted,
+            errors: stats.errors,
+        }));
+        let ctx = crate::audit::context::AuditContext {
+            actor: crate::audit::context::Actor::System,
+            metadata,
+        };
+        self.record_audit(
+            realm_id,
+            Some(&ctx),
+            crate::audit::AuditAction::Cleanup,
+            "system",
+            &realm_id.to_string(),
+        )?;
+        Ok(())
+    }
+}
+
+impl EngineControl for EmbeddedIdentityEngine {
+    fn sweep_expired(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<crate::identity::cleanup::CleanupStats, IdentityError> {
+        let mut stats = crate::identity::cleanup::sweep_expired(
+            realm_id,
+            self.storage.as_ref(),
+            self.clock.as_ref(),
+            &self.config.cleanup,
+        );
+
+        let now = self.clock.now().as_micros();
+        stats.rate_trackers_pruned += self.prune_in_memory_rate_trackers(now);
+        self.sweep_persisted_rate_trackers(realm_id, now, &mut stats);
+        self.forget_attempt_failures(realm_id, now, &mut stats);
 
         match self.sweep_expired_sessions(realm_id) {
             Ok(n) => stats.sessions_evicted += n,
@@ -213,27 +265,7 @@ impl EngineControl for EmbeddedIdentityEngine {
             .prune_idle(std::time::Instant::now());
 
         if stats.total_deleted() > 0 {
-            let metadata = Some(AuditMetadata::of(&audit_metadata::CleanupCounts {
-                auth_codes_deleted: stats.auth_codes_deleted,
-                device_codes_deleted: stats.device_codes_deleted,
-                pending_tickets_deleted: stats.pending_tickets_deleted,
-                grant_families_deleted: stats.grant_families_deleted,
-                rate_trackers_pruned: stats.rate_trackers_pruned,
-                sessions_evicted: stats.sessions_evicted,
-                sessions_deleted: stats.sessions_deleted,
-                errors: stats.errors,
-            }));
-            let ctx = crate::audit::context::AuditContext {
-                actor: crate::audit::context::Actor::System,
-                metadata,
-            };
-            self.record_audit(
-                realm_id,
-                Some(&ctx),
-                crate::audit::AuditAction::Cleanup,
-                "system",
-                &realm_id.to_string(),
-            )?;
+            self.audit_cleanup(realm_id, &stats)?;
         }
 
         Ok(stats)
