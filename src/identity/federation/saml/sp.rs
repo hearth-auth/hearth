@@ -156,7 +156,6 @@ fn resolve(map: &AttributeMap, field: &str, a: &Assertion, nameid: &str) -> Opti
         .map(|v| v.clone())
 }
 
-#[allow(dead_code)]
 const _SAML_NS: &str = ns::SAML;
 
 #[cfg(test)]

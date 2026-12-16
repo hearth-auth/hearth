@@ -48,7 +48,6 @@ struct TurnstileVerifyRequest<'a> {
 struct TurnstileVerifyResponse {
     success: bool,
     #[serde(default, rename = "error-codes")]
-    #[allow(dead_code)]
     error_codes: Vec<String>,
 }
 

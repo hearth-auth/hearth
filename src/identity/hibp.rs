@@ -27,9 +27,10 @@ fn hibp_agent_config() -> ureq::config::Config {
         .build()
 }
 
-#[allow(dead_code)]
+#[cfg(not(test))]
 pub(crate) struct UreqHibpTransport;
 
+#[cfg(not(test))]
 impl HibpTransport for UreqHibpTransport {
     fn get_range(&self, prefix: &str, api_key: Option<&str>) -> Result<String, HibpError> {
         let url = format!(

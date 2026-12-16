@@ -156,6 +156,7 @@ impl BlockCache {
         shard.map.store(Arc::new(new_map));
     }
 
+    #[cfg(test)]
     pub(crate) fn resident_bytes(&self) -> usize {
         self.shards
             .iter()

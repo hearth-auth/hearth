@@ -293,7 +293,6 @@ impl Default for WalConfig {
 
 struct RotationState {
     dek: DataEncryptionKey,
-    enc_header: EncryptionHeader,
     record_counter: u64,
 }
 
@@ -386,12 +385,8 @@ pub struct Wal {
     path: PathBuf,
     config: WalConfig,
     rotation: Mutex<RotationState>,
-    #[allow(dead_code)]
     kek: encryption::KeyEncryptionKey,
-    #[allow(dead_code)]
     kek_id: KekId,
-    #[allow(dead_code)]
-    fs: Arc<dyn Fs>,
     record_start: u64,
     pre_rotate_fn: Option<Arc<dyn Fn() -> Result<(), StorageError> + Send + Sync>>,
     group: Mutex<GroupState>,
@@ -551,7 +546,7 @@ fn rebuild_truncated_segment(
     kek_id: KekId,
     entries: &[WalEntry],
     size_hint: usize,
-) -> Result<(DataEncryptionKey, EncryptionHeader), StorageError> {
+) -> Result<DataEncryptionKey, StorageError> {
     let new_dek = encryption::generate_dek()?;
     let new_header = encryption::wrap_dek(&new_dek, kek, kek_id)?;
 
@@ -585,7 +580,7 @@ fn rebuild_truncated_segment(
         fs.sync_dir(parent)?;
     }
 
-    Ok((new_dek, new_header))
+    Ok(new_dek)
 }
 
 fn write_fresh_header(
@@ -594,7 +589,7 @@ fn write_fresh_header(
     fs: &dyn Fs,
     kek: &encryption::KeyEncryptionKey,
     kek_id: KekId,
-) -> Result<(DataEncryptionKey, EncryptionHeader), StorageError> {
+) -> Result<DataEncryptionKey, StorageError> {
     let dek = encryption::generate_dek()?;
     let enc_header = encryption::wrap_dek(&dek, kek, kek_id)?;
 
@@ -609,7 +604,7 @@ fn write_fresh_header(
         fs.sync_dir(parent)?;
     }
 
-    Ok((dek, enc_header))
+    Ok(dek)
 }
 
 fn repair_partial_header(
@@ -658,9 +653,9 @@ impl Wal {
 
         let file_size = repair_partial_header(path, &mut *file, file_size)?;
 
-        let (dek, enc_header, record_count) = if file_size == 0 {
-            let (dek, enc_header) = write_fresh_header(path, &mut *file, fs.as_ref(), kek, kek_id)?;
-            (dek, enc_header, 0u64)
+        let (dek, record_count) = if file_size == 0 {
+            let dek = write_fresh_header(path, &mut *file, fs.as_ref(), kek, kek_id)?;
+            (dek, 0u64)
         } else {
             let mut all_data = Vec::new();
             file.seek(SeekFrom::Start(0))?;
@@ -711,7 +706,7 @@ impl Wal {
                     file.sync_all()?;
                 }
                 file.seek(SeekFrom::End(0))?;
-                (dek, enc_header, scan.count)
+                (dek, scan.count)
             } else {
                 tracing::warn!(
                     discarded_bytes = record_data.len() - scan.valid_len,
@@ -719,7 +714,7 @@ impl Wal {
                     "WAL recovery: truncating corrupt tail and re-keying segment"
                 );
 
-                let (new_dek, new_header) = rebuild_truncated_segment(
+                let new_dek = rebuild_truncated_segment(
                     path,
                     fs.as_ref(),
                     kek,
@@ -730,7 +725,7 @@ impl Wal {
 
                 file = fs.open_append(path)?;
                 file.seek(SeekFrom::End(0))?;
-                (new_dek, new_header, scan.count)
+                (new_dek, scan.count)
             }
         };
 
@@ -740,13 +735,11 @@ impl Wal {
             config,
             rotation: Mutex::new(RotationState {
                 dek,
-                enc_header,
                 record_counter: record_count,
             }),
             pre_rotate_fn: None,
             kek: kek.clone_key(),
             kek_id,
-            fs,
             record_start: V1_RECORD_OFFSET,
             commit_signal: (Mutex::new(CommitSignal::default()), Condvar::new()),
             group: Mutex::new(GroupState {
@@ -762,15 +755,6 @@ impl Wal {
             #[cfg(feature = "test-hooks")]
             commit_barrier: None,
         })
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn enc_header(&self) -> EncryptionHeader {
-        self.rotation
-            .lock()
-            .expect("rotation mutex poisoned")
-            .enc_header
-            .clone()
     }
 
     pub fn append(&self, entry: &WalEntry) -> Result<(), StorageError> {
@@ -1363,7 +1347,6 @@ impl Wal {
                 .lock()
                 .map_err(|_| StorageError::Io(std::io::Error::other("rotation mutex poisoned")))?;
             rot.dek = new_dek;
-            rot.enc_header = new_enc_header;
             rot.record_counter = 0;
         }
 

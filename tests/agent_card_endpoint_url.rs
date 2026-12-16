@@ -87,7 +87,6 @@ async fn api(h: &common::TestHarness) -> Api {
 }
 
 async fn harness() -> common::TestHarness {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var(
             "HEARTH_MASTER_KEY",

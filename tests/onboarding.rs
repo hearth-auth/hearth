@@ -50,8 +50,6 @@ struct TestEnv {
     identity: Arc<dyn IdentityEngine>,
     authz: Arc<dyn RbacEngine>,
     email: Arc<RecordingEmailSender>,
-    #[allow(dead_code)]
-    email_service: Arc<EmailService>,
     service: Arc<OnboardingService>,
     temp: tempfile::TempDir,
 }
@@ -102,14 +100,13 @@ impl TestEnv {
         let service = Arc::new(OnboardingService::new(
             Arc::clone(&identity),
             Arc::clone(&authz),
-            Arc::clone(&email_service),
+            email_service,
             temp.path().to_path_buf(),
         ));
         Self {
             identity,
             authz,
             email,
-            email_service,
             service,
             temp,
         }

@@ -1,5 +1,4 @@
 pub mod auto_size;
-#[allow(dead_code)]
 pub(crate) mod block_cache;
 mod compaction_worker;
 pub mod encryption;
@@ -11,17 +10,13 @@ mod heap;
 pub mod kek;
 mod key_count;
 mod key_merge;
-#[allow(dead_code)]
 pub(crate) mod key_registry;
-#[allow(dead_code)]
 pub(crate) mod memtable;
 pub mod migrations;
 mod paging;
 mod sealed_file;
 mod snapshot;
-#[allow(dead_code)]
 pub(crate) mod sst;
-#[allow(dead_code)]
 mod tiered;
 pub mod wal;
 pub(crate) mod write_pipeline;

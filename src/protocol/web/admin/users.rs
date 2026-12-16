@@ -1606,8 +1606,6 @@ struct SessionListTemplate {
     is_global: bool,
     status_filter: String,
     live_total: u64,
-    #[allow(dead_code)]
-    realm_query_suffix: String,
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -1818,7 +1816,6 @@ pub async fn admin_sessions_list(
                 is_global: false,
                 status_filter,
                 live_total: page.total,
-                realm_query_suffix: String::new(),
                 chrome: true,
                 active: "sessions",
                 user_email: Some(session.user_email.clone()),

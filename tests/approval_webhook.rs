@@ -16,11 +16,8 @@ struct ApprovalCapture {
 }
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)]
 struct CapturedDelivery {
-    url: String,
     body: Vec<u8>,
-    event_type: String,
     delivery_id: String,
     signature: Option<String>,
 }
@@ -45,9 +42,9 @@ impl ApprovalCapture {
 impl ApprovalWebhookTransport for ApprovalCapture {
     fn send(
         &self,
-        url: &str,
+        _url: &str,
         body: &[u8],
-        event_type: &str,
+        _event_type: &str,
         delivery_id: &str,
         signature: Option<&str>,
         timeout_ms: u64,
@@ -57,9 +54,7 @@ impl ApprovalWebhookTransport for ApprovalCapture {
             .lock()
             .expect("lock")
             .push(CapturedDelivery {
-                url: url.to_string(),
                 body: body.to_vec(),
-                event_type: event_type.to_string(),
                 delivery_id: delivery_id.to_string(),
                 signature: signature.map(str::to_string),
             });

@@ -1692,7 +1692,6 @@ async fn register_client_dynamic(
     }
 }
 
-#[allow(dead_code)]
 async fn generate_unique_slug(state: Arc<AppState>, realm_id: &RealmId, base: &str) -> String {
     for _ in 0..5 {
         let suffix = uuid::Uuid::new_v4().to_string();

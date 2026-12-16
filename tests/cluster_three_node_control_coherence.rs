@@ -1333,7 +1333,6 @@ fn copy_dir(src: &Path, dst: &Path) {
 
 fn seed_by_offline_restore(clock: &Arc<FakeClock>, root: &Path) -> (PathBuf, RealmId, UserId) {
     const MASTER_KEY: &str = "0b5e55ed0b5e55ed0b5e55ed0b5e55ed0b5e55ed0b5e55ed0b5e55ed0b5e55ed";
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var("HEARTH_MASTER_KEY", MASTER_KEY);
     }

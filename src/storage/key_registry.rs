@@ -11,7 +11,9 @@ use crate::storage::encryption::{
     KEK_ID_SIZE,
 };
 use crate::storage::error::StorageError;
-use crate::storage::fs::{Fs, RealFs};
+use crate::storage::fs::Fs;
+#[cfg(test)]
+use crate::storage::fs::RealFs;
 
 const KEY_FILE_VERSION: u16 = 0x0001;
 const KEY_FILE_VERSION_SIZE: usize = 2;
@@ -31,6 +33,7 @@ pub(crate) struct KeyRegistry {
 }
 
 impl KeyRegistry {
+    #[cfg(test)]
     pub(crate) fn load(data_dir: &Path, dev_mode: bool) -> Result<Self, StorageError> {
         Self::load_with_fs(data_dir, Arc::new(RealFs), dev_mode)
     }
@@ -114,14 +117,6 @@ impl KeyRegistry {
         keks.get(realm_id).map(|k| k.clone_key())
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn has_kek_for_realm(&self, realm_id: &RealmId) -> bool {
-        self.keks
-            .lock()
-            .map(|k| k.contains_key(realm_id))
-            .unwrap_or(false)
-    }
-
     pub(crate) fn ensure_kek_for_realm(
         &self,
         realm_id: &RealmId,
@@ -151,7 +146,7 @@ impl KeyRegistry {
         Ok(new_kek)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn rotate_kek(
         &self,
         realm_id: &RealmId,

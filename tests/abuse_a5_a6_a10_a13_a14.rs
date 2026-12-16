@@ -21,8 +21,6 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 struct EngineFixture {
     engine: Arc<EmbeddedIdentityEngine>,
-    #[allow(dead_code)]
-    clock: Arc<FakeClock>,
     _tmp: tempfile::TempDir,
 }
 
@@ -33,8 +31,8 @@ impl EngineFixture {
             EmbeddedStorageEngine::open(StorageConfig::dev(tmp.path().to_path_buf()))
                 .expect("storage"),
         );
-        let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000_000)));
-        let clock_dyn: Arc<dyn Clock> = Arc::clone(&clock) as _;
+        let clock_dyn: Arc<dyn Clock> =
+            Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000_000)));
         let rbac: Arc<dyn RbacEngine> = Arc::new(EmbeddedRbacEngine::new(
             Arc::clone(&storage),
             Arc::clone(&clock_dyn),
@@ -47,20 +45,11 @@ impl EngineFixture {
             EmbeddedIdentityEngine::with_rbac(storage, clock_dyn, config, rbac, audit as _)
                 .expect("engine"),
         );
-        Self {
-            engine,
-            clock,
-            _tmp: tmp,
-        }
+        Self { engine, _tmp: tmp }
     }
 
     fn identity(&self) -> &dyn IdentityEngine {
         self.engine.as_ref()
-    }
-
-    #[allow(dead_code)]
-    fn advance_secs(&self, secs: u64) {
-        self.clock.advance(secs as i64 * 1_000_000);
     }
 }
 

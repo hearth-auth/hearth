@@ -365,7 +365,6 @@ fn confirm_link_submit_redirect_on_failure_goes_to_login() {
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn agent_card_is_realm_scoped() {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var(
             "HEARTH_MASTER_KEY",

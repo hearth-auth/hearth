@@ -1005,14 +1005,12 @@ pub(crate) mod test_helper {
     use ring::rand::SystemRandom;
     use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 
-    #[allow(dead_code)]
     pub(crate) struct WebAuthnTestHelper {
         key_pair_pkcs8: Vec<u8>,
         pub credential_id: Vec<u8>,
         pub rp_id: String,
     }
 
-    #[allow(dead_code)]
     impl WebAuthnTestHelper {
         pub fn new(rp_id: &str) -> Self {
             let rng = SystemRandom::new();

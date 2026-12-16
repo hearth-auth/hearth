@@ -34,7 +34,6 @@ pub(in crate::protocol::web) struct FederationButton {
 
 #[derive(Template)]
 #[template(path = "ui/login.html")]
-#[allow(dead_code)]
 pub(super) struct LoginTemplate {
     error: Option<String>,
     return_to: Option<String>,
@@ -295,19 +294,6 @@ impl std::fmt::Debug for LoginForm {
             .field("captcha_token", &"<redacted>")
             .finish()
     }
-}
-
-#[allow(dead_code)]
-pub(crate) fn kdf_shed_response(retry_after: std::time::Duration) -> Response {
-    let secs = retry_after.as_secs().max(1);
-    let mut resp = (
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Server is busy verifying credentials. Please retry shortly.\n",
-    )
-        .into_response();
-    resp.headers_mut()
-        .insert(header::RETRY_AFTER, HeaderValue::from(secs));
-    resp
 }
 
 pub(crate) fn kdf_shed_html_response(
@@ -984,29 +970,6 @@ fn with_locale_query(path: &str, locale: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn kdf_shed_response_is_503_with_retry_after() {
-        let resp = kdf_shed_response(std::time::Duration::from_secs(3));
-        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let retry = resp
-            .headers()
-            .get(header::RETRY_AFTER)
-            .expect("Retry-After header present");
-        assert_eq!(retry.to_str().expect("ascii"), "3");
-    }
-
-    #[test]
-    fn kdf_shed_response_floors_retry_after_to_one() {
-        let resp = kdf_shed_response(std::time::Duration::from_millis(200));
-        let retry = resp
-            .headers()
-            .get(header::RETRY_AFTER)
-            .expect("Retry-After header present");
-        assert_eq!(retry.to_str().expect("ascii"), "1");
-    }
-
     #[test]
     fn kdf_shed_template_renders_retry_form_when_action_is_provided() {
         use askama::Template as _;

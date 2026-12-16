@@ -42,8 +42,6 @@ pub const DEV_REALM_NAME: &str = "dev-realm";
 #[derive(Debug)]
 pub struct Bootstrap {
     pub realm_id: String,
-    #[allow(dead_code)]
-    pub realm_name: String,
     pub admin_token: String,
 }
 
@@ -122,7 +120,6 @@ impl SeedClient {
 
         let bootstrap = Bootstrap {
             realm_id: boot.realm_id.clone(),
-            realm_name: DEV_REALM_NAME.to_string(),
             admin_token: boot.access_token.clone(),
         };
         let client = Self {

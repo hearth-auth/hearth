@@ -191,7 +191,6 @@ async fn backup_create_requires_admin_role() {
 
 #[tokio::test]
 async fn backup_create_returns_archive() {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var(
             "HEARTH_MASTER_KEY",
@@ -268,7 +267,6 @@ async fn backup_create_returns_archive() {
 
 #[tokio::test]
 async fn backup_create_realm_filter() {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var(
             "HEARTH_MASTER_KEY",
@@ -507,7 +505,6 @@ async fn backup_restore_missing_file_field_returns_400() {
 const TEST_MASTER_KEY: &str = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
 
 fn set_master_key() {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var("HEARTH_MASTER_KEY", TEST_MASTER_KEY);
         std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
@@ -549,7 +546,6 @@ async fn export_unsigned_archive(
     bytes
 }
 
-#[allow(dead_code)]
 fn make_test_archive(harness: &common::TestHarness, realm_id: &RealmId) -> Vec<u8> {
     use hearth::backup::{BackupManifest, RealmManifest, RecordCounts};
 
@@ -2077,7 +2073,6 @@ async fn send_backup(h: &common::TestHarness, realm: &RealmId) -> axum::response
 
 #[tokio::test]
 async fn a_backup_wraps_its_key_with_the_backup_passphrase_not_the_master_key() {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var("HEARTH_MASTER_KEY", TEST_MASTER_KEY);
         std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
@@ -2123,7 +2118,6 @@ async fn a_backup_wraps_its_key_with_the_backup_passphrase_not_the_master_key() 
 
 #[tokio::test]
 async fn a_backup_without_a_backup_passphrase_is_refused() {
-    #[allow(unused_unsafe)]
     unsafe {
         std::env::set_var("HEARTH_MASTER_KEY", TEST_MASTER_KEY);
         std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");

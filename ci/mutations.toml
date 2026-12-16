@@ -115,30 +115,28 @@ replace = '''
 # ── 4. Realm isolation in the storage engine (CLAUDE.md storage rule) ────────
 #
 # "All keys are prefixed with realm ID. Scans bounded to a single realm."
-# `Memtable::scan_realm` is that bound. Replace the realm-bounded walk with a
-# whole-map iteration and one tenant's scan returns another tenant's rows — the
-# multi-tenant failure this database exists to prevent.
+# `Memtable::scan_realm_range` is that bound for every `StorageEngine::scan`.
+# Replace the realm-bounded walk with a whole-map iteration and one tenant's
+# scan returns another tenant's rows — the multi-tenant failure this database
+# exists to prevent.
 [[mutation]]
 id = "memtable-scan-bounded-to-one-realm"
 file = "src/storage/memtable.rs"
-test = "realm_isolation_no_cross_realm_reads"
+test = "iter_realm_range_returns_only_the_window"
 cargo_args = "--lib"
 why = "A realm scan must start at the realm's prefix and stop at its end."
 find = '''
-        let start = CompositeKey {
-            realm_id: realm_id.clone(),
-            key: vec![],
-        };
-        entries_from(map, &start)
-            .take_while(|entry| entry.key().realm_id == *realm_id)
+        entries_from(map, &start_key)
+            .take_while(|entry| {
+                entry.key().realm_id == *realm_id && entry.key().key.as_slice() < end
+            })
             .map(|entry| (entry.key().key.clone(), entry.value().clone()))
-            .collect()
 '''
 replace = '''
-        let _ = realm_id;
+        let _ = (realm_id, start_key);
         map.iter()
+            .filter(|entry| entry.key().key.as_slice() >= start && entry.key().key.as_slice() < end)
             .map(|entry| (entry.key().key.clone(), entry.value().clone()))
-            .collect()
 '''
 
 # ── 5–10. Entry-point invariants (trusted-core-confidence task 3.5, #640) ────

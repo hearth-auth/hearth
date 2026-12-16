@@ -2697,7 +2697,6 @@ mod tests {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
-#[allow(dead_code)]
 pub struct ValidationIssue {
     pub field: String,
     pub reason: String,
@@ -2705,7 +2704,7 @@ pub struct ValidationIssue {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code, clippy::struct_field_names)]
+#[allow(clippy::struct_field_names)]
 pub struct Config {
     #[serde(default)]
     pub server: ServerConfig,

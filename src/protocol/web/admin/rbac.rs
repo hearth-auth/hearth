@@ -307,8 +307,6 @@ pub async fn admin_rbac_scopes(
 #[derive(Template)]
 #[template(path = "ui/admin/realms/_admin_picker_rows.html")]
 struct RealmAdminPickerRowsTemplate {
-    #[allow(dead_code)]
-    realm_id: String,
     realm_name: String,
     users: Vec<crate::identity::User>,
     query: String,
@@ -349,7 +347,6 @@ pub async fn admin_realm_admin_picker(
     };
 
     render(&RealmAdminPickerRowsTemplate {
-        realm_id: realm_id.as_uuid().to_string(),
         realm_name: target.0.name().to_string(),
         users,
         query,
@@ -1356,8 +1353,6 @@ struct ClaimMappingRow {
 #[derive(Template)]
 #[template(path = "ui/admin/realms/claims/view.html")]
 struct RealmClaimsTemplate {
-    #[allow(dead_code)]
-    realm_id: String,
     realm_name: String,
     mappings: Vec<ClaimMappingRow>,
     chrome: bool,
@@ -1426,7 +1421,6 @@ pub async fn admin_realm_claims(
         .unwrap_or_default();
 
     render(&RealmClaimsTemplate {
-        realm_id: realm_id.as_uuid().to_string(),
         realm_name: realm.name().to_string(),
         mappings,
         chrome: true,

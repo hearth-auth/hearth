@@ -177,19 +177,6 @@ impl SeedParams {
     }
 
     #[must_use]
-    #[allow(dead_code)]
-    pub fn user_password(&self, realm_index: u32, user_index: u32) -> String {
-        let key = self
-            .seed
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            .wrapping_add(u64::from(realm_index) << 32)
-            .wrapping_add(u64::from(user_index));
-        let hi = splitmix64(key);
-        let lo = splitmix64(key ^ 0xD1B5_4A32_D192_ED03);
-        format!("Ld!{hi:016x}{lo:016x}")
-    }
-
-    #[must_use]
     pub fn dataset_shape_summary(&self) -> String {
         let sessions_source = if let Some(n) = self.sessions_count {
             format!("sessions_count={n}")
@@ -213,15 +200,6 @@ fn frac_of(count: u32, frac: f64) -> u32 {
     #[allow(clippy::cast_precision_loss)]
     let n = (f64::from(count) * frac).round() as i64;
     n.clamp(0, i64::from(count)) as u32
-}
-
-#[allow(dead_code)]
-fn splitmix64(mut x: u64) -> u64 {
-    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = x;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
 }
 
 #[cfg(test)]
@@ -404,36 +382,23 @@ mod tests {
         let a = parse(&["--seed", "7"]);
         let b = parse(&["--seed", "7"]);
         assert_eq!(a.user_email(1, 2), b.user_email(1, 2));
-        assert_eq!(a.user_password(1, 2), b.user_password(1, 2));
     }
 
     #[test]
     fn derivations_differ_by_seed_and_by_index() {
         let s7 = parse(&["--seed", "7"]);
         let s8 = parse(&["--seed", "8"]);
-        assert_ne!(s7.user_password(0, 0), s8.user_password(0, 0));
-        assert_ne!(s7.user_password(0, 0), s7.user_password(0, 1));
-        assert_ne!(s7.user_password(0, 0), s7.user_password(1, 0));
+        assert_ne!(s7.user_email(0, 0), s8.user_email(0, 0));
         assert_ne!(s7.user_email(0, 0), s7.user_email(0, 1));
+        assert_ne!(s7.user_email(0, 0), s7.user_email(1, 0));
     }
 
     #[test]
-    fn derived_password_shape_satisfies_policy_classes() {
-        let p = parse(&["--seed", "123"]);
-        let pw = p.user_password(4, 9);
-        assert!(pw.len() >= 12, "password too short: {}", pw.len());
-        assert!(pw.chars().any(char::is_uppercase), "needs upper-case");
-        assert!(pw.chars().any(char::is_numeric), "needs a digit");
-        assert!(pw.contains('!'), "needs a symbol");
-    }
-
-    #[test]
-    fn dataset_summary_mentions_shape_and_no_secrets() {
+    fn dataset_summary_mentions_shape() {
         let p = parse(&["--seed", "77"]);
         let s = p.dataset_shape_summary();
         assert!(s.contains("realms=5"));
         assert!(s.contains("users/realm=200"));
-        assert!(!s.contains(&p.user_password(0, 0)));
     }
 
     #[test]

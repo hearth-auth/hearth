@@ -193,11 +193,6 @@ impl OrganizationMembership {
     pub(crate) fn set_role(&mut self, role: OrganizationRole) {
         self.role = role;
     }
-
-    #[allow(dead_code)]
-    pub(crate) fn set_additional_roles(&mut self, roles: Vec<String>) {
-        self.additional_roles = roles;
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
