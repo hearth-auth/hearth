@@ -10,17 +10,17 @@ const KNOWN_BROKEN_SNIPPETS: &[(&str, &str, &str)] = &[
     (
         "docs/guides/configuration-reference.md",
         "adaptive_mfa:",
-        "adaptive_mfa has no realm YAML key (src/config/types.rs maps it to ::default())",
+        "adaptive_mfa has no realm YAML key (src/config/types/realm_conversion.rs maps it to ::default())",
     ),
     (
         "docs/guides/configuration-reference.md",
         "breach_check:",
-        "breach_check has no realm YAML key (src/config/types.rs maps it to ::default())",
+        "breach_check has no realm YAML key (src/config/types/realm_conversion.rs maps it to ::default())",
     ),
     (
         "docs/guides/configuration-reference.md",
         "pre_token_webhook:",
-        "pre_token_webhook has no realm YAML key (src/config/types.rs maps it to None)",
+        "pre_token_webhook has no realm YAML key (src/config/types/realm_conversion.rs maps it to None)",
     ),
 ];
 
