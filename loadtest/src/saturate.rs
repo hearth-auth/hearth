@@ -131,9 +131,7 @@ pub async fn run_saturate(
     let p100_us = pct_data.map_or(0, |p| p.p100_us);
     let ext = extremes.get(journey_name);
 
-    #[allow(clippy::cast_possible_truncation)]
     let reqs_usize = total_req.min(usize::MAX as u64) as usize;
-    #[allow(clippy::cast_possible_truncation)]
     let errs_usize = total_err.min(usize::MAX as u64) as usize;
     let fail_rate = budget::failure_rate(errs_usize, reqs_usize);
     let budget_opt = budget::budget_for(journey_name);
@@ -146,13 +144,9 @@ pub async fn run_saturate(
         requests: reqs_usize,
         failures: errs_usize,
         failure_rate: fail_rate,
-        #[allow(clippy::cast_possible_truncation)]
         p50_ms: (p50_us / 1_000) as usize,
-        #[allow(clippy::cast_possible_truncation)]
         p95_ms: (p95_us / 1_000) as usize,
-        #[allow(clippy::cast_possible_truncation)]
         p99_ms: (p99_us / 1_000) as usize,
-        #[allow(clippy::cast_possible_truncation)]
         p999_ms: (p100_us / 1_000) as usize,
         min_us: ext.map(|e| e.min_us),
         max_us: ext.map(|e| e.max_us),
@@ -429,7 +423,6 @@ mod tests {
             .map(|n| n.get() as f64)
             .unwrap_or(1.0);
 
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let jiffies = (num_cpus * 100.0).round() as u64;
         let pct = cpu_pct(Some(0), Some(jiffies), Duration::from_secs(1));
         assert!(

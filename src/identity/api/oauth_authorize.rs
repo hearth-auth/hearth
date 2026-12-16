@@ -12,7 +12,6 @@ pub trait AuthorizeEngine: Send + Sync {
         request: &AuthorizationRequest,
     ) -> Result<AuthorizationResponse, IdentityError>;
 
-    #[allow(clippy::too_many_arguments)]
     fn authorization_scopes(
         &self,
         realm_id: &RealmId,
@@ -83,7 +82,6 @@ pub trait AuthorizeEngine: Send + Sync {
         ticket: &str,
     ) -> Result<Option<PendingAuthorizationRequest>, IdentityError>;
 
-    #[allow(clippy::too_many_arguments)]
     fn issue_authorization_code(
         &self,
         realm_id: &RealmId,

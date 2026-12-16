@@ -24,7 +24,6 @@ struct DelegationRow {
 
 #[derive(Template)]
 #[template(path = "ui/consent/delegations.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct ConsentDelegationsTemplate {
     delegations: Vec<DelegationRow>,
     chrome: bool,

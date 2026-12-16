@@ -1486,7 +1486,7 @@ pub async fn admin_system_info(
 
 #[derive(Template)]
 #[template(path = "ui/admin/settings/editor.html")]
-#[allow(dead_code, clippy::struct_excessive_bools)]
+#[allow(dead_code)]
 struct ConfigEditorTemplate {
     yaml_content: String,
     config_json: String,
@@ -1863,7 +1863,6 @@ pub struct VisualApplyQuery {
     pub confirm_archive: bool,
 }
 
-#[allow(clippy::result_large_err)]
 fn editor_document_to_config(json: &serde_json::Value) -> Result<(String, Config), Response> {
     let new_yaml = editor_json_to_yaml(json).map_err(|e| {
         axum::response::Json(serde_json::json!({

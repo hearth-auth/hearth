@@ -406,7 +406,6 @@ pub(super) async fn admin_patch_realm_config(
         config.email_otp_expiry_seconds = Some(v);
     }
     if let Some(v) = body["email_otp_max_attempts"].as_u64() {
-        #[allow(clippy::cast_possible_truncation)]
         {
             config.email_otp_max_attempts = Some(v as u32);
         }

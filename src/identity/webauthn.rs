@@ -1071,7 +1071,6 @@ pub(crate) mod test_helper {
             buf
         }
 
-        #[allow(clippy::cast_possible_truncation)]
         pub fn build_auth_data(&self, sign_count: u32, include_credential: bool) -> Vec<u8> {
             let rp_id_hash = ring::digest::digest(&ring::digest::SHA256, self.rp_id.as_bytes());
             let mut data = Vec::new();
@@ -2495,7 +2494,6 @@ mod tests {
         assert!(err.is_err());
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     fn build_auth_data_with_extensions(extensions: &[(&str, bool)]) -> Vec<u8> {
         let mut data = vec![0u8; 37];
         data[32] = 0x01 | 0x80;

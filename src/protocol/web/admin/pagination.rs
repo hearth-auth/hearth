@@ -138,7 +138,6 @@ impl PrevNextPager {
         self
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn from_cursors(
         total: u64,
         per_page: u32,
@@ -205,7 +204,6 @@ impl PrevNextPager {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn build(
         total: u64,
         per_page: u32,

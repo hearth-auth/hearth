@@ -12,7 +12,7 @@ use crate::identity::types::ConsentKey;
 use super::{refresh_commit, scope_grant, validate_claim_payload, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines)]
     pub(super) fn rotate_grant_family(
         &self,
         realm_id: &RealmId,

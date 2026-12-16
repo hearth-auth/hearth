@@ -277,7 +277,7 @@ pub fn percentile_ms(timing: &GooseRequestMetricTimingData, percent: f32) -> usi
     if timing.counter == 0 {
         return 0;
     }
-    #[allow(clippy::cast_precision_loss, clippy::cast_sign_loss)]
+    #[allow(clippy::cast_precision_loss)]
     let target = ((timing.counter as f32) * percent).round() as usize;
     let mut cumulative = 0usize;
     for (&value, &count) in &timing.times {

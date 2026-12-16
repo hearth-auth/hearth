@@ -66,7 +66,6 @@ impl DPopKey {
 fn make_resource_dpop_proof(key: &DPopKey, htm: &str, htu: &str, access_token: &str) -> String {
     let jwk = key.public_jwk_json();
     let header = serde_json::json!({"alg": "ES256", "jwk": jwk, "typ": "dpop+jwt"});
-    #[allow(clippy::cast_possible_wrap)]
     let iat = SystemClock.now().as_secs();
     let jti = uuid::Uuid::new_v4().to_string();
     let ath_bytes = ring::digest::digest(&ring::digest::SHA256, access_token.as_bytes());

@@ -14,7 +14,6 @@ use super::verify_email::{render_link_confirm, LinkConfirmCopy, LinkConfirmForm}
 
 #[derive(Template)]
 #[template(path = "ui/accept_invitation.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct AcceptInvitationTemplate {
     success: bool,
     org_name: String,
@@ -71,7 +70,6 @@ pub async fn accept_invitation_submit_scoped(
     accept_invitation_impl(state, &headers, Some(realm_name), Some(&form)).await
 }
 
-#[allow(clippy::needless_pass_by_value)]
 async fn accept_invitation_impl(
     state: Arc<WebState>,
     headers: &HeaderMap,

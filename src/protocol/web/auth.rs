@@ -624,7 +624,6 @@ impl TargetRealm {
         self.0.id()
     }
 
-    #[allow(clippy::result_large_err)]
     pub async fn from_name(state: &Arc<WebState>, name: &str) -> Result<Self, Response> {
         resolve_named_realm(state, name).await
     }
@@ -727,7 +726,6 @@ fn path_realm_segment(path: &str) -> Option<String> {
     Some(name.to_string())
 }
 
-#[allow(clippy::result_large_err)]
 async fn resolve_named_realm(
     web_state: &Arc<WebState>,
     name: &str,
@@ -901,7 +899,6 @@ where
     }
 }
 
-#[allow(clippy::result_large_err)]
 pub fn verify_csrf_form_field(session: &UiSession, submitted: &str) -> Result<(), Response> {
     match session.csrf.as_deref() {
         Some(cookie) if ct_eq_str(cookie, submitted) => Ok(()),

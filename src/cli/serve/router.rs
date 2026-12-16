@@ -29,7 +29,6 @@ pub(super) struct Protocol {
     pub(super) reload_config_path: Option<PathBuf>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn build_router(
     config: &Config,
     config_path: Option<&Path>,

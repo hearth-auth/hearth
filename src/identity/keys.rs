@@ -254,7 +254,6 @@ pub(crate) fn encode_session_created(
     created: crate::core::Timestamp,
     dir: crate::identity::search::SortDir,
 ) -> Vec<u8> {
-    #[allow(clippy::cast_sign_loss)]
     let time = ((created.as_micros() as u64) ^ (1 << 63)).to_be_bytes();
     let mut key = session_created_scan_prefix(dir);
     let body = key.len();

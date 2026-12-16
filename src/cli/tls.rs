@@ -49,7 +49,6 @@ pub(crate) struct TlsListenerParts {
 pub(crate) type RegistrySwap =
     Arc<hearth::core::SwapCell<hearth::rbac::registry::PermissionRegistry>>;
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_serve_tls(
     addr: SocketAddr,
     config: &Config,

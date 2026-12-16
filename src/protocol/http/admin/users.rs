@@ -243,7 +243,7 @@ async fn list_users_page(
     after: Option<&UserId>,
     limit: usize,
 ) -> Response {
-    #[allow(clippy::cast_possible_truncation)] // INVARIANT: effective_limit() is at most 100.
+    // INVARIANT: effective_limit() is at most 100.
     let step = match state
         .identity
         .walk_users(

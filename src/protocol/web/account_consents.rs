@@ -27,7 +27,6 @@ struct ConsentRow {
 
 #[derive(Template)]
 #[template(path = "ui/account/consents.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct ConsentsIndexTemplate {
     consents: Vec<ConsentRow>,
     chrome: bool,
@@ -70,7 +69,6 @@ impl ConsentsIndexTemplate {
 
 #[derive(Template)]
 #[template(path = "ui/account/applications.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct AccountApplicationsTemplate {
     consents: Vec<ConsentRow>,
     chrome: bool,

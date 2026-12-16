@@ -30,7 +30,7 @@ impl EmbeddedIdentityEngine {
             .is_some_and(|policy| policy.eq_ignore_ascii_case("required"))
     }
 
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines)]
     pub(super) fn register_webauthn_credential(
         &self,
         realm_id: &RealmId,

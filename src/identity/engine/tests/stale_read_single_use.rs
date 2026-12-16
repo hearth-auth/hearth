@@ -551,7 +551,6 @@ fn make_user(f: &Fixture, email: &str) -> UserId {
         .clone()
 }
 
-#[allow(clippy::cast_sign_loss)]
 fn current_totp(f: &Fixture, secret: &[u8]) -> String {
     crate::identity::totp::compute_totp(secret, now_secs(f) as u64 / 30)
 }

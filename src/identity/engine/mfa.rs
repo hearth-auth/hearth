@@ -324,7 +324,6 @@ impl MfaEngine for EmbeddedIdentityEngine {
         })
     }
 
-    #[allow(clippy::cast_sign_loss)]
     fn verify_totp_enrollment(
         &self,
         realm_id: &RealmId,
@@ -396,7 +395,6 @@ impl MfaEngine for EmbeddedIdentityEngine {
         }
     }
 
-    #[allow(clippy::cast_sign_loss)]
     fn verify_totp(
         &self,
         realm_id: &RealmId,

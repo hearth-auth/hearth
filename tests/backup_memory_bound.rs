@@ -31,7 +31,6 @@ fn note(delta: i64) {
 
 const DEK_KDF_BYTES: usize = 64 * 1024 * 1024;
 
-#[allow(clippy::cast_possible_wrap)]
 fn bytes(n: usize) -> i64 {
     if n == DEK_KDF_BYTES {
         0

@@ -49,7 +49,7 @@ fn round2(x: f64) -> f64 {
 }
 
 #[must_use]
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+#[allow(clippy::cast_precision_loss)]
 fn summarize(samples: &[Sample], pid: u32, interval_ms: u64) -> Option<ResourceReport> {
     if samples.len() < 2 {
         return None;

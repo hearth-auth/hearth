@@ -2279,7 +2279,6 @@ mod tests {
 
         let observed = read_handle.await.unwrap();
         for (i, got) in observed.iter().enumerate() {
-            #[allow(clippy::cast_possible_truncation)]
             let expected = (i as u8) * 2;
             assert_eq!(
                 got.as_deref(),

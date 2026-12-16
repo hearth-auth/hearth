@@ -63,7 +63,6 @@ fn simulation_crash_mid_write() {
             .open(&wal_path)
             .expect("open for partial write");
 
-        #[allow(clippy::cast_possible_truncation)]
         let payload_len = payload.len() as u32;
         file.write_all(&payload_len.to_le_bytes())
             .expect("write length");
@@ -114,7 +113,6 @@ fn simulation_crash_mid_fsync() {
             .open(&wal_path)
             .expect("open for corrupt write");
 
-        #[allow(clippy::cast_possible_truncation)]
         let payload_len = payload.len() as u32;
         file.write_all(&payload_len.to_le_bytes())
             .expect("write length");

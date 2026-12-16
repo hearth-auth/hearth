@@ -3,7 +3,6 @@ use crate::identity::Realm;
 use super::WebState;
 
 #[derive(Debug)]
-#[allow(clippy::large_enum_variant)]
 pub enum Resolved {
     Realm(Realm),
     NotFound,

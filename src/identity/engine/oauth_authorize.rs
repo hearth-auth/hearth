@@ -729,7 +729,6 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         Ok(pending)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn issue_authorization_code(
         &self,
         realm_id: &RealmId,

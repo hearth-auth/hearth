@@ -3189,7 +3189,7 @@ mod proptests {
                 prop_assert!(s.is_some(), "created session should be valid");
             }
 
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
             let n_revoke = (n_create as f64 * n_revoke_ratio) as usize;
             for id in &session_ids[..n_revoke] {
                 engine.revoke_session(&realm, id).expect("revoke");
@@ -6497,7 +6497,6 @@ fn setup_engine_with_audit() -> (
     (dir, engine, clock, audit)
 }
 
-#[allow(clippy::cast_sign_loss)]
 fn enrol_totp(
     engine: &EmbeddedIdentityEngine,
     clock: &FakeClock,
@@ -6614,7 +6613,6 @@ fn the_audit_chain_still_verifies_after_a_failed_second_factor() {
 }
 
 #[test]
-#[allow(clippy::cast_sign_loss)]
 fn mfa_brute_force_lockout() {
     let (_dir, engine, clock) = setup_engine();
     let realm = create_test_realm(&engine);
@@ -6659,7 +6657,6 @@ fn mfa_brute_force_lockout() {
 }
 
 #[test]
-#[allow(clippy::cast_sign_loss)]
 fn mfa_replay_protection() {
     let (_dir, engine, clock) = setup_engine();
     let realm = create_test_realm(&engine);
@@ -9297,7 +9294,6 @@ fn required_actions_survive_storage_round_trip() {
 }
 
 #[test]
-#[allow(clippy::cast_sign_loss)]
 fn recovery_code_respects_mfa_rate_limit() {
     let (_dir, engine, clock) = setup_engine();
     let realm = create_test_realm(&engine);

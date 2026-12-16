@@ -165,7 +165,6 @@ async fn refuse_silent_without_session(
     )
 }
 
-#[allow(clippy::unused_async)]
 async fn authorize_get_impl(
     state: &Arc<WebState>,
     session: &UiSession,
@@ -590,7 +589,6 @@ pub async fn consent_submit(
     let clear_cookie =
         format!("{CONSENT_TICKET_COOKIE}=; HttpOnly; Path=/ui; SameSite=Lax; Max-Age=0");
 
-    #[allow(clippy::single_match_else, clippy::match_same_arms)]
     match form.decision.as_str() {
         "approve" => {
             let requested: BTreeSet<&String> = pending.requested_scopes.iter().collect();

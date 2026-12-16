@@ -16,7 +16,6 @@ pub trait KeyEngine: Send + Sync {
         now: Timestamp,
     ) -> Result<String, IdentityError>;
 
-    #[allow(clippy::too_many_arguments)]
     fn generate_browser_ra_token(
         &self,
         realm_id: &RealmId,

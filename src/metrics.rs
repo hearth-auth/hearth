@@ -858,12 +858,9 @@ impl Metrics {
 
     #[must_use]
     pub fn forwarded_writes(&self, outcome: ForwardedWriteOutcomeLabel) -> u64 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let n = self
-            .cluster_forwarded_writes_total
+        self.cluster_forwarded_writes_total
             .with_label_values(&[outcome.as_str()])
-            .get() as u64;
-        n
+            .get() as u64
     }
 
     #[inline]

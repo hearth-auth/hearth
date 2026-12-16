@@ -195,7 +195,6 @@ async fn user_list_page(
 
 #[derive(Template)]
 #[template(path = "ui/admin/users/list.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct UserListTemplate {
     users: Vec<User>,
     pagination: PrevNextPager,
@@ -646,7 +645,6 @@ pub struct OrgMembershipRow {
 
 #[derive(Template)]
 #[template(path = "ui/admin/users/detail.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct UserDetailTemplate {
     user: User,
     realm_name: String,
@@ -1208,7 +1206,6 @@ pub async fn admin_user_revoke_webauthn(
 
 #[derive(Template)]
 #[template(path = "ui/admin/users/edit.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct UserEditTemplate {
     user: User,
     realm_name: String,
@@ -1949,7 +1946,6 @@ struct AdminConsentRow {
 
 #[derive(Template)]
 #[template(path = "ui/admin/users/consents.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct AdminUserConsentsTemplate {
     target_user_id: String,
     target_user_email: String,

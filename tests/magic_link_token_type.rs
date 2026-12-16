@@ -25,7 +25,6 @@ fn token_endpoint_proof(key: &EcdsaKeyPair, htu: &str, nonce: Option<&str>) -> S
         "y": b64.encode(&public[33..65]),
     });
     let header = serde_json::json!({"alg": "ES256", "jwk": jwk, "typ": "dpop+jwt"});
-    #[allow(clippy::cast_possible_wrap)]
     let iat = SystemClock.now().as_secs();
     let mut claims = serde_json::json!({
         "htm": "POST", "htu": htu, "iat": iat, "jti": uuid::Uuid::new_v4().to_string(),

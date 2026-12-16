@@ -249,7 +249,6 @@ pub async fn callback_post(
 }
 
 #[allow(clippy::too_many_lines)]
-#[allow(clippy::too_many_arguments)]
 async fn callback_impl(
     state: Arc<WebState>,
     headers: HeaderMap,
@@ -485,7 +484,6 @@ pub struct ConfirmLinkForm {
 
 #[derive(Template)]
 #[template(path = "ui/federation/confirm_link.html")]
-#[allow(clippy::struct_excessive_bools)]
 struct ConfirmLinkPage {
     ticket: String,
     form_action: String,
