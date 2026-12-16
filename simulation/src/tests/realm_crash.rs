@@ -7,7 +7,7 @@ use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig, IdentityError,
     RealmStatus, UpdateRealmRequest,
 };
-use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
+use hearth::rbac::{prelude::*, EmbeddedRbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 fn system_realm_id() -> RealmId {

@@ -12,7 +12,7 @@ use hearth::identity::{
     IdentityConfig, SessionContext,
 };
 use hearth::protocol::http::{router, AppState};
-use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Subject};
+use hearth::rbac::{prelude::*, AssignRoleRequest, EmbeddedRbacEngine, Scope, Subject};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use serde_json::Value;
 use tower::ServiceExt;

@@ -12,7 +12,7 @@ use hearth::identity::{
     IdentityConfig, RealmConfig, RealmStatus, SessionContext, UpdateRealmRequest,
 };
 use hearth::protocol::http::{router, AppState};
-use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
+use hearth::rbac::{prelude::*, EmbeddedRbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

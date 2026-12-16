@@ -17,7 +17,7 @@ use hearth::identity::{
     UpdateRealmRequest,
 };
 use hearth::rbac::{
-    AssignRoleRequest, CreateRoleRequest, EmbeddedRbacEngine, Permission, RbacEngine, RoleId,
+    prelude::*, AssignRoleRequest, CreateRoleRequest, EmbeddedRbacEngine, Permission, RoleId,
     Scope, Subject,
 };
 use hearth::storage::{

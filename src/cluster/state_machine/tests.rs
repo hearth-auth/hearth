@@ -1250,7 +1250,7 @@ async fn applied_revjti_put_reaches_follower_projection() {
         decode_claims_unverified, ClientCredentialsRequest, CreateRealmRequest, CredentialConfig,
         EmbeddedIdentityEngine, IdentityConfig, RegisterClientRequest,
     };
-    use crate::rbac::RbacEngine as _;
+    use crate::rbac::prelude::*;
 
     let dir = tempdir().unwrap();
     let embedded =
