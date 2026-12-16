@@ -11,13 +11,15 @@ src/cluster/state_machine.rs clippy::too_many_lines 1
 src/config/security_keys.rs dead_code 1
 src/core/time.rs clippy::disallowed_methods 1
 src/identity/credentials.rs dead_code 2
-src/identity/engine/tests.rs clippy::too_many_lines 3
+src/identity/engine/tests/delegation.rs clippy::too_many_lines 2
+src/identity/engine/tests/login_rate_limit.rs clippy::too_many_lines 1
 src/identity/error/wire_codes.rs clippy::too_many_lines 1
 src/protocol/convert/audit.rs clippy::too_many_lines 1
 src/protocol/http/auth.rs clippy::too_many_lines 1
 src/protocol/http/mfa.rs dead_code 4
-src/protocol/http/tests.rs clippy::too_many_lines 2
 src/protocol/http/tests.rs dead_code 1
+src/protocol/http/tests/admin_route_gating.rs clippy::too_many_lines 1
+src/protocol/http/tests/client_registration.rs clippy::too_many_lines 1
 src/protocol/web/admin/realms/audit_actions.rs clippy::too_many_lines 2
 src/protocol/web/auth.rs clippy::unwrap_used 3
 src/protocol/web/link_token.rs clippy::unwrap_used 1
