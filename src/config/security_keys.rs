@@ -268,59 +268,59 @@ pub(crate) const SECRET_KEYS_OUTSIDE_SECURITY: &[&str] = &[
 const AUTH_KEYS: &[SecurityKey] = &[
     key(
         "auth.session_ttl",
-        "src/config/types.rs -> src/identity/engine/sessions.rs (create_session reads \
+        "src/config/types/realm_conversion.rs -> src/identity/engine/sessions.rs (create_session reads \
          RealmConfig::session_ttl_micros)",
     ),
     key(
         "auth.password_memory_cost",
-        "src/config/types.rs -> src/cli/serve/identity.rs (base_credential_config)",
+        "src/config/types/realm_conversion.rs -> src/cli/serve/identity.rs (base_credential_config)",
     ),
     key(
         "auth.password_time_cost",
-        "src/config/types.rs -> src/cli/serve/identity.rs (base_credential_config)",
+        "src/config/types/realm_conversion.rs -> src/cli/serve/identity.rs (base_credential_config)",
     ),
     key(
         "auth.mfa_required",
-        "src/config/types.rs -> src/identity/engine/sessions.rs (create_session)",
+        "src/config/types/realm_conversion.rs -> src/identity/engine/sessions.rs (create_session)",
     ),
     key(
         "auth.mfa_methods",
-        "src/config/types.rs -> src/identity/engine/mfa.rs (require_mfa_method gates \
+        "src/config/types/realm_conversion.rs -> src/identity/engine/mfa.rs (require_mfa_method gates \
          TOTP, WebAuthn, SMS-OTP and email-OTP enrolment and presentation)",
     ),
     key(
         "auth.passkey_requires_mfa",
-        "src/config/types.rs -> src/protocol/web/handlers/passkey_login.rs",
+        "src/config/types/realm_conversion.rs -> src/protocol/web/handlers/passkey_login.rs",
     ),
     key(
         "auth.session_max_concurrent",
-        "src/config/types.rs -> src/identity/engine/sessions.rs (max_concurrent_sessions)",
+        "src/config/types/realm_conversion.rs -> src/identity/engine/sessions.rs (max_concurrent_sessions)",
     ),
     key(
         "auth.session_over_limit_policy",
-        "src/config/types.rs -> src/identity/engine/sessions.rs (session_over_limit_policy)",
+        "src/config/types/realm_conversion.rs -> src/identity/engine/sessions.rs (session_over_limit_policy)",
     ),
     key(
         "auth.session_absolute_timeout_secs",
-        "src/config/types.rs -> src/identity/types/session.rs (absolute_deadline)",
+        "src/config/types/realm_conversion.rs -> src/identity/types/session.rs (absolute_deadline)",
     ),
     key(
         "auth.session_idle_timeout_secs",
-        "src/config/types.rs -> src/identity/types/session.rs (idle_deadline)",
+        "src/config/types/realm_conversion.rs -> src/identity/types/session.rs (idle_deadline)",
     ),
     key(
         "auth.webauthn_required",
-        "src/config/types.rs -> src/identity/engine/sessions.rs (create_session, use-time via \
+        "src/config/types/realm_conversion.rs -> src/identity/engine/sessions.rs (create_session, use-time via \
          MfaProof::satisfies_webauthn_required) + src/protocol/web/required_action.rs \
          (inject_enroll_mfa_if_needed, enrolment-time)",
     ),
     key(
         "auth.webauthn_resident_key",
-        "src/config/types.rs -> src/protocol/web/account.rs",
+        "src/config/types/realm_conversion.rs -> src/protocol/web/account.rs",
     ),
     key(
         "auth.webauthn_user_verification",
-        "src/config/types.rs -> src/protocol/web/handlers/passkey_login.rs",
+        "src/config/types/realm_conversion.rs -> src/protocol/web/handlers/passkey_login.rs",
     ),
 ];
 
@@ -471,7 +471,11 @@ mod tests {
 
     #[test]
     fn registry_covers_every_security_leaf() {
-        let source = include_str!("types.rs");
+        let source = concat!(
+            include_str!("types.rs"),
+            include_str!("types/security.rs"),
+            include_str!("types/realm.rs")
+        );
         let mut derived = derive_leaves(source, "SecurityYaml", "security");
         derived.extend(derive_leaves(source, "AuthConfig", "auth"));
         let registered: BTreeSet<&str> = registered_paths().collect();
