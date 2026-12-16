@@ -726,11 +726,8 @@ fn pkcs1_public_key_components(der: &[u8]) -> (Vec<u8>, Vec<u8>) {
             _ => b,
         }
     }
-    #[allow(clippy::unwrap_used)]
     let (body, _) = take(der, 0x30).unwrap();
-    #[allow(clippy::unwrap_used)]
     let (n_raw, rest) = take(body, 0x02).unwrap();
-    #[allow(clippy::unwrap_used)]
     let (e_raw, _) = take(rest, 0x02).unwrap();
     (strip(n_raw).to_vec(), strip(e_raw).to_vec())
 }

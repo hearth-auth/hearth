@@ -369,7 +369,6 @@ struct CapturingEmail {
 
 impl CapturingEmail {
     fn last_code(&self) -> String {
-        #[allow(clippy::unwrap_used)] // INVARIANT: test-only mutex, never poisoned.
         let guard = self.messages.lock().unwrap();
         let body = guard.last().expect("an email was sent").text_body.clone();
         let (_, rest) = body.rsplit_once(": ").expect("code in body");
@@ -382,7 +381,6 @@ impl hearth::identity::EmailSender for CapturingEmail {
         &self,
         message: &hearth::identity::EmailMessage,
     ) -> Result<(), hearth::identity::EmailError> {
-        #[allow(clippy::unwrap_used)] // INVARIANT: test-only mutex, never poisoned.
         self.messages.lock().unwrap().push(message.clone());
         Ok(())
     }

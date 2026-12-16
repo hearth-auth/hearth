@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 mod common;
 
 #[path = "common/webauthn_helper.rs"]

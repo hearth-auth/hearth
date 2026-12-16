@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use std::sync::Arc;
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};

@@ -211,7 +211,6 @@ impl SnapshotStore {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::cluster::snapshot_stream::StreamWriter;

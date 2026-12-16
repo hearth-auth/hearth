@@ -164,7 +164,7 @@ Avoid false-confidence anti-patterns (vacuous `is_ok()`/`is_err()` asserts, zero
 ## Code Style
 
 - `clippy::pedantic` MUST pass (enforced via `-- -D warnings`). Allowed lints in `Cargo.toml`/`clippy.toml`.
-- `clippy::unwrap_used` is **denied**. `unwrap()` permitted ONLY with `#[allow(clippy::unwrap_used)]` + `// INVARIANT:` comment. `expect()` only in tests and startup.
+- `clippy::unwrap_used` is **denied** outside tests. Test code (`#[test]` functions, `#[cfg(test)]` modules, `tests/`) may call `unwrap()` and `expect()` without an allow (`allow-unwrap-in-tests` in `clippy.toml`). In production code, `unwrap()` is permitted ONLY with `#[allow(clippy::unwrap_used)]` + `// INVARIANT:` comment, and `expect()` only at startup.
 - Fix what a lint reports; do not silence it. `make structure-check` counts each lint named in `#[allow(...)]`, `#[expect(...)]` and `#[cfg_attr(..., allow(...))]`, in every tracked `.rs` file. `structure/allows.baseline` lists the older allows per file and lint with their counts: never raise a count or add a line; lower or delete it when you remove allows (`cargo run -q -p xtask -- allows baseline` prints the current counts).
 - `rustfmt` with `rustfmt.toml` (max_width=100, edition=2021).
 - **No comments, doc comments included** (#1017). `make structure-check` enforces this in the paths listed in `structure/comments.paths`. Only a plain `// SAFETY:` or `// INVARIANT:` comment may stay. No `#[doc = ...]` attributes either.

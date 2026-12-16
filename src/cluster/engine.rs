@@ -2376,7 +2376,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn serves_reads_follows_the_read_gate_only_on_a_cluster_node() {
         let dir = tempdir().unwrap();
         let local = open_engine(dir.path());
@@ -2407,7 +2406,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn a_closed_read_gate_makes_the_node_not_ready() {
         let dir = tempdir().unwrap();
         let gate = Arc::new(ReadGate::new(60_000));
@@ -2422,7 +2420,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn a_closed_read_gate_refuses_reads_as_not_in_contact() {
         let dir = tempdir().unwrap();
         let gate = Arc::new(ReadGate::new(60_000));
@@ -2782,7 +2779,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn start_up_reads_skip_the_contact_check_until_the_guard_drops() {
         let dir = tempdir().unwrap();
         let gate = Arc::new(ReadGate::new(60_000));
@@ -2800,7 +2796,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn a_single_node_engine_always_serves_reads() {
         let dir = tempdir().unwrap();
         let engine = Arc::new(ClusterEngine::single_node(open_engine(dir.path())));
@@ -2810,7 +2805,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    #[allow(clippy::unwrap_used)]
     async fn a_single_node_point_read_does_not_use_block_in_place() {
         let dir = tempdir().unwrap();
         let inner = open_engine(dir.path().join("data").as_path());
@@ -2868,7 +2862,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn a_single_node_write_over_the_limit_is_refused_before_it_starts() {
         let dir = tempdir().unwrap();
         let inner = open_engine(dir.path().join("data").as_path());
@@ -2917,7 +2910,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn a_conditional_batch_over_the_limit_writes_neither_the_guard_nor_the_entries() {
         let dir = tempdir().unwrap();
         let inner = open_engine(dir.path().join("data").as_path());
@@ -2976,7 +2968,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn an_audit_batch_is_admitted_above_the_write_limit_up_to_twice_the_limit() {
         let dir = tempdir().unwrap();
         let inner = open_engine(dir.path().join("data").as_path());
@@ -3037,7 +3028,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn a_wait_for_a_queued_write_is_not_refused_at_the_limit() {
         let dir = tempdir().unwrap();
         let inner = open_engine(dir.path().join("data").as_path());
@@ -3069,7 +3059,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn adapter_forwards_the_inner_read_snapshot() {
         let dir = tempdir().unwrap();
         let inner = open_engine(dir.path().join("data").as_path());
@@ -3092,7 +3081,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    #[allow(clippy::unwrap_used)]
     async fn adapter_hands_back_the_inner_group_commit_handle() {
         let dir = tempdir().unwrap();
         let mut config = StorageConfig::dev(dir.path().join("data"));
@@ -3122,7 +3110,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    #[allow(clippy::unwrap_used)]
     async fn adapter_reports_the_inner_wal_write_fence() {
         let dir = tempdir().unwrap();
         let inner = open_engine(dir.path().join("data").as_path());
@@ -3146,7 +3133,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    #[allow(clippy::unwrap_used)]
     async fn adapter_key_only_scans_match_the_inner_engine() {
         let dir = tempdir().unwrap();
         let inner = open_engine(dir.path().join("data").as_path());
@@ -3199,7 +3185,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    #[allow(clippy::unwrap_used)]
     async fn adapter_write_batch_applies_puts_and_deletes() {
         let dir = tempdir().unwrap();
         let adapter = ClusterStorageAdapter::new(Arc::new(ClusterEngine::single_node(
@@ -3221,7 +3206,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn single_node_put_get_roundtrip() {
         let dir = tempdir().unwrap();
         let engine = ClusterEngine::single_node(open_engine(dir.path().join("data").as_path()));
@@ -3232,7 +3216,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn single_node_delete_removes_value() {
         let dir = tempdir().unwrap();
         let engine = ClusterEngine::single_node(open_engine(dir.path().join("data").as_path()));
@@ -3243,7 +3226,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn single_node_put_batch_writes_all() {
         let dir = tempdir().unwrap();
         let engine = ClusterEngine::single_node(open_engine(dir.path().join("data").as_path()));
@@ -3264,7 +3246,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn single_node_scan_returns_entries() {
         let dir = tempdir().unwrap();
         let engine = ClusterEngine::single_node(open_engine(dir.path().join("data").as_path()));
@@ -3276,7 +3257,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn single_node_reads_ok_always_true() {
         let dir = tempdir().unwrap();
         let engine = ClusterEngine::single_node(open_engine(dir.path().join("data").as_path()));
@@ -3449,7 +3429,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn adapter_list_realms_delegates_to_inner() {
         use crate::storage::StorageEngine as _;
 
@@ -3475,7 +3454,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn adapter_begin_snapshot_restore_delegates_to_inner() {
         use crate::storage::{StorageConfig, StorageEngine as _};
 
@@ -3503,7 +3481,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn adapter_complete_snapshot_restore_delegates_to_inner() {
         use crate::storage::{StorageConfig, StorageEngine as _};
 
@@ -3528,7 +3505,6 @@ mod tests {
 
     use crate::cluster::peer_identity::test_pki::TestCa;
 
-    #[allow(clippy::unwrap_used)]
     async fn clustered_node(dir: &std::path::Path, node_id: u64, peers: &[u64]) -> ClusterEngine {
         clustered_node_of(&TestCa::new(), dir, node_id, peers).await
     }
@@ -3542,7 +3518,6 @@ mod tests {
         clustered_node_with(ca, dir, node_id, peers, false).await
     }
 
-    #[allow(clippy::unwrap_used)]
     async fn clustered_node_with(
         ca: &TestCa,
         dir: &std::path::Path,
@@ -3586,7 +3561,6 @@ mod tests {
             .unwrap()
     }
 
-    #[allow(clippy::unwrap_used)]
     fn persisted_cluster_id(engine: &ClusterEngine) -> Option<ClusterId> {
         engine
             .cluster_identity
@@ -3597,7 +3571,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn bootstrap_on_an_initialised_node_writes_no_cluster_id() {
         let dir = tempdir().unwrap();
         let engine = clustered_node(dir.path(), 1, &[]).await;
@@ -3621,7 +3594,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_retired_node_id_stands_as_retired() {
         use crate::cluster::server::IncomingRpcDispatch;
 
@@ -3648,7 +3620,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_removed_node_refuses_to_vote() {
         use crate::cluster::server::IncomingRpcDispatch;
 
@@ -3685,7 +3656,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn bootstrap_on_a_node_that_is_not_the_designated_initialiser_is_refused() {
         let dir = tempdir().unwrap();
         let engine = clustered_node(dir.path(), 2, &[1, 3]).await;
@@ -3712,7 +3682,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_joining_node_never_initialises_a_cluster() {
         let ca = TestCa::new();
         let dir = tempdir().unwrap();
@@ -3790,7 +3759,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn the_engine_counts_an_append_entries_only_from_a_valid_echo() {
         use crate::cluster::rpc::FollowerStamp as WireStamp;
         use crate::cluster::server::RaftRpcHandler;
@@ -3830,7 +3798,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_pristine_node_adopts_a_cluster_id_only_from_an_append_entries_raft_accepts() {
         use crate::cluster::peer_identity::PeerClaim;
         use crate::cluster::rpc::AppendEntriesRequest as WireAppendEntries;

@@ -25,7 +25,6 @@ impl CapturingEmailSender {
     }
 
     fn last_otp_code(&self) -> Option<String> {
-        #[allow(clippy::unwrap_used)]
         let guard = self.messages.lock().unwrap();
         let body = guard.last()?.text_body.clone();
         body.rsplit_once(": ")
@@ -35,7 +34,6 @@ impl CapturingEmailSender {
 
 impl EmailSender for CapturingEmailSender {
     fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
-        #[allow(clippy::unwrap_used)]
         self.messages.lock().unwrap().push(message.clone());
         Ok(())
     }

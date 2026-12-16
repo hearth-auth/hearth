@@ -33,7 +33,6 @@ struct Outbox {
 struct CapturingMail(Arc<Outbox>);
 impl EmailSender for CapturingMail {
     fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
-        #[allow(clippy::unwrap_used)] // INVARIANT: test-only mutex, never poisoned.
         self.0
             .mail
             .lock()
@@ -45,7 +44,6 @@ impl EmailSender for CapturingMail {
 
 impl Outbox {
     fn last_mail(&self) -> String {
-        #[allow(clippy::unwrap_used)] // INVARIANT: test-only mutex, never poisoned.
         self.mail
             .lock()
             .unwrap()
@@ -447,7 +445,6 @@ async fn email_otp_enrolment_refuses_forged_posts() {
     let html = open(&mut browser, &page).await;
     let send = "/required-action/ENROLL_EMAIL_OTP/send";
     assert_refused(&submit_forged(&mut browser, &html, send, &[]).await);
-    #[allow(clippy::unwrap_used)] // INVARIANT: test-only mutex, never poisoned.
     let mail_count = rig.outbox.mail.lock().unwrap().len();
     assert_eq!(mail_count, 0, "a forged send must not send an email");
 
@@ -735,7 +732,6 @@ async fn an_email_otp_holder_with_a_pending_email_otp_enrolment_continues_the_lo
     assert_redirected_out_of_flow(&resp);
     assert!(!pending_on_account(&rig, &user).contains(&RequiredAction::EnrollEmailOtp));
     assert_eq!(auto_cleared_events(&rig).len(), 1);
-    #[allow(clippy::unwrap_used)] // INVARIANT: test-only mutex, never poisoned.
     let mail_count = rig.outbox.mail.lock().unwrap().len();
     assert_eq!(
         mail_count, 0,

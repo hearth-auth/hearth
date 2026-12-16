@@ -236,7 +236,6 @@ pub async fn client_credentials_token(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
 
     use super::*;
     use crate::audit::{AuditEngine, EmbeddedAuditEngine};

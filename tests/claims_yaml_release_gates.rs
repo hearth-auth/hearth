@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use hearth::config::Config;
 use hearth::identity::claims_config::ClaimMapping;
 

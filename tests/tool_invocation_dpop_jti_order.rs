@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 mod common;
 
 use base64::Engine as _;

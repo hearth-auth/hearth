@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 #[path = "common/poll.rs"]
 mod poll;
 

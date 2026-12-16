@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use hearth::identity::search::SearchQuery;
 use proptest::prelude::*;
 

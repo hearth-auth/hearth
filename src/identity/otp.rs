@@ -39,7 +39,6 @@ pub(crate) fn generate_otp_digits(
             })?;
         let raw = u32::from_le_bytes(buf);
         if raw < OTP_ACCEPT_LIMIT {
-            #[allow(clippy::expect_used)]
             return Ok(Zeroizing::new(format!("{:06}", raw % OTP_BOUND)));
         }
     }

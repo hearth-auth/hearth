@@ -349,7 +349,6 @@ impl rustls::client::danger::ServerCertVerifier for NodeIdServerVerifier {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
 pub(crate) mod test_pki {
     pub(crate) struct TestCa {
         cert: rcgen::Certificate,
@@ -405,7 +404,6 @@ pub(crate) mod test_pki {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::test_pki::TestCa;
     use super::*;

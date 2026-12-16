@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::assertions_on_constants)]
+#![allow(clippy::assertions_on_constants)]
 
 mod common;
 

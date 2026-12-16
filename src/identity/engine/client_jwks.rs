@@ -204,7 +204,6 @@ pub(super) fn verify_with_client_jwks(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
 
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};

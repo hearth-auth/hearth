@@ -171,7 +171,6 @@ impl HearthLogStore {
     }
 
     #[cfg(test)]
-    #[allow(clippy::unwrap_used)]
     pub(crate) fn append_for_test(&self, entries: &[openraft::Entry<HearthRaftConfig>]) {
         let inner = self.inner.lock().unwrap();
         let txn = inner.db.begin_write().unwrap();
@@ -583,7 +582,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn read_range_returns_committed_entries_in_order() {
         let dir = tempdir().unwrap();
         let mut store = open_store(dir.path().join("raft.db").as_path());
@@ -599,7 +597,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn the_removed_mark_survives_a_reopen() {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("raft.db");
@@ -618,7 +615,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn vote_persistence_survives_reopen() {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("raft.db");
@@ -636,7 +632,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn truncate_removes_entries_from_index() {
         let dir = tempdir().unwrap();
         let mut store = open_store(dir.path().join("raft.db").as_path());
@@ -657,7 +652,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn purge_updates_last_purged_state() {
         let dir = tempdir().unwrap();
         let mut store = open_store(dir.path().join("raft.db").as_path());
@@ -682,7 +676,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn get_log_state_empty_store() {
         let dir = tempdir().unwrap();
         let mut store = open_store(dir.path().join("raft.db").as_path());
@@ -692,7 +685,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn committed_roundtrip() {
         let dir = tempdir().unwrap();
         let mut store = open_store(dir.path().join("raft.db").as_path());
@@ -706,7 +698,6 @@ mod tests {
         assert!(store.read_committed().await.unwrap().is_none());
     }
 
-    #[allow(clippy::unwrap_used)]
     async fn append_entries_with_signal(
         store: &mut HearthLogStore,
         entries: Vec<Entry<HearthRaftConfig>>,
@@ -735,7 +726,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_node_offered_an_id_waits_until_it_holds_one() {
         let dir = tempdir().unwrap();
         let store = open_store(dir.path().join("raft.db").as_path());

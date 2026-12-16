@@ -266,7 +266,6 @@ fn read_bytes(r: &mut impl Read, digest: &mut Sha256, len: usize) -> io::Result<
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use openraft::{CommittedLeaderId, LogId, StoredMembership};

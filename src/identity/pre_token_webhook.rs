@@ -189,7 +189,6 @@ impl PreTokenWebhookClient {
             use hmac::{Hmac, Mac};
             use sha2::Sha256;
             type HmacSha256 = Hmac<Sha256>;
-            #[allow(clippy::expect_used)]
             let mut mac =
                 HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC key must be non-empty");
             mac.update(&body);

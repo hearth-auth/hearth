@@ -1435,7 +1435,6 @@ struct UserReadFault {
 
 impl UserReadFault {
     fn one_shot_fault(&self, key: &[u8]) -> bool {
-        #[allow(clippy::unwrap_used)]
         let target = self.one_shot.lock().unwrap().clone();
         let Some(target) = target else {
             return false;
@@ -1741,7 +1740,6 @@ async fn authorize_fails_closed_when_the_client_mfa_lookup_errors() {
     let rig = fault_rig_with(None, Vec::new());
     let client = fault_client(&rig, true);
     let cookies = fault_session_cookie(&rig);
-    #[allow(clippy::unwrap_used)]
     {
         *rig.one_shot.lock().unwrap() = Some(OAUTH_CLIENT_PREFIX.to_vec());
     }
@@ -1780,7 +1778,6 @@ async fn authorize_fails_closed_when_the_role_mfa_lookup_errors() {
     let rig = role_mfa_rig();
     let client = fault_client(&rig, false);
     let cookies = fault_session_cookie(&rig);
-    #[allow(clippy::unwrap_used)]
     {
         *rig.one_shot.lock().unwrap() = Some(RBAC_USER_ASSIGNMENT_PREFIX.to_vec());
     }

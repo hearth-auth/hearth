@@ -86,7 +86,6 @@ pub enum ForwardedMembersOutcome {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::cluster::membership_plan::NotReady;
