@@ -134,7 +134,6 @@ pub fn set_context(ctx: Arc<LoadContext>) {
     let _ = CONTEXT.set(ctx);
 }
 
-#[allow(clippy::expect_used)]
 fn ctx() -> &'static Arc<LoadContext> {
     // INVARIANT: `set_context` is called in `crate::load::run_load` before
     // `GooseAttack::execute`, so the cell is always populated when a
@@ -450,7 +449,6 @@ pub fn set_tier_context(ctx: Arc<TierMissContext>) {
     let _ = TIER_CONTEXT.set(ctx);
 }
 
-#[allow(clippy::expect_used)]
 fn tier_ctx() -> &'static Arc<TierMissContext> {
     // INVARIANT: `set_tier_context` is called in `crate::load::run_tier_miss`
     // before `GooseAttack::execute`, so the cell is populated when a tier

@@ -1096,7 +1096,6 @@ mod tests {
         HearthStateMachine::new(Arc::new(engine)).expect("state machine")
     }
 
-    #[allow(clippy::unwrap_used)]
     pub(super) async fn transfer(
         to: &mut HearthStateMachine,
         snap: Snapshot<HearthRaftConfig>,
@@ -1140,7 +1139,6 @@ mod tests {
         to.install_snapshot(&snap.meta, snap.snapshot).await
     }
 
-    #[allow(clippy::unwrap_used)]
     pub(super) async fn snapshot_bytes(file: &mut SnapshotFile) -> Vec<u8> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
         file.seek(std::io::SeekFrom::Start(0)).await.unwrap();
@@ -1149,7 +1147,6 @@ mod tests {
         out
     }
 
-    #[allow(clippy::unwrap_used)]
     pub(super) async fn snapshot_rows(file: &mut SnapshotFile) -> Vec<(RealmId, Vec<u8>, Vec<u8>)> {
         let bytes = snapshot_bytes(file).await;
         let mut stream = StreamReader::new(&bytes[..]).unwrap();
@@ -1165,7 +1162,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn an_apply_completes_a_contact_waiting_for_its_commit_index() {
         let dir = tempdir().unwrap();
         let gate = Arc::new(ReadGate::new(500));
@@ -1183,7 +1179,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn write_batch_command_applies_puts_and_deletes_together() {
         let dir = tempdir().unwrap();
         let mut sm = open_sm(dir.path().join("data").as_path());
@@ -1211,7 +1206,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn increment_command_returns_successive_values() {
         let dir = tempdir().unwrap();
         let mut sm = open_sm(dir.path().join("data").as_path());
@@ -1238,7 +1232,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn an_undecodable_counter_is_repaired_to_the_entry_index() {
         let dir = tempdir().unwrap();
         let mut sm = open_sm(dir.path().join("data").as_path());
@@ -1298,7 +1291,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_replayed_increment_is_not_counted_twice() {
         let dir = tempdir().unwrap();
         let data = dir.path().join("data");
@@ -1334,7 +1326,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn put_command_stores_value() {
         let dir = tempdir().unwrap();
         let mut sm = open_sm(dir.path().join("data").as_path());
@@ -1354,7 +1345,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn delete_command_removes_value() {
         let dir = tempdir().unwrap();
         let mut sm = open_sm(dir.path().join("data").as_path());
@@ -1372,7 +1362,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn batch_command_writes_all_pairs() {
         let dir = tempdir().unwrap();
         let mut sm = open_sm(dir.path().join("data").as_path());
@@ -1394,7 +1383,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn last_applied_tracks_log_index() {
         let dir = tempdir().unwrap();
         let mut sm = open_sm(dir.path().join("data").as_path());
@@ -1414,7 +1402,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn snapshot_install_leaves_an_exact_user_count() {
         let dir_a = tempdir().unwrap();
         let dir_b = tempdir().unwrap();
@@ -1463,7 +1450,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn snapshot_roundtrip_identical_keyspace() {
         let dir_a = tempdir().unwrap();
         let dir_b = tempdir().unwrap();
@@ -1525,7 +1511,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn get_current_snapshot_none_initially() {
         let dir = tempdir().unwrap();
         let mut sm = open_sm(dir.path().join("data").as_path());
@@ -1533,7 +1518,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn get_current_snapshot_returns_after_build_and_install() {
         let dir = tempdir().unwrap();
         let data_dir = dir.path().join("data");
@@ -1557,7 +1541,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn get_current_snapshot_returns_the_snapshot_this_node_built() {
         let dir = tempdir().unwrap();
         let mut sm = open_sm(dir.path().join("data").as_path());
@@ -1590,7 +1573,6 @@ mod tests {
         );
     }
 
-    #[allow(clippy::unwrap_used)]
     fn keys_of(sm: &HearthStateMachine, realm: &RealmId) -> Vec<Vec<u8>> {
         sm.engine
             .scan(realm, &[], &[0xFF; 256])
@@ -1602,7 +1584,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_snapshot_holds_the_state_at_its_index_only() {
         let dir = tempdir().unwrap();
         let mut sm = open_sm(&dir.path().join("a"));
@@ -1633,7 +1614,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_snapshot_survives_a_restart() {
         let dir = tempdir().unwrap();
         let data = dir.path().join("data");
@@ -1670,7 +1650,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn an_installed_snapshot_survives_a_restart() {
         let dir = tempdir().unwrap();
         let mut sm = open_sm(&dir.path().join("a"));
@@ -1711,7 +1690,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_conditional_write_after_the_snapshot_point_answers_alike() {
         let dir = tempdir().unwrap();
         let mut leader = open_sm(&dir.path().join("a"));
@@ -1743,7 +1721,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn snapshot_files_hold_no_plaintext() {
         const MARKER: &[u8] = b"PLAINTEXT-MARKER-5c1f";
         let dir = tempdir().unwrap();
@@ -1790,7 +1767,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_corrupted_transfer_is_refused_and_can_be_sent_again() {
         use tokio::io::AsyncWriteExt;
         let dir = tempdir().unwrap();
@@ -1847,7 +1823,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_failed_install_leaves_no_received_file() {
         let dir = tempdir().unwrap();
         let mut sm = open_sm(&dir.path().join("a"));
@@ -1889,7 +1864,6 @@ mod tests {
         );
     }
 
-    #[allow(clippy::unwrap_used)]
     async fn leader_snapshot(
         dir: &std::path::Path,
         realm: &RealmId,
@@ -1911,7 +1885,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_restore_cut_short_is_finished_by_the_next_start() {
         let dir = tempdir().unwrap();
         let realm = make_realm();
@@ -1955,7 +1928,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_start_behind_the_purged_log_finishes_the_install() {
         let dir = tempdir().unwrap();
         let realm = make_realm();
@@ -1979,7 +1951,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_received_snapshot_with_another_meta_changes_nothing() {
         let dir = tempdir().unwrap();
         let mut sm = open_sm(&dir.path().join("a"));
@@ -2016,7 +1987,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn an_install_across_many_batches_leaves_exactly_the_snapshot() {
         let dir = tempdir().unwrap();
         let realm = make_realm();
@@ -2056,7 +2026,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn snapshot_build_includes_realm_this_node_never_applied() {
         let dir_a = tempdir().unwrap();
         let dir_b = tempdir().unwrap();
@@ -2084,7 +2053,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn snapshot_install_clears_ondisk_realms_absent_from_snapshot() {
         let dir = tempdir().unwrap();
         let data_dir = dir.path().join("data");
@@ -2137,7 +2105,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn snapshot_install_clears_realm_never_applied_by_this_node() {
         let dir = tempdir().unwrap();
         let data_dir = dir.path().join("data");
@@ -2186,7 +2153,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn snapshot_install_visible_through_original_arc() {
         let dir = tempdir().unwrap();
         let data_dir = dir.path().join("data");
@@ -2223,7 +2189,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn data_dir_lock_held_after_snapshot_install() {
         let dir = tempdir().unwrap();
         let data_dir = dir.path().join("data");
@@ -2252,7 +2217,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn concurrent_reads_during_snapshot_build() {
         let dir = tempdir().unwrap();
         let data_dir = dir.path().join("data");
@@ -2292,7 +2256,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     #[allow(clippy::too_many_lines)]
     async fn applied_revjti_put_reaches_follower_projection() {
         use crate::audit::{AuditEngine, EmbeddedAuditEngine};
@@ -2418,7 +2381,6 @@ mod tests {
 
 #[cfg(test)]
 mod restart_tests {
-    #![allow(clippy::unwrap_used)]
 
     use std::collections::{BTreeMap, BTreeSet};
 

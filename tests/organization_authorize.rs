@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 mod common;
 
 use hearth::config::reconcile::{deterministic_client_id, reconcile_realms};

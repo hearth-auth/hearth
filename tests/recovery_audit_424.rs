@@ -29,13 +29,9 @@ impl EmailSender for RecordingSender {
     fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
         self.entered.fetch_add(1, Ordering::SeqCst);
         if let Some(gate) = &self.gate {
-            // INVARIANT: the receiver mutex is only contended by concurrent
-            // sends inside a single test; a poisoned lock is a test bug.
-            #[allow(clippy::unwrap_used)]
             let rx = gate.lock().unwrap();
             let _ = rx.recv();
         }
-        #[allow(clippy::unwrap_used)]
         self.inbox.lock().unwrap().push(message.clone());
         Ok(())
     }
@@ -49,7 +45,6 @@ struct Inbox {
 
 impl Inbox {
     fn len(&self) -> usize {
-        #[allow(clippy::unwrap_used)]
         self.messages.lock().unwrap().len()
     }
 
@@ -58,7 +53,6 @@ impl Inbox {
     }
 
     fn last_body(&self) -> String {
-        #[allow(clippy::unwrap_used)]
         let guard = self.messages.lock().unwrap();
         guard
             .last()
@@ -67,7 +61,6 @@ impl Inbox {
     }
 
     fn recipients(&self) -> Vec<String> {
-        #[allow(clippy::unwrap_used)]
         let guard = self.messages.lock().unwrap();
         guard.iter().map(|m| m.to.clone()).collect()
     }
@@ -227,7 +220,6 @@ fn admin_cookie(rig: &Rig, csrf: &str) -> String {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
     let admin_realm = RealmId::new(uuid::Uuid::nil());
-    #[allow(clippy::unwrap_used)]
     let mut mac = <Hmac<Sha256>>::new_from_slice(&COOKIE_SECRET_BYTES).unwrap();
     mac.update(rig.admin_session_id.as_uuid().as_bytes());
     mac.update(b"|");
@@ -460,7 +452,6 @@ async fn admin_bulk_send_invite_welcomes_a_user_without_a_password() {
         sent.contains("reset-password?token="),
         "the welcome email carries the set-password link: {sent}"
     );
-    #[allow(clippy::unwrap_used)]
     let subject = rig
         .inbox
         .messages

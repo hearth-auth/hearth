@@ -10,7 +10,6 @@ struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
 
 impl CaptureWriter {
     fn contents(&self) -> String {
-        #[allow(clippy::expect_used)]
         let bytes = self.0.lock().expect("capture mutex").clone();
         String::from_utf8_lossy(&bytes).into_owned()
     }
@@ -18,7 +17,6 @@ impl CaptureWriter {
 
 impl std::io::Write for CaptureWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        #[allow(clippy::expect_used)]
         self.0.lock().expect("capture mutex").extend_from_slice(buf);
         Ok(buf.len())
     }

@@ -125,7 +125,6 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(crate) fn dummy_hash_for_realm(&self, realm_id: &RealmId) -> String {
-        #[allow(clippy::expect_used)]
         // INVARIANT: the cache mutex guards a HashMap only; nothing it calls
         // can panic while the lock is held, so it cannot be poisoned.
         let mut cache = self

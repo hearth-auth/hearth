@@ -177,7 +177,6 @@ impl From<WireInstallSnapshot> for InstallSnapshotReq {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::cluster::types::{HearthLogResponse, RaftCommand};

@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 mod cluster_fixture;
 mod common;
 #[path = "common/poll.rs"]

@@ -499,7 +499,6 @@ mod tests {
         use ring::rand::SystemRandom;
         use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
         let rng = SystemRandom::new();
-        #[allow(clippy::unwrap_used)]
         let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
         let b64 = BASE64_STD.encode(doc.as_ref());
         format!("-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n")

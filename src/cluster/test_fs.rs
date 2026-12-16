@@ -31,7 +31,6 @@ impl TestFs {
         self.full.load(Ordering::SeqCst)
     }
 
-    #[allow(clippy::unwrap_used)]
     pub(crate) fn removers_of(&self, path: &Path) -> Vec<ThreadId> {
         self.removed
             .lock()
@@ -139,7 +138,6 @@ impl Fs for TestFs {
         RealFs.read_dir(path)
     }
 
-    #[allow(clippy::unwrap_used)]
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.removed
             .lock()
@@ -152,7 +150,6 @@ impl Fs for TestFs {
         RealFs.rename(from, to)
     }
 
-    #[allow(clippy::unwrap_used)]
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         self.synced_dirs.lock().unwrap().push(dir.to_path_buf());
         RealFs.sync_dir(dir)

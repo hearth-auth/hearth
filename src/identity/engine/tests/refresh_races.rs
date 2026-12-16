@@ -343,15 +343,11 @@ impl SessionWriteFailStorage {
     }
 
     fn refuse(&self, key: &[u8]) -> StorageError {
-        #[allow(clippy::unwrap_used)]
-        // INVARIANT: test-only double; a poisoned mutex here fails the test loudly.
         self.refused.lock().unwrap().push(key.to_vec());
         StorageError::Io(std::io::Error::other("injected session write failure"))
     }
 
     fn refused_count(&self) -> usize {
-        #[allow(clippy::unwrap_used)]
-        // INVARIANT: test-only double; a poisoned mutex here fails the test loudly.
         self.refused.lock().unwrap().len()
     }
 }
@@ -573,14 +569,10 @@ impl OneKeyWriteFailStorage {
     }
 
     fn arm_delete(&self, key: &[u8]) {
-        #[allow(clippy::unwrap_used)]
-        // INVARIANT: test-only double; a poisoned mutex here fails the test loudly.
         self.delete_needle.lock().unwrap().replace(key.to_vec());
     }
 
     fn refuses_delete(&self, key: &[u8]) -> bool {
-        #[allow(clippy::unwrap_used)]
-        // INVARIANT: test-only double; a poisoned mutex here fails the test loudly.
         self.delete_needle
             .lock()
             .unwrap()
@@ -589,14 +581,10 @@ impl OneKeyWriteFailStorage {
     }
 
     fn arm(&self, key: &[u8]) {
-        #[allow(clippy::unwrap_used)]
-        // INVARIANT: test-only double; a poisoned mutex here fails the test loudly.
         self.needle.lock().unwrap().replace(key.to_vec());
     }
 
     fn refuses(&self, key: &[u8]) -> bool {
-        #[allow(clippy::unwrap_used)]
-        // INVARIANT: test-only double; a poisoned mutex here fails the test loudly.
         self.needle
             .lock()
             .unwrap()

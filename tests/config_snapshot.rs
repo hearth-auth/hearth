@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 mod common;
 
 use hearth::config::reconcile::{apply_diff, load_snapshot, save_snapshot};

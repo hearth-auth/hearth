@@ -910,7 +910,6 @@ mod tests {
     use super::*;
     use openraft::LogId;
 
-    #[allow(clippy::expect_used)]
     mod recording_peer {
         use std::sync::Mutex;
 
@@ -978,7 +977,6 @@ mod tests {
         }
     }
 
-    #[allow(clippy::expect_used)]
     mod stamping_peer {
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::Mutex;
@@ -1058,7 +1056,6 @@ mod tests {
         }
     }
 
-    #[allow(clippy::unwrap_used)]
     fn serve_stamping_peer() -> (
         Arc<stamping_peer::StampingPeer>,
         HearthNetworkFactory,
@@ -1102,7 +1099,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used, clippy::expect_used)]
     async fn a_peer_client_echoes_the_stamp_of_its_latest_answer() {
         use openraft::network::RaftNetworkFactory;
 
@@ -1146,7 +1142,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_batch_past_a_log_cut_goes_as_a_heartbeat_and_reads_as_unreachable() {
         use openraft::network::RaftNetworkFactory;
 
@@ -1180,7 +1175,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used, clippy::expect_used)]
     async fn every_outgoing_rpc_carries_the_identity_metadata() {
         use crate::cluster::peer_identity::test_pki::TestCa;
         use crate::cluster::rpc::raft_service_server::RaftServiceServer;
@@ -1282,7 +1276,6 @@ mod tests {
         }
     }
 
-    #[allow(clippy::unwrap_used)]
     fn serve_test_peer<S>(
         ca: &crate::cluster::peer_identity::test_pki::TestCa,
         node: u64,
@@ -1313,7 +1306,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn a_peer_that_answers_an_append_entries_has_acknowledged_its_vote() {
         use crate::cluster::peer_identity::test_pki::TestCa;
         use crate::cluster::types::ClusterId;
@@ -1561,7 +1553,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn an_oversized_append_batch_is_cut_to_the_budget() {
         let size = 700 * 1024;
         let mut rpc = request((1..=10).map(|i| entry(i, size)).collect());
@@ -1576,7 +1567,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::unwrap_used)]
     fn a_fitting_batch_is_untouched_and_a_huge_entry_travels_alone() {
         let mut small = request((1..=3).map(|i| entry(i, 1024)).collect());
         assert_eq!(fit_append_batch(&mut small).unwrap(), None);
@@ -1638,7 +1628,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::unwrap_used)]
     async fn append_entries_returns_network_error_on_connection_failure() {
         let mut factory = HearthNetworkFactory::new(
             1,

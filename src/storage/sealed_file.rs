@@ -43,13 +43,11 @@ impl SealedFiles {
     }
 
     #[cfg(test)]
-    #[allow(clippy::unwrap_used)]
     pub(crate) fn for_tests(dir: &Path) -> Self {
         Self::for_tests_with(dir, Arc::new(crate::storage::fs::RealFs))
     }
 
     #[cfg(test)]
-    #[allow(clippy::unwrap_used)]
     pub(crate) fn for_tests_with(dir: &Path, fs: Arc<dyn Fs>) -> Self {
         let registry = Arc::new(KeyRegistry::load_with_fs(dir, Arc::clone(&fs), true).unwrap());
         let realm = RealmId::new(uuid::Uuid::from_u128(1));
@@ -399,7 +397,6 @@ fn read_exact(file: &mut dyn FsFile, buf: &mut [u8]) -> io::Result<()> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

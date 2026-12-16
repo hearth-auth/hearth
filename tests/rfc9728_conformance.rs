@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::Value;

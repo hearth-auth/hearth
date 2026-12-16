@@ -43,14 +43,12 @@ impl CapturingEmailSender {
     }
 
     fn sent_count(&self) -> usize {
-        #[allow(clippy::unwrap_used)] // INVARIANT: test-only mutex, never poisoned.
         *self.messages.lock().unwrap()
     }
 }
 
 impl EmailSender for CapturingEmailSender {
     fn send(&self, _message: &EmailMessage) -> Result<(), EmailError> {
-        #[allow(clippy::unwrap_used)] // INVARIANT: test-only mutex, never poisoned.
         let mut count = self.messages.lock().unwrap();
         *count += 1;
         Ok(())

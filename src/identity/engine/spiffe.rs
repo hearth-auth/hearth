@@ -196,18 +196,18 @@ fn extract_spiffe_id_from_der(der: &[u8]) -> Result<String, IdentityError> {
         }
     }
 
-    match spiffe_uris.len() {
-        0 => Err(IdentityError::SpiffeCertInvalid {
+    let count = spiffe_uris.len();
+    let mut uris = spiffe_uris.into_iter();
+    match (uris.next(), uris.next()) {
+        (None, _) => Err(IdentityError::SpiffeCertInvalid {
             reason: "no SPIFFE URI SAN found in certificate".to_string(),
         }),
-        n if n > 1 => Err(IdentityError::SpiffeCertInvalid {
-            reason: format!("certificate contains {n} SPIFFE URI SANs; exactly one is required"),
+        (Some(uri), None) => Ok(uri),
+        (Some(_), Some(_)) => Err(IdentityError::SpiffeCertInvalid {
+            reason: format!(
+                "certificate contains {count} SPIFFE URI SANs; exactly one is required"
+            ),
         }),
-        _ => {
-            #[allow(clippy::unwrap_used)]
-            // INVARIANT: len == 1 checked in the arm above.
-            Ok(spiffe_uris.into_iter().next().unwrap())
-        }
     }
 }
 
