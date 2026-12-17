@@ -914,8 +914,8 @@ mod tests {
         )
     }
 
-    fn answer(status: u16, body: Value) -> Result<Answer, Failure> {
-        Ok(Answer { status, body })
+    fn answer(status: u16, body: Value) -> Answer {
+        Answer { status, body }
     }
 
     fn member(node_id: u64, role: &str, lag: Option<u64>) -> Value {
@@ -941,7 +941,7 @@ mod tests {
         })
     }
 
-    fn not_caught_up() -> Result<Answer, Failure> {
+    fn not_caught_up() -> Answer {
         answer(
             409,
             json!({
@@ -954,10 +954,10 @@ mod tests {
 
     #[test]
     fn list_prints_the_membership() {
-        let api = Scripted::new(vec![answer(
+        let api = Scripted::new(vec![Ok(answer(
             200,
             members(vec![member(4, "learner", Some(7))], &[5]),
-        )]);
+        ))]);
         let (exit, out, err) = run(&api, list);
         assert_eq!(exit, Exit::Done, "{err}");
         assert_eq!(exit.code(), 0);
@@ -985,7 +985,7 @@ mod tests {
         body["joint"] = json!(true);
         body["voter_sets"] = json!([[1, 2, 3], [1, 2, 4]]);
         body["leader_id"] = Value::Null;
-        let api = Scripted::new(vec![answer(200, body)]);
+        let api = Scripted::new(vec![Ok(answer(200, body))]);
         let (exit, out, _) = run(&api, list);
         assert_eq!(exit, Exit::Done);
         assert!(out.starts_with("Leader: unknown\n"), "{out}");
@@ -998,7 +998,7 @@ mod tests {
 
     #[test]
     fn add_sends_the_node_id_and_address() {
-        let api = Scripted::new(vec![answer(202, member(4, "learner", None))]);
+        let api = Scripted::new(vec![Ok(answer(202, member(4, "learner", None)))]);
         let (exit, out, err) = run(&api, |s| s.add(4, "10.0.0.4:8421", ADD_WAIT));
         assert_eq!(exit, Exit::Done, "{err}");
         assert_eq!(
@@ -1018,13 +1018,13 @@ mod tests {
 
     #[test]
     fn a_refusal_prints_its_code_and_message_and_exits_1() {
-        let api = Scripted::new(vec![answer(
+        let api = Scripted::new(vec![Ok(answer(
             409,
             json!({
                 "error": "the change would leave fewer voters than now, and fewer than 3",
                 "error_code": "HEARTH_CLUSTER_TOO_FEW_VOTERS",
             }),
-        )]);
+        ))]);
         let (exit, out, err) = run(&api, |s| s.remove(2));
         assert_eq!(exit, Exit::Refused);
         assert_eq!(exit.code(), 1);
@@ -1061,7 +1061,7 @@ mod tests {
             (Value::Null, 401, "refused (HTTP 401): no message\n"),
         ];
         for (body, status, expected) in cases {
-            let api = Scripted::new(vec![answer(status, body)]);
+            let api = Scripted::new(vec![Ok(answer(status, body))]);
             let (exit, _, err) = run(&api, |s| s.remove(2));
             assert_eq!(exit, Exit::Refused);
             assert_eq!(err, expected);
@@ -1070,13 +1070,13 @@ mod tests {
 
     #[test]
     fn an_unknown_outcome_says_so_and_points_to_list() {
-        let api = Scripted::new(vec![answer(
+        let api = Scripted::new(vec![Ok(answer(
             503,
             json!({
                 "error": "the membership change was proposed and its outcome is unknown",
                 "error_code": "HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN",
             }),
-        )]);
+        ))]);
         let (exit, _, err) = run(&api, |s| s.promote(4, Duration::from_secs(60)));
         assert_eq!(exit, Exit::Unknown);
         assert_eq!(exit.code(), 3);
@@ -1121,13 +1121,16 @@ mod tests {
     fn replace_adds_the_learner_waits_until_it_caught_up_then_replaces() {
         let done = members(vec![], &[3]);
         let api = Scripted::new(vec![
-            answer(200, members(vec![], &[])),
-            answer(202, member(4, "learner", None)),
-            not_caught_up(),
-            answer(200, members(vec![member(4, "learner", None)], &[])),
-            not_caught_up(),
-            answer(200, members(vec![member(4, "learner", Some(250))], &[])),
-            answer(200, done),
+            Ok(answer(200, members(vec![], &[]))),
+            Ok(answer(202, member(4, "learner", None))),
+            Ok(not_caught_up()),
+            Ok(answer(200, members(vec![member(4, "learner", None)], &[]))),
+            Ok(not_caught_up()),
+            Ok(answer(
+                200,
+                members(vec![member(4, "learner", Some(250))], &[]),
+            )),
+            Ok(answer(200, done)),
         ]);
         let (exit, out, err) = run(&api, |s| {
             s.replace(3, 4, "10.0.0.4:8421", ADD_WAIT, Duration::from_secs(600))
@@ -1174,8 +1177,11 @@ mod tests {
     #[test]
     fn replace_does_not_add_a_node_that_is_already_a_member() {
         let api = Scripted::new(vec![
-            answer(200, members(vec![member(4, "learner", Some(0))], &[])),
-            answer(200, members(vec![], &[3])),
+            Ok(answer(
+                200,
+                members(vec![member(4, "learner", Some(0))], &[]),
+            )),
+            Ok(answer(200, members(vec![], &[3]))),
         ]);
         let (exit, out, err) = run(&api, |s| {
             s.replace(3, 4, "10.0.0.4:8421", ADD_WAIT, Duration::from_secs(600))
@@ -1191,15 +1197,18 @@ mod tests {
     #[test]
     fn replace_stops_at_once_on_a_learner_that_fails_its_preflight() {
         let api = Scripted::new(vec![
-            answer(200, members(vec![member(4, "learner", Some(0))], &[])),
-            answer(
+            Ok(answer(
+                200,
+                members(vec![member(4, "learner", Some(0))], &[]),
+            )),
+            Ok(answer(
                 409,
                 json!({
                     "error": "the learner is not ready to become a voter",
                     "error_code": "HEARTH_CLUSTER_LEARNER_NOT_READY",
                     "reason": "kek_mismatch",
                 }),
-            ),
+            )),
         ]);
         let (exit, _, err) = run(&api, |s| {
             s.replace(3, 4, "10.0.0.4:8421", ADD_WAIT, Duration::from_secs(600))
@@ -1212,8 +1221,11 @@ mod tests {
     #[test]
     fn replace_gives_up_after_the_wait() {
         let api = Scripted::new(vec![
-            answer(200, members(vec![member(4, "learner", Some(900))], &[])),
-            not_caught_up(),
+            Ok(answer(
+                200,
+                members(vec![member(4, "learner", Some(900))], &[]),
+            )),
+            Ok(not_caught_up()),
         ]);
         let (exit, _, err) = run(&api, |s| {
             s.replace(3, 4, "10.0.0.4:8421", ADD_WAIT, Duration::ZERO)
@@ -1229,9 +1241,12 @@ mod tests {
     #[test]
     fn promote_waits_until_the_learner_caught_up() {
         let api = Scripted::new(vec![
-            not_caught_up(),
-            answer(200, members(vec![member(4, "learner", Some(3))], &[])),
-            answer(200, members(vec![], &[])),
+            Ok(not_caught_up()),
+            Ok(answer(
+                200,
+                members(vec![member(4, "learner", Some(3))], &[]),
+            )),
+            Ok(answer(200, members(vec![], &[]))),
         ]);
         let (exit, out, err) = run(&api, |s| s.promote(4, Duration::from_secs(60)));
         assert_eq!(exit, Exit::Done, "{err}");
@@ -1242,7 +1257,7 @@ mod tests {
         assert!(out.contains("Node 4 is a voter.\n"), "{out}");
     }
 
-    fn unavailable() -> Result<Answer, Failure> {
+    fn unavailable() -> Answer {
         answer(
             503,
             json!({
@@ -1287,9 +1302,9 @@ mod tests {
     #[test]
     fn add_retries_while_the_leader_may_be_building_a_snapshot() {
         let api = Scripted::new(vec![
-            unavailable(),
-            unavailable(),
-            answer(202, member(4, "learner", None)),
+            Ok(unavailable()),
+            Ok(unavailable()),
+            Ok(answer(202, member(4, "learner", None))),
         ]);
         let (exit, out, err) = run(&api, |s| s.add(4, "10.0.0.4:8421", ADD_WAIT));
         assert_eq!(exit, Exit::Done, "{err}");
@@ -1308,7 +1323,7 @@ mod tests {
 
     #[test]
     fn add_gives_up_after_its_wait_and_other_refusals_do_not_retry() {
-        let api = Scripted::new(vec![unavailable()]);
+        let api = Scripted::new(vec![Ok(unavailable())]);
         let (exit, _, err) = run(&api, |s| s.add(4, "10.0.0.4:8421", Duration::ZERO));
         assert_eq!(exit, Exit::Refused);
         assert_eq!(
@@ -1320,10 +1335,10 @@ mod tests {
              Run the command again to keep waiting.\n"
         );
 
-        let api = Scripted::new(vec![answer(
+        let api = Scripted::new(vec![Ok(answer(
             409,
             json!({"error": "in progress", "error_code": "HEARTH_CLUSTER_MEMBERSHIP_IN_PROGRESS"}),
-        )]);
+        ))]);
         let (exit, out, _) = run(&api, |s| s.add(4, "10.0.0.4:8421", ADD_WAIT));
         assert_eq!(exit, Exit::Refused);
         assert_eq!((api.calls().len(), out.as_str()), (1, ""));
@@ -1332,10 +1347,10 @@ mod tests {
     #[test]
     fn replace_retries_its_add_while_no_leader_took_it() {
         let api = Scripted::new(vec![
-            answer(200, members(vec![], &[])),
-            unavailable(),
-            answer(202, member(4, "learner", None)),
-            answer(200, members(vec![], &[3])),
+            Ok(answer(200, members(vec![], &[]))),
+            Ok(unavailable()),
+            Ok(answer(202, member(4, "learner", None))),
+            Ok(answer(200, members(vec![], &[3]))),
         ]);
         let (exit, out, err) = run(&api, |s| {
             s.replace(3, 4, "10.0.0.4:8421", ADD_WAIT, Duration::from_secs(600))

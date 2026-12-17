@@ -62,7 +62,7 @@ impl RealmRestore<'_> {
             )?,
             "clients.ndjson" => {
                 for client in NdjsonRecords::<BackupClient>::new(member) {
-                    importer.import_client_line(client?, realm_id, opts, report)?;
+                    importer.import_client_line(client?, realm_id, opts, report);
                     progress.add(1);
                 }
             }

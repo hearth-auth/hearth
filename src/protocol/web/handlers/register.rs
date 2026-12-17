@@ -243,18 +243,6 @@ fn register_error_message(err: &IdentityError) -> String {
     }
 }
 
-fn register_client_ip(
-    headers: &HeaderMap,
-    peer: SocketAddr,
-    trusted_proxies: &crate::core::TrustedProxies,
-) -> Option<String> {
-    Some(crate::protocol::client_info::extract_client_ip(
-        headers,
-        peer,
-        trusted_proxies,
-    ))
-}
-
 pub(super) fn captcha_client_ip(
     headers: &HeaderMap,
     peer: SocketAddr,
@@ -514,7 +502,11 @@ async fn register_submit_impl(
         first_name: form.first_name.clone(),
         last_name: form.last_name.clone(),
         password: CleartextPassword::new(form.password.as_bytes().to_vec()),
-        client_ip: register_client_ip(&headers, peer_addr, &state.trusted_proxies),
+        client_ip: Some(crate::protocol::client_info::extract_client_ip(
+            &headers,
+            peer_addr,
+            &state.trusted_proxies,
+        )),
         invitation_token: form.invitation_token.as_deref().map(str::to_string),
     };
 

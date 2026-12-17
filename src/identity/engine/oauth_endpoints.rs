@@ -421,25 +421,25 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         request: &crate::identity::oidc::DecidePermissionRequest,
-    ) -> Result<crate::identity::oidc::DecidePermissionResponse, IdentityError> {
+    ) -> crate::identity::oidc::DecidePermissionResponse {
         use crate::identity::oidc::DecidePermissionResponse;
         const DENY: DecidePermissionResponse = DecidePermissionResponse { allowed: false };
 
         let Ok(claims) = self.validate_token(realm_id, &request.token) else {
-            return Ok(DENY);
+            return DENY;
         };
 
         if let Some(resource) = request.resource.as_deref() {
             let Ok(resource) = Uri::try_from(resource.to_string()) else {
-                return Ok(DENY);
+                return DENY;
             };
             if !claims.aud.contains(resource.as_str()) {
-                return Ok(DENY);
+                return DENY;
             }
         }
 
         let Ok(permission) = crate::rbac::Permission::new(&request.permission) else {
-            return Ok(DENY);
+            return DENY;
         };
 
         let parse_org = |o: &str| {
@@ -451,21 +451,21 @@ impl EmbeddedIdentityEngine {
         if let Some(requested) = request.organization_id.as_deref() {
             let requested = parse_org(requested);
             if requested.is_none() || requested != token_org {
-                return Ok(DENY);
+                return DENY;
             }
         }
         let org_id = self.active_org_context(realm_id, token_org);
 
         let Ok(authority) = self.live_token_authority(realm_id, &claims, org_id.as_ref(), None)
         else {
-            return Ok(DENY);
+            return DENY;
         };
-        Ok(DecidePermissionResponse {
+        DecidePermissionResponse {
             allowed: authority
                 .permissions
                 .iter()
                 .any(|p| p.as_str() == permission.as_str()),
-        })
+        }
     }
 
     fn userinfo_client(
@@ -1006,7 +1006,7 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
         if self.require_active_realm(realm_id).is_err() {
             return Ok(crate::identity::oidc::DecidePermissionResponse { allowed: false });
         }
-        self.decide_permission_for_token(realm_id, request)
+        Ok(self.decide_permission_for_token(realm_id, request))
     }
 }
 

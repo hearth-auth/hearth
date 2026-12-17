@@ -194,8 +194,8 @@ mod tests {
         IpAddr::V4(Ipv4Addr::LOCALHOST)
     }
 
-    fn name(n: &str) -> Option<RealmKey> {
-        Some(RealmKey::from_path_name(n).expect("well-formed realm name"))
+    fn name(n: &str) -> RealmKey {
+        RealmKey::from_path_name(n).expect("well-formed realm name")
     }
 
     #[test]
@@ -206,7 +206,7 @@ mod tests {
         });
         for _ in 0..10 {
             assert_eq!(
-                shaper.check(loopback(), name("realm1")),
+                shaper.check(loopback(), Some(name("realm1"))),
                 ShaperOutcome::Allow
             );
         }
@@ -230,20 +230,32 @@ mod tests {
             ip_rps: None,
             realm_rps: Some(2),
         });
-        assert_eq!(shaper.check(loopback(), name("r1")), ShaperOutcome::Allow);
-        assert_eq!(shaper.check(loopback(), name("r1")), ShaperOutcome::Allow);
         assert_eq!(
-            shaper.check(loopback(), name("r1")),
+            shaper.check(loopback(), Some(name("r1"))),
+            ShaperOutcome::Allow
+        );
+        assert_eq!(
+            shaper.check(loopback(), Some(name("r1"))),
+            ShaperOutcome::Allow
+        );
+        assert_eq!(
+            shaper.check(loopback(), Some(name("r1"))),
             ShaperOutcome::RealmLimited
         );
-        assert_eq!(shaper.check(loopback(), name("r2")), ShaperOutcome::Allow);
+        assert_eq!(
+            shaper.check(loopback(), Some(name("r2"))),
+            ShaperOutcome::Allow
+        );
     }
 
     #[test]
     fn disabled_always_allows() {
         let shaper = RequestShaper::disabled();
         for _ in 0..10_000 {
-            assert_eq!(shaper.check(loopback(), name("any")), ShaperOutcome::Allow);
+            assert_eq!(
+                shaper.check(loopback(), Some(name("any"))),
+                ShaperOutcome::Allow
+            );
         }
     }
 
@@ -276,7 +288,10 @@ mod tests {
     fn operator_zero_disables_a_dimension_instead_of_shedding_everything() {
         let shaper = RequestShaper::with_config(ShaperConfig::from_operator(0, 0));
         for _ in 0..1_000 {
-            assert_eq!(shaper.check(loopback(), name("r")), ShaperOutcome::Allow);
+            assert_eq!(
+                shaper.check(loopback(), Some(name("r"))),
+                ShaperOutcome::Allow
+            );
         }
         let cfg = ShaperConfig::from_operator(7, 9);
         assert_eq!((cfg.ip_rps, cfg.realm_rps), (Some(7), Some(9)));
@@ -291,7 +306,7 @@ mod tests {
         let t0 = Instant::now();
         for i in 0..5_000u32 {
             let ip = IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + i));
-            let realm = name(&format!("realm-{i}"));
+            let realm = Some(name(&format!("realm-{i}")));
             assert_eq!(shaper.check_at(ip, realm, t0), ShaperOutcome::Allow);
         }
         assert_eq!(shaper.ip_bucket_count(), 5_000);
@@ -299,7 +314,7 @@ mod tests {
 
         let later = t0 + Duration::from_secs(3);
         assert_eq!(
-            shaper.check_at(loopback(), name("live"), later),
+            shaper.check_at(loopback(), Some(name("live")), later),
             ShaperOutcome::Allow
         );
         assert_eq!(
@@ -322,7 +337,7 @@ mod tests {
         });
         let t0 = Instant::now();
         for i in 0..(SHAPER_REALM_CAPACITY + 5_000) {
-            let _ = shaper.check_at(loopback(), name(&format!("r{i}")), t0);
+            let _ = shaper.check_at(loopback(), Some(name(&format!("r{i}"))), t0);
         }
         assert!(
             shaper.realm_bucket_count() <= SHAPER_REALM_CAPACITY,

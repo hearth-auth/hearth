@@ -1104,7 +1104,7 @@ impl Wal {
                 guard.in_flight_from = Some(batch[0].ticket);
             }
 
-            self.commit_batch(&batch, pre_rotate_opt.take())?;
+            self.commit_batch(&batch, pre_rotate_opt.take());
             guard.in_flight_from = None;
             committed += 1;
         }
@@ -1118,11 +1118,7 @@ impl Wal {
         cv.notify_all();
     }
 
-    fn commit_batch<F>(
-        &self,
-        batch: &[GroupSlot],
-        pre_rotate: Option<F>,
-    ) -> Result<(), StorageError>
+    fn commit_batch<F>(&self, batch: &[GroupSlot], pre_rotate: Option<F>)
     where
         F: FnOnce() -> Result<(), StorageError>,
     {
@@ -1227,8 +1223,6 @@ impl Wal {
         self.commit_profile
             .signal_ns
             .fetch_add(elapsed_ns(t_signal), Ordering::Relaxed);
-
-        Ok(())
     }
 
     pub fn read_all(&self) -> Result<Vec<WalEntry>, StorageError> {

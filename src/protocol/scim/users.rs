@@ -103,13 +103,13 @@ fn primary_email(u: &ScimUser) -> String {
         .map_or_else(|| u.user_name.clone(), |e| e.value.clone())
 }
 
-fn require_name(u: &ScimUser) -> Result<(String, String), ScimError> {
+fn name_parts(u: &ScimUser) -> (String, String) {
     match u.name.as_ref() {
-        Some(n) => Ok((
+        Some(n) => (
             n.given_name.clone().unwrap_or_default(),
             n.family_name.clone().unwrap_or_default(),
-        )),
-        None => Ok((String::new(), String::new())),
+        ),
+        None => (String::new(), String::new()),
     }
 }
 
@@ -216,10 +216,7 @@ async fn create_user_admitted(
         }
 
         let email = primary_email(body);
-        let (first_name, last_name) = match require_name(body) {
-            Ok(v) => v,
-            Err(e) => return e.into_response(),
-        };
+        let (first_name, last_name) = name_parts(body);
         let display_name = body.display_name.clone().unwrap_or_default();
 
         let req = CreateUserRequest {
@@ -553,10 +550,7 @@ pub async fn replace_user(
         return resp;
     }
 
-    let (first_name, last_name) = match require_name(&body) {
-        Ok(v) => v,
-        Err(e) => return e.into_response(),
-    };
+    let (first_name, last_name) = name_parts(&body);
     let email = primary_email(&body);
     let display_name = body.display_name.clone();
 
@@ -662,10 +656,7 @@ pub async fn patch_user(
         return e.into_response();
     }
 
-    let req = match patched_user_update(&scim, &existing) {
-        Ok(req) => req,
-        Err(resp) => return resp,
-    };
+    let req = patched_user_update(&scim, &existing);
 
     if let Err(e) = state
         .identity
@@ -700,11 +691,8 @@ pub async fn patch_user(
     refreshed_user_response(&state, &auth.realm_id, &user_id, existing, &base).await
 }
 
-fn patched_user_update(scim: &ScimUser, existing: &User) -> Result<UpdateUserRequest, Response> {
-    let (first_name, last_name) = match require_name(scim) {
-        Ok(v) => v,
-        Err(e) => return Err(e.into_response()),
-    };
+fn patched_user_update(scim: &ScimUser, existing: &User) -> UpdateUserRequest {
+    let (first_name, last_name) = name_parts(scim);
     let email = primary_email(scim);
     let status = if scim.active {
         UserStatus::Active
@@ -744,10 +732,10 @@ fn patched_user_update(scim: &ScimUser, existing: &User) -> Result<UpdateUserReq
                 Some(synth)
             }
         });
-    Ok(UpdateUserRequest {
+    UpdateUserRequest {
         display_name: display_name_final,
         ..req
-    })
+    }
 }
 
 async fn sync_scim_external_id(
