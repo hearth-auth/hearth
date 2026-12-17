@@ -552,7 +552,10 @@ fn make_user(f: &Fixture, email: &str) -> UserId {
 }
 
 fn current_totp(f: &Fixture, secret: &[u8]) -> String {
-    crate::identity::totp::compute_totp(secret, now_secs(f) as u64 / 30)
+    crate::identity::totp::compute_totp(
+        secret,
+        u64::try_from(now_secs(f)).expect("after the epoch") / 30,
+    )
 }
 
 fn enrol_totp(f: &Fixture, user: &UserId) -> (Vec<u8>, Vec<String>) {

@@ -252,7 +252,7 @@ pub(crate) fn encode_session_created(
     created: crate::core::Timestamp,
     dir: crate::identity::search::SortDir,
 ) -> Vec<u8> {
-    let time = ((created.as_micros() as u64) ^ (1 << 63)).to_be_bytes();
+    let time = (created.as_micros().cast_unsigned() ^ (1 << 63)).to_be_bytes();
     let mut key = session_created_scan_prefix(dir);
     let body = key.len();
     key.extend_from_slice(&time);

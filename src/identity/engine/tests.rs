@@ -406,7 +406,7 @@ mod proptests {
         #[test]
         fn session_create_revoke_maintains_count(
             n_create in 1..8u32,
-            n_revoke_ratio in 0.0..1.0_f64,
+            n_revoke_percent in 0..100u32,
         ) {
             let (_dir, engine, _clock) = setup_engine();
             let realm = create_test_realm(&engine);
@@ -429,7 +429,7 @@ mod proptests {
                 prop_assert!(s.is_some(), "created session should be valid");
             }
 
-            let n_revoke = (f64::from(n_create) * n_revoke_ratio) as usize;
+            let n_revoke = usize::try_from(n_create * n_revoke_percent / 100).expect("fits usize");
             for id in &session_ids[..n_revoke] {
                 engine.revoke_session(&realm, id).expect("revoke");
             }
@@ -749,7 +749,7 @@ fn enrol_totp(
     user_id: &UserId,
 ) -> Vec<String> {
     let enrollment = engine.enroll_totp(realm, user_id).expect("enroll");
-    let now_secs = (clock.now().as_micros() / 1_000_000) as u64;
+    let now_secs = clock.now().as_unix_secs();
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(enrollment.secret_base32.as_bytes())
         .expect("decode");

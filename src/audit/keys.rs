@@ -15,7 +15,7 @@ const AUDIT_CHAIN_HEAD_KEY: &str = "audit:chain:head";
 const AUDIT_CHAIN_ANCHOR_PREFIX: &str = "audit:anchor:";
 
 fn timestamp_bytes(ts: Timestamp) -> [u8; 8] {
-    (ts.as_micros() as u64).to_be_bytes()
+    ts.as_micros().cast_unsigned().to_be_bytes()
 }
 
 fn seq_bytes(seq: u64) -> [u8; 8] {

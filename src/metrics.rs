@@ -3,7 +3,8 @@ use std::sync::OnceLock;
 use prometheus::core::{Collector, Desc};
 use prometheus::proto::MetricFamily;
 use prometheus::{
-    Counter, CounterVec, Gauge, GaugeVec, Histogram, HistogramVec, IntGauge, IntGaugeVec, Registry,
+    Counter, CounterVec, Gauge, GaugeVec, Histogram, HistogramVec, IntCounter, IntCounterVec,
+    IntGauge, IntGaugeVec, Registry,
 };
 
 mod groups;
@@ -104,7 +105,7 @@ pub struct Metrics {
 
     pub storage_hot_tier_evictions_total: Counter,
 
-    pub storage_hot_tier_promotions_total: Counter,
+    pub storage_hot_tier_promotions_total: IntCounter,
 
     pub storage_hot_tier_evictions_by_realm_total: CounterVec,
 
@@ -171,7 +172,7 @@ pub struct Metrics {
     pub control_epoch_bump_failures_total: Counter,
     pub control_epoch_bumps_owed: IntGauge,
 
-    pub cluster_forwarded_writes_total: CounterVec,
+    pub cluster_forwarded_writes_total: IntCounterVec,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,7 +320,7 @@ impl Metrics {
     pub fn forwarded_writes(&self, outcome: ForwardedWriteOutcomeLabel) -> u64 {
         self.cluster_forwarded_writes_total
             .with_label_values(&[outcome.as_str()])
-            .get() as u64
+            .get()
     }
 
     #[inline]

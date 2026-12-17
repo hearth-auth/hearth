@@ -271,7 +271,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
         let active_key = self.get_or_load_realm_signing_key(realm_id)?;
         let mut jwks = active_key.to_jwks();
 
-        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+        let now_secs = self.clock.now().as_unix_secs();
         for entry in self.get_or_load_realm_retiring_keys(realm_id).iter() {
             if entry.deadline_secs <= now_secs {
                 continue;
@@ -328,7 +328,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
             vec![(keys::encode_realm_signing_key(realm_id), new_stored)];
         let mut deletes: Vec<Vec<u8>> = Vec::new();
 
-        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+        let now_secs = self.clock.now().as_unix_secs();
         let revoking = grace_period_secs == 0;
         let cutoff = if revoking { None } else { Some(now_secs) };
         let purge = self.retiring_rows_to_purge(realm_id, KeyFamily::Ed25519, cutoff)?;
@@ -437,7 +437,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
             .map(crate::storage::kek::StorageKek::as_bytes);
         let plaintext = Zeroizing::new(archived.pkcs8_bytes().to_vec());
         let stored = crate::identity::key_encryption::wrap_key(&plaintext, kek)?;
-        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+        let now_secs = self.clock.now().as_unix_secs();
         let mut puts = vec![(keys::encode_realm_signing_key(&sys_realm), stored)];
         puts.extend(Self::retired_record_puts(
             &sys_realm,

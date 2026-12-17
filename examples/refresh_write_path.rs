@@ -130,11 +130,11 @@ fn cpu_time() -> Duration {
     Duration::from_millis((ticks(11) + ticks(12)) * 10)
 }
 
-fn percentile(sorted: &[Duration], p: f64) -> f64 {
+fn percentile(sorted: &[Duration], per_mille: usize) -> f64 {
     if sorted.is_empty() {
         return 0.0;
     }
-    let i = (step_count(sorted.len() - 1) * p).round() as usize;
+    let i = ((sorted.len() - 1) * per_mille + 500) / 1000;
     sorted[i].as_secs_f64() * 1000.0
 }
 
@@ -317,8 +317,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             retry,
             invalid,
             other,
-            percentile(&ok, 0.50),
-            percentile(&ok, 0.99),
+            percentile(&ok, 500),
+            percentile(&ok, 990),
             step_count(records) / total,
             step_count(syncs) / elapsed,
             step_count(records) / step_count(syncs.max(1)),

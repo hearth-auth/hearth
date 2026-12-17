@@ -45,7 +45,7 @@ static ALLOC: CountingAlloc = CountingAlloc;
 fn promotions() -> u64 {
     hearth::metrics::metrics()
         .storage_hot_tier_promotions_total
-        .get() as u64
+        .get()
 }
 
 const MAX_ALLOCS_PER_PROMOTE: f64 = 32.0;

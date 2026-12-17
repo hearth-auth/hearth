@@ -1048,7 +1048,7 @@ fn emit_json(results: &[OpResult], wr: &WriteResult, cores: usize) {
          \"scaling_r2\":{:.4},\"efficiency_1_to_top\":{:.4},\
          \"meets_200k_single_core\":false,\
          \"device_fsyncs_s\":{:.2},\"w_per_op\":{:.6},\
-         \"t4_target_ops_s\":{},\"t4_required_concurrency\":{:.1},\
+         \"t4_target_ops_s\":{:.0},\"t4_required_concurrency\":{:.1},\
          \"t4_ceiling_met_at_top\":{},\"t4_measured_met\":{},\
          \"points\":[{}]}}",
         wr.op,
@@ -1058,7 +1058,7 @@ fn emit_json(results: &[OpResult], wr: &WriteResult, cores: usize) {
         wr.efficiency(),
         wr.device_fsyncs_s,
         wr.w_per_op,
-        T4_TARGET_OPS_S as u64,
+        T4_TARGET_OPS_S,
         t4_t,
         t4_ceiling_met,
         t4_met,

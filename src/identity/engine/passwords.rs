@@ -490,9 +490,6 @@ impl CredentialEngine for EmbeddedIdentityEngine {
 
     fn ip_login_retry_after_secs(&self, realm_id: &RealmId, ip: &str) -> u64 {
         let micros = self.ip_login_retry_after_micros(realm_id, ip);
-        if micros <= 0 {
-            return 0;
-        }
-        (micros as u64).div_ceil(1_000_000)
+        u64::try_from(micros).unwrap_or(0).div_ceil(1_000_000)
     }
 }

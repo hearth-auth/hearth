@@ -55,7 +55,7 @@ pub(crate) fn index_key(user: &User, field: UserSortField, dir: SortDir) -> Vec<
         UserSortField::Email => user.email().as_bytes().to_vec(),
         UserSortField::Name => user.display_name().to_lowercase().into_bytes(),
         UserSortField::Status => vec![status_rank(user.status())],
-        UserSortField::Created => ((user.created_at().as_micros() as u64) ^ (1 << 63))
+        UserSortField::Created => (user.created_at().as_micros().cast_unsigned() ^ (1 << 63))
             .to_be_bytes()
             .to_vec(),
     };

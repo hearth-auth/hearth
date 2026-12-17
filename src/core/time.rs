@@ -18,6 +18,10 @@ impl Timestamp {
         self.0.div_euclid(1_000_000)
     }
 
+    pub fn as_unix_secs(&self) -> u64 {
+        u64::try_from(self.as_secs()).unwrap_or(0)
+    }
+
     #[must_use]
     pub fn add_micros(&self, micros: i64) -> Self {
         Self(self.0 + micros)
@@ -154,5 +158,16 @@ mod tests {
     fn fake_clock_is_send_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<FakeClock>();
+    }
+    #[test]
+    fn unix_secs_round_down_and_stop_at_the_epoch() {
+        assert_eq!(Timestamp::from_micros(1_999_999).as_unix_secs(), 1);
+        assert_eq!(
+            Timestamp::from_micros(1_700_000_000_000_000).as_unix_secs(),
+            1_700_000_000
+        );
+        assert_eq!(Timestamp::from_micros(0).as_unix_secs(), 0);
+        assert_eq!(Timestamp::from_micros(-1).as_unix_secs(), 0);
+        assert_eq!(Timestamp::from_micros(i64::MIN).as_unix_secs(), 0);
     }
 }

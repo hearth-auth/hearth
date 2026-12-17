@@ -73,7 +73,7 @@ impl EmbeddedIdentityEngine {
         match tokens::verify_token_signature(token, realm_key.public_key_bytes()) {
             Ok(claims) => Ok((claims, false)),
             Err(active_err) => {
-                let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+                let now_secs = self.clock.now().as_unix_secs();
                 let retiring = self.get_or_load_realm_retiring_keys(realm_id);
                 for entry in retiring.iter() {
                     if entry.deadline_secs <= now_secs {
