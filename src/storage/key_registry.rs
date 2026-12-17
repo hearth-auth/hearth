@@ -317,7 +317,7 @@ fn host_key_from_env() -> Result<Option<HostKey>, StorageError> {
             reason: "HEARTH_MASTER_KEY must be 64 hex chars".to_string(),
         });
     }
-    let bytes = decode_hex(env_val).map_err(|_| StorageError::Crypto {
+    let bytes = decode_hex(env_val).map_err(|()| StorageError::Crypto {
         reason: "HEARTH_MASTER_KEY is not valid hex".to_string(),
     })?;
     Ok(Some(HostKey::from_bytes(bytes)))
@@ -408,7 +408,7 @@ fn load_previous_host_key() -> Result<Option<HostKey>, StorageError> {
     };
     let env_val = env_val.trim().to_owned();
     if env_val.len() == 64 {
-        let bytes = decode_hex(&env_val).map_err(|_| StorageError::Crypto {
+        let bytes = decode_hex(&env_val).map_err(|()| StorageError::Crypto {
             reason: "HEARTH_PREVIOUS_MASTER_KEY is not valid hex".to_string(),
         })?;
         return Ok(Some(HostKey::from_bytes(bytes)));

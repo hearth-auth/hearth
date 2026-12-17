@@ -44,7 +44,7 @@ mod tests {
             fn kind(&self) -> IdpKind {
                 IdpKind::Oidc
             }
-            fn display_name(&self) -> &str {
+            fn display_name(&self) -> &'static str {
                 "Stub"
             }
             fn begin(&self, _state: &StateBag) -> Result<AuthorizeUrl, IdentityError> {

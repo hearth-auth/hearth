@@ -210,11 +210,9 @@ impl SessionVersionStore {
         for entry in &entries {
             if let Some(suffix) = entry.key.strip_prefix(prefix.as_slice()) {
                 let session_uuid_str = std::str::from_utf8(suffix).unwrap_or("");
-                if !session_uuid_str.is_empty() {
-                    if entry.value.len() == 8 {
-                        let v = u64::from_le_bytes(entry.value[..8].try_into().unwrap_or([0u8; 8]));
-                        versions.insert(session_uuid_str.to_string(), v);
-                    }
+                if !session_uuid_str.is_empty() && entry.value.len() == 8 {
+                    let v = u64::from_le_bytes(entry.value[..8].try_into().unwrap_or([0u8; 8]));
+                    versions.insert(session_uuid_str.to_string(), v);
                 }
             }
         }

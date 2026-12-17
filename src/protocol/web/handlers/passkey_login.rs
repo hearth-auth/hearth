@@ -39,8 +39,8 @@ pub async fn passkey_login_begin_admin(
     headers: HeaderMap,
 ) -> Response {
     let realm = match resolve_admin_realm(&state).await {
-        PreAuthRealm::Ok { realm, .. } => realm,
-        PreAuthRealm::Handled(_) => {
+        Ok(PreAuthRealm { realm, .. }) => realm,
+        Err(_) => {
             return (StatusCode::BAD_REQUEST, "System realm unavailable").into_response();
         }
     };
@@ -53,8 +53,8 @@ async fn passkey_login_begin_impl(
     path_realm: Option<String>,
 ) -> Response {
     let realm = match resolve_pre_auth_realm(&state, path_realm, false).await {
-        PreAuthRealm::Ok { realm, .. } => realm,
-        PreAuthRealm::Handled(_) => {
+        Ok(PreAuthRealm { realm, .. }) => realm,
+        Err(_) => {
             return (StatusCode::BAD_REQUEST, "Realm not resolvable").into_response();
         }
     };
@@ -148,8 +148,8 @@ pub async fn passkey_login_complete_admin(
     axum::Json(body): axum::Json<PasskeyLoginCompleteBody>,
 ) -> Response {
     let realm = match resolve_admin_realm(&state).await {
-        PreAuthRealm::Ok { realm, .. } => realm,
-        PreAuthRealm::Handled(_) => {
+        Ok(PreAuthRealm { realm, .. }) => realm,
+        Err(_) => {
             return (StatusCode::BAD_REQUEST, "System realm unavailable").into_response();
         }
     };
@@ -171,8 +171,8 @@ async fn passkey_login_complete_impl(
     peer_addr: SocketAddr,
 ) -> Response {
     let realm = match resolve_pre_auth_realm(&state, path_realm, true).await {
-        PreAuthRealm::Ok { realm, .. } => realm,
-        PreAuthRealm::Handled(_) => {
+        Ok(PreAuthRealm { realm, .. }) => realm,
+        Err(_) => {
             return (StatusCode::BAD_REQUEST, "Realm not resolvable").into_response();
         }
     };

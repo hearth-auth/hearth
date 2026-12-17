@@ -11,7 +11,7 @@ pub enum SamlSpOutcome {
     Accepted {
         identity: ExternalIdentity,
         session_index: Option<String>,
-        assertion: Assertion,
+        assertion: Box<Assertion>,
     },
     Rejected {
         error: IdentityError,
@@ -40,7 +40,7 @@ impl SamlSpService {
             Ok((identity, session_index, assertion)) => SamlSpOutcome::Accepted {
                 identity,
                 session_index,
-                assertion,
+                assertion: Box::new(assertion),
             },
             Err(error) => SamlSpOutcome::Rejected { error },
         }
@@ -150,10 +150,7 @@ fn resolve(map: &AttributeMap, field: &str, a: &Assertion, nameid: &str) -> Opti
     if src == "NameID" {
         return Some(nameid.to_string());
     }
-    a.attributes
-        .get(src)
-        .and_then(|vs| vs.first())
-        .map(|v| v.clone())
+    a.attributes.get(src).and_then(|vs| vs.first()).cloned()
 }
 
 const _SAML_NS: &str = ns::SAML;

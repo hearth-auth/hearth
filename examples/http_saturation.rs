@@ -718,8 +718,8 @@ fn read_ephemeral_port_range_size() -> u64 {
     high.saturating_sub(low) + 1
 }
 
-fn read_server_cpu(path: &Option<String>) -> Option<f64> {
-    let p = path.as_ref()?;
+fn read_server_cpu(path: Option<&str>) -> Option<f64> {
+    let p = path?;
     let s = std::fs::read_to_string(p).ok()?;
     s.split_whitespace().last()?.parse::<f64>().ok()
 }
@@ -956,7 +956,7 @@ fn run_rung(
     hold: Duration,
     conns: usize,
     net_dev: &str,
-    server_cpu_file: &Option<String>,
+    server_cpu_file: Option<&str>,
 ) -> RungResult {
     let backlog = Arc::new(Backlog {
         inner: Mutex::new(VecDeque::new()),
@@ -1260,7 +1260,7 @@ fn real_main() -> Result<(), String> {
             hold,
             conns,
             &net_dev,
-            &server_cpu_file,
+            server_cpu_file.as_deref(),
         );
         let shed_by = match dominant_limiter(&r.rate_limited_by) {
             Some((name, n)) => format!(" shed_by={name}({n})"),

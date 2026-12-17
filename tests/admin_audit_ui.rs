@@ -727,3 +727,44 @@ async fn audit_list_shows_the_newest_first_with_the_older_event_as_previous_hash
         "expected the newer row first, with the older hash as its previous hash"
     );
 }
+
+#[tokio::test]
+async fn audit_list_marks_the_filtered_action_as_selected() {
+    let rig = build_rig();
+    let csrf = "csrf-audit-filter";
+    let cookie = admin_cookie(&rig, csrf);
+    let realm = &rig.tenant_realm_name;
+
+    let resp = rig
+        .app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!(
+                    "/ui/admin/realms/{realm}/audit?action=user_created"
+                ))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .expect("test invariant"),
+        )
+        .await
+        .expect("test invariant");
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .expect("test invariant");
+    let body = String::from_utf8_lossy(&bytes);
+    assert!(
+        body.contains(r#"<option value="user_created" selected>"#),
+        "the filtered action must be the selected option"
+    );
+    assert!(
+        !body.contains(r#"<option value="user_deleted" selected>"#),
+        "an action that is not the filter must not be selected"
+    );
+    assert!(
+        body.contains(r#"<option value="user_deleted">"#),
+        "the other actions must still be listed"
+    );
+}

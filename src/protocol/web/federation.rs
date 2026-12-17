@@ -21,7 +21,7 @@ use crate::protocol::client_info::{build_session_context, PeerAddr};
 
 use super::auth;
 use super::handlers_common;
-use super::realm_resolver::{self, Resolved};
+use super::realm_resolver::{self, Unresolved};
 use super::templates::render;
 use super::WebState;
 use crate::abuse::redirect::validate_return_to;
@@ -67,10 +67,12 @@ pub async fn begin_scoped(
 ) -> Response {
     let (realm_id, realm_name) =
         match realm_resolver::resolve(state.as_ref(), Some(&realm_name)).await {
-            Resolved::Realm(r) => (r.id().clone(), r.name().to_string()),
-            Resolved::NotFound => return handlers_common::not_found("Realm not found"),
-            Resolved::MustChoose(_) => return handlers_common::bad_request("Realm not specified"),
-            Resolved::Storage => return handlers_common::server_error(),
+            Ok(r) => (r.id().clone(), r.name().to_string()),
+            Err(Unresolved::NotFound) => return handlers_common::not_found("Realm not found"),
+            Err(Unresolved::MustChoose(_)) => {
+                return handlers_common::bad_request("Realm not specified")
+            }
+            Err(Unresolved::Storage) => return handlers_common::server_error(),
         };
     begin_impl(state, &headers, realm_id, &realm_name, q).await
 }
@@ -81,10 +83,12 @@ pub async fn begin(
     Query(q): Query<BeginQuery>,
 ) -> Response {
     let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), None).await {
-        Resolved::Realm(r) => (r.id().clone(), r.name().to_string()),
-        Resolved::NotFound => return handlers_common::not_found("Realm not found"),
-        Resolved::MustChoose(_) => return handlers_common::bad_request("Realm not specified"),
-        Resolved::Storage => return handlers_common::server_error(),
+        Ok(r) => (r.id().clone(), r.name().to_string()),
+        Err(Unresolved::NotFound) => return handlers_common::not_found("Realm not found"),
+        Err(Unresolved::MustChoose(_)) => {
+            return handlers_common::bad_request("Realm not specified")
+        }
+        Err(Unresolved::Storage) => return handlers_common::server_error(),
     };
     begin_impl(state, &headers, realm_id, &realm_name, q).await
 }
@@ -146,10 +150,12 @@ pub async fn callback_scoped(
 ) -> Response {
     let (realm_id, realm_name) =
         match realm_resolver::resolve(state.as_ref(), Some(&realm_name)).await {
-            Resolved::Realm(r) => (r.id().clone(), r.name().to_string()),
-            Resolved::NotFound => return handlers_common::not_found("Realm not found"),
-            Resolved::MustChoose(_) => return handlers_common::bad_request("Realm not specified"),
-            Resolved::Storage => return handlers_common::server_error(),
+            Ok(r) => (r.id().clone(), r.name().to_string()),
+            Err(Unresolved::NotFound) => return handlers_common::not_found("Realm not found"),
+            Err(Unresolved::MustChoose(_)) => {
+                return handlers_common::bad_request("Realm not specified")
+            }
+            Err(Unresolved::Storage) => return handlers_common::server_error(),
         };
     callback_impl(
         state,
@@ -173,10 +179,12 @@ pub async fn callback(
     Query(q): Query<CallbackQuery>,
 ) -> Response {
     let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), None).await {
-        Resolved::Realm(r) => (r.id().clone(), r.name().to_string()),
-        Resolved::NotFound => return handlers_common::not_found("Realm not found"),
-        Resolved::MustChoose(_) => return handlers_common::bad_request("Realm not specified"),
-        Resolved::Storage => return handlers_common::server_error(),
+        Ok(r) => (r.id().clone(), r.name().to_string()),
+        Err(Unresolved::NotFound) => return handlers_common::not_found("Realm not found"),
+        Err(Unresolved::MustChoose(_)) => {
+            return handlers_common::bad_request("Realm not specified")
+        }
+        Err(Unresolved::Storage) => return handlers_common::server_error(),
     };
     callback_impl(
         state,
@@ -202,10 +210,12 @@ pub async fn callback_scoped_post(
 ) -> Response {
     let (realm_id, realm_name) =
         match realm_resolver::resolve(state.as_ref(), Some(&realm_name)).await {
-            Resolved::Realm(r) => (r.id().clone(), r.name().to_string()),
-            Resolved::NotFound => return handlers_common::not_found("Realm not found"),
-            Resolved::MustChoose(_) => return handlers_common::bad_request("Realm not specified"),
-            Resolved::Storage => return handlers_common::server_error(),
+            Ok(r) => (r.id().clone(), r.name().to_string()),
+            Err(Unresolved::NotFound) => return handlers_common::not_found("Realm not found"),
+            Err(Unresolved::MustChoose(_)) => {
+                return handlers_common::bad_request("Realm not specified")
+            }
+            Err(Unresolved::Storage) => return handlers_common::server_error(),
         };
     callback_impl(
         state,
@@ -229,10 +239,12 @@ pub async fn callback_post(
     Form(f): Form<CallbackForm>,
 ) -> Response {
     let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), None).await {
-        Resolved::Realm(r) => (r.id().clone(), r.name().to_string()),
-        Resolved::NotFound => return handlers_common::not_found("Realm not found"),
-        Resolved::MustChoose(_) => return handlers_common::bad_request("Realm not specified"),
-        Resolved::Storage => return handlers_common::server_error(),
+        Ok(r) => (r.id().clone(), r.name().to_string()),
+        Err(Unresolved::NotFound) => return handlers_common::not_found("Realm not found"),
+        Err(Unresolved::MustChoose(_)) => {
+            return handlers_common::bad_request("Realm not specified")
+        }
+        Err(Unresolved::Storage) => return handlers_common::server_error(),
     };
     callback_impl(
         state,
@@ -552,8 +564,8 @@ async fn confirm_link_page_impl(
         return Redirect::to("/ui/login").into_response();
     }
     let realm_id = match realm_resolver::resolve(state.as_ref(), realm_name.as_deref()).await {
-        Resolved::Realm(r) => r.id().clone(),
-        _ => return Redirect::to("/ui/login").into_response(),
+        Ok(r) => r.id().clone(),
+        Err(_) => return Redirect::to("/ui/login").into_response(),
     };
     let ticket_rec = match state
         .identity
@@ -686,8 +698,8 @@ async fn confirm_link_submit_impl(
         return Redirect::to("/ui/login").into_response();
     };
     let realm_id = match realm_resolver::resolve(state.as_ref(), realm_name.as_deref()).await {
-        Resolved::Realm(r) => r.id().clone(),
-        _ => return Redirect::to("/ui/login").into_response(),
+        Ok(r) => r.id().clone(),
+        Err(_) => return Redirect::to("/ui/login").into_response(),
     };
     let ticket_rec = match state
         .identity

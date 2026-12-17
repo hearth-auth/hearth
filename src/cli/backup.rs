@@ -633,14 +633,15 @@ pub(crate) fn run_backup_inspect(
         (Some(_), None) => "present (no wrapping params — malformed)",
         _ => "absent",
     };
-    let created_at_display =
-        time::OffsetDateTime::from_unix_timestamp_nanos(m.created_at.as_micros() as i128 * 1000)
+    let created_at_display = time::OffsetDateTime::from_unix_timestamp_nanos(
+        i128::from(m.created_at.as_micros()) * 1000,
+    )
+    .ok()
+    .and_then(|dt| {
+        dt.format(&time::format_description::well_known::Rfc3339)
             .ok()
-            .and_then(|dt| {
-                dt.format(&time::format_description::well_known::Rfc3339)
-                    .ok()
-            })
-            .unwrap_or_else(|| format!("{}µs (unix)", m.created_at.as_micros()));
+    })
+    .unwrap_or_else(|| format!("{}µs (unix)", m.created_at.as_micros()));
     tracing::info!("Archive:           {}", input.display());
     tracing::info!("  format version : {}", m.format_version);
     tracing::info!("  hearth version : {}", m.hearth_version);

@@ -246,11 +246,11 @@ async fn verify_email_page_impl(
         return verify_link_invalid(state);
     };
     let (realm, action_prefix) = match resolve_for_source(state, source, false).await {
-        PreAuthRealm::Ok {
+        Ok(PreAuthRealm {
             realm,
             action_prefix,
-        } => (realm, action_prefix),
-        PreAuthRealm::Handled(resp) => return resp,
+        }) => (realm, action_prefix),
+        Err(resp) => return resp,
     };
     render_link_confirm(
         state,
@@ -270,11 +270,11 @@ async fn verify_email_impl(
     source: RealmSource,
 ) -> Response {
     let (realm, action_prefix) = match resolve_for_source(state, source, true).await {
-        PreAuthRealm::Ok {
+        Ok(PreAuthRealm {
             realm,
             action_prefix,
-        } => (realm, action_prefix),
-        PreAuthRealm::Handled(resp) => return resp,
+        }) => (realm, action_prefix),
+        Err(resp) => return resp,
     };
     let Some(token) =
         link_token::confirmed_token(state, headers, &form.link_binding, &form.csrf, true)

@@ -21,7 +21,7 @@ pub const WIDGET: &str = "data-test-captcha-widget";
 pub struct FakeCaptcha;
 
 impl CaptchaProvider for FakeCaptcha {
-    fn widget_html(&self) -> &str {
+    fn widget_html(&self) -> &'static str {
         "<div data-test-captcha-widget></div>"
     }
 

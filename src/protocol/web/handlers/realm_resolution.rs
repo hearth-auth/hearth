@@ -4,7 +4,7 @@ use axum::response::Response;
 
 use crate::identity::Realm;
 
-use super::super::realm_resolver::{self, Resolved};
+use super::super::realm_resolver::{self, Unresolved};
 use super::super::templates::{render_status, Flash};
 use super::super::WebState;
 
@@ -62,7 +62,7 @@ pub(in crate::protocol::web) async fn resolve_for_source(
     state: &WebState,
     source: RealmSource,
     is_mutation: bool,
-) -> PreAuthRealm {
+) -> Result<PreAuthRealm, Response> {
     match source {
         RealmSource::Path(path_realm) => {
             resolve_pre_auth_realm(state, path_realm, is_mutation).await
@@ -71,54 +71,56 @@ pub(in crate::protocol::web) async fn resolve_for_source(
     }
 }
 
-pub(in crate::protocol::web) enum PreAuthRealm {
-    Ok { realm: Realm, action_prefix: String },
-    Handled(Response),
+pub(in crate::protocol::web) struct PreAuthRealm {
+    pub(in crate::protocol::web) realm: Realm,
+    pub(in crate::protocol::web) action_prefix: String,
 }
 
 pub(in crate::protocol::web) async fn resolve_pre_auth_realm(
     state: &WebState,
     path_realm: Option<String>,
     is_mutation: bool,
-) -> PreAuthRealm {
+) -> Result<PreAuthRealm, Response> {
     let path_realm_present = path_realm.is_some();
     match realm_resolver::resolve(state, path_realm.as_deref()).await {
-        Resolved::Realm(realm) => {
+        Ok(realm) => {
             let action_prefix = if path_realm_present {
                 format!("/ui/realms/{}", realm.name())
             } else {
                 "/ui".to_string()
             };
-            PreAuthRealm::Ok {
+            Ok(PreAuthRealm {
                 realm,
                 action_prefix,
-            }
+            })
         }
-        Resolved::NotFound => PreAuthRealm::Handled(not_found_response("Realm not found.")),
-        Resolved::MustChoose(_realms) => {
+        Err(Unresolved::NotFound) => Err(not_found_response("Realm not found.")),
+        Err(Unresolved::MustChoose(_realms)) => {
             let _ = is_mutation;
-            PreAuthRealm::Handled(realm_required_response(state))
+            Err(realm_required_response(state))
         }
-        Resolved::Storage => PreAuthRealm::Handled(internal_error_response()),
+        Err(Unresolved::Storage) => Err(internal_error_response()),
     }
 }
 
-pub(in crate::protocol::web) async fn resolve_admin_realm(state: &WebState) -> PreAuthRealm {
+pub(in crate::protocol::web) async fn resolve_admin_realm(
+    state: &WebState,
+) -> Result<PreAuthRealm, Response> {
     let system = crate::identity::keys::system_realm_id();
     match state.identity.get_realm(&system).await {
-        Ok(Some(realm)) => PreAuthRealm::Ok {
+        Ok(Some(realm)) => Ok(PreAuthRealm {
             realm,
             action_prefix: "/ui/admin".to_string(),
-        },
+        }),
         Ok(None) => {
             tracing::error!(
                 "admin realm missing from storage — system realm seeding failed at startup"
             );
-            PreAuthRealm::Handled(internal_error_response())
+            Err(internal_error_response())
         }
         Err(e) => {
             tracing::error!(error = %e, "admin realm lookup failed");
-            PreAuthRealm::Handled(internal_error_response())
+            Err(internal_error_response())
         }
     }
 }

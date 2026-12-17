@@ -762,19 +762,19 @@ async fn render_totp_error(state: &Arc<WebState>, session: &UiSession, msg: &str
         .await
         .unwrap_or_default()
         .unwrap_or_default();
-    let provisioning_uri = if !secret_base32.is_empty() {
+    let provisioning_uri = if secret_base32.is_empty() {
+        String::new()
+    } else {
         crate::identity::totp::generate_provisioning_uri(
             &secret_base32,
             &session.user_email,
             "Hearth",
         )
-    } else {
-        String::new()
     };
-    let qr_svg = if !provisioning_uri.is_empty() {
-        generate_qr_svg(&provisioning_uri)
-    } else {
+    let qr_svg = if provisioning_uri.is_empty() {
         String::new()
+    } else {
+        generate_qr_svg(&provisioning_uri)
     };
 
     let mut tmpl = TotpEnrollTemplate::new(

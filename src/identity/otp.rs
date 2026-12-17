@@ -95,7 +95,7 @@ impl StoredOtp {
         key_bytes: &[u8],
     ) -> Result<(), IdentityError> {
         let stored_bytes =
-            hex_decode(&self.hmac_hex).map_err(|_| IdentityError::InvalidEmailOtp)?;
+            hex_decode(&self.hmac_hex).map_err(|()| IdentityError::InvalidEmailOtp)?;
         let key = hmac::Key::new(hmac::HMAC_SHA256, key_bytes);
         hmac::verify(
             &key,

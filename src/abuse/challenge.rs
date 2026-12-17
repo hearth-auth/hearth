@@ -187,7 +187,7 @@ pub async fn verify_off_thread(
 pub struct NoopCaptchaProvider;
 
 impl CaptchaProvider for NoopCaptchaProvider {
-    fn widget_html(&self) -> &str {
+    fn widget_html(&self) -> &'static str {
         ""
     }
 

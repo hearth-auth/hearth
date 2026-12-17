@@ -102,11 +102,11 @@ async fn accept_invitation_impl(
 
     let (realm, action_prefix) =
         match resolve_pre_auth_realm(&state, path_realm, form.is_some()).await {
-            PreAuthRealm::Ok {
+            Ok(PreAuthRealm {
                 realm,
                 action_prefix,
-            } => (realm, action_prefix),
-            PreAuthRealm::Handled(resp) => return resp,
+            }) => (realm, action_prefix),
+            Err(resp) => return resp,
         };
     let realm_theme = state.realm_theme_url_for(realm.id());
     let login_url = format!("{action_prefix}/login");

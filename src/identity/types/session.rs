@@ -108,9 +108,10 @@ impl Session {
         idle_timeout_secs: Option<u32>,
         absolute_timeout_secs: Option<u32>,
     ) -> Self {
-        let idle_deadline = idle_timeout_secs.map(|s| created_at.add_micros(s as i64 * 1_000_000));
+        let idle_deadline =
+            idle_timeout_secs.map(|s| created_at.add_micros(i64::from(s) * 1_000_000));
         let absolute_deadline =
-            absolute_timeout_secs.map(|s| created_at.add_micros(s as i64 * 1_000_000));
+            absolute_timeout_secs.map(|s| created_at.add_micros(i64::from(s) * 1_000_000));
         Self {
             id,
             user_id,
