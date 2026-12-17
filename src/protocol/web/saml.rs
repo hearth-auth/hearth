@@ -210,9 +210,7 @@ async fn accept_saml_assertion(
         .and_then(|u| validate_return_to(u, state.allowed_return_to_origins()))
         .unwrap_or_else(|| "/ui/account".to_string());
 
-    let Some(service) = super::federation::build_service(state, realm_name) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "federation unavailable").into_response();
-    };
+    let service = super::federation::build_service(state, realm_name);
     let link_mode = match state.identity.get_realm(realm).await {
         Ok(Some(r)) => r
             .config()

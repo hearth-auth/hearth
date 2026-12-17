@@ -6,8 +6,8 @@ fn ip(b: u8) -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, b))
 }
 
-fn realm(name: &str) -> Option<RealmKey> {
-    Some(RealmKey::from_path_name(name).expect("well-formed realm name"))
+fn realm(name: &str) -> RealmKey {
+    RealmKey::from_path_name(name).expect("well-formed realm name")
 }
 
 #[test]
@@ -37,10 +37,13 @@ fn a2_realm_rate_limit_enforced() {
         realm_rps: Some(3),
     });
     for _ in 0..3 {
-        assert_eq!(shaper.check(ip(1), realm("my-realm")), ShaperOutcome::Allow);
+        assert_eq!(
+            shaper.check(ip(1), Some(realm("my-realm"))),
+            ShaperOutcome::Allow
+        );
     }
     assert_eq!(
-        shaper.check(ip(2), realm("my-realm")),
+        shaper.check(ip(2), Some(realm("my-realm"))),
         ShaperOutcome::RealmLimited,
         "4th request to same realm from different IP must still be realm-limited"
     );
@@ -68,7 +71,7 @@ fn a2_disabled_shaper_allows_all() {
     let shaper = RequestShaper::disabled();
     for _ in 0..100_000 {
         assert_eq!(
-            shaper.check(ip(1), realm("any-realm")),
+            shaper.check(ip(1), Some(realm("any-realm"))),
             ShaperOutcome::Allow
         );
     }
@@ -80,13 +83,16 @@ fn a2_different_realms_independent() {
         ip_rps: None,
         realm_rps: Some(1),
     });
-    assert_eq!(shaper.check(ip(1), realm("realm-a")), ShaperOutcome::Allow);
     assert_eq!(
-        shaper.check(ip(1), realm("realm-a")),
+        shaper.check(ip(1), Some(realm("realm-a"))),
+        ShaperOutcome::Allow
+    );
+    assert_eq!(
+        shaper.check(ip(1), Some(realm("realm-a"))),
         ShaperOutcome::RealmLimited
     );
     assert_eq!(
-        shaper.check(ip(1), realm("realm-b")),
+        shaper.check(ip(1), Some(realm("realm-b"))),
         ShaperOutcome::Allow,
         "realm-b must be independent of realm-a"
     );

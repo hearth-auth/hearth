@@ -903,7 +903,7 @@ impl BackupImporter {
         realm_id: &RealmId,
         opts: &ImportOptions,
         report: &mut ImportReport,
-    ) -> Result<(), BackupError> {
+    ) {
         let client_id_str = client.client_id.clone();
 
         if let Some(reason) = client.missing_credential() {
@@ -914,7 +914,7 @@ impl BackupImporter {
                 identifier: client_id_str,
                 reason,
             });
-            return Ok(());
+            return;
         }
 
         let req = client.into_import_request();
@@ -927,12 +927,12 @@ impl BackupImporter {
                 identifier: client_id_str,
                 reason: format!("client not restored: {e}"),
             });
-            return Ok(());
+            return;
         }
 
         if opts.dry_run {
             report.clients.created += 1;
-            return Ok(());
+            return;
         }
 
         match self.identity.import_client(realm_id, &req) {
@@ -962,7 +962,6 @@ impl BackupImporter {
                 });
             }
         }
-        Ok(())
     }
 
     fn overwrite_client(

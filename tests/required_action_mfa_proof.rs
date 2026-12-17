@@ -103,8 +103,8 @@ fn build_rig(config: RealmConfig) -> Rig {
     }
 }
 
-fn methods(list: &[&str]) -> Option<Vec<String>> {
-    Some(list.iter().map(|m| (*m).to_string()).collect())
+fn methods(list: &[&str]) -> Vec<String> {
+    list.iter().map(|m| (*m).to_string()).collect()
 }
 
 fn create_user(rig: &Rig, email: &str, actions: Vec<RequiredAction>) -> UserId {
@@ -261,7 +261,7 @@ fn session_proof(rig: &Rig, browser: &Browser) -> MfaProof {
 #[tokio::test]
 async fn a_totp_code_cannot_detour_a_passkey_login_through_a_required_action() {
     let rig = build_rig(RealmConfig {
-        mfa_methods: methods(&["webauthn", "totp"]),
+        mfa_methods: Some(methods(&["webauthn", "totp"])),
         webauthn_required: Some(true),
         ..Default::default()
     });
@@ -304,7 +304,7 @@ async fn a_uv_less_passkey_cannot_detour_a_login_through_a_required_action() {
     use base64::Engine as _;
 
     let rig = build_rig(RealmConfig {
-        mfa_methods: methods(&["webauthn"]),
+        mfa_methods: Some(methods(&["webauthn"])),
         webauthn_required: Some(true),
         ..Default::default()
     });
@@ -360,7 +360,7 @@ async fn a_uv_less_passkey_cannot_detour_a_login_through_a_required_action() {
 async fn a_required_action_does_not_stand_in_for_the_second_factor_a_realm_requires() {
     let rig = build_rig(RealmConfig {
         mfa_required: Some(true).into(),
-        mfa_methods: methods(&["webauthn"]),
+        mfa_methods: Some(methods(&["webauthn"])),
         ..Default::default()
     });
     create_user(
@@ -391,7 +391,7 @@ async fn a_required_action_does_not_stand_in_for_the_second_factor_a_realm_requi
 #[tokio::test]
 async fn the_session_after_a_required_action_records_the_factor_the_login_proved() {
     let rig = build_rig(RealmConfig {
-        mfa_methods: methods(&["totp"]),
+        mfa_methods: Some(methods(&["totp"])),
         ..Default::default()
     });
     let user = create_user(
@@ -436,7 +436,7 @@ async fn the_session_after_a_required_action_records_the_factor_the_login_proved
 #[tokio::test]
 async fn a_skipped_passkey_enrolment_does_not_turn_a_totp_login_into_a_passkey_login() {
     let rig = build_rig(RealmConfig {
-        mfa_methods: methods(&["webauthn", "totp"]),
+        mfa_methods: Some(methods(&["webauthn", "totp"])),
         webauthn_required: Some(true),
         ..Default::default()
     });
@@ -474,7 +474,7 @@ async fn a_refused_network_cannot_detour_a_login_through_a_required_action() {
     use base64::Engine as _;
 
     let rig = build_rig(RealmConfig {
-        mfa_methods: methods(&["webauthn"]),
+        mfa_methods: Some(methods(&["webauthn"])),
         cidr_policy: Some(hearth::identity::CidrPolicy {
             allow: Vec::new(),
             deny: vec!["127.0.0.0/8".to_string()],
@@ -741,7 +741,7 @@ async fn the_session_after_a_required_action_records_the_client() {
 #[tokio::test]
 async fn the_inline_totp_form_completes_the_login_on_the_first_submit() {
     let rig = build_rig(RealmConfig {
-        mfa_methods: methods(&["totp"]),
+        mfa_methods: Some(methods(&["totp"])),
         ..Default::default()
     });
     let user = create_user(&rig, "inline-totp@example.com", vec![]);

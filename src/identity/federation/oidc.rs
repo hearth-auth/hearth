@@ -108,7 +108,7 @@ impl IdpConnector for GenericOidcConnector {
     }
 
     fn begin(&self, state: &StateBag) -> Result<AuthorizeUrl, IdentityError> {
-        build_authorize_url(&self.config, &self.redirect_uri, state)
+        Ok(build_authorize_url(&self.config, &self.redirect_uri, state))
     }
 
     fn exchange(
@@ -128,11 +128,7 @@ impl IdpConnector for GenericOidcConnector {
     }
 }
 
-fn build_authorize_url(
-    cfg: &IdpConfig,
-    redirect_uri: &str,
-    state: &StateBag,
-) -> Result<AuthorizeUrl, IdentityError> {
+fn build_authorize_url(cfg: &IdpConfig, redirect_uri: &str, state: &StateBag) -> AuthorizeUrl {
     let challenge = pkce_s256_challenge(&state.pkce_verifier);
     let scopes = cfg.scopes.join(" ");
     let mut url = form_urlencoded::Serializer::new(String::new());
@@ -150,10 +146,7 @@ fn build_authorize_url(
     } else {
         "?"
     };
-    Ok(AuthorizeUrl(format!(
-        "{}{sep}{query}",
-        cfg.authorization_endpoint
-    )))
+    AuthorizeUrl(format!("{}{sep}{query}", cfg.authorization_endpoint))
 }
 
 fn exchange_code(
@@ -788,9 +781,7 @@ mod tests {
     fn begin_emits_url_with_required_params() {
         let cfg = sample_config();
         let state = sample_state("nonce-xyz", "verifier-abc");
-        let url = build_authorize_url(&cfg, "https://hearth.local/callback", &state)
-            .expect("url")
-            .0;
+        let url = build_authorize_url(&cfg, "https://hearth.local/callback", &state).0;
         assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
         assert!(url.contains("response_type=code"));
         assert!(url.contains("client_id=client-abc"));
@@ -807,9 +798,7 @@ mod tests {
         let mut cfg = sample_config();
         cfg.authorization_endpoint = "https://idp.example/auth?tenant=acme".to_string();
         let state = sample_state("n", "v");
-        let url = build_authorize_url(&cfg, "https://h/cb", &state)
-            .expect("url")
-            .0;
+        let url = build_authorize_url(&cfg, "https://h/cb", &state).0;
         assert!(url.starts_with("https://idp.example/auth?tenant=acme&"));
         assert!(url.contains("client_id=client-abc"));
     }
