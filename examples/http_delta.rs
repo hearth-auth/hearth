@@ -186,7 +186,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("\n── phase 1/3: generator calibration (null TCP server) ──\n");
         let mut null = Vec::new();
         for &t in LADDER {
-            let r = drive_http("null", null_addr, t, &fixture.null_requests(t));
+            let r = drive_http("null", null_addr, t, &Fixture::null_requests());
             println!(
                 "  null   T={t:<3}  {:>12.0} ops/s   p50 {:>8.1} µs",
                 r.ops_s, r.p50_us
@@ -402,7 +402,7 @@ impl Fixture {
     fn measure_engine(&self) -> Vec<OpResult> {
         let mut out = Vec::new();
 
-        out.push(self.sweep_engine("introspect_token", LADDER, |tid, n| {
+        out.push(Self::sweep_engine("introspect_token", LADDER, |tid, n| {
             let tok = &self.warm_tokens[(tid * 7919 + n as usize) % self.warm_tokens.len()];
             let req = TokenIntrospectionRequest {
                 token: tok.clone(),
@@ -419,8 +419,10 @@ impl Fixture {
                 && self.engine.introspect_token(&self.realm, &req).is_ok()
         }));
 
-        out.push(
-            self.sweep_engine("validate_token+get_user", LADDER, |tid, n| {
+        out.push(Self::sweep_engine(
+            "validate_token+get_user",
+            LADDER,
+            |tid, n| {
                 let i = (tid * 7919 + n as usize) % self.warm_tokens.len();
                 match self
                     .engine
@@ -432,11 +434,13 @@ impl Fixture {
                         .is_ok_and(|u| u.is_some()),
                     Err(_) => false,
                 }
-            }),
-        );
+            },
+        ));
 
-        out.push(
-            self.sweep_engine("verify_password+create_session", LOGIN_LADDER, |tid, n| {
+        out.push(Self::sweep_engine(
+            "verify_password+create_session",
+            LOGIN_LADDER,
+            |tid, n| {
                 let email = &self.login_emails[(tid + n as usize) % self.login_emails.len()];
                 let Ok(Some(user)) = self.engine.get_user_by_email(&self.realm, email) else {
                     return false;
@@ -452,13 +456,13 @@ impl Fixture {
                 self.engine
                     .create_session(&self.realm, user.id(), &SessionContext::default())
                     .is_ok()
-            }),
-        );
+            },
+        ));
 
         out
     }
 
-    fn sweep_engine<F>(&self, op: &str, ladder: &[usize], body: F) -> OpResult
+    fn sweep_engine<F>(op: &str, ladder: &[usize], body: F) -> OpResult
     where
         F: Fn(usize, u64) -> bool + Sync,
     {
@@ -557,7 +561,7 @@ impl Fixture {
     fn measure_http(&self, s: &Servers) -> Vec<OpResult> {
         let mut out = Vec::new();
 
-        out.push(self.sweep_http("healthz", s.api_addr, LADDER, |_t| {
+        out.push(Self::sweep_http("healthz", s.api_addr, LADDER, |_t| {
             (0..1)
                 .map(|_| {
                     "GET /healthz HTTP/1.1\r\nHost: h\r\nConnection: keep-alive\r\n\r\n"
@@ -567,7 +571,7 @@ impl Fixture {
                 .collect()
         }));
 
-        out.push(self.sweep_http("introspect", s.api_addr, LADDER, |_t| {
+        out.push(Self::sweep_http("introspect", s.api_addr, LADDER, |_t| {
             self.warm_tokens
                 .iter()
                 .take(256)
@@ -589,7 +593,7 @@ impl Fixture {
                 .collect()
         }));
 
-        out.push(self.sweep_http("userinfo", s.api_addr, LADDER, |_t| {
+        out.push(Self::sweep_http("userinfo", s.api_addr, LADDER, |_t| {
             self.warm_tokens
                 .iter()
                 .take(256)
@@ -604,7 +608,7 @@ impl Fixture {
                 .collect()
         }));
 
-        out.push(self.sweep_http("login", s.web_addr, LOGIN_LADDER, |t| {
+        out.push(Self::sweep_http("login", s.web_addr, LOGIN_LADDER, |t| {
             (0..LOGIN_USERS.max(t))
                 .map(|i| {
                     let email = &self.login_emails[i % self.login_emails.len()];
@@ -628,7 +632,7 @@ impl Fixture {
         out
     }
 
-    fn sweep_http<F>(&self, op: &str, addr: SocketAddr, ladder: &[usize], build: F) -> OpResult
+    fn sweep_http<F>(op: &str, addr: SocketAddr, ladder: &[usize], build: F) -> OpResult
     where
         F: Fn(usize) -> Vec<Vec<u8>>,
     {
@@ -652,7 +656,7 @@ impl Fixture {
         }
     }
 
-    fn null_requests(&self, _t: usize) -> Vec<Vec<u8>> {
+    fn null_requests() -> Vec<Vec<u8>> {
         vec![b"GET / HTTP/1.1\r\nHost: h\r\nConnection: keep-alive\r\n\r\n".to_vec()]
     }
 }

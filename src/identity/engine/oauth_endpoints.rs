@@ -704,7 +704,7 @@ impl EmbeddedIdentityEngine {
 
 impl OidcEndpointEngine for EmbeddedIdentityEngine {
     fn oidc_discovery(&self) -> OidcDiscoveryDocument {
-        self.build_discovery_document(&self.config.oidc.issuer.clone())
+        Self::build_discovery_document(&self.config.oidc.issuer.clone())
     }
 
     fn realm_oidc_discovery(
@@ -715,7 +715,7 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
             .get_realm(realm_id)?
             .ok_or(IdentityError::RealmNotFound)?;
         let issuer = format!("{}/realms/{}", self.config.oidc.issuer, realm.name());
-        Ok(self.build_discovery_document(&issuer))
+        Ok(Self::build_discovery_document(&issuer))
     }
 
     fn live_token_authority(

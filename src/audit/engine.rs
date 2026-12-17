@@ -458,7 +458,6 @@ impl EmbeddedAuditEngine {
     }
 
     fn plan_prune<'a, I>(
-        &self,
         hmac_key: &[u8],
         head: &ChainHead,
         entries: I,
@@ -523,7 +522,7 @@ impl EmbeddedAuditEngine {
             None => self.load_or_init_head(realm_id, &hmac_key)?,
         };
 
-        let (new_head, delete_keys, deleted) = self.plan_prune(&hmac_key, &head, entries.iter())?;
+        let (new_head, delete_keys, deleted) = Self::plan_prune(&hmac_key, &head, entries.iter())?;
         let head_value = Self::head_bytes(&new_head)?;
 
         self.storage.write_batch(

@@ -158,7 +158,7 @@ impl EmbeddedIdentityEngine {
         let org_id = organization
             .map(|o| self.resolve_org_parameter(realm_id, user_id, o))
             .transpose()?;
-        self.validate_client_scope_request(&client, scope)?;
+        Self::validate_client_scope_request(&client, scope)?;
         let resource = resource
             .map(|r| self.resolve_authorization_resource(realm_id, r))
             .transpose()?;

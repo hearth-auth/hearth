@@ -289,7 +289,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::UnsupportedGrantType);
         }
 
-        self.validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
+        Self::validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
         let requested_scopes = super::scope_grant::scope_list(request.scope.as_deref());
         self.grant_scopes(
             realm_id,

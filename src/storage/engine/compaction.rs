@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::storage::encryption;
 use crate::storage::error::StorageError;
+use crate::storage::key_registry::KeyRegistry;
 use crate::storage::sst::{self, SstReader};
 
 use super::{record_sst_readers, EmbeddedStorageEngine};
@@ -56,7 +57,7 @@ impl EmbeddedStorageEngine {
             .ok_or_else(|| StorageError::Crypto {
                 reason: "system KEK not found".to_string(),
             })?;
-        let system_kek_id = self.key_registry.kek_id_for_realm(&self.system_realm);
+        let system_kek_id = KeyRegistry::kek_id_for_realm(&self.system_realm);
         let dek = encryption::generate_dek()?;
         let enc_header = encryption::wrap_dek(&dek, &system_kek, system_kek_id)?;
 
@@ -168,7 +169,7 @@ impl EmbeddedStorageEngine {
             .ok_or_else(|| StorageError::Crypto {
                 reason: "system KEK not found".to_string(),
             })?;
-        let system_kek_id = self.key_registry.kek_id_for_realm(&self.system_realm);
+        let system_kek_id = KeyRegistry::kek_id_for_realm(&self.system_realm);
         let dek = encryption::generate_dek()?;
         let enc_header = encryption::wrap_dek(&dek, &system_kek, system_kek_id)?;
 
