@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use hearth::audit::AuditAction;
 use hearth::core::{RealmId, Timestamp, UserId};

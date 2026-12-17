@@ -20,7 +20,7 @@
 #   case 6   a raw sleep is rejected, AUDIT comment or not
 #   case 7   a weak Result assertion is rejected, AUDIT comment or not
 #   case 8   an empty authz fixture is rejected, AUDIT comment or not
-#   case 9   a raw sleep inside the polling helper (tests/common/poll.rs) is accepted
+#   case 9   a raw sleep inside the polling helper (test-support/src/poll.rs) is accepted
 #   case 10  a raw sleep in a baselined (file, function) is accepted
 #   case 11  a baselined function does not cover another function of its file
 #   case 12  a baseline entry whose function holds no raw sleep is rejected as stale
@@ -122,7 +122,7 @@ fn parked() {
 ' ""
 
 # 6 — #1017: a comment is not structure. The AUDIT marker no longer excuses
-#     a sleep; a wait goes through tests/common/poll.rs.
+#     a sleep; a wait goes through test-support/src/poll.rs.
 run_case "a raw sleep with an AUDIT comment is rejected" 1 \
 '#[tokio::test]
 async fn waits() {
@@ -153,7 +153,7 @@ run_case "an empty authz fixture with an AUDIT comment is rejected" 1 \
     "Empty authz-field fixture"
 
 # 9 — the polling helper owns the one raw sleep.
-FIXTURE=tests/common/poll.rs run_case "a raw sleep inside the polling helper is accepted" 0 \
+FIXTURE=test-support/src/poll.rs run_case "a raw sleep inside the polling helper is accepted" 0 \
 'pub fn eventually() {
     std::thread::sleep(std::time::Duration::from_millis(5));
 }

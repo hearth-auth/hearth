@@ -26,3 +26,4 @@ fuzz
 verification
 loadtest
 src/protocol
+test-support

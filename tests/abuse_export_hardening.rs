@@ -1,4 +1,5 @@
-mod common;
+#[cfg(feature = "dev-endpoints")]
+use hearth_test_support::common;
 
 #[cfg(feature = "dev-endpoints")]
 use hearth::audit::AuditAction;

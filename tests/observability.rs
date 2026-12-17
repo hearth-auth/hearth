@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

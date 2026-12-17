@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use hearth::identity::{
     AuthorizationRequest, CodeChallengeMethod, CreateUserRequest, IdentityError,

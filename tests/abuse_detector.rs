@@ -1,7 +1,4 @@
-mod common;
-
-#[path = "common/abuse_rig.rs"]
-mod abuse_rig;
+use hearth_test_support::abuse_rig;
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};

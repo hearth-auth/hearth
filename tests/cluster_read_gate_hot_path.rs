@@ -1,6 +1,5 @@
-mod cluster_fixture;
-#[path = "common/poll.rs"]
-mod poll;
+use hearth_test_support::cluster_fixture;
+use hearth_test_support::poll;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

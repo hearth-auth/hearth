@@ -1,5 +1,3 @@
-mod common;
-
 use std::sync::Arc;
 
 use hearth::audit::EmbeddedAuditEngine;

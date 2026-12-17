@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 pub mod routes;
 
 use std::fmt;
@@ -96,7 +94,6 @@ impl TestHarness {
         Self::in_process_with(configure, Arc::new(SystemClock)).await
     }
 
-    #[allow(dead_code)]
     pub async fn in_process_with_clock(clock: Arc<dyn Clock>) -> Result<Self, TestHarnessError> {
         Self::in_process_with(|_| {}, clock).await
     }
@@ -549,7 +546,6 @@ impl TestHarness {
         Arc::clone(&self.clock)
     }
 
-    #[allow(dead_code)]
     pub fn webhooks_arc(&self) -> Arc<dyn hearth::webhook::WebhookEngine> {
         Arc::new(hearth::webhook::EmbeddedWebhookEngine::new(
             self.engine.clone() as Arc<dyn StorageEngine>,
@@ -557,7 +553,6 @@ impl TestHarness {
         ))
     }
 
-    #[allow(dead_code)]
     pub fn declare_scopes(&self, realm: &hearth::core::RealmId, scopes: &[&str]) {
         declare_scopes(self.rbac(), realm, scopes);
     }
@@ -590,7 +585,6 @@ impl TestHarness {
     }
 }
 
-#[allow(dead_code)]
 pub fn user_token_pair(
     identity: &dyn IdentityEngine,
     realm_id: &hearth::core::RealmId,
@@ -608,7 +602,6 @@ pub fn user_token_pair(
         .expect("issue tokens")
 }
 
-#[allow(dead_code)]
 pub fn declare_scopes(rbac: &dyn RbacEngine, realm: &hearth::core::RealmId, scopes: &[&str]) {
     let mut specs: Vec<hearth::rbac::ScopeSpec> = rbac
         .export_all_scopes(realm)

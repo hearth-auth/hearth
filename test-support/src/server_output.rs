@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::io::{BufRead, BufReader, Read};
 use std::sync::{Arc, Mutex};
 

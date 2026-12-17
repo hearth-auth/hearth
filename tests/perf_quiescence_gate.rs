@@ -1,5 +1,4 @@
-#[path = "../examples/support/hostenv.rs"]
-mod hostenv;
+use hearth_test_support::hostenv;
 
 use hostenv::{ClockProbe, HostProfile, LoadSnapshot, ProcSample, ProcessCensus};
 

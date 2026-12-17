@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use hearth::audit::{AuditAction, AuditEngine, AuditRetentionConfig, CreateAuditEvent};
 use hearth::core::RealmId;

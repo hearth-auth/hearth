@@ -1,6 +1,4 @@
-mod cluster_fixture;
-#[path = "common/poll.rs"]
-mod poll;
+use hearth_test_support::cluster_fixture;
 
 use std::sync::Arc;
 use std::time::Duration;

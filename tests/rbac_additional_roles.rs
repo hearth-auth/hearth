@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use hearth::core::{OrganizationId, RealmId, UserId};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, RbacError, Scope, Subject};

@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use hearth::config::reconcile::{deterministic_client_id, reconcile_realms};
 use hearth::config::Config;

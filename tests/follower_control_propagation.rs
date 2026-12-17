@@ -1,6 +1,4 @@
-mod common;
-#[path = "common/poll.rs"]
-mod poll;
+use hearth_test_support::poll;
 
 use std::sync::Arc;
 

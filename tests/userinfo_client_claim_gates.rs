@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId, UserId};

@@ -1,5 +1,4 @@
-#[path = "common/poll.rs"]
-mod poll;
+use hearth_test_support::poll;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;

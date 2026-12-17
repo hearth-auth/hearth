@@ -1,5 +1,4 @@
-#[path = "store_format/fixture.rs"]
-mod fixture;
+use hearth_test_support::store_format_fixture as fixture;
 
 use std::path::{Path, PathBuf};
 

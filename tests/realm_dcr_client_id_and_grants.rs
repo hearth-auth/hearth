@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use std::str::FromStr as _;
 use std::sync::Arc;

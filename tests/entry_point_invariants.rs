@@ -1,13 +1,11 @@
-mod common;
+use hearth_test_support::common;
 
-#[path = "support/browser.rs"]
-mod browser;
+use hearth_test_support::browser;
 #[path = "entry_point_invariants/drivers.rs"]
 mod drivers;
 #[path = "entry_point_invariants/fixture.rs"]
 mod fixture;
-#[path = "common/webauthn_helper.rs"]
-mod webauthn_helper;
+use hearth_test_support::webauthn_helper;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
