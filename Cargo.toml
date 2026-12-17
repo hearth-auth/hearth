@@ -309,30 +309,28 @@ workspace = true
 pedantic = { level = "warn", priority = -1 }
 unwrap_used = "deny"
 await_holding_lock = "warn"
-module_name_repetitions = "allow"
-must_use_candidate = "allow"
+# Each allow below has a reason (#1017).
+# The doc lints: the code has no doc comments (#1017), and doc_markdown
+# fires only on the doc comments that prost generates from proto/.
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
-# Style/preference lints — intentional patterns throughout the codebase.
 doc_markdown = "allow"
+# Style lints that the code base does not follow, on purpose.
+module_name_repetitions = "allow" # IdentityError in identity/ keeps its meaning when re-exported.
+must_use_candidate = "allow" # about 400 pure functions; #[must_use] goes on builders and guards only.
+items_after_statements = "allow" # a local helper item stays next to the code that uses it.
+option_if_let_else = "allow" # if let ... else reads more clearly than a map_or_else chain.
+match_same_arms = "allow" # error-mapping tables keep one arm per variant, so each case is listed.
+struct_excessive_bools = "allow" # the structs mirror the flags of a wire format, a YAML file or a template.
+option_option = "allow" # PATCH bodies use Option<Option<T>> for absent, null and a value.
+unused_async_trait_impl = "allow" # an external trait (axum, openraft) sets the async fn signature.
+# Real work that waits for an owner decision (#1017).
 too_many_arguments = "allow"
-struct_excessive_bools = "allow"
-items_after_statements = "allow"
-option_if_let_else = "allow"
-match_same_arms = "allow"
-unnecessary_wraps = "allow"
 cast_possible_truncation = "allow"
 cast_possible_wrap = "allow"
 cast_sign_loss = "allow"
-unused_self = "allow"
-needless_pass_by_value = "allow"
-option_option = "allow"
-return_self_not_must_use = "allow"
 result_large_err = "allow"
 unused_async = "allow"
-# Clippy 1.98 split the trait-impl case out of `unused_async` into its own lint,
-# so the allow above stopped covering it and 25 sites turned red on a toolchain
-# bump alone. Every one is an `async fn` whose signature an external trait
-# dictates — axum's `FromRequestParts`, openraft's `RaftLogStorage` /
-# `RaftNetwork` / `RaftStateMachine` — so the `async` cannot be removed.
-unused_async_trait_impl = "allow"
+needless_pass_by_value = "allow"
+unused_self = "allow"
+unnecessary_wraps = "allow"

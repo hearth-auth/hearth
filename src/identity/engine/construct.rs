@@ -266,6 +266,7 @@ impl EmbeddedIdentityEngine {
         engine
     }
 
+    #[must_use]
     pub fn with_hibp_transport(
         mut self,
         transport: std::sync::Arc<dyn crate::identity::hibp::HibpTransport>,
@@ -274,6 +275,7 @@ impl EmbeddedIdentityEngine {
         self
     }
 
+    #[must_use]
     pub fn with_pre_token_transport(
         mut self,
         transport: std::sync::Arc<dyn crate::identity::pre_token_webhook::PreTokenWebhookTransport>,
@@ -284,6 +286,7 @@ impl EmbeddedIdentityEngine {
         self
     }
 
+    #[must_use]
     pub fn with_approval_transport(
         mut self,
         transport: std::sync::Arc<dyn crate::identity::approval_notifier::ApprovalWebhookTransport>,
