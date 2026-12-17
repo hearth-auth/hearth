@@ -302,7 +302,10 @@ panic = "abort"
 lto = "thin"
 strip = "symbols"
 
-[lints.clippy]
+[lints]
+workspace = true
+
+[workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 unwrap_used = "deny"
 await_holding_lock = "warn"
