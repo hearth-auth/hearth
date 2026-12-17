@@ -142,31 +142,37 @@ impl AppState {
         self
     }
 
+    #[must_use]
     pub fn with_agent_identity(mut self, enabled: bool) -> Self {
         self.agent_identity_enabled = enabled;
         self
     }
 
+    #[must_use]
     pub fn with_agent_approval(mut self, enabled: bool) -> Self {
         self.agent_approval_enabled = enabled;
         self
     }
 
+    #[must_use]
     pub fn with_agent_advanced(mut self, enabled: bool) -> Self {
         self.agent_advanced_enabled = enabled;
         self
     }
 
+    #[must_use]
     pub fn with_trusted_proxies(mut self, proxies: crate::core::TrustedProxies) -> Self {
         self.trusted_proxies = proxies;
         self
     }
 
+    #[must_use]
     pub fn with_webhook(mut self, webhook: Arc<dyn WebhookEngine>) -> Self {
         self.webhook = Some(webhook);
         self
     }
 
+    #[must_use]
     pub fn with_backup_verify_key(mut self, key_bytes: Option<[u8; 32]>) -> Self {
         self.backup_verify_key_bytes = key_bytes;
         self
@@ -178,16 +184,19 @@ impl AppState {
         self
     }
 
+    #[must_use]
     pub fn with_metrics_enabled(mut self, enabled: bool) -> Self {
         self.metrics_enabled = enabled;
         self
     }
 
+    #[must_use]
     pub fn with_metrics_bearer_token(mut self, token: Option<String>) -> Self {
         self.metrics_bearer_token = token;
         self
     }
 
+    #[must_use]
     pub fn with_cluster(mut self, engine: Arc<ClusterEngine>) -> Self {
         engine.set_membership_auditor(Arc::new(
             crate::protocol::cluster_admin::ClusterMemberAudit::new(Arc::clone(&self.audit)),
@@ -196,21 +205,25 @@ impl AppState {
         self
     }
 
+    #[must_use]
     pub fn with_dpop_nonce_secret(mut self, secret: [u8; 32]) -> Self {
         self.dpop = Arc::new(crate::identity::dpop::DPopProcessor::new(secret));
         self
     }
 
+    #[must_use]
     pub fn with_jwks_rate_limiter(mut self, limiter: Arc<JwksRateLimiter>) -> Self {
         self.jwks_rate_limiter = limiter;
         self
     }
 
+    #[must_use]
     pub fn with_allowed_hosts(mut self, hosts: Vec<String>) -> Self {
         self.allowed_hosts = hosts;
         self
     }
 
+    #[must_use]
     pub fn with_request_shaper(mut self, shaper: Arc<RequestShaper>) -> Self {
         self.request_shaper = shaper;
         self
