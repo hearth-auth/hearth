@@ -11,9 +11,9 @@ pub(super) struct AuditGap {
 }
 
 impl AuditGap {
-    pub(super) fn already_failing(self) {}
+    pub(super) fn already_failing(_gap: Self) {}
 
-    pub(super) fn revocation_must_complete(self) {}
+    pub(super) fn revocation_must_complete(_gap: Self) {}
 }
 
 impl From<AuditGap> for IdentityError {

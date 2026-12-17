@@ -745,7 +745,7 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::UnsupportedGrantType);
         }
 
-        self.validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
+        Self::validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
         let cc_resource = request
             .resource
             .as_deref()
@@ -850,7 +850,7 @@ impl EmbeddedIdentityEngine {
 
         self.check_and_consume_jwt_bearer_jti(realm_id, jti, assertion_claims.exp)?;
 
-        self.validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
+        Self::validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
         let requested_scopes = super::scope_grant::scope_list(request.scope.as_deref());
         let granted = self.grant_scopes(
             realm_id,

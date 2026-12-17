@@ -71,7 +71,7 @@ impl EmbeddedIdentityEngine {
             .map(|o| self.resolve_org_parameter(realm_id, &request.user_id, o))
             .transpose()?;
 
-        self.validate_client_scope_request(&client, &request.scope)?;
+        Self::validate_client_scope_request(&client, &request.scope)?;
 
         let code_proof = if let Some(session_id) = bearer_session.as_ref() {
             self.bearer_code_proof(realm_id, request, &client, session_id)?

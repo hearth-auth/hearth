@@ -105,7 +105,7 @@ impl KeyRegistry {
         })
     }
 
-    pub(crate) fn kek_id_for_realm(&self, realm_id: &RealmId) -> KekId {
+    pub(crate) fn kek_id_for_realm(realm_id: &RealmId) -> KekId {
         let mut id = [0u8; KEK_ID_SIZE];
         let uuid_bytes = realm_id.as_uuid().as_bytes();
         id.copy_from_slice(uuid_bytes);
@@ -132,7 +132,7 @@ impl KeyRegistry {
         }
 
         let new_kek = generate_kek()?;
-        let kek_id = self.kek_id_for_realm(realm_id);
+        let kek_id = Self::kek_id_for_realm(realm_id);
         let encrypted = encrypt_kek(&new_kek, &self.host_key, kek_id)?;
 
         self.append_kek_entry(realm_id, &encrypted)?;
@@ -164,7 +164,7 @@ impl KeyRegistry {
         };
 
         let new_kek = generate_kek()?;
-        let kek_id = self.kek_id_for_realm(realm_id);
+        let kek_id = Self::kek_id_for_realm(realm_id);
         let encrypted = encrypt_kek(&new_kek, &self.host_key, kek_id)?;
 
         self.append_kek_entry(realm_id, &encrypted)?;
@@ -690,8 +690,6 @@ mod tests {
 
     #[test]
     fn key_registry_kek_id_matches_realm_uuid() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let registry = KeyRegistry::load(dir.path(), true).expect("load");
         let realm = RealmId::generate();
 
         let expected_kek_id: KekId = {
@@ -699,7 +697,7 @@ mod tests {
             id.copy_from_slice(realm.as_uuid().as_bytes());
             id
         };
-        let actual_kek_id = registry.kek_id_for_realm(&realm);
+        let actual_kek_id = KeyRegistry::kek_id_for_realm(&realm);
 
         assert_eq!(expected_kek_id, actual_kek_id);
     }

@@ -206,6 +206,10 @@ struct NodeSpec {
     peer_port: u16,
 }
 
+fn node_url(node: &NodeSpec, path: &str) -> String {
+    format!("https://localhost:{}{path}", node.port)
+}
+
 fn write_config(dir: &Path, node: &NodeSpec, cluster: &[NodeSpec]) -> PathBuf {
     let d = dir.display();
     let id = node.id;
@@ -784,14 +788,10 @@ impl FourNodes {
         std::fs::read_to_string(self.path().join(format!("node{id}.log"))).unwrap_or_default()
     }
 
-    fn url(&self, node: &NodeSpec, path: &str) -> String {
-        format!("https://localhost:{}{path}", node.port)
-    }
-
     async fn add(&self, on: &NodeSpec, node: &NodeSpec, token: &str) {
         let (status, body) = change_until_ready(
             &self.client,
-            &self.url(on, "/admin/cluster/members"),
+            &node_url(on, "/admin/cluster/members"),
             token,
             Some(serde_json::json!({
                 "node_id": node.id,
@@ -804,7 +804,7 @@ impl FourNodes {
     }
 
     async fn drift_of(&self, node: &NodeSpec, path: &str, token: &str) -> bool {
-        let url = self.url(node, path);
+        let url = node_url(node, path);
         let (status, body) =
             admin_json(&self.client, reqwest::Method::GET, &url, token, None).await;
         assert_eq!(status, 200, "GET {url}: {body}");
@@ -878,7 +878,7 @@ async fn a_joining_node_with_the_lowest_id_waits_unadded_and_is_ready_once_promo
 
     f.add(&voters[0], joiner, &token).await;
     await_readyz(&f.client, joiner.port, (503, "\"learner\""), 60, logs).await;
-    let bootstrap = f.url(joiner, "/admin/cluster/bootstrap");
+    let bootstrap = node_url(joiner, "/admin/cluster/bootstrap");
     let (status, body) =
         admin_json(&f.client, reqwest::Method::POST, &bootstrap, &token, None).await;
     assert_eq!(status, 409, "bootstrap on the joining node: {body}");
@@ -889,7 +889,7 @@ async fn a_joining_node_with_the_lowest_id_waits_unadded_and_is_ready_once_promo
         "refused for cluster.join_existing: {body}"
     );
 
-    let promote = f.url(&voters[0], "/admin/cluster/members/1/promote");
+    let promote = node_url(&voters[0], "/admin/cluster/members/1/promote");
     let (status, body) = change_until_ready(&f.client, &promote, &token, None, logs).await;
     assert_eq!(status, 200, "promote node 1: {body}\n{}", logs());
     await_readyz(&f.client, joiner.port, (200, "\"ready\""), 30, logs).await;
@@ -921,7 +921,7 @@ async fn a_restarted_voter_whose_peers_name_a_replaced_node_reports_drift() {
     copy_dir(&f.seed, &f.path().join("data4"));
     let (_newcomer, _) = spawn_node(f.path(), newcomer, &newcomer_config);
     f.add(&first[0], newcomer, &token).await;
-    let replace = f.url(&first[0], "/admin/cluster/members/3/replace");
+    let replace = node_url(&first[0], "/admin/cluster/members/3/replace");
     let (status, body) = change_until_ready(
         &f.client,
         &replace,
@@ -980,7 +980,7 @@ impl FourNodes {
         cmd.args(["cluster", "members"])
             .args(args)
             .arg("--url")
-            .arg(self.url(node, ""))
+            .arg(node_url(node, ""))
             .args(["--token-env", "HEARTH_TEST_TOKEN", "--ca-cert"])
             .arg(self.path().join("ca.crt"))
             .env("HEARTH_TEST_TOKEN", token);
@@ -1046,7 +1046,7 @@ async fn the_cli_replaces_a_dead_voter_end_to_end() {
     );
     outputs.extend([out, err]);
 
-    let members = f.url(&first[1], "/admin/cluster/members");
+    let members = node_url(&first[1], "/admin/cluster/members");
     let (status, body) = admin_json(&f.client, reqwest::Method::GET, &members, &token, None).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(member_ids(&body["voters"]), [1, 2, 4], "{body}");

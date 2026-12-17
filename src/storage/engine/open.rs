@@ -90,7 +90,7 @@ pub(super) fn system_kek(
         .ok_or_else(|| StorageError::Crypto {
             reason: "failed to get system KEK".to_string(),
         })?;
-    let system_kek_id = key_registry.kek_id_for_realm(&system_realm);
+    let system_kek_id = KeyRegistry::kek_id_for_realm(&system_realm);
     Ok((system_realm, system_kek, system_kek_id))
 }
 
@@ -251,7 +251,7 @@ impl RotationFlush {
                 .ok_or_else(|| StorageError::Crypto {
                     reason: "system KEK not found during WAL rotation flush".to_string(),
                 })?;
-            let system_kek_id = self.key_registry.kek_id_for_realm(&self.system_realm);
+            let system_kek_id = KeyRegistry::kek_id_for_realm(&self.system_realm);
             let dek = encryption::generate_dek()?;
             let enc_header = encryption::wrap_dek(&dek, &system_kek, system_kek_id)?;
             SstWriter::write_sst_with_fs(

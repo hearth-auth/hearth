@@ -202,7 +202,6 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(super) fn validate_client_scope_request(
-        &self,
         client: &OAuthClient,
         raw_scope: &str,
     ) -> Result<(), IdentityError> {

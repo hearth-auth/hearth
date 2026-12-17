@@ -67,7 +67,7 @@ impl SealedFiles {
             .ok_or_else(|| StorageError::Crypto {
                 reason: "system KEK not found for a sealed file".to_string(),
             })?;
-        let kek_id = self.key_registry.kek_id_for_realm(&self.system_realm);
+        let kek_id = KeyRegistry::kek_id_for_realm(&self.system_realm);
         let dek = encryption::generate_dek()?;
         let wrapped = encryption::wrap_dek(&dek, &kek, kek_id)?;
         let header = file_header(&wrapped);

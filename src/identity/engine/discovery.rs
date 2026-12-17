@@ -3,7 +3,7 @@ use crate::identity::oidc::OidcDiscoveryDocument;
 use super::{client_jwks, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn build_discovery_document(&self, issuer: &str) -> OidcDiscoveryDocument {
+    pub(super) fn build_discovery_document(issuer: &str) -> OidcDiscoveryDocument {
         let client_assertion_algs = || {
             client_jwks::CLIENT_ASSERTION_ALGS
                 .iter()

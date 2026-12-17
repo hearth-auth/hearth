@@ -230,37 +230,37 @@ impl Fixture {
 
     fn run_all(&self) -> (Vec<OpResult>, WriteResult) {
         let read_results = vec![
-            self.sweep_op("validate_token", "hot", |tid, n| {
+            Self::sweep_op("validate_token", "hot", |tid, n| {
                 let i = mix(tid, n) % self.warm_tokens.len();
                 let _ = self
                     .engine
                     .validate_token(&self.realm, &self.warm_tokens[i]);
             }),
-            self.sweep_op("validate_token", "miss", |tid, n| {
+            Self::sweep_op("validate_token", "miss", |tid, n| {
                 let i = mix(tid, n) % self.miss_tokens.len();
                 let _ = self
                     .engine
                     .validate_token(&self.realm, &self.miss_tokens[i]);
             }),
-            self.sweep_op("session_lookup", "hot", |tid, n| {
+            Self::sweep_op("session_lookup", "hot", |tid, n| {
                 let i = mix(tid, n) % self.sessions.len();
                 let _ = self.engine.get_session(&self.realm, &self.sessions[i]);
             }),
-            self.sweep_op("session_lookup", "miss", |tid, n| {
+            Self::sweep_op("session_lookup", "miss", |tid, n| {
                 let i = mix(tid, n) % self.miss_session_ids.len();
                 let _ = self
                     .engine
                     .get_session(&self.realm, &self.miss_session_ids[i]);
             }),
-            self.sweep_op("user_lookup", "hot", |tid, n| {
+            Self::sweep_op("user_lookup", "hot", |tid, n| {
                 let i = mix(tid, n) % self.users.len();
                 let _ = self.engine.get_user(&self.realm, &self.users[i]);
             }),
-            self.sweep_op("user_lookup", "miss", |tid, n| {
+            Self::sweep_op("user_lookup", "miss", |tid, n| {
                 let i = mix(tid, n) % self.miss_user_ids.len();
                 let _ = self.engine.get_user(&self.realm, &self.miss_user_ids[i]);
             }),
-            self.sweep_op("permission_check", "hot", |tid, n| {
+            Self::sweep_op("permission_check", "hot", |tid, n| {
                 let i = mix(tid, n) % self.users.len();
                 let _ = self
                     .rbac
@@ -272,7 +272,7 @@ impl Fixture {
         (read_results, write_result)
     }
 
-    fn sweep_op<F>(&self, op: &str, state: &str, body: F) -> OpResult
+    fn sweep_op<F>(op: &str, state: &str, body: F) -> OpResult
     where
         F: Fn(usize, u64) + Sync + Send + Copy,
     {
