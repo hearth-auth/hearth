@@ -11,7 +11,7 @@ use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, Scope, Subject};
 use tower::ServiceExt as _;
 
-async fn build_app(harness: &common::TestHarness) -> axum::Router {
+fn build_app(harness: &common::TestHarness) -> axum::Router {
     let state = Arc::new(AppState::new(
         harness.identity_arc(),
         harness.rbac_arc(),
@@ -21,7 +21,7 @@ async fn build_app(harness: &common::TestHarness) -> axum::Router {
     router(state)
 }
 
-async fn issue_token_for(
+fn issue_token_for(
     harness: &common::TestHarness,
     realm: &RealmId,
     email: &str,
@@ -121,8 +121,8 @@ async fn happy_path_returns_effective_permissions() {
         )
         .expect("assign role");
 
-    let (admin_token, _) = issue_token_for(&h, &realm, "admin@example.com", true).await;
-    let app = build_app(&h).await;
+    let (admin_token, _) = issue_token_for(&h, &realm, "admin@example.com", true);
+    let app = build_app(&h);
     let uri = format!(
         "/admin/users/{}/effective-permissions",
         target_user.id().as_uuid()
@@ -174,8 +174,8 @@ async fn non_admin_token_returns_403() {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
 
-    let (non_admin_token, _) = issue_token_for(&h, &realm, "user@example.com", false).await;
-    let app = build_app(&h).await;
+    let (non_admin_token, _) = issue_token_for(&h, &realm, "user@example.com", false);
+    let app = build_app(&h);
 
     let dummy_id = "00000000-0000-0000-0000-000000000000";
     let uri = format!("/admin/users/{dummy_id}/effective-permissions");
@@ -202,8 +202,8 @@ async fn unknown_user_returns_404() {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
 
-    let (admin_token, _) = issue_token_for(&h, &realm, "admin@example.com", true).await;
-    let app = build_app(&h).await;
+    let (admin_token, _) = issue_token_for(&h, &realm, "admin@example.com", true);
+    let app = build_app(&h);
 
     let nonexistent_id = "ffffffff-ffff-ffff-ffff-ffffffffffff";
     let uri = format!("/admin/users/{nonexistent_id}/effective-permissions");
@@ -244,8 +244,8 @@ async fn bad_org_id_returns_400() {
         )
         .expect("create target user");
 
-    let (admin_token, _) = issue_token_for(&h, &realm, "admin@example.com", true).await;
-    let app = build_app(&h).await;
+    let (admin_token, _) = issue_token_for(&h, &realm, "admin@example.com", true);
+    let app = build_app(&h);
     let uri = format!(
         "/admin/users/{}/effective-permissions?org_id=not-a-uuid",
         target_user.id().as_uuid()
@@ -328,8 +328,8 @@ async fn scope_narrowing_filters_permissions() {
         )
         .expect("reconcile scopes");
 
-    let (admin_token, _) = issue_token_for(&h, &realm, "admin@example.com", true).await;
-    let app = build_app(&h).await;
+    let (admin_token, _) = issue_token_for(&h, &realm, "admin@example.com", true);
+    let app = build_app(&h);
     let uri = format!(
         "/admin/users/{}/effective-permissions?scope=docs_read_only",
         target_user.id().as_uuid()
@@ -375,7 +375,7 @@ async fn invalid_token_returns_401() {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let dummy_id = "00000000-0000-0000-0000-000000000000";
     let uri = format!("/admin/users/{dummy_id}/effective-permissions");
 

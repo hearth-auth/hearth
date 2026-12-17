@@ -21,11 +21,11 @@ fn build_app(h: &common::TestHarness) -> axum::Router {
     )))
 }
 
-async fn admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
-    admin_token_with_email(h, realm, "admin@ra-test.example").await
+fn admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
+    admin_token_with_email(h, realm, "admin@ra-test.example")
 }
 
-async fn admin_token_with_email(h: &common::TestHarness, realm: &RealmId, email: &str) -> String {
+fn admin_token_with_email(h: &common::TestHarness, realm: &RealmId, email: &str) -> String {
     let user = h
         .identity()
         .create_user(
@@ -68,7 +68,7 @@ async fn admin_token_with_email(h: &common::TestHarness, realm: &RealmId, email:
         .to_string()
 }
 
-async fn non_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
+fn non_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
     let user = h
         .identity()
         .create_user(
@@ -94,15 +94,11 @@ async fn non_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
         .to_string()
 }
 
-async fn create_target_user(h: &common::TestHarness, realm: &RealmId) -> String {
-    create_target_user_with_email(h, realm, "target@ra-test.example").await
+fn create_target_user(h: &common::TestHarness, realm: &RealmId) -> String {
+    create_target_user_with_email(h, realm, "target@ra-test.example")
 }
 
-async fn create_target_user_with_email(
-    h: &common::TestHarness,
-    realm: &RealmId,
-    email: &str,
-) -> String {
+fn create_target_user_with_email(h: &common::TestHarness, realm: &RealmId, email: &str) -> String {
     let user = h
         .identity()
         .create_user(
@@ -131,8 +127,8 @@ async fn assign_adds_action_to_user() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
-    let uid = create_target_user(&h, &realm).await;
+    let token = admin_token(&h, &realm);
+    let uid = create_target_user(&h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
 
     let app = build_app(&h);
@@ -168,8 +164,8 @@ async fn remove_removes_action_from_user() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
-    let uid = create_target_user(&h, &realm).await;
+    let token = admin_token(&h, &realm);
+    let uid = create_target_user(&h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
     let app = build_app(&h);
 
@@ -220,8 +216,8 @@ async fn non_admin_gets_403() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = non_admin_token(&h, &realm).await;
-    let uid = create_target_user(&h, &realm).await;
+    let token = non_admin_token(&h, &realm);
+    let uid = create_target_user(&h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
 
     let app = build_app(&h);
@@ -253,8 +249,8 @@ async fn unknown_action_type_returns_400() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
-    let uid = create_target_user(&h, &realm).await;
+    let token = admin_token(&h, &realm);
+    let uid = create_target_user(&h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
 
     let app = build_app(&h);
@@ -293,7 +289,7 @@ async fn patch_realm_config_sets_default_required_actions() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
 
     let app = build_app(&h);
@@ -333,7 +329,7 @@ async fn patch_realm_config_unknown_action_returns_400() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
 
     let app = build_app(&h);
@@ -359,8 +355,8 @@ async fn assign_action_emits_required_action_assigned_audit_event() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
-    let uid = create_target_user(&h, &realm).await;
+    let token = admin_token(&h, &realm);
+    let uid = create_target_user(&h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
 
     let app = build_app(&h);
@@ -415,8 +411,8 @@ async fn cross_realm_patch_user_required_actions_is_forbidden() {
     let realm_b = h.create_realm();
     h.rbac().seed_realm(&realm_b).expect("seed realm_b");
 
-    let admin_a_token = admin_token_with_email(&h, &realm_a, "bola-admin-a@ra-test.example").await;
-    let uid_b = create_target_user_with_email(&h, &realm_b, "bola-target-b@ra-test.example").await;
+    let admin_a_token = admin_token_with_email(&h, &realm_a, "bola-admin-a@ra-test.example");
+    let uid_b = create_target_user_with_email(&h, &realm_b, "bola-target-b@ra-test.example");
 
     let realm_a_uuid = realm_a.as_uuid().to_string();
     let target_realm_uuid = realm_b.as_uuid().to_string();
@@ -455,8 +451,7 @@ async fn cross_realm_patch_realm_config_is_forbidden() {
     let realm_b = h.create_realm();
     h.rbac().seed_realm(&realm_b).expect("seed realm_b");
 
-    let admin_a_token =
-        admin_token_with_email(&h, &realm_a, "bola-cfg-admin-a@ra-test.example").await;
+    let admin_a_token = admin_token_with_email(&h, &realm_a, "bola-cfg-admin-a@ra-test.example");
 
     let realm_a_uuid = realm_a.as_uuid().to_string();
     let target_realm_uuid = realm_b.as_uuid().to_string();
@@ -490,7 +485,7 @@ async fn patch_realm_config_sets_dcr_policy() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
     let app = build_app(&h);
 
@@ -562,7 +557,7 @@ async fn patch_realm_config_unknown_dcr_policy_returns_400() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
     let app = build_app(&h);
 
@@ -587,7 +582,7 @@ async fn dcr_client_credentials_issuance_path_works_end_to_end() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
     let app = build_app(&h);
 

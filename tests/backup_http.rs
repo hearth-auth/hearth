@@ -33,7 +33,7 @@ fn test_verify_key() -> [u8; 32] {
         .expect("32 bytes")
 }
 
-async fn build_app(h: &common::TestHarness) -> axum::Router {
+fn build_app(h: &common::TestHarness) -> axum::Router {
     build_app_with(h, Some(test_verify_key()), false)
 }
 
@@ -62,7 +62,7 @@ fn sign_bytes(archive: &[u8], key: &BackupSigningKey) -> Vec<u8> {
     std::fs::read(&path).expect("read")
 }
 
-async fn make_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
+fn make_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
     let user = h
         .identity()
         .create_user(
@@ -126,7 +126,7 @@ async fn backup_create_requires_auth() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -173,7 +173,7 @@ async fn backup_create_requires_admin_role() {
         .access_token()
         .to_string();
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -202,7 +202,7 @@ async fn backup_create_returns_archive() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = make_admin_token(&h, &realm).await;
+    let token = make_admin_token(&h, &realm);
 
     h.identity()
         .create_user(
@@ -217,7 +217,7 @@ async fn backup_create_returns_archive() {
         )
         .expect("create user");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -278,7 +278,7 @@ async fn backup_create_realm_filter() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = make_admin_token(&h, &realm).await;
+    let token = make_admin_token(&h, &realm);
 
     let realm_obj = h
         .identity()
@@ -287,7 +287,7 @@ async fn backup_create_realm_filter() {
         .expect("realm exists");
     let slug = realm_obj.name().to_string();
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -315,7 +315,7 @@ async fn backup_restore_requires_auth() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -333,7 +333,7 @@ async fn backup_restore_requires_auth() {
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
-async fn make_realm_admin_token_no_export(h: &common::TestHarness, realm: &RealmId) -> String {
+fn make_realm_admin_token_no_export(h: &common::TestHarness, realm: &RealmId) -> String {
     let user = h
         .identity()
         .create_user(
@@ -384,8 +384,8 @@ async fn backup_restore_requires_export_capability() {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
 
-    let token = make_realm_admin_token_no_export(&h, &realm).await;
-    let app = build_app(&h).await;
+    let token = make_realm_admin_token_no_export(&h, &realm);
+    let app = build_app(&h);
 
     let body = "--boundary\r\nContent-Disposition: form-data; name=\"other\"\r\n\r\ndata\r\n--boundary--\r\n";
     let resp = app
@@ -423,12 +423,12 @@ async fn backup_restore_emits_pre_restore_audit_event() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = make_admin_token(&h, &realm).await;
+    let token = make_admin_token(&h, &realm);
 
     let archive = export_archive(&h, &realm, &token).await;
     let (ct, body_bytes) = multipart_body(&archive);
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -476,8 +476,8 @@ async fn backup_restore_missing_file_field_returns_400() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = make_admin_token(&h, &realm).await;
-    let app = build_app(&h).await;
+    let token = make_admin_token(&h, &realm);
+    let app = build_app(&h);
 
     let body = "--boundary\r\nContent-Disposition: form-data; name=\"other\"\r\n\r\ndata\r\n--boundary--\r\n";
 
@@ -524,7 +524,7 @@ async fn export_unsigned_archive(
     realm: &RealmId,
     token: &str,
 ) -> Vec<u8> {
-    let app = build_app(harness).await;
+    let app = build_app(harness);
     let resp = app
         .oneshot(
             Request::builder()
@@ -600,12 +600,12 @@ async fn backup_restore_dry_run_returns_counts() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = make_admin_token(&h, &realm).await;
+    let token = make_admin_token(&h, &realm);
 
     let archive = export_archive(&h, &realm, &token).await;
     let (ct, body_bytes) = multipart_body(&archive);
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -632,12 +632,12 @@ async fn backup_restore_invalid_mode_returns_400() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = make_admin_token(&h, &realm).await;
+    let token = make_admin_token(&h, &realm);
 
     let archive = make_test_archive(&h, &realm);
     let (ct, body_bytes) = multipart_body(&archive);
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -710,7 +710,7 @@ async fn backup_restore_overwrite_refuses_over_a_live_realm() {
 
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = make_admin_token(&h, &realm).await;
+    let token = make_admin_token(&h, &realm);
 
     let user = h
         .identity()
@@ -729,7 +729,7 @@ async fn backup_restore_overwrite_refuses_over_a_live_realm() {
     let archive = export_archive(&h, &realm, &token).await;
     let (ct, body_bytes) = multipart_body(&archive);
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -780,13 +780,13 @@ async fn backup_create_refuses_peer_realm_slug() {
 
     let realm_a = h.create_realm();
     h.rbac().seed_realm(&realm_a).expect("seed a");
-    let token_a = make_admin_token(&h, &realm_a).await;
+    let token_a = make_admin_token(&h, &realm_a);
 
     let realm_b = h.create_realm();
     h.rbac().seed_realm(&realm_b).expect("seed b");
     let slug_b = realm_slug(&h, &realm_b);
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -814,13 +814,13 @@ async fn backup_create_without_realm_param_exports_only_caller_realm() {
 
     let realm_a = h.create_realm();
     h.rbac().seed_realm(&realm_a).expect("seed a");
-    let token_a = make_admin_token(&h, &realm_a).await;
+    let token_a = make_admin_token(&h, &realm_a);
     let slug_a = realm_slug(&h, &realm_a);
 
     let realm_b = h.create_realm();
     h.rbac().seed_realm(&realm_b).expect("seed b");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -860,16 +860,16 @@ async fn backup_restore_refuses_archive_naming_a_peer_realm() {
 
     let realm_a = h.create_realm();
     h.rbac().seed_realm(&realm_a).expect("seed a");
-    let token_a = make_admin_token(&h, &realm_a).await;
+    let token_a = make_admin_token(&h, &realm_a);
 
     let realm_b = h.create_realm();
     h.rbac().seed_realm(&realm_b).expect("seed b");
-    let token_b = make_admin_token(&h, &realm_b).await;
+    let token_b = make_admin_token(&h, &realm_b);
 
     let archive_b = export_archive(&h, &realm_b, &token_b).await;
     let (ct, body_bytes) = multipart_body(&archive_b);
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -950,7 +950,7 @@ async fn backup_restore_refuses_an_archive_that_fails_verification() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = make_admin_token(&h, &realm).await;
+    let token = make_admin_token(&h, &realm);
 
     h.identity()
         .create_user(
@@ -969,7 +969,6 @@ async fn backup_restore_refuses_an_archive_that_fails_verification() {
 
     let (ct, body_bytes) = multipart_body(&archive);
     let ok = build_app(&h)
-        .await
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -991,7 +990,6 @@ async fn backup_restore_refuses_an_archive_that_fails_verification() {
     let elided = archive_without_member(&archive, "users.ndjson");
     let (ct, body_bytes) = multipart_body(&elided);
     let resp = build_app(&h)
-        .await
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -1050,10 +1048,10 @@ async fn restore_without_a_verify_key_is_refused_outside_dev_mode() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = make_admin_token(&h, &realm).await;
+    let token = make_admin_token(&h, &realm);
     let archive = export_archive(&h, &realm, &token).await;
 
-    let (ok, body) = dry_run_restore(build_app(&h).await, &realm, &token, &archive).await;
+    let (ok, body) = dry_run_restore(build_app(&h), &realm, &token, &archive).await;
     assert_eq!(ok, StatusCode::OK, "control must restore; got {body}");
 
     let (status, body) =
@@ -1079,7 +1077,7 @@ async fn restore_without_a_verify_key_is_allowed_in_dev_mode() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = make_admin_token(&h, &realm).await;
+    let token = make_admin_token(&h, &realm);
     let archive = export_unsigned_archive(&h, &realm, &token).await;
 
     let (status, body) =
@@ -1097,7 +1095,7 @@ async fn unsigned_archive_is_refused_when_a_verify_key_is_configured() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = make_admin_token(&h, &realm).await;
+    let token = make_admin_token(&h, &realm);
     let archive = export_unsigned_archive(&h, &realm, &token).await;
 
     for dev in [false, true] {
@@ -1123,11 +1121,11 @@ async fn archive_signed_by_another_key_is_refused() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = make_admin_token(&h, &realm).await;
+    let token = make_admin_token(&h, &realm);
     let (other, _pem) = BackupSigningKey::generate().expect("generate");
     let archive = sign_bytes(&export_unsigned_archive(&h, &realm, &token).await, &other);
 
-    let (status, body) = dry_run_restore(build_app(&h).await, &realm, &token, &archive).await;
+    let (status, body) = dry_run_restore(build_app(&h), &realm, &token, &archive).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.contains("signature is invalid"), "{body}");
     assert!(body.contains("invalid_manifest_signature"), "{body}");
@@ -1177,7 +1175,6 @@ fn make_system_token(h: &common::TestHarness, email: &str) -> String {
 
 async fn post_backup(h: &common::TestHarness, uri: &str, token: &str, realm: &RealmId) -> Vec<u8> {
     let resp = build_app(h)
-        .await
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -1210,7 +1207,7 @@ async fn a_system_realm_export_carries_the_system_realm_and_a_tenant_export_neve
     let h = common::TestHarness::in_process().await.expect("harness");
     let tenant = h.create_realm();
     h.rbac().seed_realm(&tenant).expect("seed");
-    let tenant_token = make_admin_token(&h, &tenant).await;
+    let tenant_token = make_admin_token(&h, &tenant);
     let system_token = make_system_token(&h, "operator@hearth.test");
 
     let ids =
@@ -1245,7 +1242,6 @@ async fn a_system_realm_export_carries_the_system_realm_and_a_tenant_export_neve
         "a tenant export must never carry the system realm: {ids:?}"
     );
     let resp = build_app(&h)
-        .await
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -1273,7 +1269,6 @@ async fn post_restore(
 ) -> (StatusCode, serde_json::Value) {
     let (ct, body) = multipart_body(archive);
     let resp = build_app(h)
-        .await
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -1309,7 +1304,7 @@ async fn only_a_system_realm_caller_restores_the_system_realm_over_http() {
     let dst = common::TestHarness::in_process().await.expect("dst");
     let tenant = dst.create_realm();
     dst.rbac().seed_realm(&tenant).expect("seed");
-    let tenant_token = make_admin_token(&dst, &tenant).await;
+    let tenant_token = make_admin_token(&dst, &tenant);
 
     for uri in [
         "/admin/backup/restore",
@@ -1384,7 +1379,6 @@ async fn post_backup_status(
     realm: &RealmId,
 ) -> StatusCode {
     build_app(h)
-        .await
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -1420,7 +1414,7 @@ async fn a_system_realm_backup_or_restore_needs_hearth_admin_not_a_sub_admin() {
     let tenant = dst.create_realm();
     dst.rbac().seed_realm(&tenant).expect("seed");
     let tenant_archive = {
-        let tenant_token = make_admin_token(&dst, &tenant).await;
+        let tenant_token = make_admin_token(&dst, &tenant);
         export_archive(&dst, &tenant, &tenant_token).await
     };
     let key_before = dst
@@ -1525,7 +1519,7 @@ async fn a_tenant_restore_naming_the_system_realm_is_refused_before_any_write() 
     let h = common::TestHarness::in_process().await.expect("harness");
     let tenant = h.create_realm();
     h.rbac().seed_realm(&tenant).expect("seed");
-    let tenant_token = make_admin_token(&h, &tenant).await;
+    let tenant_token = make_admin_token(&h, &tenant);
     let victim = h
         .identity()
         .create_user(
@@ -1609,7 +1603,7 @@ async fn restoring_audit_history_into_a_live_realm_keeps_its_chain_verifiable() 
     let src = common::TestHarness::in_process().await.expect("src");
     let tenant = src.create_realm();
     src.rbac().seed_realm(&tenant).expect("seed");
-    let _ = make_admin_token(&src, &tenant).await;
+    let _ = make_admin_token(&src, &tenant);
     let src_token = make_system_token(&src, "operator@hearth.test");
     let first = sign_bytes(
         &post_backup(
@@ -1621,7 +1615,7 @@ async fn restoring_audit_history_into_a_live_realm_keeps_its_chain_verifiable() 
         .await,
         &test_signing_key(),
     );
-    let _ = make_admin_token(&src, &tenant).await;
+    let _ = make_admin_token(&src, &tenant);
     let _ = make_system_token(&src, "second@hearth.test");
     let second = sign_bytes(
         &post_backup(
@@ -1675,7 +1669,7 @@ async fn restoring_audit_history_into_a_live_realm_keeps_its_chain_verifiable() 
         "the archived history is imported and marked: {after_first:?}"
     );
 
-    let _ = make_admin_token(&dst, &tenant).await;
+    let _ = make_admin_token(&dst, &tenant);
     for round in 1..=2 {
         let (status, body) = post_restore(
             &dst,
@@ -1834,8 +1828,8 @@ async fn a_tenant_restore_needs_the_realm_admin_not_a_sub_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let tenant = h.create_realm();
     h.rbac().seed_realm(&tenant).expect("seed");
-    let admin_token = make_admin_token(&h, &tenant).await;
-    let app = build_app(&h).await;
+    let admin_token = make_admin_token(&h, &tenant);
+    let app = build_app(&h);
 
     let (grantee, revoked) = delegate(
         &h,
@@ -1924,7 +1918,7 @@ async fn the_permission_checks_answer_before_the_export_rate_limit() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let tenant = h.create_realm();
     h.rbac().seed_realm(&tenant).expect("seed");
-    let admin_token = make_admin_token(&h, &tenant).await;
+    let admin_token = make_admin_token(&h, &tenant);
     let tenant_archive = export_archive(&h, &tenant, &admin_token).await;
     let app = router(Arc::new(
         AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
@@ -1989,7 +1983,7 @@ async fn an_online_backup_records_its_completion_time() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = make_admin_token(&h, &realm).await;
+    let token = make_admin_token(&h, &realm);
     let data_dir = tempfile::tempdir().expect("tempdir");
     let app = router(Arc::new(
         AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
@@ -2056,9 +2050,8 @@ async fn a_refused_online_backup_records_nothing() {
 const TEST_BACKUP_PASSPHRASE: &str = "a backup passphrase that is not the master key";
 
 async fn send_backup(h: &common::TestHarness, realm: &RealmId) -> axum::response::Response {
-    let token = make_admin_token(h, realm).await;
+    let token = make_admin_token(h, realm);
     build_app(h)
-        .await
         .oneshot(
             Request::builder()
                 .method("POST")

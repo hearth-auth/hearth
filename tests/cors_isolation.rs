@@ -10,7 +10,7 @@ use hearth::identity::{
 use hearth::protocol::http::{router, AppState};
 use tower::ServiceExt as _;
 
-async fn build_app(harness: &common::TestHarness) -> axum::Router {
+fn build_app(harness: &common::TestHarness) -> axum::Router {
     let state = Arc::new(AppState::new(
         harness.identity_arc(),
         harness.rbac_arc(),
@@ -53,7 +53,7 @@ async fn cors_redirect_uri_origin_gets_no_cors_headers() {
         )
         .expect("register client");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let body = serde_json::json!({
         "grant_type": "client_credentials",
@@ -121,7 +121,7 @@ async fn cors_explicit_origin_allowed_without_credentials_header() {
         )
         .expect("update client");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -176,7 +176,7 @@ async fn cors_token_post_redirect_uri_origin_gets_no_cors_headers() {
         )
         .expect("register client");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(

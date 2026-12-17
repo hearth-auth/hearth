@@ -364,7 +364,7 @@ async fn adversarial_realm_enumeration_resistance() {
     );
 }
 
-async fn set_realm_status(
+fn set_realm_status(
     identity: &dyn hearth::identity::IdentityEngine,
     realm_id: &hearth::core::RealmId,
     status: RealmStatus,
@@ -403,7 +403,7 @@ async fn suspended_realm_blocks_create_user() {
         )
         .expect("create user while active");
 
-    set_realm_status(identity, realm.id(), RealmStatus::Suspended).await;
+    set_realm_status(identity, realm.id(), RealmStatus::Suspended);
 
     let err = identity
         .create_user(
@@ -433,7 +433,7 @@ async fn archived_realm_blocks_create_user() {
         })
         .expect("create realm");
 
-    set_realm_status(identity, realm.id(), RealmStatus::Archived).await;
+    set_realm_status(identity, realm.id(), RealmStatus::Archived);
 
     let err = identity
         .create_user(
@@ -474,7 +474,7 @@ async fn suspended_realm_blocks_update_user() {
         )
         .expect("create user");
 
-    set_realm_status(identity, realm.id(), RealmStatus::Suspended).await;
+    set_realm_status(identity, realm.id(), RealmStatus::Suspended);
 
     let err = identity
         .update_user(
@@ -515,7 +515,7 @@ async fn suspended_realm_blocks_create_session() {
         )
         .expect("create user");
 
-    set_realm_status(identity, realm.id(), RealmStatus::Suspended).await;
+    set_realm_status(identity, realm.id(), RealmStatus::Suspended);
 
     let err = identity
         .create_session(
@@ -542,7 +542,7 @@ async fn suspended_realm_blocks_create_organization() {
         })
         .expect("create realm");
 
-    set_realm_status(identity, realm.id(), RealmStatus::Suspended).await;
+    set_realm_status(identity, realm.id(), RealmStatus::Suspended);
 
     let err = identity
         .create_organization(
@@ -574,7 +574,7 @@ async fn archived_realm_blocks_create_organization() {
         })
         .expect("create realm");
 
-    set_realm_status(identity, realm.id(), RealmStatus::Archived).await;
+    set_realm_status(identity, realm.id(), RealmStatus::Archived);
 
     let err = identity
         .create_organization(
@@ -617,7 +617,7 @@ async fn suspended_realm_allows_reads() {
         )
         .expect("create user");
 
-    set_realm_status(identity, realm.id(), RealmStatus::Suspended).await;
+    set_realm_status(identity, realm.id(), RealmStatus::Suspended);
 
     let fetched = identity
         .get_user(realm.id(), user.id())

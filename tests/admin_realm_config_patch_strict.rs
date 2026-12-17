@@ -20,7 +20,7 @@ fn build_app(h: &common::TestHarness) -> axum::Router {
     )))
 }
 
-async fn admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
+fn admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
     let user = h
         .identity()
         .create_user(
@@ -89,7 +89,7 @@ async fn a_misspelled_key_is_refused_instead_of_answering_200() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let status = patch_config(
         &h,
@@ -111,7 +111,7 @@ async fn omitting_default_required_actions_leaves_them_intact() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let status = patch_config(
         &h,
@@ -142,7 +142,7 @@ async fn an_explicit_empty_list_still_clears_default_required_actions() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let status = patch_config(
         &h,

@@ -28,7 +28,7 @@ async fn body_json(resp: axum::response::Response) -> serde_json::Value {
     serde_json::from_slice(&bytes).expect("parse JSON body")
 }
 
-async fn setup_admin(h: &common::TestHarness, realm: &RealmId) -> (String, String) {
+fn setup_admin(h: &common::TestHarness, realm: &RealmId) -> (String, String) {
     let admin = h
         .identity()
         .create_user(
@@ -81,7 +81,7 @@ async fn admin_create_user_emits_exactly_one_user_created_with_actor() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed realm");
-    let (token, admin_id) = setup_admin(&h, &realm).await;
+    let (token, admin_id) = setup_admin(&h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
 
     let app = build_app(&h);
@@ -145,7 +145,7 @@ async fn admin_update_user_emits_exactly_one_user_updated_with_actor() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed realm");
-    let (token, admin_id) = setup_admin(&h, &realm).await;
+    let (token, admin_id) = setup_admin(&h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
 
     let target = h
@@ -211,7 +211,7 @@ async fn admin_delete_user_emits_exactly_one_user_deleted_with_actor() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed realm");
-    let (token, admin_id) = setup_admin(&h, &realm).await;
+    let (token, admin_id) = setup_admin(&h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
 
     let target = h
@@ -276,7 +276,7 @@ async fn post_users_admin_emits_exactly_one_user_created() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed realm");
-    let (token, admin_id) = setup_admin(&h, &realm).await;
+    let (token, admin_id) = setup_admin(&h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
 
     let app = build_app(&h);

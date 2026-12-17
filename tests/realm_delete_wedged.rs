@@ -27,7 +27,7 @@ fn system_realm_id() -> RealmId {
     RealmId::new(uuid::Uuid::nil())
 }
 
-async fn system_admin_token(h: &common::TestHarness, suffix: &str) -> String {
+fn system_admin_token(h: &common::TestHarness, suffix: &str) -> String {
     let sys = system_realm_id();
     h.rbac().seed_realm(&sys).expect("seed system rbac");
 
@@ -119,7 +119,7 @@ fn config_with_realms(realms: HashMap<String, RealmYamlConfig>) -> Config {
 #[tokio::test]
 async fn a_wedged_realm_can_be_deleted_again_through_the_admin_api() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let token = system_admin_token(&h, "retry").await;
+    let token = system_admin_token(&h, "retry");
     let realm = setup_realm(&h);
     wedge_realm(&h, &realm);
 
@@ -147,7 +147,7 @@ async fn a_wedged_realm_can_be_deleted_again_through_the_admin_api() {
 #[tokio::test]
 async fn an_active_realm_is_still_refused_by_the_admin_api() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let token = system_admin_token(&h, "active").await;
+    let token = system_admin_token(&h, "active");
     let realm = setup_realm(&h);
 
     let resp = build_app(&h)

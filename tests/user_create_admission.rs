@@ -14,7 +14,7 @@ use tower::ServiceExt as _;
 
 const QUEUE_WAIT: Duration = Duration::from_millis(100);
 
-async fn admin_token(harness: &common::TestHarness, realm: &RealmId) -> String {
+fn admin_token(harness: &common::TestHarness, realm: &RealmId) -> String {
     let user = harness
         .identity()
         .create_user(
@@ -128,7 +128,7 @@ async fn a_full_user_create_limit_sheds_every_create_route_with_503_and_retry_af
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
     let app = router(Arc::new(AppState::new(
         h.identity_arc(),
         h.rbac_arc(),

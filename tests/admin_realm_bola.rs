@@ -24,7 +24,7 @@ fn build_app(h: &common::TestHarness) -> axum::Router {
     )))
 }
 
-async fn admin_token(h: &common::TestHarness, realm: &RealmId, suffix: &str) -> String {
+fn admin_token(h: &common::TestHarness, realm: &RealmId, suffix: &str) -> String {
     let user = h
         .identity()
         .create_user(
@@ -67,10 +67,10 @@ async fn admin_token(h: &common::TestHarness, realm: &RealmId, suffix: &str) -> 
         .to_string()
 }
 
-async fn setup_realm_admin(h: &common::TestHarness, suffix: &str) -> (RealmId, String) {
+fn setup_realm_admin(h: &common::TestHarness, suffix: &str) -> (RealmId, String) {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed rbac");
-    let token = admin_token(h, &realm, suffix).await;
+    let token = admin_token(h, &realm, suffix);
     (realm, token)
 }
 
@@ -95,8 +95,8 @@ fn req(method: &str, uri: String, token: &str, auth_realm: &RealmId, body: &str)
 #[tokio::test]
 async fn cross_realm_get_realm_is_forbidden() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, token_a) = setup_realm_admin(&h, "gr-a").await;
-    let (realm_b, _) = setup_realm_admin(&h, "gr-b").await;
+    let (realm_a, token_a) = setup_realm_admin(&h, "gr-a");
+    let (realm_b, _) = setup_realm_admin(&h, "gr-b");
 
     let resp = build_app(&h)
         .oneshot(req(
@@ -118,8 +118,8 @@ async fn cross_realm_get_realm_is_forbidden() {
 #[tokio::test]
 async fn cross_realm_get_branding_is_forbidden() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, token_a) = setup_realm_admin(&h, "gb-a").await;
-    let (realm_b, _) = setup_realm_admin(&h, "gb-b").await;
+    let (realm_a, token_a) = setup_realm_admin(&h, "gb-a");
+    let (realm_b, _) = setup_realm_admin(&h, "gb-b");
 
     let resp = build_app(&h)
         .oneshot(req(
@@ -141,8 +141,8 @@ async fn cross_realm_get_branding_is_forbidden() {
 #[tokio::test]
 async fn cross_realm_patch_branding_is_forbidden() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, token_a) = setup_realm_admin(&h, "pb-a").await;
-    let (realm_b, _) = setup_realm_admin(&h, "pb-b").await;
+    let (realm_a, token_a) = setup_realm_admin(&h, "pb-a");
+    let (realm_b, _) = setup_realm_admin(&h, "pb-b");
 
     let resp = build_app(&h)
         .oneshot(req(
@@ -164,8 +164,8 @@ async fn cross_realm_patch_branding_is_forbidden() {
 #[tokio::test]
 async fn cross_realm_list_email_templates_is_forbidden() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, token_a) = setup_realm_admin(&h, "lt-a").await;
-    let (realm_b, _) = setup_realm_admin(&h, "lt-b").await;
+    let (realm_a, token_a) = setup_realm_admin(&h, "lt-a");
+    let (realm_b, _) = setup_realm_admin(&h, "lt-b");
 
     let resp = build_app(&h)
         .oneshot(req(
@@ -187,8 +187,8 @@ async fn cross_realm_list_email_templates_is_forbidden() {
 #[tokio::test]
 async fn cross_realm_get_email_template_is_forbidden() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, token_a) = setup_realm_admin(&h, "gtet-a").await;
-    let (realm_b, _) = setup_realm_admin(&h, "gtet-b").await;
+    let (realm_a, token_a) = setup_realm_admin(&h, "gtet-a");
+    let (realm_b, _) = setup_realm_admin(&h, "gtet-b");
 
     let resp = build_app(&h)
         .oneshot(req(
@@ -213,8 +213,8 @@ async fn cross_realm_get_email_template_is_forbidden() {
 #[tokio::test]
 async fn cross_realm_put_email_template_is_forbidden() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, token_a) = setup_realm_admin(&h, "ptet-a").await;
-    let (realm_b, _) = setup_realm_admin(&h, "ptet-b").await;
+    let (realm_a, token_a) = setup_realm_admin(&h, "ptet-a");
+    let (realm_b, _) = setup_realm_admin(&h, "ptet-b");
 
     let resp = build_app(&h)
         .oneshot(req(
@@ -239,8 +239,8 @@ async fn cross_realm_put_email_template_is_forbidden() {
 #[tokio::test]
 async fn cross_realm_delete_email_template_is_forbidden() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, token_a) = setup_realm_admin(&h, "dtet-a").await;
-    let (realm_b, _) = setup_realm_admin(&h, "dtet-b").await;
+    let (realm_a, token_a) = setup_realm_admin(&h, "dtet-a");
+    let (realm_b, _) = setup_realm_admin(&h, "dtet-b");
 
     let resp = build_app(&h)
         .oneshot(req(
@@ -265,8 +265,8 @@ async fn cross_realm_delete_email_template_is_forbidden() {
 #[tokio::test]
 async fn cross_realm_rotate_signing_key_is_forbidden() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, token_a) = setup_realm_admin(&h, "rsk-a").await;
-    let (realm_b, _) = setup_realm_admin(&h, "rsk-b").await;
+    let (realm_a, token_a) = setup_realm_admin(&h, "rsk-a");
+    let (realm_b, _) = setup_realm_admin(&h, "rsk-b");
 
     let resp = build_app(&h)
         .oneshot(req(
@@ -288,8 +288,8 @@ async fn cross_realm_rotate_signing_key_is_forbidden() {
 #[tokio::test]
 async fn cross_realm_sv_bump_all_is_forbidden() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, token_a) = setup_realm_admin(&h, "sba-a").await;
-    let (realm_b, _) = setup_realm_admin(&h, "sba-b").await;
+    let (realm_a, token_a) = setup_realm_admin(&h, "sba-a");
+    let (realm_b, _) = setup_realm_admin(&h, "sba-b");
 
     let resp = build_app(&h)
         .oneshot(req(
@@ -311,8 +311,8 @@ async fn cross_realm_sv_bump_all_is_forbidden() {
 #[tokio::test]
 async fn cross_realm_delete_realm_is_forbidden() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, token_a) = setup_realm_admin(&h, "dr-a").await;
-    let (realm_b, _) = setup_realm_admin(&h, "dr-b").await;
+    let (realm_a, token_a) = setup_realm_admin(&h, "dr-a");
+    let (realm_b, _) = setup_realm_admin(&h, "dr-b");
 
     let resp = build_app(&h)
         .oneshot(req(
@@ -380,7 +380,7 @@ async fn system_realm_admin_can_get_any_realm() {
         .access_token()
         .to_string();
 
-    let (realm_b, _) = setup_realm_admin(&h, "sys-target").await;
+    let (realm_b, _) = setup_realm_admin(&h, "sys-target");
     let resp = build_app(&h)
         .oneshot(req(
             "GET",
@@ -401,7 +401,7 @@ async fn system_realm_admin_can_get_any_realm() {
 #[tokio::test]
 async fn own_realm_admin_can_get_own_realm() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, token_a) = setup_realm_admin(&h, "own-realm").await;
+    let (realm_a, token_a) = setup_realm_admin(&h, "own-realm");
 
     let resp = build_app(&h)
         .oneshot(req(
@@ -480,8 +480,8 @@ async fn listed_realm_ids(resp: axum::response::Response) -> Vec<String> {
 #[tokio::test]
 async fn list_realms_returns_only_callers_realm() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, token_a) = setup_realm_admin(&h, "list-a").await;
-    let (realm_b, _) = setup_realm_admin(&h, "list-b").await;
+    let (realm_a, token_a) = setup_realm_admin(&h, "list-a");
+    let (realm_b, _) = setup_realm_admin(&h, "list-b");
 
     let resp = build_app(&h)
         .oneshot(req("GET", "/admin/realms".into(), &token_a, &realm_a, ""))
@@ -508,8 +508,8 @@ async fn list_realms_returns_only_callers_realm() {
 #[tokio::test]
 async fn system_realm_admin_lists_all_realms() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, _) = setup_realm_admin(&h, "syslist-a").await;
-    let (realm_b, _) = setup_realm_admin(&h, "syslist-b").await;
+    let (realm_a, _) = setup_realm_admin(&h, "syslist-a");
+    let (realm_b, _) = setup_realm_admin(&h, "syslist-b");
     let sys = system_realm_id();
     let sys_token = system_admin_token(&h, "syslist");
 
@@ -539,8 +539,8 @@ async fn refusal_message(resp: axum::response::Response) -> String {
 #[tokio::test]
 async fn cross_realm_update_realm_is_refused_and_leaves_realm_b_intact() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, token_a) = setup_realm_admin(&h, "ur-a").await;
-    let (realm_b, _) = setup_realm_admin(&h, "ur-b").await;
+    let (realm_a, token_a) = setup_realm_admin(&h, "ur-a");
+    let (realm_b, _) = setup_realm_admin(&h, "ur-b");
     let realm_b_name = h
         .identity()
         .get_realm(&realm_b)
@@ -595,7 +595,7 @@ async fn cross_realm_update_realm_is_refused_and_leaves_realm_b_intact() {
 #[tokio::test]
 async fn cross_realm_create_realm_is_refused_and_creates_nothing() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, token_a) = setup_realm_admin(&h, "cr-a").await;
+    let (realm_a, token_a) = setup_realm_admin(&h, "cr-a");
     let name = format!("new-realm-{}", uuid::Uuid::new_v4());
 
     let list = build_app(&h)

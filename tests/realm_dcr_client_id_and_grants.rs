@@ -20,7 +20,7 @@ struct Realm {
     name: String,
 }
 
-async fn open_dcr_realm(h: &common::TestHarness) -> (Realm, RealmId) {
+fn open_dcr_realm(h: &common::TestHarness) -> (Realm, RealmId) {
     let name = format!("dcr-{}", uuid::Uuid::new_v4());
     let realm = h
         .identity()
@@ -65,7 +65,7 @@ async fn register(realm: &Realm, body: serde_json::Value) -> (StatusCode, serde_
 #[tokio::test]
 async fn realm_dcr_client_id_is_accepted_by_the_token_endpoint() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm, realm_id) = open_dcr_realm(&h).await;
+    let (realm, realm_id) = open_dcr_realm(&h);
 
     let (status, body) = register(
         &realm,
@@ -170,7 +170,7 @@ async fn realm_dcr_client_id_is_accepted_by_the_token_endpoint() {
 #[tokio::test]
 async fn realm_dcr_honours_requested_grant_types() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm, _realm_id) = open_dcr_realm(&h).await;
+    let (realm, _realm_id) = open_dcr_realm(&h);
 
     let (status, body) = register(
         &realm,
@@ -199,7 +199,7 @@ async fn realm_dcr_honours_requested_grant_types() {
 #[tokio::test]
 async fn realm_dcr_rejects_an_unsupported_grant_type() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm, _realm_id) = open_dcr_realm(&h).await;
+    let (realm, _realm_id) = open_dcr_realm(&h);
 
     let (status, body) = register(
         &realm,
@@ -221,7 +221,7 @@ async fn realm_dcr_rejects_an_unsupported_grant_type() {
 #[tokio::test]
 async fn realm_dcr_defaults_to_authorization_code_when_unspecified() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm, _realm_id) = open_dcr_realm(&h).await;
+    let (realm, _realm_id) = open_dcr_realm(&h);
 
     let (status, body) = register(
         &realm,

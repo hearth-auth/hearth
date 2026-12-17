@@ -14,7 +14,7 @@ struct Ctx {
     public_client: String,
 }
 
-async fn setup(harness: &common::TestHarness) -> Ctx {
+fn setup(harness: &common::TestHarness) -> Ctx {
     let base = harness.base_url().expect("base_url").to_string();
     let realm_name = format!("device-auth-{}", uuid::Uuid::new_v4());
     let realm = harness
@@ -94,7 +94,7 @@ async fn post_both(ctx: &Ctx, path: &str, body: String) -> (u16, u16) {
 #[tokio::test]
 async fn device_authorization_refuses_a_confidential_client_without_its_secret() {
     let harness = common::TestHarness::server().await.expect("server harness");
-    let ctx = setup(&harness).await;
+    let ctx = setup(&harness);
 
     let (realm_status, header_status) = post_both(
         &ctx,
@@ -109,7 +109,7 @@ async fn device_authorization_refuses_a_confidential_client_without_its_secret()
 #[tokio::test]
 async fn device_authorization_accepts_a_confidential_client_with_its_secret() {
     let harness = common::TestHarness::server().await.expect("server harness");
-    let ctx = setup(&harness).await;
+    let ctx = setup(&harness);
 
     let (realm_status, header_status) = post_both(
         &ctx,
@@ -127,7 +127,7 @@ async fn device_authorization_accepts_a_confidential_client_with_its_secret() {
 #[tokio::test]
 async fn device_authorization_still_serves_a_public_client() {
     let harness = common::TestHarness::server().await.expect("server harness");
-    let ctx = setup(&harness).await;
+    let ctx = setup(&harness);
 
     let (realm_status, header_status) = post_both(
         &ctx,
@@ -142,7 +142,7 @@ async fn device_authorization_still_serves_a_public_client() {
 #[tokio::test]
 async fn device_token_poll_refuses_a_confidential_client_without_its_secret() {
     let harness = common::TestHarness::server().await.expect("server harness");
-    let ctx = setup(&harness).await;
+    let ctx = setup(&harness);
     let http = reqwest::Client::new();
 
     let body: serde_json::Value = http
@@ -181,7 +181,7 @@ async fn device_token_poll_refuses_a_confidential_client_without_its_secret() {
 #[tokio::test]
 async fn device_authorization_refuses_a_wrong_secret() {
     let harness = common::TestHarness::server().await.expect("server harness");
-    let ctx = setup(&harness).await;
+    let ctx = setup(&harness);
 
     let (realm_ok, header_ok) = post_both(
         &ctx,

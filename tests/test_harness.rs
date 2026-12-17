@@ -35,11 +35,10 @@ async fn dual_mode_in_process() {
         TestHarness::in_process()
             .await
             .expect("in-process harness should start"),
-    )
-    .await;
+    );
 }
 
-async fn run_dual_mode_assertions(harness: TestHarness) {
+fn run_dual_mode_assertions(harness: TestHarness) {
     let realm = RealmId::generate();
 
     harness
@@ -80,8 +79,7 @@ async fn server_mode_starts_and_exposes_base_url() {
         TestHarness::in_process()
             .await
             .expect("in-process harness should start"),
-    )
-    .await;
+    );
 
     let url = format!("{base_url}/health");
     let resp = reqwest::get(&url).await.expect("GET /health");

@@ -13,10 +13,7 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const DUMMY_JKT: &str = "OKVsYiUkGsOrgWxWpGpzDRzZpISBgekj0RvDqxNYors";
 
-async fn issue_dpop_bound_token(
-    harness: &common::TestHarness,
-    realm_id: &RealmId,
-) -> (String, String) {
+fn issue_dpop_bound_token(harness: &common::TestHarness, realm_id: &RealmId) -> (String, String) {
     let client = harness
         .identity()
         .register_client(
@@ -64,7 +61,7 @@ async fn block_dpop_jkt_rejects_bound_token() {
         .id()
         .clone();
 
-    let (token, jkt) = issue_dpop_bound_token(&h, &realm_id).await;
+    let (token, jkt) = issue_dpop_bound_token(&h, &realm_id);
 
     h.identity()
         .validate_token(&realm_id, &token)
@@ -98,7 +95,7 @@ async fn unblock_dpop_jkt_restores_validity() {
         .id()
         .clone();
 
-    let (token, jkt) = issue_dpop_bound_token(&h, &realm_id).await;
+    let (token, jkt) = issue_dpop_bound_token(&h, &realm_id);
 
     h.identity().block_dpop_jkt(&realm_id, &jkt).unwrap();
     assert!(

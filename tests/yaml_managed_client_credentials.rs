@@ -76,7 +76,7 @@ fn refused(report: &ReconcileReport) -> Option<&str> {
     })
 }
 
-async fn admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
+fn admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
     let _ = h.rbac().seed_realm(realm);
     let user = h
         .identity()
@@ -155,7 +155,7 @@ async fn rest_refuses_credential_changes_on_a_yaml_managed_application() {
     let realm = realm(&h);
     let client = find_client(&h).expect("client");
     assert!(client.is_yaml_managed() && client.is_public());
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     for body in [
         serde_json::json!({ "jwks": JWKS_JSON }),

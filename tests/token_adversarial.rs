@@ -80,7 +80,7 @@ fn forge_hs256(valid_token: &str) -> String {
     format!("{}.{}.{}", header, parts[1], fake_sig)
 }
 
-async fn engine_with_fake_clock() -> (
+fn engine_with_fake_clock() -> (
     impl hearth::identity::IdentityEngine,
     std::sync::Arc<hearth::core::FakeClock>,
     tempfile::TempDir,
@@ -348,7 +348,7 @@ async fn hs256_forgery_rejected_by_refresh_tokens() {
 async fn expired_refresh_token_rejected() {
     use hearth::identity::prelude::*;
 
-    let (engine, clock, _tmp) = engine_with_fake_clock().await;
+    let (engine, clock, _tmp) = engine_with_fake_clock();
     let realm = make_realm(&engine);
 
     let user = engine
@@ -383,7 +383,7 @@ async fn expired_refresh_token_rejected() {
 async fn expired_token_introspects_inactive() {
     use hearth::identity::prelude::*;
 
-    let (engine, clock, _tmp) = engine_with_fake_clock().await;
+    let (engine, clock, _tmp) = engine_with_fake_clock();
     let realm = make_realm(&engine);
 
     let user = engine
@@ -637,7 +637,7 @@ async fn revoked_session_token_introspects_inactive() {
 async fn future_iat_rejected_by_validate_token() {
     use hearth::identity::prelude::*;
 
-    let (engine, clock, _tmp) = engine_with_fake_clock().await;
+    let (engine, clock, _tmp) = engine_with_fake_clock();
     let realm = make_realm(&engine);
 
     clock.advance(3600 * 1_000_000);
@@ -673,7 +673,7 @@ async fn future_iat_rejected_by_validate_token() {
 async fn future_iat_rejected_by_refresh_tokens() {
     use hearth::identity::prelude::*;
 
-    let (engine, clock, _tmp) = engine_with_fake_clock().await;
+    let (engine, clock, _tmp) = engine_with_fake_clock();
     let realm = make_realm(&engine);
 
     clock.advance(3600 * 1_000_000);
@@ -709,7 +709,7 @@ async fn future_iat_rejected_by_refresh_tokens() {
 async fn future_iat_introspects_inactive() {
     use hearth::identity::prelude::*;
 
-    let (engine, clock, _tmp) = engine_with_fake_clock().await;
+    let (engine, clock, _tmp) = engine_with_fake_clock();
     let realm = make_realm(&engine);
 
     clock.advance(3600 * 1_000_000);
@@ -754,7 +754,7 @@ async fn future_iat_introspects_inactive() {
 async fn token_within_clock_skew_accepted() {
     use hearth::identity::prelude::*;
 
-    let (engine, clock, _tmp) = engine_with_fake_clock().await;
+    let (engine, clock, _tmp) = engine_with_fake_clock();
     let realm = make_realm(&engine);
 
     clock.advance(30 * 1_000_000);

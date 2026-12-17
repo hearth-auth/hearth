@@ -98,6 +98,7 @@ impl TestHarness {
         Self::in_process_with(|_| {}, clock).await
     }
 
+    #[allow(clippy::unused_async)]
     async fn in_process_with(
         configure: impl FnOnce(&mut StorageConfig),
         clock: Arc<dyn Clock>,
@@ -144,6 +145,7 @@ impl TestHarness {
         })
     }
 
+    #[allow(clippy::unused_async)]
     pub async fn in_process_with_kek(kek: [u8; 32]) -> Result<Self, TestHarnessError> {
         let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
         let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
@@ -188,6 +190,7 @@ impl TestHarness {
         })
     }
 
+    #[allow(clippy::unused_async)]
     pub async fn in_process_with_pre_token_transport(
         transport: std::sync::Arc<
             dyn hearth::identity::pre_token_webhook::PreTokenWebhookTransport,
@@ -236,6 +239,7 @@ impl TestHarness {
         })
     }
 
+    #[allow(clippy::unused_async)]
     pub async fn in_process_with_approval_transport(
         transport: std::sync::Arc<
             dyn hearth::identity::approval_notifier::ApprovalWebhookTransport,

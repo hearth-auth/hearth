@@ -13,7 +13,7 @@ use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, CreateGroupRequest, Scope, Subject};
 use tower::ServiceExt as _;
 
-async fn build_app(harness: &common::TestHarness) -> axum::Router {
+fn build_app(harness: &common::TestHarness) -> axum::Router {
     let state = Arc::new(AppState::new(
         harness.identity_arc(),
         harness.rbac_arc(),
@@ -23,7 +23,7 @@ async fn build_app(harness: &common::TestHarness) -> axum::Router {
     router(state)
 }
 
-async fn issue_token_for(
+fn issue_token_for(
     harness: &common::TestHarness,
     realm: &RealmId,
     email: &str,
@@ -105,8 +105,8 @@ async fn permission_gated_allows_hearth_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = issue_token_for(&h, &realm, "admin@example.com", true).await;
-    let app = build_app(&h).await;
+    let token = issue_token_for(&h, &realm, "admin@example.com", true);
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -128,8 +128,8 @@ async fn permission_gated_denies_non_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = issue_token_for(&h, &realm, "user@example.com", false).await;
-    let app = build_app(&h).await;
+    let token = issue_token_for(&h, &realm, "user@example.com", false);
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -151,9 +151,9 @@ async fn permission_gated_rejects_tampered_unsigned_admin_claim() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let non_admin = issue_token_for(&h, &realm, "user@example.com", false).await;
+    let non_admin = issue_token_for(&h, &realm, "user@example.com", false);
     let tampered = forge_admin_permission_claim(&non_admin);
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -174,7 +174,7 @@ async fn permission_gated_rejects_tampered_unsigned_admin_claim() {
 async fn unauthenticated_returns_401() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -190,7 +190,7 @@ async fn unauthenticated_returns_401() {
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
 
-async fn issue_sub_admin_token(
+fn issue_sub_admin_token(
     harness: &common::TestHarness,
     realm: &RealmId,
     email: &str,
@@ -260,9 +260,8 @@ async fn sub_admin_users_can_access_users_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token =
-        issue_sub_admin_token(&h, &realm, "usersadmin@example.com", "hearth.users.admin").await;
-    let app = build_app(&h).await;
+    let token = issue_sub_admin_token(&h, &realm, "usersadmin@example.com", "hearth.users.admin");
+    let app = build_app(&h);
 
     let status = http_get(app, &token, &realm, "/admin/users").await;
     assert_eq!(
@@ -277,9 +276,8 @@ async fn sub_admin_users_denied_clients_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token =
-        issue_sub_admin_token(&h, &realm, "usersadmin2@example.com", "hearth.users.admin").await;
-    let app = build_app(&h).await;
+    let token = issue_sub_admin_token(&h, &realm, "usersadmin2@example.com", "hearth.users.admin");
+    let app = build_app(&h);
 
     let status = http_get(app, &token, &realm, "/admin/applications").await;
     assert_eq!(
@@ -294,9 +292,8 @@ async fn sub_admin_users_denied_realm_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token =
-        issue_sub_admin_token(&h, &realm, "usersadmin3@example.com", "hearth.users.admin").await;
-    let app = build_app(&h).await;
+    let token = issue_sub_admin_token(&h, &realm, "usersadmin3@example.com", "hearth.users.admin");
+    let app = build_app(&h);
 
     let status = http_get(app, &token, &realm, "/admin/roles").await;
     assert_eq!(
@@ -316,9 +313,8 @@ async fn sub_admin_clients_can_access_clients_endpoint() {
         &realm,
         "clientsadmin@example.com",
         "hearth.clients.admin",
-    )
-    .await;
-    let app = build_app(&h).await;
+    );
+    let app = build_app(&h);
 
     let status = http_get(app, &token, &realm, "/admin/applications").await;
     assert_eq!(
@@ -338,9 +334,8 @@ async fn sub_admin_clients_denied_users_endpoint() {
         &realm,
         "clientsadmin2@example.com",
         "hearth.clients.admin",
-    )
-    .await;
-    let app = build_app(&h).await;
+    );
+    let app = build_app(&h);
 
     let status = http_get(app, &token, &realm, "/admin/users").await;
     assert_eq!(
@@ -355,9 +350,8 @@ async fn sub_admin_realm_can_access_roles_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token =
-        issue_sub_admin_token(&h, &realm, "realmadmin@example.com", "hearth.realm.admin").await;
-    let app = build_app(&h).await;
+    let token = issue_sub_admin_token(&h, &realm, "realmadmin@example.com", "hearth.realm.admin");
+    let app = build_app(&h);
 
     let status = http_get(app, &token, &realm, "/admin/roles").await;
     assert_eq!(
@@ -372,9 +366,8 @@ async fn sub_admin_realm_denied_users_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token =
-        issue_sub_admin_token(&h, &realm, "realmadmin2@example.com", "hearth.realm.admin").await;
-    let app = build_app(&h).await;
+    let token = issue_sub_admin_token(&h, &realm, "realmadmin2@example.com", "hearth.realm.admin");
+    let app = build_app(&h);
 
     let status = http_get(app, &token, &realm, "/admin/users").await;
     assert_eq!(
@@ -384,7 +377,7 @@ async fn sub_admin_realm_denied_users_endpoint() {
     );
 }
 
-async fn build_app_with_agent_routes(harness: &common::TestHarness) -> axum::Router {
+fn build_app_with_agent_routes(harness: &common::TestHarness) -> axum::Router {
     use hearth::protocol::http::AppState;
     let state = Arc::new(
         AppState::new(
@@ -403,9 +396,8 @@ async fn agents_admin_passes_outer_gate_to_agent_endpoint() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token =
-        issue_sub_admin_token(&h, &realm, "agentsadmin@example.com", "hearth.agents.admin").await;
-    let app = build_app_with_agent_routes(&h).await;
+    let token = issue_sub_admin_token(&h, &realm, "agentsadmin@example.com", "hearth.agents.admin");
+    let app = build_app_with_agent_routes(&h);
 
     let status = http_get(app, &token, &realm, "/v1/agents").await;
     assert_ne!(
@@ -425,9 +417,8 @@ async fn agents_admin_denied_on_users_endpoint() {
         &realm,
         "agentsadmin2@example.com",
         "hearth.agents.admin",
-    )
-    .await;
-    let app = build_app(&h).await;
+    );
+    let app = build_app(&h);
 
     let status = http_get(app, &token, &realm, "/admin/users").await;
     assert_eq!(
@@ -447,9 +438,8 @@ async fn agents_admin_denied_on_realm_endpoint() {
         &realm,
         "agentsadmin3@example.com",
         "hearth.agents.admin",
-    )
-    .await;
-    let app = build_app(&h).await;
+    );
+    let app = build_app(&h);
 
     let status = http_get(app, &token, &realm, "/admin/roles").await;
     assert_eq!(
@@ -469,12 +459,11 @@ async fn clients_admin_denied_on_agent_lifecycle_routes() {
         &realm,
         "clientsadmin-agentlifecycle@example.com",
         "hearth.clients.admin",
-    )
-    .await;
+    );
 
     let fake_agent = "agt_00000000000000000000000000000000";
     for action in ["suspend", "reactivate", "revoke"] {
-        let app = build_app_with_agent_routes(&h).await;
+        let app = build_app_with_agent_routes(&h);
         let uri = format!("/v1/agents/{fake_agent}/{action}");
         let status = http_post_json(app, &token, &realm, &uri, "{}").await;
         assert_eq!(
@@ -490,8 +479,8 @@ async fn full_admin_accesses_all_domains() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = issue_token_for(&h, &realm, "fulladmin@example.com", true).await;
-    let app = build_app(&h).await;
+    let token = issue_token_for(&h, &realm, "fulladmin@example.com", true);
+    let app = build_app(&h);
 
     for uri in ["/admin/users", "/admin/applications", "/admin/roles"] {
         let status = http_get(app.clone(), &token, &realm, uri).await;
@@ -550,9 +539,8 @@ async fn users_admin_denied_add_group_member() {
         &realm,
         "usersadmin-grp@example.com",
         "hearth.users.admin",
-    )
-    .await;
-    let app = build_app(&h).await;
+    );
+    let app = build_app(&h);
 
     let group_id = uuid::Uuid::new_v4();
     let user_id = uuid::Uuid::new_v4();
@@ -582,9 +570,8 @@ async fn users_admin_denied_remove_group_member() {
         &realm,
         "usersadmin-grp2@example.com",
         "hearth.users.admin",
-    )
-    .await;
-    let app = build_app(&h).await;
+    );
+    let app = build_app(&h);
 
     let group_id = uuid::Uuid::new_v4();
     let member_id = uuid::Uuid::new_v4();
@@ -625,9 +612,8 @@ async fn users_admin_allowed_get_group() {
         &realm,
         "usersadmin-grp3@example.com",
         "hearth.users.admin",
-    )
-    .await;
-    let app = build_app(&h).await;
+    );
+    let app = build_app(&h);
 
     let status = http_get(
         app,
@@ -666,9 +652,8 @@ async fn users_admin_allowed_list_group_members() {
         &realm,
         "usersadmin-grp4@example.com",
         "hearth.users.admin",
-    )
-    .await;
-    let app = build_app(&h).await;
+    );
+    let app = build_app(&h);
 
     let status = http_get(
         app,
@@ -707,8 +692,7 @@ async fn realm_admin_allowed_add_group_member() {
         &realm,
         "realmadmin-grp@example.com",
         "hearth.realm.admin",
-    )
-    .await;
+    );
 
     let target_user = h
         .identity()
@@ -724,7 +708,7 @@ async fn realm_admin_allowed_add_group_member() {
         )
         .expect("create member user");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let body = format!(r#"{{"id":"{}","type":"user"}}"#, target_user.id().as_uuid());
     let status = http_post_json(
@@ -753,8 +737,7 @@ async fn realm_admin_cannot_assign_role_exceeding_own_permissions() {
         &realm,
         "realmadmin-ceiling@example.com",
         "hearth.realm.admin",
-    )
-    .await;
+    );
 
     let target = h
         .identity()
@@ -776,7 +759,7 @@ async fn realm_admin_cannot_assign_role_exceeding_own_permissions() {
         .expect("lookup")
         .expect("seeded realm.admin role");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let body = serde_json::json!({ "role_id": full_role.id.to_string() }).to_string();
     let status = http_post_json(
         app,
@@ -799,7 +782,7 @@ async fn full_admin_can_assign_any_role() {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
 
-    let full_admin_token = issue_token_for(&h, &realm, "fulladmin-ceiling@example.com", true).await;
+    let full_admin_token = issue_token_for(&h, &realm, "fulladmin-ceiling@example.com", true);
 
     let target = h
         .identity()
@@ -821,7 +804,7 @@ async fn full_admin_can_assign_any_role() {
         .expect("lookup")
         .expect("seeded realm.admin role");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let body = serde_json::json!({ "role_id": full_role.id.to_string() }).to_string();
     let status = http_post_json(
         app,

@@ -24,7 +24,7 @@ fn pkce_challenge() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hash.as_ref())
 }
 
-async fn setup(
+fn setup(
     h: &common::TestHarness,
 ) -> (
     String,
@@ -197,7 +197,7 @@ async fn post_realm_token(
 #[tokio::test]
 async fn f1_01_realm_token_exchange_without_client_auth_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm_name, realm_id, client_id, _secret, _cid, user_id) = setup(&h).await;
+    let (realm_name, realm_id, client_id, _secret, _cid, user_id) = setup(&h);
     let subject_token = make_subject_token(&h, &realm_id, &user_id);
     let state = Arc::new(AppState::new(
         h.identity_arc(),
@@ -226,7 +226,7 @@ async fn f1_01_realm_token_exchange_without_client_auth_is_rejected() {
 #[tokio::test]
 async fn f1_02_realm_token_exchange_with_wrong_secret_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm_name, realm_id, client_id, _secret, _cid, user_id) = setup(&h).await;
+    let (realm_name, realm_id, client_id, _secret, _cid, user_id) = setup(&h);
     let subject_token = make_subject_token(&h, &realm_id, &user_id);
     let state = Arc::new(AppState::new(
         h.identity_arc(),
@@ -248,7 +248,7 @@ async fn f1_02_realm_token_exchange_with_wrong_secret_is_rejected() {
 #[tokio::test]
 async fn f1_03_realm_token_exchange_with_correct_credentials_succeeds() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm_name, realm_id, client_id, secret, _cid, user_id) = setup(&h).await;
+    let (realm_name, realm_id, client_id, secret, _cid, user_id) = setup(&h);
     let subject_token = make_subject_token(&h, &realm_id, &user_id);
     let state = Arc::new(AppState::new(
         h.identity_arc(),
@@ -283,7 +283,7 @@ async fn f1_03_realm_token_exchange_with_correct_credentials_succeeds() {
 #[tokio::test]
 async fn f2_01_cnf_bound_subject_without_dpop_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (_realm_name, realm_id, _client_id, _secret, cid, user_id) = setup(&h).await;
+    let (_realm_name, realm_id, _client_id, _secret, cid, user_id) = setup(&h);
     let subject_token = make_dpop_bound_subject_token(&h, &realm_id, &user_id, &cid);
 
     let request = Rfc8693Request {
@@ -312,7 +312,7 @@ async fn f2_01_cnf_bound_subject_without_dpop_is_rejected() {
 #[tokio::test]
 async fn f2_02_cnf_bound_subject_with_wrong_dpop_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (_realm_name, realm_id, _client_id, _secret, cid, user_id) = setup(&h).await;
+    let (_realm_name, realm_id, _client_id, _secret, cid, user_id) = setup(&h);
     let subject_token = make_dpop_bound_subject_token(&h, &realm_id, &user_id, &cid);
 
     let request = Rfc8693Request {
@@ -341,7 +341,7 @@ async fn f2_02_cnf_bound_subject_with_wrong_dpop_is_rejected() {
 #[tokio::test]
 async fn f2_03_cnf_bound_subject_with_matching_dpop_succeeds() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (_realm_name, realm_id, _client_id, _secret, cid, user_id) = setup(&h).await;
+    let (_realm_name, realm_id, _client_id, _secret, cid, user_id) = setup(&h);
     let subject_token = make_dpop_bound_subject_token(&h, &realm_id, &user_id, &cid);
 
     let request = Rfc8693Request {

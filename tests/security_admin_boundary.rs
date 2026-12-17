@@ -12,7 +12,7 @@ use hearth::identity::{CreateRealmRequest, CreateUserRequest};
 use hearth::protocol::http::{router, AppState};
 use tower::ServiceExt as _;
 
-async fn build_app(harness: &common::TestHarness) -> axum::Router {
+fn build_app(harness: &common::TestHarness) -> axum::Router {
     let state = Arc::new(AppState::new(
         harness.identity_arc(),
         harness.rbac_arc(),
@@ -65,7 +65,6 @@ async fn admin_user_lookup_does_not_leak_existence_unauthenticated() {
     let missing_path = format!("/admin/users/{}", uuid::Uuid::new_v4());
 
     let hit = build_app(&harness)
-        .await
         .oneshot(
             Request::builder()
                 .uri(&existing_path)
@@ -75,7 +74,6 @@ async fn admin_user_lookup_does_not_leak_existence_unauthenticated() {
         .await
         .unwrap();
     let miss = build_app(&harness)
-        .await
         .oneshot(
             Request::builder()
                 .uri(&missing_path)
@@ -127,7 +125,7 @@ async fn median_latency(harness: &common::TestHarness, path: &str) -> Duration {
     const ITERS: usize = 41;
     let mut samples = Vec::with_capacity(ITERS);
     for _ in 0..ITERS {
-        let app = build_app(harness).await;
+        let app = build_app(harness);
         let start = Instant::now();
         let _ = app
             .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())

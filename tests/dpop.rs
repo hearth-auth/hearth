@@ -76,7 +76,7 @@ fn make_dpop_proof(key: &DPopKey, htm: &str, htu: &str, nonce: Option<&str>) -> 
     format!("{header_b64}.{claims_b64}.{sig_b64}")
 }
 
-async fn build_app_with_key(harness: &common::TestHarness, nonce_secret: [u8; 32]) -> axum::Router {
+fn build_app_with_key(harness: &common::TestHarness, nonce_secret: [u8; 32]) -> axum::Router {
     let state = AppState::new(
         harness.identity_arc(),
         harness.rbac_arc(),
@@ -87,7 +87,7 @@ async fn build_app_with_key(harness: &common::TestHarness, nonce_secret: [u8; 32
     router(Arc::new(state))
 }
 
-async fn setup_realm_and_client(harness: &common::TestHarness) -> (String, String, String) {
+fn setup_realm_and_client(harness: &common::TestHarness) -> (String, String, String) {
     let realm = harness
         .identity()
         .create_realm(&CreateRealmRequest {
@@ -119,7 +119,7 @@ async fn setup_realm_and_client(harness: &common::TestHarness) -> (String, Strin
 #[tokio::test]
 async fn dpop_client_credentials_bound_token() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h).await;
+    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h);
     let state = Arc::new(AppState::new(
         h.identity_arc(),
         h.rbac_arc(),
@@ -197,7 +197,7 @@ async fn dpop_client_credentials_bound_token() {
 #[tokio::test]
 async fn dpop_access_token_carries_cnf_jkt() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h).await;
+    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h);
     let state = Arc::new(AppState::new(
         h.identity_arc(),
         h.rbac_arc(),
@@ -276,7 +276,7 @@ async fn dpop_access_token_carries_cnf_jkt() {
 #[tokio::test]
 async fn dpop_replay_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h).await;
+    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h);
     let state = Arc::new(AppState::new(
         h.identity_arc(),
         h.rbac_arc(),
@@ -342,8 +342,8 @@ async fn dpop_replay_rejected() {
 #[tokio::test]
 async fn dpop_invalid_proof_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h).await;
-    let app = build_app_with_key(&h, [0u8; 32]).await;
+    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h);
+    let app = build_app_with_key(&h, [0u8; 32]);
 
     let body = serde_json::json!({
         "grant_type": "client_credentials",
@@ -378,8 +378,8 @@ async fn dpop_invalid_proof_rejected() {
 #[tokio::test]
 async fn no_dpop_yields_bearer_token_with_nonce_header() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h).await;
-    let app = build_app_with_key(&h, [0u8; 32]).await;
+    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h);
+    let app = build_app_with_key(&h, [0u8; 32]);
 
     let body = serde_json::json!({
         "grant_type": "client_credentials",
@@ -423,7 +423,7 @@ async fn no_dpop_yields_bearer_token_with_nonce_header() {
 async fn dpop_nonce_required_missing_nonce_rejected() {
     let nonce_secret = [0xAB_u8; 32];
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h).await;
+    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h);
     let state = Arc::new(
         AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
             .with_dpop_nonce_secret(nonce_secret),
@@ -570,7 +570,7 @@ fn make_resource_dpop_proof(key: &DPopKey, htm: &str, htu: &str, access_token: &
 #[tokio::test]
 async fn dpop_cnf_bound_token_without_proof_at_resource_endpoint_is_401() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h).await;
+    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h);
     let state = Arc::new(AppState::new(
         h.identity_arc(),
         h.rbac_arc(),
@@ -674,7 +674,7 @@ async fn dpop_cnf_bound_token_without_proof_at_resource_endpoint_is_401() {
 #[tokio::test]
 async fn dpop_cnf_bound_token_with_valid_proof_at_resource_endpoint_passes_auth() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h).await;
+    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h);
     let state = Arc::new(AppState::new(
         h.identity_arc(),
         h.rbac_arc(),
@@ -775,8 +775,8 @@ async fn dpop_cnf_bound_token_with_valid_proof_at_resource_endpoint_passes_auth(
 #[tokio::test]
 async fn dpop_htm_mismatch_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
-    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h).await;
-    let app = build_app_with_key(&h, [0u8; 32]).await;
+    let (realm_id, client_id, client_secret) = setup_realm_and_client(&h);
+    let app = build_app_with_key(&h, [0u8; 32]);
 
     let dpop_key = DPopKey::generate();
     let proof = make_dpop_proof(&dpop_key, "GET", "https://hearth.local/token", None);

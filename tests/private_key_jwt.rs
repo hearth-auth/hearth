@@ -988,7 +988,7 @@ mod jwks_only_client {
             }
         }
 
-        async fn code(&self, client: &ClientId) -> String {
+        fn code(&self, client: &ClientId) -> String {
             let user = self
                 .h
                 .identity()
@@ -1144,7 +1144,7 @@ mod jwks_only_client {
             let a = post(&env, route, "as/par", &par_form(&client), None, None).await;
             assert_invalid_client(&a, &format!("{route:?} /as/par, client_id only"));
 
-            let code = env.code(&client).await;
+            let code = env.code(&client);
             let a = post(
                 &env,
                 route,
@@ -1190,7 +1190,7 @@ mod jwks_only_client {
                 let a = post(&env, route, "as/par", &form, None, None).await;
                 assert_eq!(a.status, 201, "{what} /as/par with assertion: {}", a.body);
 
-                let code = env.code(&client).await;
+                let code = env.code(&client);
                 let mut form = code_form(&client, code);
                 form.extend(assertion_form(&key, &client, &env.issuer));
                 let a = post(&env, route, "token", &form, None, Some(&key)).await;

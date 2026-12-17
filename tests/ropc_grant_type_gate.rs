@@ -11,7 +11,7 @@ use hearth::identity::{
 use hearth::protocol::http::{router, AppState};
 use tower::ServiceExt as _;
 
-async fn build_app(harness: &common::TestHarness) -> axum::Router {
+fn build_app(harness: &common::TestHarness) -> axum::Router {
     let state = Arc::new(AppState::new(
         harness.identity_arc(),
         harness.rbac_arc(),
@@ -28,7 +28,7 @@ struct Fixture {
     password: String,
 }
 
-async fn fixture(h: &common::TestHarness, label: &str, grant_types: &[&str]) -> Fixture {
+fn fixture(h: &common::TestHarness, label: &str, grant_types: &[&str]) -> Fixture {
     let realm = h
         .identity()
         .create_realm(&CreateRealmRequest {
@@ -119,9 +119,9 @@ async fn post_ropc(
 #[tokio::test]
 async fn ropc_rejected_when_client_not_registered_for_password_grant() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let f = fixture(&h, "gate", &["authorization_code"]).await;
+    let f = fixture(&h, "gate", &["authorization_code"]);
 
-    let (status, body) = post_ropc(build_app(&h).await, &f, &f.password).await;
+    let (status, body) = post_ropc(build_app(&h), &f, &f.password).await;
 
     assert_eq!(
         status,
@@ -189,12 +189,11 @@ async fn a_client_cannot_be_registered_or_updated_for_the_password_grant() {
 #[tokio::test]
 async fn ropc_refusal_is_identical_for_valid_and_invalid_passwords() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let f = fixture(&h, "oracle", &["authorization_code"]).await;
+    let f = fixture(&h, "oracle", &["authorization_code"]);
 
-    let (good_status, good_body) = post_ropc(build_app(&h).await, &f, &f.password).await;
+    let (good_status, good_body) = post_ropc(build_app(&h), &f, &f.password).await;
     let invalid_password = format!("invalid-for-{}", f.email);
-    let (bad_status, bad_body) =
-        post_ropc(build_app(&h).await, &f, invalid_password.as_str()).await;
+    let (bad_status, bad_body) = post_ropc(build_app(&h), &f, invalid_password.as_str()).await;
 
     assert_eq!(
         good_status,
