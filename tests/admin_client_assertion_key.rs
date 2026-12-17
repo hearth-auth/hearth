@@ -11,7 +11,7 @@ use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
 
-async fn build_app(harness: &common::TestHarness) -> axum::Router {
+fn build_app(harness: &common::TestHarness) -> axum::Router {
     let state = Arc::new(AppState::new(
         harness.identity_arc(),
         harness.rbac_arc(),
@@ -21,7 +21,7 @@ async fn build_app(harness: &common::TestHarness) -> axum::Router {
     router(state)
 }
 
-async fn admin_token(harness: &common::TestHarness, realm: &RealmId, email: &str) -> String {
+fn admin_token(harness: &common::TestHarness, realm: &RealmId, email: &str) -> String {
     let user = harness
         .identity()
         .create_user(
@@ -89,7 +89,7 @@ async fn patch_installs_the_assertion_public_key() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm, "keyadmin@example.com").await;
+    let token = admin_token(&h, &realm, "keyadmin@example.com");
 
     let client = h
         .identity()
@@ -112,7 +112,7 @@ async fn patch_installs_the_assertion_public_key() {
 
     let key = valid_key();
     let status = patch_client(
-        build_app(&h).await,
+        build_app(&h),
         &token,
         &realm,
         &client.client_id().as_uuid().to_string(),
@@ -139,8 +139,8 @@ async fn patch_clears_and_preserves_the_assertion_public_key() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm, "keyadmin2@example.com").await;
-    let app = build_app(&h).await;
+    let token = admin_token(&h, &realm, "keyadmin2@example.com");
+    let app = build_app(&h);
 
     let client = h
         .identity()
@@ -218,8 +218,8 @@ async fn patch_rejects_a_malformed_assertion_public_key() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm, "keyadmin3@example.com").await;
-    let app = build_app(&h).await;
+    let token = admin_token(&h, &realm, "keyadmin3@example.com");
+    let app = build_app(&h);
 
     let client = h
         .identity()

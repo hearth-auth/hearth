@@ -7,7 +7,7 @@ use axum::http::{Request, StatusCode};
 use hearth::protocol::http::{router, AppState};
 use tower::ServiceExt as _;
 
-async fn non_dev_app(harness: &common::TestHarness) -> axum::Router {
+fn non_dev_app(harness: &common::TestHarness) -> axum::Router {
     let state = Arc::new(AppState::new(
         harness.identity_arc(),
         harness.rbac_arc(),
@@ -17,7 +17,7 @@ async fn non_dev_app(harness: &common::TestHarness) -> axum::Router {
     router(state)
 }
 
-async fn dev_app(harness: &common::TestHarness) -> axum::Router {
+fn dev_app(harness: &common::TestHarness) -> axum::Router {
     let state = Arc::new(AppState::new_dev(
         harness.identity_arc(),
         harness.rbac_arc(),
@@ -32,7 +32,7 @@ async fn bootstrap_route_absent_in_prod_mode() {
     let harness = common::TestHarness::in_process()
         .await
         .expect("harness creation");
-    let app = non_dev_app(&harness).await;
+    let app = non_dev_app(&harness);
 
     let response = app
         .oneshot(
@@ -66,7 +66,7 @@ async fn bootstrap_route_absent_in_dev_mode_without_the_feature() {
     let harness = common::TestHarness::in_process()
         .await
         .expect("harness creation");
-    let app = dev_app(&harness).await;
+    let app = dev_app(&harness);
 
     let response = app
         .oneshot(loopback_bootstrap_request())
@@ -93,7 +93,7 @@ async fn bootstrap_route_present_in_dev_mode() {
     let harness = common::TestHarness::in_process()
         .await
         .expect("harness creation");
-    let app = dev_app(&harness).await;
+    let app = dev_app(&harness);
 
     let response = app
         .oneshot(loopback_bootstrap_request())

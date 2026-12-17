@@ -11,7 +11,7 @@ use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
 
-async fn build_app(harness: &common::TestHarness) -> axum::Router {
+fn build_app(harness: &common::TestHarness) -> axum::Router {
     let state = Arc::new(AppState::new(
         harness.identity_arc(),
         harness.rbac_arc(),
@@ -21,7 +21,7 @@ async fn build_app(harness: &common::TestHarness) -> axum::Router {
     router(state)
 }
 
-async fn admin_token(harness: &common::TestHarness, realm: &RealmId) -> String {
+fn admin_token(harness: &common::TestHarness, realm: &RealmId) -> String {
     let user = harness
         .identity()
         .create_user(
@@ -85,7 +85,7 @@ async fn search_users_returns_matching_results() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     for (email, name) in &[
         ("alice@example.com", "Alice Smith"),
@@ -105,7 +105,7 @@ async fn search_users_returns_matching_results() {
             .expect("create user");
     }
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -131,7 +131,7 @@ async fn search_users_short_query_matches_the_start_of_the_email() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
     for (email, name) in [
         ("alice@example.com", "Alice Clark"),
         ("carla@example.com", "Carla"),
@@ -150,7 +150,7 @@ async fn search_users_short_query_matches_the_start_of_the_email() {
             .expect("create user");
     }
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -181,9 +181,9 @@ async fn search_users_too_broad_glob_is_a_bad_request() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -205,7 +205,7 @@ async fn list_users_without_search_returns_paginated_results() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     h.identity()
         .create_user(
@@ -220,7 +220,7 @@ async fn list_users_without_search_returns_paginated_results() {
         )
         .expect("create user");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -247,7 +247,7 @@ async fn import_users_creates_all_valid_entries() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let payload = serde_json::json!({
         "users": [
@@ -267,7 +267,7 @@ async fn import_users_creates_all_valid_entries() {
         ]
     });
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -308,7 +308,7 @@ async fn import_users_reports_per_item_errors() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     h.identity()
         .create_user(
@@ -330,7 +330,7 @@ async fn import_users_reports_per_item_errors() {
         ]
     });
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -363,7 +363,7 @@ async fn import_users_invalid_status_returns_per_item_error() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let payload = serde_json::json!({
         "users": [
@@ -372,7 +372,7 @@ async fn import_users_invalid_status_returns_per_item_error() {
         ]
     });
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -398,9 +398,9 @@ async fn import_users_empty_array_returns_400() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -442,7 +442,6 @@ async fn post_import_raw(
         req = req.header("Authorization", format!("Bearer {token}"));
     }
     let resp = build_app(h)
-        .await
         .oneshot(req.body(Body::from(body)).expect("request"))
         .await
         .expect("response");
@@ -467,7 +466,7 @@ async fn import_users_takes_10000_entries_with_password_hashes_in_one_request() 
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let hash = bcrypt::hash("Bulk-Import-1", 4).expect("bcrypt hash");
     let users: Vec<serde_json::Value> = (0..10_000)
@@ -526,7 +525,7 @@ async fn import_users_refuses_a_body_above_16_mib() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let (status, text) = post_import_raw(
         &h,
@@ -543,7 +542,7 @@ async fn import_users_refuses_a_deeply_nested_body() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let nested = format!("{}{}", "[".repeat(200), "]".repeat(200));
     let body = format!(
@@ -584,7 +583,7 @@ async fn import_users_with_password_hash_signs_in_with_that_password() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let bcrypt_hash = bcrypt::hash("Bcrypt-Import-1", 4).expect("bcrypt hash");
     let bcrypt_2y_hash = bcrypt::hash("Bcrypt-2y-Import-1", 4)
@@ -674,7 +673,7 @@ async fn import_users_refuses_a_password_hash_it_cannot_verify() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let refused = [
         (
@@ -731,7 +730,7 @@ async fn import_users_refuses_a_password_hash_above_the_work_factor_ceiling() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let digest = "A".repeat(43);
     let bcrypt_cost_18 = bcrypt::hash("Ceiling-1", 4)
@@ -776,7 +775,7 @@ async fn export_users_returns_all_users_as_json() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     for i in 0..3u32 {
         h.identity()
@@ -793,7 +792,7 @@ async fn export_users_returns_all_users_as_json() {
             .expect("create user");
     }
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -827,7 +826,7 @@ async fn export_users_includes_attributes() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     h.identity()
         .import_user(
@@ -850,7 +849,7 @@ async fn export_users_includes_attributes() {
         )
         .expect("import user with attributes");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -879,7 +878,7 @@ async fn export_users_ndjson_format() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     h.identity()
         .create_user(
@@ -894,7 +893,7 @@ async fn export_users_ndjson_format() {
         )
         .expect("create user");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -934,7 +933,7 @@ async fn export_requires_admin_token() {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -956,7 +955,7 @@ async fn import_requires_admin_token() {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -980,8 +979,8 @@ async fn create_user_returns_201_with_user_body() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
-    let app = build_app(&h).await;
+    let token = admin_token(&h, &realm);
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -1010,8 +1009,8 @@ async fn get_user_by_id_returns_correct_user() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
-    let app = build_app(&h).await;
+    let token = admin_token(&h, &realm);
+    let app = build_app(&h);
 
     let user = h
         .identity()
@@ -1051,8 +1050,8 @@ async fn get_user_unknown_id_returns_404() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
-    let app = build_app(&h).await;
+    let token = admin_token(&h, &realm);
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -1075,8 +1074,8 @@ async fn get_user_invalid_id_returns_400() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
-    let app = build_app(&h).await;
+    let token = admin_token(&h, &realm);
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -1099,7 +1098,7 @@ async fn update_user_returns_updated_display_name() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let user = h
         .identity()
@@ -1115,7 +1114,7 @@ async fn update_user_returns_updated_display_name() {
         )
         .expect("create");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -1140,7 +1139,7 @@ async fn delete_user_returns_204_and_user_gone() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let user = h
         .identity()
@@ -1156,7 +1155,7 @@ async fn delete_user_returns_204_and_user_gone() {
         )
         .expect("create");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let del_resp = app
         .clone()
         .oneshot(
@@ -1196,8 +1195,8 @@ async fn cross_realm_token_denied_on_list() {
     h.rbac().seed_realm(&realm_a).expect("seed a");
     h.rbac().seed_realm(&realm_b).expect("seed b");
 
-    let token_a = admin_token(&h, &realm_a).await;
-    let app = build_app(&h).await;
+    let token_a = admin_token(&h, &realm_a);
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -1220,11 +1219,11 @@ async fn import_duplicate_email_reported_as_per_item_error() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let payload = r#"{"users":[{"email":"dup@example.com","display_name":"Dup"}]}"#;
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp1 = app
         .clone()
@@ -1271,7 +1270,7 @@ async fn update_user_put_returns_405() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let user = h
         .identity()
@@ -1287,7 +1286,7 @@ async fn update_user_put_returns_405() {
         )
         .expect("create");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -1310,7 +1309,7 @@ async fn filter_users_by_email_returns_exact_match() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     for (email, name) in &[
         ("filter-alice@example.com", "Alice Filter"),
@@ -1330,7 +1329,7 @@ async fn filter_users_by_email_returns_exact_match() {
             .expect("create user");
     }
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -1356,7 +1355,7 @@ async fn filter_users_by_username_returns_substring_matches() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     for (email, name) in &[
         ("un1@example.com", "Alice Wonder"),
@@ -1377,7 +1376,7 @@ async fn filter_users_by_username_returns_substring_matches() {
             .expect("create user");
     }
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -1408,7 +1407,7 @@ async fn filter_users_by_status_returns_only_matching_status() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     h.identity()
         .import_user(
@@ -1444,7 +1443,7 @@ async fn filter_users_by_status_returns_only_matching_status() {
         )
         .expect("import disabled user");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -1480,9 +1479,9 @@ async fn filter_users_invalid_status_returns_400() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -1504,7 +1503,7 @@ async fn filter_users_by_attr_returns_matching_users() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let mut central_attrs = std::collections::BTreeMap::new();
     central_attrs.insert("isCentralUser".into(), "true".into());
@@ -1534,7 +1533,7 @@ async fn filter_users_by_attr_returns_matching_users() {
         )
         .expect("create normal user");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -1560,7 +1559,7 @@ async fn filter_users_by_attr_excludes_non_matching() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
     let mut gold_attrs = std::collections::BTreeMap::new();
     gold_attrs.insert("tier".into(), "gold".into());
@@ -1592,7 +1591,7 @@ async fn filter_users_by_attr_excludes_non_matching() {
         )
         .expect("create silver user");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -1626,9 +1625,9 @@ async fn filter_users_by_attr_missing_colon_returns_400() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
+    let token = admin_token(&h, &realm);
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
     let resp = app
         .oneshot(
             Request::builder()
@@ -1657,8 +1656,8 @@ async fn create_user_does_not_wait_for_a_kdf_permit() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm).await;
-    let app = build_app(&h).await;
+    let token = admin_token(&h, &realm);
+    let app = build_app(&h);
 
     let (held_tx, held_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();

@@ -19,7 +19,7 @@ fn find_event(
 #[tokio::test]
 async fn test_delete_user_audited() {
     let harness = TestHarness::in_process().await.expect("harness");
-    let realm_id = create_test_realm(&harness).await;
+    let realm_id = create_test_realm(&harness);
 
     let user = harness
         .identity()
@@ -55,7 +55,7 @@ async fn test_delete_user_audited() {
 #[tokio::test]
 async fn test_add_member_audited() {
     let harness = TestHarness::in_process().await.expect("harness");
-    let realm_id = create_test_realm(&harness).await;
+    let realm_id = create_test_realm(&harness);
 
     let org = harness
         .identity()
@@ -319,7 +319,7 @@ async fn test_destructive_delete_fails_when_audit_down() {
     assert!(err_text.contains("audit"), "error must mention audit");
 }
 
-async fn create_test_realm(harness: &TestHarness) -> RealmId {
+fn create_test_realm(harness: &TestHarness) -> RealmId {
     let realm = harness
         .identity()
         .create_realm(&CreateRealmRequest {

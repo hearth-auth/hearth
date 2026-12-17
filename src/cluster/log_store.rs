@@ -587,7 +587,7 @@ mod tests {
         let mut store = open_store(dir.path().join("raft.db").as_path());
 
         let entries = vec![make_entry(1, 1), make_entry(1, 2), make_entry(1, 3)];
-        append_entries_with_signal(&mut store, entries).await;
+        append_entries_with_signal(&mut store, entries);
 
         let got = store.try_get_log_entries(1u64..=3u64).await.unwrap();
         assert_eq!(got.len(), 3);
@@ -638,8 +638,7 @@ mod tests {
         append_entries_with_signal(
             &mut store,
             vec![make_entry(1, 1), make_entry(1, 2), make_entry(1, 3)],
-        )
-        .await;
+        );
 
         store
             .truncate(LogId::new(openraft::CommittedLeaderId::new(1, 0), 2))
@@ -658,8 +657,7 @@ mod tests {
         append_entries_with_signal(
             &mut store,
             vec![make_entry(1, 1), make_entry(1, 2), make_entry(1, 3)],
-        )
-        .await;
+        );
 
         store
             .purge(LogId::new(openraft::CommittedLeaderId::new(1, 0), 2))
@@ -698,7 +696,7 @@ mod tests {
         assert!(store.read_committed().await.unwrap().is_none());
     }
 
-    async fn append_entries_with_signal(
+    fn append_entries_with_signal(
         store: &mut HearthLogStore,
         entries: Vec<Entry<HearthRaftConfig>>,
     ) {

@@ -8,7 +8,7 @@ use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, SessionContext, TokenRevocationRequest,
 };
 
-async fn create_test_realm(harness: &TestHarness) -> RealmId {
+fn create_test_realm(harness: &TestHarness) -> RealmId {
     let realm = harness
         .identity()
         .create_realm(&CreateRealmRequest {
@@ -22,7 +22,7 @@ async fn create_test_realm(harness: &TestHarness) -> RealmId {
 #[tokio::test]
 async fn revoke_audit_record_never_contains_the_raw_token() {
     let harness = TestHarness::in_process().await.expect("harness");
-    let realm_id = create_test_realm(&harness).await;
+    let realm_id = create_test_realm(&harness);
 
     let user = harness
         .identity()
@@ -101,7 +101,7 @@ async fn revoke_audit_record_never_contains_the_raw_token() {
 #[tokio::test]
 async fn revoke_audit_reference_is_stable_and_opaque() {
     let harness = TestHarness::in_process().await.expect("harness");
-    let realm_id = create_test_realm(&harness).await;
+    let realm_id = create_test_realm(&harness);
 
     let user = harness
         .identity()

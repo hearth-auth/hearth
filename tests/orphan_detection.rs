@@ -13,7 +13,7 @@ fn config_with_realms(realms: Option<HashMap<String, RealmYamlConfig>>) -> Confi
     }
 }
 
-async fn create_and_archive_realm_with_user(harness: &common::TestHarness, slug: &str) -> String {
+fn create_and_archive_realm_with_user(harness: &common::TestHarness, slug: &str) -> String {
     let realm = harness
         .identity()
         .create_realm(&hearth::identity::CreateRealmRequest {
@@ -50,7 +50,7 @@ async fn create_and_archive_realm_with_user(harness: &common::TestHarness, slug:
 #[tokio::test]
 async fn detects_orphan_when_archived_realm_has_users() {
     let harness = common::TestHarness::in_process().await.expect("harness");
-    let slug = create_and_archive_realm_with_user(&harness, "legacy").await;
+    let slug = create_and_archive_realm_with_user(&harness, "legacy");
 
     let config = config_with_realms(Some(HashMap::new()));
     let orphans = detect_orphaned_realms(
@@ -95,7 +95,7 @@ async fn no_orphan_when_archived_realm_is_empty() {
 #[tokio::test]
 async fn orphan_resolved_by_migrate_from() {
     let harness = common::TestHarness::in_process().await.expect("harness");
-    create_and_archive_realm_with_user(&harness, "old-realm").await;
+    create_and_archive_realm_with_user(&harness, "old-realm");
 
     let config_no_resolution = config_with_realms(Some(HashMap::new()));
     let orphans = detect_orphaned_realms(
@@ -135,7 +135,7 @@ async fn orphan_resolved_by_migrate_from() {
 #[tokio::test]
 async fn orphan_resolved_by_archive_drop() {
     let harness = common::TestHarness::in_process().await.expect("harness");
-    create_and_archive_realm_with_user(&harness, "drop-me").await;
+    create_and_archive_realm_with_user(&harness, "drop-me");
 
     let config_no_resolution = config_with_realms(Some(HashMap::new()));
     let orphans = detect_orphaned_realms(
@@ -175,7 +175,7 @@ async fn orphan_resolved_by_archive_drop() {
 #[tokio::test]
 async fn orphan_record_persisted_and_loadable() {
     let harness = common::TestHarness::in_process().await.expect("harness");
-    create_and_archive_realm_with_user(&harness, "persisted-orphan").await;
+    create_and_archive_realm_with_user(&harness, "persisted-orphan");
 
     let config = config_with_realms(Some(HashMap::new()));
     detect_orphaned_realms(
@@ -195,7 +195,7 @@ async fn orphan_record_persisted_and_loadable() {
 #[tokio::test]
 async fn detected_at_preserved_across_detection_runs() {
     let harness = common::TestHarness::in_process().await.expect("harness");
-    create_and_archive_realm_with_user(&harness, "stable-orphan").await;
+    create_and_archive_realm_with_user(&harness, "stable-orphan");
 
     let config = config_with_realms(Some(HashMap::new()));
     let first_run = detect_orphaned_realms(
@@ -221,7 +221,7 @@ async fn detected_at_preserved_across_detection_runs() {
 #[tokio::test]
 async fn archive_drop_prevents_realm_unarchiving_on_reconcile() {
     let harness = common::TestHarness::in_process().await.expect("harness");
-    create_and_archive_realm_with_user(&harness, "keep-archived").await;
+    create_and_archive_realm_with_user(&harness, "keep-archived");
 
     let tombstone = RealmYamlConfig {
         archive_drop: Some(true),

@@ -445,7 +445,7 @@ async fn introspection_returns_inactive_for_tampered_payload() {
     );
 }
 
-async fn engine_with_fake_clock() -> (
+fn engine_with_fake_clock() -> (
     impl hearth::identity::IdentityEngine,
     std::sync::Arc<hearth::core::FakeClock>,
     tempfile::TempDir,
@@ -492,7 +492,7 @@ async fn validate_token_rejects_expired_access_token() {
     use hearth::identity::prelude::*;
     use hearth::identity::SessionContext;
 
-    let (engine, clock, _tmp) = engine_with_fake_clock().await;
+    let (engine, clock, _tmp) = engine_with_fake_clock();
     let realm = make_realm(&engine);
 
     let user = engine
@@ -701,7 +701,7 @@ mod http_client_auth {
 
     use super::common;
 
-    async fn build_app(harness: &common::TestHarness) -> axum::Router {
+    fn build_app(harness: &common::TestHarness) -> axum::Router {
         let state = Arc::new(AppState::new(
             harness.identity_arc(),
             harness.rbac_arc(),
@@ -749,7 +749,7 @@ mod http_client_auth {
     async fn introspect_without_client_auth_returns_401() {
         let h = common::TestHarness::in_process().await.expect("harness");
         let realm = h.create_realm();
-        let app = build_app(&h).await;
+        let app = build_app(&h);
 
         let resp = app
             .oneshot(
@@ -774,7 +774,7 @@ mod http_client_auth {
     async fn revoke_without_client_auth_returns_401() {
         let h = common::TestHarness::in_process().await.expect("harness");
         let realm = h.create_realm();
-        let app = build_app(&h).await;
+        let app = build_app(&h);
 
         let resp = app
             .oneshot(
@@ -800,7 +800,7 @@ mod http_client_auth {
         let h = common::TestHarness::in_process().await.expect("harness");
         let realm = h.create_realm();
         let (client_id, _) = register_confidential_client(&h, &realm);
-        let app = build_app(&h).await;
+        let app = build_app(&h);
 
         let resp = app
             .oneshot(
@@ -830,7 +830,7 @@ mod http_client_auth {
         let h = common::TestHarness::in_process().await.expect("harness");
         let realm = h.create_realm();
         let (client_id, _) = register_confidential_client(&h, &realm);
-        let app = build_app(&h).await;
+        let app = build_app(&h);
 
         let resp = app
             .oneshot(
@@ -860,7 +860,7 @@ mod http_client_auth {
         let h = common::TestHarness::in_process().await.expect("harness");
         let realm = h.create_realm();
         let (client_id, secret) = register_confidential_client(&h, &realm);
-        let app = build_app(&h).await;
+        let app = build_app(&h);
 
         let body = serde_json::json!({
             "token": "eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJmYWtlIiwiZXhwIjo5OTk5OTk5OTk5fQ.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
@@ -896,7 +896,7 @@ mod http_client_auth {
         let h = common::TestHarness::in_process().await.expect("harness");
         let realm = h.create_realm();
         let (client_id, secret) = register_confidential_client(&h, &realm);
-        let app = build_app(&h).await;
+        let app = build_app(&h);
 
         let body = serde_json::json!({"token": "not-a-real-token"});
         let resp = app
@@ -924,7 +924,7 @@ mod http_client_auth {
         let h = common::TestHarness::in_process().await.expect("harness");
         let realm = h.create_realm();
         let (client_id, secret) = register_confidential_client(&h, &realm);
-        let app = build_app(&h).await;
+        let app = build_app(&h);
 
         let body = serde_json::json!({
             "token": "totally.forged.token",

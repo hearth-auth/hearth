@@ -89,7 +89,7 @@ fn setup_sv_realm(h: &common::TestHarness) -> RealmId {
     realm
 }
 
-async fn make_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
+fn make_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
     h.rbac().seed_realm(realm).expect("seed rbac");
     let user = h
         .identity()
@@ -203,7 +203,7 @@ async fn sv_list_deltas_disabled_realm_error_is_sanitized() {
 async fn sv_bump_session_error_is_sanitized() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = setup_sv_realm(&h);
-    let token = make_admin_token(&h, &realm).await;
+    let token = make_admin_token(&h, &realm);
 
     let fake_session = uuid::Uuid::new_v4();
     let app = build_app(&h);
@@ -240,7 +240,7 @@ async fn sv_bump_session_error_is_sanitized() {
 async fn sv_bump_all_response_is_sanitized() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = setup_sv_realm(&h);
-    let token = make_admin_token(&h, &realm).await;
+    let token = make_admin_token(&h, &realm);
 
     let app = build_app(&h);
     let resp = app

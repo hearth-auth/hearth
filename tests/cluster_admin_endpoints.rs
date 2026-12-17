@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-async fn build_app(harness: &common::TestHarness) -> axum::Router {
+fn build_app(harness: &common::TestHarness) -> axum::Router {
     let state = Arc::new(AppState::new(
         harness.identity_arc(),
         harness.rbac_arc(),
@@ -29,7 +29,7 @@ async fn build_app(harness: &common::TestHarness) -> axum::Router {
     router(state)
 }
 
-async fn issue_token(
+fn issue_token(
     harness: &common::TestHarness,
     realm: &RealmId,
     email: &str,
@@ -81,11 +81,11 @@ async fn issue_token(
         .to_string()
 }
 
-async fn issue_system_token(harness: &common::TestHarness, email: &str) -> String {
-    issue_system_admin(harness, email).await.0
+fn issue_system_token(harness: &common::TestHarness, email: &str) -> String {
+    issue_system_admin(harness, email).0
 }
 
-async fn issue_system_admin(harness: &common::TestHarness, email: &str) -> (String, String) {
+fn issue_system_admin(harness: &common::TestHarness, email: &str) -> (String, String) {
     let system_realm = RealmId::new(Uuid::nil());
     harness
         .rbac()
@@ -138,7 +138,7 @@ async fn issue_system_admin(harness: &common::TestHarness, email: &str) -> (Stri
 async fn bootstrap_returns_401_without_auth() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -158,7 +158,7 @@ async fn bootstrap_returns_401_without_auth() {
 async fn status_returns_401_without_auth() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -178,7 +178,7 @@ async fn status_returns_401_without_auth() {
 async fn transfer_leadership_returns_401_without_auth() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -199,8 +199,8 @@ async fn bootstrap_returns_403_for_non_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = issue_token(&h, &realm, "user@example.com", false).await;
-    let app = build_app(&h).await;
+    let token = issue_token(&h, &realm, "user@example.com", false);
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -222,8 +222,8 @@ async fn status_returns_403_for_non_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = issue_token(&h, &realm, "user@example.com", false).await;
-    let app = build_app(&h).await;
+    let token = issue_token(&h, &realm, "user@example.com", false);
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -245,8 +245,8 @@ async fn transfer_leadership_returns_403_for_non_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = issue_token(&h, &realm, "user@example.com", false).await;
-    let app = build_app(&h).await;
+    let token = issue_token(&h, &realm, "user@example.com", false);
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -268,8 +268,8 @@ async fn bootstrap_returns_403_for_tenant_realm_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = issue_token(&h, &realm, "tenant-admin@example.com", true).await;
-    let app = build_app(&h).await;
+    let token = issue_token(&h, &realm, "tenant-admin@example.com", true);
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -291,8 +291,8 @@ async fn status_returns_403_for_tenant_realm_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = issue_token(&h, &realm, "tenant-admin@example.com", true).await;
-    let app = build_app(&h).await;
+    let token = issue_token(&h, &realm, "tenant-admin@example.com", true);
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -314,8 +314,8 @@ async fn transfer_leadership_returns_403_for_tenant_realm_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = issue_token(&h, &realm, "tenant-admin@example.com", true).await;
-    let app = build_app(&h).await;
+    let token = issue_token(&h, &realm, "tenant-admin@example.com", true);
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -336,8 +336,8 @@ async fn transfer_leadership_returns_403_for_tenant_realm_admin() {
 async fn bootstrap_returns_503_in_single_node_mode() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let system_realm = RealmId::new(Uuid::nil());
-    let token = issue_system_token(&h, "admin@example.com").await;
-    let app = build_app(&h).await;
+    let token = issue_system_token(&h, "admin@example.com");
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -358,8 +358,8 @@ async fn bootstrap_returns_503_in_single_node_mode() {
 async fn status_returns_503_in_single_node_mode() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let system_realm = RealmId::new(Uuid::nil());
-    let token = issue_system_token(&h, "admin@example.com").await;
-    let app = build_app(&h).await;
+    let token = issue_system_token(&h, "admin@example.com");
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -380,8 +380,8 @@ async fn status_returns_503_in_single_node_mode() {
 async fn transfer_leadership_returns_503_in_single_node_mode() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let system_realm = RealmId::new(Uuid::nil());
-    let token = issue_system_token(&h, "admin@example.com").await;
-    let app = build_app(&h).await;
+    let token = issue_system_token(&h, "admin@example.com");
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -424,8 +424,8 @@ async fn post_transfer(app: axum::Router, token: &str, body: &'static str) -> (S
 #[tokio::test]
 async fn transfer_leadership_rejects_target_node_id_with_422() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let token = issue_system_token(&h, "admin@example.com").await;
-    let app = build_app(&h).await;
+    let token = issue_system_token(&h, "admin@example.com");
+    let app = build_app(&h);
 
     let (status, body) = post_transfer(app, &token, r#"{"target_node_id": 2}"#).await;
     assert_eq!(
@@ -444,10 +444,10 @@ async fn transfer_leadership_rejects_target_node_id_with_422() {
 #[tokio::test]
 async fn transfer_leadership_without_target_is_not_refused() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let token = issue_system_token(&h, "admin@example.com").await;
+    let token = issue_system_token(&h, "admin@example.com");
 
     for body in [r#"{"target_node_id": null}"#, "{}", ""] {
-        let app = build_app(&h).await;
+        let app = build_app(&h);
         let (status, resp_body) = post_transfer(app, &token, body).await;
         assert_eq!(
             status,
@@ -460,14 +460,14 @@ async fn transfer_leadership_without_target_is_not_refused() {
 #[tokio::test]
 async fn transfer_leadership_rejects_misspelled_target_with_400() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let token = issue_system_token(&h, "admin@example.com").await;
+    let token = issue_system_token(&h, "admin@example.com");
 
     for body in [
         r#"{"targetNodeId": 2}"#,
         r#"{"target": 2}"#,
         r#"{"node_id": 2}"#,
     ] {
-        let app = build_app(&h).await;
+        let app = build_app(&h);
         let (status, resp_body) = post_transfer(app, &token, body).await;
         assert_eq!(
             status,
@@ -533,8 +533,8 @@ async fn members_routes_return_403_for_tenant_realm_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = issue_token(&h, &realm, "tenant-admin@example.com", true).await;
-    let app = build_app(&h).await;
+    let token = issue_token(&h, &realm, "tenant-admin@example.com", true);
+    let app = build_app(&h);
     for (method, path, body) in MEMBERS_ROUTES {
         let (status, json) = send(&app, &realm, &token, method, path, body).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {json}");
@@ -545,8 +545,8 @@ async fn members_routes_return_403_for_tenant_realm_admin() {
 async fn members_routes_return_503_in_single_node_mode() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let system_realm = RealmId::new(Uuid::nil());
-    let token = issue_system_token(&h, "admin@example.com").await;
-    let app = build_app(&h).await;
+    let token = issue_system_token(&h, "admin@example.com");
+    let app = build_app(&h);
     for (method, path, body) in MEMBERS_ROUTES {
         let (status, json) = send(&app, &system_realm, &token, method, path, body).await;
         assert_eq!(
@@ -579,7 +579,7 @@ struct NodeApi {
 impl NodeApi {
     async fn on(cluster: &Arc<ClusterEngine>) -> Self {
         let harness = common::TestHarness::in_process().await.expect("harness");
-        let (token, caller) = issue_system_admin(&harness, "operator@example.com").await;
+        let (token, caller) = issue_system_admin(&harness, "operator@example.com");
         let state = AppState::new(
             harness.identity_arc(),
             harness.rbac_arc(),

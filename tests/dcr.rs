@@ -17,7 +17,7 @@ fn dcr_body(name: &str, redirects: &[&str]) -> serde_json::Value {
     })
 }
 
-async fn build_app(harness: &common::TestHarness) -> axum::Router {
+fn build_app(harness: &common::TestHarness) -> axum::Router {
     let state = Arc::new(AppState::new(
         harness.identity_arc(),
         harness.rbac_arc(),
@@ -46,7 +46,7 @@ async fn dcr_creates_client_with_server_secret() {
         .expect("create realm");
     let realm_id = realm.id().as_uuid().to_string();
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -96,7 +96,6 @@ async fn dcr_secret_is_generated_and_stored_in_the_fast_format() {
     let mut body = dcr_body("Fast App", &["https://app.example.com/cb"]);
     body["client_secret"] = serde_json::json!("caller-chosen-weak");
     let resp = build_app(&h)
-        .await
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -144,7 +143,7 @@ async fn dcr_rejected_when_disabled() {
         .expect("create realm");
     let realm_id = realm.id().as_uuid().to_string();
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -183,7 +182,7 @@ async fn dcr_sets_third_party_trust_and_consent() {
     let realm_id = realm.id().clone();
     let realm_id_str = realm_id.as_uuid().to_string();
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -235,7 +234,7 @@ async fn dcr_generates_unique_slug_with_random_suffix() {
     let realm_id = realm.id().clone();
     let realm_id_str = realm_id.as_uuid().to_string();
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -288,7 +287,7 @@ async fn dcr_echoes_grant_types_with_engine_defaults() {
         .expect("create realm");
     let realm_id_str = realm.id().as_uuid().to_string();
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -334,7 +333,7 @@ async fn dcr_validates_client_name() {
         .expect("create realm");
     let realm_id_str = realm.id().as_uuid().to_string();
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -362,7 +361,7 @@ async fn dcr_validates_client_name() {
 async fn dcr_requires_x_realm_id() {
     let h = common::TestHarness::in_process().await.expect("harness");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -391,7 +390,7 @@ async fn dcr_requires_x_realm_id() {
 async fn dcr_unknown_realm_returns_404() {
     let h = common::TestHarness::in_process().await.expect("harness");
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -426,7 +425,7 @@ async fn dcr_authenticated_policy_rejects_anonymous() {
         .expect("create realm");
     let realm_id_str = realm.id().as_uuid().to_string();
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(
@@ -499,7 +498,7 @@ async fn dcr_authenticated_policy_accepts_valid_token() {
         .expect("assign hearth.clients.admin");
     let token_resp = common::user_token_pair(h.identity(), &realm_id, user.id());
 
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let resp = app
         .oneshot(

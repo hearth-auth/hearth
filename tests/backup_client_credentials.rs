@@ -212,7 +212,7 @@ fn assert_refused(status: u16, body: &serde_json::Value, what: &str) {
     );
 }
 
-async fn source_realm(src: &common::TestHarness) -> RealmId {
+fn source_realm(src: &common::TestHarness) -> RealmId {
     src.identity()
         .create_realm(&CreateRealmRequest {
             name: format!("restore-creds-{}", uuid::Uuid::new_v4()),
@@ -254,7 +254,7 @@ async fn restored_secret_clients_still_require_their_secret() {
     let src = common::TestHarness::in_process()
         .await
         .expect("src harness");
-    let realm = source_realm(&src).await;
+    let realm = source_realm(&src);
 
     let argon = src
         .identity()
@@ -361,7 +361,7 @@ async fn restored_private_key_jwt_client_still_requires_its_assertion() {
     let src = common::TestHarness::in_process()
         .await
         .expect("src harness");
-    let realm = source_realm(&src).await;
+    let realm = source_realm(&src);
     let key = ClientKey::new();
     let assertion_key = ClientKey::new();
 
@@ -445,7 +445,7 @@ async fn restored_jwks_client_keeps_its_flags_and_is_never_public() {
     let src = common::TestHarness::in_process()
         .await
         .expect("src harness");
-    let realm = source_realm(&src).await;
+    let realm = source_realm(&src);
     let key = ClientKey::new();
     let cid = src
         .identity()
@@ -493,7 +493,7 @@ async fn restored_public_client_stays_public() {
     let src = common::TestHarness::in_process()
         .await
         .expect("src harness");
-    let realm = source_realm(&src).await;
+    let realm = source_realm(&src);
     let cid = src
         .identity()
         .register_client(
@@ -522,7 +522,7 @@ async fn restored_client_keeps_require_pkce_false() {
     let src = common::TestHarness::in_process()
         .await
         .expect("src harness");
-    let realm = source_realm(&src).await;
+    let realm = source_realm(&src);
     let cid = src
         .identity()
         .register_client(

@@ -43,7 +43,7 @@ fn null_email() -> Arc<EmailService> {
     )
 }
 
-async fn json_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
+fn json_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
     let user = h
         .identity()
         .create_user(
@@ -91,7 +91,7 @@ async fn json_patch_mfa(
 ) -> (StatusCode, RealmId) {
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = json_admin_token(h, &realm).await;
+    let token = json_admin_token(h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
     let resp = router(Arc::new(state))
         .oneshot(

@@ -23,7 +23,7 @@ struct Fx {
     user: UserId,
 }
 
-async fn fixture(h: common::TestHarness) -> Fx {
+fn fixture(h: common::TestHarness) -> Fx {
     let realm_name = format!("device-dpop-{}", uuid::Uuid::new_v4());
     let rec = h
         .identity()
@@ -113,7 +113,7 @@ impl Fx {
 
 #[tokio::test]
 async fn device_poll_with_dpop_binds_the_token_pair() {
-    let fx = fixture(common::TestHarness::in_process().await.unwrap()).await;
+    let fx = fixture(common::TestHarness::in_process().await.unwrap());
     let client = fx.device_client(false);
     let code = fx.approved_device_code(&client);
 
@@ -145,7 +145,7 @@ async fn device_poll_with_dpop_binds_the_token_pair() {
 
 #[tokio::test]
 async fn device_bound_refresh_token_rotates_only_with_the_same_key() {
-    let fx = fixture(common::TestHarness::in_process().await.unwrap()).await;
+    let fx = fixture(common::TestHarness::in_process().await.unwrap());
     let client = fx.device_client(false);
     let code = fx.approved_device_code(&client);
     let resp =
@@ -177,7 +177,7 @@ async fn device_bound_refresh_token_rotates_only_with_the_same_key() {
 
 #[tokio::test]
 async fn device_poll_without_dpop_in_a_standard_realm_stays_bearer() {
-    let fx = fixture(common::TestHarness::in_process().await.unwrap()).await;
+    let fx = fixture(common::TestHarness::in_process().await.unwrap());
     let client = fx.device_client(false);
     let code = fx.approved_device_code(&client);
     let resp =
@@ -307,7 +307,7 @@ impl Fx {
 
 #[tokio::test]
 async fn http_device_poll_with_dpop_returns_a_bound_pair() {
-    let fx = fixture(common::TestHarness::server().await.unwrap()).await;
+    let fx = fixture(common::TestHarness::server().await.unwrap());
     for route in [Route::Header, Route::Realm] {
         let client = fx.device_client(false);
         let code = fx.approved_device_code(&client);
@@ -327,7 +327,7 @@ async fn http_device_poll_with_dpop_returns_a_bound_pair() {
 
 #[tokio::test]
 async fn http_dpop_bound_client_requires_dpop_on_the_device_grant() {
-    let fx = fixture(common::TestHarness::server().await.unwrap()).await;
+    let fx = fixture(common::TestHarness::server().await.unwrap());
     for route in [Route::Header, Route::Realm] {
         let client = fx.device_client(true);
         let code = fx.approved_device_code(&client);
@@ -345,7 +345,7 @@ async fn http_dpop_bound_client_requires_dpop_on_the_device_grant() {
 
 #[tokio::test]
 async fn http_a_proof_without_a_server_nonce_gets_400_use_dpop_nonce() {
-    let fx = fixture(common::TestHarness::server().await.unwrap()).await;
+    let fx = fixture(common::TestHarness::server().await.unwrap());
     for route in [Route::Header, Route::Realm] {
         let client = fx.device_client(false);
         let code = fx.approved_device_code(&client);

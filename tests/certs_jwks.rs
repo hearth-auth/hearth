@@ -10,7 +10,7 @@ use base64::Engine as _;
 use hearth::protocol::http::{router, AppState};
 use tower::ServiceExt as _;
 
-async fn build_app(harness: &common::TestHarness) -> axum::Router {
+fn build_app(harness: &common::TestHarness) -> axum::Router {
     let state = Arc::new(AppState::new(
         harness.identity_arc(),
         harness.rbac_arc(),
@@ -42,7 +42,7 @@ async fn fetch_jwks(app: &axum::Router, path: &str) -> serde_json::Value {
 #[tokio::test]
 async fn certs_publishes_only_the_algorithm_hearth_signs_with() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let body = fetch_jwks(&app, "/certs").await;
 
@@ -84,7 +84,7 @@ async fn certs_publishes_only_the_algorithm_hearth_signs_with() {
 #[tokio::test]
 async fn global_jwks_includes_system_realm_signing_key() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let sys = hearth::core::RealmId::new(uuid::Uuid::nil());
     let realm_doc = h.identity().realm_jwks(&sys).expect("system realm JWKS");
@@ -109,7 +109,7 @@ async fn global_jwks_includes_system_realm_signing_key() {
 #[tokio::test]
 async fn jwks_aliases_return_same_document() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let app = build_app(&h).await;
+    let app = build_app(&h);
 
     let certs = fetch_jwks(&app, "/certs").await;
     let jwks = fetch_jwks(&app, "/jwks").await;

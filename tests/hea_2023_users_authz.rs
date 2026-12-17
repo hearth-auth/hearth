@@ -20,7 +20,7 @@ fn build_app(h: &common::TestHarness) -> axum::Router {
     )))
 }
 
-async fn token_with_role(
+fn token_with_role(
     h: &common::TestHarness,
     realm: &RealmId,
     email: &str,
@@ -194,7 +194,7 @@ async fn post_users_with_users_admin_token_succeeds() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed realm");
-    let token = token_with_role(&h, &realm, "usersadmin@corp.example", "hearth.users.admin").await;
+    let token = token_with_role(&h, &realm, "usersadmin@corp.example", "hearth.users.admin");
 
     let app = build_app(&h);
     let resp = app
@@ -234,8 +234,7 @@ async fn post_users_cannot_cross_realm_via_header_spoof() {
         &realm_a,
         "usersadmin-a@corp.example",
         "hearth.users.admin",
-    )
-    .await;
+    );
 
     let app = build_app(&h);
     let resp = app
