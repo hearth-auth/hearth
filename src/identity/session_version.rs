@@ -281,7 +281,7 @@ impl SessionVersionStore {
         now_secs: i64,
         retention_secs: u64,
     ) -> Result<(), IdentityError> {
-        let cutoff = now_secs.saturating_sub(retention_secs as i64);
+        let cutoff = now_secs.saturating_sub(i64::try_from(retention_secs).unwrap_or(i64::MAX));
         let prefix = keys::ssv_delta_scan_prefix();
         let end = keys::prefix_end(&prefix);
         let entries = self

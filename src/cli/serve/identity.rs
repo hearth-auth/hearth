@@ -236,7 +236,11 @@ fn rate_limit_config(rate_limiting: Option<&GlobalRateLimitYaml>) -> RateLimitCo
         lockout_duration_micros: rl
             .and_then(|r| r.login_per_account.as_ref())
             .and_then(|a| a.lockout_seconds)
-            .map_or(defaults.lockout_duration_micros, |s| s as i64 * 1_000_000),
+            .map_or(defaults.lockout_duration_micros, |s| {
+                i64::try_from(s)
+                    .unwrap_or(i64::MAX)
+                    .saturating_mul(1_000_000)
+            }),
         ip_max_attempts: rl
             .and_then(|r| r.login_per_ip.as_ref())
             .and_then(|i| i.max_attempts)
@@ -244,7 +248,11 @@ fn rate_limit_config(rate_limiting: Option<&GlobalRateLimitYaml>) -> RateLimitCo
         ip_window_micros: rl
             .and_then(|r| r.login_per_ip.as_ref())
             .and_then(|i| i.window_seconds)
-            .map_or(defaults.ip_window_micros, |s| s as i64 * 1_000_000),
+            .map_or(defaults.ip_window_micros, |s| {
+                i64::try_from(s)
+                    .unwrap_or(i64::MAX)
+                    .saturating_mul(1_000_000)
+            }),
     }
 }
 
@@ -288,5 +296,23 @@ mod tests {
         assert_eq!(config.lockout_duration_micros, 90_000_000);
         assert_eq!(config.ip_max_attempts, 40);
         assert_eq!(config.ip_window_micros, 15_000_000);
+    }
+
+    #[test]
+    fn a_login_limit_too_long_for_microseconds_saturates() {
+        let section = GlobalRateLimitYaml {
+            login_per_account: Some(AccountRateLimitYaml {
+                max_failures: None,
+                lockout_seconds: Some(u64::MAX),
+            }),
+            login_per_ip: Some(IpRateLimitYaml {
+                max_attempts: None,
+                window_seconds: Some(10_000_000_000_000),
+            }),
+            ..GlobalRateLimitYaml::default()
+        };
+        let config = rate_limit_config(Some(&section));
+        assert_eq!(config.lockout_duration_micros, i64::MAX);
+        assert_eq!(config.ip_window_micros, i64::MAX);
     }
 }

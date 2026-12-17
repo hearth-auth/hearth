@@ -200,10 +200,12 @@ impl EmbeddedIdentityEngine {
         }
 
         if let Some(realm) = existing_realm {
-            let cooldown_micros = slug_cooldown_secs as i64 * 1_000_000;
+            let cooldown_micros = i64::try_from(slug_cooldown_secs)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(1_000_000);
             let reservation = StoredSlugReservation {
                 slug: realm.name().to_string(),
-                expires_at_micros: now_micros + cooldown_micros,
+                expires_at_micros: now_micros.saturating_add(cooldown_micros),
             };
             if let Ok(bytes) = serde_json::to_vec(&reservation) {
                 let res_key = keys::encode_realm_slug_reservation(realm.name());

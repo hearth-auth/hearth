@@ -50,7 +50,8 @@ impl EngineFixture {
     }
 
     fn advance_secs(&self, secs: u64) {
-        self.clock.advance(secs as i64 * 1_000_000);
+        self.clock
+            .advance(i64::try_from(secs).expect("secs fits i64") * 1_000_000);
     }
 }
 

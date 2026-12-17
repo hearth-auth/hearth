@@ -327,6 +327,5 @@ unused_async_trait_impl = "allow" # an external trait (axum, openraft) sets the 
 # Real work that waits for an owner decision (#1017).
 too_many_arguments = "allow"
 cast_possible_truncation = "allow"
-cast_possible_wrap = "allow"
 cast_sign_loss = "allow"
 result_large_err = "allow"

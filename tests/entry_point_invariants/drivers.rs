@@ -1207,7 +1207,7 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
         }
         "urn:ietf:params:oauth:grant-type:jwt-bearer" => {
             let issuer = format!("{}/realms/{}", id.oidc_discovery().issuer, fx.realm_name);
-            let now = now_secs() as i64;
+            let now = i64::try_from(now_secs()).expect("now fits i64");
             let jwt = fx.jwt_client.as_uuid().to_string();
             let assertion = fx
                 .jwt_key
