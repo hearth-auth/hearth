@@ -4,7 +4,6 @@ examples/http_delta.rs clippy::unwrap_used 1
 examples/http_saturation.rs clippy::too_many_lines 1
 examples/refresh_write_path.rs clippy::too_many_lines 1
 examples/saturation_throughput.rs clippy::too_many_lines 1
-examples/support/hostenv.rs dead_code 1
 src/audit/types.rs clippy::too_many_lines 1
 src/backup/import/tests/large_members.rs clippy::too_many_lines 1
 src/cluster/state_machine/tests.rs clippy::too_many_lines 1
@@ -40,11 +39,6 @@ tests/backup.rs clippy::too_many_lines 2
 tests/backup_http.rs clippy::too_many_lines 3
 tests/backup_system_realm.rs clippy::too_many_lines 2
 tests/claims_config.rs clippy::too_many_lines 1
-tests/cluster_fixture/mod.rs dead_code 1
-tests/common/abuse_rig.rs dead_code 1
-tests/common/mod.rs dead_code 6
-tests/common/poll.rs dead_code 1
-tests/common/webauthn_helper.rs dead_code 1
 tests/config_editor_apply_archive_guard.rs clippy::too_many_lines 1
 tests/consent_delegations.rs clippy::too_many_lines 1
 tests/cross_cutting_phase1.rs clippy::too_many_lines 1
@@ -66,9 +60,6 @@ tests/recovery_audit_424.rs clippy::too_many_lines 1
 tests/recovery_code_kdf_gate.rs clippy::too_many_lines 1
 tests/rest_org_suspension.rs clippy::too_many_lines 1
 tests/sessions.rs clippy::too_many_lines 1
-tests/store_format/fixture.rs dead_code 1
-tests/support/browser.rs dead_code 1
-tests/support/server_output.rs dead_code 1
 tests/ui_cookie_secure_attribute.rs clippy::too_many_lines 1
 tests/unknown_body_fields.rs clippy::too_many_lines 1
 tests/web_ui_admin.rs clippy::too_many_lines 1

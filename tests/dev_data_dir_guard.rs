@@ -1,7 +1,6 @@
 #![cfg(unix)]
 
-#[path = "common/poll.rs"]
-mod poll;
+use hearth_test_support::poll;
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};

@@ -1,5 +1,4 @@
-#[path = "../../../tests/common/poll.rs"]
-mod poll;
+use hearth_test_support::poll;
 
 mod approval_cas;
 mod audit_crash;

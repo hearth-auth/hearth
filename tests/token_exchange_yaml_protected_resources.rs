@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use hearth::config::reconcile::reconcile_realms;
 use hearth::config::Config;

@@ -1318,6 +1318,7 @@ dependencies = [
  "fs2",
  "h2",
  "hashbrown 0.17.1",
+ "hearth-test-support",
  "hex",
  "hmac",
  "hyper",
@@ -1395,11 +1396,33 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "hearth",
+ "hearth-test-support",
  "openraft",
  "proptest",
  "serde_json",
  "tempfile",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "hearth-test-support"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "ciborium",
+ "form_urlencoded",
+ "hearth",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "tempfile",
+ "tokio",
+ "tower",
  "uuid",
 ]
 

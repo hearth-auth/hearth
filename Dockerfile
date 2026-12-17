@@ -83,6 +83,7 @@ COPY build.rs ./
 COPY proto ./proto
 COPY src ./src
 COPY simulation ./simulation
+COPY test-support ./test-support
 COPY xtask ./xtask
 COPY verification ./verification
 COPY templates ./templates

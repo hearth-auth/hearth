@@ -25,7 +25,7 @@ src/rbac/resolve.rs        → #[cfg(test)] mod tests;  (body in src/rbac/resolv
 
 **Convention**: Every public function in an internal module has at least one unit test. Every bug fix adds a regression test before the fix.
 
-**No doctests.** Hearth deliberately does not use Rust doctests (runnable `///` example blocks). Every test goes in a `#[cfg(test)] mod tests` block or under `tests/`. Reasons: doctests compile as separate crates (slow), can't share the `tests/common` harness, require a second runner (`cargo test --doc`) because `cargo nextest` doesn't execute them, and offer no coverage that a regular test can't. Runnable documentation examples belong in [`examples/`](../../examples/); non-runnable illustrative snippets inside doc comments MUST be fenced as `\`\`\`text`, `\`\`\`json`, or similar — never a bare `\`\`\`` or `\`\`\`rust`, either of which rustdoc treats as an executable doctest.
+**No doctests.** Hearth deliberately does not use Rust doctests (runnable `///` example blocks). Every test goes in a `#[cfg(test)] mod tests` block or under `tests/`. Reasons: doctests compile as separate crates (slow), can't share the `hearth-test-support` harness, require a second runner (`cargo test --doc`) because `cargo nextest` doesn't execute them, and offer no coverage that a regular test can't. Runnable documentation examples belong in [`examples/`](../../examples/); non-runnable illustrative snippets inside doc comments MUST be fenced as `\`\`\`text`, `\`\`\`json`, or similar — never a bare `\`\`\`` or `\`\`\`rust`, either of which rustdoc treats as an executable doctest.
 
 ### 2. Integration / Black Box Tests (`tests/` Directory)
 
@@ -251,7 +251,7 @@ A repo-wide audit confirmed this approach at scale: all `#[cfg(test)]` blocks in
 ### TestHarness
 
 ```rust
-// tests/common/mod.rs
+// test-support/src/common.rs
 
 /// TestHarness wraps a running Hearth instance (in-process or server mode)
 /// and provides only public API access.
@@ -298,7 +298,7 @@ The same test logic runs against both in-process and server modes:
 ```rust
 // tests/sessions.rs
 
-mod common;
+use hearth_test_support::common;
 use common::TestHarness;
 
 async fn run_session_lifecycle_test(h: &TestHarness) {
@@ -540,7 +540,7 @@ fn validate_token(&self, t: &str) -> Result<Claims> {
 
 ### E — Time, Ordering, and Determinism
 
-**MUST NOT** use `std::thread::sleep` or `tokio::time::sleep` with a fixed duration to wait for asynchronous state changes. Use `tokio::time::pause()` + `advance()`, or the injected `MockClock`, for deterministic time control. A wait for a condition that real threads or processes bring about goes through `tests/common/poll.rs` (see [CI enforcement](#ci-enforcement-scriptscheck-test-qualitysh)).
+**MUST NOT** use `std::thread::sleep` or `tokio::time::sleep` with a fixed duration to wait for asynchronous state changes. Use `tokio::time::pause()` + `advance()`, or the injected `MockClock`, for deterministic time control. A wait for a condition that real threads or processes bring about goes through `test-support/src/poll.rs` (see [CI enforcement](#ci-enforcement-scriptscheck-test-qualitysh)).
 
 ```rust
 // Wrong: flaky under load; the sleep may not be long enough
@@ -658,10 +658,10 @@ A grep-based linter prevents re-introduction of the mechanical anti-patterns doc
 
 | ID | Pattern | Scope | Audit cleanup |
 |----|---------|-------|---------------|
-| A | `assert!(<expr>.is_ok())` or `assert!(<expr>.is_err())` | `tests/`, `simulation/` | HEA-567 |
-| E | A raw `thread::sleep(…)` or `time::sleep(…)` (or `sleep_until`) outside `tests/common/poll.rs` and the baseline | `tests/`, `simulation/` | HEA-569, #1017 |
-| I | `#[ignore = "…"]` whose message lacks an `HEA-####` tracking issue | `tests/`, `simulation/`, `src/`, `benches/` | HEA-568 |
-| K | `roles:`, `groups:`, or `org_groups:` field initialized to `Vec::new()` or `vec![]` in a test struct literal | `tests/`, `simulation/` | HEA-2158 |
+| A | `assert!(<expr>.is_ok())` or `assert!(<expr>.is_err())` | `tests/`, `test-support/`, `simulation/` | HEA-567 |
+| E | A raw `thread::sleep(…)` or `time::sleep(…)` (or `sleep_until`) outside `test-support/src/poll.rs` and the baseline | `tests/`, `test-support/`, `simulation/` | HEA-569, #1017 |
+| I | `#[ignore = "…"]` whose message lacks an `HEA-####` tracking issue | `tests/`, `test-support/`, `simulation/`, `src/`, `benches/` | HEA-568 |
+| K | `roles:`, `groups:`, or `org_groups:` field initialized to `Vec::new()` or `vec![]` in a test struct literal | `tests/`, `test-support/`, `simulation/` | HEA-2158 |
 
 **Warn-only (does not fail):**
 
@@ -669,7 +669,7 @@ A grep-based linter prevents re-introduction of the mechanical anti-patterns doc
 
 **No per-line exception** ([#1017](https://github.com/hearth-auth/hearth/issues/1017)). Rules A, E and K accept no marker comment: a comment is not structure. A test that needs one of these patterns is rewritten.
 
-**Waiting for a condition (rule E).** `tests/common/poll.rs` is the one place a test sleeps, and it chooses the poll interval. A test binary includes it with `#[path = "common/poll.rs"] mod poll;`; `simulation/src/tests/mod.rs` includes the same file.
+**Waiting for a condition (rule E).** `test-support/src/poll.rs` is the one place a test sleeps, and it chooses the poll interval. A test binary and `simulation/src/tests/mod.rs` include it with `use hearth_test_support::poll;`.
 
 | Function | Use |
 |----------|-----|

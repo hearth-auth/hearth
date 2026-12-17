@@ -1,5 +1,4 @@
-#[path = "common/poll.rs"]
-mod poll;
+use hearth_test_support::poll;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

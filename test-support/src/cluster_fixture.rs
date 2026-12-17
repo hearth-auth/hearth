@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -22,27 +20,29 @@ use uuid::Uuid;
 use crate::poll;
 
 pub fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(PathBuf, PathBuf)>) {
-    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA params");
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let ca_key = rcgen::KeyPair::generate().unwrap();
-    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+    let ca_key = rcgen::KeyPair::generate().expect("CA key");
+    let ca_cert = ca_params.self_signed(&ca_key).expect("self-signed CA");
     let ca_path = dir.join("ca.pem");
-    std::fs::write(&ca_path, ca_cert.pem()).unwrap();
+    std::fs::write(&ca_path, ca_cert.pem()).expect("write CA cert");
 
     let mut leafs = Vec::with_capacity(n_nodes);
     for i in 1..=n_nodes {
         let mut leaf_params =
             rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
-                .unwrap();
+                .expect("leaf params");
         leaf_params.subject_alt_names.push(rcgen::SanType::URI(
-            rcgen::Ia5String::try_from(format!("urn:hearth:node:{i}")).unwrap(),
+            rcgen::Ia5String::try_from(format!("urn:hearth:node:{i}")).expect("node URI SAN"),
         ));
-        let leaf_key = rcgen::KeyPair::generate().unwrap();
-        let leaf_cert = leaf_params.signed_by(&leaf_key, &ca_cert, &ca_key).unwrap();
+        let leaf_key = rcgen::KeyPair::generate().expect("leaf key");
+        let leaf_cert = leaf_params
+            .signed_by(&leaf_key, &ca_cert, &ca_key)
+            .expect("sign leaf cert");
         let cert_path = dir.join(format!("node-{i}.crt.pem"));
         let key_path = dir.join(format!("node-{i}.key.pem"));
-        std::fs::write(&cert_path, leaf_cert.pem()).unwrap();
-        std::fs::write(&key_path, leaf_key.serialize_pem()).unwrap();
+        std::fs::write(&cert_path, leaf_cert.pem()).expect("write leaf cert");
+        std::fs::write(&key_path, leaf_key.serialize_pem()).expect("write leaf key");
         leafs.push((cert_path, key_path));
     }
     (ca_path, leafs)
@@ -50,11 +50,11 @@ pub fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(Path
 
 pub fn pick_free_loopback_ports(n: usize) -> Vec<u16> {
     let listeners: Vec<std::net::TcpListener> = (0..n)
-        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").expect("bind a free port"))
         .collect();
     listeners
         .iter()
-        .map(|l| l.local_addr().unwrap().port())
+        .map(|l| l.local_addr().expect("local addr").port())
         .collect()
 }
 
@@ -95,7 +95,7 @@ async fn start_node(
     peers: Vec<PeerConfig>,
 ) -> Node {
     let data_dir = dir.join(format!("node-{id}-data"));
-    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&data_dir).expect("create data dir");
     let storage_cfg = StorageConfig::dev(data_dir);
     let cfg = ClusterConfig {
         node_id: id,
@@ -153,32 +153,33 @@ async fn start_node(
 }
 
 fn copy_dir(src: &Path, dst: &Path) {
-    std::fs::create_dir_all(dst).unwrap();
-    for entry in std::fs::read_dir(src).unwrap() {
-        let entry = entry.unwrap();
+    std::fs::create_dir_all(dst).expect("create copy target");
+    for entry in std::fs::read_dir(src).expect("read dir") {
+        let entry = entry.expect("dir entry");
         let to = dst.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
+        if entry.file_type().expect("file type").is_dir() {
             copy_dir(&entry.path(), &to);
         } else {
-            std::fs::copy(entry.path(), to).unwrap();
+            std::fs::copy(entry.path(), to).expect("copy file");
         }
     }
 }
 
 impl ThreeNodes {
     pub async fn start() -> Self {
-        Self::form(tempfile::tempdir().unwrap()).await
+        Self::form(tempfile::tempdir().expect("tempdir")).await
     }
 
     pub async fn start_on_seeded_store(
         seed: impl FnOnce(&dyn StorageEngine) + Send + 'static,
     ) -> Self {
-        let tempdir = tempfile::tempdir().unwrap();
+        let tempdir = tempfile::tempdir().expect("tempdir");
         let root = tempdir.path().to_path_buf();
         blocking(move || {
             let store = root.join("seeded-store");
-            std::fs::create_dir(&store).unwrap();
-            let engine = EmbeddedStorageEngine::open(StorageConfig::dev(store.clone())).unwrap();
+            std::fs::create_dir(&store).expect("create store dir");
+            let engine =
+                EmbeddedStorageEngine::open(StorageConfig::dev(store.clone())).expect("open store");
             seed(&engine);
             drop(engine);
             for id in VOTERS {
@@ -191,7 +192,7 @@ impl ThreeNodes {
 
     async fn form(tempdir: TempDir) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let all = usize::try_from(*SPARES.end()).unwrap();
+        let all = usize::try_from(*SPARES.end()).expect("spare count fits usize");
         let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), all);
         let mut leaf_certs: BTreeMap<u64, (PathBuf, PathBuf)> = (1..).zip(leaf_certs).collect();
         let ports = pick_free_loopback_ports(VOTERS.count());
@@ -199,7 +200,7 @@ impl ThreeNodes {
         let mut nodes = Vec::with_capacity(VOTERS.count());
         let mut members = BTreeMap::new();
         for (id, port) in VOTERS.zip(ports) {
-            let (cert, key) = leaf_certs.remove(&id).unwrap();
+            let (cert, key) = leaf_certs.remove(&id).expect("leaf cert for node");
             let node = start_node(
                 tempdir.path(),
                 id,
@@ -222,7 +223,11 @@ impl ThreeNodes {
         for node in &nodes {
             listening(&node.addr).await;
         }
-        nodes[0].cluster.initialize_cluster(members).await.unwrap();
+        nodes[0]
+            .cluster
+            .initialize_cluster(members)
+            .await
+            .expect("initialize cluster");
         let engines: Vec<Arc<ClusterEngine>> =
             nodes.iter().map(|n| Arc::clone(&n.cluster)).collect();
         let leader_id = wait_for_leader(&engines, &[], Duration::from_secs(20)).await;
@@ -269,7 +274,10 @@ impl ThreeNodes {
     }
 
     pub fn node(&self, id: u64) -> &Node {
-        self.nodes.iter().find(|n| n.id == id).unwrap()
+        self.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .expect("node with that id")
     }
 
     pub fn leader(&self) -> &Node {
@@ -311,7 +319,11 @@ impl ThreeNodes {
     }
 
     pub async fn restart_with_peers(&mut self, id: u64, peers: Vec<PeerConfig>) -> &Node {
-        let at = self.nodes.iter().position(|n| n.id == id).unwrap();
+        let at = self
+            .nodes
+            .iter()
+            .position(|n| n.id == id)
+            .expect("node with that id");
         let Node {
             addr,
             cluster,
@@ -345,7 +357,12 @@ impl ThreeNodes {
         })
         .await;
         drop(engine);
-        let port = addr.rsplit(':').next().unwrap().parse().unwrap();
+        let port = addr
+            .rsplit(':')
+            .next()
+            .expect("port in addr")
+            .parse()
+            .expect("numeric port");
         let node = start_node(
             self.tempdir.path(),
             id,
@@ -379,7 +396,7 @@ async fn write_identity_rows(storage: Arc<dyn StorageEngine>) {
             key_encryption_key: Some(StorageKek::new(CLUSTER_KEK)),
             ..IdentityConfig::default()
         };
-        drop(EmbeddedIdentityEngine::new(storage, clock, config, audit).unwrap());
+        drop(EmbeddedIdentityEngine::new(storage, clock, config, audit).expect("identity engine"));
     })
     .await;
 }
@@ -468,5 +485,5 @@ pub fn counter(bytes: Option<Vec<u8>>) -> u64 {
 }
 
 pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    tokio::task::spawn_blocking(f).await.unwrap()
+    tokio::task::spawn_blocking(f).await.expect("blocking task")
 }

@@ -1,5 +1,4 @@
-#[path = "support/browser.rs"]
-mod browser;
+use hearth_test_support::browser;
 
 use std::sync::Arc;
 

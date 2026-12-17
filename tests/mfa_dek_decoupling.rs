@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::{CreateRealmRequest, CreateUserRequest};

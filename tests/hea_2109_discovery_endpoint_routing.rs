@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 fn endpoint_path(endpoint: &str) -> String {
     reqwest::Url::parse(endpoint)

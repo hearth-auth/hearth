@@ -1,5 +1,3 @@
-mod common;
-
 use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::{
     AuthorizationRequest, CreateRealmRequest, CreateUserRequest, CredentialConfig,

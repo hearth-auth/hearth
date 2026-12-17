@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use hearth::core::{PageRequest, MAX_PAGE_LIMIT};
 use hearth::identity::{

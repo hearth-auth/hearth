@@ -23,8 +23,7 @@ use hearth::protocol::web::{CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-#[path = "support/hostenv.rs"]
-mod hostenv;
+use hearth_test_support::hostenv;
 
 const LADDER: &[usize] = &[1, 8, 32];
 

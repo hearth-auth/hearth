@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use hearth::core::RealmId;
 use hearth::core::{Clock, SystemClock};
@@ -34,8 +34,7 @@ fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
         .expect("create user")
 }
 
-#[path = "common/webauthn_helper.rs"]
-mod webauthn_helper;
+use hearth_test_support::webauthn_helper;
 
 #[tokio::test]
 async fn webauthn_full_lifecycle() {

@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;

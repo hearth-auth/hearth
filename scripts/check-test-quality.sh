@@ -5,18 +5,18 @@
 # Anti-Patterns".
 #
 # FAILS on:
-#   A) assert!(<expr>.is_ok()) / .is_err()     in tests/ and simulation/
-#   E) A raw thread::sleep / time::sleep       in tests/ and simulation/, outside
-#      the polling helper tests/common/poll.rs and outside the (file, function)
+#   A) assert!(<expr>.is_ok()) / .is_err()     in tests/, test-support/ and simulation/
+#   E) A raw thread::sleep / time::sleep       in tests/, test-support/ and simulation/,
+#      outside the polling helper test-support/src/poll.rs and outside the (file, function)
 #      pairs listed in structure/test-sleeps.baseline. A baseline entry whose
 #      function holds no raw sleep any more is stale, and fails: the list only
 #      shrinks. Entry format, one per line: <path> <function> <reason>.
-#   I) #[ignore = "..."] without an HEA-####   anywhere in tests/, simulation/,
-#                                              src/, or benches/
+#   I) #[ignore = "..."] without an HEA-####   anywhere in tests/, test-support/,
+#                                              simulation/, src/, or benches/
 #   J) Runnable rustdoc fences in src/         (```rust / ```no_run / ```ignore
 #                                              / ```should_panic / ```compile_fail)
 #   K) Empty authz-field fixture — roles:, groups:, or org_groups: initialized
-#      to Vec::new() or vec![] in tests/ and simulation/. An empty-collection
+#      to Vec::new() or vec![] in tests/, test-support/ and simulation/. An empty-collection
 #      fixture makes every round-trip assertion on those fields vacuous.
 #      Root cause of incident C-1 (HEA-2150 / HEA-2158).
 #
@@ -94,7 +94,7 @@ scan() {
 }
 
 # ---------------------------------------------------------------------------
-# Check A — Weak Result assertions in tests/ + simulation/.
+# Check A — Weak Result assertions in tests/ + test-support/ + simulation/.
 #
 #   assert!(<expr>.is_ok())  // does not verify the Ok value
 #   assert!(<expr>.is_err()) // does not pin the Err variant
@@ -108,25 +108,25 @@ scan \
   "weak-assert" \
   'assert![(].*[.]is_(ok|err)[(][)]' \
   "pin the value or the variant: assert!(matches!(x, Err(E::Variant))) or x.expect(...)." \
-  tests simulation
+  tests test-support simulation
 
 # ---------------------------------------------------------------------------
-# Check E — Raw wall-clock sleep in tests/ + simulation/.
+# Check E — Raw wall-clock sleep in tests/ + test-support/ + simulation/.
 #
 # Wall-clock sleeps cause flaky CI and slow down the suite. A wait for a
-# condition goes through tests/common/poll.rs (eventually / throughout), the
+# condition goes through test-support/src/poll.rs (eventually / throughout), the
 # one place that sleeps. Event-based sync or tokio::time::advance need no
 # sleep at all. A site code cannot fix yet is listed, with its reason, in
 # structure/test-sleeps.baseline; the lint fails on an entry that matches no
 # raw sleep, so the list only shrinks (#1017).
 # Audit cleanup: HEA-569 (commit c8280dc).
 # ---------------------------------------------------------------------------
-SLEEP_HELPER="tests/common/poll.rs"
+SLEEP_HELPER="test-support/src/poll.rs"
 SLEEP_BASELINE="structure/test-sleeps.baseline"
 SLEEP_REGEX='(thread|time)::sleep(_until)?[(]'
 
 sleep_roots=()
-for r in tests simulation; do
+for r in tests test-support simulation; do
   [ -d "$r" ] && sleep_roots+=("$r")
 done
 
@@ -189,7 +189,7 @@ touch "$sleep_out" "$sleep_stale"
 if [ -s "$sleep_out" ]; then
   count=$(wc -l < "$sleep_out" | tr -d ' ')
   echo
-  printf "%s%s✗ Raw sleep — wait through tests/common/poll.rs (%d):%s\n" \
+  printf "%s%s✗ Raw sleep — wait through test-support/src/poll.rs (%d):%s\n" \
     "$RED" "$BLD" "$count" "$RST"
   sed 's/^/  /' "$sleep_out"
   printf "  %sfix:%s wait for the condition with poll::eventually (or poll::throughout for a\n" \
@@ -209,7 +209,7 @@ if [ -s "$sleep_stale" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Check K — Empty authz-field fixture in tests/ + simulation/.
+# Check K — Empty authz-field fixture in tests/ + test-support/ + simulation/.
 #
 # A struct literal where roles:, groups:, or org_groups: is initialized to
 # Vec::new() or vec![] makes every round-trip assertion on those fields
@@ -229,7 +229,7 @@ scan \
   "empty-fixture" \
   '^[[:space:]]+(roles|groups|org_groups):[[:space:]]+(Vec::new[(][)]|vec![[][]])' \
   "populate the field with at least one value." \
-  tests simulation
+  tests test-support simulation
 
 # ---------------------------------------------------------------------------
 # Check I — #[ignore] without a tracking reference (FAIL).
@@ -259,7 +259,7 @@ ignore_warn_out="$TMP/ignore.warnings"
 : > "$ignore_warn_out"
 
 ignore_roots=()
-for r in tests simulation src benches; do
+for r in tests test-support simulation src benches; do
   [ -d "$r" ] && ignore_roots+=("$r")
 done
 

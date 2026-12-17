@@ -1,10 +1,8 @@
 #[cfg(all(unix, feature = "dev-endpoints"))]
-#[path = "support/server_output.rs"]
-mod server_output;
+use hearth_test_support::server_output;
 
 #[cfg(unix)]
-#[path = "common/poll.rs"]
-mod poll;
+use hearth_test_support::poll;
 
 #[cfg(unix)]
 mod sigterm {

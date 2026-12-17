@@ -1,5 +1,4 @@
-#[path = "common/poll.rs"]
-mod poll;
+use hearth_test_support::poll;
 
 use std::hash::{BuildHasher, RandomState};
 use std::net::TcpListener;

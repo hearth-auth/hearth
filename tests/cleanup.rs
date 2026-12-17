@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 #[tokio::test]
 async fn sweep_expired_on_empty_realm_returns_zero() {

@@ -1,9 +1,8 @@
-mod common;
-#[path = "common/poll.rs"]
-mod poll;
+use hearth_test_support::common;
 #[cfg(feature = "dev-endpoints")]
-#[path = "support/server_output.rs"]
-mod server_output;
+use hearth_test_support::poll;
+#[cfg(feature = "dev-endpoints")]
+use hearth_test_support::server_output;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;

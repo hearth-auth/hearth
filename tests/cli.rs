@@ -1,5 +1,4 @@
-#[path = "common/poll.rs"]
-mod poll;
+use hearth_test_support::poll;
 
 use hearth::core::{Clock, SystemClock};
 use std::net::TcpListener;

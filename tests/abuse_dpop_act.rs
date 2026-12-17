@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
 use hearth::config::Config;

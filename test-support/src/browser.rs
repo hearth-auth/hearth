@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request};
 use axum::response::Response;

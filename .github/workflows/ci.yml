@@ -110,6 +110,7 @@ jobs:
               - 'tests/**'
               - 'benches/**'
               - 'simulation/**'
+              - 'test-support/**'
               - 'build.rs'
               # HEA-1862: a PR that only weakens the ROPC gate must still run it.
               - 'scripts/check-ropc-ban.sh'

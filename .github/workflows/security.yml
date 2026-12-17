@@ -161,6 +161,7 @@ jobs:
               - tests/**
               - benches/**
               - simulation/**
+              - test-support/**
               - fuzz/**
               - examples/**
               - "**/tests/**"

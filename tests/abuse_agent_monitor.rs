@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use hearth::identity::{
     AgentOwner, AgentStatus, CreateAgentApiKeyRequest, CreateAgentRequest, CreateRealmRequest,

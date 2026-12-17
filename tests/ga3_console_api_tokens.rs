@@ -1,5 +1,4 @@
-#[path = "common/webauthn_helper.rs"]
-mod webauthn_helper;
+use hearth_test_support::webauthn_helper;
 
 use std::sync::Arc;
 

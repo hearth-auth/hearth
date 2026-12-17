@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

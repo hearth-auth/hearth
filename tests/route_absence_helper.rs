@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use axum::http::Method;
 use common::routes::{assert_route_absent, composed_app, SEEDED_REALM};

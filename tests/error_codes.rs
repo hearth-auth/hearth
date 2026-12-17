@@ -1,6 +1,6 @@
 #![cfg(feature = "dev-endpoints")]
 
-mod common;
+use hearth_test_support::common;
 
 use std::sync::Arc;
 

@@ -1,4 +1,4 @@
-mod common;
+use hearth_test_support::common;
 
 use hearth::identity::email::{
     validate_email_template, EmailError, EmailTemplateBody, LocalizedEmailTemplate,

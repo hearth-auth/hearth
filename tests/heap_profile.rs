@@ -3,8 +3,7 @@
     not(any(target_env = "msvc", hearth_system_allocator))
 ))]
 
-#[path = "common/poll.rs"]
-mod poll;
+use hearth_test_support::poll;
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
