@@ -43,7 +43,7 @@ fn blocked_cidrs() -> &'static [IpRange] {
 
 pub fn is_ssrf_blocked(ip: IpAddr) -> bool {
     let effective = match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
         v4 => v4,
     };
     blocked_cidrs().iter().any(|c| c.contains(effective))

@@ -1096,7 +1096,7 @@ pub(crate) fn extract_bearer_token(
         })?;
     auth_header
         .strip_prefix("Bearer ")
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
         .ok_or_else(|| {
             (
                 StatusCode::UNAUTHORIZED,

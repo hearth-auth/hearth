@@ -41,12 +41,11 @@ pub(crate) fn run_backup_create(
         resolve_cli_kek(config_path)?,
     )?;
 
-    let out_path = match output {
-        Some(p) => p.to_path_buf(),
-        None => {
-            let ts = clock.now().as_secs();
-            std::path::PathBuf::from(format!("hearth-backup-{ts}.hearth-backup"))
-        }
+    let out_path = if let Some(p) = output {
+        p.to_path_buf()
+    } else {
+        let ts = clock.now().as_secs();
+        std::path::PathBuf::from(format!("hearth-backup-{ts}.hearth-backup"))
     };
 
     let filter_id: Option<RealmId> = realm_filter
@@ -371,15 +370,16 @@ pub(crate) fn run_backup_restore(
 
     let reader = BackupArchive::open_private_copy(input)?;
 
-    match check_restore_signature(&reader.manifest, verify_key.as_ref(), allow_unsigned)? {
-        SignatureCheck::Verified => {
-            tracing::info!("archive signature verified against the backup verify key");
-        }
-        _ => tracing::warn!(
+    if check_restore_signature(&reader.manifest, verify_key.as_ref(), allow_unsigned)?
+        == SignatureCheck::Verified
+    {
+        tracing::info!("archive signature verified against the backup verify key");
+    } else {
+        tracing::warn!(
             "--allow-unsigned: restoring '{}' WITHOUT signature verification — no verify key \
-             is configured, so the archive's origin has not been authenticated.",
+         is configured, so the archive's origin has not been authenticated.",
             input.display()
-        ),
+        );
     }
 
     if skip_verify {

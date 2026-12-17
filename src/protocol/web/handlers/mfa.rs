@@ -141,13 +141,13 @@ pub async fn mfa_challenge_form(
     };
 
     let secure = state.is_secure_request(&headers);
-    let (csrf_value, fresh_cookie) = match super::auth::csrf_cookie_value_from_headers(&headers) {
-        Some(existing) => (existing.to_string(), None),
-        None => {
+    let (csrf_value, fresh_cookie) =
+        if let Some(existing) = super::auth::csrf_cookie_value_from_headers(&headers) {
+            (existing.to_string(), None)
+        } else {
             let (val, cookie) = super::auth::fresh_csrf_cookie(secure);
             (val, Some(cookie))
-        }
-    };
+        };
 
     let mut tmpl = MfaChallengeTemplate::new(
         None,
@@ -429,12 +429,11 @@ pub async fn mfa_enroll_required_form(
 
     let secure = state.is_secure_request(&headers);
     let (csrf_value, fresh_csrf_cookie) =
-        match cookie_value_from_headers(&headers, super::auth::CSRF_COOKIE) {
-            Some(existing) => (existing.to_string(), None),
-            None => {
-                let (val, cookie) = super::auth::fresh_csrf_cookie(secure);
-                (val, Some(cookie))
-            }
+        if let Some(existing) = cookie_value_from_headers(&headers, super::auth::CSRF_COOKIE) {
+            (existing.to_string(), None)
+        } else {
+            let (val, cookie) = super::auth::fresh_csrf_cookie(secure);
+            (val, Some(cookie))
         };
 
     match enroll_result {

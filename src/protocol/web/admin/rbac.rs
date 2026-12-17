@@ -95,7 +95,7 @@ pub async fn admin_rbac_debug(
                 Err(_) => error = Some("Invalid user UUID".to_string()),
                 Ok(u) => {
                     let user_id = crate::core::UserId::new(u);
-                    let org_id = org_id_result.and_then(|r| r.ok());
+                    let org_id = org_id_result.and_then(Result::ok);
                     let scope = if scope_input.is_empty() {
                         None
                     } else {
@@ -114,7 +114,7 @@ pub async fn admin_rbac_debug(
                             permissions = resolved
                                 .permissions
                                 .into_iter()
-                                .map(|p| p.into_string())
+                                .map(crate::rbac::Permission::into_string)
                                 .collect();
                             if let Ok(Some(user)) = state.identity.get_user(target.id(), &user_id) {
                                 resolved_user = Some((
@@ -197,7 +197,7 @@ pub async fn admin_rbac_token_preview(
                     let permissions: Vec<String> = resolved
                         .permissions
                         .into_iter()
-                        .map(|p| p.into_string())
+                        .map(crate::rbac::Permission::into_string)
                         .collect();
                     let v = json!({
                         "sub": u.to_string(),
@@ -279,7 +279,7 @@ pub async fn admin_rbac_scopes(
                     permissions: b
                         .permissions
                         .iter()
-                        .map(std::string::ToString::to_string)
+                        .map(ToString::to_string)
                         .collect::<Vec<_>>()
                         .join(", "),
                 })
@@ -872,7 +872,7 @@ pub struct RoleCreateForm {
 
 fn parse_permissions_field(raw: &str) -> Result<Vec<Permission>, String> {
     raw.lines()
-        .map(|l| l.trim())
+        .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(|p| Permission::new(p).map_err(|e| format!("Invalid permission '{p}': {e}")))
         .collect()
@@ -1238,7 +1238,7 @@ pub async fn admin_role_delete(
 
     match state.rbac.delete_role(target.id(), &role_id, true) {
         Ok(()) => {
-            Redirect::to(&format!("/ui/admin/realms/{}/rbac/roles", realm_name)).into_response()
+            Redirect::to(&format!("/ui/admin/realms/{realm_name}/rbac/roles")).into_response()
         }
         Err(crate::rbac::RbacError::RoleNotFound) => {
             super::handlers_common::not_found("Role not found")

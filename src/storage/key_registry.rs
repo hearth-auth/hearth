@@ -67,7 +67,7 @@ impl KeyRegistry {
             let affected_realms = load_result
                 .corrupted
                 .iter()
-                .map(|r| r.to_string())
+                .map(ToString::to_string)
                 .collect::<Vec<_>>();
             return Err(StorageError::CorruptedKeks { affected_realms });
         }
@@ -76,7 +76,7 @@ impl KeyRegistry {
             let affected_realms = load_result
                 .failed
                 .iter()
-                .map(|r| r.to_string())
+                .map(ToString::to_string)
                 .collect::<Vec<_>>();
             return Err(StorageError::HostKeyMismatch { affected_realms });
         }
@@ -114,7 +114,8 @@ impl KeyRegistry {
 
     pub(crate) fn get_kek_for_realm(&self, realm_id: &RealmId) -> Option<KeyEncryptionKey> {
         let keks = self.keks.lock().ok()?;
-        keks.get(realm_id).map(|k| k.clone_key())
+        keks.get(realm_id)
+            .map(super::encryption::KeyEncryptionKey::clone_key)
     }
 
     pub(crate) fn ensure_kek_for_realm(
@@ -156,7 +157,7 @@ impl KeyRegistry {
                 reason: "KEK map mutex poisoned".to_string(),
             })?;
             keks.get(realm_id)
-                .map(|k| k.clone_key())
+                .map(super::encryption::KeyEncryptionKey::clone_key)
                 .ok_or_else(|| StorageError::Crypto {
                     reason: format!("no KEK for realm {realm_id}"),
                 })?
@@ -229,7 +230,7 @@ impl KeyRegistry {
 
 impl std::fmt::Debug for KeyRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let count = self.keks.lock().map(|k| k.len()).unwrap_or(0);
+        let count = self.keks.lock().map_or(0, |k| k.len());
         f.debug_struct("KeyRegistry")
             .field("key_file_path", &self.key_file_path)
             .field("loaded_realms", &count)
@@ -568,22 +569,19 @@ fn decrypt_entry(
         }
         Err(_) => {
             if let Some(prev_key) = prev_host_key {
-                match decrypt_kek(encrypted_kek, prev_key, kek_id) {
-                    Ok(kek) => {
-                        tracing::info!(
-                            realm_id = %realm_id,
-                            "decrypted KEK with previous host key; will re-encrypt"
-                        );
-                        result.needs_reencrypt.push(realm_id.clone());
-                        result.keks.insert(realm_id, kek);
-                    }
-                    Err(_) => {
-                        tracing::error!(
-                            realm_id = %realm_id,
-                            "hearth.keys: KEK cannot be decrypted with current or previous key"
-                        );
-                        result.failed.push(realm_id);
-                    }
+                if let Ok(kek) = decrypt_kek(encrypted_kek, prev_key, kek_id) {
+                    tracing::info!(
+                        realm_id = %realm_id,
+                        "decrypted KEK with previous host key; will re-encrypt"
+                    );
+                    result.needs_reencrypt.push(realm_id.clone());
+                    result.keks.insert(realm_id, kek);
+                } else {
+                    tracing::error!(
+                        realm_id = %realm_id,
+                        "hearth.keys: KEK cannot be decrypted with current or previous key"
+                    );
+                    result.failed.push(realm_id);
                 }
             } else {
                 tracing::error!(

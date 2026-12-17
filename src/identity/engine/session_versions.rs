@@ -23,8 +23,7 @@ impl EmbeddedIdentityEngine {
         self.get_realm(realm_id)
             .ok()
             .flatten()
-            .map(|r| r.config().session_version.delta_retention_seconds)
-            .unwrap_or(3600)
+            .map_or(3600, |r| r.config().session_version.delta_retention_seconds)
     }
 }
 
@@ -34,8 +33,7 @@ impl crate::rbac::SvBumper for EmbeddedIdentityEngine {
             .get_realm(realm_id)
             .ok()
             .flatten()
-            .map(|r| r.config().session_version.enabled)
-            .unwrap_or(false);
+            .is_some_and(|r| r.config().session_version.enabled);
         if !enabled {
             return;
         }
@@ -62,8 +60,7 @@ impl EmbeddedIdentityEngine {
             .get_realm(realm_id)
             .ok()
             .flatten()
-            .map(|r| r.config().session_version.enabled)
-            .unwrap_or(false);
+            .is_some_and(|r| r.config().session_version.enabled);
         if !enabled {
             return Err(IdentityError::SessionVersionDisabled);
         }
@@ -80,8 +77,7 @@ impl EmbeddedIdentityEngine {
             .get_realm(realm_id)
             .ok()
             .flatten()
-            .map(|r| r.config().session_version.enabled)
-            .unwrap_or(false);
+            .is_some_and(|r| r.config().session_version.enabled);
         if !enabled {
             return Err(IdentityError::SessionVersionDisabled);
         }
@@ -94,8 +90,7 @@ impl EmbeddedIdentityEngine {
             .get_realm(realm_id)
             .ok()
             .flatten()
-            .map(|r| r.config().session_version.enabled)
-            .unwrap_or(false);
+            .is_some_and(|r| r.config().session_version.enabled);
         if !enabled {
             return Err(IdentityError::SessionVersionDisabled);
         }

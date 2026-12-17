@@ -24,8 +24,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for PeerAddr {
         let peer = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
-            .map(|ci| ci.0)
-            .unwrap_or(FALLBACK_PEER);
+            .map_or(FALLBACK_PEER, |ci| ci.0);
         Ok(PeerAddr(peer))
     }
 }

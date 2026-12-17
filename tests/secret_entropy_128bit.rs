@@ -43,8 +43,7 @@ fn hex16(label: &str, s: &str) -> [u8; 16] {
     assert_eq!(
         s.len(),
         32,
-        "{label}: expected 32 hex characters (128 bits), got {:?}",
-        s
+        "{label}: expected 32 hex characters (128 bits), got {s:?}"
     );
     let raw = hex::decode(s).unwrap_or_else(|e| panic!("{label}: not hex ({e}): {s:?}"));
     assert_eq!(raw.len(), 16, "{label}: expected 16 decoded bytes");

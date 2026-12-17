@@ -46,16 +46,15 @@ pub(super) fn form_urldecode_lenient(input: &str) -> String {
                 out.push(b' ');
                 i += 1;
             }
-            b'%' if i + 2 < bytes.len() => match (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                (Some(hi), Some(lo)) => {
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
                     out.push((hi << 4) | lo);
                     i += 3;
-                }
-                _ => {
+                } else {
                     out.push(b'%');
                     i += 1;
                 }
-            },
+            }
             b => {
                 out.push(b);
                 i += 1;

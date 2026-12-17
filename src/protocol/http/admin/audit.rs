@@ -262,7 +262,7 @@ pub(super) async fn admin_get_user_effective_permissions(
             permissions: resolved
                 .permissions
                 .into_iter()
-                .map(|p| p.into_string())
+                .map(crate::rbac::Permission::into_string)
                 .collect(),
             scope,
         }),

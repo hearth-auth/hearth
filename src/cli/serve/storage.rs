@@ -33,17 +33,15 @@ pub(super) async fn open_storage(
     let clustered = config.cluster.is_some();
     let (inner, storage_config) = if config.dev_mode {
         let env_override = std::env::var("HEARTH_DEV_DATA_DIR").ok();
-        let data_path =
-            match resolve_dev_data_dir(env_override.as_deref(), &config.storage.data_dir) {
-                Some(dir) => {
-                    refuse_production_data_dir_in_dev(&dir)?;
-                    dir
-                }
-                None => {
-                    let temp_dir = tempfile::tempdir()?;
-                    temp_dir.keep()
-                }
-            };
+        let data_path = if let Some(dir) =
+            resolve_dev_data_dir(env_override.as_deref(), &config.storage.data_dir)
+        {
+            refuse_production_data_dir_in_dev(&dir)?;
+            dir
+        } else {
+            let temp_dir = tempfile::tempdir()?;
+            temp_dir.keep()
+        };
         info!(path = %data_path.display(), "using data directory (dev mode)");
         let storage_config = dev_storage_config(&config.storage, data_path, &clock);
         let engine = Arc::new(open_node_storage(&storage_config, clustered)?);

@@ -163,7 +163,7 @@ fn engine_data_is_encrypted_at_rest() {
 
     let sst_files: Vec<_> = std::fs::read_dir(dir.path())
         .expect("read dir")
-        .filter_map(|e| e.ok())
+        .filter_map(Result::ok)
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "sst"))
         .collect();
     assert!(

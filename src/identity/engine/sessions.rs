@@ -643,7 +643,7 @@ impl EmbeddedIdentityEngine {
                         }
                         SessionLimitPolicy::EvictOldest => {
                             let to_evict = (active + 1 - limit) as usize;
-                            live.sort_by_key(|s| s.created_at());
+                            live.sort_by_key(Session::created_at);
                             let mut evicted = 0u32;
                             for s in live.iter().take(to_evict) {
                                 match self.revoke_session(realm_id, s.id()) {

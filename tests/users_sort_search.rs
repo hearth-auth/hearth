@@ -50,7 +50,7 @@ async fn wildcard_suffix_matches_domain() {
         )
         .expect("wildcard search");
     assert_eq!(r.total, 2, "only 2 users at acme.com");
-    let emails: Vec<&str> = r.items.iter().map(|u| u.email()).collect();
+    let emails: Vec<&str> = r.items.iter().map(hearth::identity::User::email).collect();
     assert!(emails.contains(&"alice@acme.com"));
     assert!(emails.contains(&"bob@acme.com"));
 }
@@ -199,7 +199,7 @@ async fn sort_by_email_asc_orders_alphabetically() {
         )
         .expect("sort email asc");
     assert_eq!(r.total, 3);
-    let emails: Vec<&str> = r.items.iter().map(|u| u.email()).collect();
+    let emails: Vec<&str> = r.items.iter().map(hearth::identity::User::email).collect();
     assert_eq!(
         emails,
         ["alice@test.com", "bob@test.com", "charlie@test.com"]
@@ -229,7 +229,7 @@ async fn sort_by_email_desc_reverses_order() {
         )
         .expect("sort email desc");
     assert_eq!(r.total, 3);
-    let emails: Vec<&str> = r.items.iter().map(|u| u.email()).collect();
+    let emails: Vec<&str> = r.items.iter().map(hearth::identity::User::email).collect();
     assert_eq!(
         emails,
         ["charlie@test.com", "bob@test.com", "alice@test.com"]
@@ -258,7 +258,11 @@ async fn sort_by_name_asc_orders_by_display_name() {
             SortDir::Asc,
         )
         .expect("sort name asc");
-    let names: Vec<&str> = r.items.iter().map(|u| u.display_name()).collect();
+    let names: Vec<&str> = r
+        .items
+        .iter()
+        .map(hearth::identity::User::display_name)
+        .collect();
     assert_eq!(names, ["Alice", "Mike", "Zara"]);
 }
 
@@ -282,7 +286,7 @@ async fn sort_by_created_desc_newest_first() {
         )
         .expect("sort created desc");
     assert_eq!(r.total, 3);
-    let emails: Vec<&str> = r.items.iter().map(|u| u.email()).collect();
+    let emails: Vec<&str> = r.items.iter().map(hearth::identity::User::email).collect();
     let idx_a = emails.iter().position(|&e| e == "a@test.com").unwrap();
     let idx_c = emails.iter().position(|&e| e == "c@test.com").unwrap();
     assert!(
@@ -314,7 +318,7 @@ async fn sort_and_search_combined_applies_filter_before_sort() {
         )
         .expect("search + sort");
     assert_eq!(r.total, 2, "non-acme user filtered out");
-    let emails: Vec<&str> = r.items.iter().map(|u| u.email()).collect();
+    let emails: Vec<&str> = r.items.iter().map(hearth::identity::User::email).collect();
     assert_eq!(emails, ["alice@acme.com", "charlie@acme.com"]);
 }
 
@@ -342,7 +346,7 @@ async fn sort_pagination_stable_across_pages() {
         )
         .expect("p1");
     assert_eq!(p1.total, 6, "exact total must be 6");
-    let p1_emails: Vec<&str> = p1.items.iter().map(|u| u.email()).collect();
+    let p1_emails: Vec<&str> = p1.items.iter().map(hearth::identity::User::email).collect();
     assert_eq!(p1_emails, ["e0@test.com", "e1@test.com", "e2@test.com"]);
 
     let p2 = id
@@ -355,7 +359,7 @@ async fn sort_pagination_stable_across_pages() {
         )
         .expect("p2");
     assert_eq!(p2.total, 6);
-    let p2_emails: Vec<&str> = p2.items.iter().map(|u| u.email()).collect();
+    let p2_emails: Vec<&str> = p2.items.iter().map(hearth::identity::User::email).collect();
     assert_eq!(p2_emails, ["e3@test.com", "e4@test.com", "e5@test.com"]);
 }
 

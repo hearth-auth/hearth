@@ -111,10 +111,16 @@ pub enum BackupError {
 
 impl BackupError {
     pub fn from_read(e: std::io::Error) -> Self {
-        if !e.get_ref().is_some_and(|inner| inner.is::<BackupError>()) {
+        if !e
+            .get_ref()
+            .is_some_and(<dyn std::error::Error + Send + Sync>::is::<BackupError>)
+        {
             return BackupError::Io(e);
         }
-        match e.into_inner().map(|inner| inner.downcast::<BackupError>()) {
+        match e
+            .into_inner()
+            .map(<dyn std::error::Error + Send + Sync>::downcast::<BackupError>)
+        {
             Some(Ok(backup)) => *backup,
             _ => BackupError::Io(std::io::Error::other("archive member read failed")),
         }

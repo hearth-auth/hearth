@@ -41,7 +41,10 @@ impl EmbeddedIdentityEngine {
         audit: Arc<dyn AuditEngine>,
     ) -> Result<Self, IdentityError> {
         let dummy_hash = credentials::compute_dummy_hash(&config.credential);
-        let kek = config.key_encryption_key.as_ref().map(|k| k.as_bytes());
+        let kek = config
+            .key_encryption_key
+            .as_ref()
+            .map(crate::storage::kek::StorageKek::as_bytes);
         Self::enroll_store_in_key_encryption(&storage, kek)?;
         let signing_key = Arc::new(Self::load_or_persist_global_signing_key(&storage, kek)?);
         let mut engine =
@@ -322,7 +325,7 @@ impl EmbeddedIdentityEngine {
             .config
             .key_encryption_key
             .as_ref()
-            .map(|k| k.as_bytes());
+            .map(crate::storage::kek::StorageKek::as_bytes);
         let key_stored = crate::identity::key_encryption::wrap_key(&key_plaintext, kek)?;
 
         self.storage

@@ -77,17 +77,18 @@ async fn token_pair(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> (
         }
         Err(e) => Err(e),
     };
-    tokens
-        .map(|tokens| {
+    tokens.map_or_else(
+        |e| {
+            tracing::warn!(error = %e, "dev console: token issuance failed");
+            (String::new(), String::new())
+        },
+        |tokens| {
             (
                 tokens.access_token().to_string(),
                 tokens.refresh_token().to_string(),
             )
-        })
-        .unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "dev console: token issuance failed");
-            (String::new(), String::new())
-        })
+        },
+    )
 }
 
 async fn totp_secret(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> String {

@@ -378,18 +378,17 @@ fn print_serve_panel(
     });
     let (wal_size, sst_count, data_dir_bytes) = collect_storage_stats(&onboarding.data_dir);
     let stats = StartupStats {
-        realm_count: config.realms.as_ref().map(|r| r.len()).unwrap_or(0),
-        federation_count: config
+        realm_count: config
             .realms
             .as_ref()
-            .map(|realms| {
-                realms
-                    .values()
-                    .filter_map(|r| r.federation.as_ref())
-                    .map(|f| f.providers.len())
-                    .sum()
-            })
-            .unwrap_or(0),
+            .map_or(0, std::collections::HashMap::len),
+        federation_count: config.realms.as_ref().map_or(0, |realms| {
+            realms
+                .values()
+                .filter_map(|r| r.federation.as_ref())
+                .map(|f| f.providers.len())
+                .sum()
+        }),
         email_transport: email_transport_label(config.email.transport),
         tls: config.server.tls_cert_path.is_some(),
         oidc_issuer: config.oidc.issuer.clone(),

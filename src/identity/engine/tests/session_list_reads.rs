@@ -346,7 +346,7 @@ fn every_session_write_path_keeps_the_live_index() {
     assert!(engine
         .get_session(&realm, a3.id())
         .expect("get")
-        .map_or(true, |s| s.is_revoked()));
+        .is_none_or(|s| s.is_revoked()));
     assert_live_index_matches_records(storage, &realm, "realm suspend");
 
     clock.advance(400 * 24 * 3_600 * 1_000_000);

@@ -984,14 +984,13 @@ fn run_rung(
             while let Some(intended) = backlog.pop() {
                 let tpl = corpus.next();
                 let count = measuring.load(Ordering::Relaxed);
-                let result = match stream.as_mut() {
-                    Some(s) => send_one(s, &tpl.bytes),
-                    None => {
-                        stream = connect(&authority);
-                        match stream.as_mut() {
-                            Some(s) => send_one(s, &tpl.bytes),
-                            None => Err("connect".into()),
-                        }
+                let result = if let Some(s) = stream.as_mut() {
+                    send_one(s, &tpl.bytes)
+                } else {
+                    stream = connect(&authority);
+                    match stream.as_mut() {
+                        Some(s) => send_one(s, &tpl.bytes),
+                        None => Err("connect".into()),
                     }
                 };
                 let elapsed = intended.elapsed().as_micros() as u64;

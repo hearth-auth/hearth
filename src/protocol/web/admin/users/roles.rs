@@ -94,7 +94,12 @@ pub(super) async fn render_permissions_tab(
     let effective_permissions: Vec<String> = state
         .rbac
         .resolve_permissions(user_id, realm_id, None, None)
-        .map(|r| r.permissions.into_iter().map(|p| p.into_string()).collect())
+        .map(|r| {
+            r.permissions
+                .into_iter()
+                .map(crate::rbac::Permission::into_string)
+                .collect()
+        })
         .unwrap_or_default();
     let direct_grant_set: std::collections::HashSet<&str> = extra_permissions
         .iter()

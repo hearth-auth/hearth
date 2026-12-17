@@ -87,8 +87,7 @@ impl EmbeddedIdentityEngine {
     pub(super) fn estimate_cascade_count(&self, realm_id: &RealmId) -> usize {
         self.storage
             .scan(realm_id, &[], &[0xFF; 256])
-            .map(|entries| entries.len())
-            .unwrap_or(0)
+            .map_or(0, |entries| entries.len())
     }
 
     pub(super) fn sweep_realm_key_space(

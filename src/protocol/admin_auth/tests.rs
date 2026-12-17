@@ -369,8 +369,7 @@ fn jwks_custom_rps_limit_respected() {
     }
     assert!(
         !limiter.check("5.5.5.5", 0),
-        "request {} must be rejected (over limit)",
-        limit
+        "request {limit} must be rejected (over limit)"
     );
 }
 

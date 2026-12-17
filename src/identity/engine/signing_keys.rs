@@ -39,7 +39,7 @@ impl EmbeddedIdentityEngine {
             .config
             .key_encryption_key
             .as_ref()
-            .map(|k| k.as_bytes());
+            .map(crate::storage::kek::StorageKek::as_bytes);
         let key_bytes = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)?;
 
         let signing_key = Arc::new(SigningKey::from_pkcs8(&key_bytes)?);
@@ -175,7 +175,7 @@ impl EmbeddedIdentityEngine {
             .config
             .key_encryption_key
             .as_ref()
-            .map(|k| k.as_bytes());
+            .map(crate::storage::kek::StorageKek::as_bytes);
         let mut out = Vec::new();
         if let Ok(entries) = self.storage.scan(&sys_realm, &scan_prefix, &scan_end) {
             for entry in entries {
@@ -321,7 +321,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
             .config
             .key_encryption_key
             .as_ref()
-            .map(|k| k.as_bytes());
+            .map(crate::storage::kek::StorageKek::as_bytes);
         let new_stored = crate::identity::key_encryption::wrap_key(&new_pkcs8, kek)?;
 
         let mut puts: Vec<(Vec<u8>, Vec<u8>)> =
@@ -434,7 +434,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
             .config
             .key_encryption_key
             .as_ref()
-            .map(|k| k.as_bytes());
+            .map(crate::storage::kek::StorageKek::as_bytes);
         let plaintext = Zeroizing::new(archived.pkcs8_bytes().to_vec());
         let stored = crate::identity::key_encryption::wrap_key(&plaintext, kek)?;
         let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;

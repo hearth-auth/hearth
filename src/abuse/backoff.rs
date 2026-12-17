@@ -186,8 +186,7 @@ impl AdaptiveBackoffStore {
         let next_offense = entries
             .map
             .get(key)
-            .map(|e| e.offense_count.saturating_add(1))
-            .unwrap_or(1);
+            .map_or(1, |e| e.offense_count.saturating_add(1));
 
         let idx = (next_offense as usize).saturating_sub(1);
         let idx = idx.min(self.config.durations.len() - 1);

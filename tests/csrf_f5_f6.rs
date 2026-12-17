@@ -172,7 +172,7 @@ async fn make_session_cookie_header(state: &WebState) -> String {
 
     let cookies = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), false);
     let session_pair = cookies.session_cookie.split(';').next().unwrap_or("");
-    format!("{}; {CSRF_COOKIE}={FIXED_CSRF}", session_pair)
+    format!("{session_pair}; {CSRF_COOKIE}={FIXED_CSRF}")
 }
 
 fn continue_target(resp: &axum::response::Response) -> Option<&str> {

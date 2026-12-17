@@ -52,7 +52,7 @@ pub(super) fn build_metadata_pills(
             used.insert(key);
         }
     }
-    for (k, v) in obj.iter() {
+    for (k, v) in obj {
         if pills.len() == LIMIT {
             break;
         }
@@ -633,7 +633,7 @@ fn audit_export_csv(
         let meta = e
             .metadata
             .as_ref()
-            .map_or_else(String::new, |m| m.to_string());
+            .map_or_else(String::new, ToString::to_string);
         csv_append_field(&mut csv, &meta);
         csv.push('\n');
     }

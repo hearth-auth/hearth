@@ -357,7 +357,7 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for WebhookForm {
     async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
         let bytes = <axum::body::Bytes as axum::extract::FromRequest<S>>::from_request(req, state)
             .await
-            .map_err(|e| e.into_response())?;
+            .map_err(axum::response::IntoResponse::into_response)?;
         Ok(Self::read(&bytes))
     }
 }

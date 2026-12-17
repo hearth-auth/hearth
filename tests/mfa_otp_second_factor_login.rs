@@ -267,8 +267,7 @@ async fn login_challenges_an_email_otp_factor_even_when_the_realm_does_not_requi
     assert_eq!(
         next_url(&resp),
         Some("/ui/mfa-otp-challenge"),
-        "the OTP challenge must run before the session is issued; status {:?}",
-        status
+        "the OTP challenge must run before the session is issued; status {status:?}"
     );
 }
 

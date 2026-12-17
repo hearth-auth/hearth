@@ -870,16 +870,15 @@ fn parse_required_actions(
 ) -> Result<Vec<crate::identity::RequiredAction>, Response> {
     let mut out = Vec::with_capacity(arr.len());
     for v in arr {
-        match serde_json::from_value::<crate::identity::RequiredAction>(v.clone()) {
-            Ok(a) => out.push(a),
-            Err(_) => {
-                let s = v.as_str().unwrap_or("(non-string)");
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error": format!("unknown action type: {s}")})),
-                )
-                    .into_response());
-            }
+        if let Ok(a) = serde_json::from_value::<crate::identity::RequiredAction>(v.clone()) {
+            out.push(a);
+        } else {
+            let s = v.as_str().unwrap_or("(non-string)");
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": format!("unknown action type: {s}")})),
+            )
+                .into_response());
         }
     }
     Ok(out)

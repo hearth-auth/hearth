@@ -306,8 +306,7 @@ async fn authorize_succeeds_without_user_id_in_body_when_bearer_present() {
     assert!(
         json.get("code")
             .and_then(|v| v.as_str())
-            .map(|s| !s.is_empty())
-            .unwrap_or(false),
+            .is_some_and(|s| !s.is_empty()),
         "response must contain a non-empty authorization code; got: {json}"
     );
 }

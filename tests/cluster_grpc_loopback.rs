@@ -192,7 +192,7 @@ impl TestCluster {
     fn pos_of(&self, node_id: u64) -> usize {
         self.engines
             .iter()
-            .position(|e| e.raft_metrics().map(|m| m.id == node_id).unwrap_or(false))
+            .position(|e| e.raft_metrics().is_some_and(|m| m.id == node_id))
             .expect("node id present in cluster")
     }
 
@@ -250,7 +250,7 @@ impl TestCluster {
     fn engine_for(&self, node_id: u64) -> &Arc<ClusterEngine> {
         self.engines
             .iter()
-            .find(|e| e.raft_metrics().map(|m| m.id == node_id).unwrap_or(false))
+            .find(|e| e.raft_metrics().is_some_and(|m| m.id == node_id))
             .expect("engine present for node id")
     }
 

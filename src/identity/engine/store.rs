@@ -35,7 +35,7 @@ impl EmbeddedIdentityEngine {
             .config
             .key_encryption_key
             .as_ref()
-            .map(|k| k.as_bytes());
+            .map(crate::storage::kek::StorageKek::as_bytes);
         let signing_key = Arc::new(Self::load_or_persist_global_signing_key(&storage, kek)?);
         let engine = Self::assemble(
             storage,

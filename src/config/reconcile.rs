@@ -932,23 +932,19 @@ fn duration_secs(raw: Option<&str>) -> Option<u64> {
 pub fn config_refresh_ttl_secs(config: &Config) -> u64 {
     let global = duration_secs(config.token.refresh_token_ttl.as_deref())
         .unwrap_or(DEFAULT_REFRESH_TOKEN_TTL_SECS);
-    config
-        .realms
-        .as_ref()
-        .map(|realms| {
-            realms
-                .values()
-                .filter_map(|r| {
-                    duration_secs(
-                        r.auth
-                            .as_ref()
-                            .and_then(|a| a.token.as_ref())
-                            .and_then(|t| t.refresh_token_ttl.as_deref()),
-                    )
-                })
-                .fold(global, u64::max)
-        })
-        .unwrap_or(global)
+    config.realms.as_ref().map_or(global, |realms| {
+        realms
+            .values()
+            .filter_map(|r| {
+                duration_secs(
+                    r.auth
+                        .as_ref()
+                        .and_then(|a| a.token.as_ref())
+                        .and_then(|t| t.refresh_token_ttl.as_deref()),
+                )
+            })
+            .fold(global, u64::max)
+    })
 }
 
 #[must_use]
@@ -1016,15 +1012,14 @@ fn apply_signing_key_rotation(
 }
 
 fn apply_org_changes(config: &Config, engine: &dyn IdentityEngine, realm_name: &str) {
-    let realm_yaml = match config.realms.as_ref().and_then(|r| r.get(realm_name)) {
-        Some(y) => y,
-        None => {
-            trace!(
-                realm = realm_name,
-                "apply_diff: org change for realm not in config; skipping"
-            );
-            return;
-        }
+    let realm_yaml = if let Some(y) = config.realms.as_ref().and_then(|r| r.get(realm_name)) {
+        y
+    } else {
+        trace!(
+            realm = realm_name,
+            "apply_diff: org change for realm not in config; skipping"
+        );
+        return;
     };
     let realm = match engine.get_realm_by_name(realm_name) {
         Ok(Some(r)) => r,
@@ -1053,25 +1048,23 @@ fn apply_app_changes(
     engine: &dyn IdentityEngine,
     realm_name: &str,
 ) -> Result<(), IdentityError> {
-    let realm_yaml = match config.realms.as_ref().and_then(|r| r.get(realm_name)) {
-        Some(y) => y,
-        None => {
-            trace!(
-                realm = realm_name,
-                "apply_diff: app change for realm not in config; skipping"
-            );
-            return Ok(());
-        }
+    let realm_yaml = if let Some(y) = config.realms.as_ref().and_then(|r| r.get(realm_name)) {
+        y
+    } else {
+        trace!(
+            realm = realm_name,
+            "apply_diff: app change for realm not in config; skipping"
+        );
+        return Ok(());
     };
-    let realm = match engine.get_realm_by_name(realm_name)? {
-        Some(r) => r,
-        None => {
-            trace!(
-                realm = realm_name,
-                "apply_diff: realm not yet in storage; reconcile_realms will handle"
-            );
-            return Ok(());
-        }
+    let realm = if let Some(r) = engine.get_realm_by_name(realm_name)? {
+        r
+    } else {
+        trace!(
+            realm = realm_name,
+            "apply_diff: realm not yet in storage; reconcile_realms will handle"
+        );
+        return Ok(());
     };
     let apps = realm_yaml
         .applications
@@ -1090,15 +1083,14 @@ fn apply_rbac_changes(
     rbac: &dyn RbacEngine,
     realm_name: &str,
 ) {
-    let realm_yaml = match config.realms.as_ref().and_then(|r| r.get(realm_name)) {
-        Some(y) => y,
-        None => {
-            trace!(
-                realm = realm_name,
-                "apply_diff: RBAC change for realm not in config; skipping"
-            );
-            return;
-        }
+    let realm_yaml = if let Some(y) = config.realms.as_ref().and_then(|r| r.get(realm_name)) {
+        y
+    } else {
+        trace!(
+            realm = realm_name,
+            "apply_diff: RBAC change for realm not in config; skipping"
+        );
+        return;
     };
     let realm = match engine.get_realm_by_name(realm_name) {
         Ok(Some(r)) => r,
@@ -1214,25 +1206,23 @@ fn orphan_record(
 ) -> Option<OrphanRecord> {
     let user_count: u64 = engine
         .list_users(realm.id(), &crate::core::PageRequest::new(0, 1))
-        .map(|p| p.total)
-        .unwrap_or(0);
+        .map_or(0, |p| p.total);
     if user_count == 0 {
         return None;
     }
 
     let org_count: u64 = engine
         .list_organizations(realm.id(), &crate::core::PageRequest::new(0, 1))
-        .map(|p| p.total)
-        .unwrap_or(0);
+        .map_or(0, |p| p.total);
 
-    let detected_at = existing
-        .get(&slug)
-        .map(|r| r.detected_at.clone())
-        .unwrap_or_else(|| {
+    let detected_at = existing.get(&slug).map_or_else(
+        || {
             crate::config::diff::format_unix_secs_as_rfc3339(
                 u64::try_from(now.as_secs()).unwrap_or_default(),
             )
-        });
+        },
+        |r| r.detected_at.clone(),
+    );
 
     Some(OrphanRecord {
         realm_slug: slug,

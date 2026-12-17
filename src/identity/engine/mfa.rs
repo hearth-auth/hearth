@@ -165,49 +165,47 @@ impl EmbeddedIdentityEngine {
             .config
             .key_encryption_key
             .as_ref()
-            .map(|k| k.as_bytes());
+            .map(crate::storage::kek::StorageKek::as_bytes);
         let storage_key = keys::mfa_dek_key();
 
-        let key_bytes: [u8; 32] = match self
+        let key_bytes: [u8; 32] = if let Some(raw) = self
             .storage
             .get(realm_id, &storage_key)
             .map_err(Self::storage_err)?
         {
-            Some(raw) => {
-                let plaintext = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)
-                    .map_err(|e| IdentityError::SigningError {
+            let plaintext =
+                crate::identity::key_encryption::unwrap_key_strict(&raw, kek).map_err(|e| {
+                    IdentityError::SigningError {
                         reason: format!("MFA DEK unwrap failed: {e}"),
-                    })?;
-                if plaintext.len() != 32 {
-                    return Err(IdentityError::SigningError {
-                        reason: format!(
-                            "MFA DEK has wrong length: {} bytes (expected 32)",
-                            plaintext.len()
-                        ),
-                    });
+                    }
+                })?;
+            if plaintext.len() != 32 {
+                return Err(IdentityError::SigningError {
+                    reason: format!(
+                        "MFA DEK has wrong length: {} bytes (expected 32)",
+                        plaintext.len()
+                    ),
+                });
+            }
+            let mut arr = [0u8; 32];
+            arr.copy_from_slice(&plaintext);
+            arr
+        } else {
+            let rng = ring::rand::SystemRandom::new();
+            let mut key = [0u8; 32];
+            rng.fill(&mut key)
+                .map_err(|_| IdentityError::SigningError {
+                    reason: "MFA DEK generation failed".into(),
+                })?;
+            let wrapped = crate::identity::key_encryption::wrap_key(&key, kek).map_err(|e| {
+                IdentityError::SigningError {
+                    reason: format!("MFA DEK wrap failed: {e}"),
                 }
-                let mut arr = [0u8; 32];
-                arr.copy_from_slice(&plaintext);
-                arr
-            }
-            None => {
-                let rng = ring::rand::SystemRandom::new();
-                let mut key = [0u8; 32];
-                rng.fill(&mut key)
-                    .map_err(|_| IdentityError::SigningError {
-                        reason: "MFA DEK generation failed".into(),
-                    })?;
-                let wrapped =
-                    crate::identity::key_encryption::wrap_key(&key, kek).map_err(|e| {
-                        IdentityError::SigningError {
-                            reason: format!("MFA DEK wrap failed: {e}"),
-                        }
-                    })?;
-                self.storage
-                    .put(realm_id, &storage_key, &wrapped)
-                    .map_err(Self::storage_err)?;
-                key
-            }
+            })?;
+            self.storage
+                .put(realm_id, &storage_key, &wrapped)
+                .map_err(Self::storage_err)?;
+            key
         };
 
         let mut cache = self.mfa_dek_cache.lock().expect("mfa_dek_cache poisoned");
@@ -228,17 +226,16 @@ impl EmbeddedIdentityEngine {
         match bytes {
             Some(b) => {
                 let dek = self.get_or_create_realm_mfa_dek(realm_id)?;
-                match totp::deserialize_mfa_state(&b, &dek) {
-                    Ok(state) => Ok(Some(state)),
-                    Err(_) => {
-                        let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
-                        let legacy_dek =
-                            Zeroizing::new(totp::derive_totp_dek(signing_key.pkcs8_bytes())?);
-                        let state = totp::deserialize_mfa_state(&b, &legacy_dek)?;
-                        drop(legacy_dek);
-                        self.save_mfa_state(realm_id, user_id, &state)?;
-                        Ok(Some(state))
-                    }
+                if let Ok(state) = totp::deserialize_mfa_state(&b, &dek) {
+                    Ok(Some(state))
+                } else {
+                    let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
+                    let legacy_dek =
+                        Zeroizing::new(totp::derive_totp_dek(signing_key.pkcs8_bytes())?);
+                    let state = totp::deserialize_mfa_state(&b, &legacy_dek)?;
+                    drop(legacy_dek);
+                    self.save_mfa_state(realm_id, user_id, &state)?;
+                    Ok(Some(state))
                 }
             }
             None => Ok(None),
@@ -494,29 +491,26 @@ impl MfaEngine for EmbeddedIdentityEngine {
             },
             None => None,
         };
-        match idx {
-            Some(i) => {
-                state.recovery_code_hashes[i] = None;
-                self.save_mfa_state(realm_id, user_id, &state)?;
-                self.clear_mfa_attempts(realm_id, user_id);
-                self.release_mfa_guesses(realm_id, user_id);
-                self.record_audit(
-                    realm_id,
-                    Some(&AuditContext {
-                        actor: Actor::User(user_id.clone()),
-                        metadata: None,
-                    }),
-                    AuditAction::CredentialVerified,
-                    "credential",
-                    &user_id.as_uuid().to_string(),
-                )?;
-                Ok(())
-            }
-            None => {
-                self.record_mfa_failed_attempt(realm_id, user_id);
-                self.emit_mfa_failed_audit(realm_id, user_id, "recovery_code");
-                Err(IdentityError::InvalidMfaCode)
-            }
+        if let Some(i) = idx {
+            state.recovery_code_hashes[i] = None;
+            self.save_mfa_state(realm_id, user_id, &state)?;
+            self.clear_mfa_attempts(realm_id, user_id);
+            self.release_mfa_guesses(realm_id, user_id);
+            self.record_audit(
+                realm_id,
+                Some(&AuditContext {
+                    actor: Actor::User(user_id.clone()),
+                    metadata: None,
+                }),
+                AuditAction::CredentialVerified,
+                "credential",
+                &user_id.as_uuid().to_string(),
+            )?;
+            Ok(())
+        } else {
+            self.record_mfa_failed_attempt(realm_id, user_id);
+            self.emit_mfa_failed_audit(realm_id, user_id, "recovery_code");
+            Err(IdentityError::InvalidMfaCode)
         }
     }
 

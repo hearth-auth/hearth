@@ -207,7 +207,7 @@ async fn remove_removes_action_from_user() {
     assert_eq!(resp.status(), StatusCode::OK);
     let body = body_json(resp).await;
     let actions = body["required_actions"].as_array();
-    let is_empty = actions.map_or(true, |v| v.is_empty());
+    let is_empty = actions.is_none_or(Vec::is_empty);
     assert!(
         is_empty,
         "required_actions must be empty after remove; got {body:?}"
@@ -282,8 +282,7 @@ async fn unknown_action_type_returns_400() {
     assert!(
         body["error"]
             .as_str()
-            .map(|s| s.contains("UNKNOWN_ACTION"))
-            .unwrap_or(false),
+            .is_some_and(|s| s.contains("UNKNOWN_ACTION")),
         "error message must mention the bad value; got {body:?}"
     );
 }

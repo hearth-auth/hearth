@@ -121,7 +121,7 @@ pub(crate) async fn admin_cluster_status(
             let is_healthy = metrics
                 .replication
                 .as_ref()
-                .map_or(false, |r| r.contains_key(id));
+                .is_some_and(|r| r.contains_key(id));
             serde_json::json!({
                 "id": id,
                 "addr": node.addr,

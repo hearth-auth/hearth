@@ -49,15 +49,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cores = thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get);
     println!("HEA-1875 · C7 — Saturation-throughput benches (VISION §7.2)\n");
     println!(
-        "host: {} logical cores | measure window = {:?}/cell | users = {USERS}, \
-         warm sessions = {SESSIONS}, miss sessions = {MISS_SESSIONS}",
-        cores, MEASURE
+        "host: {cores} logical cores | measure window = {MEASURE:?}/cell | users = {USERS}, \
+         warm sessions = {SESSIONS}, miss sessions = {MISS_SESSIONS}"
     );
     println!("in-process engine drive — no HTTP / axum / tokio / load generator in the loop\n");
-    println!("read ladder:  {:?} threads  (CPU-bound ops)", THREADS);
+    println!("read ladder:  {THREADS:?} threads  (CPU-bound ops)");
     println!(
-        "write ladder: {:?} threads  (I/O-bound, blocked-on-fsync oversubscription)\n",
-        WRITE_THREADS
+        "write ladder: {WRITE_THREADS:?} threads  (I/O-bound, blocked-on-fsync oversubscription)\n"
     );
 
     let fixture = Fixture::build()?;
@@ -915,10 +913,7 @@ fn print_summary(results: &[OpResult], wr: &WriteResult) {
         thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get),
         THREADS
     );
-    println!(
-        "Write op: I/O-bound (WAL fsync), measured on write ladder {:?}.",
-        WRITE_THREADS
-    );
+    println!("Write op: I/O-bound (WAL fsync), measured on write ladder {WRITE_THREADS:?}.");
     println!(
         "Engine-cost floor only. The HTTP/axum/tokio delta on top is NOT-MEASURABLE in this\n\
          environment (HEA-1871 C3 / HEA-1876 C8: the generator, not the server, is the ceiling).\n\

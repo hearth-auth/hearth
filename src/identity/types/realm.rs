@@ -99,8 +99,7 @@ impl AttributeDefinition {
         attrs
             .iter()
             .find(|(k, _)| k == &self.key)
-            .map(|(_, v)| v.as_str())
-            .unwrap_or("")
+            .map_or("", |(_, v)| v.as_str())
     }
 
     pub fn description_str(&self) -> Option<&str> {
@@ -225,7 +224,7 @@ impl PreTokenWebhookConfig {
         if !self.url.starts_with("https://") {
             return Err("pre_token_webhook.url must use the https:// scheme".to_string());
         }
-        if self.hmac_secret.as_deref().map_or(true, str::is_empty) {
+        if self.hmac_secret.as_deref().is_none_or(str::is_empty) {
             return Err(
                 "pre_token_webhook.hmac_secret is required: an unsigned webhook endpoint \
                  allows any caller reachable from the webhook URL to inject arbitrary JWT \

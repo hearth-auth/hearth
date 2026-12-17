@@ -95,7 +95,7 @@ impl Audience {
     pub(crate) fn base(&self) -> &str {
         match self {
             Self::Single(a) => a,
-            Self::Multi(list) => list.first().map(String::as_str).unwrap_or(""),
+            Self::Multi(list) => list.first().map_or("", String::as_str),
         }
     }
 }

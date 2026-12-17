@@ -28,19 +28,20 @@ impl LoggingEmailSender {
 impl EmailSender for LoggingEmailSender {
     fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
         reject_crlf("recipient", &message.to)?;
-        match self.loggable_body(message) {
-            Some(body) => tracing::warn!(
+        if let Some(body) = self.loggable_body(message) {
+            tracing::warn!(
                 recipient = %message.to,
                 subject = %message.subject,
                 body = %body,
                 "email.send (log transport, dev): message logged instead of delivered"
-            ),
-            None => tracing::warn!(
+            );
+        } else {
+            tracing::warn!(
                 recipient = %super::mask_email_address(&message.to),
                 "email.send (log transport): message not delivered and its body \
                  (which carries recovery links) is suppressed from the log — configure a \
                  real email.transport to deliver recovery mail"
-            ),
+            );
         }
         Ok(())
     }

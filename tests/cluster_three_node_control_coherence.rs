@@ -74,7 +74,7 @@ struct Node {
 
 impl Node {
     fn id(&self) -> u64 {
-        self.cluster.raft_metrics().map(|m| m.id).unwrap_or(0)
+        self.cluster.raft_metrics().map_or(0, |m| m.id)
     }
 }
 

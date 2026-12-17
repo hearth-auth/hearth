@@ -92,7 +92,7 @@ impl ShardedResolutionCache {
             }
             next
         });
-        for shard in self.entries.iter() {
+        for shard in &self.entries {
             shard.rcu(|_| HashMap::new());
         }
     }
@@ -207,7 +207,7 @@ mod tests {
             let u = UserId::generate();
             cache.insert(key(&realm, &u), 0, resolved_with("x.read"));
         }
-        for shard in cache.entries.iter() {
+        for shard in &cache.entries {
             assert!(
                 shard.load().len() <= cap,
                 "shard exceeded its per-shard cap"

@@ -146,7 +146,7 @@ mod tests {
             limiter.admit(&realm, &orphan("p.new"), later),
             "expired keys are evicted"
         );
-        let len = limiter.last_written.lock().map(|m| m.len()).unwrap_or(0);
+        let len = limiter.last_written.lock().map_or(0, |m| m.len());
         assert_eq!(len, 1);
     }
 }

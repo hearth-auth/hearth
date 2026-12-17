@@ -45,7 +45,7 @@ impl EmbeddedIdentityEngine {
 
         let permissions: Vec<String> = {
             let actor_perm_set: std::collections::HashSet<&str> =
-                actor_permissions_owned.iter().map(|s| s.as_str()).collect();
+                actor_permissions_owned.iter().map(String::as_str).collect();
             subject_claims
                 .permissions
                 .iter()

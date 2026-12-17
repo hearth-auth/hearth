@@ -164,7 +164,7 @@ fn extract_ip(metadata: Option<&serde_json::Value>) -> Option<String> {
         .as_object()?
         .get("ip")?
         .as_str()
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
 }
 
 fn security_action_label(action: &AuditAction) -> String {

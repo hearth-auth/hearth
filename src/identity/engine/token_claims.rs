@@ -253,12 +253,10 @@ impl EmbeddedIdentityEngine {
             let cfg = realm.config();
             let access = cfg
                 .access_token_ttl_micros
-                .map(|m| m / 1_000_000)
-                .unwrap_or(self.config.token.access_token_ttl_secs);
+                .map_or(self.config.token.access_token_ttl_secs, |m| m / 1_000_000);
             let refresh = cfg
                 .refresh_token_ttl_micros
-                .map(|m| m / 1_000_000)
-                .unwrap_or(self.config.token.refresh_token_ttl_secs);
+                .map_or(self.config.token.refresh_token_ttl_secs, |m| m / 1_000_000);
             return (access, refresh);
         }
         (

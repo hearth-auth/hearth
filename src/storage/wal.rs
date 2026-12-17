@@ -334,7 +334,10 @@ impl Drop for LeaderGuard<'_> {
             return;
         }
         let (highest_issued, first_queued) = {
-            let mut gs = self.group.lock().unwrap_or_else(|e| e.into_inner());
+            let mut gs = self
+                .group
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             gs.leader_active = false;
             let first_queued = gs.pending.front().map(|slot| slot.ticket);
             gs.pending.clear();
@@ -345,7 +348,9 @@ impl Drop for LeaderGuard<'_> {
 
         let (lock, cv) = self.signal;
         {
-            let mut sig = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut sig = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(from) = failed_from {
                 if sig.failed_from.is_none() {
                     sig.failed_from = Some((
@@ -1201,13 +1206,15 @@ impl Wal {
             self.engage_fence("group_commit_write_fault");
         }
 
-        let err_msg = commit_result.as_ref().err().map(|e| e.to_string());
+        let err_msg = commit_result.as_ref().err().map(ToString::to_string);
         let t_signal = Instant::now();
 
         if let Some(last) = batch.last() {
             let (lock, cv) = &self.commit_signal;
             {
-                let mut sig = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut sig = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(msg) = err_msg {
                     if sig.failed_from.is_none() {
                         sig.failed_from = Some((batch[0].ticket, msg));
@@ -1356,11 +1363,7 @@ impl Wal {
 
 impl std::fmt::Debug for Wal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let record_counter = self
-            .rotation
-            .try_lock()
-            .map(|r| r.record_counter)
-            .unwrap_or(0);
+        let record_counter = self.rotation.try_lock().map_or(0, |r| r.record_counter);
         f.debug_struct("Wal")
             .field("path", &self.path)
             .field("config", &self.config)

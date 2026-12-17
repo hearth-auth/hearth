@@ -217,13 +217,13 @@ async fn login_form_impl(
     tmpl.federation_buttons = federation_buttons_for(&state, realm.id(), &action_prefix).await;
 
     let secure = state.is_secure_request(&headers);
-    let (csrf_value, fresh_cookie) = match super::auth::csrf_cookie_value_from_headers(&headers) {
-        Some(existing) => (existing.to_string(), None),
-        None => {
+    let (csrf_value, fresh_cookie) =
+        if let Some(existing) = super::auth::csrf_cookie_value_from_headers(&headers) {
+            (existing.to_string(), None)
+        } else {
             let (val, cookie) = super::auth::fresh_csrf_cookie(secure);
             (val, Some(cookie))
-        }
-    };
+        };
     tmpl.csrf = Some(csrf_value);
 
     let provider = state.abuse_guards.captcha_provider().filter(|_| {
@@ -867,16 +867,13 @@ fn render_totp_step(
     tmpl.realm_theme_url.clone_from(&render_ctx.realm_theme);
     tmpl.inline_theme_css
         .clone_from(&render_ctx.inline_theme_css);
-    let fresh_csrf = match super::auth::csrf_cookie_value_from_headers(headers) {
-        Some(existing) => {
-            tmpl.csrf = Some(existing.to_string());
-            None
-        }
-        None => {
-            let (value, csrf_cookie) = super::auth::fresh_csrf_cookie(secure);
-            tmpl.csrf = Some(value);
-            Some(csrf_cookie)
-        }
+    let fresh_csrf = if let Some(existing) = super::auth::csrf_cookie_value_from_headers(headers) {
+        tmpl.csrf = Some(existing.to_string());
+        None
+    } else {
+        let (value, csrf_cookie) = super::auth::fresh_csrf_cookie(secure);
+        tmpl.csrf = Some(value);
+        Some(csrf_cookie)
     };
     let mut response = render(&tmpl);
     append_cookie(&mut response, &cookie);

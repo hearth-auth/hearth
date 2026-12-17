@@ -844,7 +844,7 @@ fn email_transport_name(state: &WebState) -> String {
     state
         .config
         .as_ref()
-        .map(|c| match c.email.transport {
+        .map_or("log", |c| match c.email.transport {
             crate::config::EmailTransport::Log => "log",
             crate::config::EmailTransport::Smtp => "smtp",
             crate::config::EmailTransport::Sendgrid => "sendgrid",
@@ -853,7 +853,6 @@ fn email_transport_name(state: &WebState) -> String {
             crate::config::EmailTransport::Mailtrap => "mailtrap",
             crate::config::EmailTransport::Mailcatcher => "mailcatcher",
         })
-        .unwrap_or("log")
         .to_string()
 }
 

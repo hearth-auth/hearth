@@ -434,8 +434,7 @@ pub async fn admin_group_detail(
                 .get_role(target.id(), &ra.role_id)
                 .ok()
                 .flatten()
-                .map(|r| r.name)
-                .unwrap_or_else(|| "<unknown role>".to_string());
+                .map_or_else(|| "<unknown role>".to_string(), |r| r.name);
             let scope_label = match &ra.scope {
                 RbacScope::Realm => "Realm".to_string(),
                 RbacScope::Org { org_id } => state
@@ -444,8 +443,10 @@ pub async fn admin_group_detail(
                     .await
                     .ok()
                     .flatten()
-                    .map(|o| format!("Org: {}", o.slug()))
-                    .unwrap_or_else(|| format!("Org: {}", org_id.as_uuid())),
+                    .map_or_else(
+                        || format!("Org: {}", org_id.as_uuid()),
+                        |o| format!("Org: {}", o.slug()),
+                    ),
             };
             GroupRoleAssignmentView {
                 assignment_id: ra.id.as_uuid().to_string(),

@@ -435,7 +435,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
             .config
             .key_encryption_key
             .as_ref()
-            .map(|k| k.as_bytes());
+            .map(crate::storage::kek::StorageKek::as_bytes);
         let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
         let mut out = Vec::new();
         for entry in entries {
@@ -489,7 +489,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
             .config
             .key_encryption_key
             .as_ref()
-            .map(|k| k.as_bytes());
+            .map(crate::storage::kek::StorageKek::as_bytes);
         let body = crate::identity::key_encryption::wrap_key(&key.pkcs8, kek)?;
         self.storage
             .put(&sys_realm, &storage_key, &body)

@@ -99,8 +99,7 @@ fn primary_email(u: &ScimUser) -> String {
         .iter()
         .find(|e| e.primary.unwrap_or(false))
         .or_else(|| u.emails.first())
-        .map(|e| e.value.clone())
-        .unwrap_or_else(|| u.user_name.clone())
+        .map_or_else(|| u.user_name.clone(), |e| e.value.clone())
 }
 
 fn require_name(u: &ScimUser) -> Result<(String, String), ScimError> {

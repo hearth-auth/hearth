@@ -50,7 +50,7 @@ fn make_metrics(log_idx: Option<u64>, applied_idx: Option<u64>) -> RaftMetrics<u
         current_term: 1,
         vote: Vote::new(1, 1),
         last_log_index: log_idx,
-        last_applied: applied_idx.and_then(|i| make_log_id(i)),
+        last_applied: applied_idx.and_then(make_log_id),
         snapshot: None,
         purged: None,
         state: ServerState::Follower,

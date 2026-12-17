@@ -236,8 +236,7 @@ fn rate_limit_config(rate_limiting: Option<&GlobalRateLimitYaml>) -> RateLimitCo
         lockout_duration_micros: rl
             .and_then(|r| r.login_per_account.as_ref())
             .and_then(|a| a.lockout_seconds)
-            .map(|s| s as i64 * 1_000_000)
-            .unwrap_or(defaults.lockout_duration_micros),
+            .map_or(defaults.lockout_duration_micros, |s| s as i64 * 1_000_000),
         ip_max_attempts: rl
             .and_then(|r| r.login_per_ip.as_ref())
             .and_then(|i| i.max_attempts)
@@ -245,8 +244,7 @@ fn rate_limit_config(rate_limiting: Option<&GlobalRateLimitYaml>) -> RateLimitCo
         ip_window_micros: rl
             .and_then(|r| r.login_per_ip.as_ref())
             .and_then(|i| i.window_seconds)
-            .map(|s| s as i64 * 1_000_000)
-            .unwrap_or(defaults.ip_window_micros),
+            .map_or(defaults.ip_window_micros, |s| s as i64 * 1_000_000),
     }
 }
 

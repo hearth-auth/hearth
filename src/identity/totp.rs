@@ -409,42 +409,37 @@ pub(crate) fn deserialize_mfa_state(
     bytes: &[u8],
     dek: &[u8; 32],
 ) -> Result<StoredMfaState, IdentityError> {
-    match serde_json::from_slice::<StoredMfaOnDisk>(bytes) {
-        Ok(on_disk) => {
-            let secret_bytes = decrypt_totp_field(&on_disk.secret_enc, dek)?;
-            let secret_base32 =
-                String::from_utf8(secret_bytes).map_err(|_| IdentityError::Serialization {
-                    reason: "TOTP secret UTF-8 decode failed".to_string(),
-                })?;
+    if let Ok(on_disk) = serde_json::from_slice::<StoredMfaOnDisk>(bytes) {
+        let secret_bytes = decrypt_totp_field(&on_disk.secret_enc, dek)?;
+        let secret_base32 =
+            String::from_utf8(secret_bytes).map_err(|_| IdentityError::Serialization {
+                reason: "TOTP secret UTF-8 decode failed".to_string(),
+            })?;
 
-            let pending_recovery_codes = on_disk
-                .pending_codes_enc
-                .as_ref()
-                .map(|enc| -> Result<Vec<String>, IdentityError> {
-                    let json_bytes = decrypt_totp_field(enc, dek)?;
-                    serde_json::from_slice(&json_bytes).map_err(|e| IdentityError::Serialization {
-                        reason: e.to_string(),
-                    })
-                })
-                .transpose()?;
-
-            Ok(StoredMfaState {
-                secret_base32,
-                enabled: on_disk.enabled,
-                recovery_code_hashes: on_disk.recovery_code_hashes,
-                last_used_step: on_disk.last_used_step,
-                enabled_at: on_disk.enabled_at,
-                pending_recovery_codes,
-            })
-        }
-        Err(_) => {
-            tracing::warn!("loaded legacy plaintext MFA state — will be re-encrypted on next save");
-            serde_json::from_slice::<StoredMfaState>(bytes).map_err(|e| {
-                IdentityError::Serialization {
+        let pending_recovery_codes = on_disk
+            .pending_codes_enc
+            .as_ref()
+            .map(|enc| -> Result<Vec<String>, IdentityError> {
+                let json_bytes = decrypt_totp_field(enc, dek)?;
+                serde_json::from_slice(&json_bytes).map_err(|e| IdentityError::Serialization {
                     reason: e.to_string(),
-                }
+                })
             })
-        }
+            .transpose()?;
+
+        Ok(StoredMfaState {
+            secret_base32,
+            enabled: on_disk.enabled,
+            recovery_code_hashes: on_disk.recovery_code_hashes,
+            last_used_step: on_disk.last_used_step,
+            enabled_at: on_disk.enabled_at,
+            pending_recovery_codes,
+        })
+    } else {
+        tracing::warn!("loaded legacy plaintext MFA state — will be re-encrypted on next save");
+        serde_json::from_slice::<StoredMfaState>(bytes).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })
     }
 }
 

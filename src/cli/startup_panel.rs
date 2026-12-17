@@ -137,21 +137,18 @@ pub(crate) fn collect_storage_stats(data_dir: &std::path::Path) -> (Option<u64>,
     let wal_size = std::fs::metadata(data_dir.join("hearth.wal"))
         .ok()
         .map(|m| m.len());
-    let (sst_count, total_bytes) = std::fs::read_dir(data_dir)
-        .ok()
-        .map(|entries| {
-            entries
-                .filter_map(|e| e.ok())
-                .filter_map(|e| {
-                    let path = e.path();
-                    let size = e.metadata().ok().map(|m| m.len()).unwrap_or(0);
-                    Some((path.extension()?.to_str()? == "sst", size))
-                })
-                .fold((0usize, 0u64), |(ssts, total), (is_sst, size)| {
-                    (ssts + usize::from(is_sst), total + size)
-                })
-        })
-        .unwrap_or((0, 0));
+    let (sst_count, total_bytes) = std::fs::read_dir(data_dir).ok().map_or((0, 0), |entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|e| {
+                let path = e.path();
+                let size = e.metadata().ok().map_or(0, |m| m.len());
+                Some((path.extension()?.to_str()? == "sst", size))
+            })
+            .fold((0usize, 0u64), |(ssts, total), (is_sst, size)| {
+                (ssts + usize::from(is_sst), total + size)
+            })
+    });
     (wal_size, sst_count, total_bytes)
 }
 
@@ -211,8 +208,7 @@ pub(crate) fn log_verbose_startup_diagnostics(config: &Config, identity: &dyn Id
                     .realm_jwks(realm.id())
                     .ok()
                     .and_then(|jwks| jwks.keys.into_iter().next())
-                    .map(|k| k.kid)
-                    .unwrap_or_else(|| "(no key)".to_string());
+                    .map_or_else(|| "(no key)".to_string(), |k| k.kid);
                 debug!(
                     realm_name = %realm.name(),
                     realm_id = %realm.id().as_uuid(),

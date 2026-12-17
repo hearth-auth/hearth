@@ -598,9 +598,7 @@ async fn confirm_link_page_impl(
         ticket: ticket_rec.ticket.clone(),
         form_action,
         external_email: ticket_rec.identity.email.clone(),
-        idp_display_name: idp
-            .map(|c| c.display_name)
-            .unwrap_or_else(|| "external IdP".to_string()),
+        idp_display_name: idp.map_or_else(|| "external IdP".to_string(), |c| c.display_name),
         chrome: false,
         active: "login",
         narrow: true,
@@ -889,12 +887,11 @@ async fn await_email_verification(
     user: &crate::identity::User,
 ) -> Response {
     let clear_bind = format!("{FED_BIND_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0");
-    let realm = match state.identity.get_realm(realm_id).await {
-        Ok(Some(r)) => r,
-        Ok(None) | Err(_) => {
-            tracing::warn!("federation: realm lookup failed after JIT provisioning");
-            return handlers_common::server_error();
-        }
+    let realm = if let Ok(Some(r)) = state.identity.get_realm(realm_id).await {
+        r
+    } else {
+        tracing::warn!("federation: realm lookup failed after JIT provisioning");
+        return handlers_common::server_error();
     };
     let token = match state
         .identity

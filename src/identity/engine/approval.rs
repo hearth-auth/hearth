@@ -575,7 +575,7 @@ impl DelegationEngine for EmbeddedIdentityEngine {
             None,
             AuditAction::AgentToolInvocation,
             "tool",
-            &format!("{}.{}", token_tool, token_action),
+            &format!("{token_tool}.{token_action}"),
         )?;
 
         Ok(agent_id)

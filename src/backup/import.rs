@@ -1421,8 +1421,7 @@ fn trim_bytes(s: &[u8]) -> &[u8] {
     let end = s
         .iter()
         .rposition(|&b| !b.is_ascii_whitespace())
-        .map(|i| i + 1)
-        .unwrap_or(0);
+        .map_or(0, |i| i + 1);
     if start >= end {
         &[]
     } else {

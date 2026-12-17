@@ -208,8 +208,9 @@ impl EmbeddedIdentityEngine {
             .introspecting_client_id
             .as_ref()
             .and_then(|cid| self.get_client(realm_id, cid).ok().flatten())
-            .map(|c| c.access_token_authorization())
-            .unwrap_or(AccessTokenAuthorization::Embedded);
+            .map_or(AccessTokenAuthorization::Embedded, |c| {
+                c.access_token_authorization()
+            });
 
         let live = if authz_mode == AccessTokenAuthorization::Embedded {
             crate::identity::oidc::LiveTokenAuthority::default()

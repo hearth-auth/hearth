@@ -225,7 +225,7 @@ fn config_with_bind_and_proxies(bind: &str, proxies: &[&str]) -> Config {
         "server:\n  bind_address: {bind}\n  trusted_proxies: [{}]\n",
         proxies
             .iter()
-            .map(|p| format!("\"{}\"", p))
+            .map(|p| format!("\"{p}\""))
             .collect::<Vec<_>>()
             .join(", ")
     );

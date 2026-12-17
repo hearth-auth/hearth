@@ -52,8 +52,7 @@ async fn realm_end_session(
     let is_secure = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
-        .map(|v| v.eq_ignore_ascii_case("https"))
-        .unwrap_or(false);
+        .is_some_and(|v| v.eq_ignore_ascii_case("https"));
 
     let mut resp = end_session(State(state), h, Query(params))
         .await

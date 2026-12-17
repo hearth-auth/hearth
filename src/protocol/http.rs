@@ -217,8 +217,7 @@ async fn json_depth_guard(req: Request, next: Next) -> Response {
             .headers()
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .map(|ct| ct.starts_with("application/json"))
-            .unwrap_or(false);
+            .is_some_and(|ct| ct.starts_with("application/json"));
     let checked_in_handler = req
         .extensions()
         .get::<MatchedPath>()
@@ -325,8 +324,7 @@ async fn require_bearer_token(req: Request, next: Next) -> Response {
         .headers()
         .get("authorization")
         .and_then(|v| v.to_str().ok())
-        .map(|v| v.starts_with("Bearer "))
-        .unwrap_or(false);
+        .is_some_and(|v| v.starts_with("Bearer "));
     if !has_bearer {
         return (
             StatusCode::UNAUTHORIZED,
@@ -350,8 +348,7 @@ async fn http_rate_limit(
     let peer = req
         .extensions()
         .get::<ConnectInfo<std::net::SocketAddr>>()
-        .map(|ci| ci.0)
-        .unwrap_or(FALLBACK_PEER);
+        .map_or(FALLBACK_PEER, |ci| ci.0);
 
     let ip_str = crate::protocol::client_info::extract_client_ip(
         req.headers(),

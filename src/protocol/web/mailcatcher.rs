@@ -122,7 +122,10 @@ pub async fn inbox(headers: HeaderMap, State(state): State<Arc<MailcatcherState>
         return Redirect::to("/dev/mail/login").into_response();
     }
     let emails = {
-        let inbox = state.inbox.lock().unwrap_or_else(|e| e.into_inner());
+        let inbox = state
+            .inbox
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         inbox
             .iter()
             .rev()
@@ -146,7 +149,10 @@ pub async fn email_detail(
         return Redirect::to("/dev/mail/login").into_response();
     }
     let email = {
-        let inbox = state.inbox.lock().unwrap_or_else(|e| e.into_inner());
+        let inbox = state
+            .inbox
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         inbox
             .iter()
             .find(|e| e.id.to_string() == id)
@@ -174,7 +180,10 @@ pub async fn delete_email(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let deleted = {
-        let mut inbox = state.inbox.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inbox = state
+            .inbox
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = inbox.len();
         inbox.retain(|e| e.id.to_string() != id);
         inbox.len() < before
@@ -196,7 +205,7 @@ pub async fn clear_inbox(
     state
         .inbox
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clear();
     Redirect::to("/dev/mail").into_response()
 }

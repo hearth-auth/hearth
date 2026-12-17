@@ -192,7 +192,7 @@ impl EmbeddedIdentityEngine {
             "{}:{AUDIENCE_TOKEN_CUTOFF_PREFIX}{hex}",
             realm_id.as_uuid()
         ) {
-            Ok(()) => key.as_str().map_or(true, |k| {
+            Ok(()) => key.as_str().is_none_or(|k| {
                 self.revoked_jti_cache
                     .get(k)
                     .is_some_and(|cutoff| exp <= cutoff)

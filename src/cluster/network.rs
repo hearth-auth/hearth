@@ -558,14 +558,11 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
         let call = client.install_snapshot(self.local.request(self.target, GrpcIsr { payload }));
         let answer = if last_chunk {
             call.await
+        } else if let Ok(answer) = tokio::time::timeout(SNAPSHOT_CHUNK_TIMEOUT, call).await {
+            answer
         } else {
-            match tokio::time::timeout(SNAPSHOT_CHUNK_TIMEOUT, call).await {
-                Ok(answer) => answer,
-                Err(_) => {
-                    self.invalidate_channel();
-                    return Err(net_err_ise(TransportError::Timeout(SNAPSHOT_CHUNK_TIMEOUT)));
-                }
-            }
+            self.invalidate_channel();
+            return Err(net_err_ise(TransportError::Timeout(SNAPSHOT_CHUNK_TIMEOUT)));
         };
         let resp = answer.map_err(|e| {
             self.invalidate_channel();

@@ -57,8 +57,7 @@ fn new_wal_file_has_hwal_version_header() {
     assert_eq!(
         data.len(),
         V1_RECORD_OFFSET as usize,
-        "new empty WAL should be exactly {} bytes",
-        V1_RECORD_OFFSET
+        "new empty WAL should be exactly {V1_RECORD_OFFSET} bytes"
     );
 }
 

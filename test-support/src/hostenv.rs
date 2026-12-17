@@ -88,14 +88,12 @@ impl HostProfile {
         let governor = read_opt("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor");
         let boost = read_opt("/sys/devices/system/cpu/cpufreq/boost").map(|s| s == "1");
         let isolated_cpus = read_opt("/sys/devices/system/cpu/isolated").unwrap_or_default();
-        let has_battery = std::fs::read_dir("/sys/class/power_supply")
-            .map(|d| {
-                d.flatten().any(|e| {
-                    read_opt(&format!("{}/type", e.path().display()))
-                        .is_some_and(|t| t.eq_ignore_ascii_case("Battery"))
-                })
+        let has_battery = std::fs::read_dir("/sys/class/power_supply").is_ok_and(|d| {
+            d.flatten().any(|e| {
+                read_opt(&format!("{}/type", e.path().display()))
+                    .is_some_and(|t| t.eq_ignore_ascii_case("Battery"))
             })
-            .unwrap_or(false);
+        });
 
         Self {
             cpu_model,

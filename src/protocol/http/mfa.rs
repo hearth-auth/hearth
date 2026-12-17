@@ -488,12 +488,7 @@ async fn webauthn_auth_complete(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    let uh_vec = match body
-        .user_handle
-        .as_deref()
-        .map(|s| b64_decode(s))
-        .transpose()
-    {
+    let uh_vec = match body.user_handle.as_deref().map(b64_decode).transpose() {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };

@@ -489,8 +489,7 @@ async fn snapshot_roundtrip_identical_keyspace() {
         assert_eq!(
             got.as_deref(),
             Some(*v),
-            "key {:?} mismatch after snapshot install",
-            k
+            "key {k:?} mismatch after snapshot install"
         );
     }
 }

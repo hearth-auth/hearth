@@ -148,7 +148,12 @@ pub(super) fn effective_permission_names(
     state
         .rbac
         .resolve_permissions(uid, realm_id, None, None)
-        .map(|r| r.permissions.into_iter().map(|p| p.into_string()).collect())
+        .map(|r| {
+            r.permissions
+                .into_iter()
+                .map(crate::rbac::Permission::into_string)
+                .collect()
+        })
         .unwrap_or_default()
 }
 

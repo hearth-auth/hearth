@@ -404,16 +404,15 @@ fn parse_default_required_actions(
     if let Some(strs) = action_strs {
         let mut parsed = Vec::with_capacity(strs.len());
         for v in strs {
-            match serde_json::from_value::<RequiredAction>(v.clone()) {
-                Ok(a) => parsed.push(a),
-                Err(_) => {
-                    let s = v.as_str().unwrap_or("(non-string)");
-                    return Err((
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({"error": format!("unknown action type: {s}")})),
-                    )
-                        .into_response());
-                }
+            if let Ok(a) = serde_json::from_value::<RequiredAction>(v.clone()) {
+                parsed.push(a);
+            } else {
+                let s = v.as_str().unwrap_or("(non-string)");
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": format!("unknown action type: {s}")})),
+                )
+                    .into_response());
             }
         }
         actions = Some(parsed);
