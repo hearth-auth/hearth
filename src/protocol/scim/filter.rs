@@ -45,24 +45,22 @@ pub fn parse(input: &str) -> Result<FilterExpr, ScimError> {
 
 pub fn matches_user(expr: &FilterExpr, u: &ScimUser) -> bool {
     match expr {
-        FilterExpr::Eq(attr, v) => user_attr(u, attr).map_or(false, |s| match v {
+        FilterExpr::Eq(attr, v) => user_attr(u, attr).is_some_and(|s| match v {
             Value::Str(lit) => s.eq_ignore_ascii_case(lit),
             Value::Bool(b) => *s == bool_as_str(*b),
         }),
-        FilterExpr::Ne(attr, v) => user_attr(u, attr).map_or(true, |s| match v {
+        FilterExpr::Ne(attr, v) => user_attr(u, attr).is_none_or(|s| match v {
             Value::Str(lit) => !s.eq_ignore_ascii_case(lit),
             Value::Bool(b) => *s != bool_as_str(*b),
         }),
-        FilterExpr::Co(attr, lit) => user_attr(u, attr).map_or(false, |s| {
-            s.to_ascii_lowercase().contains(&lit.to_ascii_lowercase())
-        }),
-        FilterExpr::Sw(attr, lit) => user_attr(u, attr).map_or(false, |s| {
+        FilterExpr::Co(attr, lit) => user_attr(u, attr)
+            .is_some_and(|s| s.to_ascii_lowercase().contains(&lit.to_ascii_lowercase())),
+        FilterExpr::Sw(attr, lit) => user_attr(u, attr).is_some_and(|s| {
             s.to_ascii_lowercase()
                 .starts_with(&lit.to_ascii_lowercase())
         }),
-        FilterExpr::Ew(attr, lit) => user_attr(u, attr).map_or(false, |s| {
-            s.to_ascii_lowercase().ends_with(&lit.to_ascii_lowercase())
-        }),
+        FilterExpr::Ew(attr, lit) => user_attr(u, attr)
+            .is_some_and(|s| s.to_ascii_lowercase().ends_with(&lit.to_ascii_lowercase())),
         FilterExpr::Pr(attr) => user_attr(u, attr).is_some_and(|s| !s.is_empty()),
         FilterExpr::And(a, b) => matches_user(a, u) && matches_user(b, u),
         FilterExpr::Or(a, b) => matches_user(a, u) || matches_user(b, u),
@@ -71,24 +69,22 @@ pub fn matches_user(expr: &FilterExpr, u: &ScimUser) -> bool {
 
 pub fn matches_group(expr: &FilterExpr, g: &ScimGroup) -> bool {
     match expr {
-        FilterExpr::Eq(attr, v) => group_attr(g, attr).map_or(false, |s| match v {
+        FilterExpr::Eq(attr, v) => group_attr(g, attr).is_some_and(|s| match v {
             Value::Str(lit) => s.eq_ignore_ascii_case(lit),
             Value::Bool(_) => false,
         }),
-        FilterExpr::Ne(attr, v) => group_attr(g, attr).map_or(true, |s| match v {
+        FilterExpr::Ne(attr, v) => group_attr(g, attr).is_none_or(|s| match v {
             Value::Str(lit) => !s.eq_ignore_ascii_case(lit),
             Value::Bool(_) => true,
         }),
-        FilterExpr::Co(attr, lit) => group_attr(g, attr).map_or(false, |s| {
-            s.to_ascii_lowercase().contains(&lit.to_ascii_lowercase())
-        }),
-        FilterExpr::Sw(attr, lit) => group_attr(g, attr).map_or(false, |s| {
+        FilterExpr::Co(attr, lit) => group_attr(g, attr)
+            .is_some_and(|s| s.to_ascii_lowercase().contains(&lit.to_ascii_lowercase())),
+        FilterExpr::Sw(attr, lit) => group_attr(g, attr).is_some_and(|s| {
             s.to_ascii_lowercase()
                 .starts_with(&lit.to_ascii_lowercase())
         }),
-        FilterExpr::Ew(attr, lit) => group_attr(g, attr).map_or(false, |s| {
-            s.to_ascii_lowercase().ends_with(&lit.to_ascii_lowercase())
-        }),
+        FilterExpr::Ew(attr, lit) => group_attr(g, attr)
+            .is_some_and(|s| s.to_ascii_lowercase().ends_with(&lit.to_ascii_lowercase())),
         FilterExpr::Pr(attr) => group_attr(g, attr).is_some_and(|s| !s.is_empty()),
         FilterExpr::And(a, b) => matches_group(a, g) && matches_group(b, g),
         FilterExpr::Or(a, b) => matches_group(a, g) || matches_group(b, g),

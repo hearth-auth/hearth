@@ -90,7 +90,9 @@ async fn api_json_does_not_gain_the_html_only_headers() {
     assert!(!headers.contains_key("content-security-policy"));
     assert!(!headers.contains_key("x-frame-options"));
     assert_eq!(
-        headers.get("x-content-type-options").map(|v| v.as_bytes()),
+        headers
+            .get("x-content-type-options")
+            .map(axum::http::HeaderValue::as_bytes),
         Some(&b"nosniff"[..]),
         "the pre-existing machine-API headers must still be applied"
     );

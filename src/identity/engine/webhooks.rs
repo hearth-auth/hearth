@@ -131,18 +131,18 @@ impl RealmWebhookEngine for EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
         let key = keys::encode_webhook_id(webhook_id);
-        match self
+        if self
             .storage
             .get(realm_id, &key)
             .map_err(|e| IdentityError::Storage(Box::new(e)))?
+            .is_none()
         {
-            None => Err(IdentityError::WebhookNotFound),
-            Some(_) => {
-                self.storage
-                    .delete(realm_id, &key)
-                    .map_err(|e| IdentityError::Storage(Box::new(e)))?;
-                Ok(())
-            }
+            Err(IdentityError::WebhookNotFound)
+        } else {
+            self.storage
+                .delete(realm_id, &key)
+                .map_err(|e| IdentityError::Storage(Box::new(e)))?;
+            Ok(())
         }
     }
 }

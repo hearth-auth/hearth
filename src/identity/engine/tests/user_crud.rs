@@ -284,7 +284,10 @@ fn disabling_user_revokes_all_sessions() {
         "both session records must still be in index"
     );
     assert!(
-        after.items.iter().all(|s| s.is_revoked()),
+        after
+            .items
+            .iter()
+            .all(crate::identity::types::session::Session::is_revoked),
         "all sessions must be revoked immediately when user is disabled"
     );
 }

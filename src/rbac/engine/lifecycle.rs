@@ -326,44 +326,41 @@ impl LifecycleEngine for EmbeddedRbacEngine {
             };
             declared.insert(slug.clone());
 
-            match self.load_group_id_by_slug(realm_id, slug)? {
-                Some(gid) => {
-                    if let Some(mut existing) = self.load_group(realm_id, &gid)? {
-                        let drift = existing.name != group.name
-                            || existing.description != group.description
-                            || !existing.yaml_managed;
-                        if drift {
-                            existing.name.clone_from(&group.name);
-                            existing.description.clone_from(&group.description);
-                            existing.yaml_managed = true;
-                            existing.updated_at = now;
-                            let group_key = keys::encode_group(&existing.id);
-                            self.store
-                                .put(realm_id, &group_key, &Self::ser(&existing)?)?;
-                        }
+            if let Some(gid) = self.load_group_id_by_slug(realm_id, slug)? {
+                if let Some(mut existing) = self.load_group(realm_id, &gid)? {
+                    let drift = existing.name != group.name
+                        || existing.description != group.description
+                        || !existing.yaml_managed;
+                    if drift {
+                        existing.name.clone_from(&group.name);
+                        existing.description.clone_from(&group.description);
+                        existing.yaml_managed = true;
+                        existing.updated_at = now;
+                        let group_key = keys::encode_group(&existing.id);
+                        self.store
+                            .put(realm_id, &group_key, &Self::ser(&existing)?)?;
                     }
                 }
-                None => {
-                    let new_group = Group {
-                        id: GroupId::generate(),
-                        realm_id: realm_id.clone(),
-                        name: group.name.clone(),
-                        slug: slug.clone(),
-                        description: group.description.clone(),
-                        created_at: now,
-                        updated_at: now,
-                        yaml_managed: true,
-                    };
-                    let group_key = keys::encode_group(&new_group.id);
-                    let slug_key = keys::encode_group_slug(realm_id, slug);
-                    self.store.put_batch(
-                        realm_id,
-                        &[
-                            (group_key, Self::ser(&new_group)?),
-                            (slug_key, Self::ser(&new_group.id)?),
-                        ],
-                    )?;
-                }
+            } else {
+                let new_group = Group {
+                    id: GroupId::generate(),
+                    realm_id: realm_id.clone(),
+                    name: group.name.clone(),
+                    slug: slug.clone(),
+                    description: group.description.clone(),
+                    created_at: now,
+                    updated_at: now,
+                    yaml_managed: true,
+                };
+                let group_key = keys::encode_group(&new_group.id);
+                let slug_key = keys::encode_group_slug(realm_id, slug);
+                self.store.put_batch(
+                    realm_id,
+                    &[
+                        (group_key, Self::ser(&new_group)?),
+                        (slug_key, Self::ser(&new_group.id)?),
+                    ],
+                )?;
             }
         }
 

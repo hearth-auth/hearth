@@ -349,7 +349,7 @@ fn parse_app_create_form(form: &AppCreateForm) -> RegisterClientRequest {
     let declared_scopes: Vec<String> = form
         .declared_scopes
         .split_whitespace()
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
         .collect();
 
     let slug = if form.slug.is_empty() {
@@ -683,7 +683,7 @@ fn build_app_update_request(
     let declared_scopes: Vec<String> = form
         .declared_scopes
         .split_whitespace()
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
         .collect();
 
     let client_logo_url = if form.client_logo_url.is_empty() {
@@ -851,7 +851,7 @@ pub async fn admin_app_delete(
     match state.identity.delete_client(target.id(), &client_id).await {
         Ok(()) => {
             audit_app_event(&state, &session, &target.0, &client_id, "delete");
-            Redirect::to(&format!("/ui/admin/realms/{}/applications", realm_name)).into_response()
+            Redirect::to(&format!("/ui/admin/realms/{realm_name}/applications")).into_response()
         }
         Err(IdentityError::InvalidClient) => {
             super::handlers_common::not_found("Application not found")

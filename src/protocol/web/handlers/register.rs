@@ -209,13 +209,13 @@ async fn register_form_impl(
     tmpl.inline_theme_css = state.inline_theme_css();
 
     let secure = state.is_secure_request(headers);
-    let (csrf_value, fresh_cookie) = match super::auth::csrf_cookie_value_from_headers(headers) {
-        Some(existing) => (existing.to_string(), None),
-        None => {
+    let (csrf_value, fresh_cookie) =
+        if let Some(existing) = super::auth::csrf_cookie_value_from_headers(headers) {
+            (existing.to_string(), None)
+        } else {
             let (val, cookie) = super::auth::fresh_csrf_cookie(secure);
             (val, Some(cookie))
-        }
-    };
+        };
     tmpl.csrf = Some(csrf_value);
     let mut resp = render(&tmpl);
     if let Some(cookie) = fresh_cookie {

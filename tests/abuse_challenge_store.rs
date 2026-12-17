@@ -22,8 +22,7 @@ fn a16_disabled_store_always_allows() {
         assert_eq!(
             s.record_failure(ip(i)),
             ChallengeOutcome::Allow,
-            "disabled store must allow failure from ip({})",
-            i
+            "disabled store must allow failure from ip({i})"
         );
         assert_eq!(s.check(ip(i)), ChallengeOutcome::Allow);
     }
@@ -36,8 +35,7 @@ fn a16_under_threshold_allows() {
         assert_eq!(
             s.record_failure(ip(1)),
             ChallengeOutcome::Allow,
-            "failure {} of 4 must allow",
-            i
+            "failure {i} of 4 must allow"
         );
     }
     assert_eq!(
@@ -175,8 +173,7 @@ fn a16_adversarial_many_ips_independent() {
         assert_eq!(
             s.check(ip(i)),
             ChallengeOutcome::Allow,
-            "ip({}) must not be in challenge",
-            i
+            "ip({i}) must not be in challenge"
         );
     }
 }

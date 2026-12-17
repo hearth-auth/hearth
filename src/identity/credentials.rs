@@ -295,9 +295,9 @@ pub(crate) fn argon2_params_need_rehash(hash_str: &str, config: &CredentialConfi
             break;
         }
     }
-    m.map_or(false, |v| v != config.memory_cost_kib)
-        || t.map_or(false, |v| v != config.time_cost)
-        || p.map_or(false, |v| v != config.parallelism)
+    m.is_some_and(|v| v != config.memory_cost_kib)
+        || t.is_some_and(|v| v != config.time_cost)
+        || p.is_some_and(|v| v != config.parallelism)
 }
 
 static HASH_VERIFICATIONS: AtomicU64 = AtomicU64::new(0);

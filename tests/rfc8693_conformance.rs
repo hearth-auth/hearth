@@ -220,7 +220,7 @@ async fn rfc8693_response_required_fields() {
     for field in &required {
         let val = response_val.get(field).unwrap_or(&Value::Null);
         assert!(
-            !val.is_null() && val.as_str().map_or(true, |s| !s.is_empty()),
+            !val.is_null() && val.as_str().is_none_or(|s| !s.is_empty()),
             "RFC 8693 required field '{field}' must be present and non-empty"
         );
     }

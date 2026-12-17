@@ -119,7 +119,7 @@ impl Inner {
                 read_err(redb::StorageError::Io(std::io::Error::other(e.to_string())))
             })?;
             let entry: Entry<HearthRaftConfig> =
-                serde_json::from_slice(v.value()).map_err(|e| read_err(e))?;
+                serde_json::from_slice(v.value()).map_err(read_err)?;
             entries.push(entry);
         }
         trace!(count = entries.len(), range = ?range, "read log entries");
@@ -140,7 +140,7 @@ impl Inner {
         {
             let (_, v) = result;
             let entry: Entry<HearthRaftConfig> =
-                serde_json::from_slice(v.value()).map_err(|e| read_err(e))?;
+                serde_json::from_slice(v.value()).map_err(read_err)?;
             return Ok(Some(entry.log_id));
         }
         Ok(None)
@@ -150,7 +150,7 @@ impl Inner {
         match self.read_meta(KEY_LAST_PURGED)? {
             None => Ok(None),
             Some(bytes) => {
-                let id = serde_json::from_slice(&bytes).map_err(|e| read_err(e))?;
+                let id = serde_json::from_slice(&bytes).map_err(read_err)?;
                 Ok(Some(id))
             }
         }
@@ -292,7 +292,7 @@ impl ClusterIdentity {
 fn decode_cluster_id(bytes: Vec<u8>) -> Result<ClusterId, StorageError<u64>> {
     uuid::Uuid::from_slice(&bytes)
         .map(ClusterId::new)
-        .map_err(|e| read_err(e))
+        .map_err(read_err)
 }
 
 #[derive(Clone)]
@@ -387,7 +387,7 @@ impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
     }
 
     async fn save_vote(&mut self, vote: &Vote<u64>) -> Result<(), StorageError<u64>> {
-        let bytes = serde_json::to_vec(vote).map_err(|e| io_err(e))?;
+        let bytes = serde_json::to_vec(vote).map_err(io_err)?;
         let inner = self
             .inner
             .lock()
@@ -405,7 +405,7 @@ impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
         match inner.read_meta(KEY_VOTE)? {
             None => Ok(None),
             Some(bytes) => {
-                let vote = serde_json::from_slice(&bytes).map_err(|e| read_err(e))?;
+                let vote = serde_json::from_slice(&bytes).map_err(read_err)?;
                 Ok(Some(vote))
             }
         }
@@ -424,7 +424,7 @@ impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
                 inner.write_meta(KEY_COMMITTED, b"null")?;
             }
             Some(ref id) => {
-                let bytes = serde_json::to_vec(id).map_err(|e| io_err(e))?;
+                let bytes = serde_json::to_vec(id).map_err(io_err)?;
                 inner.write_meta(KEY_COMMITTED, &bytes)?;
             }
         }
@@ -440,7 +440,7 @@ impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
             None => Ok(None),
             Some(bytes) if bytes == b"null" => Ok(None),
             Some(bytes) => {
-                let id = serde_json::from_slice(&bytes).map_err(|e| read_err(e))?;
+                let id = serde_json::from_slice(&bytes).map_err(read_err)?;
                 Ok(Some(id))
             }
         }
@@ -469,7 +469,7 @@ impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
                 .map_err(|e| io_err(redb::Error::from(e)))?;
             for entry in entries {
                 let index = entry.log_id.index;
-                let bytes = serde_json::to_vec(&entry).map_err(|e| io_err(e))?;
+                let bytes = serde_json::to_vec(&entry).map_err(io_err)?;
                 table.insert(index, bytes.as_slice()).map_err(|e| {
                     io_err(redb::StorageError::Io(std::io::Error::other(e.to_string())))
                 })?;
@@ -549,7 +549,7 @@ impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
             let mut table = txn
                 .open_table(META_TABLE)
                 .map_err(|e| io_err(redb::Error::from(e)))?;
-            let bytes = serde_json::to_vec(&log_id).map_err(|e| io_err(e))?;
+            let bytes = serde_json::to_vec(&log_id).map_err(io_err)?;
             table
                 .insert(KEY_LAST_PURGED, bytes.as_slice())
                 .map_err(|e| {

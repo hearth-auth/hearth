@@ -689,8 +689,7 @@ async fn audit_included_flag() {
             .realms()
             .iter()
             .find(|r| r.slug == slug)
-            .map(|r| r.record_counts.audit_events)
-            .unwrap_or(0);
+            .map_or(0, |r| r.record_counts.audit_events);
         assert_eq!(
             manifest_count, event_count,
             "manifest audit_events must match the queried event count"

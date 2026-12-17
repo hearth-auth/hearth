@@ -597,7 +597,7 @@ impl<'a> Session<'a> {
         };
         let mut reported: Option<Instant> = None;
         self.post_until(path, body, &retry, |session, waited, _| {
-            if reported.map_or(true, |at| at.elapsed() >= session.progress_every) {
+            if reported.is_none_or(|at| at.elapsed() >= session.progress_every) {
                 session.write_progress(node, waited, wait);
                 reported = Some(Instant::now());
             }
@@ -896,6 +896,10 @@ mod tests {
 
     const ADD_WAIT: Duration = Duration::from_secs(300);
 
+    fn list(session: &mut Session<'_>) -> Exit {
+        session.list()
+    }
+
     fn run(api: &Scripted, f: impl FnOnce(&mut Session<'_>) -> Exit) -> (Exit, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let exit = {
@@ -954,7 +958,7 @@ mod tests {
             200,
             members(vec![member(4, "learner", Some(7))], &[5]),
         )]);
-        let (exit, out, err) = run(&api, |s| s.list());
+        let (exit, out, err) = run(&api, list);
         assert_eq!(exit, Exit::Done, "{err}");
         assert_eq!(exit.code(), 0);
         assert_eq!(
@@ -982,7 +986,7 @@ mod tests {
         body["voter_sets"] = json!([[1, 2, 3], [1, 2, 4]]);
         body["leader_id"] = Value::Null;
         let api = Scripted::new(vec![answer(200, body)]);
-        let (exit, out, _) = run(&api, |s| s.list());
+        let (exit, out, _) = run(&api, list);
         assert_eq!(exit, Exit::Done);
         assert!(out.starts_with("Leader: unknown\n"), "{out}");
         assert!(
@@ -1108,7 +1112,7 @@ mod tests {
         );
 
         let api = Scripted::new(vec![Err(Failure::NoAnswer("timed out".to_string()))]);
-        let (exit, _, err) = run(&api, |s| s.list());
+        let (exit, _, err) = run(&api, list);
         assert_eq!(exit, Exit::Refused, "a list changes nothing");
         assert_eq!(err, "no answer from the member: timed out\n");
     }

@@ -243,7 +243,7 @@ impl Memtable {
 
         let active = self.data.load_full();
         let mut restored: usize = 0;
-        for entry in parked.iter() {
+        for entry in parked {
             if active.get(entry.key()).is_none() {
                 restored += Self::entry_size(entry.key().key(), entry.value());
                 active.insert(entry.key().clone(), entry.value().clone());

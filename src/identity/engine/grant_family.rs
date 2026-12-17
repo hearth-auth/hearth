@@ -336,15 +336,14 @@ impl EmbeddedIdentityEngine {
     ) -> Vec<String> {
         let org_slug: Option<String> = claims.oid.as_deref().and_then(|oid_str| {
             let org_id = oid_str.parse::<crate::core::OrganizationId>().ok()?;
-            match self.get_organization(realm_id, &org_id) {
-                Ok(Some(org)) => Some(org.slug().to_string()),
-                _ => {
-                    tracing::warn!(
-                        oid = oid_str,
-                        "org unresolved on refresh; org_groups omitted"
-                    );
-                    None
-                }
+            if let Ok(Some(org)) = self.get_organization(realm_id, &org_id) {
+                Some(org.slug().to_string())
+            } else {
+                tracing::warn!(
+                    oid = oid_str,
+                    "org unresolved on refresh; org_groups omitted"
+                );
+                None
             }
         });
         match org_slug {

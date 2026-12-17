@@ -820,9 +820,8 @@ where
             .rbac
             .resolve_permissions(&session.user_id, &session.realm_id, None, None)
             .ok();
-        let is_admin = resolved
-            .map(|r| r.permissions.iter().any(|p| p.as_str() == "hearth.admin"))
-            .unwrap_or(false);
+        let is_admin =
+            resolved.is_some_and(|r| r.permissions.iter().any(|p| p.as_str() == "hearth.admin"));
 
         if is_admin {
             Ok(RequireAdmin(session))

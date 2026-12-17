@@ -464,7 +464,7 @@ async fn backup_restore_emits_pre_restore_audit_event() {
     assert_eq!(ev.resource_type, "backup");
     let meta = ev.metadata.as_ref().expect("metadata must be present");
     assert_eq!(
-        meta.get("dry_run").and_then(|v| v.as_bool()),
+        meta.get("dry_run").and_then(serde_json::Value::as_bool),
         Some(true),
         "audit metadata must reflect dry_run=true"
     );

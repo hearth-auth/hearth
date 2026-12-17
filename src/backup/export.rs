@@ -217,8 +217,7 @@ impl BackupExporter {
             .map_err(|e| engine_error(&e))?;
         let slug = realm
             .as_ref()
-            .map(|r| slugify(r.name()))
-            .unwrap_or_else(|| realm_id.as_uuid().to_string());
+            .map_or_else(|| realm_id.as_uuid().to_string(), |r| slugify(r.name()));
         let prefix = format!("realms/{slug}");
         let mut counts = RecordCounts::default();
         let mut out = MemberOutput {
@@ -596,21 +595,20 @@ struct CredentialJoin {
 impl CredentialJoin {
     fn take_for(&mut self, id: uuid::Uuid) -> Result<Option<CredentialExport>, BackupError> {
         loop {
-            let next = match self.pending.take() {
-                Some(credential) => credential,
-                None => {
-                    let Ok(credential) = self.rx.recv() else {
-                        return Ok(None);
-                    };
-                    let owner = *credential.user_id.as_uuid();
-                    if self.last.is_some_and(|last| last >= owner) {
-                        return Err(BackupError::Engine(
-                            "the credential walk is not in the order of the user ID".to_string(),
-                        ));
-                    }
-                    self.last = Some(owner);
-                    credential
+            let next = if let Some(credential) = self.pending.take() {
+                credential
+            } else {
+                let Ok(credential) = self.rx.recv() else {
+                    return Ok(None);
+                };
+                let owner = *credential.user_id.as_uuid();
+                if self.last.is_some_and(|last| last >= owner) {
+                    return Err(BackupError::Engine(
+                        "the credential walk is not in the order of the user ID".to_string(),
+                    ));
                 }
+                self.last = Some(owner);
+                credential
             };
             match next.user_id.as_uuid().cmp(&id) {
                 std::cmp::Ordering::Less => {}

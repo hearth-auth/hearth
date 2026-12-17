@@ -142,13 +142,11 @@ pub(in crate::protocol::web) fn render_link_confirm(
     issue_csrf: bool,
 ) -> Response {
     let (csrf, fresh_cookie) = if issue_csrf {
-        match super::auth::csrf_cookie_value_from_headers(headers) {
-            Some(existing) => (Some(existing.to_string()), None),
-            None => {
-                let (value, cookie) =
-                    super::auth::fresh_csrf_cookie(state.is_secure_request(headers));
-                (Some(value), Some(cookie))
-            }
+        if let Some(existing) = super::auth::csrf_cookie_value_from_headers(headers) {
+            (Some(existing.to_string()), None)
+        } else {
+            let (value, cookie) = super::auth::fresh_csrf_cookie(state.is_secure_request(headers));
+            (Some(value), Some(cookie))
         }
     } else {
         (None, None)

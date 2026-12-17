@@ -317,8 +317,7 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), IdentityError> {
             let host_start = scheme_end + 3;
             let host_end = uri[host_start..]
                 .find(['/', ':', '?', '#'])
-                .map(|i| host_start + i)
-                .unwrap_or(uri.len());
+                .map_or(uri.len(), |i| host_start + i);
             let host = &uri[host_start..host_end];
             if host != "localhost" && host != "127.0.0.1" && host != "[::1]" {
                 return Err(IdentityError::InvalidInput {

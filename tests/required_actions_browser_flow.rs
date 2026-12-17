@@ -39,7 +39,10 @@ impl CapturingEmailSender {
     }
 
     fn sent_count(&self) -> usize {
-        self.sent.lock().unwrap_or_else(|p| p.into_inner()).len()
+        self.sent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 }
 
@@ -47,7 +50,7 @@ impl EmailSender for CapturingEmailSender {
     fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
         self.sent
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(message.clone());
         Ok(())
     }

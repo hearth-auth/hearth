@@ -649,9 +649,7 @@ impl AgentEngine for EmbeddedIdentityEngine {
         let active_count = existing
             .iter()
             .filter(|e| {
-                serde_json::from_slice::<AgentCredential>(&e.value)
-                    .map(|c| !c.is_revoked())
-                    .unwrap_or(false)
+                serde_json::from_slice::<AgentCredential>(&e.value).is_ok_and(|c| !c.is_revoked())
             })
             .count();
         if active_count >= MAX_CREDENTIALS_PER_AGENT {

@@ -219,13 +219,13 @@ pub async fn mfa_passkey_challenge_form(
         return Redirect::to("/ui/login").into_response();
     };
     let secure = state.is_secure_request(&headers);
-    let (csrf_value, fresh_cookie) = match super::auth::csrf_cookie_value_from_headers(&headers) {
-        Some(existing) => (existing.to_string(), None),
-        None => {
+    let (csrf_value, fresh_cookie) =
+        if let Some(existing) = super::auth::csrf_cookie_value_from_headers(&headers) {
+            (existing.to_string(), None)
+        } else {
             let (val, cookie) = super::auth::fresh_csrf_cookie(secure);
             (val, Some(cookie))
-        }
-    };
+        };
     let tmpl = MfaPasskeyChallengeTemplate {
         error: None,
         begin_url: "/ui/mfa-passkey-challenge/begin",

@@ -1295,7 +1295,7 @@ fn emit_json(
         "measure_window_secs": MEASURE.as_secs(),
         "warmup_ms": WARMUP.as_millis(),
         "server_tokio_worker_threads": SERVER_WORKERS,
-        "physical_cores_visible": std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(0),
+        "physical_cores_visible": std::thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get),
         "corpus": {"users": USERS, "warm_sessions": SESSIONS, "login_users": LOGIN_USERS},
         "argon2id": {
             "memory_cost_kib": f.argon2.0,

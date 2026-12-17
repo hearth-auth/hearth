@@ -38,7 +38,7 @@ impl EmbeddedIdentityEngine {
         self.config
             .key_encryption_key
             .as_ref()
-            .map(|k| k.as_bytes())
+            .map(crate::storage::kek::StorageKek::as_bytes)
     }
 
     pub(super) fn parse_client_id_token_alg(

@@ -556,8 +556,7 @@ impl EmbeddedIdentityEngine {
             .get_realm(realm_id)
             .ok()
             .flatten()
-            .map(|r| r.config().session_version.enabled)
-            .unwrap_or(false);
+            .is_some_and(|r| r.config().session_version.enabled);
         if enabled {
             Some(self.get_session_sv(realm_id, session_id))
         } else {
@@ -648,25 +647,22 @@ impl EmbeddedIdentityEngine {
         code_hash: &str,
         code: &StoredAuthorizationCode,
     ) {
-        let issued = match code.issued_session_id.clone() {
-            Some(session_id) => Some(session_id),
-            None => {
-                if let Err(e) = self.claim_single_use(
-                    realm_id,
-                    &keys::encode_consumed_code_reuse(code_hash),
-                    code.expires_at,
-                ) {
-                    tracing::warn!(error = %e, "authorization code reuse mark not written");
-                }
-                self.storage
-                    .get(realm_id, &keys::encode_oauth_code(code_hash))
-                    .ok()
-                    .flatten()
-                    .and_then(|bytes| {
-                        serde_json::from_slice::<StoredAuthorizationCode>(&bytes).ok()
-                    })
-                    .and_then(|row| row.issued_session_id)
+        let issued = if let Some(session_id) = code.issued_session_id.clone() {
+            Some(session_id)
+        } else {
+            if let Err(e) = self.claim_single_use(
+                realm_id,
+                &keys::encode_consumed_code_reuse(code_hash),
+                code.expires_at,
+            ) {
+                tracing::warn!(error = %e, "authorization code reuse mark not written");
             }
+            self.storage
+                .get(realm_id, &keys::encode_oauth_code(code_hash))
+                .ok()
+                .flatten()
+                .and_then(|bytes| serde_json::from_slice::<StoredAuthorizationCode>(&bytes).ok())
+                .and_then(|row| row.issued_session_id)
         };
         if let Some(session_id) = issued {
             self.revoke_code_grant(realm_id, &code.client_id, &session_id);

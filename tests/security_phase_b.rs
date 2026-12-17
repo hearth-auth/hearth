@@ -568,7 +568,7 @@ async fn login_csrf_cross_origin_rejected() {
     seed_login_user(&state).await;
     let app = web::router(state);
 
-    let body = format!("email={}&password={}", CSRF_TEST_EMAIL, CSRF_TEST_PASSWORD);
+    let body = format!("email={CSRF_TEST_EMAIL}&password={CSRF_TEST_PASSWORD}");
 
     let resp = app
         .oneshot(
@@ -601,7 +601,7 @@ async fn login_csrf_same_origin_no_header_accepted() {
     seed_login_user(&state).await;
     let app = web::router(state);
 
-    let body = format!("email={}&password={}", CSRF_TEST_EMAIL, CSRF_TEST_PASSWORD);
+    let body = format!("email={CSRF_TEST_EMAIL}&password={CSRF_TEST_PASSWORD}");
 
     let resp = app
         .oneshot(
@@ -718,10 +718,8 @@ async fn login_matching_csrf_token_accepted() {
     let app = web::router(state);
 
     let shared_token = "shared-csrf-token-abc123";
-    let body = format!(
-        "email={}&password={}&_csrf={}",
-        CSRF_TEST_EMAIL, CSRF_TEST_PASSWORD, shared_token
-    );
+    let body =
+        format!("email={CSRF_TEST_EMAIL}&password={CSRF_TEST_PASSWORD}&_csrf={shared_token}");
 
     let resp = app
         .oneshot(

@@ -63,10 +63,10 @@ impl SessionsListParams {
     }
 
     fn sort_dir(&self) -> crate::identity::search::SortDir {
-        self.dir
-            .as_deref()
-            .map(crate::identity::search::SortDir::from_param)
-            .unwrap_or(crate::identity::search::SortDir::Desc)
+        self.dir.as_deref().map_or(
+            crate::identity::search::SortDir::Desc,
+            crate::identity::search::SortDir::from_param,
+        )
     }
 
     fn status(&self) -> crate::identity::search::SessionStatusFilter {

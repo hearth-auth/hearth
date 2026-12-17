@@ -187,7 +187,7 @@ fn flush_streaming_snapshots_then_empties() {
     let mut captured: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     let flushed = mt
         .flush_streaming(|map| {
-            for entry in map.iter() {
+            for entry in map {
                 if let MemtableValue::Data(bytes) = entry.value() {
                     captured.push((entry.key().key().to_vec(), bytes.clone()));
                 }
@@ -293,7 +293,7 @@ fn a_key_is_never_missing_while_a_flush_moves_it() {
         let flushed = mt
             .flush_streaming(|parked| {
                 let mut sst = sst.lock().expect("sst set");
-                for entry in parked.iter() {
+                for entry in parked {
                     sst.insert(entry.key().key().to_vec());
                 }
                 Ok(())

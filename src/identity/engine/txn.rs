@@ -43,8 +43,7 @@ impl EmbeddedIdentityEngine {
         let jti = uuid::Uuid::new_v4().to_string();
         let issuer = self
             .realm_oidc_discovery(realm_id)
-            .map(|d| d.issuer)
-            .unwrap_or_else(|_| format!("hearth:{}", realm_id.as_uuid()));
+            .map_or_else(|_| format!("hearth:{}", realm_id.as_uuid()), |d| d.issuer);
 
         let sub = crate::core::TokenSubject::Agent(request.requesting_agent_id.clone()).to_string();
         let aud = crate::core::TokenSubject::Agent(request.target_agent_id.clone()).to_string();

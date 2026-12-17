@@ -207,9 +207,8 @@ fn kdf_admission_absent_resolves_to_core_count_default() {
     let sec = SecurityYaml::default();
     sec.validate_kdf_admission().expect("default is valid");
     let resolved = sec.resolve_kdf_gate();
-    let expected_cores = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1);
+    let expected_cores =
+        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     assert_eq!(resolved.max_in_flight, expected_cores);
     assert_eq!(
         resolved.max_queue_wait,

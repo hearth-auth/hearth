@@ -102,8 +102,7 @@ fn resolve_public_origin(issuer: Option<&str>, is_secure: bool, host: &str) -> S
         if let Some(after_scheme) = issuer.find("://").map(|i| i + 3) {
             let authority_end = issuer[after_scheme..]
                 .find('/')
-                .map(|i| i + after_scheme)
-                .unwrap_or(issuer.len());
+                .map_or(issuer.len(), |i| i + after_scheme);
             return issuer[..authority_end].to_string();
         }
         return issuer.to_string();
@@ -349,8 +348,7 @@ impl WebState {
             return headers
                 .get("x-forwarded-proto")
                 .and_then(|v| v.to_str().ok())
-                .map(|v| v.eq_ignore_ascii_case("https"))
-                .unwrap_or(false);
+                .is_some_and(|v| v.eq_ignore_ascii_case("https"));
         }
         false
     }

@@ -151,24 +151,23 @@ async fn validate_dpop_if_bound(
         .await
         .ok();
 
-    let proof = match headers.get("DPoP").and_then(|v| v.to_str().ok()) {
-        Some(p) => p,
-        None => {
-            let nonce = nonce_secret
-                .as_ref()
-                .map(|s| crate::identity::dpop::current_dpop_nonce(s, now_secs))
-                .unwrap_or_else(|| state.dpop.current_nonce(now_secs));
-            let mut resp = (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error": "use_dpop_nonce",
-                    "error_description": "DPoP proof required for bound access token"})),
-            )
-                .into_response();
-            if let Ok(val) = axum::http::HeaderValue::from_str(&nonce) {
-                resp.headers_mut().insert("DPoP-Nonce", val);
-            }
-            return Err(resp);
+    let proof = if let Some(p) = headers.get("DPoP").and_then(|v| v.to_str().ok()) {
+        p
+    } else {
+        let nonce = nonce_secret.as_ref().map_or_else(
+            || state.dpop.current_nonce(now_secs),
+            |s| crate::identity::dpop::current_dpop_nonce(s, now_secs),
+        );
+        let mut resp = (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "use_dpop_nonce",
+                "error_description": "DPoP proof required for bound access token"})),
+        )
+            .into_response();
+        if let Ok(val) = axum::http::HeaderValue::from_str(&nonce) {
+            resp.headers_mut().insert("DPoP-Nonce", val);
         }
+        return Err(resp);
     };
 
     let expected_htu = match super::auth::issuer(&state.identity).await {
@@ -186,9 +185,10 @@ async fn validate_dpop_if_bound(
     .map_err(|e| identity_error_to_response(&e).into_response())?;
 
     if let Some(presented_nonce) = validated.nonce.as_deref() {
-        let valid = nonce_secret
-            .map(|s| crate::identity::dpop::is_valid_dpop_nonce(&s, presented_nonce, now_secs))
-            .unwrap_or_else(|| state.dpop.is_valid_nonce(presented_nonce, now_secs));
+        let valid = nonce_secret.map_or_else(
+            || state.dpop.is_valid_nonce(presented_nonce, now_secs),
+            |s| crate::identity::dpop::is_valid_dpop_nonce(&s, presented_nonce, now_secs),
+        );
         if !valid {
             return Err(identity_error_to_response(
                 &crate::identity::IdentityError::DPopNonceInvalid,

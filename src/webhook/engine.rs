@@ -165,17 +165,14 @@ impl WebhookEngine for EmbeddedWebhookEngine {
     }
 
     fn list_deliveries(&self, query: &DeliveryQuery) -> Result<Vec<WebhookDelivery>, WebhookError> {
-        let (prefix, end) = match &query.webhook_id {
-            Some(wid) => {
-                let p = keys::dlv_scan_prefix_for_webhook(wid);
-                let e = keys::prefix_end(&p);
-                (p, e)
-            }
-            None => {
-                let p = keys::dlv_scan_prefix();
-                let e = keys::prefix_end(&p);
-                (p, e)
-            }
+        let (prefix, end) = if let Some(wid) = &query.webhook_id {
+            let p = keys::dlv_scan_prefix_for_webhook(wid);
+            let e = keys::prefix_end(&p);
+            (p, e)
+        } else {
+            let p = keys::dlv_scan_prefix();
+            let e = keys::prefix_end(&p);
+            (p, e)
         };
 
         let entries = self.storage.scan(&query.realm_id, &prefix, &end)?;

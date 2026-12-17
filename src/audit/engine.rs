@@ -45,7 +45,7 @@ impl StoredAuditEvent {
         let metadata_json = event
             .metadata
             .as_ref()
-            .map(|m| serde_json::to_vec(m))
+            .map(serde_json::to_vec)
             .transpose()
             .map_err(|e| AuditError::Serialization {
                 reason: e.to_string(),
@@ -173,39 +173,35 @@ impl EmbeddedAuditEngine {
         }
 
         let storage_key = keys::audit_hmac_key();
-        let key_bytes: [u8; 32] = match self.storage.get(realm_id, &storage_key)? {
-            Some(raw) => {
-                let plaintext = crate::storage::kek::unwrap_key_strict(&raw, self.kek.as_ref())
-                    .map_err(|e| AuditError::Serialization {
-                        reason: format!("audit HMAC key unwrap failed: {e}"),
-                    })?;
-                if plaintext.len() != 32 {
-                    return Err(AuditError::Serialization {
-                        reason: format!(
-                            "audit HMAC key has wrong length: {} (expected 32)",
-                            plaintext.len()
-                        ),
-                    });
-                }
-                let mut arr = [0u8; 32];
-                arr.copy_from_slice(&plaintext);
-                arr
-            }
-            None => {
-                let rng = ring::rand::SystemRandom::new();
-                let mut key = [0u8; 32];
-                rng.fill(&mut key).map_err(|_| AuditError::Serialization {
-                    reason: "failed to generate audit HMAC key".into(),
+        let key_bytes: [u8; 32] = if let Some(raw) = self.storage.get(realm_id, &storage_key)? {
+            let plaintext = crate::storage::kek::unwrap_key_strict(&raw, self.kek.as_ref())
+                .map_err(|e| AuditError::Serialization {
+                    reason: format!("audit HMAC key unwrap failed: {e}"),
                 })?;
-                let wrapped =
-                    crate::storage::kek::wrap_key(&key, self.kek.as_ref()).map_err(|e| {
-                        AuditError::Serialization {
-                            reason: format!("audit HMAC key wrap failed: {e}"),
-                        }
-                    })?;
-                self.storage.put(realm_id, &storage_key, &wrapped)?;
-                key
+            if plaintext.len() != 32 {
+                return Err(AuditError::Serialization {
+                    reason: format!(
+                        "audit HMAC key has wrong length: {} (expected 32)",
+                        plaintext.len()
+                    ),
+                });
             }
+            let mut arr = [0u8; 32];
+            arr.copy_from_slice(&plaintext);
+            arr
+        } else {
+            let rng = ring::rand::SystemRandom::new();
+            let mut key = [0u8; 32];
+            rng.fill(&mut key).map_err(|_| AuditError::Serialization {
+                reason: "failed to generate audit HMAC key".into(),
+            })?;
+            let wrapped = crate::storage::kek::wrap_key(&key, self.kek.as_ref()).map_err(|e| {
+                AuditError::Serialization {
+                    reason: format!("audit HMAC key wrap failed: {e}"),
+                }
+            })?;
+            self.storage.put(realm_id, &storage_key, &wrapped)?;
+            key
         };
 
         let mut cache = self.hmac_key_cache.lock().expect("hmac_key_cache poisoned");
@@ -807,15 +803,14 @@ impl AuditEngine for EmbeddedAuditEngine {
         };
         let mut anchored = false;
         loop {
-            let chunk = match pending.take() {
-                Some(chunk) => chunk,
-                None => {
-                    let chunk: Vec<AuditEvent> = (&mut *events).take(IMPORT_CHUNK).collect();
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    chunk
+            let chunk = if let Some(chunk) = pending.take() {
+                chunk
+            } else {
+                let chunk: Vec<AuditEvent> = (&mut *events).take(IMPORT_CHUNK).collect();
+                if chunk.is_empty() {
+                    break;
                 }
+                chunk
             };
             let Some(WrittenChunk {
                 head,
@@ -974,14 +969,13 @@ impl AuditEngine for EmbeddedAuditEngine {
             let all_start = keys::event_scan_prefix();
             let all_entries = self.storage.scan(realm_id, &all_start, &scan_start)?;
             if let Some(last) = all_entries.last() {
-                match decode_event(&last.value) {
-                    Ok(ev) => ev.integrity_hash,
-                    Err(_) => {
-                        crate::metrics::metrics()
-                            .audit_integrity_failures_total
-                            .inc();
-                        return Ok(false);
-                    }
+                if let Ok(ev) = decode_event(&last.value) {
+                    ev.integrity_hash
+                } else {
+                    crate::metrics::metrics()
+                        .audit_integrity_failures_total
+                        .inc();
+                    return Ok(false);
                 }
             } else {
                 GENESIS_HASH.to_string()
@@ -990,14 +984,13 @@ impl AuditEngine for EmbeddedAuditEngine {
 
         let mut count: u64 = 0;
         for entry in entries {
-            let event = match decode_event(&entry.value) {
-                Ok(ev) => ev,
-                Err(_) => {
-                    crate::metrics::metrics()
-                        .audit_integrity_failures_total
-                        .inc();
-                    return Ok(false);
-                }
+            let event = if let Ok(ev) = decode_event(&entry.value) {
+                ev
+            } else {
+                crate::metrics::metrics()
+                    .audit_integrity_failures_total
+                    .inc();
+                return Ok(false);
             };
 
             let expected_hash = Self::compute_hmac_hash(&hmac_key, &prev_hash, &event);
@@ -1089,8 +1082,7 @@ impl EmbeddedAuditEngine {
                 .as_ref()
                 .and_then(|m| m.get("agent_id"))
                 .and_then(|v| v.as_str())
-                .map(|s| s == agent_id)
-                .unwrap_or(false);
+                .is_some_and(|s| s == agent_id);
             if !found {
                 return false;
             }
@@ -1101,8 +1093,7 @@ impl EmbeddedAuditEngine {
                 .as_ref()
                 .and_then(|m| m.get("tool"))
                 .and_then(|v| v.as_str())
-                .map(|s| s == tool)
-                .unwrap_or(false);
+                .is_some_and(|s| s == tool);
             if !found {
                 return false;
             }

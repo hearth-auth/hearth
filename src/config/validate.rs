@@ -28,9 +28,7 @@ struct DevModeYaml {
 }
 
 pub fn yaml_declares_dev_mode(yaml: &str) -> bool {
-    serde_norway::from_str::<DevModeYaml>(yaml)
-        .map(|dm| dm.dev_mode)
-        .unwrap_or(false)
+    serde_norway::from_str::<DevModeYaml>(yaml).is_ok_and(|dm| dm.dev_mode)
 }
 
 pub(super) const VALID_UI_THEMES: &[&str] =
@@ -461,8 +459,7 @@ fn decode_pepper_key(field: &str, hex: &str) -> Result<PepperKey, ConfigError> {
 
 fn is_loopback_str(addr: &str) -> bool {
     addr.parse::<std::net::IpAddr>()
-        .map(|ip| ip.is_loopback())
-        .unwrap_or(false)
+        .is_ok_and(|ip| ip.is_loopback())
 }
 
 fn is_public_listener(bind_address: &str) -> bool {
@@ -748,23 +745,21 @@ fn realm_requires_email_delivery(realm: &RealmYamlConfig) -> Option<&'static str
 
     let has_magic_link = auth
         .and_then(|a| a.allowed_auth_methods.as_ref())
-        .map(|methods| methods.iter().any(|m| m == "magic_link"))
-        .unwrap_or(false);
+        .is_some_and(|methods| methods.iter().any(|m| m == "magic_link"));
     if has_magic_link {
         return Some("magic_link auth is enabled");
     }
 
     let has_self_reg = auth
         .and_then(|a| a.registration.as_ref())
-        .map(|r| !matches!(r.mode, RegistrationModeYaml::Disabled))
-        .unwrap_or(false);
+        .is_some_and(|r| !matches!(r.mode, RegistrationModeYaml::Disabled));
     if has_self_reg {
         return Some("self-registration is enabled");
     }
 
     let has_password = auth
         .and_then(|a| a.allowed_auth_methods.as_ref())
-        .map_or(true, |methods| methods.iter().any(|m| m == "password"));
+        .is_none_or(|methods| methods.iter().any(|m| m == "password"));
     if has_password {
         return Some("password authentication is enabled, so password reset needs email");
     }

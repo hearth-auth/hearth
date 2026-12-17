@@ -198,27 +198,26 @@ impl KeycloakImporter {
             }
         }
         for name in role_names {
-            let role_id = match self.rbac.get_role_by_name(realm_id, &name)? {
-                Some(role) => role.id,
-                None => {
-                    let description = export
-                        .roles
-                        .realm
-                        .iter()
-                        .find(|r| r.name == name)
-                        .and_then(|r| r.description.clone());
-                    let created = self.rbac.create_role(
-                        realm_id,
-                        &CreateRoleRequest {
-                            name: name.clone(),
-                            description,
-                            permissions: Vec::new(),
-                            parent_roles: Vec::new(),
-                            scope_kind: crate::rbac::RoleScopeKind::Realm,
-                        },
-                    )?;
-                    created.id
-                }
+            let role_id = if let Some(role) = self.rbac.get_role_by_name(realm_id, &name)? {
+                role.id
+            } else {
+                let description = export
+                    .roles
+                    .realm
+                    .iter()
+                    .find(|r| r.name == name)
+                    .and_then(|r| r.description.clone());
+                let created = self.rbac.create_role(
+                    realm_id,
+                    &CreateRoleRequest {
+                        name: name.clone(),
+                        description,
+                        permissions: Vec::new(),
+                        parent_roles: Vec::new(),
+                        scope_kind: crate::rbac::RoleScopeKind::Realm,
+                    },
+                )?;
+                created.id
             };
             role_ids.insert(name, role_id);
         }

@@ -248,32 +248,27 @@ impl EmbeddedIdentityEngine {
             .map(|r| (r.resource_uri.as_str(), r))
             .collect();
         for (request, uri) in declared.iter().zip(&canonical) {
-            match by_uri.get(uri.as_str()) {
-                Some(current) => {
-                    let drifted = current.display_name != request.display_name
-                        || current.scopes != request.scopes
-                        || current.required_claims != request.required_claims
-                        || current.introspection_client_id != request.introspection_client_id;
-                    if drifted {
-                        self.update_protected_resource(
-                            realm_id,
-                            &current.id,
-                            &UpdateProtectedResourceRequest {
-                                display_name: Some(request.display_name.clone()),
-                                scopes: Some(request.scopes.clone()),
-                                required_claims: Some(request.required_claims.clone()),
-                                introspection_client_id: Some(
-                                    request.introspection_client_id.clone(),
-                                ),
-                            },
-                        )?;
-                        report.updated.push(uri.clone());
-                    }
+            if let Some(current) = by_uri.get(uri.as_str()) {
+                let drifted = current.display_name != request.display_name
+                    || current.scopes != request.scopes
+                    || current.required_claims != request.required_claims
+                    || current.introspection_client_id != request.introspection_client_id;
+                if drifted {
+                    self.update_protected_resource(
+                        realm_id,
+                        &current.id,
+                        &UpdateProtectedResourceRequest {
+                            display_name: Some(request.display_name.clone()),
+                            scopes: Some(request.scopes.clone()),
+                            required_claims: Some(request.required_claims.clone()),
+                            introspection_client_id: Some(request.introspection_client_id.clone()),
+                        },
+                    )?;
+                    report.updated.push(uri.clone());
                 }
-                None => {
-                    self.register_protected_resource(realm_id, request)?;
-                    report.registered.push(uri.clone());
-                }
+            } else {
+                self.register_protected_resource(realm_id, request)?;
+                report.registered.push(uri.clone());
             }
         }
         Ok(report)

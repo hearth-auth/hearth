@@ -21,9 +21,7 @@ async fn cors_origin_for_client(
         .ok()??;
     let origin_base = extract_origin_base(request_origin)?;
     let allowed = client.cors_origins().iter().any(|allowed_origin| {
-        extract_origin_base(allowed_origin)
-            .map(|base| base == origin_base)
-            .unwrap_or(false)
+        extract_origin_base(allowed_origin).is_some_and(|base| base == origin_base)
     });
     if allowed {
         axum::http::HeaderValue::from_str(request_origin).ok()

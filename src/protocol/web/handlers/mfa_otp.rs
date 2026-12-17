@@ -158,12 +158,11 @@ pub async fn mfa_otp_challenge_form(
 
     let secure = state.is_secure_request(&headers);
     let (csrf_value, fresh_cookie) =
-        match cookie_value_from_headers(&headers, super::auth::CSRF_COOKIE) {
-            Some(existing) => (existing.to_string(), None),
-            None => {
-                let (val, cookie) = super::auth::fresh_csrf_cookie(secure);
-                (val, Some(cookie))
-            }
+        if let Some(existing) = cookie_value_from_headers(&headers, super::auth::CSRF_COOKIE) {
+            (existing.to_string(), None)
+        } else {
+            let (val, cookie) = super::auth::fresh_csrf_cookie(secure);
+            (val, Some(cookie))
         };
 
     let outstanding = query.resend.is_none()

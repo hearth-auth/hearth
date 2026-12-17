@@ -31,14 +31,14 @@ fn preflight_identical_for_any_origin() {
         r_reg
             .headers()
             .get(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN)
-            .map(|v| v.as_bytes()),
+            .map(axum::http::HeaderValue::as_bytes),
         Some(registered.as_bytes()),
     );
     assert_eq!(
         r_unreg
             .headers()
             .get(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN)
-            .map(|v| v.as_bytes()),
+            .map(axum::http::HeaderValue::as_bytes),
         Some(unregistered.as_bytes()),
     );
     assert!(

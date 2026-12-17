@@ -65,16 +65,16 @@ impl SamlSpService {
 
         check_signature_placement(xml)?;
 
-        let verified_assertion_id = match verify_signed_element_with_any(xml, "Assertion", certs) {
-            Ok(verified) => Some(verified.id),
-            Err(_) => {
+        let verified_assertion_id =
+            if let Ok(verified) = verify_signed_element_with_any(xml, "Assertion", certs) {
+                Some(verified.id)
+            } else {
                 if idp.want_assertions_signed {
                     return Err(IdentityError::Saml(SamlError::Signature));
                 }
                 verify_signed_element_with_any(xml, "Response", certs)?;
                 None
-            }
-        };
+            };
 
         let resp = parse_response(xml)?;
         let assertion = extract_and_validate_assertion(

@@ -961,18 +961,20 @@ pub async fn passkey_register_begin(
         .await
         .ok()
         .flatten()
-        .map(|r| {
-            let cfg = r.config();
-            (
-                cfg.webauthn_resident_key
-                    .clone()
-                    .unwrap_or_else(|| "preferred".to_string()),
-                cfg.webauthn_user_verification
-                    .clone()
-                    .unwrap_or_else(|| "preferred".to_string()),
-            )
-        })
-        .unwrap_or_else(|| ("preferred".to_string(), "preferred".to_string()));
+        .map_or_else(
+            || ("preferred".to_string(), "preferred".to_string()),
+            |r| {
+                let cfg = r.config();
+                (
+                    cfg.webauthn_resident_key
+                        .clone()
+                        .unwrap_or_else(|| "preferred".to_string()),
+                    cfg.webauthn_user_verification
+                        .clone()
+                        .unwrap_or_else(|| "preferred".to_string()),
+                )
+            },
+        );
 
     let options = RegistrationOptions {
         rp_id: rp_id.clone(),

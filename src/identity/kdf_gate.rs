@@ -13,9 +13,7 @@ pub struct KdfGateConfig {
 
 impl Default for KdfGateConfig {
     fn default() -> Self {
-        let cores = std::thread::available_parallelism()
-            .map(std::num::NonZeroUsize::get)
-            .unwrap_or(1);
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         Self {
             max_in_flight: cores,
             max_queue_wait: Duration::from_millis(250),

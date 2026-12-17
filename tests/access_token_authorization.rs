@@ -91,7 +91,7 @@ fn register_client(
         .register_client(
             realm,
             &RegisterClientRequest {
-                client_name: format!("test-client-{:?}", mode),
+                client_name: format!("test-client-{mode:?}"),
                 grant_types: vec!["client_credentials".to_string()],
                 client_secret: Some("test-secret-long-enough-32chars!".to_string()),
                 access_token_authorization: mode,

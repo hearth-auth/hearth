@@ -391,7 +391,10 @@ async fn a_confidential_application_without_its_secret_is_refused_not_made_publi
         .list_clients(&realm_id, &hearth::core::PageRequest::new(0, 50))
         .expect("list clients")
         .items;
-    let names: Vec<&str> = clients.iter().map(|c| c.client_name()).collect();
+    let names: Vec<&str> = clients
+        .iter()
+        .map(hearth::identity::OAuthClient::client_name)
+        .collect();
     assert!(
         !names.contains(&"regular-web-no-secret") && !names.contains(&"m2m-empty-secret"),
         "confidential applications without a secret must not exist as public clients: {names:?}"

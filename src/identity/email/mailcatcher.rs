@@ -100,7 +100,11 @@ impl EmailSender for MailcatcherSender {
             text_body: message.text_body.clone(),
         };
 
-        let mut inbox = self.state.inbox.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inbox = self
+            .state
+            .inbox
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if inbox.len() >= INBOX_CAP {
             inbox.pop_front();
         }

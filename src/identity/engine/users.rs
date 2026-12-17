@@ -57,7 +57,7 @@ impl EmbeddedIdentityEngine {
         let first_name = validation::validate_name_part(&request.first_name, "First name")?;
         let last_name = validation::validate_name_part(&request.last_name, "Last name")?;
         let display_name = if request.display_name.trim().is_empty() {
-            let synthesized = format!("{} {}", first_name, last_name).trim().to_string();
+            let synthesized = format!("{first_name} {last_name}").trim().to_string();
             if synthesized.is_empty() {
                 return Err(IdentityError::InvalidInput {
                     reason: "Display name or first/last name is required".to_string(),

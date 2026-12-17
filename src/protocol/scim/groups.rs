@@ -64,7 +64,7 @@ fn slugify(name: &str) -> String {
     }
     let trimmed = out.trim_matches('-').to_string();
     if trimmed.len() < 3 {
-        format!("{}-grp", trimmed)
+        format!("{trimmed}-grp")
     } else if trimmed.len() > 63 {
         trimmed[..63].to_string()
     } else {
@@ -398,8 +398,7 @@ pub async fn create_group(
             .identity
             .get_organization_by_slug(&auth.realm_id, &slug)
             .await
-            .map(|o| o.is_some())
-            .unwrap_or(false);
+            .is_ok_and(|o| o.is_some());
         if !exists {
             break;
         }

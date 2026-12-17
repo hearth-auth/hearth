@@ -182,15 +182,15 @@ impl Session {
     }
 
     pub(crate) fn is_policy_expired(&self, now: Timestamp) -> bool {
-        self.idle_deadline.map_or(false, |d| now >= d)
-            || self.absolute_deadline.map_or(false, |d| now >= d)
+        self.idle_deadline.is_some_and(|d| now >= d)
+            || self.absolute_deadline.is_some_and(|d| now >= d)
     }
 
     pub(crate) fn policy_expiry_reason(&self, now: Timestamp) -> Option<&'static str> {
-        if self.idle_deadline.map_or(false, |d| now >= d) {
+        if self.idle_deadline.is_some_and(|d| now >= d) {
             return Some("idle_timeout");
         }
-        if self.absolute_deadline.map_or(false, |d| now >= d) {
+        if self.absolute_deadline.is_some_and(|d| now >= d) {
             return Some("absolute_timeout");
         }
         None

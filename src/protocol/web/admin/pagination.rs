@@ -463,13 +463,16 @@ mod tests {
         let w = build_page_window(1, 5);
         let pages: Vec<u64> = w.iter().filter_map(|i| i.page).collect();
         assert_eq!(pages, [1, 2, 3, 4, 5]);
-        assert!(!w.iter().any(|i| i.is_ellipsis()));
+        assert!(!w.iter().any(super::PageWindowItem::is_ellipsis));
     }
 
     #[test]
     fn page_window_large_total_has_ellipsis() {
         let w = build_page_window(1, 20);
-        assert!(w.iter().any(|i| i.is_ellipsis()), "expected at least one …");
+        assert!(
+            w.iter().any(super::PageWindowItem::is_ellipsis),
+            "expected at least one …"
+        );
         let first = w.first().expect("window non-empty").page;
         let last = w.last().expect("window non-empty").page;
         assert_eq!(first, Some(1));

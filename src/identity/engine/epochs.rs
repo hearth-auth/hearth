@@ -92,9 +92,7 @@ impl EmbeddedIdentityEngine {
         let sys_realm = keys::system_realm_id();
         let epoch_key = keys::encode_realm_key_epoch(realm_id);
         match self.storage.get(&sys_realm, &epoch_key) {
-            Ok(Some(bytes)) => <[u8; 8]>::try_from(bytes.as_slice())
-                .map(u64::from_le_bytes)
-                .unwrap_or(0),
+            Ok(Some(bytes)) => <[u8; 8]>::try_from(bytes.as_slice()).map_or(0, u64::from_le_bytes),
             Ok(None) => 0,
             Err(err) => {
                 tracing::warn!(

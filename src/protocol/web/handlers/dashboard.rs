@@ -50,8 +50,7 @@ pub async fn dashboard(
             .identity
             .list_realms(&probe)
             .await
-            .map(|p| p.total as usize)
-            .unwrap_or(0);
+            .map_or(0, |p| p.total as usize);
 
         let system_id = crate::identity::keys::system_realm_id();
         let mut user_count = 0usize;
@@ -62,8 +61,7 @@ pub async fn dashboard(
             .identity
             .list_users(&system_id, &probe)
             .await
-            .map(|p| p.total as usize)
-            .unwrap_or(0);
+            .map_or(0, |p| p.total as usize);
 
         if let Ok(realms_page) = state
             .identity
@@ -78,20 +76,17 @@ pub async fn dashboard(
                     .identity
                     .list_users(realm.id(), &probe)
                     .await
-                    .map(|p| p.total as usize)
-                    .unwrap_or(0);
+                    .map_or(0, |p| p.total as usize);
                 app_count += state
                     .identity
                     .list_clients(realm.id(), &probe)
                     .await
-                    .map(|p| p.total as usize)
-                    .unwrap_or(0);
+                    .map_or(0, |p| p.total as usize);
                 org_count += state
                     .identity
                     .list_organizations(realm.id(), &probe)
                     .await
-                    .map(|p| p.total as usize)
-                    .unwrap_or(0);
+                    .map_or(0, |p| p.total as usize);
             }
         }
 

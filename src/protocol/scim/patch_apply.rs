@@ -126,7 +126,7 @@ pub fn apply_group_patch(
             )));
         }
         let path = op.path.as_deref();
-        if path.map_or(false, |p| p.contains('[')) {
+        if path.is_some_and(|p| p.contains('[')) {
             return Err(ScimError::invalid_path(
                 "bracketed PATCH paths are not supported",
             ));

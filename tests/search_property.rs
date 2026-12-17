@@ -19,7 +19,7 @@ proptest! {
         p in "[a-z0-9@._]{2,32}",
         f in "[a-z0-9@._]{0,64}",
     ) {
-        let exact_query = format!("\"{}\"", p);
+        let exact_query = format!("\"{p}\"");
         let exact_matches = SearchQuery::compile(&exact_query).matches(&f);
         let substr_matches = SearchQuery::compile(&p).matches(&f);
 

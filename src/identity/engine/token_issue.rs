@@ -177,18 +177,17 @@ impl TokenEngine for EmbeddedIdentityEngine {
         let claims: Arc<TokenClaims> = {
             let maybe_key = Self::token_cache_hash(token);
             let cached = maybe_key.and_then(|k| self.token_claims_cache.get(&k));
-            match cached {
-                Some(arc) => arc,
-                None => {
-                    let gen_at_verify = self.token_claims_cache_generation();
-                    let (c, via_retiring_key) =
-                        self.verify_token_signature_for_realm_detailed(realm_id, token)?;
-                    let arc = Arc::new(c);
-                    if let (Some(k), false) = (maybe_key, via_retiring_key) {
-                        self.token_claims_cache_insert(k, Arc::clone(&arc), gen_at_verify);
-                    }
-                    arc
+            if let Some(arc) = cached {
+                arc
+            } else {
+                let gen_at_verify = self.token_claims_cache_generation();
+                let (c, via_retiring_key) =
+                    self.verify_token_signature_for_realm_detailed(realm_id, token)?;
+                let arc = Arc::new(c);
+                if let (Some(k), false) = (maybe_key, via_retiring_key) {
+                    self.token_claims_cache_insert(k, Arc::clone(&arc), gen_at_verify);
                 }
+                arc
             }
         };
 
@@ -414,7 +413,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
             .config
             .key_encryption_key
             .as_ref()
-            .map(|k| k.as_bytes());
+            .map(crate::storage::kek::StorageKek::as_bytes);
 
         let secret: [u8; 32] = if let Some(raw) = self
             .storage
@@ -506,8 +505,8 @@ impl EmbeddedIdentityEngine {
         oid_ref: Option<&str>,
     ) -> Result<Option<String>, IdentityError> {
         Ok(if let Some(oid_str) = oid_ref {
-            match oid_str.parse::<crate::core::OrganizationId>() {
-                Ok(org_id) => match self.get_organization(realm_id, &org_id) {
+            if let Ok(org_id) = oid_str.parse::<crate::core::OrganizationId>() {
+                match self.get_organization(realm_id, &org_id) {
                     Ok(Some(org)) if org.status() != OrganizationStatus::Active => {
                         return Err(IdentityError::OrganizationSuspended);
                     }
@@ -527,14 +526,13 @@ impl EmbeddedIdentityEngine {
                         );
                         None
                     }
-                },
-                Err(_) => {
-                    tracing::warn!(
-                        oid = oid_str,
-                        "oid is not a valid OrganizationId; org_groups omitted"
-                    );
-                    None
                 }
+            } else {
+                tracing::warn!(
+                    oid = oid_str,
+                    "oid is not a valid OrganizationId; org_groups omitted"
+                );
+                None
             }
         } else {
             None

@@ -100,8 +100,7 @@ where
             let is_html = headers
                 .get(axum::http::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
-                .map(|ct| ct.starts_with("text/html"))
-                .unwrap_or(false);
+                .is_some_and(|ct| ct.starts_with("text/html"));
             if is_html {
                 insert(headers, "cache-control", "no-store");
             }

@@ -505,7 +505,7 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for EditOrgForm {
     async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
         let bytes = <axum::body::Bytes as axum::extract::FromRequest<S>>::from_request(req, state)
             .await
-            .map_err(|e| e.into_response())?;
+            .map_err(axum::response::IntoResponse::into_response)?;
         let p = super::handlers_common::collect_form_pairs(&bytes);
         Ok(Self {
             name: super::handlers_common::form_scalar(&p, "name"),
@@ -1102,13 +1102,12 @@ async fn count_org_owners(
         .identity
         .list_members(realm_id, org_id, None, 1000)
         .await
-        .map(|p| {
+        .map_or(0, |p| {
             p.items
                 .into_iter()
                 .filter(|m| m.role() == OrganizationRole::Owner)
                 .count()
         })
-        .unwrap_or(0)
 }
 
 fn build_org_available_roles(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableRole> {

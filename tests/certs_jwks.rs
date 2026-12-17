@@ -74,9 +74,9 @@ async fn certs_publishes_only_the_algorithm_hearth_signs_with() {
         let x = entry["x"].as_str().expect("OKP entry must include x");
         let decoded = URL_SAFE_NO_PAD.decode(x).expect("x is base64url");
         assert_eq!(decoded.len(), 32, "Ed25519 public key is 32 bytes");
-        assert!(entry.get("y").map_or(true, |v| v.is_null()));
-        assert!(entry.get("n").map_or(true, |v| v.is_null()));
-        assert!(entry.get("e").map_or(true, |v| v.is_null()));
+        assert!(entry.get("y").is_none_or(serde_json::Value::is_null));
+        assert!(entry.get("n").is_none_or(serde_json::Value::is_null));
+        assert!(entry.get("e").is_none_or(serde_json::Value::is_null));
     }
 }
 

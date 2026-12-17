@@ -218,7 +218,7 @@ fn push_par_on(identity: &EmbeddedIdentityEngine, realm_id: &RealmId, node_id: u
                 prompt: None,
             },
         )
-        .unwrap_or_else(|e| panic!("node {} refused a PAR push: {e:?}", node_id));
+        .unwrap_or_else(|e| panic!("node {node_id} refused a PAR push: {e:?}"));
     pushed.request_uri
 }
 

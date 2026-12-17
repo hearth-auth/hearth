@@ -56,8 +56,7 @@ async fn bootstrap_route_absent_in_prod_mode() {
         .expect("body read");
     assert!(
         body.is_empty(),
-        "expected empty body from router-level 404 (route should not be registered), got: {:?}",
-        body
+        "expected empty body from router-level 404 (route should not be registered), got: {body:?}"
     );
 }
 

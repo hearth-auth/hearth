@@ -75,7 +75,7 @@ fn a7_unknown_wire_str_is_err() {
 #[test]
 fn all_actions_alphabetically_sorted() {
     let all = AuditAction::all();
-    let keys: Vec<&str> = all.iter().map(|a| a.as_str()).collect();
+    let keys: Vec<&str> = all.iter().map(hearth::audit::AuditAction::as_str).collect();
     let mut sorted = keys.clone();
     sorted.sort_unstable();
     assert_eq!(

@@ -150,7 +150,7 @@ pub(crate) fn reads_allowed_for_lag(lag_ms: u64, threshold_ms: u64) -> bool {
 
 pub(crate) fn compute_lag_ms(metrics: &RaftMetrics<u64, HearthNode>) -> u64 {
     let log_idx = metrics.last_log_index.unwrap_or(0);
-    let applied_idx = metrics.last_applied.as_ref().map(|l| l.index).unwrap_or(0);
+    let applied_idx = metrics.last_applied.as_ref().map_or(0, |l| l.index);
     if log_idx > applied_idx {
         (log_idx - applied_idx).saturating_mul(5)
     } else {

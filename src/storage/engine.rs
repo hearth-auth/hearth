@@ -489,7 +489,7 @@ impl EmbeddedStorageEngine {
             SstWriter::write_sst_with_fs(
                 &sst_path,
                 |sink| {
-                    for e in map.iter() {
+                    for e in map {
                         sink(e.key(), e.value())?;
                     }
                     Ok(())

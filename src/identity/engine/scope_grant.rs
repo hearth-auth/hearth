@@ -138,7 +138,7 @@ impl EmbeddedIdentityEngine {
             .and_then(|bytes| {
                 serde_json::from_slice::<crate::identity::oidc::StoredGrantFamily>(&bytes).ok()
             })
-            .map_or(true, |family| family.scope_narrowed)
+            .is_none_or(|family| family.scope_narrowed)
     }
 }
 

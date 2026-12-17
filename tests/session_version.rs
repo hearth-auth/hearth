@@ -107,8 +107,7 @@ async fn sv_bumped_on_logout() {
         .identity()
         .sv_list_deltas(&realm, 0, 100)
         .expect("deltas before")
-        .map(|r| r.next_seq)
-        .unwrap_or(0);
+        .map_or(0, |r| r.next_seq);
 
     h.identity()
         .revoke_session(&realm, session.id())
@@ -146,8 +145,7 @@ async fn sv_bumped_on_admin_revoke() {
         .identity()
         .sv_list_deltas(&realm, 0, 100)
         .expect("deltas")
-        .map(|r| r.next_seq)
-        .unwrap_or(0);
+        .map_or(0, |r| r.next_seq);
 
     h.identity()
         .revoke_session(&realm, session.id())
@@ -190,8 +188,7 @@ async fn sv_bumped_on_password_change() {
         .identity()
         .sv_list_deltas(&realm, 0, 100)
         .expect("deltas")
-        .map(|r| r.next_seq)
-        .unwrap_or(0);
+        .map_or(0, |r| r.next_seq);
 
     h.identity()
         .change_password(
@@ -231,8 +228,7 @@ async fn sv_bumped_on_role_assignment() {
         .identity()
         .sv_list_deltas(&realm, 0, 100)
         .expect("deltas before")
-        .map(|r| r.next_seq)
-        .unwrap_or(0);
+        .map_or(0, |r| r.next_seq);
 
     let role = h
         .rbac()
@@ -309,8 +305,7 @@ async fn sv_bumped_on_group_membership_change() {
         .identity()
         .sv_list_deltas(&realm, 0, 100)
         .expect("deltas before")
-        .map(|r| r.next_seq)
-        .unwrap_or(0);
+        .map_or(0, |r| r.next_seq);
 
     h.rbac()
         .add_group_member(&realm, &group.id, &GroupMember::User(user.id().clone()))

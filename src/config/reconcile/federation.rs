@@ -42,9 +42,10 @@ pub(crate) fn reconcile_federation_for_realm(
 
 #[must_use]
 pub fn cap_federation_leeway(requested: Option<u32>) -> u32 {
-    requested
-        .map(|s| s.min(300))
-        .unwrap_or_else(crate::identity::federation::IdpConfig::default_leeway_seconds)
+    requested.map_or_else(
+        crate::identity::federation::IdpConfig::default_leeway_seconds,
+        |s| s.min(300),
+    )
 }
 
 fn build_idp_config(

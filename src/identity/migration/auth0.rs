@@ -404,21 +404,20 @@ impl Auth0Importer {
     ) -> Result<(), MigrationError> {
         let mut role_ids: StdHashMap<String, RoleId> = StdHashMap::new();
         for role in roles {
-            let id = match self.rbac.get_role_by_name(realm_id, &role.name)? {
-                Some(r) => r.id,
-                None => {
-                    let created = self.rbac.create_role(
-                        realm_id,
-                        &CreateRoleRequest {
-                            name: role.name.clone(),
-                            description: role.description.clone(),
-                            permissions: Vec::new(),
-                            parent_roles: Vec::new(),
-                            scope_kind: crate::rbac::RoleScopeKind::Realm,
-                        },
-                    )?;
-                    created.id
-                }
+            let id = if let Some(r) = self.rbac.get_role_by_name(realm_id, &role.name)? {
+                r.id
+            } else {
+                let created = self.rbac.create_role(
+                    realm_id,
+                    &CreateRoleRequest {
+                        name: role.name.clone(),
+                        description: role.description.clone(),
+                        permissions: Vec::new(),
+                        parent_roles: Vec::new(),
+                        scope_kind: crate::rbac::RoleScopeKind::Realm,
+                    },
+                )?;
+                created.id
             };
             role_ids.insert(role.name.clone(), id);
         }

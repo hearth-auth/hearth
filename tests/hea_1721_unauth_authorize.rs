@@ -181,7 +181,7 @@ async fn authed_authorize_issues_code_for_token_subject() {
     );
     let body: serde_json::Value = resp.json().await.expect("JSON body");
     assert!(
-        body["code"].as_str().map_or(false, |c| !c.is_empty()),
+        body["code"].as_str().is_some_and(|c| !c.is_empty()),
         "response must contain a non-empty code, got: {body}"
     );
 

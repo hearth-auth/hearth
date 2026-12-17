@@ -55,8 +55,7 @@ pub async fn linked_accounts_index(
             .await
             .ok()
             .flatten()
-            .map(|c| c.display_name)
-            .unwrap_or_else(|| "external IdP".to_string());
+            .map_or_else(|| "external IdP".to_string(), |c| c.display_name);
         rows.push(LinkedRow {
             idp_id: idp_id.as_uuid().to_string(),
             display_name: display,

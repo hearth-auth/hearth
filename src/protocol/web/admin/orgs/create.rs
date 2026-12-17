@@ -97,7 +97,7 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for CreateOrgForm {
     async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
         let bytes = <axum::body::Bytes as axum::extract::FromRequest<S>>::from_request(req, state)
             .await
-            .map_err(|e| e.into_response())?;
+            .map_err(axum::response::IntoResponse::into_response)?;
         let p = super::handlers_common::collect_form_pairs(&bytes);
         Ok(Self {
             name: super::handlers_common::form_scalar(&p, "name"),

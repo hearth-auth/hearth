@@ -33,7 +33,7 @@ impl EmbeddedIdentityEngine {
             .config
             .key_encryption_key
             .as_ref()
-            .map(|k| k.as_bytes());
+            .map(crate::storage::kek::StorageKek::as_bytes);
         let plaintext = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)?;
         Ok(Some(plaintext))
     }
@@ -60,7 +60,7 @@ impl EmbeddedIdentityEngine {
             .config
             .key_encryption_key
             .as_ref()
-            .map(|k| k.as_bytes());
+            .map(crate::storage::kek::StorageKek::as_bytes);
         let body = crate::identity::key_encryption::wrap_key(plaintext_json, kek)?;
         let sys_realm = keys::system_realm_id();
         let storage_key = keys::encode_realm_saml_key(realm_id);
@@ -95,7 +95,7 @@ impl EmbeddedIdentityEngine {
             .config
             .key_encryption_key
             .as_ref()
-            .map(|k| k.as_bytes());
+            .map(crate::storage::kek::StorageKek::as_bytes);
         let key = if let Some(raw) = self
             .storage
             .get(&sys_realm, &storage_key)

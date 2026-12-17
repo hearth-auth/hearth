@@ -548,8 +548,7 @@ impl RealmTokenTtls {
 
         let allow_unsafe_ttl = auth
             .and_then(|a| a.token.as_ref())
-            .map(|t| t.allow_unsafe_ttl)
-            .unwrap_or(false);
+            .is_some_and(|t| t.allow_unsafe_ttl);
         Self {
             access_token_ttl_micros,
             refresh_token_ttl_micros,

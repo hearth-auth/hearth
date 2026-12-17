@@ -166,7 +166,7 @@ pub fn default_first_party_only_for(claim: &str) -> bool {
     default_claim_profile()
         .iter()
         .find(|m| m.claim == claim)
-        .map_or(true, |m| m.first_party_only)
+        .is_none_or(|m| m.first_party_only)
 }
 
 pub fn resolve_claims_for_target(

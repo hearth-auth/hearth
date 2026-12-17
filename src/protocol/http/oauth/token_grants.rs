@@ -63,9 +63,10 @@ pub(super) async fn token_exchange(
         Some(rid) => state.identity.get_realm_dpop_nonce_secret(rid).await.ok(),
         None => None,
     };
-    let nonce = realm_secret
-        .map(|s| crate::identity::dpop::current_dpop_nonce(&s, now_secs))
-        .unwrap_or_else(|| state.dpop.current_nonce(now_secs));
+    let nonce = realm_secret.map_or_else(
+        || state.dpop.current_nonce(now_secs),
+        |s| crate::identity::dpop::current_dpop_nonce(&s, now_secs),
+    );
     if let Ok(val) = axum::http::HeaderValue::from_str(&nonce) {
         resp.headers_mut().insert("DPoP-Nonce", val);
     }
@@ -330,8 +331,10 @@ async fn dpop_nonce_is_valid(
             .get_realm_dpop_nonce_secret(realm_id)
             .await
             .ok()
-            .map(|s| crate::identity::dpop::is_valid_dpop_nonce(&s, n, now_secs))
-            .unwrap_or_else(|| state.dpop.is_valid_nonce(n, now_secs)),
+            .map_or_else(
+                || state.dpop.is_valid_nonce(n, now_secs),
+                |s| crate::identity::dpop::is_valid_dpop_nonce(&s, n, now_secs),
+            ),
     }
 }
 
@@ -361,8 +364,10 @@ async fn current_token_dpop_nonce(state: &AppState, realm_id: &RealmId, now_secs
         .get_realm_dpop_nonce_secret(realm_id)
         .await
         .ok()
-        .map(|s| crate::identity::dpop::current_dpop_nonce(&s, now_secs))
-        .unwrap_or_else(|| state.dpop.current_nonce(now_secs))
+        .map_or_else(
+            || state.dpop.current_nonce(now_secs),
+            |s| crate::identity::dpop::current_dpop_nonce(&s, now_secs),
+        )
 }
 
 fn unsupported_grant_type_response() -> Response {

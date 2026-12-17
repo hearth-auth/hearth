@@ -164,10 +164,7 @@ fn validate_realm_lockout_and_registration(
             reg.mode,
             crate::config::types::RegistrationModeYaml::DomainRestricted
         ) {
-            let missing = reg
-                .allowed_domains
-                .as_ref()
-                .map_or(true, std::vec::Vec::is_empty);
+            let missing = reg.allowed_domains.as_ref().is_none_or(Vec::is_empty);
             if missing {
                 issues.push(ValidationIssue {
                     field: format!("realms.{name}.auth.registration.allowed_domains"),

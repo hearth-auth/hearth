@@ -162,26 +162,23 @@ impl EmbeddedIdentityEngine {
 
         let result = stored.verify(candidate_code, email, otp_hmac_key_bytes);
 
-        match result {
-            Ok(()) => {
-                if !self.claim_single_use(
-                    realm_id,
-                    &keys::encode_consumed_otp("email", nonce),
-                    Self::otp_expiry(&stored),
-                )? {
-                    return Err(IdentityError::InvalidEmailOtp);
-                }
-                self.storage
-                    .delete(realm_id, &otp_key)
-                    .map_err(Self::storage_err)?;
-                Ok(())
+        if let Ok(()) = result {
+            if !self.claim_single_use(
+                realm_id,
+                &keys::encode_consumed_otp("email", nonce),
+                Self::otp_expiry(&stored),
+            )? {
+                return Err(IdentityError::InvalidEmailOtp);
             }
-            Err(_) => {
-                if slot >= stored.max_attempts {
-                    let _ = self.storage.delete(realm_id, &otp_key);
-                }
-                Err(IdentityError::InvalidEmailOtp)
+            self.storage
+                .delete(realm_id, &otp_key)
+                .map_err(Self::storage_err)?;
+            Ok(())
+        } else {
+            if slot >= stored.max_attempts {
+                let _ = self.storage.delete(realm_id, &otp_key);
             }
+            Err(IdentityError::InvalidEmailOtp)
         }
     }
 }
