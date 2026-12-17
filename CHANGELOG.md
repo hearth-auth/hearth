@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Security
+- **PHP SDK: symfony/serializer 7.4.27** (CVE-2026-149609, CVE-2026-149611, CVE-2026-149613,
+  CVE-2026-149614, CVE-2026-149615, CVE-2026-149636, CVE-2026-151725): the SDK now requires
+  `symfony/serializer` `^6.4.53 || ^7.4.27` (was `^6.4.51 || ^7.4.24`), so Composer no longer
+  installs a release where overlapping CSV headers or crafted payloads exhaust memory or CPU,
+  `XmlEncoder` lets libxml process a document type before it refuses it, `UploadedFile` objects
+  are still built from request data, or groups declared on an interface leak to other classes.
+  The lockfile moves from 7.4.24 to 7.4.27. Run `composer update symfony/serializer` in apps
+  that use the SDK.
+
 ## [4.18.4] — 2026-12-12
 
 ### Security
