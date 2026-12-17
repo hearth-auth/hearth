@@ -21,19 +21,12 @@ fn test_kek() -> (encryption::KeyEncryptionKey, encryption::KekId) {
 
 fn open_wal(path: &std::path::Path, config: WalConfig) -> Wal {
     let (kek, kek_id) = test_kek();
-    Wal::open_with_fs(
-        path,
-        config,
-        Arc::new(hearth::storage::RealFs),
-        &kek,
-        kek_id,
-    )
-    .expect("open wal")
+    Wal::open_with_fs(path, config, &hearth::storage::RealFs, &kek, kek_id).expect("open wal")
 }
 
 fn open_wal_with_fs(path: &std::path::Path, config: WalConfig, fs: Arc<dyn Fs>) -> Wal {
     let (kek, kek_id) = test_kek();
-    Wal::open_with_fs(path, config, fs, &kek, kek_id).expect("open wal with fs")
+    Wal::open_with_fs(path, config, &*fs, &kek, kek_id).expect("open wal with fs")
 }
 
 fn make_entry(key: &[u8], value: &[u8]) -> WalEntry {

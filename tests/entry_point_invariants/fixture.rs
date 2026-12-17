@@ -519,20 +519,20 @@ impl Fx {
     }
 
     pub fn signed_in(&self, user: &UserId, host: Option<&str>) -> Browser {
-        self.signed_in_with(&self.realm, user, SessionContext::default(), host)
+        self.signed_in_with(&self.realm, user, &SessionContext::default(), host)
     }
 
     pub fn signed_in_with(
         &self,
         realm: &RealmId,
         user: &UserId,
-        context: SessionContext,
+        context: &SessionContext,
         host: Option<&str>,
     ) -> Browser {
         let session = self
             .h
             .identity()
-            .create_session(realm, user, &context)
+            .create_session(realm, user, context)
             .expect("create session");
         let cookies = web::auth::issue_auth_cookies(&self.secret, realm, session.id(), false);
         let mut browser = self.browser(host);

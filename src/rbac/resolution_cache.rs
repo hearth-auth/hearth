@@ -64,9 +64,9 @@ impl ShardedResolutionCache {
         }
     }
 
-    pub(crate) fn insert(&self, key: CacheKey, version: u64, value: ResolvedPermissions) {
-        self.shard(&key).rcu(|old| {
-            let mut next = if old.len() >= self.max_entries_per_shard && !old.contains_key(&key) {
+    pub(crate) fn insert(&self, key: &CacheKey, version: u64, value: &ResolvedPermissions) {
+        self.shard(key).rcu(|old| {
+            let mut next = if old.len() >= self.max_entries_per_shard && !old.contains_key(key) {
                 HashMap::new()
             } else {
                 (**old).clone()
@@ -124,7 +124,7 @@ mod tests {
         let k = key(&realm, &user);
 
         let v0 = cache.generation(&realm);
-        cache.insert(k.clone(), v0, resolved_with("docs.view"));
+        cache.insert(&k.clone(), v0, &resolved_with("docs.view"));
         assert!(cache.get(&k).is_some(), "fresh entry must be served");
 
         cache.bump(&realm);
@@ -135,7 +135,7 @@ mod tests {
 
         let v1 = cache.generation(&realm);
         assert_eq!(v1, v0 + 1);
-        cache.insert(k.clone(), v1, resolved_with("docs.view"));
+        cache.insert(&k.clone(), v1, &resolved_with("docs.view"));
         assert!(cache.get(&k).is_some());
     }
 
@@ -149,14 +149,14 @@ mod tests {
         let kb = key(&realm_b, &user);
 
         cache.insert(
-            ka.clone(),
+            &ka.clone(),
             cache.generation(&realm_a),
-            resolved_with("a.read"),
+            &resolved_with("a.read"),
         );
         cache.insert(
-            kb.clone(),
+            &kb.clone(),
             cache.generation(&realm_b),
-            resolved_with("b.read"),
+            &resolved_with("b.read"),
         );
 
         cache.bump(&realm_a);
@@ -171,7 +171,7 @@ mod tests {
         let realm = RealmId::generate();
         for _ in 0..1_000 {
             let u = UserId::generate();
-            cache.insert(key(&realm, &u), 0, resolved_with("seed.read"));
+            cache.insert(&key(&realm, &u), 0, &resolved_with("seed.read"));
         }
 
         let before: Vec<*const HashMap<CacheKey, Entry>> = cache
@@ -180,9 +180,9 @@ mod tests {
             .map(|s| Arc::as_ptr(&s.load()))
             .collect();
         cache.insert(
-            key(&realm, &UserId::generate()),
+            &key(&realm, &UserId::generate()),
             0,
-            resolved_with("new.read"),
+            &resolved_with("new.read"),
         );
         let after: Vec<*const HashMap<CacheKey, Entry>> = cache
             .entries
@@ -205,7 +205,7 @@ mod tests {
         let realm = RealmId::generate();
         for _ in 0..(cap * SHARD_COUNT * 8) {
             let u = UserId::generate();
-            cache.insert(key(&realm, &u), 0, resolved_with("x.read"));
+            cache.insert(&key(&realm, &u), 0, &resolved_with("x.read"));
         }
         for shard in &cache.entries {
             assert!(
@@ -222,7 +222,7 @@ mod tests {
         let user = UserId::generate();
         let k = key(&realm, &user);
 
-        cache.insert(k.clone(), 0, resolved_with("v.read"));
+        cache.insert(&k.clone(), 0, &resolved_with("v.read"));
 
         let threads = 8;
         let barrier = Arc::new(Barrier::new(threads + 1));
@@ -252,7 +252,11 @@ mod tests {
 
         barrier.wait();
         for v in 0..5_000u64 {
-            cache.insert(k.clone(), cache.generation(&realm), resolved_with("v.read"));
+            cache.insert(
+                &k.clone(),
+                cache.generation(&realm),
+                &resolved_with("v.read"),
+            );
             cache.bump(&realm);
             let _ = v;
         }

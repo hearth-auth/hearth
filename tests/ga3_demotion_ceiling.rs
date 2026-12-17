@@ -117,7 +117,7 @@ impl Fixture {
         self.token(&id)
     }
 
-    fn group_with(&self, member: GroupMember) -> GroupId {
+    fn group_with(&self, member: &GroupMember) -> GroupId {
         let group = self
             .h
             .rbac()
@@ -132,7 +132,7 @@ impl Fixture {
             .expect("create group");
         self.h
             .rbac()
-            .add_group_member(&self.realm, &group.id, &member)
+            .add_group_member(&self.realm, &group.id, member)
             .expect("add member");
         group.id
     }
@@ -237,7 +237,7 @@ async fn rest_realm_sub_admin_cannot_unassign_a_superusers_role() {
 async fn rest_realm_sub_admin_cannot_demote_through_a_group() {
     let f = Fixture::new().await;
     let root = f.user("root");
-    let group = f.group_with(GroupMember::User(root.clone()));
+    let group = f.group_with(&GroupMember::User(root.clone()));
     let group_assignment = f.assign(Subject::Group(group.clone()), "realm.admin");
     assert!(f.holds_superuser(&root), "fixture: superuser via the group");
     let token = f.sub_admin("hearth.realm.admin");

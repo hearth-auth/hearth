@@ -22,7 +22,7 @@ fn test_kek() -> (encryption::KeyEncryptionKey, encryption::KekId) {
 
 fn open_test_wal(path: &std::path::Path, config: WalConfig) -> Wal {
     let (kek, kek_id) = test_kek();
-    Wal::open_with_fs(path, config, Arc::new(RealFs), &kek, kek_id).expect("open wal")
+    Wal::open_with_fs(path, config, &RealFs, &kek, kek_id).expect("open wal")
 }
 
 fn make_entry(key: &[u8], value: &[u8]) -> WalEntry {
@@ -298,14 +298,8 @@ fn simulation_recovery_fsyncs_parent_dir_after_rename() {
 
     let (kek, kek_id) = test_kek();
     let fs = Arc::new(FaultFs::new());
-    let wal = Wal::open_with_fs(
-        &wal_path,
-        config,
-        Arc::<FaultFs>::clone(&fs) as Arc<dyn hearth::storage::fs::Fs>,
-        &kek,
-        kek_id,
-    )
-    .expect("reopen after corruption");
+    let wal =
+        Wal::open_with_fs(&wal_path, config, &*fs, &kek, kek_id).expect("reopen after corruption");
 
     let entries = wal.read_all().expect("read after recovery");
     assert_eq!(
@@ -358,7 +352,7 @@ fn simulation_aead_detects_tampered_ciphertext_with_valid_crc() {
     let tampered_bytes = std::fs::read(&wal_path).expect("read tampered wal");
 
     let (kek, kek_id) = test_kek();
-    let result = Wal::open_with_fs(&wal_path, config, Arc::new(RealFs), &kek, kek_id);
+    let result = Wal::open_with_fs(&wal_path, config, &RealFs, &kek, kek_id);
     assert!(
         matches!(result, Err(StorageError::Crypto { .. })),
         "tampered ciphertext must be rejected with Crypto error; got {:?}",
@@ -389,14 +383,8 @@ fn simulation_none_sync_write_fault_does_not_burn_record_number() {
     let (kek, kek_id) = test_kek();
     let fs = Arc::new(FaultFs::new());
     {
-        let wal = Wal::open_with_fs(
-            &wal_path,
-            config.clone(),
-            Arc::<FaultFs>::clone(&fs) as Arc<dyn hearth::storage::fs::Fs>,
-            &kek,
-            kek_id,
-        )
-        .expect("open wal");
+        let wal =
+            Wal::open_with_fs(&wal_path, config.clone(), &*fs, &kek, kek_id).expect("open wal");
 
         fs.config.arm_write_failure();
         wal.append(&doomed)
@@ -406,7 +394,7 @@ fn simulation_none_sync_write_fault_does_not_burn_record_number() {
             .expect("a healthy append after one failed write must succeed");
     }
 
-    let wal = Wal::open_with_fs(&wal_path, config, Arc::new(RealFs), &kek, kek_id)
+    let wal = Wal::open_with_fs(&wal_path, config, &RealFs, &kek, kek_id)
         .expect("one failed write must not make the segment permanently unopenable");
 
     let entries = wal.read_all().expect("read after reopen");
@@ -435,14 +423,8 @@ fn simulation_none_sync_torn_write_leaves_segment_openable() {
     let (kek, kek_id) = test_kek();
     let fs = Arc::new(FaultFs::new());
     {
-        let wal = Wal::open_with_fs(
-            &wal_path,
-            config.clone(),
-            Arc::<FaultFs>::clone(&fs) as Arc<dyn hearth::storage::fs::Fs>,
-            &kek,
-            kek_id,
-        )
-        .expect("open wal");
+        let wal =
+            Wal::open_with_fs(&wal_path, config.clone(), &*fs, &kek, kek_id).expect("open wal");
 
         fs.config.fail_write_after(0);
         wal.append(&torn)
@@ -453,7 +435,7 @@ fn simulation_none_sync_torn_write_leaves_segment_openable() {
             .expect("a healthy append after a torn write must succeed");
     }
 
-    let wal = Wal::open_with_fs(&wal_path, config, Arc::new(RealFs), &kek, kek_id)
+    let wal = Wal::open_with_fs(&wal_path, config, &RealFs, &kek, kek_id)
         .expect("a torn write must not make the segment permanently unopenable");
 
     let entries = wal.read_all().expect("read after reopen");

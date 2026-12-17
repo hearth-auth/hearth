@@ -17,7 +17,7 @@ fn test_kek() -> (encryption::KeyEncryptionKey, KekId) {
 
 fn open_test_wal(path: &Path, config: WalConfig) -> Wal {
     let (kek, kek_id) = test_kek();
-    Wal::open_with_fs(path, config, Arc::new(RealFs), &kek, kek_id).expect("open wal")
+    Wal::open_with_fs(path, config, &RealFs, &kek, kek_id).expect("open wal")
 }
 
 fn make_entry(key: &[u8], value: &[u8], op: WalOperation) -> WalEntry {
@@ -159,7 +159,7 @@ fn corrupt_magic_does_not_rewrite_the_segment() {
     std::fs::write(&wal_path, &bytes).expect("write corrupted wal");
 
     let (kek, kek_id) = test_kek();
-    let result = Wal::open_with_fs(&wal_path, config, Arc::new(RealFs), &kek, kek_id);
+    let result = Wal::open_with_fs(&wal_path, config, &RealFs, &kek, kek_id);
     assert!(
         result.is_err(),
         "a corrupt magic must not open as a legacy v0 segment"
@@ -228,14 +228,8 @@ fn legacy_v0_wal_migrated_to_v1_on_open() {
         std::fs::write(&wal_path, enc_header.to_bytes()).expect("write v0 wal");
     }
 
-    let wal = Wal::open_with_fs(
-        &wal_path,
-        WalConfig::default(),
-        Arc::new(RealFs),
-        &kek,
-        kek_id,
-    )
-    .expect("open migrated wal");
+    let wal = Wal::open_with_fs(&wal_path, WalConfig::default(), &RealFs, &kek, kek_id)
+        .expect("open migrated wal");
     let entries = wal.read_all().expect("read migrated wal");
     assert!(
         entries.is_empty(),
@@ -494,13 +488,7 @@ fn open_refuses_mid_segment_corruption_and_preserves_the_file() {
     std::fs::write(&wal_path, &data).expect("write corrupted wal");
 
     let (kek, kek_id) = test_kek();
-    let result = Wal::open_with_fs(
-        &wal_path,
-        WalConfig::default(),
-        Arc::new(RealFs),
-        &kek,
-        kek_id,
-    );
+    let result = Wal::open_with_fs(&wal_path, WalConfig::default(), &RealFs, &kek, kek_id);
     match result {
         Err(StorageError::WalMidSegmentCorruption {
             recovered_records, ..
@@ -541,13 +529,7 @@ fn open_refuses_corrupt_length_field_hiding_survivors() {
     std::fs::write(&wal_path, &data).expect("write corrupted wal");
 
     let (kek, kek_id) = test_kek();
-    let result = Wal::open_with_fs(
-        &wal_path,
-        WalConfig::default(),
-        Arc::new(RealFs),
-        &kek,
-        kek_id,
-    );
+    let result = Wal::open_with_fs(&wal_path, WalConfig::default(), &RealFs, &kek, kek_id);
     match result {
         Err(StorageError::WalMidSegmentCorruption { .. }) => {}
         Err(other) => panic!("expected WalMidSegmentCorruption, got: {other}"),
@@ -574,7 +556,7 @@ fn open_refuses_an_authenticated_record_that_does_not_decode() {
         let mut undecodable = make_entry(b"future", b"v", WalOperation::Put).serialize();
         undecodable[24] = 0x7F;
         assert!(WalEntry::deserialize(&undecodable).is_err());
-        wal.write_entry_no_sync(undecodable, || Ok(()), || Ok(()))
+        wal.write_entry_no_sync(&undecodable, || Ok(()), || Ok(()))
             .expect("write the undecodable record");
         wal.append(&make_entry(b"after-1", b"v", WalOperation::Put))
             .expect("append");
@@ -584,7 +566,7 @@ fn open_refuses_an_authenticated_record_that_does_not_decode() {
     let before = std::fs::read(&wal_path).expect("read wal");
 
     let (kek, kek_id) = test_kek();
-    let result = Wal::open_with_fs(&wal_path, config, Arc::new(RealFs), &kek, kek_id);
+    let result = Wal::open_with_fs(&wal_path, config, &RealFs, &kek, kek_id);
     match result {
         Err(StorageError::DeserializationFailed { reason }) => {
             assert!(
@@ -1101,7 +1083,7 @@ fn a_group_commit_leader_returns_while_writers_keep_the_queue_busy() {
         Wal::open_with_fs(
             &dir.path().join("test.wal"),
             WalConfig::default(),
-            fs,
+            &*fs,
             &kek,
             kek_id,
         )

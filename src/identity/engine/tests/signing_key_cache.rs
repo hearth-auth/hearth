@@ -112,14 +112,14 @@ fn claims_cache_insert_with_stale_generation_is_discarded() {
 
     engine.flush_token_claims_cache();
 
-    engine.token_claims_cache_insert(key, Arc::clone(&claims), gen_before);
+    engine.token_claims_cache_insert(key, &Arc::clone(&claims), gen_before);
     assert!(
         engine.token_claims_cache.get(&key).is_none(),
         "an insert carrying a pre-flush generation must be discarded"
     );
 
     let gen_now = engine.token_claims_cache_generation();
-    engine.token_claims_cache_insert(key, Arc::clone(&claims), gen_now);
+    engine.token_claims_cache_insert(key, &Arc::clone(&claims), gen_now);
     assert!(
         engine.token_claims_cache.get(&key).is_some(),
         "an insert carrying the current generation must be applied"
@@ -152,7 +152,7 @@ fn stale_insert_after_grace0_rotation_does_not_resurrect_token() {
         .rotate_realm_signing_key(&realm, 0)
         .expect("grace-0 rotation");
 
-    engine.token_claims_cache_insert(key, Arc::clone(&claims), gen_before);
+    engine.token_claims_cache_insert(key, &Arc::clone(&claims), gen_before);
 
     clock.advance(1_000_000);
 

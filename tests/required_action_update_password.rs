@@ -64,11 +64,11 @@ struct Rig {
     client: OAuthClient,
 }
 
-fn build_rig(clock: Arc<dyn Clock>, realm_config: RealmConfig) -> Rig {
+fn build_rig(clock: &Arc<dyn Clock>, realm_config: RealmConfig) -> Rig {
     build_rig_mode(clock, realm_config, true)
 }
 
-fn build_rig_mode(clock: Arc<dyn Clock>, realm_config: RealmConfig, dev_mode: bool) -> Rig {
+fn build_rig_mode(clock: &Arc<dyn Clock>, realm_config: RealmConfig, dev_mode: bool) -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
     let _ = temp.keep();
@@ -78,12 +78,12 @@ fn build_rig_mode(clock: Arc<dyn Clock>, realm_config: RealmConfig, dev_mode: bo
     );
     let audit = Arc::new(EmbeddedAuditEngine::new(
         Arc::clone(&storage) as _,
-        Arc::clone(&clock),
+        Arc::clone(clock),
     ));
     let identity = Arc::new(
         EmbeddedIdentityEngine::new(
             Arc::clone(&storage) as _,
-            Arc::clone(&clock),
+            Arc::clone(clock),
             IdentityConfig {
                 credential: CredentialConfig::fast_for_testing(),
                 ..IdentityConfig::default()
@@ -94,7 +94,7 @@ fn build_rig_mode(clock: Arc<dyn Clock>, realm_config: RealmConfig, dev_mode: bo
     ) as Arc<dyn IdentityEngine>;
     let rbac = Arc::new(EmbeddedRbacEngine::new(
         Arc::clone(&storage) as _,
-        Arc::clone(&clock),
+        Arc::clone(clock),
     )) as Arc<dyn RbacEngine>;
 
     let realm = identity
@@ -132,7 +132,7 @@ fn build_rig_mode(clock: Arc<dyn Clock>, realm_config: RealmConfig, dev_mode: bo
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
         None,
-        Arc::clone(&clock),
+        Arc::clone(clock),
     )
     .with_dev_mode(dev_mode);
 
@@ -146,7 +146,7 @@ fn build_rig_mode(clock: Arc<dyn Clock>, realm_config: RealmConfig, dev_mode: bo
 
 fn build_rig_default() -> Rig {
     build_rig(
-        Arc::new(SystemClock) as Arc<dyn Clock>,
+        &(Arc::new(SystemClock) as Arc<dyn Clock>),
         RealmConfig {
             default_required_actions: vec![RequiredAction::UpdatePassword],
             ..Default::default()
@@ -488,7 +488,7 @@ async fn post_valid_password_clears_required_action_from_user() {
 #[tokio::test]
 async fn post_policy_violation_rerenders_form_with_error() {
     let rig = build_rig(
-        Arc::new(SystemClock) as Arc<dyn Clock>,
+        &(Arc::new(SystemClock) as Arc<dyn Clock>),
         RealmConfig {
             default_required_actions: vec![RequiredAction::UpdatePassword],
             password_policy: Some(PasswordPolicy {
@@ -672,7 +672,7 @@ async fn update_password_in_multi_action_flow_advances_to_next() {
 
 fn build_prod_rig() -> Rig {
     build_rig_mode(
-        Arc::new(SystemClock) as Arc<dyn Clock>,
+        &(Arc::new(SystemClock) as Arc<dyn Clock>),
         RealmConfig {
             default_required_actions: vec![RequiredAction::UpdatePassword],
             ..Default::default()

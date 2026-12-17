@@ -45,7 +45,7 @@ impl EmbeddedIdentityEngine {
         let signing_key = Arc::new(SigningKey::from_pkcs8(&key_bytes)?);
 
         self.realm_signing_keys
-            .insert(realm_id.clone(), Arc::clone(&signing_key));
+            .insert(realm_id, Arc::clone(&signing_key));
         if self.realm_key_epoch.get(realm_id).unwrap_or(0) != epoch_before {
             self.realm_signing_keys.remove(realm_id);
         }
@@ -145,7 +145,7 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(super) fn evict_realm_key_caches_locked(&self, realm_id: &RealmId, epoch: u64) {
-        self.realm_key_epoch.insert(realm_id.clone(), epoch);
+        self.realm_key_epoch.insert(realm_id, epoch);
 
         self.realm_signing_keys.remove(realm_id);
         self.realm_retiring_keys.remove(realm_id);
@@ -163,7 +163,7 @@ impl EmbeddedIdentityEngine {
         }
         let loaded = Arc::new(self.load_realm_retiring_keys(realm_id));
         self.realm_retiring_keys
-            .insert(realm_id.clone(), Arc::clone(&loaded));
+            .insert(realm_id, Arc::clone(&loaded));
         loaded
     }
 

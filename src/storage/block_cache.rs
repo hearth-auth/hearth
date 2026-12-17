@@ -108,7 +108,7 @@ impl BlockCache {
         })
     }
 
-    pub(crate) fn insert(&self, id: BlockId, block: Arc<CachedBlock>) {
+    pub(crate) fn insert(&self, id: BlockId, block: &Arc<CachedBlock>) {
         let shard = &self.shards[self.shard_idx(id)];
         let Ok(mut inner) = shard.inner.lock() else {
             return;
@@ -149,7 +149,7 @@ impl BlockCache {
             inner.bytes = inner.bytes.saturating_sub(freed);
         }
 
-        new_map.insert(id, Arc::clone(&block));
+        new_map.insert(id, Arc::clone(block));
         inner.bytes += block.weight;
         inner.clock.push_back(id);
         publish_bytes(bytes_before, inner.bytes);
@@ -229,10 +229,10 @@ mod tests {
         let realm = RealmId::generate();
         let ids = ids_in_one_shard(&cache, 3, 7);
         let filter = Block::Filter(crate::storage::sst::BloomFilter::for_test());
-        cache.insert(ids[0], Arc::new(CachedBlock::with_weight(filter, WEIGHT)));
-        cache.insert(ids[1], block(&realm, b"first data", WEIGHT));
+        cache.insert(ids[0], &Arc::new(CachedBlock::with_weight(filter, WEIGHT)));
+        cache.insert(ids[1], &block(&realm, b"first data", WEIGHT));
         for id in &ids[2..] {
-            cache.insert(*id, block(&realm, b"later data", WEIGHT));
+            cache.insert(*id, &block(&realm, b"later data", WEIGHT));
         }
         assert!(
             cache.get(ids[0]).is_some(),
@@ -281,7 +281,7 @@ mod tests {
             reader_id: 1,
             block_index: 0,
         };
-        cache.insert(id, block(&realm, b"k", 64));
+        cache.insert(id, &block(&realm, b"k", 64));
         assert!(cache.get(id).is_some());
         assert!(cache
             .get(BlockId {
@@ -301,7 +301,7 @@ mod tests {
                 reader_id: 7,
                 block_index: i,
             };
-            cache.insert(id, block(&realm, format!("k{i}").as_bytes(), 512));
+            cache.insert(id, &block(&realm, format!("k{i}").as_bytes(), 512));
         }
         let slack = MIN_SHARDS * 512;
         assert!(
@@ -371,7 +371,7 @@ mod tests {
                 std::thread::spawn(move || {
                     for _ in 0..ROUNDS {
                         for id in ids.iter().skip(w).step_by(2) {
-                            cache.insert(*id, block(&realm, &key_of(*id), WEIGHT));
+                            cache.insert(*id, &block(&realm, &key_of(*id), WEIGHT));
                         }
                     }
                 })
@@ -389,7 +389,7 @@ mod tests {
         assert!(hits > 0, "the readers never hit: nothing was checked");
 
         let last = ids[IDS - 1];
-        cache.insert(last, block(&realm, &key_of(last), WEIGHT));
+        cache.insert(last, &block(&realm, &key_of(last), WEIGHT));
         assert_eq!(
             cache.get(last).and_then(|b| {
                 b.block
@@ -413,7 +413,7 @@ mod tests {
                     reader_id: 1,
                     block_index: i,
                 },
-                block(&realm, b"k", 128),
+                &block(&realm, b"k", 128),
             );
         }
         assert!(cache.resident_bytes() <= MIN_SHARDS * 128);
@@ -429,7 +429,7 @@ mod tests {
         let ids = ids_in_one_shard(&cache, 5, 10);
 
         for (n, id) in ids.iter().enumerate() {
-            cache.insert(*id, block(&realm, b"k", WEIGHT));
+            cache.insert(*id, &block(&realm, b"k", WEIGHT));
             assert_eq!(
                 gauge() - base,
                 crate::metrics::gauge_value(cache.resident_bytes()),
@@ -442,7 +442,7 @@ mod tests {
             "evictions kept the shard at its budget"
         );
 
-        cache.insert(ids[9], block(&realm, b"k", WEIGHT));
+        cache.insert(ids[9], &block(&realm, b"k", WEIGHT));
         assert_eq!(
             gauge() - base,
             crate::metrics::gauge_value(4 * WEIGHT),
@@ -456,7 +456,7 @@ mod tests {
             })
             .find(|id| cache.shard_idx(*id) != cache.shard_idx(ids[0]))
             .expect("the cache has more than one shard");
-        cache.insert(other_shard, block(&realm, b"k", 3 * WEIGHT));
+        cache.insert(other_shard, &block(&realm, b"k", 3 * WEIGHT));
         assert_eq!(
             gauge() - base,
             crate::metrics::gauge_value(cache.resident_bytes())

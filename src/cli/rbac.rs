@@ -110,7 +110,7 @@ fn open_orphan_engines(
     std::fs::create_dir_all(data_dir)?;
     let storage = Arc::new(EmbeddedStorageEngine::open(cli_storage_config(data_dir))?)
         as Arc<dyn StorageEngine>;
-    build_all_engines(storage, resolve_cli_kek(None)?)
+    build_all_engines(&storage, resolve_cli_kek(None)?)
 }
 
 fn orphan_realms(

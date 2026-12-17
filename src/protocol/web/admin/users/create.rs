@@ -37,8 +37,12 @@ pub async fn admin_user_create_form(
         .flatten();
     let password_policy_hint = realm
         .as_ref()
-        .and_then(|r| r.config().password_policy.clone())
-        .map(build_password_policy_hint)
+        .and_then(|r| {
+            r.config()
+                .password_policy
+                .as_ref()
+                .map(build_password_policy_hint)
+        })
         .unwrap_or_default();
     let attr_fields: Vec<(crate::identity::AttributeDefinition, String)> = realm
         .as_ref()
@@ -74,7 +78,7 @@ pub async fn admin_user_create_form(
     })
 }
 
-fn build_password_policy_hint(p: crate::identity::PasswordPolicy) -> String {
+fn build_password_policy_hint(p: &crate::identity::PasswordPolicy) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(len) = p.min_length {
         parts.push(format!("at least {len} characters"));
@@ -255,7 +259,7 @@ pub async fn admin_user_create_submit(
         .0
         .config()
         .password_policy
-        .clone()
+        .as_ref()
         .map(build_password_policy_hint)
         .unwrap_or_default();
 

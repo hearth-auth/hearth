@@ -354,7 +354,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         self.realm_signing_keys
-            .insert(realm_id.clone(), Arc::new(realm_signing_key));
+            .insert(&realm_id, Arc::new(realm_signing_key));
 
         {
             let id = realm_id.clone();
@@ -797,7 +797,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
         {
             let id = realm_id.clone();
             self.realm_signing_keys
-                .insert(id.clone(), Arc::new(realm_signing_key));
+                .insert(&id, Arc::new(realm_signing_key));
             self.publish_control(Some(control::ControlOp::SetRealmStatus(
                 id,
                 RealmStatus::Active,

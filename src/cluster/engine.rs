@@ -237,9 +237,9 @@ impl ClusterEngine {
         }
     }
 
-    pub fn set_replicated_write_observer(&self, observer: Arc<dyn ReplicatedWriteObserver>) {
+    pub fn set_replicated_write_observer(&self, observer: &Arc<dyn ReplicatedWriteObserver>) {
         if let Some(slot) = &self.observer_slot {
-            if slot.set(Arc::clone(&observer)).is_err() {
+            if slot.set(Arc::clone(observer)).is_err() {
                 warn!("replicated-write observer already set; ignoring second registration");
                 return;
             }

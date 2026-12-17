@@ -168,7 +168,7 @@ fn identity_over(node: &Node, clock: &Arc<FakeClock>) -> Arc<EmbeddedIdentityEng
         .unwrap(),
     );
     node.cluster.set_replicated_write_observer(
-        Arc::clone(&identity) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>
+        &(Arc::clone(&identity) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>),
     );
     identity
 }

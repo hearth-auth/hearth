@@ -178,7 +178,7 @@ fn open_engine_at(
     dir: &tempfile::TempDir,
     max_attempts: u32,
     lockout_micros: i64,
-    clock: Arc<FakeClock>,
+    clock: &Arc<FakeClock>,
 ) -> EmbeddedIdentityEngine {
     let storage = Arc::new(
         EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf()))
@@ -186,11 +186,11 @@ fn open_engine_at(
     ) as Arc<dyn StorageEngine>;
     let audit = Arc::new(EmbeddedAuditEngine::new(
         Arc::clone(&storage),
-        Arc::clone(&clock) as Arc<dyn Clock>,
+        Arc::clone(clock) as Arc<dyn Clock>,
     ));
     EmbeddedIdentityEngine::new(
         storage,
-        Arc::clone(&clock) as Arc<dyn Clock>,
+        Arc::clone(clock) as Arc<dyn Clock>,
         IdentityConfig {
             credential: CredentialConfig::fast_for_testing(),
             rate_limit: RateLimitConfig {
@@ -214,7 +214,7 @@ fn wal_lockout_survives_restart() {
     let realm;
     let user_id;
     {
-        let engine = open_engine_at(&dir, 3, lockout_micros, Arc::clone(&clock));
+        let engine = open_engine_at(&dir, 3, lockout_micros, &Arc::clone(&clock));
         realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
         user_id = user.id().clone();
@@ -245,7 +245,7 @@ fn wal_lockout_survives_restart() {
         );
     }
 
-    let engine2 = open_engine_at(&dir, 3, lockout_micros, Arc::clone(&clock));
+    let engine2 = open_engine_at(&dir, 3, lockout_micros, &Arc::clone(&clock));
     let result = engine2.verify_password(
         &realm,
         &user_id,
@@ -266,7 +266,7 @@ fn wal_expired_lockout_cleared_on_restart() {
     let realm;
     let user_id;
     {
-        let engine = open_engine_at(&dir, 3, lockout_micros, Arc::clone(&clock));
+        let engine = open_engine_at(&dir, 3, lockout_micros, &Arc::clone(&clock));
         realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
         user_id = user.id().clone();
@@ -288,7 +288,7 @@ fn wal_expired_lockout_cleared_on_restart() {
 
     clock.advance(lockout_micros + 1);
 
-    let engine2 = open_engine_at(&dir, 3, lockout_micros, Arc::clone(&clock));
+    let engine2 = open_engine_at(&dir, 3, lockout_micros, &Arc::clone(&clock));
     let result = engine2.verify_password(
         &realm,
         &user_id,
@@ -311,7 +311,7 @@ fn wal_rate_trackers_survive_restart() {
 
     let realm;
     {
-        let engine = open_engine_at(&dir, 3, lockout_micros, Arc::clone(&clock));
+        let engine = open_engine_at(&dir, 3, lockout_micros, &Arc::clone(&clock));
         realm = create_test_realm(&engine);
         let user = create_test_user(&engine, &realm);
         let user_id = user.id().clone();
@@ -349,7 +349,7 @@ fn wal_rate_trackers_survive_restart() {
             );
     }
 
-    let engine2 = open_engine_at(&dir, 3, lockout_micros, Arc::clone(&clock));
+    let engine2 = open_engine_at(&dir, 3, lockout_micros, &Arc::clone(&clock));
 
     assert_eq!(
         engine2.attempt_trackers.lock().expect("lock").len(),
@@ -404,7 +404,7 @@ fn wal_rate_trackers_survive_restart() {
 fn wal_rate_limit_keys_do_not_carry_the_plaintext_email() {
     let dir = tempfile::tempdir().expect("tempdir");
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
-    let engine = open_engine_at(&dir, 3, 60_000_000, Arc::clone(&clock));
+    let engine = open_engine_at(&dir, 3, 60_000_000, &Arc::clone(&clock));
     let realm = create_test_realm(&engine);
     let test_email = "addr@example.com";
 
@@ -441,7 +441,7 @@ fn ip_login_rate_limit_survives_restart_mid_brute_force() {
 
     let realm;
     {
-        let engine = open_engine_at(&dir, 3, lockout_micros, Arc::clone(&clock));
+        let engine = open_engine_at(&dir, 3, lockout_micros, &Arc::clone(&clock));
         realm = create_test_realm(&engine);
 
         let ip_max = engine.config.rate_limit.ip_max_attempts;
@@ -458,7 +458,7 @@ fn ip_login_rate_limit_survives_restart_mid_brute_force() {
         );
     }
 
-    let engine2 = open_engine_at(&dir, 3, lockout_micros, Arc::clone(&clock));
+    let engine2 = open_engine_at(&dir, 3, lockout_micros, &Arc::clone(&clock));
 
     assert!(
         matches!(

@@ -379,11 +379,11 @@ fn wal_rotation_flushes_memtable_to_sst_before_truncating() {
 fn a_write_past_the_early_flush_mark_flushes_before_the_rotation() {
     use crate::storage::wal::SyncMode;
     for sync_mode in [SyncMode::EveryWrite, SyncMode::None] {
-        early_flush_before_rotation(sync_mode);
+        early_flush_before_rotation(&sync_mode);
     }
 }
 
-fn early_flush_before_rotation(sync_mode: crate::storage::wal::SyncMode) {
+fn early_flush_before_rotation(sync_mode: &crate::storage::wal::SyncMode) {
     let dir = tempfile::tempdir().expect("tempdir");
     let realm = RealmId::generate();
     let value = vec![0xABu8; 512];

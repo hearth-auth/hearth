@@ -649,7 +649,7 @@ impl Wal {
     pub fn open_with_fs(
         path: &Path,
         config: WalConfig,
-        fs: Arc<dyn Fs>,
+        fs: &dyn Fs,
         kek: &encryption::KeyEncryptionKey,
         kek_id: KekId,
     ) -> Result<Self, StorageError> {
@@ -659,7 +659,7 @@ impl Wal {
         let file_size = repair_partial_header(path, &mut *file, file_size)?;
 
         let (dek, record_count) = if file_size == 0 {
-            let dek = write_fresh_header(path, &mut *file, fs.as_ref(), kek, kek_id)?;
+            let dek = write_fresh_header(path, &mut *file, fs, kek, kek_id)?;
             (dek, 0u64)
         } else {
             let mut all_data = Vec::new();
@@ -721,7 +721,7 @@ impl Wal {
 
                 let new_dek = rebuild_truncated_segment(
                     path,
-                    fs.as_ref(),
+                    fs,
                     kek,
                     kek_id,
                     &scan.entries,
@@ -803,7 +803,7 @@ impl Wal {
 
         if self.config.sync_mode != SyncMode::EveryWrite {
             return self
-                .write_entry_no_sync(plaintext, apply, pre_rotate)
+                .write_entry_no_sync(&plaintext, apply, pre_rotate)
                 .map(|()| WalDurabilityHandle::Immediate);
         }
 
@@ -832,7 +832,7 @@ impl Wal {
 
     pub(crate) fn await_entry_durable<F>(
         &self,
-        handle: WalDurabilityHandle,
+        handle: &WalDurabilityHandle,
         pre_rotate: F,
     ) -> Result<(), StorageError>
     where
@@ -840,7 +840,7 @@ impl Wal {
     {
         let (am_leader, ticket) = match handle {
             WalDurabilityHandle::Immediate => return Ok(()),
-            WalDurabilityHandle::Pending { am_leader, ticket } => (am_leader, ticket),
+            WalDurabilityHandle::Pending { am_leader, ticket } => (*am_leader, *ticket),
         };
 
         #[cfg(feature = "test-hooks")]
@@ -886,7 +886,7 @@ impl Wal {
         let plaintext = entry.serialize();
 
         if self.config.sync_mode != SyncMode::EveryWrite {
-            return self.write_entry_no_sync(plaintext, apply, pre_rotate);
+            return self.write_entry_no_sync(&plaintext, apply, pre_rotate);
         }
 
         let (am_leader, ticket) = self.enqueue_slot(plaintext, apply)?;
@@ -972,7 +972,7 @@ impl Wal {
 
     fn write_entry_no_sync<A, F>(
         &self,
-        plaintext: Vec<u8>,
+        plaintext: &[u8],
         apply: A,
         pre_rotate: F,
     ) -> Result<(), StorageError>
@@ -1030,7 +1030,7 @@ impl Wal {
         };
 
         let write_result: Result<(), StorageError> = (|| {
-            let ciphertext = encryption::encrypt_section(&plaintext, &dek, &nonce, &aad)?;
+            let ciphertext = encryption::encrypt_section(plaintext, &dek, &nonce, &aad)?;
             let crc = crc32fast::hash(&ciphertext);
 
             let payload_len = ciphertext.len() as u32;

@@ -29,7 +29,8 @@ pub(crate) fn run_migrate_keycloak(
         let temp_dir = tempfile::tempdir()?;
         let storage_config = StorageConfig::dev(temp_dir.path().to_path_buf());
         let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
-        let (identity, rbac) = build_engines(Arc::clone(&storage) as Arc<dyn StorageEngine>, true)?;
+        let (identity, rbac) =
+            build_engines(&(Arc::clone(&storage) as Arc<dyn StorageEngine>), true)?;
         let importer = KeycloakImporter::new(identity, rbac);
         let report =
             importer.import_realm(&export, requested_realm, &ImportOptions { dry_run: true })?;
@@ -43,7 +44,7 @@ pub(crate) fn run_migrate_keycloak(
     std::fs::create_dir_all(data_dir)?;
     let storage_config = cli_storage_config(data_dir);
     let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
-    let (identity, rbac) = build_engines(Arc::clone(&storage) as Arc<dyn StorageEngine>, false)?;
+    let (identity, rbac) = build_engines(&(Arc::clone(&storage) as Arc<dyn StorageEngine>), false)?;
     let importer = KeycloakImporter::new(identity, rbac);
 
     let report =
@@ -76,7 +77,8 @@ pub(crate) fn run_migrate_auth0(
         let temp_dir = tempfile::tempdir()?;
         let storage_config = StorageConfig::dev(temp_dir.path().to_path_buf());
         let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
-        let (identity, rbac) = build_engines(Arc::clone(&storage) as Arc<dyn StorageEngine>, true)?;
+        let (identity, rbac) =
+            build_engines(&(Arc::clone(&storage) as Arc<dyn StorageEngine>), true)?;
         let importer = Auth0Importer::new(identity, rbac);
         let report = importer.import_bundle(
             &bundle,
@@ -93,7 +95,7 @@ pub(crate) fn run_migrate_auth0(
     std::fs::create_dir_all(data_dir)?;
     let storage_config = cli_storage_config(data_dir);
     let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
-    let (identity, rbac) = build_engines(Arc::clone(&storage) as Arc<dyn StorageEngine>, false)?;
+    let (identity, rbac) = build_engines(&(Arc::clone(&storage) as Arc<dyn StorageEngine>), false)?;
     let importer = Auth0Importer::new(identity, rbac);
 
     let report = importer.import_bundle(

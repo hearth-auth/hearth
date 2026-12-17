@@ -70,7 +70,7 @@ pub fn open(data_dir: &Path, now_micros: i64) -> Result<Engines, String> {
         )
         .map_err(|e| e.to_string())?,
     );
-    rbac.init_sv_bumper(Arc::clone(&identity) as Arc<dyn SvBumper>);
+    rbac.init_sv_bumper(&(Arc::clone(&identity) as Arc<dyn SvBumper>));
     Ok(Engines {
         storage,
         identity,

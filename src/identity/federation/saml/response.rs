@@ -1077,7 +1077,7 @@ mod tests {
         )
     }
 
-    fn assert_audience_mismatch(res: Result<Assertion, IdentityError>, case: &str) {
+    fn assert_audience_mismatch(res: &Result<Assertion, IdentityError>, case: &str) {
         assert!(
             matches!(res, Err(IdentityError::Saml(SamlError::AudienceMismatch))),
             "{case}: expected AudienceMismatch, got {res:?}"
@@ -1092,17 +1092,17 @@ mod tests {
 
     #[test]
     fn audience_restriction_without_this_sp_rejected() {
-        assert_audience_mismatch(validate_audiences(&[&[OTHER_SP]]), "[other]");
+        assert_audience_mismatch(&validate_audiences(&[&[OTHER_SP]]), "[other]");
     }
 
     #[test]
     fn every_audience_restriction_must_name_this_sp() {
         assert_audience_mismatch(
-            validate_audiences(&[&[THIS_SP], &[OTHER_SP]]),
+            &validate_audiences(&[&[THIS_SP], &[OTHER_SP]]),
             "[sp], [other]",
         );
         assert_audience_mismatch(
-            validate_audiences(&[&[OTHER_SP], &[THIS_SP]]),
+            &validate_audiences(&[&[OTHER_SP], &[THIS_SP]]),
             "[other], [sp]",
         );
         validate_audiences(&[&[THIS_SP], &[OTHER_SP, THIS_SP]])
@@ -1111,8 +1111,8 @@ mod tests {
 
     #[test]
     fn missing_or_empty_audience_restriction_rejected() {
-        assert_audience_mismatch(validate_audiences(&[]), "no restriction");
-        assert_audience_mismatch(validate_audiences(&[&[]]), "empty restriction");
+        assert_audience_mismatch(&validate_audiences(&[]), "no restriction");
+        assert_audience_mismatch(&validate_audiences(&[&[]]), "empty restriction");
     }
 
     #[test]
@@ -1179,7 +1179,7 @@ mod tests {
         )
     }
 
-    fn assert_issuer_mismatch(res: Result<Assertion, IdentityError>, case: &str) {
+    fn assert_issuer_mismatch(res: &Result<Assertion, IdentityError>, case: &str) {
         assert!(
             matches!(res, Err(IdentityError::Saml(SamlError::IssuerMismatch))),
             "{case}: expected IssuerMismatch, got {res:?}"
@@ -1201,7 +1201,7 @@ mod tests {
     #[test]
     fn issuer_both_other_entity_rejected() {
         assert_issuer_mismatch(
-            validate_with_issuers(OTHER_ISSUER, OTHER_ISSUER),
+            &validate_with_issuers(OTHER_ISSUER, OTHER_ISSUER),
             "both issuers name another entity",
         );
     }
@@ -1209,7 +1209,7 @@ mod tests {
     #[test]
     fn issuer_assertion_must_match_even_when_response_matches() {
         assert_issuer_mismatch(
-            validate_with_issuers(IDP_ISSUER, OTHER_ISSUER),
+            &validate_with_issuers(IDP_ISSUER, OTHER_ISSUER),
             "assertion issuer names another entity",
         );
     }
@@ -1217,7 +1217,7 @@ mod tests {
     #[test]
     fn issuer_present_response_issuer_must_match() {
         assert_issuer_mismatch(
-            validate_with_issuers(OTHER_ISSUER, IDP_ISSUER),
+            &validate_with_issuers(OTHER_ISSUER, IDP_ISSUER),
             "Response issuer names another entity",
         );
     }
@@ -1225,7 +1225,7 @@ mod tests {
     #[test]
     fn issuer_assertion_issuer_required() {
         assert_issuer_mismatch(
-            validate_with_issuers(IDP_ISSUER, ""),
+            &validate_with_issuers(IDP_ISSUER, ""),
             "assertion has no issuer",
         );
     }

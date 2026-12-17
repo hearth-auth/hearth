@@ -376,7 +376,7 @@ pub(crate) fn check_token_rate_limit(
     realm_id: &RealmId,
     client_id: &ClientId,
 ) -> Result<(), Response> {
-    token_rate_limit_outcome(state.token_rate_limiter.check(
+    token_rate_limit_outcome(&state.token_rate_limiter.check(
         realm_id,
         client_id,
         state.clock.now().as_micros(),
@@ -389,7 +389,7 @@ pub(crate) fn check_anonymous_token_rate_limit(
     client_ip: &str,
 ) -> Result<(), Response> {
     let bucket = TokenRateLimiter::anonymous_ip_bucket(client_ip);
-    token_rate_limit_outcome(state.token_rate_limiter.check_bucket(
+    token_rate_limit_outcome(&state.token_rate_limiter.check_bucket(
         realm_id,
         &bucket,
         state.clock.now().as_micros(),
@@ -403,7 +403,7 @@ pub(crate) fn check_client_or_ip_rate_limit(
     peer_ip: &str,
     now: crate::core::Timestamp,
 ) -> Result<(), Response> {
-    token_rate_limit_outcome(match claimed_client {
+    token_rate_limit_outcome(&match claimed_client {
         Some(client) => limiter.check(realm_id, client, now.as_micros()),
         None => limiter.check_bucket(
             realm_id,
@@ -413,7 +413,7 @@ pub(crate) fn check_client_or_ip_rate_limit(
     })
 }
 
-fn token_rate_limit_outcome(outcome: TokenRateLimitOutcome) -> Result<(), Response> {
+fn token_rate_limit_outcome(outcome: &TokenRateLimitOutcome) -> Result<(), Response> {
     match outcome {
         TokenRateLimitOutcome::Allowed => Ok(()),
         TokenRateLimitOutcome::Exceeded { retry_after_secs } => {

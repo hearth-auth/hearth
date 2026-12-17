@@ -32,13 +32,13 @@ async fn in_process_mode_starts_and_stops_cleanly() {
 #[tokio::test]
 async fn dual_mode_in_process() {
     run_dual_mode_assertions(
-        TestHarness::in_process()
+        &TestHarness::in_process()
             .await
             .expect("in-process harness should start"),
     );
 }
 
-fn run_dual_mode_assertions(harness: TestHarness) {
+fn run_dual_mode_assertions(harness: &TestHarness) {
     let realm = RealmId::generate();
 
     harness
@@ -76,7 +76,7 @@ async fn server_mode_starts_and_exposes_base_url() {
         .expect("server mode must have a base_url");
 
     run_dual_mode_assertions(
-        TestHarness::in_process()
+        &TestHarness::in_process()
             .await
             .expect("in-process harness should start"),
     );

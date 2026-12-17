@@ -260,7 +260,7 @@ impl EmbeddedStorageEngine {
         let mut wal = Wal::open_with_fs(
             &wal_path,
             config.wal_config,
-            Arc::clone(&fs),
+            &*fs,
             &system_kek,
             system_kek_id,
         )?;
@@ -978,7 +978,7 @@ impl StorageEngine for EmbeddedStorageEngine {
         };
 
         let wal_result = self.wal.await_entry_durable(
-            WalDurabilityHandle::Pending {
+            &WalDurabilityHandle::Pending {
                 am_leader: pending.am_leader,
                 ticket: pending.ticket,
             },

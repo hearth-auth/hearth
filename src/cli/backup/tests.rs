@@ -102,7 +102,7 @@ fn backup_create_exports_the_system_realm_in_a_full_export() {
         let storage = Arc::new(
             EmbeddedStorageEngine::open(cli_storage_config(&data_dir)).expect("open storage"),
         ) as Arc<dyn StorageEngine>;
-        let (identity, ..) = build_all_engines(Arc::clone(&storage), None).expect("engines");
+        let (identity, ..) = build_all_engines(&Arc::clone(&storage), None).expect("engines");
         identity
             .create_realm(&CreateRealmRequest {
                 name: "tenant".to_string(),
@@ -200,7 +200,7 @@ fn restore_verifies_the_archive_before_writing_anything() {
         let storage = Arc::new(
             EmbeddedStorageEngine::open(cli_storage_config(&data_dir)).expect("open storage"),
         ) as Arc<dyn StorageEngine>;
-        let (identity, ..) = build_all_engines(Arc::clone(&storage), None).expect("engines");
+        let (identity, ..) = build_all_engines(&Arc::clone(&storage), None).expect("engines");
         let realm = identity
             .create_realm(&CreateRealmRequest {
                 name: "tenant".to_string(),
@@ -288,7 +288,7 @@ fn create_with_sign_key_writes_an_archive_restore_verifies() {
         let storage = Arc::new(
             EmbeddedStorageEngine::open(cli_storage_config(&data_dir)).expect("open storage"),
         ) as Arc<dyn StorageEngine>;
-        let (identity, ..) = build_all_engines(Arc::clone(&storage), None).expect("engines");
+        let (identity, ..) = build_all_engines(&Arc::clone(&storage), None).expect("engines");
         identity
             .create_realm(&CreateRealmRequest {
                 name: "tenant".to_string(),
@@ -433,7 +433,7 @@ fn backup_create_exports_a_kek_encrypted_store() {
         let kek = resolve_storage_kek(Some(&kek_hex))
             .expect("valid kek")
             .expect("kek present");
-        let (identity, ..) = build_all_engines(Arc::clone(&storage), Some(kek)).expect("engines");
+        let (identity, ..) = build_all_engines(&Arc::clone(&storage), Some(kek)).expect("engines");
         let realm = identity
             .create_realm(&CreateRealmRequest {
                 name: "kek-realm".to_string(),
@@ -508,7 +508,7 @@ fn start_and_read_tenant(
     let storage =
         Arc::new(EmbeddedStorageEngine::open(cli_storage_config(data_dir)).expect("open storage"))
             as Arc<dyn StorageEngine>;
-    let (identity, _audit, rbac) = build_all_engines(Arc::clone(&storage), None).expect("engines");
+    let (identity, _audit, rbac) = build_all_engines(&Arc::clone(&storage), None).expect("engines");
     hearth::config::reconcile::reconcile_realms(identity.as_ref(), rbac.as_ref(), config)
         .expect("reconcile");
     let realm = identity
@@ -547,7 +547,7 @@ fn a_rebuild_restores_offline_before_the_first_start() {
             EmbeddedStorageEngine::open(cli_storage_config(&source)).expect("open storage"),
         ) as Arc<dyn StorageEngine>;
         let (identity, _audit, rbac) =
-            build_all_engines(Arc::clone(&storage), None).expect("engines");
+            build_all_engines(&Arc::clone(&storage), None).expect("engines");
         hearth::config::reconcile::reconcile_realms(identity.as_ref(), rbac.as_ref(), &config)
             .expect("reconcile");
         let realm = identity

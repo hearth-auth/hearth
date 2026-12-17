@@ -63,7 +63,7 @@ pub(super) async fn apply_cors_to_response(
 
 fn token_options_preflight(
     State(_state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    headers: &HeaderMap,
     _realm_id: RealmId,
 ) -> Response {
     build_cors_preflight_response(headers.get(axum::http::header::ORIGIN))
@@ -99,7 +99,7 @@ pub(super) async fn token_preflight(
     let Ok(realm_id) = extract_realm_id(&headers) else {
         return StatusCode::NO_CONTENT.into_response();
     };
-    token_options_preflight(State(state), headers, realm_id)
+    token_options_preflight(State(state), &headers, realm_id)
 }
 
 pub(super) async fn realm_token_preflight(
@@ -110,5 +110,5 @@ pub(super) async fn realm_token_preflight(
     let Ok(realm_id) = resolve_realm_by_name(&state, &realm_name).await else {
         return StatusCode::NO_CONTENT.into_response();
     };
-    token_options_preflight(State(state), headers, realm_id)
+    token_options_preflight(State(state), &headers, realm_id)
 }

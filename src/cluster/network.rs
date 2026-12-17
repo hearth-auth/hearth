@@ -473,18 +473,18 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
         mut rpc: AppendEntriesRequest<HearthRaftConfig>,
         _option: RPCOption,
     ) -> Result<AppendEntriesResponse<u64>, RPCError<u64, HearthNode, RaftError<u64>>> {
-        self.gate().await.map_err(net_err)?;
+        self.gate().await.map_err(|e| net_err(&e))?;
         let vote = rpc.vote;
         let withheld = self
             .faults
             .as_ref()
             .is_some_and(|faults| faults.withhold(self.target, &mut rpc.entries));
-        let sent_through = match fit_append_batch(&mut rpc).map_err(net_err)? {
+        let sent_through = match fit_append_batch(&mut rpc).map_err(|e| net_err(&e))? {
             None if withheld => rpc.entries.last().map(|e| e.log_id),
             fitted => fitted,
         };
-        let payload = encode_bounded(&rpc).map_err(net_err)?;
-        let ch = self.get_or_connect().await.map_err(net_err)?;
+        let payload = encode_bounded(&rpc).map_err(|e| net_err(&e))?;
+        let ch = self.get_or_connect().await.map_err(|e| net_err(&e))?;
         let mut client = RaftServiceClient::new(ch)
             .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES);
@@ -513,7 +513,7 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
                 self.invalidate_channel();
                 self.report_older_build(&e);
                 self.refusals.report(self.target, &self.addr, &e);
-                net_err(TransportError::Rpc(e))
+                net_err(&TransportError::Rpc(e))
             })?
             .into_inner();
 
@@ -524,7 +524,7 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
             });
         }
         let resp: AppendEntriesResponse<u64> =
-            wire::decode(&resp.payload).map_err(|e| net_err(TransportError::Deserialize(e)))?;
+            wire::decode(&resp.payload).map_err(|e| net_err(&TransportError::Deserialize(e)))?;
         if acknowledges(&resp) {
             self.acks.record(self.target, vote, sent);
         }
@@ -533,7 +533,7 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
                 AppendEntriesResponse::PartialSuccess(Some(last))
             }
             (AppendEntriesResponse::Success, None) if withheld => {
-                return Err(unreachable(TransportError::InjectedPartition(self.target)));
+                return Err(unreachable(&TransportError::InjectedPartition(self.target)));
             }
             (other, _) => other,
         })
@@ -547,10 +547,11 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
         InstallSnapshotResponse<u64>,
         RPCError<u64, HearthNode, RaftError<u64, InstallSnapshotError>>,
     > {
-        self.gate().await.map_err(net_err_ise)?;
+        self.gate().await.map_err(|e| net_err_ise(&e))?;
         let last_chunk = rpc.done;
-        let payload = encode_bounded(&wire::WireInstallSnapshot::from(rpc)).map_err(net_err_ise)?;
-        let ch = self.get_or_connect().await.map_err(net_err_ise)?;
+        let payload =
+            encode_bounded(&wire::WireInstallSnapshot::from(rpc)).map_err(|e| net_err_ise(&e))?;
+        let ch = self.get_or_connect().await.map_err(|e| net_err_ise(&e))?;
         let mut client = RaftServiceClient::new(ch)
             .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES);
@@ -562,16 +563,18 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
             answer
         } else {
             self.invalidate_channel();
-            return Err(net_err_ise(TransportError::Timeout(SNAPSHOT_CHUNK_TIMEOUT)));
+            return Err(net_err_ise(&TransportError::Timeout(
+                SNAPSHOT_CHUNK_TIMEOUT,
+            )));
         };
         let resp = answer.map_err(|e| {
             self.invalidate_channel();
             self.refusals.report(self.target, &self.addr, &e);
-            net_err_ise(TransportError::Rpc(e))
+            net_err_ise(&TransportError::Rpc(e))
         })?;
 
         wire::decode(&resp.into_inner().payload)
-            .map_err(|e| net_err_ise(TransportError::Deserialize(e)))
+            .map_err(|e| net_err_ise(&TransportError::Deserialize(e)))
     }
 
     async fn vote(
@@ -579,9 +582,9 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
         rpc: VoteRequest<u64>,
         _option: RPCOption,
     ) -> Result<VoteResponse<u64>, RPCError<u64, HearthNode, RaftError<u64>>> {
-        self.gate().await.map_err(net_err)?;
-        let payload = encode_bounded(&rpc).map_err(net_err)?;
-        let ch = self.get_or_connect().await.map_err(net_err)?;
+        self.gate().await.map_err(|e| net_err(&e))?;
+        let payload = encode_bounded(&rpc).map_err(|e| net_err(&e))?;
+        let ch = self.get_or_connect().await.map_err(|e| net_err(&e))?;
         let mut client = RaftServiceClient::new(ch)
             .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES);
@@ -590,11 +593,11 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
         let resp = client.vote(request).await.map_err(|e| {
             self.invalidate_channel();
             self.refusals.report(self.target, &self.addr, &e);
-            net_err(TransportError::Rpc(e))
+            net_err(&TransportError::Rpc(e))
         })?;
 
         wire::decode(&resp.into_inner().payload)
-            .map_err(|e| net_err(TransportError::Deserialize(e)))
+            .map_err(|e| net_err(&TransportError::Deserialize(e)))
     }
 }
 
@@ -884,18 +887,18 @@ fn is_unknown_command_refusal(status: &tonic::Status) -> bool {
     status.code() == tonic::Code::Internal && status.message().contains("unknown variant")
 }
 
-fn net_err<E: std::error::Error>(e: TransportError) -> RPCError<u64, HearthNode, E> {
+fn net_err<E: std::error::Error>(e: &TransportError) -> RPCError<u64, HearthNode, E> {
     let io = io::Error::new(io::ErrorKind::BrokenPipe, e.to_string());
     RPCError::Network(OraftNetworkError::new(&io))
 }
 
-fn unreachable<E: std::error::Error>(e: TransportError) -> RPCError<u64, HearthNode, E> {
+fn unreachable<E: std::error::Error>(e: &TransportError) -> RPCError<u64, HearthNode, E> {
     let io = io::Error::new(io::ErrorKind::BrokenPipe, e.to_string());
     RPCError::Unreachable(Unreachable::new(&io))
 }
 
 fn net_err_ise(
-    e: TransportError,
+    e: &TransportError,
 ) -> RPCError<u64, HearthNode, RaftError<u64, InstallSnapshotError>> {
     let io = io::Error::new(io::ErrorKind::BrokenPipe, e.to_string());
     RPCError::Network(OraftNetworkError::new(&io))

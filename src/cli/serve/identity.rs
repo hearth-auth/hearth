@@ -85,9 +85,9 @@ pub(super) async fn load_identity<'a>(
         elapsed_ms = identity_started.elapsed().as_millis(),
         "identity engine loaded"
     );
-    raw_rbac_engine.init_sv_bumper(Arc::clone(&raw_identity_engine) as Arc<dyn SvBumper>);
+    raw_rbac_engine.init_sv_bumper(&(Arc::clone(&raw_identity_engine) as Arc<dyn SvBumper>));
     node.cluster.set_replicated_write_observer(
-        Arc::clone(&raw_identity_engine) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>
+        &(Arc::clone(&raw_identity_engine) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>),
     );
 
     let permission_registry: RegistrySwap = Arc::new(hearth::core::SwapCell::from_pointee(
