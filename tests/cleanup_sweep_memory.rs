@@ -26,7 +26,7 @@ fn note(delta: i64) {
 }
 
 fn bytes(n: usize) -> i64 {
-    n as i64
+    i64::try_from(n).expect("byte count fits i64")
 }
 
 unsafe impl GlobalAlloc for PeakAllocator {

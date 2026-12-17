@@ -515,10 +515,12 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         let now_micros = self.clock.now().as_micros();
-        let cooldown_micros = self.config.slug_cooldown_secs as i64 * 1_000_000;
+        let cooldown_micros = i64::try_from(self.config.slug_cooldown_secs)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(1_000_000);
         let reservation = StoredSlugReservation {
             slug: org.slug().to_string(),
-            expires_at_micros: now_micros + cooldown_micros,
+            expires_at_micros: now_micros.saturating_add(cooldown_micros),
         };
         if let Ok(bytes) = serde_json::to_vec(&reservation) {
             let reservation_key = keys::encode_org_slug_reservation(realm_id, org.slug());

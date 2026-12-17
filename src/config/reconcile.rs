@@ -87,7 +87,7 @@ pub fn format_unix_secs_rfc3339(secs: u64) -> String {
     let hour = time_of_day / 3_600;
     let min = (time_of_day % 3_600) / 60;
     let sec = time_of_day % 60;
-    let z = days as i64 + 719_468;
+    let z = i64::try_from(days + 719_468).unwrap_or(i64::MAX);
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;
     let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;

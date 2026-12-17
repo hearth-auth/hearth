@@ -122,7 +122,7 @@ fn archived(realm_id: &RealmId, from: i64, n: usize) -> Vec<AuditEvent> {
             action: AuditAction::UserCreated,
             resource_type: "user".to_string(),
             resource_id: format!("u{i}"),
-            timestamp: Timestamp::from_micros(from + i as i64),
+            timestamp: Timestamp::from_micros(from + i64::try_from(i).expect("index fits i64")),
             metadata: None,
             integrity_hash: "source-chain-hash".to_string(),
         })

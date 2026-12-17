@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Fixed
+- **Very long lockout, window and cooldown values no longer wrap**: a
+  `security.rate_limiting.login_per_account.lockout_seconds`,
+  `security.rate_limiting.login_per_ip.window_seconds` or `security.slug_cooldown_days` value too
+  large to hold in microseconds now means the longest possible duration. Before, it wrapped to a
+  negative duration, so the lockout, the window or the slug reservation had no effect (#1017).
+
 ### Security
 - **PHP SDK: symfony/serializer 7.4.27** (CVE-2026-149609, CVE-2026-149611, CVE-2026-149613,
   CVE-2026-149614, CVE-2026-149615, CVE-2026-149636, CVE-2026-151725): the SDK now requires

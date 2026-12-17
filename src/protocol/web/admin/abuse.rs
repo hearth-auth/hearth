@@ -32,7 +32,7 @@ struct AbuseDashboardTemplate {
     counters: SecurityCounters,
     top_ips: Vec<FailingIpRow>,
     recent_events: Vec<SecurityEventRow>,
-    window_hours: u64,
+    window_hours: i64,
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -46,7 +46,7 @@ struct AbuseDashboardTemplate {
     inline_theme_css: Option<String>,
 }
 
-const WINDOW_HOURS: u64 = 24;
+const WINDOW_HOURS: i64 = 24;
 const MAX_EVENTS: usize = 200;
 const TOP_IPS_LIMIT: usize = 10;
 
@@ -71,7 +71,7 @@ pub async fn admin_abuse_dashboard(
     let window_start = state
         .clock
         .now()
-        .sub_micros(WINDOW_HOURS as i64 * 3_600 * 1_000_000);
+        .sub_micros(WINDOW_HOURS * 3_600 * 1_000_000);
 
     let mut all_events: Vec<crate::audit::AuditEvent> = Vec::new();
     for action in SECURITY_ACTIONS {

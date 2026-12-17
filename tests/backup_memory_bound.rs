@@ -36,7 +36,7 @@ fn bytes(n: usize) -> i64 {
     if n == DEK_KDF_BYTES {
         0
     } else {
-        n as i64
+        i64::try_from(n).expect("byte count fits i64")
     }
 }
 
