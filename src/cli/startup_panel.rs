@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use hearth::config::Config;
 use hearth::identity::IdentityEngine;
 
@@ -105,14 +107,15 @@ fn build_startup_panel(
         if stats.tls { "on" } else { "off" }
     );
     if stats.federation_count > 0 {
-        env_line.push_str(&format!("   ·   Connectors: {}", stats.federation_count));
+        let _ = write!(env_line, "   ·   Connectors: {}", stats.federation_count);
     }
     if let Some(peers) = stats.cluster_peers {
-        env_line.push_str(&format!(
+        let _ = write!(
+            env_line,
             "   ·   Cluster: {} peer{}",
             peers,
             if peers == 1 { "" } else { "s" }
-        ));
+        );
     }
     lines.push(env_line);
     let mut storage_parts: Vec<String> = Vec::new();

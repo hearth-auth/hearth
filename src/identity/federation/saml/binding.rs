@@ -2,6 +2,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
+use std::fmt::Write as _;
 use std::io::Write as _;
 
 use super::xml::parse_err;
@@ -44,7 +45,7 @@ fn url_encode(s: &str) -> String {
                 out.push(b as char);
             }
             _ => {
-                out.push_str(&format!("%{b:02X}"));
+                let _ = write!(out, "%{b:02X}");
             }
         }
     }

@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use hearth::config::Config;
 
 fn prod_yaml(kek: bool, trust_forwarded_proto: bool, demo_enabled: bool) -> String {
@@ -184,7 +186,7 @@ security:
 "#,
     );
     if let Some(key) = verify_key {
-        yaml.push_str(&format!("  backup:\n    verify_key: \"{key}\"\n"));
+        let _ = write!(yaml, "  backup:\n    verify_key: \"{key}\"\n");
     }
     yaml
 }

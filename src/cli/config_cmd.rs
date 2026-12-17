@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -245,9 +246,9 @@ pub(crate) fn config_validation_report(
 
     let mut report = format!("✗ Configuration invalid — {} error(s):\n\n", issues.len());
     for issue in &issues {
-        report.push_str(&format!("  {}: {}\n", issue.field, issue.reason));
+        let _ = writeln!(report, "  {}: {}", issue.field, issue.reason);
         if let Some(hint) = config_validate_hint(&issue.field, &issue.reason) {
-            report.push_str(&format!("    → {hint}\n"));
+            let _ = writeln!(report, "    → {hint}");
         }
     }
     Err(report)

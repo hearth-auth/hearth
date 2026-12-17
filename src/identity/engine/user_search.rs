@@ -375,7 +375,7 @@ impl EmbeddedIdentityEngine {
             }
             match entries.last() {
                 Some((last, _)) if entries.len() >= WALK_STEP => {
-                    start = last.clone();
+                    start.clone_from(last);
                     start.push(0);
                 }
                 _ => return Ok(users),

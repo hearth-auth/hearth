@@ -1,4 +1,5 @@
 use super::*;
+use std::fmt::Write as _;
 
 fn yaml_with_federation_provider(provider: &str) -> String {
     format!(
@@ -32,7 +33,7 @@ fn saml_provider(idp_certificate_pem: Option<&str>) -> String {
         "          sso_url: \"https://idp.corp.example/sso\"\n",
     ));
     if let Some(pem) = idp_certificate_pem {
-        out.push_str(&format!("          idp_certificate_pem: {pem:?}\n"));
+        let _ = writeln!(out, "          idp_certificate_pem: {pem:?}");
     }
     out
 }

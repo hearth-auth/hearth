@@ -75,19 +75,19 @@ impl WebhookEngine for EmbeddedWebhookEngine {
 
         if let Some(url) = &req.url {
             validate_url(url)?;
-            sub.url = url.clone();
+            sub.url.clone_from(url);
         }
         if let Some(secret) = &req.secret {
             if secret.len() < MIN_SECRET_LEN {
                 return Err(WebhookError::SecretTooShort);
             }
-            sub.secret = secret.clone();
+            sub.secret.clone_from(secret);
         }
         if let Some(enabled) = req.enabled {
             sub.enabled = enabled;
         }
         if let Some(filters) = &req.event_filters {
-            sub.event_filters = filters.clone();
+            sub.event_filters.clone_from(filters);
         }
         sub.updated_at = self.clock.now();
 

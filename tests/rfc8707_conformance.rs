@@ -177,7 +177,7 @@ async fn res01_resource_indicator_produces_multi_aud() {
 
     let aud_list = match &claims.aud {
         Audience::Multi(list) => list.clone(),
-        _ => unreachable!(),
+        Audience::Single(_) => unreachable!(),
     };
 
     let must_contain: Vec<&str> = v["expected_aud_contains"]
@@ -274,7 +274,7 @@ async fn res03_resource_aud_preserved_through_refresh() {
 
     let aud_list = match &claims.aud {
         Audience::Multi(list) => list.clone(),
-        _ => unreachable!(),
+        Audience::Single(_) => unreachable!(),
     };
 
     let must_contain: Vec<&str> = v["expected_aud_contains"]

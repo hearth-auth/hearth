@@ -429,21 +429,23 @@ pub async fn admin_app_create_submit(
         Err(IdentityError::InvalidInput { reason }) => {
             let mut tpl = AppNewTemplate::blank(&target.0, &session, &state);
             tpl.error = Some(reason);
-            tpl.form_client_name = form.client_name.clone();
-            tpl.form_slug = form.slug.clone();
-            tpl.form_client_type = form.client_type.clone();
-            tpl.form_redirect_uris = form.redirect_uris.clone();
+            tpl.form_client_name.clone_from(&form.client_name);
+            tpl.form_slug.clone_from(&form.slug);
+            tpl.form_client_type.clone_from(&form.client_type);
+            tpl.form_redirect_uris.clone_from(&form.redirect_uris);
             tpl.form_grant_authorization_code = form.grant_authorization_code == "1";
             tpl.form_grant_client_credentials = form.grant_client_credentials == "1";
             tpl.form_grant_refresh_token = form.grant_refresh_token == "1";
             tpl.form_grant_device_code = form.grant_device_code == "1";
-            tpl.form_trust_level = form.trust_level.clone();
+            tpl.form_trust_level.clone_from(&form.trust_level);
             tpl.form_require_consent = form.require_consent == "1";
-            tpl.form_declared_scopes = form.declared_scopes.clone();
-            tpl.form_client_logo_url = form.client_logo_url.clone();
-            tpl.form_access_token_authorization = form.access_token_authorization.clone();
+            tpl.form_declared_scopes.clone_from(&form.declared_scopes);
+            tpl.form_client_logo_url.clone_from(&form.client_logo_url);
+            tpl.form_access_token_authorization
+                .clone_from(&form.access_token_authorization);
             if !form.id_token_signed_response_alg.is_empty() {
-                tpl.form_id_token_signed_response_alg = form.id_token_signed_response_alg.clone();
+                tpl.form_id_token_signed_response_alg
+                    .clone_from(&form.id_token_signed_response_alg);
             }
             render(&tpl)
         }
@@ -520,7 +522,7 @@ impl AppEditTemplate {
         let access_token_authorization_mode = match app.access_token_authorization() {
             AccessTokenAuthorization::Introspection => "introspection",
             AccessTokenAuthorization::Decision => "decision",
-            _ => "embedded",
+            AccessTokenAuthorization::Embedded => "embedded",
         }
         .to_string();
         let id_token_alg = app.id_token_signed_response_alg();
@@ -747,10 +749,12 @@ fn render_app_edit_invalid(
 ) -> Response {
     let mut tpl = AppEditTemplate::from_client(app, &target.0, session, state);
     tpl.error = Some(reason);
-    tpl.form_client_name = form.client_name.clone();
-    tpl.form_access_token_authorization = form.access_token_authorization.clone();
+    tpl.form_client_name.clone_from(&form.client_name);
+    tpl.form_access_token_authorization
+        .clone_from(&form.access_token_authorization);
     if !form.id_token_signed_response_alg.is_empty() {
-        tpl.form_id_token_signed_response_alg = form.id_token_signed_response_alg.clone();
+        tpl.form_id_token_signed_response_alg
+            .clone_from(&form.id_token_signed_response_alg);
     }
     render(&tpl)
 }

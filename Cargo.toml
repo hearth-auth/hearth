@@ -315,7 +315,6 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 # Style/preference lints — intentional patterns throughout the codebase.
 doc_markdown = "allow"
-assigning_clones = "allow"
 too_many_arguments = "allow"
 struct_excessive_bools = "allow"
 items_after_statements = "allow"
@@ -328,10 +327,8 @@ cast_sign_loss = "allow"
 unused_self = "allow"
 needless_pass_by_value = "allow"
 option_option = "allow"
-match_wildcard_for_single_variants = "allow"
 return_self_not_must_use = "allow"
 result_large_err = "allow"
-format_push_string = "allow"
 unused_async = "allow"
 # Clippy 1.98 split the trait-impl case out of `unused_async` into its own lint,
 # so the allow above stopped covering it and 25 sites turned red on a toolchain

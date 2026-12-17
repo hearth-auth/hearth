@@ -295,15 +295,15 @@ impl Parser {
                 "ne" => Ok(FilterExpr::Ne(attr, val)),
                 "co" => match val {
                     Value::Str(s) => Ok(FilterExpr::Co(attr, s)),
-                    _ => Err(ScimError::invalid_filter("co requires string operand")),
+                    Value::Bool(_) => Err(ScimError::invalid_filter("co requires string operand")),
                 },
                 "sw" => match val {
                     Value::Str(s) => Ok(FilterExpr::Sw(attr, s)),
-                    _ => Err(ScimError::invalid_filter("sw requires string operand")),
+                    Value::Bool(_) => Err(ScimError::invalid_filter("sw requires string operand")),
                 },
                 "ew" => match val {
                     Value::Str(s) => Ok(FilterExpr::Ew(attr, s)),
-                    _ => Err(ScimError::invalid_filter("ew requires string operand")),
+                    Value::Bool(_) => Err(ScimError::invalid_filter("ew requires string operand")),
                 },
                 other => Err(ScimError::invalid_filter(format!(
                     "unsupported operator '{other}'"

@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use hearth_test_support::common;
 
 use hearth::config::reconcile::reconcile_realms;
@@ -21,9 +23,10 @@ fn config(uris: &[&str]) -> Config {
     } else {
         let mut s = String::from("    protected_resources:\n");
         for uri in uris {
-            s.push_str(&format!(
+            let _ = write!(
+                s,
                 "      - resource_uri: \"{uri}\"\n        display_name: \"RS {uri}\"\n"
-            ));
+            );
         }
         s
     };
@@ -355,11 +358,9 @@ fn bundle_config(uris: &[&str]) -> Config {
     if !uris.is_empty() {
         yaml.push_str("    protected_resources:\n");
         for uri in uris {
-            yaml.push_str(&format!(
-                "      - resource_uri: \"{uri}\"\n        display_name: MCP\n        \
+            let _ = write!(yaml, "      - resource_uri: \"{uri}\"\n        display_name: MCP\n        \
                  scopes:\n          - name: \"{BUNDLE}\"\n            display_name: Invoke\n            \
-                 permissions: [{PERM}]\n"
-            ));
+                 permissions: [{PERM}]\n");
         }
     }
     let mut config = Config::from_yaml_str_unchecked(&yaml).expect("parse yaml");

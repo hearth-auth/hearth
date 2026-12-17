@@ -134,15 +134,15 @@ impl EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
         if let Some(name) = &request.display_name {
-            resource.display_name = name.clone();
+            resource.display_name.clone_from(name);
         }
         if let Some(scopes) = &request.scopes {
             crate::identity::mcp::validate_mcp_scope_vocabulary(scopes)
                 .map_err(|reason| IdentityError::InvalidInput { reason })?;
-            resource.scopes = scopes.clone();
+            resource.scopes.clone_from(scopes);
         }
         if let Some(claims) = &request.required_claims {
-            resource.required_claims = claims.clone();
+            resource.required_claims.clone_from(claims);
         }
         if let Some(client) = &request.introspection_client_id {
             resource.introspection_client_id.clone_from(client);
