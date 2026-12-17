@@ -339,7 +339,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         self.realm_signing_keys
-            .insert(sys_realm.clone(), Arc::new(realm_signing_key));
+            .insert(&sys_realm, Arc::new(realm_signing_key));
 
         Ok(())
     }

@@ -185,7 +185,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
                     self.verify_token_signature_for_realm_detailed(realm_id, token)?;
                 let arc = Arc::new(c);
                 if let (Some(k), false) = (maybe_key, via_retiring_key) {
-                    self.token_claims_cache_insert(k, Arc::clone(&arc), gen_at_verify);
+                    self.token_claims_cache_insert(k, &Arc::clone(&arc), gen_at_verify);
                 }
                 arc
             }

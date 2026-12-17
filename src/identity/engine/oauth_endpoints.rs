@@ -704,7 +704,7 @@ impl EmbeddedIdentityEngine {
 
 impl OidcEndpointEngine for EmbeddedIdentityEngine {
     fn oidc_discovery(&self) -> OidcDiscoveryDocument {
-        Self::build_discovery_document(&self.config.oidc.issuer.clone())
+        Self::build_discovery_document(&self.config.oidc.issuer)
     }
 
     fn realm_oidc_discovery(
@@ -1014,7 +1014,7 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
 mod logout_hint_tests {
     use super::*;
 
-    fn hint(aud: serde_json::Value, azp: Option<&str>) -> TokenClaims {
+    fn hint(aud: &serde_json::Value, azp: Option<&str>) -> TokenClaims {
         let mut claims = serde_json::json!({
             "sub": "user", "iss": "https://hearth.test", "aud": aud, "exp": 0, "iat": 0,
             "sid": "session", "tid": "realm", "token_type": "id",
@@ -1030,17 +1030,17 @@ mod logout_hint_tests {
         let client = ClientId::generate();
         let id = issued_client_id(&client);
         assert_eq!(
-            EmbeddedIdentityEngine::logout_hint_client(&hint(id.clone().into(), Some(&id))),
+            EmbeddedIdentityEngine::logout_hint_client(&hint(&id.clone().into(), Some(&id))),
             Some(client.clone()),
             "azp names the client"
         );
         assert_eq!(
-            EmbeddedIdentityEngine::logout_hint_client(&hint(id.clone().into(), None)),
+            EmbeddedIdentityEngine::logout_hint_client(&hint(&id.clone().into(), None)),
             Some(client.clone()),
             "without azp, a single aud names the client"
         );
         assert_eq!(
-            EmbeddedIdentityEngine::logout_hint_client(&hint(serde_json::json!([id]), None)),
+            EmbeddedIdentityEngine::logout_hint_client(&hint(&serde_json::json!([id]), None)),
             Some(client),
             "a one-value aud array names the client too"
         );
@@ -1051,12 +1051,12 @@ mod logout_hint_tests {
         let a = issued_client_id(&ClientId::generate());
         let b = issued_client_id(&ClientId::generate());
         assert_eq!(
-            EmbeddedIdentityEngine::logout_hint_client(&hint(serde_json::json!([a, b]), None)),
+            EmbeddedIdentityEngine::logout_hint_client(&hint(&serde_json::json!([a, b]), None)),
             None,
             "several audiences and no azp name no client"
         );
         assert_eq!(
-            EmbeddedIdentityEngine::logout_hint_client(&hint("hearth".into(), None)),
+            EmbeddedIdentityEngine::logout_hint_client(&hint(&"hearth".into(), None)),
             None,
             "an aud that is not a client ID names no client"
         );

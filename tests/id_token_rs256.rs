@@ -111,7 +111,7 @@ async fn global_register(
     .await
 }
 
-fn registration(extra: serde_json::Value) -> serde_json::Value {
+fn registration(extra: &serde_json::Value) -> serde_json::Value {
     let mut body = serde_json::json!({
         "client_name": "RS256 Relying Party",
         "redirect_uris": [REDIRECT_URI],
@@ -357,7 +357,7 @@ async fn dynamic_registration_without_the_parameter_gets_rs256() {
     let h = common::TestHarness::in_process().await.unwrap();
     let realm = dcr_realm(&h);
 
-    let (status, body) = realm_register(&realm, registration(serde_json::json!({}))).await;
+    let (status, body) = realm_register(&realm, registration(&serde_json::json!({}))).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["id_token_signed_response_alg"], "RS256");
     let client = h
@@ -370,7 +370,7 @@ async fn dynamic_registration_without_the_parameter_gets_rs256() {
         IdTokenSigningAlg::Rs256
     );
 
-    let (status, body) = global_register(&realm, registration(serde_json::json!({}))).await;
+    let (status, body) = global_register(&realm, registration(&serde_json::json!({}))).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["id_token_signed_response_alg"], "RS256");
 }
@@ -386,7 +386,7 @@ async fn dynamic_registration_honours_an_explicit_rs256_or_eddsa() {
     ] {
         for global in [false, true] {
             let body =
-                registration(serde_json::json!({ "id_token_signed_response_alg": requested }));
+                registration(&serde_json::json!({ "id_token_signed_response_alg": requested }));
             let (status, resp) = if global {
                 global_register(&realm, body).await
             } else {
@@ -423,7 +423,7 @@ async fn dynamic_registration_refuses_unsupported_algorithms() {
         serde_json::json!(256),
         serde_json::json!(["RS256"]),
     ] {
-        let body = registration(serde_json::json!({ "id_token_signed_response_alg": bad }));
+        let body = registration(&serde_json::json!({ "id_token_signed_response_alg": bad }));
         let (status, resp) = realm_register(&realm, body).await;
         assert_eq!(
             status,
@@ -433,7 +433,7 @@ async fn dynamic_registration_refuses_unsupported_algorithms() {
         assert_eq!(resp["error"], "invalid_client_metadata", "{bad}");
     }
     for bad in ["HS256", "none", "HS512", "RS512"] {
-        let body = registration(serde_json::json!({ "id_token_signed_response_alg": bad }));
+        let body = registration(&serde_json::json!({ "id_token_signed_response_alg": bad }));
         let (status, resp) = global_register(&realm, body).await;
         assert_eq!(
             status,
@@ -562,7 +562,7 @@ async fn admin_rest_api_sets_and_validates_id_token_signed_response_alg() {
         "/admin/applications",
         &token,
         &realm,
-        registration(serde_json::json!({})),
+        registration(&serde_json::json!({})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
@@ -616,7 +616,7 @@ async fn admin_rest_api_sets_and_validates_id_token_signed_response_alg() {
         "/admin/applications",
         &token,
         &realm,
-        registration(serde_json::json!({ "id_token_signed_response_alg": "none" })),
+        registration(&serde_json::json!({ "id_token_signed_response_alg": "none" })),
     )
     .await;
     assert_eq!(
@@ -630,7 +630,7 @@ async fn admin_rest_api_sets_and_validates_id_token_signed_response_alg() {
 async fn rs256_client_receives_an_id_token_that_verifies_against_the_realm_jwks() {
     let h = common::TestHarness::in_process().await.unwrap();
     let realm = dcr_realm(&h);
-    let (status, body) = realm_register(&realm, registration(serde_json::json!({}))).await;
+    let (status, body) = realm_register(&realm, registration(&serde_json::json!({}))).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let client = client_id_of(&body);
 
@@ -777,7 +777,7 @@ async fn device_grant_signs_the_id_token_with_the_clients_algorithm() {
 async fn an_rs256_id_token_is_never_accepted_as_an_access_token() {
     let h = common::TestHarness::in_process().await.unwrap();
     let realm = dcr_realm(&h);
-    let (_, body) = realm_register(&realm, registration(serde_json::json!({}))).await;
+    let (_, body) = realm_register(&realm, registration(&serde_json::json!({}))).await;
     let tokens = code_flow(h.identity(), &realm.id, &client_id_of(&body));
     let id_token = tokens.id_token();
     assert_eq!(header_alg(id_token), "RS256");

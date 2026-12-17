@@ -43,7 +43,7 @@ impl EmbeddedIdentityEngine {
     pub(super) fn token_claims_cache_insert(
         &self,
         key: [u8; 32],
-        claims: Arc<TokenClaims>,
+        claims: &Arc<TokenClaims>,
         gen_at_verify: u64,
     ) {
         let now_secs = self.clock.now().as_micros() / 1_000_000;

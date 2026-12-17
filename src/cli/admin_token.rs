@@ -39,7 +39,7 @@ fn admin_token_identity(
         |c| (oidc_config_from(c), token_config_from(c)),
     );
     let (identity, _audit, _rbac) = build_all_engines_with(
-        Arc::clone(&storage) as Arc<dyn StorageEngine>,
+        &(Arc::clone(&storage) as Arc<dyn StorageEngine>),
         IdentityConfig {
             oidc,
             token,

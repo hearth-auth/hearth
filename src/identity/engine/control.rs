@@ -356,10 +356,10 @@ impl ControlPlane {
             ControlOp::RevokeJti { key, exp } => {
                 self.caches
                     .revoked_jti
-                    .insert_retaining(key.clone(), *exp, |_, &e| e == i64::MAX || now_secs < e);
+                    .insert_retaining(key, *exp, |_, &e| e == i64::MAX || now_secs < e);
             }
             ControlOp::ForgetJti { key } => self.caches.revoked_jti.remove(key.as_str()),
-            ControlOp::BlockJkt(jkt) => self.caches.blocked_jkt.insert(jkt.clone(), ()),
+            ControlOp::BlockJkt(jkt) => self.caches.blocked_jkt.insert(jkt, ()),
             ControlOp::UnblockJkt(jkt) => self.caches.blocked_jkt.remove(jkt.as_str()),
             ControlOp::SetRealmStatus(realm, status) => {
                 self.caches.realm_status.rcu(|current| {

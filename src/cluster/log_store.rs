@@ -234,7 +234,7 @@ impl ClusterIdentity {
             .map_err(|e| read_err(std::io::Error::other(e.to_string())))?;
         inner
             .read_meta(KEY_CLUSTER_ID)?
-            .map(decode_cluster_id)
+            .map(|bytes| decode_cluster_id(&bytes))
             .transpose()
     }
 
@@ -250,7 +250,7 @@ impl ClusterIdentity {
                 .lock()
                 .map_err(|e| io_err(std::io::Error::other(e.to_string())))?;
             if let Some(held) = inner.read_meta(KEY_CLUSTER_ID)? {
-                return decode_cluster_id(held);
+                return decode_cluster_id(&held);
             }
             inner.write_meta(KEY_CLUSTER_ID, id.as_uuid().as_bytes())?;
             Ok(id)
@@ -289,8 +289,8 @@ impl ClusterIdentity {
     }
 }
 
-fn decode_cluster_id(bytes: Vec<u8>) -> Result<ClusterId, StorageError<u64>> {
-    uuid::Uuid::from_slice(&bytes)
+fn decode_cluster_id(bytes: &[u8]) -> Result<ClusterId, StorageError<u64>> {
+    uuid::Uuid::from_slice(bytes)
         .map(ClusterId::new)
         .map_err(read_err)
 }
@@ -587,7 +587,7 @@ mod tests {
         let mut store = open_store(dir.path().join("raft.db").as_path());
 
         let entries = vec![make_entry(1, 1), make_entry(1, 2), make_entry(1, 3)];
-        append_entries_with_signal(&mut store, entries);
+        append_entries_with_signal(&mut store, &entries);
 
         let got = store.try_get_log_entries(1u64..=3u64).await.unwrap();
         assert_eq!(got.len(), 3);
@@ -637,7 +637,7 @@ mod tests {
         let mut store = open_store(dir.path().join("raft.db").as_path());
         append_entries_with_signal(
             &mut store,
-            vec![make_entry(1, 1), make_entry(1, 2), make_entry(1, 3)],
+            &[make_entry(1, 1), make_entry(1, 2), make_entry(1, 3)],
         );
 
         store
@@ -656,7 +656,7 @@ mod tests {
         let mut store = open_store(dir.path().join("raft.db").as_path());
         append_entries_with_signal(
             &mut store,
-            vec![make_entry(1, 1), make_entry(1, 2), make_entry(1, 3)],
+            &[make_entry(1, 1), make_entry(1, 2), make_entry(1, 3)],
         );
 
         store
@@ -696,15 +696,12 @@ mod tests {
         assert!(store.read_committed().await.unwrap().is_none());
     }
 
-    fn append_entries_with_signal(
-        store: &mut HearthLogStore,
-        entries: Vec<Entry<HearthRaftConfig>>,
-    ) {
+    fn append_entries_with_signal(store: &mut HearthLogStore, entries: &[Entry<HearthRaftConfig>]) {
         let inner = store.inner.lock().unwrap();
         let txn = inner.db.begin_write().unwrap();
         {
             let mut table = txn.open_table(LOG_TABLE).unwrap();
-            for entry in &entries {
+            for entry in entries {
                 let bytes = serde_json::to_vec(entry).unwrap();
                 table.insert(entry.log_id.index, bytes.as_slice()).unwrap();
             }

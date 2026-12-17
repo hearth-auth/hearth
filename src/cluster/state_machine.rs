@@ -82,7 +82,7 @@ fn open_for_send(
     })
 }
 
-fn join_err(e: tokio::task::JoinError) -> StorageError<u64> {
+fn join_err(e: &tokio::task::JoinError) -> StorageError<u64> {
     io_write_err(std::io::Error::other(e.to_string()))
 }
 
@@ -120,7 +120,7 @@ impl RaftSnapshotBuilder<HearthRaftConfig> for HearthSnapshotBuilder {
             Ok::<_, StorageError<u64>>((snapshot, realms, rows))
         })
         .await
-        .map_err(join_err)??;
+        .map_err(|e| join_err(&e))??;
 
         info!(
             snapshot_id = %meta.snapshot_id,
@@ -378,7 +378,7 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
             SnapshotFile::create(store.files(), &store.new_part(Part::Receive))
         })
         .await
-        .map_err(join_err)?
+        .map_err(|e| join_err(&e))?
         .map_err(io_write_err)?;
         Ok(Box::new(file))
     }
@@ -405,7 +405,7 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
         let restore_from = part.clone();
         let stream = spawn_blocking(move || open_stream(&files, &restore_from))
             .await
-            .map_err(join_err)??;
+            .map_err(|e| join_err(&e))??;
         unkept.kept();
         let engine = Arc::clone(&self.engine);
         let store = self.store.clone();
@@ -418,7 +418,7 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
             Ok::<_, StorageError<u64>>((stored, load_retired(engine.as_ref())?))
         })
         .await
-        .map_err(join_err)??;
+        .map_err(|e| join_err(&e))??;
         self.retired.store(retired);
 
         if let Some(obs) = self.observer.get() {
@@ -426,7 +426,7 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
             let engine = Arc::clone(&self.engine);
             spawn_blocking(move || obs.on_replicated_reset(engine.as_ref()))
                 .await
-                .map_err(join_err)?
+                .map_err(|e| join_err(&e))?
                 .map_err(|e| io_write_err(std::io::Error::other(e)))?;
         }
 
@@ -458,7 +458,7 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
         let store = self.store.clone();
         spawn_blocking(move || open_for_send(&store, &snap).map(Some))
             .await
-            .map_err(join_err)?
+            .map_err(|e| join_err(&e))?
     }
 }
 

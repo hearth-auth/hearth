@@ -275,7 +275,7 @@ async fn purge_before_add(
             "a snapshot to purge the log up to",
         )
         .await
-        .map_err(not_prepared)?
+        .map_err(|e| not_prepared(&e))?
         .snapshot
         .map(|s| s.index)
         .ok_or_else(|| ClusterError::Raft("the snapshot to purge up to is gone".to_string()))?;
@@ -289,7 +289,7 @@ async fn purge_before_add(
             "the log purged up to the snapshot",
         )
         .await
-        .map_err(not_prepared)?;
+        .map_err(|e| not_prepared(&e))?;
     info!(
         upto,
         "membership change: log purged up to the snapshot; the learner will install it"
@@ -297,7 +297,7 @@ async fn purge_before_add(
     Ok(())
 }
 
-fn not_prepared(e: WaitError) -> ClusterError {
+fn not_prepared(e: &WaitError) -> ClusterError {
     match &e {
         WaitError::Timeout(..) => {
             warn!(
@@ -638,11 +638,11 @@ mod tests {
     fn an_add_whose_snapshot_was_not_ready_in_time_is_refused_as_unavailable() {
         let timeout = WaitError::Timeout(Duration::from_secs(10), "a snapshot".to_string());
         assert!(matches!(
-            not_prepared(timeout),
+            not_prepared(&timeout),
             ClusterError::MembershipRefused(Refusal::Unavailable)
         ));
         assert!(matches!(
-            not_prepared(WaitError::ShuttingDown),
+            not_prepared(&WaitError::ShuttingDown),
             ClusterError::Raft(_)
         ));
     }

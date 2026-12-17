@@ -493,7 +493,7 @@ async fn admin_api_token(fx: &Fx, v: Option<Violation>) -> bool {
         mfa_proof: MfaProof::ProvedWebAuthn,
         ..SessionContext::default()
     };
-    let mut b = fx.signed_in_with(&sys, op.id(), context, None);
+    let mut b = fx.signed_in_with(&sys, op.id(), &context, None);
     let page = b.get(PAGE).await;
     assert_eq!(page.status(), StatusCode::OK, "operator token page");
     let html = body_text(page).await;

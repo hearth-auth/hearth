@@ -172,7 +172,7 @@ impl Fixture {
     }
 }
 
-fn only_event(f: &Fixture, action: AuditAction, kind: &str, target: &str) -> AuditEvent {
+fn only_event(f: &Fixture, action: &AuditAction, kind: &str, target: &str) -> AuditEvent {
     let events = f.events(action.clone());
     assert_eq!(
         events.len(),
@@ -206,7 +206,7 @@ async fn assigning_a_role_to_a_user_writes_role_assigned() {
 
     let event = only_event(
         &f,
-        AuditAction::RoleAssigned,
+        &AuditAction::RoleAssigned,
         "user",
         &user.as_uuid().to_string(),
     );
@@ -227,7 +227,7 @@ async fn removing_a_role_assignment_writes_role_revoked() {
 
     let event = only_event(
         &f,
-        AuditAction::RoleRevoked,
+        &AuditAction::RoleRevoked,
         "user",
         &user.as_uuid().to_string(),
     );
@@ -262,7 +262,7 @@ async fn assigning_a_role_to_a_group_writes_role_assigned() {
 
     let event = only_event(
         &f,
-        AuditAction::RoleAssigned,
+        &AuditAction::RoleAssigned,
         "group",
         &group.id.as_uuid().to_string(),
     );
@@ -290,7 +290,7 @@ async fn adding_and_removing_an_extra_org_role_write_audit_events() {
 
     let org_id = org.as_uuid().to_string();
     for action in [AuditAction::RoleAssigned, AuditAction::RoleRevoked] {
-        let event = only_event(&f, action.clone(), "user", &user.as_uuid().to_string());
+        let event = only_event(&f, &action.clone(), "user", &user.as_uuid().to_string());
         assert_eq!(meta(&event, "role"), Some(ROLE), "{action:?}");
         assert_eq!(meta(&event, "org_id"), Some(org_id.as_str()), "{action:?}");
         assert_eq!(meta(&event, "via"), Some("api"), "{action:?}");

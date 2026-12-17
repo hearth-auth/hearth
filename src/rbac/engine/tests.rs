@@ -1105,7 +1105,7 @@ fn the_sv_bumper_does_not_keep_the_engines_alive() {
     let bumper = Arc::new(HoldsTheRbacEngine {
         _engine: Arc::clone(&engine),
     });
-    engine.init_sv_bumper(Arc::clone(&bumper) as Arc<dyn SvBumper>);
+    engine.init_sv_bumper(&(Arc::clone(&bumper) as Arc<dyn SvBumper>));
     let rbac = Arc::downgrade(&engine);
     drop(engine);
     drop(bumper);
@@ -1125,7 +1125,7 @@ fn a_bump_reaches_the_bumper_while_it_lives() {
     }
     let (engine, realm) = mk_engine();
     let counts = Arc::new(Counts(std::sync::atomic::AtomicUsize::new(0)));
-    engine.init_sv_bumper(Arc::clone(&counts) as Arc<dyn SvBumper>);
+    engine.init_sv_bumper(&(Arc::clone(&counts) as Arc<dyn SvBumper>));
     engine.bump_sv_for_user(&realm, &UserId::generate());
     assert_eq!(counts.0.load(std::sync::atomic::Ordering::Relaxed), 1);
 }

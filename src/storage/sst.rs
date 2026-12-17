@@ -861,7 +861,7 @@ impl BlockedBody {
             counts.set(all);
         });
         if cache.fills(kind) {
-            self.cache.insert(id, Arc::clone(&block));
+            self.cache.insert(id, &block);
         }
         Ok(block)
     }

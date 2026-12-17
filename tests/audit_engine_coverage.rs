@@ -9,11 +9,11 @@ use hearth::identity::{
     CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, OrganizationRole,
 };
 
-fn find_event(
-    events: &[hearth::audit::AuditEvent],
-    action: hearth::audit::AuditAction,
-) -> Option<&hearth::audit::AuditEvent> {
-    events.iter().find(|e| e.action == action)
+fn find_event<'a>(
+    events: &'a [hearth::audit::AuditEvent],
+    action: &hearth::audit::AuditAction,
+) -> Option<&'a hearth::audit::AuditEvent> {
+    events.iter().find(|e| e.action == *action)
 }
 
 #[tokio::test]
@@ -46,7 +46,7 @@ async fn test_delete_user_audited() {
         .query(&AuditQuery::for_realm(realm_id.clone()))
         .expect("query audit");
 
-    let event = find_event(&events, AuditAction::UserDeleted).expect("no UserDeleted event found");
+    let event = find_event(&events, &AuditAction::UserDeleted).expect("no UserDeleted event found");
     assert_eq!(event.actor, "system");
     assert_eq!(event.resource_type, "user");
     assert_eq!(event.resource_id, user_id.as_uuid().to_string());
@@ -95,7 +95,7 @@ async fn test_add_member_audited() {
         .query(&AuditQuery::for_realm(realm_id))
         .expect("query audit");
 
-    let event = find_event(&events, AuditAction::GroupMemberAdded)
+    let event = find_event(&events, &AuditAction::GroupMemberAdded)
         .expect("no GroupMemberAdded event found");
     assert_eq!(event.actor, "system");
     assert_eq!(event.resource_type, "org_membership");

@@ -46,19 +46,19 @@ impl KeyRegistry {
         fs.create_dir_all(data_dir)?;
         let host_key = load_or_create_host_key(data_dir, &*fs, dev_mode)?;
         let prev_host_key = load_previous_host_key()?;
-        Self::load_with_keys(data_dir, fs, host_key, prev_host_key)
+        Self::load_with_keys(data_dir, fs, host_key, prev_host_key.as_ref())
     }
 
     pub(crate) fn load_with_keys(
         data_dir: &Path,
         fs: Arc<dyn Fs>,
         host_key: HostKey,
-        prev_host_key: Option<HostKey>,
+        prev_host_key: Option<&HostKey>,
     ) -> Result<Self, StorageError> {
         let key_file_path = data_dir.join("hearth.keys");
 
         let load_result = if key_file_path.exists() {
-            load_keks_from_file(&key_file_path, &host_key, prev_host_key.as_ref(), &*fs)?
+            load_keks_from_file(&key_file_path, &host_key, prev_host_key, &*fs)?
         } else {
             LoadKeksResult::empty()
         };
@@ -774,11 +774,12 @@ mod tests {
         current: [u8; 32],
         previous: Option<[u8; 32]>,
     ) -> Result<KeyRegistry, StorageError> {
+        let previous = previous.map(mk);
         KeyRegistry::load_with_keys(
             dir,
             Arc::new(crate::storage::fs::RealFs),
             mk(current),
-            previous.map(mk),
+            previous.as_ref(),
         )
     }
 
@@ -895,7 +896,7 @@ mod tests {
         }
 
         let (fs, dir_syncs) = RecordingFs::new();
-        let registry = KeyRegistry::load_with_keys(dir.path(), fs, mk(key2), Some(mk(key1)))
+        let registry = KeyRegistry::load_with_keys(dir.path(), fs, mk(key2), Some(&mk(key1)))
             .expect("rewrite under new key");
 
         let synced = dir_syncs.lock().expect("lock").clone();

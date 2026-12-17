@@ -18,16 +18,16 @@ fn system_realm_id() -> RealmId {
 }
 
 fn make_engine(
-    storage: Arc<dyn StorageEngine>,
+    storage: &Arc<dyn StorageEngine>,
     kek: Option<StorageKek>,
 ) -> Arc<dyn IdentityEngine> {
     let clock = Arc::new(hearth::core::SystemClock) as Arc<dyn Clock>;
     let rbac = Arc::new(EmbeddedRbacEngine::new(
-        Arc::clone(&storage),
+        Arc::clone(storage),
         Arc::clone(&clock),
     ));
     let audit = Arc::new(EmbeddedAuditEngine::new(
-        Arc::clone(&storage),
+        Arc::clone(storage),
         Arc::clone(&clock),
     ));
     let config = IdentityConfig {
@@ -36,7 +36,7 @@ fn make_engine(
         ..IdentityConfig::default()
     };
     let engine = EmbeddedIdentityEngine::with_rbac(
-        Arc::clone(&storage),
+        Arc::clone(storage),
         Arc::clone(&clock),
         config,
         Arc::clone(&rbac) as Arc<dyn RbacEngine>,
@@ -53,7 +53,7 @@ async fn stored_global_key_bytes_are_hkey_wrapped_when_kek_is_set() {
     let storage: Arc<dyn StorageEngine> =
         Arc::new(EmbeddedStorageEngine::open(storage_cfg).unwrap());
 
-    let _engine = make_engine(Arc::clone(&storage), Some(test_kek()));
+    let _engine = make_engine(&Arc::clone(&storage), Some(test_kek()));
 
     let sys_realm = system_realm_id();
     let raw = storage
@@ -80,7 +80,7 @@ async fn stored_realm_key_bytes_are_hkey_wrapped_when_kek_is_set() {
     let storage: Arc<dyn StorageEngine> =
         Arc::new(EmbeddedStorageEngine::open(storage_cfg).unwrap());
 
-    let engine = make_engine(Arc::clone(&storage), Some(test_kek()));
+    let engine = make_engine(&Arc::clone(&storage), Some(test_kek()));
     let realm = engine
         .create_realm(&CreateRealmRequest {
             name: "test-realm".into(),
@@ -111,7 +111,7 @@ async fn keys_survive_restart_with_same_kek() {
     let realm_id = {
         let storage: Arc<dyn StorageEngine> =
             Arc::new(EmbeddedStorageEngine::open(storage_cfg.clone()).unwrap());
-        let engine = make_engine(Arc::clone(&storage), Some(test_kek()));
+        let engine = make_engine(&Arc::clone(&storage), Some(test_kek()));
 
         let realm = engine
             .create_realm(&CreateRealmRequest {
@@ -128,7 +128,7 @@ async fn keys_survive_restart_with_same_kek() {
 
     let storage: Arc<dyn StorageEngine> =
         Arc::new(EmbeddedStorageEngine::open(storage_cfg).unwrap());
-    let engine = make_engine(Arc::clone(&storage), Some(test_kek()));
+    let engine = make_engine(&Arc::clone(&storage), Some(test_kek()));
 
     let jwks = engine.realm_jwks(&realm_id).unwrap();
     assert!(
@@ -182,7 +182,7 @@ const DPOP_NONCE_SECRET_KEY: &[u8] = b"agt:dpop:nonce-secret";
 const MFA_DEK_KEY: &[u8] = b"mfa:dek:key";
 
 fn seed_plaintext_per_realm_keys(storage: &Arc<dyn StorageEngine>) -> RealmId {
-    let engine = make_engine(Arc::clone(storage), None);
+    let engine = make_engine(&Arc::clone(storage), None);
     let realm = engine
         .create_realm(&CreateRealmRequest {
             name: "legacy-realm".into(),
@@ -263,7 +263,7 @@ async fn kek_enrolment_sweep_covers_saml_dpop_and_mfa_keys() {
         "MFA DEK before enrolment",
     );
 
-    let _engine = make_engine(Arc::clone(&storage), Some(test_kek()));
+    let _engine = make_engine(&Arc::clone(&storage), Some(test_kek()));
 
     assert_envelope(
         &storage,
@@ -297,14 +297,14 @@ async fn enrolled_store_refuses_a_plaintext_saml_key() {
     let sys_realm = system_realm_id();
 
     let realm_id = seed_plaintext_per_realm_keys(&storage);
-    let _enrolled = make_engine(Arc::clone(&storage), Some(test_kek()));
+    let _enrolled = make_engine(&Arc::clone(&storage), Some(test_kek()));
 
     let stripped = br#"{"pkcs8":[],"cert":[]}"#.to_vec();
     storage
         .put(&sys_realm, &saml_key_storage_key(&realm_id), &stripped)
         .unwrap();
 
-    let engine = make_engine(Arc::clone(&storage), Some(test_kek()));
+    let engine = make_engine(&Arc::clone(&storage), Some(test_kek()));
     let err = engine
         .get_or_create_saml_signing_key(&realm_id, "hearth-test")
         .expect_err("an unenveloped SAML key must be refused on an enrolled store");
@@ -323,13 +323,13 @@ async fn enrolled_store_refuses_a_plaintext_dpop_nonce_secret() {
         Arc::new(EmbeddedStorageEngine::open(storage_cfg).unwrap());
 
     let realm_id = seed_plaintext_per_realm_keys(&storage);
-    let _enrolled = make_engine(Arc::clone(&storage), Some(test_kek()));
+    let _enrolled = make_engine(&Arc::clone(&storage), Some(test_kek()));
 
     storage
         .put(&realm_id, DPOP_NONCE_SECRET_KEY, &[0x11_u8; 32])
         .unwrap();
 
-    let engine = make_engine(Arc::clone(&storage), Some(test_kek()));
+    let engine = make_engine(&Arc::clone(&storage), Some(test_kek()));
     let err = engine
         .get_realm_dpop_nonce_secret(&realm_id)
         .expect_err("an unenveloped DPoP nonce secret must be refused on an enrolled store");
@@ -348,11 +348,11 @@ async fn enrolled_store_refuses_a_plaintext_mfa_dek() {
         Arc::new(EmbeddedStorageEngine::open(storage_cfg).unwrap());
 
     let realm_id = seed_plaintext_per_realm_keys(&storage);
-    let _enrolled = make_engine(Arc::clone(&storage), Some(test_kek()));
+    let _enrolled = make_engine(&Arc::clone(&storage), Some(test_kek()));
 
     storage.put(&realm_id, MFA_DEK_KEY, &[0x22_u8; 32]).unwrap();
 
-    let engine = make_engine(Arc::clone(&storage), Some(test_kek()));
+    let engine = make_engine(&Arc::clone(&storage), Some(test_kek()));
     let user = engine
         .create_user(
             &realm_id,

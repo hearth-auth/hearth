@@ -188,8 +188,8 @@ impl EmbeddedRbacEngine {
         uuid::Uuid::parse_str(user).ok().map(UserId::new)
     }
 
-    pub fn init_sv_bumper(&self, bumper: Arc<dyn SvBumper>) {
-        let _ = self.sv_bumper.set(Arc::downgrade(&bumper));
+    pub fn init_sv_bumper(&self, bumper: &Arc<dyn SvBumper>) {
+        let _ = self.sv_bumper.set(Arc::downgrade(bumper));
     }
 
     pub(super) fn bump_sv_for_user(&self, realm_id: &RealmId, user_id: &UserId) {

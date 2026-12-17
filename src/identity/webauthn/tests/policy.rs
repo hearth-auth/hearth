@@ -248,7 +248,7 @@ fn large_blob(supported: bool) -> ClientExtensionResults {
 }
 
 fn assert_policy_violation(
-    res: Result<(WebAuthnCredentialInfo, StoredWebAuthnCredential), IdentityError>,
+    res: &Result<(WebAuthnCredentialInfo, StoredWebAuthnCredential), IdentityError>,
     case: &str,
 ) {
     assert!(
@@ -260,15 +260,15 @@ fn assert_policy_violation(
 #[test]
 fn require_prf_is_not_satisfied_by_large_blob() {
     assert_policy_violation(
-        register_under_extension_policy(true, false, &[("largeBlob", true)], &large_blob(true)),
+        &register_under_extension_policy(true, false, &[("largeBlob", true)], &large_blob(true)),
         "largeBlob in authData and client results",
     );
     assert_policy_violation(
-        register_under_extension_policy(true, false, &[], &ClientExtensionResults::default()),
+        &register_under_extension_policy(true, false, &[], &ClientExtensionResults::default()),
         "no extension",
     );
     assert_policy_violation(
-        register_under_extension_policy(
+        &register_under_extension_policy(
             true,
             false,
             &[("hmac-secret", false)],
@@ -294,7 +294,7 @@ fn require_prf_accepts_prf_or_hmac_secret() {
 #[test]
 fn require_large_blob_reads_client_extension_results() {
     assert_policy_violation(
-        register_under_extension_policy(
+        &register_under_extension_policy(
             false,
             true,
             &[("hmac-secret", true)],
@@ -303,7 +303,7 @@ fn require_large_blob_reads_client_extension_results() {
         "PRF only",
     );
     assert_policy_violation(
-        register_under_extension_policy(false, true, &[], &large_blob(false)),
+        &register_under_extension_policy(false, true, &[], &large_blob(false)),
         "largeBlob.supported = false",
     );
     register_under_extension_policy(false, true, &[], &large_blob(true))
@@ -313,7 +313,7 @@ fn require_large_blob_reads_client_extension_results() {
 #[test]
 fn require_prf_and_large_blob_each_checked() {
     assert_policy_violation(
-        register_under_extension_policy(
+        &register_under_extension_policy(
             true,
             true,
             &[("hmac-secret", true)],
@@ -322,7 +322,7 @@ fn require_prf_and_large_blob_each_checked() {
         "PRF without largeBlob",
     );
     assert_policy_violation(
-        register_under_extension_policy(true, true, &[], &large_blob(true)),
+        &register_under_extension_policy(true, true, &[], &large_blob(true)),
         "largeBlob without PRF",
     );
     register_under_extension_policy(true, true, &[("hmac-secret", true)], &large_blob(true))

@@ -198,7 +198,7 @@ impl EmbeddedIdentityEngine {
     pub(super) fn verify_webauthn_assertion(
         &self,
         realm_id: &RealmId,
-        params: CompleteAuthenticationParams<'_>,
+        params: &CompleteAuthenticationParams<'_>,
     ) -> Result<WebAuthnAuthResult, IdentityError> {
         let credential_id = params.credential_id;
         let client_data_json = params.client_data_json;

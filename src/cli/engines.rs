@@ -92,7 +92,7 @@ pub(crate) fn cli_webhook_engine(
 }
 
 pub(crate) fn build_all_engines(
-    storage: Arc<dyn StorageEngine>,
+    storage: &Arc<dyn StorageEngine>,
     key_encryption_key: Option<hearth::identity::key_encryption::StorageKek>,
 ) -> Result<AllEngines, Box<dyn std::error::Error>> {
     build_all_engines_with(
@@ -105,34 +105,34 @@ pub(crate) fn build_all_engines(
 }
 
 pub(crate) fn build_all_engines_with(
-    storage: Arc<dyn StorageEngine>,
+    storage: &Arc<dyn StorageEngine>,
     identity_config: IdentityConfig,
 ) -> Result<AllEngines, Box<dyn std::error::Error>> {
     let key_encryption_key = identity_config.key_encryption_key.as_ref();
     let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
     let raw_rbac = Arc::new(EmbeddedRbacEngine::new(
-        Arc::clone(&storage),
+        Arc::clone(storage),
         Arc::clone(&clock),
     ));
     let rbac = Arc::clone(&raw_rbac) as Arc<dyn hearth::rbac::RbacEngine>;
     let audit_kek = key_encryption_key.map(|k| *k.as_bytes());
     let audit = Arc::new(
-        EmbeddedAuditEngine::new(Arc::clone(&storage), Arc::clone(&clock)).with_kek(audit_kek),
+        EmbeddedAuditEngine::new(Arc::clone(storage), Arc::clone(&clock)).with_kek(audit_kek),
     ) as Arc<dyn hearth::audit::AuditEngine>;
     let raw_identity = Arc::new(EmbeddedIdentityEngine::with_rbac(
-        Arc::clone(&storage),
+        Arc::clone(storage),
         clock,
         identity_config,
         Arc::clone(&rbac),
         Arc::clone(&audit),
     )?);
-    raw_rbac.init_sv_bumper(Arc::clone(&raw_identity) as Arc<dyn SvBumper>);
+    raw_rbac.init_sv_bumper(&(Arc::clone(&raw_identity) as Arc<dyn SvBumper>));
     let identity = raw_identity as Arc<dyn hearth::identity::IdentityEngine>;
     Ok((identity, Arc::clone(&audit), rbac))
 }
 
 pub(crate) fn build_engines(
-    storage: Arc<dyn StorageEngine>,
+    storage: &Arc<dyn StorageEngine>,
     dev_mode: bool,
 ) -> Result<AdminEngines, Box<dyn std::error::Error>> {
     let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
@@ -145,22 +145,22 @@ pub(crate) fn build_engines(
         IdentityConfig::default()
     };
     let raw_rbac = Arc::new(EmbeddedRbacEngine::new(
-        Arc::clone(&storage),
+        Arc::clone(storage),
         Arc::clone(&clock),
     ));
     let rbac = Arc::clone(&raw_rbac) as Arc<dyn hearth::rbac::RbacEngine>;
     let audit = Arc::new(EmbeddedAuditEngine::new(
-        Arc::clone(&storage),
+        Arc::clone(storage),
         Arc::clone(&clock),
     )) as Arc<dyn hearth::audit::AuditEngine>;
     let raw_identity = Arc::new(EmbeddedIdentityEngine::with_rbac(
-        Arc::clone(&storage),
+        Arc::clone(storage),
         clock,
         identity_config,
         Arc::clone(&rbac),
         Arc::clone(&audit),
     )?);
-    raw_rbac.init_sv_bumper(Arc::clone(&raw_identity) as Arc<dyn SvBumper>);
+    raw_rbac.init_sv_bumper(&(Arc::clone(&raw_identity) as Arc<dyn SvBumper>));
     let identity = raw_identity as Arc<dyn hearth::identity::IdentityEngine>;
     Ok((identity, rbac))
 }
@@ -225,7 +225,7 @@ mod tests {
         }
 
         let (_identity, audit, _rbac) = build_all_engines(
-            Arc::clone(&storage) as Arc<dyn StorageEngine>,
+            &(Arc::clone(&storage) as Arc<dyn StorageEngine>),
             Some(StorageKek::new(kek_bytes)),
         )
         .expect("build engines");

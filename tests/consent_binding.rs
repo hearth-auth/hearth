@@ -281,13 +281,13 @@ impl Fixture {
             .map(|t| t.refresh_token().to_string())
     }
 
-    fn audit_count(&self, action: AuditAction) -> usize {
+    fn audit_count(&self, action: &AuditAction) -> usize {
         self.h
             .audit()
             .query(&AuditQuery::for_realm(self.realm.clone()))
             .expect("audit query")
             .iter()
-            .filter(|e| e.action == action)
+            .filter(|e| e.action == *action)
             .count()
     }
 }
@@ -405,7 +405,7 @@ async fn revoking_an_application_removes_every_consent_row() {
     .into_iter()
     .collect();
     assert_eq!(rows, expected, "one ClientConsentRevoked per deleted row");
-    assert_eq!(f.audit_count(AuditAction::ClientConsentRevoked), 3);
+    assert_eq!(f.audit_count(&AuditAction::ClientConsentRevoked), 3);
 }
 
 #[tokio::test]
@@ -465,7 +465,7 @@ async fn a_broadened_bundle_requires_consent_again() {
         matches!(r, Err(IdentityError::RefreshConsentRequired)),
         "the next refresh asks for consent again"
     );
-    assert_eq!(f.audit_count(AuditAction::ConsentRequiredOnRefresh), 1);
+    assert_eq!(f.audit_count(&AuditAction::ConsentRequiredOnRefresh), 1);
 }
 
 #[tokio::test]

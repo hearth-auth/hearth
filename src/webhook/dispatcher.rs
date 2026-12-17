@@ -40,7 +40,7 @@ pub async fn run_dispatcher(
         tokio::select! {
             result = rx.recv() => {
                 match result {
-                    Ok(event) => dispatch_event(Arc::clone(&engine), Arc::clone(&clock), event),
+                    Ok(event) => dispatch_event(&engine, &clock, &event),
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         warn!("webhook dispatcher lagged, skipped {n} events");
                     }
@@ -58,7 +58,7 @@ pub async fn run_dispatcher(
     }
 }
 
-fn dispatch_event(engine: Arc<dyn WebhookEngine>, clock: Arc<dyn Clock>, event: AuditEvent) {
+fn dispatch_event(engine: &Arc<dyn WebhookEngine>, clock: &Arc<dyn Clock>, event: &AuditEvent) {
     let query = WebhookQuery {
         realm_id: event.realm_id.clone(),
         enabled_only: true,
@@ -77,8 +77,8 @@ fn dispatch_event(engine: Arc<dyn WebhookEngine>, clock: Arc<dyn Clock>, event: 
             continue;
         }
 
-        let eng = Arc::clone(&engine);
-        let clk = Arc::clone(&clock);
+        let eng = Arc::clone(engine);
+        let clk = Arc::clone(clock);
         let ev = event.clone();
         tokio::spawn(async move {
             deliver_with_retry(eng, clk, sub, ev).await;

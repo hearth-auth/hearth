@@ -26,7 +26,7 @@ fn open_wal(path: &std::path::Path, sync_mode: SyncMode, fs: Arc<FaultFs>) -> Wa
             max_size: u64::MAX,
             sync_mode,
         },
-        fs,
+        &*fs,
         &kek,
         kek_id,
     )

@@ -116,7 +116,7 @@ impl EmbeddedIdentityEngine {
         if persisted <= local {
             return;
         }
-        self.realm_key_epoch.insert(realm_id.clone(), persisted);
+        self.realm_key_epoch.insert(realm_id, persisted);
         self.realm_signing_keys.remove(realm_id);
         self.realm_retiring_keys.remove(realm_id);
         self.realm_id_token_rsa_keys.remove(realm_id);

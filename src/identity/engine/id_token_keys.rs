@@ -94,7 +94,7 @@ impl EmbeddedIdentityEngine {
         let pkcs8 = crate::identity::key_encryption::unwrap_key_strict(&raw, self.id_token_kek())?;
         let key = Arc::new(RsaIdTokenSigningKey::from_pkcs8(&pkcs8)?);
         self.realm_id_token_rsa_keys
-            .insert(realm_id.clone(), Arc::clone(&key));
+            .insert(realm_id, Arc::clone(&key));
         if self.realm_key_epoch.get(realm_id).unwrap_or(0) != epoch_before {
             self.realm_id_token_rsa_keys.remove(realm_id);
         }
@@ -155,7 +155,7 @@ impl EmbeddedIdentityEngine {
         let epoch_before = self.realm_key_epoch.get(realm_id).unwrap_or(0);
         let loaded = Arc::new(self.load_realm_id_token_rsa_retiring_keys(realm_id));
         self.realm_id_token_rsa_retiring_keys
-            .insert(realm_id.clone(), Arc::clone(&loaded));
+            .insert(realm_id, Arc::clone(&loaded));
         if self.realm_key_epoch.get(realm_id).unwrap_or(0) != epoch_before {
             self.realm_id_token_rsa_retiring_keys.remove(realm_id);
         }

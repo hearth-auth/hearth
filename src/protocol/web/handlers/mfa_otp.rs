@@ -193,7 +193,14 @@ pub async fn mfa_otp_challenge_form(
     let (nonce, prompt) = match issued {
         Ok(v) => v,
         Err(e) => {
-            return otp_issue_failure_response(&state, factor, csrf_value, fresh_cookie, secure, e);
+            return otp_issue_failure_response(
+                &state,
+                factor,
+                csrf_value,
+                fresh_cookie,
+                secure,
+                &e,
+            );
         }
     };
 
@@ -227,7 +234,7 @@ fn otp_issue_failure_response(
     csrf_value: String,
     fresh_cookie: Option<String>,
     secure: bool,
-    error: IdentityError,
+    error: &IdentityError,
 ) -> Response {
     if matches!(error, IdentityError::RateLimited) {
         let mut tmpl = MfaOtpChallengeTemplate::new(

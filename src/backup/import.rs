@@ -602,7 +602,7 @@ impl BackupImporter {
             && self
                 .identity
                 .get_realm(realm.id())
-                .map_err(identity_to_backup_err)?
+                .map_err(|e| identity_to_backup_err(&e))?
                 .is_none()
         {
             self.identity
@@ -611,7 +611,7 @@ impl BackupImporter {
                     signing_key_pkcs8.map(|z| z.as_slice()),
                     id_token_rsa_pkcs8.map(|z| z.as_slice()),
                 )
-                .map_err(identity_to_backup_err)?;
+                .map_err(|e| identity_to_backup_err(&e))?;
         }
         Ok(realm)
     }
@@ -805,7 +805,7 @@ impl BackupImporter {
             },
             Err(e) => {
                 report.realms.errored += 1;
-                Err(identity_to_backup_err(e))
+                Err(identity_to_backup_err(&e))
             }
         }
     }
@@ -869,13 +869,13 @@ impl BackupImporter {
                         Ok(Some(existing)) => {
                             self.identity
                                 .delete_user(realm_id, existing.id())
-                                .map_err(identity_to_backup_err)?;
+                                .map_err(|e| identity_to_backup_err(&e))?;
                             let again = if realm_id.as_uuid().is_nil() {
                                 self.identity.import_admin_user(req)
                             } else {
                                 self.identity.import_user(realm_id, req)
                             };
-                            again.map_err(identity_to_backup_err)?;
+                            again.map_err(|e| identity_to_backup_err(&e))?;
                             report.users.overwritten += 1;
                         }
                         Ok(None) => {
@@ -1087,7 +1087,7 @@ impl RealmRestore<'_> {
                 && importer
                     .identity
                     .get_realm(&realm_id)
-                    .map_err(identity_to_backup_err)?
+                    .map_err(|e| identity_to_backup_err(&e))?
                     .is_some()
             {
                 return Err(BackupError::RealmExists {
@@ -1408,7 +1408,7 @@ fn drain(member: &mut dyn BufRead) -> Result<(), BackupError> {
     }
 }
 
-fn identity_to_backup_err(e: IdentityError) -> BackupError {
+fn identity_to_backup_err(e: &IdentityError) -> BackupError {
     BackupError::Io(std::io::Error::other(e.to_string()))
 }
 

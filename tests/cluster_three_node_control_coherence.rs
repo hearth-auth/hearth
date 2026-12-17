@@ -137,7 +137,7 @@ fn app_stack_over_storage(
         .unwrap(),
     );
     cluster.set_replicated_write_observer(
-        Arc::clone(&identity) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>
+        &(Arc::clone(&identity) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>),
     );
     (rbac, identity)
 }

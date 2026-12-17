@@ -219,12 +219,12 @@ fn generate_setup_token() -> Result<String, OnboardingError> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-fn sanitize_io(err: std::io::Error) -> OnboardingError {
+fn sanitize_io(err: &std::io::Error) -> OnboardingError {
     OnboardingError::Io(err.kind().to_string())
 }
 
 fn read_setup_token_file(path: &Path) -> Result<String, OnboardingError> {
-    let bytes = std::fs::read(path).map_err(sanitize_io)?;
+    let bytes = std::fs::read(path).map_err(|e| sanitize_io(&e))?;
     let s = String::from_utf8(bytes)
         .map_err(|_| OnboardingError::Io("setup token is not valid UTF-8".to_string()))?;
     Ok(s.trim().to_string())
@@ -232,11 +232,11 @@ fn read_setup_token_file(path: &Path) -> Result<String, OnboardingError> {
 
 fn write_setup_token_file(path: &Path, token: &str) -> Result<(), OnboardingError> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(sanitize_io)?;
+        std::fs::create_dir_all(parent).map_err(|e| sanitize_io(&e))?;
     }
     let tmp = path.with_extension("tmp");
     write_file_mode_0600(&tmp, token.as_bytes())?;
-    std::fs::rename(&tmp, path).map_err(sanitize_io)?;
+    std::fs::rename(&tmp, path).map_err(|e| sanitize_io(&e))?;
     Ok(())
 }
 
@@ -250,9 +250,9 @@ fn write_file_mode_0600(path: &Path, bytes: &[u8]) -> Result<(), OnboardingError
         .write(true)
         .mode(0o600)
         .open(path)
-        .map_err(sanitize_io)?;
-    file.write_all(bytes).map_err(sanitize_io)?;
-    file.sync_all().map_err(sanitize_io)?;
+        .map_err(|e| sanitize_io(&e))?;
+    file.write_all(bytes).map_err(|e| sanitize_io(&e))?;
+    file.sync_all().map_err(|e| sanitize_io(&e))?;
     Ok(())
 }
 
@@ -264,9 +264,9 @@ fn write_file_mode_0600(path: &Path, bytes: &[u8]) -> Result<(), OnboardingError
         .truncate(true)
         .write(true)
         .open(path)
-        .map_err(sanitize_io)?;
-    file.write_all(bytes).map_err(sanitize_io)?;
-    file.sync_all().map_err(sanitize_io)?;
+        .map_err(|e| sanitize_io(&e))?;
+    file.write_all(bytes).map_err(|e| sanitize_io(&e))?;
+    file.sync_all().map_err(|e| sanitize_io(&e))?;
     Ok(())
 }
 
@@ -489,7 +489,7 @@ mod tests {
             std::io::ErrorKind::PermissionDenied,
             format!("open '{sentinel}' failed"),
         );
-        let sanitized = sanitize_io(wrapped);
+        let sanitized = sanitize_io(&wrapped);
         let rendered = format!("{sanitized}");
         assert!(
             !rendered.contains(sentinel),

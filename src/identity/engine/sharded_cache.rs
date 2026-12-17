@@ -63,19 +63,19 @@ where
         self.shard(key).load().get(key).cloned()
     }
 
-    pub(crate) fn insert(&self, key: K, value: V) {
-        self.shard(&key).rcu(|old| {
+    pub(crate) fn insert(&self, key: &K, value: V) {
+        self.shard(key).rcu(|old| {
             let mut next = HashMap::clone(old);
             next.insert(key.clone(), value.clone());
             next
         });
     }
 
-    pub(crate) fn insert_retaining<F>(&self, key: K, value: V, mut retain: F)
+    pub(crate) fn insert_retaining<F>(&self, key: &K, value: V, mut retain: F)
     where
         F: FnMut(&K, &V) -> bool,
     {
-        self.shard(&key).rcu(|old| {
+        self.shard(key).rcu(|old| {
             let mut next: HashMap<K, V> = old
                 .iter()
                 .filter(|(k, v)| retain(k, v))
@@ -186,7 +186,7 @@ impl ClaimsCache {
     pub(crate) fn insert(
         &self,
         key: [u8; 32],
-        claims: Arc<TokenClaims>,
+        claims: &Arc<TokenClaims>,
         now_secs: i64,
         still_valid: impl Fn() -> bool,
     ) {
@@ -198,7 +198,7 @@ impl ClaimsCache {
 
             if map.len() < max || map.contains_key(&key) {
                 let mut m = HashMap::clone(map);
-                m.insert(key, Arc::clone(&claims));
+                m.insert(key, Arc::clone(claims));
                 return m;
             }
 
@@ -224,7 +224,7 @@ impl ClaimsCache {
                 });
             }
 
-            m.insert(key, Arc::clone(&claims));
+            m.insert(key, Arc::clone(claims));
             m
         });
     }
@@ -277,11 +277,11 @@ mod tests {
     fn insert_clones_only_one_shard() {
         let map: ShardedEpochMap<String, i64> = ShardedEpochMap::new();
         for i in 0..1_000 {
-            map.insert(format!("seed:{i}"), i);
+            map.insert(&format!("seed:{i}"), i);
         }
 
         let before = shard_ptrs(&map);
-        map.insert("new-key".to_string(), 42);
+        map.insert(&"new-key".to_string(), 42);
         let after = shard_ptrs(&map);
 
         let changed = before.iter().zip(&after).filter(|(a, b)| a != b).count();
@@ -297,7 +297,7 @@ mod tests {
     fn remove_clones_only_one_shard() {
         let map: ShardedEpochMap<String, i64> = ShardedEpochMap::new();
         for i in 0..1_000 {
-            map.insert(format!("seed:{i}"), i);
+            map.insert(&format!("seed:{i}"), i);
         }
         assert!(map.contains_key("seed:500"));
 
@@ -316,8 +316,8 @@ mod tests {
         assert!(!map.contains_key("absent"));
         assert_eq!(map.get("absent"), None);
 
-        map.insert("a".to_string(), 1);
-        map.insert("b".to_string(), 2);
+        map.insert(&"a".to_string(), 1);
+        map.insert(&"b".to_string(), 2);
         assert!(map.contains_key("a"));
         assert_eq!(map.get("b"), Some(2));
 
@@ -330,9 +330,9 @@ mod tests {
     fn insert_retaining_evicts_and_inserts() {
         let map: ShardedEpochMap<String, i64> = ShardedEpochMap::new();
         for i in 0..100 {
-            map.insert(format!("k:{i}"), 0);
+            map.insert(&format!("k:{i}"), 0);
         }
-        map.insert_retaining("live".to_string(), 1, |_, &v| v != 0);
+        map.insert_retaining(&"live".to_string(), 1, |_, &v| v != 0);
 
         assert_eq!(map.get("live"), Some(1));
         let live_shard = map.shard_index(&"live".to_string());
@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn prepare_and_install_rebuild_contents() {
         let map: ShardedEpochMap<String, i64> = ShardedEpochMap::new();
-        map.insert("stale".to_string(), 9);
+        map.insert(&"stale".to_string(), 9);
 
         let mut prepared = map.prepare((0..50).map(|i| (format!("r:{i}"), i)));
         map.prepared_insert(&mut prepared, "late".to_string(), 99);
@@ -364,7 +364,7 @@ mod tests {
     #[test]
     fn works_as_a_set_projection() {
         let set: ShardedEpochMap<String, ()> = ShardedEpochMap::new();
-        set.insert("jkt-1".to_string(), ());
+        set.insert(&"jkt-1".to_string(), ());
         assert!(set.contains_key("jkt-1"));
         assert!(!set.contains_key("jkt-2"));
         set.remove("jkt-1");
@@ -410,7 +410,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let mine = w * PER_WRITER..(w + 1) * PER_WRITER;
                     for i in mine.clone() {
-                        map.insert(keys[i].clone(), i as u64);
+                        map.insert(&keys[i].clone(), i as u64);
                     }
                     for i in mine.step_by(2) {
                         map.remove(keys[i].as_str());
@@ -500,10 +500,10 @@ mod tests {
     fn a_claims_insert_copies_only_the_shard_of_its_key() {
         let cache = ClaimsCache::new(65_536);
         for first in 0..=255u8 {
-            cache.insert(claims_key(first, 1), claims_expiring_at(100), 0, || true);
+            cache.insert(claims_key(first, 1), &claims_expiring_at(100), 0, || true);
         }
         let before = claims_shard_ptrs(&cache);
-        cache.insert(claims_key(5, 2), claims_expiring_at(100), 0, || true);
+        cache.insert(claims_key(5, 2), &claims_expiring_at(100), 0, || true);
         let after = claims_shard_ptrs(&cache);
         let changed: Vec<usize> = (0..before.len())
             .filter(|&i| before[i] != after[i])
@@ -517,9 +517,9 @@ mod tests {
         let cache = ClaimsCache::new(4);
         for n in 0..4u8 {
             let exp = if n < 2 { 50 } else { 500 };
-            cache.insert(claims_key(0, n), claims_expiring_at(exp), 0, || true);
+            cache.insert(claims_key(0, n), &claims_expiring_at(exp), 0, || true);
         }
-        cache.insert(claims_key(0, 9), claims_expiring_at(500), 100, || true);
+        cache.insert(claims_key(0, 9), &claims_expiring_at(500), 100, || true);
         assert_eq!(cache.len(), 3);
         assert!(cache.contains_key(&claims_key(0, 9)));
         assert!(!cache.contains_key(&claims_key(0, 0)));
@@ -532,12 +532,12 @@ mod tests {
         for n in 0..4u8 {
             cache.insert(
                 claims_key(0, n),
-                claims_expiring_at(200 + i64::from(n)),
+                &claims_expiring_at(200 + i64::from(n)),
                 0,
                 || true,
             );
         }
-        cache.insert(claims_key(0, 9), claims_expiring_at(900), 100, || true);
+        cache.insert(claims_key(0, 9), &claims_expiring_at(900), 100, || true);
         assert_eq!(cache.len(), 4);
         assert!(cache.contains_key(&claims_key(0, 9)));
         assert!(!cache.contains_key(&claims_key(0, 0)));
@@ -546,7 +546,7 @@ mod tests {
     #[test]
     fn a_claims_insert_that_is_no_longer_valid_changes_nothing() {
         let cache = ClaimsCache::new(4);
-        cache.insert(claims_key(0, 1), claims_expiring_at(100), 0, || false);
+        cache.insert(claims_key(0, 1), &claims_expiring_at(100), 0, || false);
         assert!(cache.is_empty());
     }
 
@@ -554,7 +554,7 @@ mod tests {
     fn clearing_the_claims_cache_empties_every_shard() {
         let cache = ClaimsCache::new(65_536);
         for first in 0..=255u8 {
-            cache.insert(claims_key(first, 1), claims_expiring_at(100), 0, || true);
+            cache.insert(claims_key(first, 1), &claims_expiring_at(100), 0, || true);
         }
         assert_eq!(cache.len(), 256);
         cache.clear();

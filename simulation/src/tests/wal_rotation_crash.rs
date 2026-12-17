@@ -177,14 +177,8 @@ fn simulation_write_fault_during_rotation_fences_and_leaves_openable_segment() {
 
     let fs = Arc::new(FaultFs::new());
     {
-        let wal = Wal::open_with_fs(
-            &wal_path,
-            config.clone(),
-            Arc::<FaultFs>::clone(&fs) as Arc<dyn hearth::storage::fs::Fs>,
-            &kek,
-            kek_id,
-        )
-        .expect("open wal");
+        let wal =
+            Wal::open_with_fs(&wal_path, config.clone(), &*fs, &kek, kek_id).expect("open wal");
 
         wal.append(&entry(b"before-rotation"))
             .expect("first append");
@@ -204,7 +198,7 @@ fn simulation_write_fault_during_rotation_fences_and_leaves_openable_segment() {
         "the fault must leave a short header for the repair path to handle, got {header_bytes} bytes"
     );
 
-    let wal = Wal::open_with_fs(&wal_path, config, Arc::new(RealFs), &kek, kek_id)
+    let wal = Wal::open_with_fs(&wal_path, config, &RealFs, &kek, kek_id)
         .expect("a failed rotation must not make the data directory unopenable");
     assert_eq!(
         wal.read_all().expect("read after repair"),

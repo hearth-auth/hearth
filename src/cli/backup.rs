@@ -37,7 +37,7 @@ pub(crate) fn run_backup_create(
     let storage_config = cli_storage_config(data_dir);
     let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
     let (identity, audit, rbac) = build_all_engines(
-        Arc::clone(&storage) as Arc<dyn StorageEngine>,
+        &(Arc::clone(&storage) as Arc<dyn StorageEngine>),
         resolve_cli_kek(config_path)?,
     )?;
 
@@ -258,6 +258,7 @@ fn warn_unexported_families(lead: &str) {
     );
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct RestoreFlags {
     pub(crate) dry_run: bool,
     pub(crate) skip_verify: bool,
@@ -398,7 +399,7 @@ pub(crate) fn run_backup_restore(
     let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
     let compaction = hearth::storage::CompactionWorker::start(Arc::clone(&storage))?;
     let (identity, audit, rbac) = build_all_engines(
-        Arc::clone(&storage) as Arc<dyn StorageEngine>,
+        &(Arc::clone(&storage) as Arc<dyn StorageEngine>),
         resolve_cli_kek(config_path)?,
     )?;
 

@@ -134,8 +134,7 @@ impl RbacStore {
         let version_at_read = self.resolutions.generation(realm_id);
         let resolved = resolve()?;
         if self.resolutions.generation(realm_id) == version_at_read {
-            self.resolutions
-                .insert(key, version_at_read, resolved.clone());
+            self.resolutions.insert(&key, version_at_read, &resolved);
         }
         Ok(resolved)
     }

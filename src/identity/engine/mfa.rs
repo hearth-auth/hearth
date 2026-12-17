@@ -760,7 +760,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         params: CompleteAuthenticationParams<'_>,
     ) -> Result<WebAuthnAuthResult, IdentityError> {
-        self.verify_webauthn_assertion(realm_id, params)
+        self.verify_webauthn_assertion(realm_id, &params)
     }
 
     fn list_webauthn_credentials(

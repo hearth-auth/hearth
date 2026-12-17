@@ -929,7 +929,7 @@ mod tests {
         })
     }
 
-    fn members(learners: Vec<Value>, retired: &[u64]) -> Value {
+    fn members(learners: &[Value], retired: &[u64]) -> Value {
         json!({
             "leader_id": 1,
             "voters": [member(1, "voter", Some(0)), member(2, "voter", Some(0)), member(3, "voter", None)],
@@ -956,7 +956,7 @@ mod tests {
     fn list_prints_the_membership() {
         let api = Scripted::new(vec![Ok(answer(
             200,
-            members(vec![member(4, "learner", Some(7))], &[5]),
+            members(&[member(4, "learner", Some(7))], &[5]),
         ))]);
         let (exit, out, err) = run(&api, list);
         assert_eq!(exit, Exit::Done, "{err}");
@@ -981,7 +981,7 @@ mod tests {
 
     #[test]
     fn list_shows_a_joint_configuration_and_its_two_voter_sets() {
-        let mut body = members(vec![], &[]);
+        let mut body = members(&[], &[]);
         body["joint"] = json!(true);
         body["voter_sets"] = json!([[1, 2, 3], [1, 2, 4]]);
         body["leader_id"] = Value::Null;
@@ -1119,16 +1119,16 @@ mod tests {
 
     #[test]
     fn replace_adds_the_learner_waits_until_it_caught_up_then_replaces() {
-        let done = members(vec![], &[3]);
+        let done = members(&[], &[3]);
         let api = Scripted::new(vec![
-            Ok(answer(200, members(vec![], &[]))),
+            Ok(answer(200, members(&[], &[]))),
             Ok(answer(202, member(4, "learner", None))),
             Ok(not_caught_up()),
-            Ok(answer(200, members(vec![member(4, "learner", None)], &[]))),
+            Ok(answer(200, members(&[member(4, "learner", None)], &[]))),
             Ok(not_caught_up()),
             Ok(answer(
                 200,
-                members(vec![member(4, "learner", Some(250))], &[]),
+                members(&[member(4, "learner", Some(250))], &[]),
             )),
             Ok(answer(200, done)),
         ]);
@@ -1177,11 +1177,8 @@ mod tests {
     #[test]
     fn replace_does_not_add_a_node_that_is_already_a_member() {
         let api = Scripted::new(vec![
-            Ok(answer(
-                200,
-                members(vec![member(4, "learner", Some(0))], &[]),
-            )),
-            Ok(answer(200, members(vec![], &[3]))),
+            Ok(answer(200, members(&[member(4, "learner", Some(0))], &[]))),
+            Ok(answer(200, members(&[], &[3]))),
         ]);
         let (exit, out, err) = run(&api, |s| {
             s.replace(3, 4, "10.0.0.4:8421", ADD_WAIT, Duration::from_secs(600))
@@ -1197,10 +1194,7 @@ mod tests {
     #[test]
     fn replace_stops_at_once_on_a_learner_that_fails_its_preflight() {
         let api = Scripted::new(vec![
-            Ok(answer(
-                200,
-                members(vec![member(4, "learner", Some(0))], &[]),
-            )),
+            Ok(answer(200, members(&[member(4, "learner", Some(0))], &[]))),
             Ok(answer(
                 409,
                 json!({
@@ -1223,7 +1217,7 @@ mod tests {
         let api = Scripted::new(vec![
             Ok(answer(
                 200,
-                members(vec![member(4, "learner", Some(900))], &[]),
+                members(&[member(4, "learner", Some(900))], &[]),
             )),
             Ok(not_caught_up()),
         ]);
@@ -1242,11 +1236,8 @@ mod tests {
     fn promote_waits_until_the_learner_caught_up() {
         let api = Scripted::new(vec![
             Ok(not_caught_up()),
-            Ok(answer(
-                200,
-                members(vec![member(4, "learner", Some(3))], &[]),
-            )),
-            Ok(answer(200, members(vec![], &[]))),
+            Ok(answer(200, members(&[member(4, "learner", Some(3))], &[]))),
+            Ok(answer(200, members(&[], &[]))),
         ]);
         let (exit, out, err) = run(&api, |s| s.promote(4, Duration::from_secs(60)));
         assert_eq!(exit, Exit::Done, "{err}");
@@ -1347,10 +1338,10 @@ mod tests {
     #[test]
     fn replace_retries_its_add_while_no_leader_took_it() {
         let api = Scripted::new(vec![
-            Ok(answer(200, members(vec![], &[]))),
+            Ok(answer(200, members(&[], &[]))),
             Ok(unavailable()),
             Ok(answer(202, member(4, "learner", None))),
-            Ok(answer(200, members(vec![], &[3]))),
+            Ok(answer(200, members(&[], &[3]))),
         ]);
         let (exit, out, err) = run(&api, |s| {
             s.replace(3, 4, "10.0.0.4:8421", ADD_WAIT, Duration::from_secs(600))

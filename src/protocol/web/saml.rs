@@ -162,7 +162,7 @@ pub async fn sp_acs(
                 )
                 .await
             }
-            SamlSpOutcome::Rejected { error } => reject_saml_response(&state, &realm, error),
+            SamlSpOutcome::Rejected { error } => reject_saml_response(&state, &realm, &error),
         }
     }
     .instrument(span)
@@ -346,7 +346,7 @@ fn audit_saml_acs_result(
     }
 }
 
-fn reject_saml_response(state: &WebState, realm: &RealmId, error: IdentityError) -> Response {
+fn reject_saml_response(state: &WebState, realm: &RealmId, error: &IdentityError) -> Response {
     let reason = match &error {
         crate::identity::IdentityError::Saml(ref e) => e.category(),
         _ => "parse",
@@ -366,7 +366,7 @@ fn reject_saml_response(state: &WebState, realm: &RealmId, error: IdentityError)
         },
     );
     if matches!(error, IdentityError::Saml(_)) {
-        saml_endpoint_error(&error)
+        saml_endpoint_error(error)
     } else {
         saml_refusal(SamlError::Parse {
             reason: "SAML response rejected".to_string(),
