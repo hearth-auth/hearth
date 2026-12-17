@@ -9,7 +9,7 @@ fn create_scim_user(engine: &EmbeddedIdentityEngine, realm: &RealmId, email: &st
                 display_name: "Alice".to_string(),
                 first_name: "Alice".to_string(),
                 last_name: "Example".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create")

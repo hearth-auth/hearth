@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::config::reconcile::{deterministic_client_id, reconcile_realms};
 use hearth::config::Config;
@@ -69,7 +70,7 @@ async fn setup() -> Fixture {
                     slug: slug.to_string(),
                     description: None,
                     config: None,
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("organization")

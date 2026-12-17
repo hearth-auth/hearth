@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -85,7 +86,7 @@ fn build_tls_login_rig(identity_config: IdentityConfig) -> TlsLoginRig {
                 display_name: "Alice".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

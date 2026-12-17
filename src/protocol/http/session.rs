@@ -400,15 +400,12 @@ async fn oauth_sv_snapshot(
                 )
                     .into_response();
             }
-            let compressed = match encoder.finish() {
-                Ok(b) => b,
-                Err(_) => {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({"error": "compression error"})),
-                    )
-                        .into_response()
-                }
+            let Ok(compressed) = encoder.finish() else {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({"error": "compression error"})),
+                )
+                    .into_response();
             };
 
             axum::http::Response::builder()

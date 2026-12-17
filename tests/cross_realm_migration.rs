@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::config::MigrateConflictPolicy;
 use hearth::identity::migration::cross_realm::{
@@ -35,7 +36,7 @@ fn make_user(
                 display_name: "Test".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap_or_else(|_| panic!("create user {email}"))

@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use hearth::core::RealmId;
@@ -55,7 +56,7 @@ fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
                 display_name: "Adversarial User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user")
@@ -358,7 +359,7 @@ async fn expired_refresh_token_rejected() {
                 display_name: "U".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -393,7 +394,7 @@ async fn expired_token_introspects_inactive() {
                 display_name: "U".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -648,7 +649,7 @@ async fn future_iat_rejected_by_validate_token() {
                 display_name: "U".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -684,7 +685,7 @@ async fn future_iat_rejected_by_refresh_tokens() {
                 display_name: "U".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -720,7 +721,7 @@ async fn future_iat_introspects_inactive() {
                 display_name: "U".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -765,7 +766,7 @@ async fn token_within_clock_skew_accepted() {
                 display_name: "U".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -861,7 +862,7 @@ async fn wrong_aud_rejected_by_validate_token() {
                 display_name: "U".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -927,7 +928,7 @@ async fn wrong_aud_rejected_by_refresh_tokens() {
                 display_name: "U".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -979,7 +980,7 @@ async fn wrong_aud_introspects_inactive() {
                 display_name: "U".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -1024,7 +1025,7 @@ fn create_user_in_realm(id: &dyn hearth::identity::IdentityEngine, realm: &Realm
             display_name: "HEA-544 User".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         },
     )
     .expect("create user")

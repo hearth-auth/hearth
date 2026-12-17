@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -56,10 +57,7 @@ fn jwt_realm(h: &common::TestHarness) -> TestRealm {
 fn token_realm(h: &common::TestHarness) -> (TestRealm, String) {
     let realm = jwt_realm(h);
     let token = format!("scim-path-token-{}", uuid::Uuid::new_v4());
-    let hash: String = Sha256::digest(token.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hash: String = hex::encode(Sha256::digest(token.as_bytes()));
     h.identity()
         .update_realm(
             &realm.id,
@@ -85,7 +83,7 @@ fn admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
                 display_name: "Admin".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin user");

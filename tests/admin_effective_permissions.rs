@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -35,7 +36,7 @@ async fn issue_token_for(
                 display_name: "T".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -90,7 +91,7 @@ async fn happy_path_returns_effective_permissions() {
                 display_name: "Target".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create target user");
@@ -238,7 +239,7 @@ async fn bad_org_id_returns_400() {
                 display_name: "Target".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create target user");
@@ -285,7 +286,7 @@ async fn scope_narrowing_filters_permissions() {
                 display_name: "Target".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create target user");

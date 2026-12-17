@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, RealmConfig, RegisterUserRequest,
@@ -11,7 +12,7 @@ fn make_user_request(prefix: &str) -> CreateUserRequest {
         display_name: "Test User".to_string(),
         first_name: "Test".to_string(),
         last_name: "User".to_string(),
-        attributes: Default::default(),
+        attributes: BTreeMap::new(),
     }
 }
 

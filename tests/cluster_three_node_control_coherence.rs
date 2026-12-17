@@ -2429,7 +2429,7 @@ async fn every_node_reaches_the_same_mfa_decision() {
                     mfa_required: true.into(),
                     ..Default::default()
                 }),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();

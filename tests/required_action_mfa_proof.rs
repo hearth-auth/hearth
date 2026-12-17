@@ -1,5 +1,7 @@
+use hearth::identity::ClientExtensionResults;
 use hearth_test_support::browser;
 use hearth_test_support::webauthn_helper;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -115,7 +117,7 @@ fn create_user(rig: &Rig, email: &str, actions: Vec<RequiredAction>) -> UserId {
                 display_name: "Proof User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -194,7 +196,7 @@ fn enrol_passkey(
             &att,
             ORIGIN,
             true,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("complete registration");
     authenticator

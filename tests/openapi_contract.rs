@@ -1,6 +1,7 @@
 use hearth_test_support::cluster_fixture;
 use hearth_test_support::common;
 use hearth_test_support::poll;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -282,7 +283,7 @@ impl Fixture {
             display_name: "U".into(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         };
         if realm == &system_realm() {
             self.h.identity().create_admin_user(&req)

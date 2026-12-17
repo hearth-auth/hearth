@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::core::{RealmId, SessionId};
 use hearth::identity::prelude::*;
@@ -14,7 +15,7 @@ fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
                 display_name: "Test User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user")
@@ -114,7 +115,7 @@ async fn session_persists_across_restart() {
                     display_name: "Persist User".to_string(),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user");
@@ -426,7 +427,7 @@ async fn enumeration_resistance() {
                 display_name: "Enum User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

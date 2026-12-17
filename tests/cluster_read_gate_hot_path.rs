@@ -149,7 +149,7 @@ async fn a_warm_validate_token_on_a_cluster_node_allocates_nothing() {
                     display_name: "Gate User".to_string(),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .unwrap();

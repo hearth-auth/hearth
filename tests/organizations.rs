@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::core::{OrganizationId, UserId};
 use hearth::identity::{
@@ -125,7 +126,7 @@ async fn membership_lifecycle() {
                 display_name: "Alice".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create alice");
@@ -138,7 +139,7 @@ async fn membership_lifecycle() {
                 display_name: "Bob".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create bob");
@@ -220,7 +221,7 @@ async fn invitation_e2e_flow() {
                 display_name: "Admin".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin");
@@ -305,7 +306,7 @@ async fn cascading_delete_org_cleans_memberships_and_invitations() {
                 display_name: "Cascade User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -371,7 +372,7 @@ async fn last_owner_cannot_be_removed_or_downgraded() {
                 display_name: "Owner".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create owner");
@@ -407,7 +408,7 @@ async fn last_owner_cannot_be_removed_or_downgraded() {
                 display_name: "Owner 2".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create owner2");
@@ -490,7 +491,7 @@ async fn member_limit_enforced() {
                 display_name: "User 1".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user1");
@@ -503,7 +504,7 @@ async fn member_limit_enforced() {
                 display_name: "User 2".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user2");
@@ -549,7 +550,7 @@ async fn delete_user_cascades_org_memberships() {
                 display_name: "Delete Me".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -562,7 +563,7 @@ async fn delete_user_cascades_org_memberships() {
                 display_name: "Stay Owner".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create owner");
@@ -616,7 +617,7 @@ async fn invitation_revocation() {
                 display_name: "Admin".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin");
@@ -675,6 +676,7 @@ async fn operations_on_nonexistent_org_fail() {
 mod proptests {
     use super::*;
     use proptest::prelude::*;
+    use std::collections::BTreeMap;
 
     fn valid_slug() -> impl Strategy<Value = String> {
         "[a-z][a-z0-9]{1,10}(-[a-z0-9]{1,10}){0,3}".prop_filter("slug too short", |s| s.len() >= 3)
@@ -745,7 +747,7 @@ mod proptests {
                             display_name: format!("User {i}"),
                             first_name: String::new(),
                             last_name: String::new(),
-                                                attributes: Default::default(),
+                                                attributes: BTreeMap::new(),
                         },
                     )
                     .expect("create user");
@@ -886,7 +888,7 @@ async fn last_owner_cannot_be_demoted_or_removed() {
                 display_name: "Sole Owner".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create owner");

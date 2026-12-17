@@ -1,5 +1,6 @@
 use hearth_test_support::poll;
 
+use std::fmt::Write as _;
 use std::hash::{BuildHasher, RandomState};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -211,13 +212,15 @@ fn write_config(dir: &Path, node: &NodeSpec, cluster: &[NodeSpec]) -> PathBuf {
     let peers: String = cluster
         .iter()
         .filter(|n| n.id != id)
-        .map(|n| {
-            format!(
+        .fold(String::new(), |mut out, n| {
+            write!(
+                out,
                 "    - id: {}\n      address: \"localhost:{}\"\n",
                 n.id, n.peer_port
             )
-        })
-        .collect();
+            .expect("write to a String");
+            out
+        });
     let peers = if peers.is_empty() {
         " []\n".to_string()
     } else {

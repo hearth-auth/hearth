@@ -88,9 +88,8 @@ pub fn evaluate_tool_access(
 
     for perm in permissions {
         if let Some((group_name, kind)) = parse_toolgroup_permission(perm) {
-            let members = match groups.get(&group_name) {
-                Some(m) => m,
-                None => continue,
+            let Some(members) = groups.get(&group_name) else {
+                continue;
             };
             if !members.iter().any(|m| m == tool_name) {
                 continue;

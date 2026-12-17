@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -130,7 +131,7 @@ pub fn generate(data_dir: &Path) -> Result<Manifest, String> {
                     display_name: format!("Fixture User {i}"),
                     first_name: "Fixture".into(),
                     last_name: format!("User{i}"),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .map_err(|e| e.to_string())?;

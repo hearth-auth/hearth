@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -39,7 +40,7 @@ async fn returns_live_set_reflecting_post_issuance_changes() {
                 display_name: "U".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -128,7 +129,7 @@ impl OrgFixture {
                     slug: format!("acme-{}", uuid::Uuid::new_v4().simple()),
                     description: None,
                     config: None,
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create org")

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hearth::audit::{AuditEngine, AuditQuery, EmbeddedAuditEngine};
@@ -103,7 +104,7 @@ fn make_user(
                 display_name: format!("{tag} User"),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user")

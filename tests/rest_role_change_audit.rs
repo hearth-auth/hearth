@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -120,7 +121,7 @@ impl Fixture {
                     slug: format!("audited-{}", uuid::Uuid::new_v4().simple()),
                     description: None,
                     config: None,
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create org")

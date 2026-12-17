@@ -1,3 +1,5 @@
+use hearth::rbac::RoleScopeKind;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -88,7 +90,7 @@ fn build_rig() -> TestRig {
             display_name: "Admin".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create admin user");
     let pw = CleartextPassword::from_string("correct-horse-battery-staple".to_string());
@@ -144,7 +146,7 @@ fn build_rig() -> TestRig {
                 display_name: "Bob".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create non-admin user");
@@ -263,7 +265,7 @@ async fn system_realm_user_without_admin_permission_gets_403() {
             display_name: "Nobody".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create system-realm user");
     rig.identity
@@ -321,7 +323,7 @@ fn system_sub_admin_cookie(rig: &TestRig, role: &str, csrf: &str) -> String {
             display_name: role.to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create system-realm user");
     rig.identity
@@ -407,7 +409,7 @@ async fn system_realm_sub_admin_cannot_use_console_org_or_role_admin() {
                 slug: "acme-ops".into(),
                 description: None,
                 config: None,
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create org");
@@ -428,7 +430,7 @@ async fn system_realm_sub_admin_cannot_use_console_org_or_role_admin() {
                 description: None,
                 permissions: vec![],
                 parent_roles: vec![],
-                scope_kind: Default::default(),
+                scope_kind: RoleScopeKind::default(),
             },
         )
         .expect("create role");

@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use common::TestHarness;
 use hearth::audit::{AuditAction, AuditQuery};
@@ -32,7 +33,7 @@ async fn revoke_audit_record_never_contains_the_raw_token() {
                 display_name: "Revoke Audit".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -111,7 +112,7 @@ async fn revoke_audit_reference_is_stable_and_opaque() {
                 display_name: "Revoke Audit Stable".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

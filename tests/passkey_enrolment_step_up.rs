@@ -1,4 +1,6 @@
+use hearth::identity::ClientExtensionResults;
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -264,7 +266,7 @@ fn build_web_rig(with_password: bool) -> WebRig {
                 display_name: "Alice".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -441,7 +443,7 @@ async fn web_enrolment_with_an_existing_passkey_assertion_is_allowed() {
             &att,
             TEST_ORIGIN,
             true,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("complete registration");
 
@@ -636,7 +638,7 @@ async fn build_rest_rig() -> RestRig {
                 display_name: "Alice".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -920,7 +922,7 @@ fn enrol_web_passkey(rig: &WebRig) -> TestAuthenticator {
             &att,
             TEST_ORIGIN,
             true,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("complete registration");
     authenticator

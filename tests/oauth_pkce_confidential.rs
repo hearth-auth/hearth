@@ -4,6 +4,7 @@ use hearth::identity::{
     EmbeddedIdentityEngine, IdentityConfig, IdentityError, OidcConfig, RegisterClientRequest,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 fn build_engine() -> (tempfile::TempDir, EmbeddedIdentityEngine) {
@@ -58,7 +59,7 @@ fn make_user(engine: &EmbeddedIdentityEngine, realm_id: &RealmId) -> hearth::ide
                 display_name: "PKCE Test".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user")

@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::core::{PageRequest, MAX_PAGE_LIMIT};
 use hearth::identity::{
@@ -24,7 +25,7 @@ fn user(n: usize) -> CreateUserRequest {
         display_name: format!("User {n}"),
         first_name: String::new(),
         last_name: String::new(),
-        attributes: Default::default(),
+        attributes: BTreeMap::new(),
     }
 }
 
@@ -120,7 +121,7 @@ async fn search_users_returns_total_and_first_page() {
             display_name: "Admin".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         },
     )
     .expect("create admin");
@@ -259,7 +260,7 @@ async fn list_organizations_total_and_window() {
                 slug: format!("org-pag-{i}"),
                 description: None,
                 config: None,
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create org");

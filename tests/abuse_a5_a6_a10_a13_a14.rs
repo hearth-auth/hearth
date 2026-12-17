@@ -1,4 +1,6 @@
+use hearth::identity::ClientExtensionResults;
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -498,7 +500,7 @@ async fn a13_aaguid_not_in_allowlist_is_rejected() {
                 display_name: "A13 Test User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -531,7 +533,7 @@ async fn a13_aaguid_not_in_allowlist_is_rejected() {
             &attestation_object,
             origin,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect_err("registration with AAGUID not in allowlist must fail");
 
@@ -584,7 +586,7 @@ async fn a13_none_attestation_rejected_when_not_allowed() {
                 display_name: "A13 None Test User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -617,7 +619,7 @@ async fn a13_none_attestation_rejected_when_not_allowed() {
             &attestation_object,
             origin,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect_err("'none' attestation must be rejected when allow_none = false");
 
@@ -672,7 +674,7 @@ async fn a13_register_under_extension_policy(
                 display_name: "A13 Extension User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -756,7 +758,8 @@ async fn a13_require_prf_refuses_an_authenticator_reporting_only_large_blob() {
         "largeBlob only",
     );
     assert_policy_refused(
-        a13_register_under_extension_policy(true, false, &[], &Default::default()).await,
+        a13_register_under_extension_policy(true, false, &[], &ClientExtensionResults::default())
+            .await,
         "no extension at all",
     );
 }
@@ -768,7 +771,7 @@ async fn a13_require_prf_accepts_hmac_secret() {
             true,
             false,
             &[("hmac-secret", true)],
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .await,
         "hmac-secret",
@@ -782,7 +785,7 @@ async fn a13_require_large_blob_reads_client_extension_results() {
             false,
             true,
             &[("hmac-secret", true)],
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .await,
         "PRF only",
@@ -897,7 +900,7 @@ async fn a13_require_prf_and_large_blob_are_independent() {
             true,
             true,
             &[("hmac-secret", true)],
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .await,
         "PRF without largeBlob",

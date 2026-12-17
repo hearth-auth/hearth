@@ -1,3 +1,4 @@
+use hearth::identity::SessionContext;
 use hearth_test_support::common;
 
 use std::sync::Arc;
@@ -138,7 +139,7 @@ async fn ctx() -> Ctx {
         .expect("assign admin");
     let session = h
         .identity()
-        .create_session(&realm, admin.id(), &Default::default())
+        .create_session(&realm, admin.id(), &SessionContext::default())
         .expect("session");
     let token = h
         .identity()

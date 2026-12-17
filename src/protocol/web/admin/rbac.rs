@@ -1390,9 +1390,8 @@ pub async fn admin_realm_claims(
 ) -> Response {
     let realm_id = target.id().clone();
 
-    let realm = match state.identity.get_realm(&realm_id).await {
-        Ok(Some(r)) => r,
-        _ => return super::handlers_common::not_found_authed(&state, &session, "Realm not found."),
+    let Ok(Some(realm)) = state.identity.get_realm(&realm_id).await else {
+        return super::handlers_common::not_found_authed(&state, &session, "Realm not found.");
     };
 
     let mappings = state

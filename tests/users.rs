@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::identity::{CreateUserRequest, UpdateUserRequest, UserStatus};
 
@@ -18,7 +19,7 @@ async fn create_and_read_user_by_id() {
                 display_name: "Alice Smith".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create");
@@ -50,7 +51,7 @@ async fn create_and_read_user_by_email() {
                 display_name: "Bob".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create");
@@ -81,7 +82,7 @@ async fn update_user_fields() {
                 display_name: "Alice".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create");
@@ -121,7 +122,7 @@ async fn email_index_resolves_after_email_change() {
                 display_name: "Alice".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create");
@@ -176,7 +177,7 @@ async fn delete_user_removes_from_both_indexes() {
                 display_name: "Alice".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create");
@@ -214,7 +215,7 @@ async fn duplicate_email_rejected() {
                 display_name: "Alice".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("first create");
@@ -228,7 +229,7 @@ async fn duplicate_email_rejected() {
                 display_name: "Other".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect_err("should fail");
@@ -255,7 +256,7 @@ async fn delete_frees_email_for_reuse() {
                 display_name: "Alice 1".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create");
@@ -274,7 +275,7 @@ async fn delete_frees_email_for_reuse() {
                 display_name: "Alice 2".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect_err("email must be reserved after delete");
@@ -291,7 +292,7 @@ async fn delete_frees_email_for_reuse() {
                 display_name: "Alice 2".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("re-create with different email should succeed");
@@ -316,7 +317,7 @@ async fn cross_realm_isolation() {
                 display_name: "Alice A".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create in realm A");
@@ -330,7 +331,7 @@ async fn cross_realm_isolation() {
                 display_name: "Alice B".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create in realm B should succeed");
@@ -362,7 +363,7 @@ async fn delete_user_leaves_no_residual_pii() {
                 display_name: "PII Test User".to_string(),
                 first_name: "PII".to_string(),
                 last_name: "Test".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -430,7 +431,7 @@ async fn delete_realm_leaves_no_residual_pii() {
                 display_name: "Realm PII Test".to_string(),
                 first_name: "Realm".to_string(),
                 last_name: "Test".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -522,7 +523,7 @@ async fn delete_user_leaves_no_key_naming_the_user() {
                 display_name: "Residue".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

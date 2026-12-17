@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -145,7 +146,7 @@ fn build_rig(gate: Option<mpsc::Receiver<()>>) -> Rig {
             display_name: "Admin".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create admin user");
     identity
@@ -301,7 +302,7 @@ fn make_active_user(rig: &Rig, email: &str) -> UserId {
                 display_name: "User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -100,9 +101,8 @@ async fn begin_impl(
     realm_name: &str,
     q: BeginQuery,
 ) -> Response {
-    let service = match build_service(&state, realm_name) {
-        Some(s) => s,
-        None => return handlers_common::server_error(),
+    let Some(service) = build_service(&state, realm_name) else {
+        return handlers_common::server_error();
     };
     let return_to_raw = q.return_to.as_deref().unwrap_or("/ui/account");
     let return_to = validate_return_to(return_to_raw, state.allowed_return_to_origins())
@@ -302,9 +302,8 @@ async fn callback_impl(
     let Some(code) = code else {
         return handlers_common::bad_request("Missing code");
     };
-    let service = match build_service(&state, realm_name) {
-        Some(s) => s,
-        None => return handlers_common::server_error(),
+    let Some(service) = build_service(&state, realm_name) else {
+        return handlers_common::server_error();
     };
     let link_mode = match state.identity.get_realm(&realm_id).await {
         Ok(Some(r)) => r
@@ -423,7 +422,7 @@ async fn provision_jit_user_and_login(
         display_name,
         first_name: identity.first_name.clone(),
         last_name: identity.last_name.clone(),
-        attributes: Default::default(),
+        attributes: BTreeMap::new(),
     };
     let created = if synthetic {
         state.identity.create_user(realm_id, &req).await
@@ -567,13 +566,12 @@ async fn confirm_link_page_impl(
         Ok(r) => r.id().clone(),
         Err(_) => return Redirect::to("/ui/login").into_response(),
     };
-    let ticket_rec = match state
+    let Ok(ticket_rec) = state
         .identity
         .get_confirm_link_ticket(&realm_id, ticket)
         .await
-    {
-        Ok(r) => r,
-        Err(_) => return Redirect::to("/ui/login").into_response(),
+    else {
+        return Redirect::to("/ui/login").into_response();
     };
     if !verify_confirm_ticket_mac(
         cookie_secret_32(&state),
@@ -699,13 +697,12 @@ async fn confirm_link_submit_impl(
         Ok(r) => r.id().clone(),
         Err(_) => return Redirect::to("/ui/login").into_response(),
     };
-    let ticket_rec = match state
+    let Ok(ticket_rec) = state
         .identity
         .take_confirm_link_ticket(&realm_id, &form.ticket)
         .await
-    {
-        Ok(r) => r,
-        Err(_) => return Redirect::to("/ui/login").into_response(),
+    else {
+        return Redirect::to("/ui/login").into_response();
     };
     if !verify_confirm_ticket_mac(
         cookie_secret_32(&state),
@@ -887,9 +884,7 @@ async fn await_email_verification(
     user: &crate::identity::User,
 ) -> Response {
     let clear_bind = format!("{FED_BIND_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0");
-    let realm = if let Ok(Some(r)) = state.identity.get_realm(realm_id).await {
-        r
-    } else {
+    let Ok(Some(realm)) = state.identity.get_realm(realm_id).await else {
         tracing::warn!("federation: realm lookup failed after JIT provisioning");
         return handlers_common::server_error();
     };

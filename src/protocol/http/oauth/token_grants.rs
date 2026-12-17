@@ -418,9 +418,8 @@ async fn authorization_code_grant(ctx: GrantContext<'_>, body: HttpTokenRequest)
         code_verifier: body.code_verifier.as_deref().map(str::to_string),
     };
 
-    let mut request = match proto_token_exchange_to_domain(&proto_req) {
-        Ok(r) => r,
-        Err(_) => return Err(invalid_client_response()),
+    let Ok(mut request) = proto_token_exchange_to_domain(&proto_req) else {
+        return Err(invalid_client_response());
     };
     request.resource.clone_from(&body.resource);
     request.dpop_jkt = dpop_jkt.clone();
@@ -490,9 +489,8 @@ async fn realm_authorization_code_grant(
         redirect_uri,
         code_verifier: body.code_verifier.as_deref().map(str::to_string),
     };
-    let mut request = match proto_token_exchange_to_domain(&proto_req) {
-        Ok(r) => r,
-        Err(_) => return Err(invalid_client_response()),
+    let Ok(mut request) = proto_token_exchange_to_domain(&proto_req) else {
+        return Err(invalid_client_response());
     };
     request.resource.clone_from(&body.resource);
     request.dpop_jkt = dpop_jkt.clone();
@@ -683,9 +681,8 @@ async fn client_credentials_grant(ctx: GrantContext<'_>, body: HttpTokenRequest)
         scope: body.scope,
     };
 
-    let mut request = match proto_client_creds_to_domain(&proto_req) {
-        Ok(r) => r,
-        Err(_) => return Err(invalid_client_response()),
+    let Ok(mut request) = proto_client_creds_to_domain(&proto_req) else {
+        return Err(invalid_client_response());
     };
     request.resource.clone_from(&body.resource);
     request.dpop_jkt = dpop_jkt.clone();
@@ -751,9 +748,8 @@ async fn realm_client_credentials_grant(
         client_secret: cc_client_secret.unwrap_or_default(),
         scope: body.scope,
     };
-    let mut request = match proto_client_creds_to_domain(&proto_req) {
-        Ok(r) => r,
-        Err(_) => return Err(invalid_client_response()),
+    let Ok(mut request) = proto_client_creds_to_domain(&proto_req) else {
+        return Err(invalid_client_response());
     };
     request.resource.clone_from(&body.resource);
     request.dpop_jkt = dpop_jkt.clone();
@@ -979,18 +975,15 @@ async fn token_exchange_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> 
         Err(resp) => return Err(resp),
     };
 
-    let subject_token = match body.subject_token {
-        Some(t) => t,
-        None => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": "invalid_request",
-                    "error_description": "subject_token is required for token-exchange grant"
-                })),
-            )
-                .into_response())
-        }
+    let Some(subject_token) = body.subject_token else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "invalid_request",
+                "error_description": "subject_token is required for token-exchange grant"
+            })),
+        )
+            .into_response());
     };
     let request = crate::identity::Rfc8693Request {
         client_id: authenticated_client_id,
@@ -1058,18 +1051,15 @@ async fn realm_token_exchange_grant(ctx: GrantContext<'_>, body: HttpTokenReques
         Ok(id) => id,
         Err(resp) => return Err(resp),
     };
-    let subject_token = match body.subject_token {
-        Some(t) => t,
-        None => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": "invalid_request",
-                    "error_description": "subject_token is required"
-                })),
-            )
-                .into_response());
-        }
+    let Some(subject_token) = body.subject_token else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "invalid_request",
+                "error_description": "subject_token is required"
+            })),
+        )
+            .into_response());
     };
     let request = crate::identity::Rfc8693Request {
         client_id: authenticated_client_id,

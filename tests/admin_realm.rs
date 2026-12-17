@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::core::RealmId;
 use hearth::identity::{
@@ -123,7 +124,7 @@ async fn create_user_rejects_system_realm() {
             display_name: "Sneaky".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         },
     );
     assert!(
@@ -143,7 +144,7 @@ async fn create_admin_user_succeeds_on_system_realm() {
             display_name: "Second Admin".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create_admin_user");
     let fetched = identity

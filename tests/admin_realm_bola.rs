@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -33,7 +34,7 @@ async fn admin_token(h: &common::TestHarness, realm: &RealmId, suffix: &str) -> 
                 display_name: "BOLA Admin".into(),
                 first_name: "BOLA".into(),
                 last_name: "Admin".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin user");
@@ -343,7 +344,7 @@ async fn system_realm_admin_can_get_any_realm() {
             display_name: "SysAdmin".into(),
             first_name: "Sys".into(),
             last_name: "Admin".into(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create system admin");
 
@@ -429,7 +430,7 @@ fn system_admin_token(h: &common::TestHarness, suffix: &str) -> String {
             display_name: "SysAdmin".into(),
             first_name: "Sys".into(),
             last_name: "Admin".into(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create system admin");
     let role = h
@@ -677,7 +678,7 @@ async fn disabled_realm_routes_need_the_realm_admin_permission() {
                 display_name: "No Role".into(),
                 first_name: "No".into(),
                 last_name: "Role".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

@@ -1,4 +1,5 @@
 use hearth_test_support::browser;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -145,7 +146,7 @@ fn seed_user(rig: &Rig, email: &str, actions: Vec<RequiredAction>) {
                 display_name: "Continue User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

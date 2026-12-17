@@ -516,6 +516,7 @@ pub fn extract_and_validate_assertion(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     fn sample_builder() -> ResponseBuilder<'static> {
         static AUD: &str = "https://sp.example";
@@ -1035,16 +1036,14 @@ mod tests {
     const THIS_SP: &str = "https://sp.example";
 
     fn validate_audiences(restrictions: &[&[&str]]) -> Result<Assertion, IdentityError> {
-        let conditions: String = restrictions
-            .iter()
-            .map(|r| {
-                let audiences: String = r
-                    .iter()
-                    .map(|a| format!("<saml:Audience>{a}</saml:Audience>"))
-                    .collect();
-                format!("<saml:AudienceRestriction>{audiences}</saml:AudienceRestriction>")
-            })
-            .collect();
+        let conditions: String = restrictions.iter().fold(String::new(), |mut out, r| {
+            out.push_str("<saml:AudienceRestriction>");
+            for a in *r {
+                write!(out, "<saml:Audience>{a}</saml:Audience>").expect("write to a String");
+            }
+            out.push_str("</saml:AudienceRestriction>");
+            out
+        });
         let xml = format!(
             concat!(
                 r#"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" "#,

@@ -144,10 +144,7 @@ async fn post_token(
 
 fn sha256_hex(s: &str) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(s.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex::encode(Sha256::digest(s.as_bytes()))
 }
 
 fn scim_realm(h: &common::TestHarness, token: &str) -> RealmId {

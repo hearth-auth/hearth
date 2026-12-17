@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::identity::search::SortDir;
 use hearth::identity::{CreateRealmRequest, CreateUserRequest, IdentityEngine, RealmStatus};
@@ -28,7 +29,7 @@ async fn search_users_by_email_prefix() {
                 display_name: "Alice Smith".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create alice");
@@ -40,7 +41,7 @@ async fn search_users_by_email_prefix() {
                 display_name: "Bob Jones".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create bob");
@@ -72,7 +73,7 @@ async fn search_users_by_display_name() {
                 display_name: "Charlie Brown".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -104,7 +105,7 @@ async fn search_users_case_insensitive() {
                 display_name: "ALICE SMITH".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -147,7 +148,7 @@ async fn search_users_respects_limit() {
                     display_name: format!("User {i}"),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user");
@@ -179,7 +180,7 @@ async fn search_users_empty_query_matches_all() {
                 display_name: "Alice".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -221,7 +222,7 @@ async fn search_users_no_matches_returns_empty() {
                 display_name: "Alice".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

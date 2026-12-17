@@ -1,5 +1,6 @@
 use hearth_test_support::common;
 use hearth_test_support::poll;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -271,7 +272,7 @@ fn realm_user_and_tokens(
                 display_name: "Grace Tester".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -516,7 +517,7 @@ fn admin_access_token(h: &common::TestHarness, realm: &RealmId, suffix: &str) ->
                 display_name: "Rotation Admin".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin user");

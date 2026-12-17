@@ -160,14 +160,13 @@ impl KdfGate {
 
     async fn acquire(&self) -> Result<tokio::sync::OwnedSemaphorePermit, KdfGateError> {
         let wait_start = Instant::now();
-        let permit = match tokio::time::timeout(
+        let Ok(Ok(permit)) = tokio::time::timeout(
             self.max_queue_wait,
             std::sync::Arc::clone(&self.semaphore).acquire_owned(),
         )
         .await
-        {
-            Ok(Ok(permit)) => permit,
-            Ok(Err(_)) | Err(_) => return Err(self.shed()),
+        else {
+            return Err(self.shed());
         };
         crate::metrics::metrics()
             .kdf_queue_wait_seconds

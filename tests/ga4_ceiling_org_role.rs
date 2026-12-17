@@ -1,4 +1,6 @@
+use hearth::rbac::RoleScopeKind;
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -56,7 +58,7 @@ impl Fixture {
                     display_name: label.into(),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user")
@@ -118,7 +120,7 @@ impl Fixture {
                     slug: format!("{name}-{}", uuid::Uuid::new_v4().simple()),
                     description: None,
                     config: None,
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create org")
@@ -242,7 +244,7 @@ impl Fixture {
         let token = format!("ga4-scim-{}", uuid::Uuid::new_v4());
         let mut h = Sha256::new();
         h.update(token.as_bytes());
-        let hash: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let hash: String = hex::encode(h.finalize());
         self.h
             .identity()
             .update_realm(
@@ -417,7 +419,7 @@ async fn rest_realm_sub_admin_cannot_demote_through_a_role_definition() {
                     description: None,
                     permissions: vec![],
                     parent_roles: vec![admin_role.clone()],
-                    scope_kind: Default::default(),
+                    scope_kind: RoleScopeKind::default(),
                 },
             )
             .expect("child role")
@@ -433,7 +435,7 @@ async fn rest_realm_sub_admin_cannot_demote_through_a_role_definition() {
                     description: None,
                     permissions: vec![Permission::new("docs.read").expect("perm")],
                     parent_roles: vec![],
-                    scope_kind: Default::default(),
+                    scope_kind: RoleScopeKind::default(),
                 },
             )
             .expect("plain role")
@@ -544,7 +546,7 @@ impl Fixture {
                                     display_name: format!("m{i}"),
                                     first_name: String::new(),
                                     last_name: String::new(),
-                                    attributes: Default::default(),
+                                    attributes: BTreeMap::new(),
                                 },
                             )
                             .expect("create user");
@@ -731,7 +733,7 @@ impl Fixture {
                     description: None,
                     permissions: vec![Permission::new("docs.read").expect("perm")],
                     parent_roles: vec![],
-                    scope_kind: Default::default(),
+                    scope_kind: RoleScopeKind::default(),
                 },
             )
             .expect("role")
@@ -744,7 +746,7 @@ impl Fixture {
                     description: None,
                     permissions: vec![],
                     parent_roles: vec![role.clone()],
-                    scope_kind: Default::default(),
+                    scope_kind: RoleScopeKind::default(),
                 },
             )
             .expect("child")
@@ -862,7 +864,7 @@ async fn rest_role_delete_refuses_references_or_cascades_them() {
                     description: None,
                     permissions: vec![],
                     parent_roles: vec![],
-                    scope_kind: Default::default(),
+                    scope_kind: RoleScopeKind::default(),
                 },
             )
             .expect("role")
@@ -1115,7 +1117,7 @@ async fn admin_holder_set_covers_every_source_of_admin_permission() {
                 description: None,
                 permissions: vec![],
                 parent_roles: vec![admin_role.clone()],
-                scope_kind: Default::default(),
+                scope_kind: RoleScopeKind::default(),
             },
         )
         .expect("role")

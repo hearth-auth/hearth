@@ -40,10 +40,7 @@ fn realm(h: &common::TestHarness) -> (RealmId, String) {
             config: None,
         })
         .expect("create realm");
-    let hash: String = Sha256::digest(SCIM_TOKEN.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hash: String = hex::encode(Sha256::digest(SCIM_TOKEN.as_bytes()));
     h.identity()
         .update_realm(
             realm.id(),

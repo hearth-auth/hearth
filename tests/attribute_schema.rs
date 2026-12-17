@@ -56,7 +56,7 @@ async fn user_schema_unknown_key_rejected() {
                 display_name: "Schema User".to_string(),
                 first_name: "Schema".to_string(),
                 last_name: "User".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -166,7 +166,7 @@ async fn user_free_form_accepts_any_valid_key() {
                 display_name: "Free Form".to_string(),
                 first_name: "Free".to_string(),
                 last_name: "Form".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -385,7 +385,7 @@ async fn user_more_than_50_keys_rejected() {
                 display_name: "Adversarial".to_string(),
                 first_name: "A".to_string(),
                 last_name: "B".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

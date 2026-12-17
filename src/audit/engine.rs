@@ -984,9 +984,7 @@ impl AuditEngine for EmbeddedAuditEngine {
 
         let mut count: u64 = 0;
         for entry in entries {
-            let event = if let Ok(ev) = decode_event(&entry.value) {
-                ev
-            } else {
+            let Ok(event) = decode_event(&entry.value) else {
                 crate::metrics::metrics()
                     .audit_integrity_failures_total
                     .inc();

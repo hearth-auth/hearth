@@ -1,5 +1,6 @@
 use hearth_test_support::browser;
 use hearth_test_support::webauthn_helper;
+use std::collections::BTreeMap;
 
 use std::sync::{Arc, Mutex};
 
@@ -188,7 +189,7 @@ fn signed_in_browser_with(
                 display_name: "Jar User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -786,7 +787,7 @@ fn password_only_user(rig: &Rig, email: &str) -> UserId {
                 display_name: "Passkey User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

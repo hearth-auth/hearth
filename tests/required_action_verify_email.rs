@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -147,7 +148,7 @@ fn create_user_needing_email_verify(rig: &Rig, email: &str) -> (UserId, String) 
                 display_name: "Test".to_string(),
                 first_name: "T".to_string(),
                 last_name: "U".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

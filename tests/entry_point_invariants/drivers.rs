@@ -1,3 +1,4 @@
+use hearth::identity::ClientExtensionResults;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::OnceLock;
@@ -211,8 +212,16 @@ fn enrol_passkey_in(fx: &Fx, realm: &RealmId, user: &UserId) -> TestAuthenticato
         )
         .expect("start registration");
     let (cdj, att) = authenticator.build_verified_registration_response(&challenge, ORIGIN);
-    id.complete_webauthn_registration(realm, user, &cdj, &att, ORIGIN, true, &Default::default())
-        .expect("complete registration");
+    id.complete_webauthn_registration(
+        realm,
+        user,
+        &cdj,
+        &att,
+        ORIGIN,
+        true,
+        &ClientExtensionResults::default(),
+    )
+    .expect("complete registration");
     authenticator
 }
 

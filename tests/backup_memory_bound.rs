@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -95,7 +96,7 @@ fn realm_with_users(h: &common::TestHarness, users: usize) -> RealmId {
                     display_name: format!("Memory Bound User {i}"),
                     first_name: "Memory".into(),
                     last_name: "Bound".into(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user");

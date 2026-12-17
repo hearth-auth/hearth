@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -397,7 +398,7 @@ fn seed(
                         display_name: format!("user {i}"),
                         first_name: String::new(),
                         last_name: String::new(),
-                        attributes: Default::default(),
+                        attributes: BTreeMap::new(),
                     },
                 )
                 .map(|u| u.id().clone())

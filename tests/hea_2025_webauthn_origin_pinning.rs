@@ -1,4 +1,6 @@
+use hearth::identity::ClientExtensionResults;
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -42,7 +44,7 @@ fn create_user(h: &common::TestHarness, realm: &RealmId) -> User {
                 display_name: "HEA-2025 User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user")
@@ -281,7 +283,7 @@ async fn auth_complete_pins_origin_server_side() {
             &reg_att,
             PINNED_ORIGIN,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("complete registration");
 

@@ -1,3 +1,4 @@
+use hearth::identity::SessionContext;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -424,7 +425,7 @@ fn callback_auto_links_existing_user_on_verified_email() {
                 display_name: "Alice Local".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create local user");
@@ -475,13 +476,13 @@ fn callback_revokes_the_prior_session_and_issues_a_new_one() {
                 display_name: "Rotate Local".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create local user");
     let prior = rig
         .identity
-        .create_session(&rig.realm_id, existing.id(), &Default::default())
+        .create_session(&rig.realm_id, existing.id(), &SessionContext::default())
         .expect("prior session");
     let prior_cookie = issue_auth_cookies(
         &CookieSecret::from_bytes(COOKIE_SECRET),
@@ -573,7 +574,7 @@ fn callback_demands_mfa_when_the_realm_requires_it() {
                 display_name: "Alice Local".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create local user");
@@ -633,7 +634,7 @@ fn callback_confirm_mode_redirects_to_confirm_link_for_existing_user() {
                 display_name: "Alice Local".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create local user");
@@ -689,7 +690,7 @@ fn callback_disabled_mode_creates_separate_user_on_email_collision() {
                 display_name: "Alice Local".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create local user");
@@ -774,7 +775,7 @@ fn start_confirm_link_flow(
                 display_name: "Scoped Local".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create local user");

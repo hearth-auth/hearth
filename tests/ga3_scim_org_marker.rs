@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -18,7 +19,7 @@ use tower::ServiceExt as _;
 fn sha256_hex(s: &str) -> String {
     let mut h = Sha256::new();
     h.update(s.as_bytes());
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hex::encode(h.finalize())
 }
 
 fn app(h: &common::TestHarness) -> axum::Router {
@@ -70,7 +71,7 @@ fn admin_org(h: &common::TestHarness, realm: &RealmId, name: &str) -> Organizati
                 slug: format!("admin-{}", uuid::Uuid::new_v4().simple()),
                 description: None,
                 config: None,
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create org")
@@ -88,7 +89,7 @@ fn realm_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
                 display_name: "Admin".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

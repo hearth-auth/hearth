@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -18,7 +19,7 @@ use tower::ServiceExt;
 fn sha256_hex(s: &str) -> String {
     let mut h = Sha256::new();
     h.update(s.as_bytes());
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hex::encode(h.finalize())
 }
 
 fn build_app(h: &common::TestHarness) -> axum::Router {
@@ -91,7 +92,7 @@ fn create_admin_user_with_token(
                 display_name: "Admin".into(),
                 first_name: "Admin".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin user");
@@ -133,7 +134,7 @@ fn create_plain_user(h: &common::TestHarness, realm_id: &RealmId, email: &str) -
                 display_name: "Plain".into(),
                 first_name: "Plain".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create plain user")
@@ -245,7 +246,7 @@ async fn scim_list_users_count_pagination_correct() {
                     display_name: format!("User {i}"),
                     first_name: format!("User{i}"),
                     last_name: "Test".into(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user");

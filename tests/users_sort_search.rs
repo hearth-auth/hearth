@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::core::{PageRequest, RealmId};
 use hearth::identity::{
@@ -23,7 +24,7 @@ fn make_user(email: &str, display_name: &str) -> CreateUserRequest {
         display_name: display_name.to_string(),
         first_name: String::new(),
         last_name: String::new(),
-        attributes: Default::default(),
+        attributes: BTreeMap::new(),
     }
 }
 

@@ -144,16 +144,15 @@ pub(super) fn open_sst_readers(
     for (path, sst_num) in sst_paths {
         let (kek_id, enc_header) = sst::read_encryption_header(path, fs)?;
         let realm_for_kek = RealmId::new(uuid::Uuid::from_bytes(kek_id));
-        let kek = if let Some(k) = key_registry.get_kek_for_realm(&realm_for_kek) {
-            k
-        } else if allow_missing_keks {
-            tracing::warn!(
-                path = %path.display(),
-                realm = %realm_for_kek,
-                "SST file skipped: KEK not found in registry"
-            );
-            continue;
-        } else {
+        let Some(kek) = key_registry.get_kek_for_realm(&realm_for_kek) else {
+            if allow_missing_keks {
+                tracing::warn!(
+                    path = %path.display(),
+                    realm = %realm_for_kek,
+                    "SST file skipped: KEK not found in registry"
+                );
+                continue;
+            }
             return Err(StorageError::Crypto {
                 reason: format!(
                     "SST {} references KEK for realm {} but no KEK is registered; refusing to start",

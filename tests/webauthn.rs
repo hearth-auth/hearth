@@ -1,4 +1,6 @@
+use hearth::identity::ClientExtensionResults;
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::core::RealmId;
 use hearth::core::{Clock, SystemClock};
@@ -28,7 +30,7 @@ fn create_user(harness: &common::TestHarness, realm: &RealmId) -> User {
                 display_name: "WebAuthn Test User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user")
@@ -71,7 +73,7 @@ async fn webauthn_full_lifecycle() {
             &attestation_object,
             origin,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("complete registration");
 
@@ -152,7 +154,7 @@ async fn webauthn_credential_management() {
             &att1,
             origin,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("complete reg1");
 
@@ -206,7 +208,7 @@ async fn webauthn_credential_management() {
             &att2,
             origin,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("complete reg2");
 
@@ -300,7 +302,7 @@ async fn webauthn_credential_naming() {
             &att,
             origin,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("complete registration");
 
@@ -375,7 +377,7 @@ async fn webauthn_counter_replay_rejected() {
             &reg_att,
             origin,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("complete registration");
 
@@ -473,7 +475,7 @@ async fn webauthn_rp_id_mismatch_rejected() {
             &reg_att,
             origin,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("complete registration");
 
@@ -547,7 +549,7 @@ async fn webauthn_tampered_client_data_json_rejected() {
             &reg_att,
             origin,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("complete registration");
 
@@ -625,7 +627,7 @@ async fn webauthn_cbor_malformed_auth_data_rejected() {
             garbage_attestation_object,
             origin,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect_err("malformed CBOR attestation object should be rejected");
     assert!(
@@ -674,7 +676,7 @@ async fn webauthn_discoverable_userhandle_spoofing_rejected() {
             &reg_att,
             origin,
             true,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("complete registration");
 
@@ -764,7 +766,7 @@ fn register_discoverable(
             &att,
             origin,
             true,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("complete registration");
     authenticator
@@ -1219,7 +1221,7 @@ async fn registration_challenge_minted_in_realm_a_is_refused_in_realm_b() {
             &att,
             origin,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect_err("a realm-A challenge must not enrol a credential in realm B");
     assert!(
@@ -1246,7 +1248,7 @@ async fn registration_challenge_minted_in_realm_a_is_refused_in_realm_b() {
             &att,
             origin,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("the minting realm still completes its own ceremony");
     assert_eq!(info.credential_id(), authenticator.credential_id);
@@ -1286,7 +1288,7 @@ async fn authentication_challenge_minted_in_realm_a_is_refused_in_realm_b() {
                 &att,
                 origin,
                 true,
-                &Default::default(),
+                &ClientExtensionResults::default(),
             )
             .expect("complete registration");
     }
@@ -1362,7 +1364,7 @@ async fn registration_challenge_is_refused_at_an_authentication_redemption() {
             &att,
             origin,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("complete registration");
 
@@ -1464,7 +1466,7 @@ async fn authentication_challenge_is_refused_at_a_registration_redemption() {
             &att,
             origin,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect_err("an authentication challenge must not enrol a credential");
     assert!(

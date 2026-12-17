@@ -336,9 +336,8 @@ pub async fn admin_onboarding_app_post(
         );
     }
 
-    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
-        Some(id) => id,
-        None => return handlers_common::not_found("Realm not found"),
+    let Some(realm_id) = resolve_realm_by_name(&state, &realm_name).await else {
+        return handlers_common::not_found("Realm not found");
     };
 
     let req = wizard_register_client_request(&form, &app_name, &redirect_uri);
@@ -584,9 +583,8 @@ pub async fn admin_onboarding_invite_post(
         );
     }
 
-    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
-        Some(id) => id,
-        None => return handlers_common::not_found("Realm not found"),
+    let Some(realm_id) = resolve_realm_by_name(&state, &realm_name).await else {
+        return handlers_common::not_found("Realm not found");
     };
 
     let user = match state

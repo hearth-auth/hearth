@@ -1,3 +1,4 @@
+use hearth::identity::ClientExtensionResults;
 use hearth_test_support::common;
 
 use hearth_test_support::webauthn_helper;
@@ -222,7 +223,7 @@ impl Fixture {
                 &att,
                 ORIGIN,
                 true,
-                &Default::default(),
+                &ClientExtensionResults::default(),
             )
             .expect("complete registration");
         URL_SAFE_NO_PAD.encode(&authenticator.credential_id)

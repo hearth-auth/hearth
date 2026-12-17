@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -79,7 +80,7 @@ fn build_rig() -> Rig {
             display_name: "Admin".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create admin");
     identity
@@ -138,7 +139,7 @@ fn build_rig() -> Rig {
                 display_name: "Alice".to_string(),
                 first_name: "Alice".to_string(),
                 last_name: "Test".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

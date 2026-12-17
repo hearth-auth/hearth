@@ -626,9 +626,8 @@ impl EmbeddedIdentityEngine {
                     _ => continue,
                 };
 
-                let client_id = match fam.client_id {
-                    Some(id) => id,
-                    None => continue,
+                let Some(client_id) = fam.client_id else {
+                    continue;
                 };
 
                 if !seen_client_ids.insert(client_id.clone()) {

@@ -271,9 +271,8 @@ impl Parser {
                 _ => Err(ScimError::invalid_filter("missing closing parenthesis")),
             }
         } else {
-            let attr = match self.bump() {
-                Some(Tok::Ident(s)) => s,
-                _ => return Err(ScimError::invalid_filter("expected attribute name")),
+            let Some(Tok::Ident(attr)) = self.bump() else {
+                return Err(ScimError::invalid_filter("expected attribute name"));
             };
             let op = match self.bump() {
                 Some(Tok::Ident(s)) => s.to_ascii_lowercase(),

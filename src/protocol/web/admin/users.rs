@@ -897,9 +897,8 @@ pub async fn admin_users_import_submit(
         _ => return render_error("No file uploaded.".to_string()),
     };
 
-    let text = match String::from_utf8(bytes) {
-        Ok(t) => t,
-        Err(_) => return render_error("File is not valid UTF-8.".to_string()),
+    let Ok(text) = String::from_utf8(bytes) else {
+        return render_error("File is not valid UTF-8.".to_string());
     };
 
     if col_email.is_empty() {
@@ -1072,9 +1071,8 @@ pub async fn admin_admin_users_import_submit(
         _ => return render_error("No file uploaded.".to_string()),
     };
 
-    let text = match String::from_utf8(bytes) {
-        Ok(t) => t,
-        Err(_) => return render_error("File is not valid UTF-8.".to_string()),
+    let Ok(text) = String::from_utf8(bytes) else {
+        return render_error("File is not valid UTF-8.".to_string());
     };
 
     if col_email.is_empty() {

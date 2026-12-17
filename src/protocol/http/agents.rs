@@ -141,26 +141,20 @@ async fn agent_card(
     }
     let realm_id = auth.realm_id;
 
-    let agent_id_str = match query.agent_id {
-        Some(s) => s,
-        None => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "agent_id query parameter required"})),
-            )
-                .into_response()
-        }
+    let Some(agent_id_str) = query.agent_id else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "agent_id query parameter required"})),
+        )
+            .into_response();
     };
 
-    let agent_id = match agent_id_str.parse::<AgentId>() {
-        Ok(id) => id,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid agent_id format"})),
-            )
-                .into_response()
-        }
+    let Ok(agent_id) = agent_id_str.parse::<AgentId>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid agent_id format"})),
+        )
+            .into_response();
     };
 
     let identity = state.identity.clone();
@@ -365,15 +359,12 @@ async fn get_agent(
         return e.into_response();
     }
     let realm_id = auth.realm_id;
-    let agent_id = match id.parse::<AgentId>() {
-        Ok(id) => id,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid agent id"})),
-            )
-                .into_response()
-        }
+    let Ok(agent_id) = id.parse::<AgentId>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid agent id"})),
+        )
+            .into_response();
     };
 
     let identity = state.identity.clone();
@@ -418,15 +409,12 @@ async fn update_agent(
         return e.into_response();
     }
     let realm_id = auth.realm_id;
-    let agent_id = match id.parse::<AgentId>() {
-        Ok(id) => id,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid agent id"})),
-            )
-                .into_response()
-        }
+    let Ok(agent_id) = id.parse::<AgentId>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid agent id"})),
+        )
+            .into_response();
     };
 
     let request = UpdateAgentRequest {
@@ -466,15 +454,12 @@ async fn delete_agent(
         return e.into_response();
     }
     let realm_id = auth.realm_id;
-    let agent_id = match id.parse::<AgentId>() {
-        Ok(id) => id,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid agent id"})),
-            )
-                .into_response()
-        }
+    let Ok(agent_id) = id.parse::<AgentId>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid agent id"})),
+        )
+            .into_response();
     };
 
     let caller = Some(auth.user_id.clone());
@@ -510,15 +495,12 @@ async fn agent_lifecycle_transition(
         return e.into_response();
     }
     let realm_id = auth.realm_id.clone();
-    let agent_id = match id.parse::<AgentId>() {
-        Ok(id) => id,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid agent id"})),
-            )
-                .into_response()
-        }
+    let Ok(agent_id) = id.parse::<AgentId>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid agent id"})),
+        )
+            .into_response();
     };
 
     let caller = Some(auth.user_id.clone());
@@ -595,15 +577,12 @@ async fn create_api_key(
         return e.into_response();
     }
     let realm_id = auth.realm_id;
-    let agent_id = match id.parse::<AgentId>() {
-        Ok(id) => id,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid agent id"})),
-            )
-                .into_response()
-        }
+    let Ok(agent_id) = id.parse::<AgentId>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid agent id"})),
+        )
+            .into_response();
     };
 
     let request = CreateAgentApiKeyRequest { label: body.label };
@@ -639,15 +618,12 @@ async fn list_credentials(
         return e.into_response();
     }
     let realm_id = auth.realm_id;
-    let agent_id = match id.parse::<AgentId>() {
-        Ok(id) => id,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid agent id"})),
-            )
-                .into_response()
-        }
+    let Ok(agent_id) = id.parse::<AgentId>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid agent id"})),
+        )
+            .into_response();
     };
 
     let identity = state.identity.clone();
@@ -675,25 +651,19 @@ async fn revoke_credential(
         return e.into_response();
     }
     let realm_id = auth.realm_id;
-    let agent_id = match id.parse::<AgentId>() {
-        Ok(id) => id,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid agent id"})),
-            )
-                .into_response()
-        }
+    let Ok(agent_id) = id.parse::<AgentId>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid agent id"})),
+        )
+            .into_response();
     };
-    let cred_id = match cred_id.parse::<AgentCredentialId>() {
-        Ok(id) => id,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid credential id"})),
-            )
-                .into_response()
-        }
+    let Ok(cred_id) = cred_id.parse::<AgentCredentialId>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid credential id"})),
+        )
+            .into_response();
     };
 
     let caller = Some(auth.user_id.clone());

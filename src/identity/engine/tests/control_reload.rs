@@ -227,7 +227,7 @@ fn seed_token(engine: &EmbeddedIdentityEngine) -> (RealmId, String) {
                 display_name: "Reload".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

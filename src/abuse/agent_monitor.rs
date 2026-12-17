@@ -104,13 +104,10 @@ impl AgentRateMonitor {
     ) -> RateDecision {
         let key = format!("{}:{}", realm_id.as_uuid(), agent_id.as_uuid());
 
-        let mut windows = match self.windows.lock() {
-            Ok(g) => g,
-            Err(_) => {
-                return RateDecision::Deny {
-                    triggered_suspension: false,
-                }
-            }
+        let Ok(mut windows) = self.windows.lock() else {
+            return RateDecision::Deny {
+                triggered_suspension: false,
+            };
         };
 
         let window = windows

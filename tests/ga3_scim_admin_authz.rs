@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -17,7 +18,7 @@ use tower::ServiceExt as _;
 fn sha256_hex(s: &str) -> String {
     let mut h = Sha256::new();
     h.update(s.as_bytes());
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hex::encode(h.finalize())
 }
 
 fn build_app(h: &common::TestHarness) -> axum::Router {
@@ -75,7 +76,7 @@ fn create_user(h: &common::TestHarness, realm: &RealmId, email: &str) -> UserId 
                 display_name: "T".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user")

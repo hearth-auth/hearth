@@ -168,9 +168,8 @@ pub async fn admin_idp_detail(
     target: TargetRealm,
     AxumPath((_realm_name, id_str)): AxumPath<(String, String)>,
 ) -> Response {
-    let idp_id = match id_str.parse::<IdpId>() {
-        Ok(id) => id,
-        Err(_) => return super::handlers_common::not_found("Identity provider not found"),
+    let Ok(idp_id) = id_str.parse::<IdpId>() else {
+        return super::handlers_common::not_found("Identity provider not found");
     };
 
     let realm_name = target.0.name().to_string();

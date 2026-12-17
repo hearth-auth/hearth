@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::identity::CreateUserRequest;
 use hearth::rbac::{AssignRoleRequest, Permission, Scope, Subject};
@@ -18,7 +19,7 @@ async fn first_user_gets_realm_admin_and_hearth_admin_permission() {
                 display_name: "Admin".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

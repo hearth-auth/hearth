@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -119,7 +120,7 @@ async fn a28_invitation_double_spend_rejected() {
                 display_name: "Admin".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin");
@@ -201,7 +202,7 @@ async fn a28_rbac_assignment_is_idempotent() {
                 display_name: "Dedup User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -277,7 +278,7 @@ async fn a33_delete_realm_rejects_new_operations_after_completion() {
                 display_name: "Alice".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user before deletion");
@@ -313,7 +314,7 @@ async fn a33_delete_realm_rejects_new_operations_after_completion() {
             display_name: "Bob".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         },
     );
 
@@ -355,7 +356,7 @@ async fn a33_chunked_cascade_leaves_no_orphans() {
                     display_name: format!("User {i}"),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user");

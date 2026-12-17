@@ -133,9 +133,8 @@ pub(crate) fn run_migrate_rotate_pepper(
             .unwrap_or("<invalid>")
             .to_string();
 
-        let realm_uuid = match uuid::Uuid::parse_str(&suffix) {
-            Ok(u) => u,
-            Err(_) => continue,
+        let Ok(realm_uuid) = uuid::Uuid::parse_str(&suffix) else {
+            continue;
         };
         let realm_id = hearth::core::RealmId::new(realm_uuid);
 

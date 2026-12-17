@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -30,7 +31,7 @@ async fn admin_token(harness: &common::TestHarness, realm: &RealmId) -> String {
                 display_name: "Admin User".into(),
                 first_name: "Admin".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin");
@@ -98,7 +99,7 @@ async fn search_users_returns_matching_results() {
                     display_name: (*name).into(),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user");
@@ -143,7 +144,7 @@ async fn search_users_short_query_matches_the_start_of_the_email() {
                     display_name: name.into(),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user");
@@ -214,7 +215,7 @@ async fn list_users_without_search_returns_paginated_results() {
                 display_name: "Test User".into(),
                 first_name: "Test".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -317,7 +318,7 @@ async fn import_users_reports_per_item_errors() {
                 display_name: "Existing User".into(),
                 first_name: "Existing".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create existing user");
@@ -786,7 +787,7 @@ async fn export_users_returns_all_users_as_json() {
                     display_name: format!("User {i}"),
                     first_name: format!("User{i}"),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user");
@@ -888,7 +889,7 @@ async fn export_users_ndjson_format() {
                 display_name: "NDJSON User".into(),
                 first_name: "NDJSON".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -1021,7 +1022,7 @@ async fn get_user_by_id_returns_correct_user() {
                 display_name: "Get Me".into(),
                 first_name: "Get".into(),
                 last_name: "Me".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create");
@@ -1109,7 +1110,7 @@ async fn update_user_returns_updated_display_name() {
                 display_name: "Before".into(),
                 first_name: "Before".into(),
                 last_name: "Name".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create");
@@ -1150,7 +1151,7 @@ async fn delete_user_returns_204_and_user_gone() {
                 display_name: "Delete Me".into(),
                 first_name: "Delete".into(),
                 last_name: "Me".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create");
@@ -1281,7 +1282,7 @@ async fn update_user_put_returns_405() {
                 display_name: "Put Test".into(),
                 first_name: "Put".into(),
                 last_name: "Test".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create");
@@ -1323,7 +1324,7 @@ async fn filter_users_by_email_returns_exact_match() {
                     display_name: (*name).into(),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user");
@@ -1370,7 +1371,7 @@ async fn filter_users_by_username_returns_substring_matches() {
                     display_name: (*name).into(),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user");
@@ -1420,7 +1421,7 @@ async fn filter_users_by_status_returns_only_matching_status() {
                 last_name: String::new(),
                 status: hearth::identity::UserStatus::Active,
                 credential: None,
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
                 restored: None,
             },
         )
@@ -1437,7 +1438,7 @@ async fn filter_users_by_status_returns_only_matching_status() {
                 last_name: String::new(),
                 status: hearth::identity::UserStatus::Disabled,
                 credential: None,
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
                 restored: None,
             },
         )
@@ -1528,7 +1529,7 @@ async fn filter_users_by_attr_returns_matching_users() {
                 display_name: "Normal User".into(),
                 first_name: "Normal".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create normal user");

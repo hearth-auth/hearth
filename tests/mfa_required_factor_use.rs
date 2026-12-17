@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
@@ -57,7 +58,7 @@ async fn mfa_realm_and_user(
                 display_name: "MFA User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -135,7 +136,7 @@ async fn create_session_is_unchanged_when_the_realm_does_not_require_mfa() {
                 display_name: "Plain User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

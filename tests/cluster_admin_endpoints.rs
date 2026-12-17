@@ -44,7 +44,7 @@ async fn issue_token(
                 display_name: "T".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -99,7 +99,7 @@ async fn issue_system_admin(harness: &common::TestHarness, email: &str) -> (Stri
             display_name: "SysAdmin".into(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create admin user");
 

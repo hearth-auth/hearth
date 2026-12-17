@@ -157,7 +157,7 @@ fn fixture() -> Fixture {
                 display_name: "Fence User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

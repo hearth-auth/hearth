@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -80,7 +81,7 @@ fn build_rig() -> Rig {
             display_name: "DbgAdmin".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create admin");
     identity
@@ -191,7 +192,7 @@ async fn token_preview_valid_user_returns_json() {
                 display_name: "Preview".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -304,7 +305,7 @@ async fn debug_empty_assignments_shows_results_grid() {
                 display_name: "EmptyUser".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -359,7 +360,7 @@ async fn debug_resolved_user_header_present() {
                 display_name: "ResolvedPerson".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -410,7 +411,7 @@ async fn debug_invalid_org_id_shows_error() {
                 display_name: "OrgTest".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

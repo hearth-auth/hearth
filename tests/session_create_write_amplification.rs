@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{Seek, SeekFrom, Write as IoWrite};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -77,7 +78,7 @@ fn create_session_costs_one_wal_record() {
                 display_name: "wal amp".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -134,7 +135,7 @@ fn create_session_torn_wal_record_leaves_neither_session_nor_audit_event() {
                     display_name: "torn test".to_string(),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user");

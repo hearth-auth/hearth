@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -34,7 +35,7 @@ async fn admin_token_with_email(h: &common::TestHarness, realm: &RealmId, email:
                 display_name: "Admin".into(),
                 first_name: "Admin".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin");
@@ -77,7 +78,7 @@ async fn non_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
                 display_name: "Non-Admin".into(),
                 first_name: "Non".into(),
                 last_name: "Admin".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create non-admin");
@@ -111,7 +112,7 @@ async fn create_target_user_with_email(
                 display_name: "Target User".into(),
                 first_name: "Target".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create target user");

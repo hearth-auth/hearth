@@ -107,9 +107,8 @@ pub(super) async fn realm_token_preflight(
     Path(realm_name): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
-        Ok(id) => id,
-        Err(_) => return StatusCode::NO_CONTENT.into_response(),
+    let Ok(realm_id) = resolve_realm_by_name(&state, &realm_name).await else {
+        return StatusCode::NO_CONTENT.into_response();
     };
     token_options_preflight(State(state), headers, realm_id).await
 }

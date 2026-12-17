@@ -150,14 +150,13 @@ impl EmbeddedIdentityEngine {
         use crate::identity::pre_token_webhook::{ExistingClaims, PreTokenWebhookRequest};
         use crate::identity::types::PreTokenWebhookErrorPolicy;
 
-        let cfg = match self
+        let Some(cfg) = self
             .get_realm(realm_id)?
             .as_ref()
             .and_then(|r| r.config().pre_token_webhook.as_ref())
             .cloned()
-        {
-            Some(c) => c,
-            None => return Ok(CustomClaims::new()),
+        else {
+            return Ok(CustomClaims::new());
         };
 
         let request = PreTokenWebhookRequest {

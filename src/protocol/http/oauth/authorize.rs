@@ -330,13 +330,13 @@ async fn verify_par_client(
         .await;
     }
 
-    let (raw_id, secret) = match resolve_client_credentials(
+    let (Some(raw_id), secret) = resolve_client_credentials(
         headers,
         Some(body.client_id.as_str()),
         body.client_secret.as_deref(),
-    )? {
-        (Some(id), secret) => (id, secret),
-        (None, _) => return Err(invalid_client_response()),
+    )?
+    else {
+        return Err(invalid_client_response());
     };
     let client_id = raw_id
         .parse::<uuid::Uuid>()

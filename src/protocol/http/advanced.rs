@@ -98,15 +98,12 @@ async fn validate_aat(
         return e.into_response();
     }
     let realm_id = auth.realm_id.clone();
-    let aat = match body.get("aat").and_then(|v| v.as_str()).map(str::to_string) {
-        Some(s) => s,
-        None => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(serde_json::json!({"error": "missing 'aat' field"})),
-            )
-                .into_response()
-        }
+    let Some(aat) = body.get("aat").and_then(|v| v.as_str()).map(str::to_string) else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({"error": "missing 'aat' field"})),
+        )
+            .into_response();
     };
     let expected_aud = body
         .get("expected_aud")
@@ -195,19 +192,16 @@ async fn consume_transaction_token(
         return e.into_response();
     }
     let realm_id = auth.realm_id.clone();
-    let token = match body
+    let Some(token) = body
         .get("token")
         .and_then(|v| v.as_str())
         .map(str::to_string)
-    {
-        Some(s) => s,
-        None => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(serde_json::json!({"error": "missing 'token' field"})),
-            )
-                .into_response()
-        }
+    else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({"error": "missing 'token' field"})),
+        )
+            .into_response();
     };
     let identity = state.identity.clone();
     match identity.consume_transaction_token(&realm_id, &token).await {
@@ -254,15 +248,12 @@ async fn get_spiffe_mapping(
         return e.into_response();
     }
     let realm_id = auth.realm_id.clone();
-    let agent_id = match agent_id_str.parse::<AgentId>() {
-        Ok(a) => a,
-        Err(_) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(serde_json::json!({"error": "invalid agent_id"})),
-            )
-                .into_response()
-        }
+    let Ok(agent_id) = agent_id_str.parse::<AgentId>() else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({"error": "invalid agent_id"})),
+        )
+            .into_response();
     };
     let identity = state.identity.clone();
     match identity
@@ -288,15 +279,12 @@ async fn delete_spiffe_mapping(
     if let Err(e) = require_admin_permission(&auth, PERM) {
         return e.into_response();
     }
-    let agent_id = match agent_id_str.parse::<AgentId>() {
-        Ok(a) => a,
-        Err(_) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(serde_json::json!({"error": "invalid agent_id"})),
-            )
-                .into_response()
-        }
+    let Ok(agent_id) = agent_id_str.parse::<AgentId>() else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({"error": "invalid agent_id"})),
+        )
+            .into_response();
     };
     let identity = state.identity.clone();
     match identity.delete_spiffe_mapping(&realm_id, &agent_id).await {

@@ -40,15 +40,12 @@ pub(super) async fn admin_sv_bump_session(
         return e.into_response();
     }
 
-    let uuid = match uuid::Uuid::parse_str(&session_id_str) {
-        Ok(u) => u,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid session_id"})),
-            )
-                .into_response()
-        }
+    let Ok(uuid) = uuid::Uuid::parse_str(&session_id_str) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid session_id"})),
+        )
+            .into_response();
     };
     let session_id = crate::core::SessionId::new(uuid);
     if let Err(e) = require_session_owner_ceiling(&state, &auth, &session_id).await {
@@ -89,15 +86,12 @@ pub(super) async fn admin_sv_bump_all(
         return e.into_response();
     }
 
-    let uuid = match uuid::Uuid::parse_str(&realm_id_str) {
-        Ok(u) => u,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid realm_id"})),
-            )
-                .into_response()
-        }
+    let Ok(uuid) = uuid::Uuid::parse_str(&realm_id_str) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid realm_id"})),
+        )
+            .into_response();
     };
     let realm_id = match scoped_realm(&state, &auth, RealmId::new(uuid)).await {
         Ok(r) => r,

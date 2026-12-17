@@ -45,7 +45,7 @@ fn authorize_and_exchange(
                 display_name: "Webhook Test User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -352,7 +352,7 @@ async fn webhook_fail_closed_rejects_token_on_error() {
                 display_name: "Fail Closed User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

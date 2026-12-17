@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use axum::body::{to_bytes, Body};
@@ -155,7 +156,7 @@ fn create_user(rig: &Rig, email: &str) {
                 display_name: "Test User".to_string(),
                 first_name: "T".to_string(),
                 last_name: "U".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -379,7 +380,7 @@ async fn required_action_login_revokes_the_prior_session() {
                 display_name: "Prior Holder".to_string(),
                 first_name: "P".to_string(),
                 last_name: "H".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create other user");
