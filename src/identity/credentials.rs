@@ -302,7 +302,7 @@ pub(crate) fn argon2_params_need_rehash(hash_str: &str, config: &CredentialConfi
 
 static HASH_VERIFICATIONS: AtomicU64 = AtomicU64::new(0);
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn hash_verification_count() -> u64 {
     HASH_VERIFICATIONS.load(Ordering::Relaxed)
 }
@@ -594,7 +594,7 @@ const DUMMY_FAST_CLIENT_SECRET_HASH: &str =
 
 static FAST_SECRET_VERIFICATIONS: AtomicU64 = AtomicU64::new(0);
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn fast_secret_verification_count() -> u64 {
     FAST_SECRET_VERIFICATIONS.load(Ordering::Relaxed)
 }

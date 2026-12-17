@@ -35,7 +35,7 @@ const fn secret(path: &'static str, consumer: &'static str) -> SecurityKey {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 const fn unwired(path: &'static str) -> SecurityKey {
     SecurityKey {
         path,
