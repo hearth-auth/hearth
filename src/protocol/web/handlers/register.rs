@@ -185,11 +185,11 @@ async fn register_form_impl(
     path_realm: Option<String>,
 ) -> Response {
     let (realm, action_prefix) = match resolve_pre_auth_realm(&state, path_realm, false).await {
-        PreAuthRealm::Ok {
+        Ok(PreAuthRealm {
             realm,
             action_prefix,
-        } => (realm, action_prefix),
-        PreAuthRealm::Handled(resp) => return resp,
+        }) => (realm, action_prefix),
+        Err(resp) => return resp,
     };
     let (disabled, invite_only) = registration_policy_flags(&realm);
     let form_action = format!("{action_prefix}/register");
@@ -293,11 +293,11 @@ async fn register_pre_gate(
     captcha_ok: bool,
 ) -> Result<PreparedRegister, Response> {
     let (realm, action_prefix) = match resolve_pre_auth_realm(state, path_realm, true).await {
-        PreAuthRealm::Ok {
+        Ok(PreAuthRealm {
             realm,
             action_prefix,
-        } => (realm, action_prefix),
-        PreAuthRealm::Handled(resp) => return Err(resp),
+        }) => (realm, action_prefix),
+        Err(resp) => return Err(resp),
     };
     let product_name = state.product_name.clone();
     let logo_url = state.logo_url.clone();
@@ -600,8 +600,8 @@ pub async fn register_sent_scoped(
 
 async fn register_sent_impl(state: Arc<WebState>, path_realm: Option<String>) -> Response {
     let action_prefix = match resolve_pre_auth_realm(&state, path_realm, false).await {
-        PreAuthRealm::Ok { action_prefix, .. } => action_prefix,
-        PreAuthRealm::Handled(resp) => return resp,
+        Ok(PreAuthRealm { action_prefix, .. }) => action_prefix,
+        Err(resp) => return resp,
     };
     let tmpl = RegisterSentTemplate::new(
         format!("{action_prefix}/login"),

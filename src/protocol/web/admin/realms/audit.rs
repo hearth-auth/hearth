@@ -774,7 +774,7 @@ pub fn prune_cutoff_timestamp(
     now: crate::core::Timestamp,
 ) -> crate::core::Timestamp {
     let now_micros = now.as_micros();
-    let window_micros = (retention_days as i64) * 86_400 * 1_000_000;
+    let window_micros = i64::from(retention_days) * 86_400 * 1_000_000;
     let cutoff_micros = now_micros.saturating_sub(window_micros);
     crate::core::Timestamp::from_micros(cutoff_micros)
 }

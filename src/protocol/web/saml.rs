@@ -159,7 +159,7 @@ pub async fn sp_acs(
                     &bag,
                     &idp_cfg.name,
                     identity,
-                    assertion,
+                    *assertion,
                     now,
                 )
                 .await

@@ -344,7 +344,7 @@ mod tests {
 
     #[test]
     fn uri_rejects_empty() {
-        assert!(Uri::try_from("".to_string()).is_err());
+        assert!(Uri::try_from(String::new()).is_err());
     }
 
     #[test]

@@ -42,7 +42,7 @@ fn ui_authorize_redirect(ui_page: &str, query: Option<&str>) -> Response {
 
 pub(super) enum AuthorizePost {
     Browser(String),
-    Json(pb::AuthorizationRequest),
+    Json(Box<pb::AuthorizationRequest>),
 }
 
 impl<S> axum::extract::FromRequest<S> for AuthorizePost
@@ -56,7 +56,7 @@ where
             let Json(body) = Json::<pb::AuthorizationRequest>::from_request(req, state)
                 .await
                 .map_err(IntoResponse::into_response)?;
-            return Ok(Self::Json(body));
+            return Ok(Self::Json(Box::new(body)));
         }
         let bytes = axum::body::Bytes::from_request(req, state)
             .await
@@ -189,7 +189,7 @@ pub(super) async fn authorize(
     body: AuthorizePost,
 ) -> impl IntoResponse {
     let body = match body {
-        AuthorizePost::Json(body) => body,
+        AuthorizePost::Json(body) => *body,
         AuthorizePost::Browser(query) => {
             return ui_authorize_redirect("/ui/oauth/authorize", Some(&query));
         }
@@ -451,7 +451,7 @@ pub(super) async fn realm_authorize(
     body: AuthorizePost,
 ) -> impl IntoResponse {
     let body = match body {
-        AuthorizePost::Json(body) => body,
+        AuthorizePost::Json(body) => *body,
         AuthorizePost::Browser(query) => {
             return ui_authorize_redirect(
                 &format!("/ui/realms/{realm_name}/oauth/authorize"),

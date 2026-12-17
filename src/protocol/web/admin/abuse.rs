@@ -108,7 +108,7 @@ pub async fn admin_abuse_dashboard(
             AuditAction::AbuseDetected => counters.abuse_detections += 1,
             _ => {}
         }
-        if let Some(ip) = extract_ip(&event.metadata) {
+        if let Some(ip) = extract_ip(event.metadata.as_ref()) {
             *ip_counts.entry(ip).or_insert(0) += 1;
         }
     }
@@ -127,7 +127,7 @@ pub async fn admin_abuse_dashboard(
     let recent_events: Vec<SecurityEventRow> = sorted_events
         .into_iter()
         .map(|e| {
-            let ip = extract_ip(&e.metadata);
+            let ip = extract_ip(e.metadata.as_ref());
             SecurityEventRow {
                 timestamp_display: format_timestamp_display(e.timestamp),
                 timestamp_iso: super::super::format_ts_iso(e.timestamp),
@@ -159,9 +159,8 @@ pub async fn admin_abuse_dashboard(
     })
 }
 
-fn extract_ip(metadata: &Option<serde_json::Value>) -> Option<String> {
-    metadata
-        .as_ref()?
+fn extract_ip(metadata: Option<&serde_json::Value>) -> Option<String> {
+    metadata?
         .as_object()?
         .get("ip")?
         .as_str()

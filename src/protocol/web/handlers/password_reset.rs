@@ -205,11 +205,11 @@ pub async fn admin_forgot_password_form(State(state): State<Arc<WebState>>) -> R
 
 async fn forgot_password_form_impl(state: Arc<WebState>, source: RealmSource) -> Response {
     let (realm, action_prefix) = match resolve_for_source(&state, source, false).await {
-        PreAuthRealm::Ok {
+        Ok(PreAuthRealm {
             realm,
             action_prefix,
-        } => (realm, action_prefix),
-        PreAuthRealm::Handled(resp) => return resp,
+        }) => (realm, action_prefix),
+        Err(resp) => return resp,
     };
     let mut tmpl = ForgotPasswordTemplate::new(
         None,
@@ -277,11 +277,11 @@ async fn forgot_password_submit_impl(
 ) -> Response {
     let email = form.email.trim();
     let (realm, action_prefix) = match resolve_for_source(&state, source, true).await {
-        PreAuthRealm::Ok {
+        Ok(PreAuthRealm {
             realm,
             action_prefix,
-        } => (realm, action_prefix),
-        PreAuthRealm::Handled(resp) => return resp,
+        }) => (realm, action_prefix),
+        Err(resp) => return resp,
     };
 
     if !captcha_ok {
@@ -367,8 +367,8 @@ pub async fn admin_forgot_password_sent(State(state): State<Arc<WebState>>) -> R
 
 async fn forgot_password_sent_impl(state: Arc<WebState>, source: RealmSource) -> Response {
     let action_prefix = match resolve_for_source(&state, source, false).await {
-        PreAuthRealm::Ok { action_prefix, .. } => action_prefix,
-        PreAuthRealm::Handled(resp) => return resp,
+        Ok(PreAuthRealm { action_prefix, .. }) => action_prefix,
+        Err(resp) => return resp,
     };
     let tmpl = ForgotPasswordSentTemplate::new(
         format!("{action_prefix}/login"),
@@ -406,11 +406,11 @@ async fn reset_password_form_impl(
     source: RealmSource,
 ) -> Response {
     let (realm, action_prefix) = match resolve_for_source(&state, source, false).await {
-        PreAuthRealm::Ok {
+        Ok(PreAuthRealm {
             realm,
             action_prefix,
-        } => (realm, action_prefix),
-        PreAuthRealm::Handled(resp) => return resp,
+        }) => (realm, action_prefix),
+        Err(resp) => return resp,
     };
     match link_token::read(headers) {
         Some(token) => {
@@ -497,11 +497,11 @@ async fn reset_prepare(
     source: RealmSource,
 ) -> Result<PreparedReset, Response> {
     let (realm, action_prefix) = match resolve_for_source(state, source, true).await {
-        PreAuthRealm::Ok {
+        Ok(PreAuthRealm {
             realm,
             action_prefix,
-        } => (realm, action_prefix),
-        PreAuthRealm::Handled(resp) => return Err(resp),
+        }) => (realm, action_prefix),
+        Err(resp) => return Err(resp),
     };
     let Some(token) = link_token::read(headers)
         .filter(|t| link_token::binding_matches(&state.cookie_secret, t, &form.link_binding))

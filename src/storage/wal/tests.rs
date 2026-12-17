@@ -7,8 +7,8 @@ use std::io::Write;
 
 fn test_kek() -> (encryption::KeyEncryptionKey, KekId) {
     let mut kek_bytes = [0u8; 32];
-    for i in 0..32 {
-        kek_bytes[i] = (i * 13 + 7) as u8;
+    for (i, byte) in kek_bytes.iter_mut().enumerate() {
+        *byte = (i * 13 + 7) as u8;
     }
     let kek = encryption::KeyEncryptionKey::from_bytes(kek_bytes);
     let kek_id = [0x42u8; KEK_ID_SIZE];

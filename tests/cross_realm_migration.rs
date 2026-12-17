@@ -114,7 +114,7 @@ async fn move_copies_users_and_deletes_source() {
         "user should be removed from source after move"
     );
 
-    let email_key = format!("usr:email:alice@example.com");
+    let email_key = "usr:email:alice@example.com".to_string();
     let src_email = storage
         .get(&src, email_key.as_bytes())
         .expect("storage get");

@@ -3,8 +3,7 @@ use crate::identity::Realm;
 use super::WebState;
 
 #[derive(Debug)]
-pub enum Resolved {
-    Realm(Realm),
+pub enum Unresolved {
     NotFound,
     MustChoose(Vec<Realm>),
     Storage,
@@ -18,18 +17,17 @@ fn is_sane_name(name: &str) -> bool {
             .all(|c| !(c == '/' || c == '\\' || c.is_whitespace() || c.is_control()))
 }
 
-#[must_use]
-pub async fn resolve(state: &WebState, path_realm: Option<&str>) -> Resolved {
+pub async fn resolve(state: &WebState, path_realm: Option<&str>) -> Result<Realm, Unresolved> {
     if let Some(name) = path_realm {
         if !is_sane_name(name) {
-            return Resolved::NotFound;
+            return Err(Unresolved::NotFound);
         }
         return match state.identity.get_realm_by_name(name).await {
-            Ok(Some(realm)) => Resolved::Realm(realm),
-            Ok(None) => Resolved::NotFound,
+            Ok(Some(realm)) => Ok(realm),
+            Ok(None) => Err(Unresolved::NotFound),
             Err(e) => {
                 tracing::warn!(error = %e, realm_name = %name, "resolve: get_realm_by_name failed");
-                Resolved::Storage
+                Err(Unresolved::Storage)
             }
         };
     }
@@ -42,17 +40,17 @@ pub async fn resolve(state: &WebState, path_realm: Option<&str>) -> Resolved {
         Ok(page) => page.items,
         Err(e) => {
             tracing::warn!(error = %e, "resolve: list_realms failed");
-            return Resolved::Storage;
+            return Err(Unresolved::Storage);
         }
     };
 
     if inventory.len() == 1 {
-        return Resolved::Realm(inventory.into_iter().next().expect("len == 1"));
+        return Ok(inventory.into_iter().next().expect("len == 1"));
     }
 
     if let Some(name) = state.default_realm_name.as_deref() {
         return match state.identity.get_realm_by_name(name).await {
-            Ok(Some(realm)) => Resolved::Realm(realm),
+            Ok(Some(realm)) => Ok(realm),
             Ok(None) => {
                 tracing::warn!(
                     realm_name = %name,
@@ -62,7 +60,7 @@ pub async fn resolve(state: &WebState, path_realm: Option<&str>) -> Resolved {
             }
             Err(e) => {
                 tracing::warn!(error = %e, "resolve: default realm lookup failed");
-                Resolved::Storage
+                Err(Unresolved::Storage)
             }
         };
     }
@@ -70,16 +68,16 @@ pub async fn resolve(state: &WebState, path_realm: Option<&str>) -> Resolved {
     fetch_picker(state).await
 }
 
-async fn fetch_picker(state: &WebState) -> Resolved {
+async fn fetch_picker(state: &WebState) -> Result<Realm, Unresolved> {
     match state
         .identity
         .list_realms(&crate::core::PageRequest::new(0, 100))
         .await
     {
-        Ok(page) => Resolved::MustChoose(page.items),
+        Ok(page) => Err(Unresolved::MustChoose(page.items)),
         Err(e) => {
             tracing::warn!(error = %e, "resolve: picker list_realms failed");
-            Resolved::Storage
+            Err(Unresolved::Storage)
         }
     }
 }

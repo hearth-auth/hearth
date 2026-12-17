@@ -166,14 +166,14 @@ pub fn generate(data_dir: &Path) -> Result<Manifest, String> {
         .identity
         .create_session(&realm_id, &users[1].1, &SessionContext::default())
         .map_err(|e| e.to_string())?;
-    for i in 0..3 {
+    for (_, user_id) in &users {
         e.audit
             .append(&CreateAuditEvent {
                 realm_id: realm_id.clone(),
                 actor: "store-format-fixture".to_string(),
                 action: AuditAction::UserUpdated,
                 resource_type: "user".to_string(),
-                resource_id: users[i].1.as_uuid().to_string(),
+                resource_id: user_id.as_uuid().to_string(),
                 metadata: None,
             })
             .map_err(|e| e.to_string())?;

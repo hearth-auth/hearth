@@ -416,7 +416,7 @@ mod tests {
     struct FakeCaptcha;
 
     impl CaptchaProvider for FakeCaptcha {
-        fn widget_html(&self) -> &str {
+        fn widget_html(&self) -> &'static str {
             "<div class=\"fake-captcha\"></div>"
         }
 

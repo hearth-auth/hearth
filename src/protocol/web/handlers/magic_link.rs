@@ -73,11 +73,11 @@ async fn magic_link_page_impl(
     source: RealmSource,
 ) -> Response {
     let (realm, action_prefix) = match resolve_for_source(state, source, false).await {
-        PreAuthRealm::Ok {
+        Ok(PreAuthRealm {
             realm,
             action_prefix,
-        } => (realm, action_prefix),
-        PreAuthRealm::Handled(resp) => return resp,
+        }) => (realm, action_prefix),
+        Err(resp) => return resp,
     };
     match link_token::read(headers) {
         Some(token) => render_link_confirm(
@@ -138,11 +138,11 @@ async fn magic_link_redeem_impl(
     source: RealmSource,
 ) -> Response {
     let (realm, action_prefix) = match resolve_for_source(&state, source, true).await {
-        PreAuthRealm::Ok {
+        Ok(PreAuthRealm {
             realm,
             action_prefix,
-        } => (realm, action_prefix),
-        PreAuthRealm::Handled(resp) => return resp,
+        }) => (realm, action_prefix),
+        Err(resp) => return resp,
     };
 
     let expired = |state: &Arc<WebState>| magic_link_expired(state, &realm, &action_prefix);

@@ -308,9 +308,8 @@ proptest! {
             .collect();
 
         let mut assigned_ids: BTreeSet<usize> = BTreeSet::new();
-        for i in 0..5usize {
+        for (i, (rid, _)) in role_data.iter().enumerate() {
             if assign_mask & (1u8 << i) != 0 {
-                let (rid, _) = &role_data[i];
                 rt.block_on(async {
                     h.rbac()
                         .assign_role(

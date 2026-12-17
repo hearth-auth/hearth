@@ -195,11 +195,11 @@ async fn login_form_impl(
             .and_then(|v| v.to_str().ok()),
     );
     let (realm, action_prefix) = match resolve_for_source(&state, source, false).await {
-        PreAuthRealm::Ok {
+        Ok(PreAuthRealm {
             realm,
             action_prefix,
-        } => (realm, action_prefix),
-        PreAuthRealm::Handled(resp) => return resp,
+        }) => (realm, action_prefix),
+        Err(resp) => return resp,
     };
     let product_name = state.product_name_for(realm.id());
     let show_register = registration_enabled(&realm);
@@ -547,11 +547,11 @@ async fn login_prepare(
     let session_ctx = build_session_context(headers, peer_addr, &state.trusted_proxies);
 
     let (realm, action_prefix) = match resolve_for_source(state, source, true).await {
-        PreAuthRealm::Ok {
+        Ok(PreAuthRealm {
             realm,
             action_prefix,
-        } => (realm, action_prefix),
-        PreAuthRealm::Handled(resp) => return Err(resp),
+        }) => (realm, action_prefix),
+        Err(resp) => return Err(resp),
     };
 
     let render_ctx = LoginRenderCtx {

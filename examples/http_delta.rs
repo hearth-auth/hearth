@@ -558,7 +558,8 @@ impl Fixture {
         out.push(self.sweep_http("healthz", s.api_addr, LADDER, |_t| {
             (0..1)
                 .map(|_| {
-                    format!("GET /healthz HTTP/1.1\r\nHost: h\r\nConnection: keep-alive\r\n\r\n")
+                    "GET /healthz HTTP/1.1\r\nHost: h\r\nConnection: keep-alive\r\n\r\n"
+                        .to_string()
                         .into_bytes()
                 })
                 .collect()

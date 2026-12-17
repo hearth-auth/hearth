@@ -42,10 +42,8 @@ pub(crate) fn load_config(
         }
     };
 
-    if dev {
-        if config.observability.log_level.as_str() == "info" {
-            config.observability.log_level = "debug".to_string();
-        }
+    if dev && config.observability.log_level.as_str() == "info" {
+        config.observability.log_level = "debug".to_string();
     }
 
     Ok(config)

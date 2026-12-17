@@ -19,7 +19,7 @@ pub(super) type ImportRows = Vec<(Vec<u8>, Vec<u8>)>;
 
 pub(super) enum ImportSlot {
     Done(Result<User, IdentityError>),
-    Pending(User, crate::audit::AuditPendingWrite),
+    Pending(User, Box<crate::audit::AuditPendingWrite>),
 }
 
 impl ImportSlot {
@@ -202,7 +202,7 @@ impl EmbeddedIdentityEngine {
                 }),
             );
             match merged {
-                Ok(pending) => slots.push(ImportSlot::Pending(user, pending)),
+                Ok(pending) => slots.push(ImportSlot::Pending(user, Box::new(pending))),
                 Err(_) => {
                     slots = self
                         .settle_imports(slots)
@@ -234,6 +234,7 @@ impl EmbeddedIdentityEngine {
         match slot {
             ImportSlot::Done(result) => result,
             ImportSlot::Pending(user, pending) => {
+                let pending = *pending;
                 let durable = self.storage.await_batch_durable(pending.handle);
                 if durable.is_err() {
                     (pending.on_failure)();
