@@ -105,7 +105,7 @@ fn mfa_brute_force_lockout() {
 
     let enrollment = engine.enroll_totp(&realm, user.id()).expect("enroll");
 
-    let now_secs = (clock.now().as_micros() / 1_000_000) as u64;
+    let now_secs = clock.now().as_unix_secs();
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(enrollment.secret_base32.as_bytes())
         .expect("decode");
@@ -123,7 +123,7 @@ fn mfa_brute_force_lockout() {
     }
 
     clock.advance(30_000_000);
-    let now_secs2 = (clock.now().as_micros() / 1_000_000) as u64;
+    let now_secs2 = clock.now().as_unix_secs();
     let correct_code = crate::identity::totp::compute_totp(&secret_bytes, now_secs2 / 30);
     let err = engine
         .verify_totp(&realm, user.id(), &correct_code)
@@ -134,7 +134,7 @@ fn mfa_brute_force_lockout() {
     );
 
     clock.advance(300_000_000);
-    let now_secs3 = (clock.now().as_micros() / 1_000_000) as u64;
+    let now_secs3 = clock.now().as_unix_secs();
     let correct_code2 = crate::identity::totp::compute_totp(&secret_bytes, now_secs3 / 30);
     engine
         .verify_totp(&realm, user.id(), &correct_code2)
@@ -152,7 +152,7 @@ fn mfa_replay_protection() {
         .decode(enrollment.secret_base32.as_bytes())
         .expect("decode");
 
-    let now_secs = (clock.now().as_micros() / 1_000_000) as u64;
+    let now_secs = clock.now().as_unix_secs();
     let step = now_secs / 30;
     let code = crate::identity::totp::compute_totp(&secret_bytes, step);
     engine
@@ -160,7 +160,7 @@ fn mfa_replay_protection() {
         .expect("verify enrollment");
 
     clock.advance(30_000_000);
-    let now_secs2 = (clock.now().as_micros() / 1_000_000) as u64;
+    let now_secs2 = clock.now().as_unix_secs();
     let step2 = now_secs2 / 30;
     let code2 = crate::identity::totp::compute_totp(&secret_bytes, step2);
 
@@ -177,7 +177,7 @@ fn mfa_replay_protection() {
     );
 
     clock.advance(30_000_000);
-    let now_secs3 = (clock.now().as_micros() / 1_000_000) as u64;
+    let now_secs3 = clock.now().as_unix_secs();
     let step3 = now_secs3 / 30;
     let code3 = crate::identity::totp::compute_totp(&secret_bytes, step3);
     engine
@@ -378,7 +378,7 @@ fn recovery_code_respects_mfa_rate_limit() {
     let secret_bytes = data_encoding::BASE32_NOPAD
         .decode(enrollment.secret_base32.as_bytes())
         .expect("decode");
-    let now_secs = (clock.now().as_micros() / 1_000_000) as u64;
+    let now_secs = clock.now().as_unix_secs();
     let code = crate::identity::totp::compute_totp(&secret_bytes, now_secs / 30);
     engine
         .verify_totp_enrollment(&realm, user.id(), &code)

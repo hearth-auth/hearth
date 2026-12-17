@@ -838,18 +838,21 @@ fn finish_cell<P: Fn(u16) -> bool>(
     )
     .expect("requests per cell fit u32");
     lat.sort_unstable();
-    let pct = |p: f64| -> f64 {
+    let pct = |per_mille: usize| -> f64 {
         if lat.is_empty() {
             return 0.0;
         }
-        let idx = (f64::from(total - 1) * p).round() as usize;
+        let idx = (lat.len() - 1)
+            .saturating_mul(per_mille)
+            .saturating_add(500)
+            / 1000;
         Duration::from_nanos(lat[idx]).as_secs_f64() * 1e6
     };
     Cell {
         threads,
         ops_s: f64::from(total) / elapsed.as_secs_f64(),
-        p50_us: pct(0.50),
-        p99_us: pct(0.99),
+        p50_us: pct(500),
+        p99_us: pct(990),
         ok: if statuses.is_empty() { total } else { ok },
         total,
         statuses,

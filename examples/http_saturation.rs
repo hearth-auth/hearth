@@ -445,12 +445,11 @@ fn target_is_loopback(authority: &str) -> bool {
     }
 }
 
-fn percentile(sorted: &[u64], p: f64) -> u64 {
+fn percentile(sorted: &[u64], per_mille: usize) -> u64 {
     if sorted.is_empty() {
         return 0;
     }
-    let last = u32::try_from(sorted.len() - 1).expect("samples per rung fit u32");
-    let rank = (p / 100.0 * f64::from(last)).round() as usize;
+    let rank = ((sorted.len() - 1) * per_mille + 500) / 1000;
     sorted[rank.min(sorted.len() - 1)]
 }
 
@@ -1137,9 +1136,9 @@ fn run_rung(
         transport_errors,
         error_rate,
         max_backlog: backlog.max_seen.load(Ordering::Relaxed),
-        p50_ms: Duration::from_micros(percentile(&lat, 50.0)).as_secs_f64() * 1e3,
-        p99_ms: Duration::from_micros(percentile(&lat, 99.0)).as_secs_f64() * 1e3,
-        p999_ms: Duration::from_micros(percentile(&lat, 99.9)).as_secs_f64() * 1e3,
+        p50_ms: Duration::from_micros(percentile(&lat, 500)).as_secs_f64() * 1e3,
+        p99_ms: Duration::from_micros(percentile(&lat, 990)).as_secs_f64() * 1e3,
+        p999_ms: Duration::from_micros(percentile(&lat, 999)).as_secs_f64() * 1e3,
         attribution,
     }
 }
@@ -1403,11 +1402,11 @@ mod tests {
     #[test]
     fn percentile_basic() {
         let v: Vec<u64> = (1..=100).collect();
-        assert_eq!(percentile(&v, 50.0), 51);
-        assert_eq!(percentile(&v, 99.0), 99);
-        assert_eq!(percentile(&v, 100.0), 100);
-        assert_eq!(percentile(&v, 0.0), 1);
-        assert_eq!(percentile(&[], 50.0), 0);
+        assert_eq!(percentile(&v, 500), 51);
+        assert_eq!(percentile(&v, 990), 99);
+        assert_eq!(percentile(&v, 1000), 100);
+        assert_eq!(percentile(&v, 0), 1);
+        assert_eq!(percentile(&[], 500), 0);
     }
 
     #[test]

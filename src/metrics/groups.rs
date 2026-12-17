@@ -1,6 +1,6 @@
 use prometheus::{
-    Counter, CounterVec, Gauge, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntGauge,
-    IntGaugeVec, Opts, Registry,
+    Counter, CounterVec, Gauge, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounter,
+    IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry,
 };
 
 use super::{
@@ -34,7 +34,7 @@ pub(super) struct StorageReadMetrics {
     pub(super) get_duration_seconds: HistogramVec,
     pub(super) get_ssts_probed: Histogram,
     pub(super) hot_tier_evictions_total: Counter,
-    pub(super) hot_tier_promotions_total: Counter,
+    pub(super) hot_tier_promotions_total: IntCounter,
     pub(super) hot_tier_evictions_by_realm_total: CounterVec,
     pub(super) hot_tier_promotions_by_realm_total: CounterVec,
     pub(super) hot_tier_stale_fills_discarded_total: Counter,
@@ -83,7 +83,7 @@ pub(super) struct WriteAdmissionMetrics {
 pub(super) struct ClusterMetrics {
     pub(super) control_epoch_bump_failures_total: Counter,
     pub(super) control_epoch_bumps_owed: IntGauge,
-    pub(super) cluster_forwarded_writes_total: CounterVec,
+    pub(super) cluster_forwarded_writes_total: IntCounterVec,
 }
 
 pub(super) fn request_metrics(registry: &Registry) -> RequestMetrics {
@@ -309,7 +309,7 @@ pub(super) fn storage_read_metrics(registry: &Registry) -> StorageReadMetrics {
         .register(Box::new(storage_hot_tier_evictions_total.clone()))
         .expect("metric registration succeeds on a fresh registry");
 
-    let storage_hot_tier_promotions_total = Counter::new(
+    let storage_hot_tier_promotions_total = IntCounter::new(
         "hearth_storage_hot_tier_promotions_total",
         "Total hot-tier promotions admitted (write lock taken and entry inserted)",
     )
@@ -712,7 +712,7 @@ pub(super) fn cluster_metrics(registry: &Registry) -> ClusterMetrics {
         .register(Box::new(control_epoch_bumps_owed.clone()))
         .expect("metric registration succeeds on a fresh registry");
 
-    let cluster_forwarded_writes_total = CounterVec::new(
+    let cluster_forwarded_writes_total = IntCounterVec::new(
         Opts::new(
             "hearth_cluster_forwarded_writes_total",
             "Writes a cluster follower forwarded to the Raft leader, by outcome",

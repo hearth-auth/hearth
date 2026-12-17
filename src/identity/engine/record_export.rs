@@ -436,7 +436,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
             .key_encryption_key
             .as_ref()
             .map(crate::storage::kek::StorageKek::as_bytes);
-        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+        let now_secs = self.clock.now().as_unix_secs();
         let mut out = Vec::new();
         for entry in entries {
             let Some(deadline_secs) = keys::parse_retiring_key_deadline(&entry.key) else {
@@ -464,7 +464,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
         key: &RetiringSigningKeyExport,
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+        let now_secs = self.clock.now().as_unix_secs();
         if key.deadline_secs <= now_secs {
             return Ok(ImportOutcome::Skipped);
         }

@@ -310,7 +310,7 @@ impl EmbeddedIdentityEngine {
                 "RS256 ID-token key could not be loaded; omitted from the JWKS"
             ),
         }
-        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+        let now_secs = self.clock.now().as_unix_secs();
         for entry in self
             .get_or_load_realm_id_token_rsa_retiring_keys(realm_id)
             .iter()
@@ -337,7 +337,7 @@ impl EmbeddedIdentityEngine {
                 return Ok(claims);
             }
         }
-        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+        let now_secs = self.clock.now().as_unix_secs();
         for entry in self
             .get_or_load_realm_id_token_rsa_retiring_keys(realm_id)
             .iter()
@@ -415,7 +415,7 @@ impl EmbeddedIdentityEngine {
         if exists {
             if let Ok(Some(current)) = self.load_realm_id_token_rsa_key(realm_id) {
                 if current.key_id() != archived.key_id() {
-                    let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+                    let now_secs = self.clock.now().as_unix_secs();
                     puts.extend(Self::retired_record_puts(
                         realm_id,
                         KeyFamily::IdTokenRs256,
@@ -447,7 +447,7 @@ impl EmbeddedIdentityEngine {
             .storage
             .scan(&sys_realm, &prefix, &end)
             .map_err(Self::storage_err)?;
-        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+        let now_secs = self.clock.now().as_unix_secs();
         let mut out = Vec::new();
         for entry in entries {
             let Some(deadline_secs) = keys::parse_id_token_rsa_retiring_deadline(&entry.key) else {
@@ -478,7 +478,7 @@ impl EmbeddedIdentityEngine {
         key: &RetiringSigningKeyExport,
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
-        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+        let now_secs = self.clock.now().as_unix_secs();
         if key.deadline_secs <= now_secs {
             return Ok(ImportOutcome::Skipped);
         }

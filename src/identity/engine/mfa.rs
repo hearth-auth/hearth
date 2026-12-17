@@ -350,7 +350,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         self.claim_mfa_guess(realm_id, user_id)?;
 
         let secret = TotpSecret::from_base32(&state.secret_base32)?;
-        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+        let now_secs = self.clock.now().as_unix_secs();
         let matched_step = totp::validate_totp(secret.as_bytes(), code, now_secs, None)
             .map(|step| {
                 self.claim_totp_step(realm_id, user_id, step)
@@ -420,7 +420,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         self.claim_mfa_guess(realm_id, user_id)?;
 
         let secret = TotpSecret::from_base32(&state.secret_base32)?;
-        let now_secs = (self.clock.now().as_micros() / 1_000_000) as u64;
+        let now_secs = self.clock.now().as_unix_secs();
         let matched_step =
             totp::validate_totp(secret.as_bytes(), code, now_secs, state.last_used_step)
                 .map(|step| {

@@ -210,7 +210,7 @@ fn format_kib_human(kib: u32) -> String {
     if kib >= 1024 {
         let mib = f64::from(kib) / 1024.0;
         if (mib.fract()).abs() < f64::EPSILON {
-            format!("{} MiB ({kib} KiB)", mib as u32)
+            format!("{} MiB ({kib} KiB)", kib / 1024)
         } else {
             format!("{mib:.1} MiB ({kib} KiB)")
         }

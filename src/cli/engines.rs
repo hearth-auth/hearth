@@ -62,7 +62,8 @@ pub(crate) fn token_config_from(config: &Config) -> TokenConfig {
     }
     if let Some(ttl) = &config.token.signing_key_rotation_grace_period {
         if let Ok(micros) = hearth::config::parse_duration_to_micros(ttl) {
-            tc.signing_key_rotation_grace_period_secs = micros.max(0) as u64 / 1_000_000;
+            tc.signing_key_rotation_grace_period_secs =
+                u64::try_from(micros).unwrap_or(0) / 1_000_000;
         }
     }
     if let Some(max) = config.token.claims_cache_max {

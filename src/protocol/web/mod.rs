@@ -477,7 +477,7 @@ pub(super) fn format_ts_relative(
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let mo_idx = (mo as usize).saturating_sub(1).min(11);
+    let mo_idx = usize::try_from(mo).unwrap_or(1).saturating_sub(1).min(11);
     format!("{} {d}", MONTHS[mo_idx])
 }
 
