@@ -863,7 +863,7 @@ fn render_totp_step(
         render_ctx.logo_url.clone(),
     );
     tmpl.show_totp = true;
-    tmpl.email = email.to_owned();
+    email.clone_into(&mut tmpl.email);
     tmpl.realm_theme_url.clone_from(&render_ctx.realm_theme);
     tmpl.inline_theme_css
         .clone_from(&render_ctx.inline_theme_css);

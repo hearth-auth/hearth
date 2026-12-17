@@ -1167,7 +1167,7 @@ impl EmbeddedAuditEngine {
             if chunk.len() < chunk_size {
                 return Ok(());
             }
-            start = last.key.clone();
+            start.clone_from(&last.key);
             start.push(0);
             chunk_size = (chunk_size * 2).min(INDEX_CHUNK_MAX);
         }

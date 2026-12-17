@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -155,7 +156,7 @@ impl Rig {
             urlencode(password)
         );
         if let Some(token) = captcha_token {
-            body.push_str(&format!("&captcha_token={}", urlencode(token)));
+            let _ = write!(body, "&captcha_token={}", urlencode(token));
         }
         let response = self
             .web

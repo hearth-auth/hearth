@@ -55,7 +55,7 @@ impl From<&UserPermissionGrant> for PermissionGrantDto {
     fn from(g: &UserPermissionGrant) -> Self {
         let (scope_type, org_id) = match &g.scope {
             Scope::Org { org_id } => ("org", Some(org_id.as_uuid().to_string())),
-            _ => ("realm", None),
+            Scope::Realm => ("realm", None),
         };
         Self {
             permission: g.permission.as_str().to_string(),
@@ -100,7 +100,7 @@ fn audit_permission_change(
 ) {
     let scope = match scope {
         Scope::Org { org_id } => format!("org:{}", org_id.as_uuid()),
-        _ => "realm".to_string(),
+        Scope::Realm => "realm".to_string(),
     };
     if let Err(e) = state.audit.append(&CreateAuditEvent {
         realm_id: auth.realm_id.clone(),

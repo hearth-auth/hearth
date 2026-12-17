@@ -170,7 +170,7 @@ async fn resource_aud_preserved_through_refresh() {
     );
     let aud_list = match &access_claims.aud {
         Audience::Multi(list) => list.clone(),
-        _ => unreachable!(),
+        Audience::Single(_) => unreachable!(),
     };
     assert_eq!(aud_list[0], "hearth");
     assert_eq!(aud_list[1], "https://api.example.com");
@@ -189,7 +189,7 @@ async fn resource_aud_preserved_through_refresh() {
     );
     let refreshed_list = match &refreshed_claims.aud {
         Audience::Multi(list) => list.clone(),
-        _ => unreachable!(),
+        Audience::Single(_) => unreachable!(),
     };
     assert_eq!(refreshed_list[0], "hearth");
     assert_eq!(refreshed_list[1], "https://api.example.com");

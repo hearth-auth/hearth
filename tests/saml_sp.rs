@@ -197,7 +197,7 @@ async fn sp_rejects_audience_mismatch() {
                 )
             ));
         }
-        _ => panic!("expected rejection"),
+        SamlSpOutcome::Accepted { .. } => panic!("expected rejection"),
     }
 }
 

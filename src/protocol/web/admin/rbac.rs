@@ -904,10 +904,10 @@ pub async fn admin_role_create_submit(
         Err(msg) => {
             let mut tpl = RoleNewTemplate::blank(realm_name, &session, &state);
             tpl.error = Some(msg);
-            tpl.form_name = form.name.clone();
-            tpl.form_description = form.description.clone();
-            tpl.form_scope_kind = form.scope_kind.clone();
-            tpl.form_permissions = form.permissions.clone();
+            tpl.form_name.clone_from(&form.name);
+            tpl.form_description.clone_from(&form.description);
+            tpl.form_scope_kind.clone_from(&form.scope_kind);
+            tpl.form_permissions.clone_from(&form.permissions);
             return render(&tpl);
         }
     };
@@ -934,19 +934,19 @@ pub async fn admin_role_create_submit(
         Err(crate::rbac::RbacError::DuplicateRoleName) => {
             let mut tpl = RoleNewTemplate::blank(realm_name, &session, &state);
             tpl.error = Some("A role with that name already exists in this realm.".to_string());
-            tpl.form_name = form.name.clone();
-            tpl.form_description = form.description.clone();
-            tpl.form_scope_kind = form.scope_kind.clone();
-            tpl.form_permissions = form.permissions.clone();
+            tpl.form_name.clone_from(&form.name);
+            tpl.form_description.clone_from(&form.description);
+            tpl.form_scope_kind.clone_from(&form.scope_kind);
+            tpl.form_permissions.clone_from(&form.permissions);
             render(&tpl)
         }
         Err(crate::rbac::RbacError::InvalidRoleName { reason }) => {
             let mut tpl = RoleNewTemplate::blank(realm_name, &session, &state);
             tpl.error = Some(reason);
-            tpl.form_name = form.name.clone();
-            tpl.form_description = form.description.clone();
-            tpl.form_scope_kind = form.scope_kind.clone();
-            tpl.form_permissions = form.permissions.clone();
+            tpl.form_name.clone_from(&form.name);
+            tpl.form_description.clone_from(&form.description);
+            tpl.form_scope_kind.clone_from(&form.scope_kind);
+            tpl.form_permissions.clone_from(&form.permissions);
             render(&tpl)
         }
         Err(e) => {
@@ -1149,10 +1149,10 @@ pub async fn admin_role_edit_submit(
                 Ok(Some(role)) => {
                     let mut tpl = RoleEditTemplate::from_role(role, realm_name, &session, &state);
                     tpl.error = Some(msg);
-                    tpl.form_name = form.name.clone();
-                    tpl.form_description = form.description.clone();
-                    tpl.form_scope_kind = form.scope_kind.clone();
-                    tpl.form_permissions = form.permissions.clone();
+                    tpl.form_name.clone_from(&form.name);
+                    tpl.form_description.clone_from(&form.description);
+                    tpl.form_scope_kind.clone_from(&form.scope_kind);
+                    tpl.form_permissions.clone_from(&form.permissions);
                     render(&tpl)
                 }
                 _ => super::handlers_common::server_error(),
@@ -1201,10 +1201,10 @@ pub async fn admin_role_edit_submit(
                 Ok(Some(role)) => {
                     let mut tpl = RoleEditTemplate::from_role(role, realm_name, &session, &state);
                     tpl.error = Some(message);
-                    tpl.form_name = form.name.clone();
-                    tpl.form_description = form.description.clone();
-                    tpl.form_scope_kind = form.scope_kind.clone();
-                    tpl.form_permissions = form.permissions.clone();
+                    tpl.form_name.clone_from(&form.name);
+                    tpl.form_description.clone_from(&form.description);
+                    tpl.form_scope_kind.clone_from(&form.scope_kind);
+                    tpl.form_permissions.clone_from(&form.permissions);
                     render(&tpl)
                 }
                 _ => super::handlers_common::server_error(),

@@ -107,7 +107,7 @@ pub(crate) async fn admin_cluster_status(
         ServerState::Follower => "follower",
         ServerState::Candidate => "candidate",
         ServerState::Learner => "learner",
-        _ => "unknown",
+        ServerState::Shutdown => "unknown",
     };
 
     let last_applied_index = metrics.last_applied.as_ref().map(|l| l.index);

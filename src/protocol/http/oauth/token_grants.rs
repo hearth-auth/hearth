@@ -685,7 +685,7 @@ async fn client_credentials_grant(ctx: GrantContext<'_>, body: HttpTokenRequest)
         return Err(invalid_client_response());
     };
     request.resource.clone_from(&body.resource);
-    request.dpop_jkt = dpop_jkt.clone();
+    request.dpop_jkt.clone_from(&dpop_jkt);
     request.client_assertion_type = body.client_assertion_type;
     request.client_assertion = body.client_assertion.as_deref().map(str::to_string);
 
@@ -752,7 +752,7 @@ async fn realm_client_credentials_grant(
         return Err(invalid_client_response());
     };
     request.resource.clone_from(&body.resource);
-    request.dpop_jkt = dpop_jkt.clone();
+    request.dpop_jkt.clone_from(&dpop_jkt);
     request.client_assertion_type = body.client_assertion_type;
     request.client_assertion = body.client_assertion.as_deref().map(str::to_string);
     Ok(

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use super::authn_request::{format_xsd_datetime, parse_xsd_datetime};
 use super::xml::{
@@ -64,15 +65,17 @@ pub struct ResponseBuilder<'a> {
 pub fn build_response_xml(b: &ResponseBuilder<'_>) -> String {
     let mut attrs_xml = String::new();
     for (name, values) in b.attributes {
-        attrs_xml.push_str(&format!(
+        let _ = write!(
+            attrs_xml,
             r#"<saml:Attribute Name="{n}">"#,
             n = escape_attr(name)
-        ));
+        );
         for v in values {
-            attrs_xml.push_str(&format!(
+            let _ = write!(
+                attrs_xml,
                 r"<saml:AttributeValue>{v}</saml:AttributeValue>",
                 v = escape_text(v)
-            ));
+            );
         }
         attrs_xml.push_str("</saml:Attribute>");
     }
@@ -516,7 +519,6 @@ pub fn extract_and_validate_assertion(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fmt::Write as _;
 
     fn sample_builder() -> ResponseBuilder<'static> {
         static AUD: &str = "https://sp.example";
