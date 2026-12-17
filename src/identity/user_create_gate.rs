@@ -76,14 +76,13 @@ impl UserCreateGate {
 
     pub async fn admit(&self) -> Result<UserCreatePermit, UserCreateGateError> {
         let wait_start = Instant::now();
-        let permit = match tokio::time::timeout(
+        let Ok(Ok(permit)) = tokio::time::timeout(
             self.max_queue_wait,
             Arc::clone(&self.semaphore).acquire_owned(),
         )
         .await
-        {
-            Ok(Ok(permit)) => permit,
-            Ok(Err(_)) | Err(_) => return Err(self.shed()),
+        else {
+            return Err(self.shed());
         };
         let metrics = crate::metrics::metrics();
         metrics

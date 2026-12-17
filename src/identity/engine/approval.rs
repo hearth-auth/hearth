@@ -162,14 +162,13 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(super) fn notify_approval_webhook(&self, realm_id: &RealmId, request: &ApprovalRequest) {
-        let cfg = match self
+        let Some(cfg) = self
             .get_realm(realm_id)
             .ok()
             .flatten()
             .and_then(|r| r.config().approval_webhook.clone())
-        {
-            Some(c) => c,
-            None => return,
+        else {
+            return;
         };
 
         let delivery_id = format!("approval:{}", request.request_id);

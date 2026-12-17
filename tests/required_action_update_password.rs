@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -163,7 +164,7 @@ fn create_user_with_session(rig: &Rig, email: &str) -> String {
                 display_name: "Test User".to_string(),
                 first_name: "Test".to_string(),
                 last_name: "User".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -579,7 +580,7 @@ async fn post_expired_ra_token_redirects_to_root() {
                 display_name: "Expired User".to_string(),
                 first_name: "E".to_string(),
                 last_name: "U".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

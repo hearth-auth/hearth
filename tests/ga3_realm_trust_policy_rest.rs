@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -32,7 +33,7 @@ fn system_admin(h: &common::TestHarness) -> (hearth::core::UserId, String) {
             display_name: "Sys".into(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create system admin");
     let role = h

@@ -201,7 +201,7 @@ fn fixture() -> Fixture {
                 display_name: "Race".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("user")

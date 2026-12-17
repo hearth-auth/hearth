@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::{Arc, Mutex};
 
@@ -397,7 +398,7 @@ async fn user_email_otp_enabled_starts_false_and_set_on_enrollment() {
                 display_name: "Grace".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

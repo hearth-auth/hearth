@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::core::RealmId;
 use hearth::identity::{
@@ -30,7 +31,7 @@ fn make_subject_token_with_perms(
                 display_name: "Subject".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create subject user");

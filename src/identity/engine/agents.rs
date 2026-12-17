@@ -826,9 +826,8 @@ impl AgentEngine for EmbeddedIdentityEngine {
         use sha2::{Digest, Sha256};
         use subtle::ConstantTimeEq;
 
-        let raw = match hex::decode(plaintext_key_hex) {
-            Ok(b) => b,
-            Err(_) => return Ok(false),
+        let Ok(raw) = hex::decode(plaintext_key_hex) else {
+            return Ok(false);
         };
         let candidate_hash = hex::encode(Sha256::digest(&raw));
 

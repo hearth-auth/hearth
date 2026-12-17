@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -31,7 +32,7 @@ async fn ctx() -> Ctx {
                 display_name: "A".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("user");

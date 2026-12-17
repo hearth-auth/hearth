@@ -1,5 +1,6 @@
 use hearth_test_support::common;
 use hearth_test_support::poll;
+use std::collections::BTreeMap;
 
 use hearth::config::{AuthConfig, RealmAuthYaml, RealmYamlConfig};
 use hearth::identity::{CreateRealmRequest, MfaSetting, RealmConfig};
@@ -352,7 +353,7 @@ fn org(
                     mfa_required: mfa_required.into(),
                     ..Default::default()
                 }),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("org")
@@ -451,7 +452,7 @@ async fn a_scim_created_org_does_not_require_mfa() {
                 slug: "scim".to_string(),
                 description: None,
                 config: None,
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("scim org");

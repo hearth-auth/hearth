@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -30,7 +31,7 @@ fn issue_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
                 display_name: "Admin".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin user");
@@ -80,7 +81,7 @@ async fn list_sessions_returns_user_sessions() {
                 display_name: "Alice".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -131,7 +132,7 @@ async fn list_sessions_empty_for_user_with_no_sessions() {
                 display_name: "Bob".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -197,7 +198,7 @@ async fn revoke_session_returns_204() {
                 display_name: "Carol".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -242,7 +243,7 @@ async fn revoke_session_actually_invalidates_session() {
                 display_name: "Dave".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

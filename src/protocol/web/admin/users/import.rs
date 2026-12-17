@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::{Arc, CreateUserRequest, ImportSummary, UpdateUserRequest, WebState};
 
 pub(super) struct UserImportUpload {
@@ -95,9 +97,8 @@ pub(super) async fn process_csv_import(
     };
 
     let mut lines = text.lines();
-    let header_line = match lines.next() {
-        Some(l) => l,
-        None => return summary,
+    let Some(header_line) = lines.next() else {
+        return summary;
     };
 
     let columns = match csv_import_columns(header_line, col_email, col_name, col_role) {
@@ -212,7 +213,7 @@ async fn import_csv_row(
             },
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         };
         match state.identity.create_user(realm_id, &req).await {
             Ok(user) => {

@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -29,7 +30,7 @@ async fn admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
                 display_name: "Admin".into(),
                 first_name: "Admin".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin");

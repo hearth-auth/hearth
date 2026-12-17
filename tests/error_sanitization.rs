@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -99,7 +100,7 @@ async fn make_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
                 display_name: "Admin".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin user");
@@ -145,7 +146,7 @@ async fn sv_list_deltas_disabled_realm_error_is_sanitized() {
                 display_name: "SV".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -116,7 +117,7 @@ impl Rig {
                     display_name: "Abuse Rig".to_string(),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user");

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -327,7 +327,7 @@ impl KeycloakImporter {
             last_name,
             status,
             credential,
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
             restored: None,
         };
 

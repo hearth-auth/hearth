@@ -92,9 +92,8 @@ pub async fn enroll_email_otp_page(
         return handlers_common::server_error();
     };
     let user_id = UserId::new(user_uuid);
-    let user = match state.identity.get_user(&realm, &user_id) {
-        Ok(Some(user)) => user,
-        _ => return handlers_common::server_error(),
+    let Ok(Some(user)) = state.identity.get_user(&realm, &user_id) else {
+        return handlers_common::server_error();
     };
     if user.email_otp_enabled() {
         let secure = state.is_secure_request(&headers);

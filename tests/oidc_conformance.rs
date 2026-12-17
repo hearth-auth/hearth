@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use hearth::core::RealmId;
@@ -37,7 +38,7 @@ async fn setup_oidc_env() -> (
                 display_name: "Alice Smith".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

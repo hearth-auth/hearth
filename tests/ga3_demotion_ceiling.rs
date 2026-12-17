@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -55,7 +56,7 @@ impl Fixture {
                     display_name: label.into(),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user")
@@ -441,7 +442,7 @@ async fn org_scoped_admin_permission_counts_for_the_ceiling() {
                     slug: format!("acme-{}", uuid::Uuid::new_v4().simple()),
                     description: None,
                     config: None,
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create org")

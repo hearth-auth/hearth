@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -69,7 +70,7 @@ fn sha256_hex(input: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(input.as_bytes());
     let digest = hasher.finalize();
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    hex::encode(digest)
 }
 
 fn setup_realm_with_scim_token(rig: &Rig, name: &str, token: &str) -> RealmId {
@@ -119,7 +120,7 @@ fn provision_admin_in_realm(rig: &Rig, realm_id: &RealmId, name: &str) -> String
                 display_name: "Admin".to_string(),
                 first_name: "Admin".to_string(),
                 last_name: "User".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin user");

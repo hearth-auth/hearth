@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -272,7 +272,7 @@ impl Auth0Importer {
             last_name,
             status,
             credential,
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
             restored: None,
         };
 

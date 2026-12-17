@@ -1,4 +1,6 @@
+use hearth::rbac::RoleScopeKind;
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -55,7 +57,7 @@ impl Fixture {
                     display_name: label.into(),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user")
@@ -133,7 +135,7 @@ impl Fixture {
                         .map(|p| Permission::new(*p).expect("perm"))
                         .collect(),
                     parent_roles: vec![],
-                    scope_kind: Default::default(),
+                    scope_kind: RoleScopeKind::default(),
                 },
             )
             .expect("create role")
@@ -165,7 +167,7 @@ impl Fixture {
                     slug: format!("{name}-{}", uuid::Uuid::new_v4().simple()),
                     description: None,
                     config: None,
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create org")

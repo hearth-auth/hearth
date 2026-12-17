@@ -18,7 +18,7 @@ const GROUPS: u32 = 1_005;
 fn sha256_hex(s: &str) -> String {
     let mut h = Sha256::new();
     h.update(s.as_bytes());
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hex::encode(h.finalize())
 }
 
 fn build_app(h: &common::TestHarness) -> axum::Router {

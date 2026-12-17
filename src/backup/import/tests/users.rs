@@ -187,7 +187,7 @@ fn a_repeated_email_in_the_archive_is_skipped_and_reported() {
     let mut repeat: serde_json::Value = serde_json::from_str(&numbered_user_line(9)).expect("json");
     repeat["email"] = serde_json::json!("user00002@example.com");
     lines.insert(3, repeat.to_string());
-    let users: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let users: String = lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
 
     let (report, realm, _) = restore_users(&rig, &users, RestoreMode::Skip);
 
@@ -220,7 +220,7 @@ fn a_repeated_email_in_the_archive_is_overwritten_in_overwrite_mode() {
         repeat["email"] = serde_json::json!("user00002@example.com");
         lines.push(repeat.to_string());
     }
-    let users: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let users: String = lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
 
     let (report, realm, _) = restore_users(&rig, &users, RestoreMode::Overwrite);
 
@@ -257,7 +257,7 @@ fn an_invalid_user_line_is_counted_and_the_rest_of_its_batch_restored() {
         serde_json::from_str(&numbered_user_line(7)).expect("json");
     invalid["email"] = serde_json::json!("not-an-email");
     lines.insert(2, invalid.to_string());
-    let users: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let users: String = lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
 
     let (report, realm, _) = restore_users(&rig, &users, RestoreMode::Skip);
 

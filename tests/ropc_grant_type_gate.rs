@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -63,7 +64,7 @@ async fn fixture(h: &common::TestHarness, label: &str, grant_types: &[&str]) -> 
                 display_name: "ROPC Test".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::core::RealmId;
 use hearth::identity::{CreateRealmRequest, CreateUserRequest, RegistrationPolicy, User};
@@ -41,7 +42,7 @@ fn create_user_with_email(harness: &common::TestHarness, realm: &RealmId, email:
                 display_name: "Magic Link Test User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user")

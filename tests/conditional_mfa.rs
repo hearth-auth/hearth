@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::core::RealmId;
 use hearth::identity::{
@@ -27,7 +28,7 @@ fn create_user(harness: &common::TestHarness, realm: &RealmId) -> hearth::identi
                 display_name: "Test User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user")

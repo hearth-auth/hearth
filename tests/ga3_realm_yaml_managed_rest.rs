@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -72,7 +73,7 @@ fn tenant_realm_with_config(h: &common::TestHarness) -> (RealmId, String) {
                 display_name: "Admin".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin");
@@ -91,7 +92,7 @@ fn system_admin_token(h: &common::TestHarness) -> String {
             display_name: "Sys".into(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create system admin");
     assign_realm_admin(h, &sys, &user);
@@ -284,7 +285,7 @@ fn realm_with_yaml_rbac(h: &common::TestHarness) -> (RealmId, String, Role, Grou
                 display_name: "Holder".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create holder");

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -127,7 +128,7 @@ fn gate_session_lookup() {
                 display_name: "Gate Session".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -175,7 +176,7 @@ fn gate_user_lookup_by_id() {
                 display_name: "Gate User ID".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -211,7 +212,7 @@ fn gate_user_lookup_by_email() {
                 display_name: "Gate User Email".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -282,7 +283,7 @@ fn bench_session_lookup(c: &mut Criterion) {
                 display_name: "Bench Gate Session".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -310,7 +311,7 @@ fn bench_user_lookup_by_id(c: &mut Criterion) {
                 display_name: "Bench Gate User ID".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -334,7 +335,7 @@ fn bench_user_lookup_by_email(c: &mut Criterion) {
                 display_name: "Bench Gate User Email".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

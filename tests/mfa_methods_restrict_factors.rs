@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, IdentityError, Realm, RealmConfig, User,
@@ -26,7 +27,7 @@ async fn realm_with_methods(methods: Option<Vec<&str>>) -> (common::TestHarness,
                 display_name: "Factor User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

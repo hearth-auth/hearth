@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -38,7 +39,7 @@ fn issue_admin_token(h: &common::TestHarness, realm: &RealmId, role_name: &str) 
                 display_name: "Admin".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

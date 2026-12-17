@@ -153,7 +153,7 @@ fn a_revocation_racing_a_session_cache_fill_is_not_undone() {
                 display_name: "Fill".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("user");

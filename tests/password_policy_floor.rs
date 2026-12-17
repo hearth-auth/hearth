@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::core::RealmId;
 use hearth::identity::{
@@ -36,7 +37,7 @@ async fn empty_password_rejected_without_policy() {
                 display_name: "Test User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -76,7 +77,7 @@ async fn short_password_rejected_without_policy() {
                 display_name: "Test User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -116,7 +117,7 @@ async fn twelve_char_password_accepted_without_policy() {
                 display_name: "Test User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -157,7 +158,7 @@ async fn policy_min_length_below_floor_still_enforces_floor() {
                 display_name: "Test User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -212,7 +213,7 @@ async fn policy_min_length_above_floor_is_respected() {
                 display_name: "Test User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -289,7 +290,7 @@ async fn system_realm_session_succeeds_without_mfa_when_not_configured() {
             display_name: "Admin".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create admin user in system realm");
 
@@ -333,7 +334,7 @@ async fn realm_session_requires_mfa_when_explicitly_configured() {
                 display_name: "User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

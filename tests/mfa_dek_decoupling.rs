@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::{CreateRealmRequest, CreateUserRequest};
@@ -44,7 +45,7 @@ async fn totp_verify_survives_signing_key_rotation() {
                 display_name: "DEK Test User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -100,7 +101,7 @@ async fn recovery_code_survives_signing_key_rotation() {
                 display_name: "RC DEK User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -149,7 +150,7 @@ async fn totp_survives_multiple_signing_key_rotations() {
                 display_name: "Multi Rotation User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();

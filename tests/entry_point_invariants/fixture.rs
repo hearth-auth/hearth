@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -237,7 +238,7 @@ pub async fn fixture() -> Fx {
                 slug: ORG_SLUG.to_string(),
                 description: None,
                 config: None,
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create organization")
@@ -323,7 +324,7 @@ pub fn create_user(h: &common::TestHarness, realm: &RealmId, email: &str) -> Use
                 display_name: "Invariant User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

@@ -27,9 +27,8 @@ pub(super) fn build_metadata_pills(
     use crate::audit::AuditAction as A;
     const LIMIT: usize = 3;
 
-    let obj = match metadata.and_then(|v| v.as_object()) {
-        Some(o) => o,
-        None => return (Vec::new(), 0),
+    let Some(obj) = metadata.and_then(|v| v.as_object()) else {
+        return (Vec::new(), 0);
     };
 
     let priority: &[&str] = match action {

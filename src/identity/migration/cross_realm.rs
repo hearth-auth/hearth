@@ -210,9 +210,8 @@ fn check_destination_conflicts(
             continue;
         }
 
-        let user = match engine.get_user(src_realm_id, user_id) {
-            Ok(Some(u)) => u,
-            _ => continue,
+        let Ok(Some(user)) = engine.get_user(src_realm_id, user_id) else {
+            continue;
         };
         let email_key = keys::encode_user_email(user.email());
         if storage
@@ -479,9 +478,9 @@ fn migrate_org_memberships(
         };
 
         for membership in &page.items {
-            let src_org = match engine.get_organization(src_realm_id, membership.org_id()) {
-                Ok(Some(o)) => o,
-                _ => continue,
+            let Ok(Some(src_org)) = engine.get_organization(src_realm_id, membership.org_id())
+            else {
+                continue;
             };
 
             let dst_org = match engine.get_organization_by_slug(dst_realm_id, src_org.slug()) {

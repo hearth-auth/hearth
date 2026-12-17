@@ -124,15 +124,12 @@ async fn create_approval_request(
         return e.into_response();
     }
 
-    let agent_id = match body.agent_id.parse::<AgentId>() {
-        Ok(a) => a,
-        Err(_) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(serde_json::json!({"error": "invalid agent_id"})),
-            )
-                .into_response()
-        }
+    let Ok(agent_id) = body.agent_id.parse::<AgentId>() else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({"error": "invalid agent_id"})),
+        )
+            .into_response();
     };
 
     let input = CreateApprovalRequestInput {

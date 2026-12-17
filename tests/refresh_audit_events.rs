@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::collections::HashSet;
 
@@ -34,7 +35,7 @@ async fn refresh_appends_one_token_refreshed_event_and_no_session_created() {
                 display_name: "Refresh Audit".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

@@ -692,9 +692,8 @@ pub async fn admin_group_edit_submit(
                 _ => format!("Unable to update group: {e}"),
             };
             tracing::warn!(error = %e, "update_group failed");
-            let group = match state.rbac.get_group(target.id(), &group_id) {
-                Ok(Some(g)) => g,
-                _ => return super::handlers_common::not_found("Group not found"),
+            let Ok(Some(group)) = state.rbac.get_group(target.id(), &group_id) else {
+                return super::handlers_common::not_found("Group not found");
             };
             render(&GroupEditTemplate {
                 group,
@@ -862,19 +861,16 @@ pub async fn admin_group_member_add(
         Err(_) => return super::handlers_common::not_found("Group not found"),
     };
     let realm_name = target.0.name().to_string();
-    let member_uuid = match form.member_id.parse::<uuid::Uuid>() {
-        Ok(u) => u,
-        Err(_) => {
-            return super::templates::redirect_with_flash(
-                &format!(
-                    "/ui/admin/realms/{realm_name}/groups/{}?tab=members",
-                    group_id.as_uuid()
-                ),
-                "Invalid member ID.",
-                "error",
-                secure,
-            );
-        }
+    let Ok(member_uuid) = form.member_id.parse::<uuid::Uuid>() else {
+        return super::templates::redirect_with_flash(
+            &format!(
+                "/ui/admin/realms/{realm_name}/groups/{}?tab=members",
+                group_id.as_uuid()
+            ),
+            "Invalid member ID.",
+            "error",
+            secure,
+        );
     };
     let member = match form.member_kind.as_str() {
         "group" => GroupMember::Group(GroupId::new(member_uuid)),
@@ -936,9 +932,8 @@ pub async fn admin_group_member_remove(
         Ok(u) => GroupId::new(u),
         Err(_) => return super::handlers_common::not_found("Group not found"),
     };
-    let member_uuid = match mid.parse::<uuid::Uuid>() {
-        Ok(u) => u,
-        Err(_) => return super::handlers_common::not_found("Member not found"),
+    let Ok(member_uuid) = mid.parse::<uuid::Uuid>() else {
+        return super::handlers_common::not_found("Member not found");
     };
     let member = match kind.as_str() {
         "group" => GroupMember::Group(GroupId::new(member_uuid)),

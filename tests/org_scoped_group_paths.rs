@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::identity::{
     CreateOrganizationRequest, CreateUserRequest, OrganizationConfig, SessionContext,
@@ -38,7 +39,7 @@ async fn org_context_token_emits_org_groups_paths() {
                 display_name: "Alice".into(),
                 first_name: "Alice".into(),
                 last_name: "Smith".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -203,7 +204,7 @@ async fn non_org_token_has_no_org_groups() {
                 display_name: "Bob".into(),
                 first_name: "Bob".into(),
                 last_name: "Jones".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

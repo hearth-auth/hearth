@@ -1,4 +1,6 @@
+use hearth::rbac::RoleScopeKind;
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::core::{OrganizationId, RealmId, UserId};
 use hearth::rbac::{
@@ -460,7 +462,7 @@ async fn archived_role_blocks_and_restore_allows_assignment() {
                 description: None,
                 permissions: perms(&["docs.read"]),
                 parent_roles: vec![],
-                scope_kind: Default::default(),
+                scope_kind: RoleScopeKind::default(),
             },
         )
         .expect("create role");
@@ -539,7 +541,7 @@ async fn delete_user_cascades_rbac_state() {
                 display_name: "Cascade User".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -554,7 +556,7 @@ async fn delete_user_cascades_rbac_state() {
                 description: None,
                 permissions: perms(&["docs.write"]),
                 parent_roles: vec![],
-                scope_kind: Default::default(),
+                scope_kind: RoleScopeKind::default(),
             },
         )
         .expect("role_a");
@@ -567,7 +569,7 @@ async fn delete_user_cascades_rbac_state() {
                 description: None,
                 permissions: perms(&["docs.read"]),
                 parent_roles: vec![],
-                scope_kind: Default::default(),
+                scope_kind: RoleScopeKind::default(),
             },
         )
         .expect("role_b");

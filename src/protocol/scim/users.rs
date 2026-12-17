@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use tracing::Instrument as _;
 
@@ -226,7 +227,7 @@ async fn create_user_admitted(
             display_name,
             first_name,
             last_name,
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         };
 
         let user = match state.identity.create_user(&auth.realm_id, &req).await {

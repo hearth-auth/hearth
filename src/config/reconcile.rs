@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use tracing::{error, info, trace, warn};
 use uuid::Uuid;
@@ -114,9 +114,8 @@ pub fn load_migration_records(storage: &dyn StorageEngine) -> Vec<MigrationHisto
     let sys = crate::identity::keys::system_realm_id();
     let prefix = config_migration_history_scan_prefix();
     let end = prefix_end(&prefix);
-    let entries = match storage.scan(&sys, &prefix, &end) {
-        Ok(e) => e,
-        Err(_) => return Vec::new(),
+    let Ok(entries) = storage.scan(&sys, &prefix, &end) else {
+        return Vec::new();
     };
     let mut records: Vec<MigrationHistoryRecord> = entries
         .iter()
@@ -319,7 +318,7 @@ fn create_seed_user(
             display_name: user_cfg.display_name.clone(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         },
     ) {
         Ok(u) => u,
@@ -1012,9 +1011,7 @@ fn apply_signing_key_rotation(
 }
 
 fn apply_org_changes(config: &Config, engine: &dyn IdentityEngine, realm_name: &str) {
-    let realm_yaml = if let Some(y) = config.realms.as_ref().and_then(|r| r.get(realm_name)) {
-        y
-    } else {
+    let Some(realm_yaml) = config.realms.as_ref().and_then(|r| r.get(realm_name)) else {
         trace!(
             realm = realm_name,
             "apply_diff: org change for realm not in config; skipping"
@@ -1048,18 +1045,14 @@ fn apply_app_changes(
     engine: &dyn IdentityEngine,
     realm_name: &str,
 ) -> Result<(), IdentityError> {
-    let realm_yaml = if let Some(y) = config.realms.as_ref().and_then(|r| r.get(realm_name)) {
-        y
-    } else {
+    let Some(realm_yaml) = config.realms.as_ref().and_then(|r| r.get(realm_name)) else {
         trace!(
             realm = realm_name,
             "apply_diff: app change for realm not in config; skipping"
         );
         return Ok(());
     };
-    let realm = if let Some(r) = engine.get_realm_by_name(realm_name)? {
-        r
-    } else {
+    let Some(realm) = engine.get_realm_by_name(realm_name)? else {
         trace!(
             realm = realm_name,
             "apply_diff: realm not yet in storage; reconcile_realms will handle"
@@ -1083,9 +1076,7 @@ fn apply_rbac_changes(
     rbac: &dyn RbacEngine,
     realm_name: &str,
 ) {
-    let realm_yaml = if let Some(y) = config.realms.as_ref().and_then(|r| r.get(realm_name)) {
-        y
-    } else {
+    let Some(realm_yaml) = config.realms.as_ref().and_then(|r| r.get(realm_name)) else {
         trace!(
             realm = realm_name,
             "apply_diff: RBAC change for realm not in config; skipping"

@@ -1,5 +1,6 @@
 #![allow(clippy::too_many_lines)]
 
+use std::collections::BTreeMap;
 use std::io::Write as IoWrite;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
@@ -145,7 +146,7 @@ impl Fixture {
                     display_name: format!("user {i}"),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )?;
             users.push(user.id().clone());

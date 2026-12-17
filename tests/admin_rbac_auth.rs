@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -37,7 +38,7 @@ async fn issue_token_for(
                 display_name: "T".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -204,7 +205,7 @@ async fn issue_sub_admin_token(
                 display_name: "SubAdmin".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -718,7 +719,7 @@ async fn realm_admin_allowed_add_group_member() {
                 display_name: "Member".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create member user");
@@ -764,7 +765,7 @@ async fn realm_admin_cannot_assign_role_exceeding_own_permissions() {
                 display_name: "Target".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create target user");
@@ -809,7 +810,7 @@ async fn full_admin_can_assign_any_role() {
                 display_name: "Target".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create target user");

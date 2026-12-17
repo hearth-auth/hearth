@@ -73,10 +73,7 @@ fn filter_svg_attrs(
     let mut new = quick_xml::events::BytesStart::new(qname.to_string());
 
     for attr_result in start.attributes() {
-        let attr = match attr_result {
-            Ok(a) => a,
-            Err(_) => continue,
-        };
+        let Ok(attr) = attr_result else { continue };
 
         let key_str = std::str::from_utf8(attr.key.as_ref()).unwrap_or("");
         let key_lower = key_str.to_ascii_lowercase();

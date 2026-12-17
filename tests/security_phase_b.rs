@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -473,7 +474,7 @@ async fn seed_login_user(state: &WebState) {
                 display_name: "CSRF Test".to_string(),
                 first_name: "CSRF".to_string(),
                 last_name: "Test".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .await
@@ -511,7 +512,7 @@ async fn seed_admin_login_user(state: &WebState) {
             display_name: "CSRF Admin".to_string(),
             first_name: "CSRF".to_string(),
             last_name: "Admin".to_string(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .await
         .expect("create admin user");

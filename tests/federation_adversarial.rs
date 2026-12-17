@@ -41,7 +41,7 @@ fn realm_named(h: &TestHarness, name: &str) -> RealmId {
     h.identity()
         .create_realm(&CreateRealmRequest {
             name: name.to_string(),
-            config: Default::default(),
+            config: None,
         })
         .expect("create realm")
         .id()
@@ -144,7 +144,7 @@ async fn confirm_link_ticket_cannot_be_replayed() {
                 display_name: "A".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -339,7 +339,7 @@ async fn link_external_identity_refuses_to_rehome_across_users() {
                 display_name: "A".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -352,7 +352,7 @@ async fn link_external_identity_refuses_to_rehome_across_users() {
                 display_name: "B".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();

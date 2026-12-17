@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -71,7 +72,7 @@ async fn make_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
                 display_name: "Backup Admin".into(),
                 first_name: "Backup".into(),
                 last_name: "Admin".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin user");
@@ -157,7 +158,7 @@ async fn backup_create_requires_admin_role() {
                 display_name: "Non Admin".into(),
                 first_name: "Non".into(),
                 last_name: "Admin".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -211,7 +212,7 @@ async fn backup_create_returns_archive() {
                 display_name: "Alice".into(),
                 first_name: "Alice".into(),
                 last_name: "Test".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -342,7 +343,7 @@ async fn make_realm_admin_token_no_export(h: &common::TestHarness, realm: &Realm
                 display_name: "Realm Admin".into(),
                 first_name: "Realm".into(),
                 last_name: "Admin".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create realm admin user");
@@ -720,7 +721,7 @@ async fn backup_restore_overwrite_refuses_over_a_live_realm() {
                 display_name: "Victim".into(),
                 first_name: "Victim".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -959,7 +960,7 @@ async fn backup_restore_refuses_an_archive_that_fails_verification() {
                 display_name: "Integrity".into(),
                 first_name: "In".into(),
                 last_name: "Tegrity".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

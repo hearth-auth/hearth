@@ -112,11 +112,11 @@ async fn verify_endpoint_client(
     body_client_id: Option<&str>,
     body_client_secret: Option<&str>,
 ) -> Result<ClientId, Response> {
-    let (raw_id, secret) =
-        match resolve_client_credentials(headers, body_client_id, body_client_secret)? {
-            (Some(id), secret) => (id, secret),
-            (None, _) => return Err(invalid_client_response()),
-        };
+    let (Some(raw_id), secret) =
+        resolve_client_credentials(headers, body_client_id, body_client_secret)?
+    else {
+        return Err(invalid_client_response());
+    };
 
     let client_uuid = raw_id.parse::<uuid::Uuid>().map_err(|_| {
         (
@@ -240,13 +240,13 @@ pub(super) async fn verify_introspection_client(
         .and_then(non_empty_credential);
 
     if assertion_type.is_none() && assertion.is_none() {
-        let (raw_id, secret) = match resolve_client_credentials(
+        let (Some(raw_id), secret) = resolve_client_credentials(
             headers,
             body.client_id.as_deref(),
             body.client_secret.as_deref(),
-        )? {
-            (Some(id), secret) => (id, secret),
-            (None, _) => return Err(invalid_client_response()),
+        )?
+        else {
+            return Err(invalid_client_response());
         };
         let client_id = raw_id
             .parse::<uuid::Uuid>()

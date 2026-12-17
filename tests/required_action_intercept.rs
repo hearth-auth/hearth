@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -155,7 +156,7 @@ fn create_active_user_with_session(rig: &Rig, email: &str) -> (UserId, String) {
                 display_name: "Test".to_string(),
                 first_name: "T".to_string(),
                 last_name: "U".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");

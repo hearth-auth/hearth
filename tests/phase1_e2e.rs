@@ -1,4 +1,6 @@
+use hearth::identity::ClientExtensionResults;
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use hearth::core::RealmId;
 use hearth::core::{Clock, SystemClock};
@@ -205,7 +207,7 @@ async fn mfa_enrollment_plus_login() {
                 display_name: "E2E MFA User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -301,7 +303,7 @@ async fn passkey_only_authentication() {
                 display_name: "E2E Passkey User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -334,7 +336,7 @@ async fn passkey_only_authentication() {
             &att_obj,
             origin,
             false,
-            &Default::default(),
+            &ClientExtensionResults::default(),
         )
         .expect("complete registration");
     assert_eq!(cred_info.credential_id(), authenticator.credential_id);
@@ -427,7 +429,7 @@ async fn multi_realm_isolation_roundtrip() {
                 display_name: "Alice A".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user A");
@@ -441,7 +443,7 @@ async fn multi_realm_isolation_roundtrip() {
                 display_name: "Bob B".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user B");

@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::collections::BTreeSet;
 
@@ -148,7 +149,7 @@ async fn setup(r: Registry) -> Fixture {
                     slug: slug.to_string(),
                     description: None,
                     config: None,
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("organization")

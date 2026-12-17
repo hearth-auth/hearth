@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -34,7 +35,7 @@ fn admin(h: &common::TestHarness, realm: &RealmId) -> (String, UserId) {
                 display_name: "Admin".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin");
@@ -78,7 +79,7 @@ fn create_users(h: &common::TestHarness, realm: &RealmId, prefix: &str, n: u32) 
                         display_name: format!("{prefix} {i}"),
                         first_name: String::new(),
                         last_name: String::new(),
-                        attributes: Default::default(),
+                        attributes: BTreeMap::new(),
                     },
                 )
                 .expect("create user")

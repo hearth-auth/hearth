@@ -151,9 +151,7 @@ async fn validate_dpop_if_bound(
         .await
         .ok();
 
-    let proof = if let Some(p) = headers.get("DPoP").and_then(|v| v.to_str().ok()) {
-        p
-    } else {
+    let Some(proof) = headers.get("DPoP").and_then(|v| v.to_str().ok()) else {
         let nonce = nonce_secret.as_ref().map_or_else(
             || state.dpop.current_nonce(now_secs),
             |s| crate::identity::dpop::current_dpop_nonce(s, now_secs),

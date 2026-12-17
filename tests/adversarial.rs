@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -63,7 +64,7 @@ fn new_user_req(prefix: &str) -> CreateUserRequest {
         display_name: prefix.to_string(),
         first_name: String::new(),
         last_name: String::new(),
-        attributes: Default::default(),
+        attributes: BTreeMap::new(),
     }
 }
 
@@ -215,7 +216,7 @@ async fn admin_listing_response_time_constant_wrt_user_count() {
                 display_name: "Admin".into(),
                 first_name: "Admin".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin user");
@@ -300,7 +301,7 @@ async fn admin_listing_response_time_constant_wrt_user_count() {
                     display_name: format!("User {i}"),
                     first_name: "User".into(),
                     last_name: i.to_string(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create regular user");

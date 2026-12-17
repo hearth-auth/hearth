@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -81,7 +82,7 @@ fn build_rig() -> Rig {
             display_name: "PagerAdmin".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create admin");
     identity
@@ -242,7 +243,7 @@ fn create_users(rig: &Rig, n: usize) -> Vec<(String, hearth::core::UserId)> {
                         display_name: format!("Name {:02}", n - i),
                         first_name: String::new(),
                         last_name: String::new(),
-                        attributes: Default::default(),
+                        attributes: BTreeMap::new(),
                     },
                 )
                 .expect("create user");

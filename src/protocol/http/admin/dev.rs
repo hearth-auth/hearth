@@ -17,35 +17,26 @@ pub(in crate::protocol::http) async fn dev_probe_user(
     State(state): State<Arc<AppState>>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let realm_str = match params.get("realm_id") {
-        Some(s) => s,
-        None => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "missing realm_id"})),
-            )
-                .into_response()
-        }
+    let Some(realm_str) = params.get("realm_id") else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "missing realm_id"})),
+        )
+            .into_response();
     };
-    let email = match params.get("email") {
-        Some(s) => s,
-        None => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "missing email"})),
-            )
-                .into_response()
-        }
+    let Some(email) = params.get("email") else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "missing email"})),
+        )
+            .into_response();
     };
-    let realm_uuid = match realm_str.parse::<uuid::Uuid>() {
-        Ok(u) => u,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid realm_id"})),
-            )
-                .into_response()
-        }
+    let Ok(realm_uuid) = realm_str.parse::<uuid::Uuid>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid realm_id"})),
+        )
+            .into_response();
     };
     let realm_id = crate::core::RealmId::new(realm_uuid);
     let result = state.identity.get_user_by_email(&realm_id, email);
@@ -67,15 +58,12 @@ pub(in crate::protocol::http) async fn dev_seed_session(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    let user_uuid = match body.user_id.parse::<uuid::Uuid>() {
-        Ok(u) => u,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid user_id"})),
-            )
-                .into_response()
-        }
+    let Ok(user_uuid) = body.user_id.parse::<uuid::Uuid>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid user_id"})),
+        )
+            .into_response();
     };
     let user_id = UserId::new(user_uuid);
     match state
@@ -113,15 +101,12 @@ pub(in crate::protocol::http) async fn dev_seed_token(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    let user_uuid = match body.user_id.parse::<uuid::Uuid>() {
-        Ok(u) => u,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid user_id"})),
-            )
-                .into_response()
-        }
+    let Ok(user_uuid) = body.user_id.parse::<uuid::Uuid>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid user_id"})),
+        )
+            .into_response();
     };
     let user_id = UserId::new(user_uuid);
     let session = match state
@@ -167,15 +152,12 @@ pub(in crate::protocol::http) async fn dev_seed_password(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    let user_uuid = match body.user_id.parse::<uuid::Uuid>() {
-        Ok(u) => u,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid user_id"})),
-            )
-                .into_response()
-        }
+    let Ok(user_uuid) = body.user_id.parse::<uuid::Uuid>() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid user_id"})),
+        )
+            .into_response();
     };
     let user_id = UserId::new(user_uuid);
     let password = crate::identity::CleartextPassword::new(body.password.as_bytes().to_vec());

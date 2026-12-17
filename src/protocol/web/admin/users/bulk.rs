@@ -73,14 +73,11 @@ pub(super) fn bulk_assign_role(
     user_ids: &[crate::core::UserId],
     role_id: &str,
 ) -> Response {
-    let role_uuid = match role_id.parse::<uuid::Uuid>() {
-        Ok(u) => u,
-        Err(_) => {
-            return Redirect::to(&format!(
-                "/ui/admin/realms/{realm_name}/users?flash=invalid_role"
-            ))
-            .into_response();
-        }
+    let Ok(role_uuid) = role_id.parse::<uuid::Uuid>() else {
+        return Redirect::to(&format!(
+            "/ui/admin/realms/{realm_name}/users?flash=invalid_role"
+        ))
+        .into_response();
     };
     let role_id = crate::rbac::RoleId::new(role_uuid);
     for uid in user_ids {

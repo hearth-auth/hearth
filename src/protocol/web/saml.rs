@@ -33,9 +33,8 @@ pub async fn sp_metadata(
     headers: axum::http::HeaderMap,
     Query(q): Query<SpMetadataQuery>,
 ) -> Response {
-    let realm = match resolve_realm(&state, &realm_name).await {
-        Some(r) => r,
-        None => return saml_endpoint_error(&IdentityError::RealmNotFound),
+    let Some(realm) = resolve_realm(&state, &realm_name).await else {
+        return saml_endpoint_error(&IdentityError::RealmNotFound);
     };
 
     let Ok(Some(idp)) = state.identity.get_idp_by_name(&realm, &q.idp).await else {
@@ -92,9 +91,8 @@ pub async fn sp_acs(
     headers: axum::http::HeaderMap,
     Form(form): Form<AcsForm>,
 ) -> Response {
-    let realm = match resolve_realm(&state, &realm_name).await {
-        Some(r) => r,
-        None => return saml_endpoint_error(&IdentityError::RealmNotFound),
+    let Some(realm) = resolve_realm(&state, &realm_name).await else {
+        return saml_endpoint_error(&IdentityError::RealmNotFound);
     };
 
     let span = tracing::info_span!(
@@ -391,9 +389,8 @@ pub async fn sp_begin(
     headers: axum::http::HeaderMap,
     Query(q): Query<SpBeginQuery>,
 ) -> Response {
-    let realm = match resolve_realm(&state, &realm_name).await {
-        Some(r) => r,
-        None => return saml_endpoint_error(&IdentityError::RealmNotFound),
+    let Some(realm) = resolve_realm(&state, &realm_name).await else {
+        return saml_endpoint_error(&IdentityError::RealmNotFound);
     };
     let Ok(Some(idp_cfg)) = state.identity.get_idp_by_name(&realm, &q.idp).await else {
         return saml_refusal(SamlError::UnknownIdp);
@@ -438,18 +435,15 @@ pub async fn sp_begin(
         return (StatusCode::INTERNAL_SERVER_ERROR, "state persist failed").into_response();
     }
 
-    let url = match build_redirect_url(
+    let Ok(url) = build_redirect_url(
         &idp_cfg.authorization_endpoint,
         "SAMLRequest",
         authn_xml.as_bytes(),
         Some(&state_token),
-    ) {
-        Ok(u) => u,
-        Err(_) => {
-            return saml_refusal(SamlError::InvalidAuthnRequest {
-                reason: "redirect build failed".to_string(),
-            })
-        }
+    ) else {
+        return saml_refusal(SamlError::InvalidAuthnRequest {
+            reason: "redirect build failed".to_string(),
+        });
     };
 
     crate::protocol::audit_log::record(

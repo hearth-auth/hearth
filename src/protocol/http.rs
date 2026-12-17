@@ -228,15 +228,12 @@ async fn json_depth_guard(req: Request, next: Next) -> Response {
     }
 
     let (parts, body) = req.into_parts();
-    let bytes = match axum::body::to_bytes(body, BODY_LIMIT_DEFAULT).await {
-        Ok(b) => b,
-        Err(_) => {
-            return (
-                axum::http::StatusCode::PAYLOAD_TOO_LARGE,
-                axum::Json(serde_json::json!({"error": "request body too large"})),
-            )
-                .into_response();
-        }
+    let Ok(bytes) = axum::body::to_bytes(body, BODY_LIMIT_DEFAULT).await else {
+        return (
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+            axum::Json(serde_json::json!({"error": "request body too large"})),
+        )
+            .into_response();
     };
 
     if let Err(e) = crate::abuse::guards::check_json_depth(&bytes) {

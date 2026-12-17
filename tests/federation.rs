@@ -39,7 +39,7 @@ async fn setup_realm(h: &TestHarness) -> hearth::core::RealmId {
     h.identity()
         .create_realm(&CreateRealmRequest {
             name: "demo".to_string(),
-            config: Default::default(),
+            config: None,
         })
         .expect("create realm")
         .id()
@@ -74,7 +74,7 @@ async fn idp_records_are_realm_isolated() {
         .identity()
         .create_realm(&CreateRealmRequest {
             name: "other".to_string(),
-            config: Default::default(),
+            config: None,
         })
         .expect("create realm b")
         .id()
@@ -166,7 +166,7 @@ async fn link_external_identity_roundtrip() {
                 display_name: "Alice".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -205,7 +205,7 @@ async fn link_refuses_to_rehome_to_different_user() {
                 display_name: "A".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -218,7 +218,7 @@ async fn link_refuses_to_rehome_to_different_user() {
                 display_name: "B".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -249,7 +249,7 @@ async fn unlink_is_idempotent_second_call_errors() {
                 display_name: "A".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -288,7 +288,7 @@ async fn delete_user_cascades_both_federation_indexes() {
                 display_name: "A".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -320,7 +320,7 @@ async fn delete_idp_severs_all_links_but_leaves_users_intact() {
                 display_name: "A".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -333,7 +333,7 @@ async fn delete_idp_severs_all_links_but_leaves_users_intact() {
                 display_name: "B".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -376,7 +376,7 @@ async fn confirm_link_ticket_is_single_use() {
                 display_name: "A".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -477,7 +477,7 @@ async fn two_oidc_providers_same_realm_links_are_isolated() {
                 display_name: "Alice".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();
@@ -490,7 +490,7 @@ async fn two_oidc_providers_same_realm_links_are_isolated() {
                 display_name: "Bob".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .unwrap();

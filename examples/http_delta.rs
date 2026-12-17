@@ -1,5 +1,6 @@
 #![allow(clippy::too_many_lines)]
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write as IoWrite};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -305,7 +306,7 @@ impl Fixture {
                     display_name: format!("user {i}"),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )?;
             users.push(user.id().clone());
@@ -354,7 +355,7 @@ impl Fixture {
                     display_name: format!("login user {i}"),
                     first_name: String::new(),
                     last_name: String::new(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )?;
             engine.set_password(

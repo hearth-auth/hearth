@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::Arc;
 
@@ -37,7 +38,7 @@ async fn setup_admin(h: &common::TestHarness, realm: &RealmId) -> (String, Strin
                 display_name: "Admin".into(),
                 first_name: "Admin".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin user");
@@ -156,7 +157,7 @@ async fn admin_update_user_emits_exactly_one_user_updated_with_actor() {
                 display_name: "Target".into(),
                 first_name: "Target".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create target user");
@@ -222,7 +223,7 @@ async fn admin_delete_user_emits_exactly_one_user_deleted_with_actor() {
                 display_name: "Delete Me".into(),
                 first_name: "Delete".into(),
                 last_name: "Me".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create target user");

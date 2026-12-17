@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -110,7 +111,7 @@ async fn seed_user(state: &WebState) {
                 display_name: "Test".to_string(),
                 first_name: "Test".to_string(),
                 last_name: "User".to_string(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .await

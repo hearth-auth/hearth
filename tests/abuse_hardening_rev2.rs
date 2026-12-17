@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use tempfile::tempdir;
@@ -69,7 +70,7 @@ fn make_idp_config(leeway_seconds: u32) -> hearth::identity::federation::IdpConf
         scopes: vec!["openid".to_string()],
         client_id: "client".to_string(),
         client_secret: FederationSecret::new("secret".to_string()),
-        claim_mappings: Default::default(),
+        claim_mappings: BTreeMap::new(),
         leeway_seconds,
         want_assertions_signed: false,
         trust_asserted_email: false,

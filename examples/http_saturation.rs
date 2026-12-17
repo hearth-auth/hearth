@@ -652,9 +652,8 @@ impl Default for NetDelta {
 }
 
 fn read_softnet_stat() -> (u64, u64) {
-    let s = match std::fs::read_to_string("/proc/net/softnet_stat") {
-        Ok(s) => s,
-        Err(_) => return (0, 0),
+    let Ok(s) = std::fs::read_to_string("/proc/net/softnet_stat") else {
+        return (0, 0);
     };
     let mut dropped = 0u64;
     let mut time_squeeze = 0u64;

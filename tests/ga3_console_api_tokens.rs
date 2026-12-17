@@ -1,3 +1,4 @@
+use hearth::identity::ClientExtensionResults;
 use hearth_test_support::webauthn_helper;
 
 use std::sync::Arc;
@@ -260,7 +261,15 @@ fn passkey_operator(rig: &Rig) -> Operator {
         .expect("start registration");
     let (cdj, att) = authenticator.build_verified_registration_response(&challenge, ORIGIN);
     rig.identity
-        .complete_webauthn_registration(&sys, &id, &cdj, &att, ORIGIN, true, &Default::default())
+        .complete_webauthn_registration(
+            &sys,
+            &id,
+            &cdj,
+            &att,
+            ORIGIN,
+            true,
+            &ClientExtensionResults::default(),
+        )
         .expect("register passkey");
     let session = console_session(rig, &id);
     Operator {

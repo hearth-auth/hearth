@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use secrecy::SecretString;
@@ -45,7 +46,7 @@ fn seeded_realm(h: &common::TestHarness) -> (hearth::core::RealmId, String, Clea
                 display_name: "Backup User".into(),
                 first_name: "Backup".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -776,7 +777,7 @@ async fn roundtrip_restores_full_authorization_model() {
                 slug: "acme".to_string(),
                 description: Some("Acme Corp".to_string()),
                 config: None,
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create org");
@@ -1079,6 +1080,7 @@ fn collect_orgs(
 mod proptests {
     use super::*;
     use proptest::prelude::*;
+    use std::collections::BTreeMap;
 
     fn sync_harness() -> common::TestHarness {
         tokio::runtime::Builder::new_current_thread()
@@ -1107,7 +1109,7 @@ mod proptests {
                             display_name: format!("User {i}"),
                             first_name: "Prop".into(),
                             last_name: "Test".into(),
-                            attributes: Default::default(),
+                            attributes: BTreeMap::new(),
                         },
                     )
                     .expect("create user");
@@ -1142,7 +1144,7 @@ mod proptests {
                             display_name: format!("U{i}"),
                             first_name: "R".into(),
                             last_name: "L".into(),
-                            attributes: Default::default(),
+                            attributes: BTreeMap::new(),
                         },
                     )
                     .expect("create user");
@@ -1191,7 +1193,7 @@ async fn large_realm_restore_under_60s() {
                     display_name: format!("Perf User {i}"),
                     first_name: "Perf".into(),
                     last_name: "User".into(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user");
@@ -1284,7 +1286,7 @@ async fn export_is_referentially_consistent_under_concurrent_writes() {
                     display_name: "Seed".into(),
                     first_name: "Seed".into(),
                     last_name: "User".into(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("seed create_user");
@@ -1311,18 +1313,17 @@ async fn export_is_referentially_consistent_under_concurrent_writes() {
         let created = Arc::clone(&created);
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
-                let user = match identity.create_user(
+                let Ok(user) = identity.create_user(
                     &realm,
                     &CreateUserRequest {
                         email: format!("churn-{}@hea2167.example", uuid::Uuid::new_v4()),
                         display_name: "Churn".into(),
                         first_name: "Churn".into(),
                         last_name: "User".into(),
-                        attributes: Default::default(),
+                        attributes: BTreeMap::new(),
                     },
-                ) {
-                    Ok(u) => u,
-                    Err(_) => continue,
+                ) else {
+                    continue;
                 };
                 let _ = rbac.assign_role(
                     &realm,
@@ -1665,7 +1666,7 @@ async fn restore_carries_organization_memberships_in_both_directions() {
                 slug: "acme".to_string(),
                 description: None,
                 config: None,
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create org");
@@ -2201,7 +2202,7 @@ async fn restore_carries_scim_external_id_mappings() {
                 slug: "acme".to_string(),
                 description: None,
                 config: None,
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create org");
@@ -2262,7 +2263,7 @@ async fn restore_carries_invitations_that_still_redeem() {
                 slug: "acme".to_string(),
                 description: None,
                 config: None,
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create org");
@@ -2427,7 +2428,7 @@ fn rs256_id_token(
                 display_name: "RS256 User".into(),
                 first_name: "R".into(),
                 last_name: "S".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create user");
@@ -2909,7 +2910,7 @@ async fn export_releases_the_write_barrier_before_writing_the_archive() {
                     display_name: "During".into(),
                     first_name: "During".into(),
                     last_name: "Export".into(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             );
             let _ = wrote_tx.send(());
@@ -3035,6 +3036,7 @@ async fn restore_keeps_revoked_jtis_and_blocked_dpop_keys() {
 }
 
 mod writes_during_an_export {
+    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::Duration;
@@ -3170,7 +3172,7 @@ mod writes_during_an_export {
                     display_name: "Pool".into(),
                     first_name: "Pool".into(),
                     last_name: "User".into(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .map(|_| ())
@@ -3628,7 +3630,7 @@ async fn restore_refuses_a_member_whose_chunks_are_reordered_removed_or_cut() {
                     display_name: format!("Chunk User {i} with a long display name"),
                     first_name: "Chunk".into(),
                     last_name: "User".into(),
-                    attributes: Default::default(),
+                    attributes: BTreeMap::new(),
                 },
             )
             .expect("create user");

@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 
 #[cfg(feature = "dev-endpoints")]
 async fn member_with_realm_and_org_grants(
@@ -17,7 +18,7 @@ async fn member_with_realm_and_org_grants(
                 display_name: "member".into(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .await
@@ -33,7 +34,7 @@ async fn member_with_realm_and_org_grants(
                 slug: "acme-suspension".into(),
                 description: None,
                 config: None,
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .await

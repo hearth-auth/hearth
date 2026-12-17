@@ -395,9 +395,8 @@ fn extract_name(user_json: Option<&str>) -> (Option<String>, Option<String>) {
         Ok(v) => v,
         Err(_) => return (None, None),
     };
-    let name = match parsed.name {
-        Some(n) => n,
-        None => return (None, None),
+    let Some(name) = parsed.name else {
+        return (None, None);
     };
     let first = name.first.filter(|s| !s.is_empty());
     let last = name.last.filter(|s| !s.is_empty());

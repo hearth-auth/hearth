@@ -779,6 +779,7 @@ mod tests {
     use crate::storage::{
         EmbeddedStorageEngine, EntryVisitor, ScanEntry, StorageEngine, StorageError,
     };
+    use std::collections::BTreeMap;
 
     #[test]
     fn generate_dek_produces_distinct_keys() {
@@ -1014,7 +1015,7 @@ mod tests {
                         display_name: format!("User {i}"),
                         first_name: "User".into(),
                         last_name: "Count".into(),
-                        attributes: Default::default(),
+                        attributes: BTreeMap::new(),
                     },
                 )
                 .expect("create user");

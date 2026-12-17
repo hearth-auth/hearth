@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::HashMap;
 
 use hearth::identity::email::{
     validate_email_template, EmailError, EmailTemplateBody, LocalizedEmailTemplate,
@@ -105,7 +106,7 @@ async fn email_template_upsert_and_retrieve() {
                 ),
                 text_body: Some("Verify at {{verification_url}}".to_string()),
             },
-            locales: Default::default(),
+            locales: HashMap::new(),
         },
     );
 

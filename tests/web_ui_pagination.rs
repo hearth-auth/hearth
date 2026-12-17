@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -75,7 +76,7 @@ fn build_rig() -> TestRig {
             display_name: "Admin".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create admin user");
 
@@ -356,7 +357,7 @@ async fn user_list_search_filter_preserved_in_page_size_form() {
                 display_name: format!("FindMe {i}"),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             })
             .expect("create user");
         rig.identity
@@ -416,7 +417,7 @@ async fn pagination_no_inline_onchange_handler() {
                 display_name: format!("Onchange {i}"),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             })
             .expect("create user");
         rig.identity
@@ -475,7 +476,7 @@ async fn pagination_disabled_nav_uses_button_not_aria_disabled_span() {
                 display_name: format!("DisabledNav {i}"),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             })
             .expect("create user");
         rig.identity

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -83,7 +84,7 @@ fn build_rig() -> Rig {
             display_name: "AuditAdmin".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create admin");
     identity
@@ -533,7 +534,7 @@ async fn audit_list_links_resolved_resources() {
                 display_name: "Real User".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create tenant user");

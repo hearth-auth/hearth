@@ -1,4 +1,5 @@
 use hearth_test_support::common;
+use std::collections::BTreeMap;
 
 use std::sync::{Arc, Mutex};
 
@@ -52,7 +53,7 @@ async fn json_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
                 display_name: "Admin".into(),
                 first_name: "Admin".into(),
                 last_name: "User".into(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .expect("create admin");
@@ -256,7 +257,7 @@ fn console_admin(e: &Engines, tenant_name: &str) -> (String, RealmId) {
             display_name: "ConsoleAdmin".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            attributes: Default::default(),
+            attributes: BTreeMap::new(),
         })
         .expect("create admin");
     e.identity
@@ -476,7 +477,7 @@ async fn add_user(rig: &LoginRig, email: &str, email_otp_enabled: bool) -> UserI
                 display_name: "Sam".to_string(),
                 first_name: String::new(),
                 last_name: String::new(),
-                attributes: Default::default(),
+                attributes: BTreeMap::new(),
             },
         )
         .await
