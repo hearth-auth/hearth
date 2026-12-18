@@ -99,10 +99,8 @@ Every module in `src/lib.rs` sits on one tier of `structure/layers` (the source 
 | 10 | `core` | Shared types and traits only. No logic, no state, no I/O. |
 
 **Rules:**
-- A module uses only modules on lower tiers. Not its own tier, not a higher one.
-- One lateral exception: `identity` may use `rbac` during token issuance. Never the reverse.
-- Every module may use `core`. `src/main.rs` wires the modules together and may use any of them. `#[cfg(test)]` code is not checked.
-- `mod.rs` contains ONLY trait definitions, re-exports, and module declarations. No implementation: `make structure-check` refuses a `fn`, `impl`, `struct`, `enum`, `const`, `static`, `type`, macro or inline `mod { }` body in a `src/**/mod.rs`. Move it to a sibling file and re-export it. `structure/mod-rs.baseline` lists the older files with their item counts: never raise a count or add a line; lower or delete it when you move items out.
+- A module uses only modules on lower tiers, and `core`. Exceptions: `identity` may use `rbac` (never the reverse); `src/main.rs` and `#[cfg(test)]` code may use any module. `make structure-check` refuses other uses: move the shared item down a tier.
+- A `src/**/mod.rs` holds only `mod` lines, `use` items and traits (`make structure-check`): move other items to a sibling file and `pub use` them.
 - Internal types default to private. `pub(crate)` where necessary.
 
 ### Hot Path Rules
@@ -110,7 +108,7 @@ Every module in `src/lib.rs` sits on one tier of `structure/layers` (the source 
 Hot path = `validate_token()`, `lookup_session()`, `lookup_user()` when data is in hot tier. Authorization is NOT on the hot path (permissions are embedded in the JWT at issue time).
 
 Hot path code MUST obey ALL of:
-1. **Zero heap allocations** — no `Box::new`, `Vec::new`, `String::from`, `format!()`, `to_string()`. One exception: `EpochCell`'s epoch-collector bookkeeping while cells are being written (at most 1 allocation per 1,024 loads per thread; see `docs/dev/ARCHITECTURE.md` §3.2). Second exception: `lookup_user()` returns an owned copy of the user record and may allocate for it; its p99 budget (200 μs) applies instead. Do not add a shared user cache to avoid this (a stale entry can show a disabled user as active). No other allocation, amortised or not.
+1. **Zero heap allocations** (`make bench-gate` counts them) — no `Box::new`, `Vec::new`, `String::from`, `format!()`, `to_string()`. One exception: `EpochCell`'s epoch-collector bookkeeping while cells are being written (at most 1 allocation per 1,024 loads per thread; see `docs/dev/ARCHITECTURE.md` §3.2). Second exception: `lookup_user()` returns an owned copy of the user record and may allocate for it; its p99 budget (200 μs) applies instead. Do not add a shared user cache to avoid this (a stale entry can show a disabled user as active). No other allocation, amortised or not.
 2. **No syscalls for reads** — serve from memory-mapped structures or in-process data.
 3. **No locks on read path** — no mutexes, no `RwLock` write locks. Use epoch-based reclamation.
 4. **No yielding** — MUST NOT `.await` on I/O. Complete synchronously.
@@ -133,7 +131,7 @@ Everything else (user creation, hashing, token issuance, WAL writes, admin ops) 
 
 **A PR without a test written *before* the implementation is incomplete.**
 
-Avoid false-confidence anti-patterns (vacuous `is_ok()`/`is_err()` asserts, zero-assert test bodies, stale ignores, etc.) — see `docs/dev/TESTING.md` § "Test Quality Anti-Patterns" for the full A–I taxonomy.
+`make test-quality` refuses false-confidence test patterns (vacuous `is_ok()`/`is_err()` asserts, unconditional sleeps, untracked ignores); the full taxonomy is in `docs/dev/TESTING.md` § "Test Quality Anti-Patterns".
 
 ### Testing Tooling
 
@@ -156,29 +154,29 @@ Avoid false-confidence anti-patterns (vacuous `is_ok()`/`is_err()` asserts, zero
     `--workspace` pass is much faster: nextest runs every binary's tests in parallel.
   - Short, targeted runs (`--lib <filter>`, one `--test <name>`) stay in the foreground.
   - Always pass `--no-fail-fast` to a full run (`make test-detached` does).
-- **No doctests — ever.** No `/// ```rust` fenced blocks in doc comments. Use `#[cfg(test)] mod tests` blocks or `tests/`. Runnable examples live under `examples/`.
+- **No doctests.** The comment ban already refuses `///`. Runnable examples live under `examples/`.
 - **Property tests**: `proptest` (256 cases dev, 10k+ CI).
 - **Simulation**: real-thread crash-recovery tests (`hearth-simulation` crate) using `FaultFs` fault injection; no deterministic scheduler.
 - **Black box tests**: `TestHarness` (`test-support/src/common.rs`, crate `hearth-test-support`) — in-process + server modes.
 
 ## Code Style
 
-- `clippy::pedantic` MUST pass (enforced via `-- -D warnings`). Allowed lints in `Cargo.toml`/`clippy.toml`.
-- `clippy::unwrap_used` is **denied** outside tests. Test code (`#[test]` functions, `#[cfg(test)]` modules, `tests/`) may call `unwrap()` and `expect()` without an allow (`allow-unwrap-in-tests` in `clippy.toml`). In production code, `unwrap()` is permitted ONLY with `#[allow(clippy::unwrap_used)]` + `// INVARIANT:` comment, and `expect()` only at startup.
-- Fix what a lint reports; do not silence it. `make structure-check` counts each lint named in `#[allow(...)]`, `#[expect(...)]` and `#[cfg_attr(..., allow(...))]`, in every tracked `.rs` file. `structure/allows.baseline` lists the older allows per file and lint with their counts: never raise a count or add a line; lower or delete it when you remove allows (`cargo run -q -p xtask -- allows baseline` prints the current counts).
-- `rustfmt` with `rustfmt.toml` (max_width=100, edition=2021).
-- **No comments, doc comments included** (#1017). `make structure-check` enforces this in the paths listed in `structure/comments.paths`. Only a plain `// SAFETY:` or `// INVARIANT:` comment may stay. No `#[doc = ...]` attributes either.
-- A file under `src/` holds at most 1,500 lines, tests included (`make structure-check`). Split a larger one by topic into sibling files. `structure/file-size.baseline` lists the older oversized files with their ceilings: never raise a ceiling or add a line; lower or delete it when the file shrinks.
-- **No `println!`, `eprintln!`, `dbg!` or `log` crate.** Use `tracing`. A CLI command writes its output with `writeln!` on a locked `std::io::stdout()` or `stderr()` handle. Clippy refuses the macros: `#![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]` in `src/lib.rs` and `src/main.rs`, `disallowed-macros` for `log::*` in `clippy.toml`.
+- `make clippy` runs `clippy::pedantic` with `-D warnings`. The allowed lints, each with its reason, are in the `Cargo.toml` lint table.
+- `clippy::unwrap_used` is denied outside tests: return an error instead. `expect()` only in tests and at startup.
+- Fix what a lint reports. `make structure-check` refuses a new `#[allow]` or `#[expect]`; lower `structure/allows.baseline` when you remove one.
+- `make fmt` checks `rustfmt.toml` (max_width=100).
+- **No comments, doc comments included** (#1017). `make structure-check` allows only `// SAFETY:` and `// INVARIANT:`; `cargo run -q -p xtask -- comments strip <path>` deletes the rest.
+- A file under `src/` holds at most 1,500 lines (`make structure-check`): split it by topic into sibling files.
+- **No `println!`, `eprintln!`, `dbg!` or `log` crate** (clippy). Use `tracing`; CLI output uses `writeln!` on a locked `std::io::stdout()`.
 - Hot path MUST NOT log at `info` or above in steady state.
 - MUST NOT log passwords, tokens, keys, or PII.
 - Entity IDs are newtypes: `UserId(Uuid)`, `RealmId(Uuid)`, etc. No `Deref` — use `.as_uuid()`.
-- JSON has a type. In the paths listed in `structure/json-value.paths`, `serde_json::Value`, `Map`, `json!`, `to_value` and `from_value` are refused (`make structure-check`): derive `Serialize`/`Deserialize` for JSON of a known shape, use `CustomClaims`/`ClaimValue` (`src/core/claims.rs`) for claims an operator, webhook or caller chooses, and `AuditMetadata::of(&struct)` (`src/audit/context.rs`) for audit metadata.
+- JSON has a type (`make structure-check` refuses `serde_json::Value`): derive `Serialize`/`Deserialize`, use `CustomClaims`/`ClaimValue` for caller-chosen claims and `AuditMetadata::of(&struct)` for audit metadata.
 - Sensitive data (passwords, tokens, keys) wraps in `Zeroize`-on-drop types; MUST NOT implement `Debug`/`Display`/`Serialize` revealing contents.
 
 ### Error Handling
 
-- Each layer defines its own error enum (`#[non_exhaustive]`, `Error` + `Display`). `make structure-check` refuses a `pub enum *Error` in `src/` without `#[non_exhaustive]`.
+- Each layer defines its own error enum (`Error` + `Display`). `make structure-check` requires `#[non_exhaustive]` on it.
 - Errors MUST NOT cross layer boundaries as concrete types — convert via `From`.
 - Error messages MUST NOT contain sensitive data.
 
@@ -190,19 +188,19 @@ Avoid false-confidence anti-patterns (vacuous `is_ok()`/`is_err()` asserts, zero
 - **Input validation**: Each layer validates its own invariants. Must not assume upstream validated.
 - Every `unsafe` block and `unsafe impl` has a `// SAFETY:` comment (clippy `undocumented_unsafe_blocks` denies one without it). `src/protocol` and `src/identity` start with `#![forbid(unsafe_code)]`.
 - No `lazy_static` — use `std::sync::OnceLock` or `LazyLock` (clippy pedantic `non_std_lazy_statics`).
-- `Mutex` MUST NOT be held across `.await` points.
+- `Mutex` MUST NOT be held across `.await` points (clippy `await_holding_lock`).
 
 ## UI Theme (MANDATORY)
 
 All UI code MUST comply with `docs/dev/THEME.md`. Read it before touching anything in `templates/ui/`.
 
 **Key rules:**
-- **Dark-mode only.** No light mode, no `dark:` Tailwind prefixes, no theme toggle.
-- **Color tokens** from `ui/tailwind.config.js`. Never use raw hex outside the config.
+- **Dark-mode only.** No light mode, no theme toggle. `tests/ui_theme_lint.rs` refuses `dark:` prefixes.
+- **Color tokens** from `ui/tailwind.config.js`. `tests/ui_theme_lint.rs` refuses raw hex in `templates/ui` and `templates/dev`.
 - **Typography**: Fraunces (display), Manrope (body/UI), JetBrains Mono (code/labels).
 - **Ember gradient** (`btn-ember`) appears at most once per visible region.
 - **Borders**: alpha-based white (`border-white/6`), not solid grays.
-- **Primary text**: `graphite-50` (`#f5f1e8`), never `#ffffff`.
+- **Primary text**: `graphite-50` (`#f5f1e8`), never white (`tests/ui_theme_lint.rs` refuses `text-white`).
 - Rebuild Tailwind after CSS/template changes: `cd ui && ./tailwindcss -i input.css -o ../src/protocol/web/assets/app.css --minify`
 
 ## Async Model
@@ -210,13 +208,12 @@ All UI code MUST comply with `docs/dev/THEME.md`. Read it before touching anythi
 - **Tokio only.** No other async runtime (`deny.toml` bans `async-std`, `smol`, `async-global-executor`).
 - Blocking operations (file I/O, crypto hashing) use `spawn_blocking`.
 - Tokio tasks start only in the files listed in `structure/spawn.owners` (checked by `make structure-check`).
-- Protocol code calls identity only through `IdentityFacade` (`src/identity/facade.rs`); `spawn_blocking`, `IdentityEngine`, its domain traits (`src/identity/api/`) and `identity::prelude` are refused in `src/protocol/` (`make structure-check`).
+- Protocol code calls identity only through `IdentityFacade` (`src/identity/facade.rs`). `make structure-check` refuses `spawn_blocking` and the engine types in `src/protocol/`.
 - Config is immutable after startup — loaded into `Arc<Config>`.
 
 ## Dependency Policy
 
-- New deps must be justified, pass `cargo-audit`, and have compatible license (Apache 2.0/MIT/BSD/MPL-2.0).
-- Bans: no ORM (`deny.toml` bans `diesel`, `sqlx`, `sea-orm`), no `lazy_static`, no `async-trait` on hot path, no `reqwest` in production (`deny.toml` + `scripts/check-production-deps.sh`).
+- New deps must be justified. `cargo deny check` refuses advisories, incompatible licenses (allowed: Apache 2.0/MIT/BSD/MPL-2.0) and the banned crates: other async runtimes, ORMs, and `reqwest`/OpenSSL in production (with `scripts/check-production-deps.sh`).
 
 ## Changelog Process
 
