@@ -263,7 +263,7 @@ fn scim_route_table_is_complete() {
         SCIM_ROUTES.len(),
         SCIM_ROUTE_COUNT,
         "SCIM_ROUTES is out of sync with SCIM_ROUTE_COUNT. \
-         When you add or remove a route in src/protocol/scim/mod.rs, \
+         When you add or remove a route in src/protocol/scim/routes.rs, \
          add the matching (method, path) row to SCIM_ROUTES in \
          tests/scim_auth_parity.rs and bump SCIM_ROUTE_COUNT."
     );
