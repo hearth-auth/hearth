@@ -18,6 +18,8 @@ pub mod hibp;
 pub mod kdf_gate;
 pub mod kek_rotation;
 pub(crate) mod keys;
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod keys_test_helpers;
 pub(crate) mod magic_link;
 pub mod mcp;
 pub mod mfa_policy;
@@ -45,27 +47,6 @@ pub mod user_create_gate;
 pub(crate) mod user_index;
 mod validation;
 pub(crate) mod webauthn;
-
-#[cfg(any(test, feature = "test-hooks"))]
-pub mod keys_test_helpers {
-    use crate::core::RealmId;
-
-    pub fn system_realm_id() -> RealmId {
-        RealmId::new(uuid::Uuid::nil())
-    }
-
-    pub fn encode_global_signing_key() -> Vec<u8> {
-        b"sys:global:key".to_vec()
-    }
-
-    pub fn encode_realm_signing_key(realm_id: &RealmId) -> Vec<u8> {
-        format!("realm:key:{}", realm_id.as_uuid()).into_bytes()
-    }
-
-    pub fn is_key_material(key: &[u8]) -> bool {
-        super::keys::is_key_material(key)
-    }
-}
 
 pub use crate::storage::kek as key_encryption;
 pub use api::{

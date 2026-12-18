@@ -4,10 +4,6 @@ src/abuse/secrets_backend/mod.rs 18
 src/audit/mod.rs 7
 src/backup/mod.rs 20
 src/config/mod.rs 2
-src/identity/email/mod.rs 11
-src/identity/error/mod.rs 2
-src/identity/mod.rs 1
-src/identity/types/mod.rs 1
 src/protocol/scim/mod.rs 1
 src/protocol/web/admin/mod.rs 23
 src/protocol/web/mod.rs 41
