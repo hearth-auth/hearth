@@ -270,10 +270,11 @@ impl EmbeddedIdentityEngine {
         let chain_ceiling =
             self.chain_depth_ceiling(realm_id, subject_claims.act.as_ref(), actor_ceiling)?;
 
-        if new_depth as u8 > chain_ceiling {
+        let attempted = u8::try_from(new_depth).unwrap_or(u8::MAX);
+        if attempted > chain_ceiling {
             return Err(IdentityError::DelegationDepthExceeded {
                 max: chain_ceiling,
-                attempted: new_depth as u8,
+                attempted,
             });
         }
         Ok(new_depth)

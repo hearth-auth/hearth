@@ -284,14 +284,13 @@ async fn list_users_page(
     after: Option<&UserId>,
     limit: usize,
 ) -> Response {
-    // INVARIANT: effective_limit() is at most 100.
     let step = match state
         .identity
         .walk_users(
             realm_id,
             crate::identity::search::UserWalk::All,
             after,
-            limit as u32 + 1,
+            u32::try_from(limit).unwrap_or(u32::MAX).saturating_add(1),
         )
         .await
     {

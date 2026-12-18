@@ -54,7 +54,7 @@ fn restore_users(
 #[test]
 fn a_restore_shares_each_durable_write_among_many_users() {
     let rig = make_durable_rig();
-    let batch = RESTORE_USER_BATCH as u32;
+    let batch = u32::try_from(RESTORE_USER_BATCH).expect("batch fits u32");
     let n: u32 = 3 * batch + 100;
     let users: String = (0..n).map(|i| numbered_user_line(i) + "\n").collect();
 
@@ -121,7 +121,7 @@ fn capture_info_logs(f: impl FnOnce()) -> String {
 #[test]
 fn a_restore_logs_its_progress_at_a_fixed_interval() {
     let rig = make_rig();
-    let n: u32 = 2 * RESTORE_USER_BATCH as u32 + 7;
+    let n: u32 = 2 * u32::try_from(RESTORE_USER_BATCH).expect("batch fits u32") + 7;
     let users: String = (0..n).map(|i| numbered_user_line(i) + "\n").collect();
     let archive_dir = TempDir::new().expect("archive tmpdir");
     let slug = "progress-restore";

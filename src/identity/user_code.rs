@@ -6,11 +6,11 @@ pub const USER_CODE_ALPHABET: &[u8] = b"BCDFGHJKMNPQRSTVWXYZ23456789";
 
 pub const USER_CODE_LENGTH: usize = 8;
 
-pub const ACCEPT_LIMIT: u16 = 256 - (256 % USER_CODE_ALPHABET.len() as u16);
+pub const ACCEPT_LIMIT: usize = 256 - 256 % USER_CODE_ALPHABET.len();
 
 #[must_use]
 pub fn user_code_char_for_byte(byte: u8) -> Option<char> {
-    if u16::from(byte) >= ACCEPT_LIMIT {
+    if usize::from(byte) >= ACCEPT_LIMIT {
         return None;
     }
     let idx = usize::from(byte) % USER_CODE_ALPHABET.len();
@@ -49,7 +49,7 @@ mod tests {
 
     #[test]
     fn accept_limit_is_an_exact_multiple_of_the_alphabet() {
-        let n = USER_CODE_ALPHABET.len() as u16;
+        let n = USER_CODE_ALPHABET.len();
         assert_eq!(ACCEPT_LIMIT, 252, "9 * 28");
         assert_eq!(
             ACCEPT_LIMIT % n,

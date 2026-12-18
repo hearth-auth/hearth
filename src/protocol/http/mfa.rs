@@ -757,7 +757,9 @@ async fn magic_link_request(
             .ip_login_retry_after_secs(&realm_id, &client_ip)
             .await
         {
-            Ok(retry_after) => make_ip_rate_limit_response(retry_after as u32),
+            Ok(retry_after) => {
+                make_ip_rate_limit_response(u32::try_from(retry_after).unwrap_or(u32::MAX))
+            }
             Err(e) => identity_error_to_response(&e).into_response(),
         };
     }

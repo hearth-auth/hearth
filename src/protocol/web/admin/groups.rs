@@ -102,7 +102,8 @@ pub async fn admin_groups_list(
                     });
                 }
                 let total = filtered.len() as u64;
-                let per = params.per_page_validated() as usize;
+                let per_page = params.per_page_validated();
+                let per = per_page as usize;
                 let offset = ((params.page.unwrap_or(1).saturating_sub(1)) as usize) * per;
                 let start = offset.min(filtered.len());
                 let end = (start + per).min(filtered.len());
@@ -110,7 +111,7 @@ pub async fn admin_groups_list(
                     filtered[start..end].to_vec(),
                     total,
                     offset as u64,
-                    per as u32,
+                    per_page,
                 )
             })
     } else {

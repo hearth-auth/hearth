@@ -612,7 +612,9 @@ impl RealmEngine for EmbeddedIdentityEngine {
         }
 
         let total = all.len() as u64;
-        let start = (page.offset as usize).min(all.len());
+        let start = usize::try_from(page.offset)
+            .unwrap_or(usize::MAX)
+            .min(all.len());
         let end_idx = (start + page.limit as usize).min(all.len());
         let items = all[start..end_idx].to_vec();
 
@@ -683,7 +685,9 @@ impl RealmEngine for EmbeddedIdentityEngine {
         }
 
         let total = all.len() as u64;
-        let start = (page.offset as usize).min(all.len());
+        let start = usize::try_from(page.offset)
+            .unwrap_or(usize::MAX)
+            .min(all.len());
         let end_idx = (start + page.limit as usize).min(all.len());
         let items = all[start..end_idx].to_vec();
 

@@ -8,6 +8,7 @@ use super::types::ResolvedPermissions;
 const MAX_RESOLUTION_CACHE_ENTRIES: usize = 50_000;
 
 const SHARD_COUNT: usize = 64;
+const SHARD_MASK: u64 = (SHARD_COUNT - 1) as u64;
 
 const MAX_ENTRIES_PER_SHARD: usize = MAX_RESOLUTION_CACHE_ENTRIES / SHARD_COUNT;
 
@@ -48,7 +49,7 @@ impl ShardedResolutionCache {
 
     #[inline]
     fn shard(&self, key: &CacheKey) -> &SwapCell<HashMap<CacheKey, Entry>> {
-        let idx = (self.hasher.hash_one(key) as usize) & (SHARD_COUNT - 1);
+        let idx = usize::try_from(self.hasher.hash_one(key) & SHARD_MASK).unwrap_or(0);
         &self.entries[idx]
     }
 

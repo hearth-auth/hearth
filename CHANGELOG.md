@@ -12,6 +12,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
   `security.rate_limiting.login_per_ip.window_seconds` or `security.slug_cooldown_days` value too
   large to hold in microseconds now means the longest possible duration. Before, it wrapped to a
   negative duration, so the lockout, the window or the slug reservation had no effect (#1017).
+- **`email_otp_max_attempts` no longer wraps**: a `PATCH /admin/realms/{id}/config` value above
+  4294967295 for `email_otp_max_attempts` is now stored as 4294967295. Before, it wrapped to a
+  small number (4294967297 became 1) (#1017).
 
 ### Security
 - **PHP SDK: symfony/serializer 7.4.27** (CVE-2026-149609, CVE-2026-149611, CVE-2026-149613,

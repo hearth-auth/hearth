@@ -11,8 +11,8 @@ pub(super) const REALM_EPOCH_WINDOWS: usize = 1024;
 
 pub(super) fn realm_epoch_window(realm_id: &RealmId) -> usize {
     let (hi, lo) = realm_id.as_uuid().as_u64_pair();
-    let hash = (hi ^ lo) as usize;
-    hash & (REALM_EPOCH_WINDOWS - 1)
+    let mask = (REALM_EPOCH_WINDOWS - 1) as u64;
+    usize::try_from((hi ^ lo) & mask).unwrap_or(0)
 }
 
 impl EmbeddedIdentityEngine {

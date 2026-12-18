@@ -141,13 +141,13 @@ pub(crate) fn user_bulk_result_to_proto(
 ) -> pb::BulkResultEntry {
     match &r.result {
         Ok(user) => pb::BulkResultEntry {
-            index: r.index as u32,
+            index: u32::try_from(r.index).unwrap_or(u32::MAX),
             success: true,
             user: Some(pb::User::from(user)),
             error: None,
         },
         Err(err) => pb::BulkResultEntry {
-            index: r.index as u32,
+            index: u32::try_from(r.index).unwrap_or(u32::MAX),
             success: false,
             user: None,
             error: Some(err.clone()),
@@ -158,13 +158,13 @@ pub(crate) fn user_bulk_result_to_proto(
 pub(crate) fn void_bulk_result_to_proto(r: &domain::BulkResult<()>) -> pb::BulkResultEntry {
     match &r.result {
         Ok(()) => pb::BulkResultEntry {
-            index: r.index as u32,
+            index: u32::try_from(r.index).unwrap_or(u32::MAX),
             success: true,
             user: None,
             error: None,
         },
         Err(err) => pb::BulkResultEntry {
-            index: r.index as u32,
+            index: u32::try_from(r.index).unwrap_or(u32::MAX),
             success: false,
             user: None,
             error: Some(err.clone()),

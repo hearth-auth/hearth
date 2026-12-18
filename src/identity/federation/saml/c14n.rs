@@ -3,7 +3,8 @@ use quick_xml::Reader;
 use std::collections::BTreeMap;
 
 use super::xml::{
-    escape_attr, escape_text, ns, parse_err, resolve_entity_ref, unescape_attr_value, unescape_text,
+    byte_offset, escape_attr, escape_text, ns, parse_err, resolve_entity_ref, unescape_attr_value,
+    unescape_text,
 };
 use crate::identity::error::IdentityError;
 use crate::identity::federation::saml::SamlError;
@@ -41,7 +42,7 @@ pub fn canonicalize_with_inherited(
         removed: false,
     };
     loop {
-        let pos_before = reader.buffer_position() as usize;
+        let pos_before = byte_offset(&reader);
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => state.start(&e, pos_before)?,
             Ok(Event::Empty(e)) => state.empty(&e, pos_before)?,

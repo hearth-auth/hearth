@@ -125,7 +125,11 @@ mod webauthn_helper {
             data.extend_from_slice(&sign_count.to_be_bytes());
             if include_credential {
                 data.extend_from_slice(&[0u8; 16]);
-                data.extend_from_slice(&(self.credential_id.len() as u16).to_be_bytes());
+                data.extend_from_slice(
+                    &u16::try_from(self.credential_id.len())
+                        .expect("credential id fits u16")
+                        .to_be_bytes(),
+                );
                 data.extend_from_slice(&self.credential_id);
                 data.extend_from_slice(&self.cose_public_key());
             }

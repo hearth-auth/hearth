@@ -262,7 +262,8 @@ fn kdf_admin_gate_absent_resolves_to_small_default() {
     assert!(
         admin.max_queue_wait
             > std::time::Duration::from_millis(
-                sec.resolve_kdf_gate().max_queue_wait.as_millis() as u64
+                u64::try_from(sec.resolve_kdf_gate().max_queue_wait.as_millis())
+                    .expect("wait fits u64")
             ),
         "admin queue-wait must exceed the shared gate's"
     );

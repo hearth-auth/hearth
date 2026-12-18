@@ -208,7 +208,7 @@ mod tests {
             } else {
                 (count - req.offset).min(u64::from(req.limit))
             };
-            let items: Vec<u32> = vec![0; window_size as usize];
+            let items: Vec<u32> = vec![0; usize::try_from(window_size).expect("window fits usize")];
             let result = PagedResult::new(items, count, req.offset, req.limit);
 
             prop_assert!(result.items.len() as u64 <= u64::from(result.limit));

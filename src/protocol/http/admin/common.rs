@@ -32,7 +32,8 @@ impl PaginationParams {
             .as_deref()
             .and_then(|c| c.parse().ok())
             .unwrap_or(0);
-        crate::core::PageRequest::new(offset, self.effective_limit() as u32)
+        let limit = u32::try_from(self.effective_limit()).unwrap_or(100);
+        crate::core::PageRequest::new(offset, limit)
     }
 }
 

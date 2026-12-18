@@ -28,6 +28,10 @@ pub mod alg {
     pub const SHA1: &str = "http://www.w3.org/2000/09/xmldsig#sha1";
 }
 
+pub(super) fn byte_offset<R>(reader: &Reader<R>) -> usize {
+    usize::try_from(reader.buffer_position()).unwrap_or(usize::MAX)
+}
+
 pub fn make_reader<R: BufRead>(reader: R) -> Reader<R> {
     let mut r = Reader::from_reader(reader);
     let cfg = r.config_mut();
@@ -242,7 +246,7 @@ fn find_element_range_at_depth(
     let mut event_count: usize = 0;
 
     loop {
-        let pos_before = reader.buffer_position() as usize;
+        let pos_before = byte_offset(&reader);
         event_count += 1;
         if event_count > crate::abuse::MAX_SAML_XML_EVENTS {
             return Err(parse_err("XML document exceeds maximum element limit"));
@@ -261,7 +265,7 @@ fn find_element_range_at_depth(
                 }
             }
             Ok(Event::End(_)) => {
-                let pos_after = reader.buffer_position() as usize;
+                let pos_after = byte_offset(&reader);
                 if target_depth == Some(depth) {
                     return Ok(Some((target_start, pos_after)));
                 }
@@ -269,7 +273,7 @@ fn find_element_range_at_depth(
                 depth = depth.saturating_sub(1);
             }
             Ok(Event::Empty(ref e)) => {
-                let pos_after = reader.buffer_position() as usize;
+                let pos_after = byte_offset(&reader);
                 scope.enter(e)?;
                 let hit = target_depth.is_none()
                     && required_depth.is_none_or(|want| want == depth + 1)
@@ -303,7 +307,7 @@ pub fn in_scope_namespaces(
     let mut buf = Vec::new();
     let mut event_count: usize = 0;
     loop {
-        let pos_before = reader.buffer_position() as usize;
+        let pos_before = byte_offset(&reader);
         event_count += 1;
         if event_count > crate::abuse::MAX_SAML_XML_EVENTS {
             return Err(parse_err("XML document exceeds maximum element limit"));
@@ -509,7 +513,7 @@ pub fn child_elements(
     let mut event_count: usize = 0;
 
     loop {
-        let pos_before = reader.buffer_position() as usize;
+        let pos_before = byte_offset(&reader);
         event_count += 1;
         if event_count > crate::abuse::MAX_SAML_XML_EVENTS {
             return Err(parse_err("XML document exceeds maximum element limit"));
@@ -533,7 +537,7 @@ pub fn child_elements(
                     children.push(ChildElement {
                         namespace: element_namespace(scope.current(), e).map(<[u8]>::to_vec),
                         local_name: e.local_name().as_ref().to_vec(),
-                        range: (pos_before, reader.buffer_position() as usize),
+                        range: (pos_before, byte_offset(&reader)),
                         text: String::new(),
                     });
                 }
@@ -542,7 +546,7 @@ pub fn child_elements(
             Ok(Event::End(_)) => {
                 if depth == 2 {
                     if let Some(child) = children.last_mut() {
-                        child.range.1 = reader.buffer_position() as usize;
+                        child.range.1 = byte_offset(&reader);
                     }
                 }
                 scope.leave();

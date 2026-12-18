@@ -68,7 +68,10 @@ fn bench_admin_list_users_page(c: &mut Criterion) {
             let page = engine
                 .list_users(
                     &realm_id,
-                    &hearth::core::PageRequest::new(mid_offset, PAGE_SIZE as u32),
+                    &hearth::core::PageRequest::new(
+                        mid_offset,
+                        u32::try_from(PAGE_SIZE).expect("page size fits u32"),
+                    ),
                 )
                 .expect("list_users");
             assert_eq!(page.items.len(), PAGE_SIZE);
@@ -87,7 +90,10 @@ fn bench_admin_list_users_full_walk(c: &mut Criterion) {
                 let page = engine
                     .list_users(
                         &realm_id,
-                        &hearth::core::PageRequest::new(offset, PAGE_SIZE as u32),
+                        &hearth::core::PageRequest::new(
+                            offset,
+                            u32::try_from(PAGE_SIZE).expect("page size fits u32"),
+                        ),
                     )
                     .expect("list_users");
                 let n = page.items.len();

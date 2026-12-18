@@ -101,7 +101,8 @@ struct Corpus {
 
 impl Corpus {
     fn next(&self) -> &ReqTemplate {
-        let i = self.cursor.fetch_add(1, Ordering::Relaxed) as usize % self.templates.len();
+        let cursor = self.cursor.fetch_add(1, Ordering::Relaxed);
+        let i = usize::try_from(cursor).expect("cursor fits usize") % self.templates.len();
         &self.templates[i]
     }
 }
@@ -991,7 +992,7 @@ fn run_rung(
                         None => Err("connect".into()),
                     }
                 };
-                let elapsed = intended.elapsed().as_micros() as u64;
+                let elapsed = u64::try_from(intended.elapsed().as_micros()).unwrap_or(u64::MAX);
                 if !count {
                     continue;
                 }

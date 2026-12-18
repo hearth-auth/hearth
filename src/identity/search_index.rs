@@ -166,8 +166,7 @@ impl PostingBlock {
                 for (i, byte) in body.iter().enumerate() {
                     for bit in 0..8 {
                         if byte & (1 << bit) != 0 {
-                            // INVARIANT: i < 8,192, so i * 8 + bit < 65,536.
-                            offsets.insert((i * 8 + bit) as u16);
+                            offsets.insert(u16::try_from(i * 8 + bit).ok()?);
                         }
                     }
                 }

@@ -72,7 +72,8 @@ fn fixed_entries(realm: &RealmId, n: u32) -> Vec<(CompositeKey, MemtableValue)> 
 fn read_v3_index(raw: &[u8], sst_number: u64, dek: &DataEncryptionKey) -> Vec<BlockIndexEntry> {
     let len = raw.len();
     let trailer = &raw[len - TRAILER_SIZE..];
-    let footer_offset = u64::from_le_bytes(trailer[0..8].try_into().expect("off")) as usize;
+    let footer_offset = usize::try_from(u64::from_le_bytes(trailer[0..8].try_into().expect("off")))
+        .expect("footer offset fits usize");
     let footer_len = u32::from_le_bytes(trailer[8..12].try_into().expect("len")) as usize;
     let footer_ct = &raw[footer_offset..footer_offset + footer_len];
     let nonce = block_nonce(sst_number, SST_FOOTER_BLOCK_INDEX);
@@ -115,7 +116,7 @@ fn write_v1_manual(
 ) {
     let mut plaintext = Vec::new();
     for (k, v) in entries {
-        SstWriter::serialize_entry(&mut plaintext, k, v);
+        SstWriter::serialize_entry(&mut plaintext, k, v).expect("serialize");
     }
     let crc = crc32fast::hash(&plaintext);
     let nonce = counter_nonce(sst_number);
@@ -123,7 +124,11 @@ fn write_v1_manual(
     let ct = encryption::encrypt_section(&plaintext, dek, &nonce, &aad).expect("encrypt");
     let mut out = Vec::new();
     out.extend_from_slice(SST_MAGIC);
-    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    out.extend_from_slice(
+        &u32::try_from(entries.len())
+            .expect("entry count fits u32")
+            .to_le_bytes(),
+    );
     out.extend_from_slice(&crc.to_le_bytes());
     out.extend_from_slice(&enc_header.to_bytes());
     out.extend_from_slice(&ct);
@@ -139,7 +144,7 @@ fn write_v2_manual(
 ) {
     let mut payload = Vec::new();
     for (k, v) in entries {
-        SstWriter::serialize_entry(&mut payload, k, v);
+        SstWriter::serialize_entry(&mut payload, k, v).expect("serialize");
     }
     let mut plaintext = Vec::new();
     plaintext.extend_from_slice(&0u32.to_le_bytes());
@@ -150,7 +155,11 @@ fn write_v2_manual(
     let ct = encryption::encrypt_section(&plaintext, dek, &nonce, &aad).expect("encrypt");
     let mut out = Vec::new();
     out.extend_from_slice(SST_MAGIC_V2);
-    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    out.extend_from_slice(
+        &u32::try_from(entries.len())
+            .expect("entry count fits u32")
+            .to_le_bytes(),
+    );
     out.extend_from_slice(&crc.to_le_bytes());
     out.extend_from_slice(&enc_header.to_bytes());
     out.extend_from_slice(&ct);

@@ -325,6 +325,42 @@ async fn patch_realm_config_sets_default_required_actions() {
 }
 
 #[tokio::test]
+async fn patch_realm_config_keeps_an_email_otp_attempt_count_past_u32_at_the_maximum() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = admin_token(&h, &realm);
+    let realm_uuid = realm.as_uuid().to_string();
+
+    let app = build_app(&h);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/admin/realms/{realm_uuid}/config"))
+                .header("Authorization", format!("Bearer {token}"))
+                .header("X-Realm-ID", realm_uuid.clone())
+                .header("Content-Type", "application/json")
+                .body(Body::from(r#"{"email_otp_max_attempts":4294967297}"#))
+                .expect("build"),
+        )
+        .await
+        .expect("oneshot");
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let updated_realm = h
+        .identity()
+        .get_realm(&realm)
+        .expect("get")
+        .expect("exists");
+    assert_eq!(
+        updated_realm.config().email_otp_max_attempts,
+        Some(u32::MAX),
+        "a count past u32 must not wrap to a small number"
+    );
+}
+
+#[tokio::test]
 async fn patch_realm_config_unknown_action_returns_400() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();

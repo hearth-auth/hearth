@@ -1227,7 +1227,7 @@ async fn concurrent_reads_during_snapshot_build() {
 
     let observed = read_handle.await.unwrap();
     for (i, got) in observed.iter().enumerate() {
-        let expected = (i as u8) * 2;
+        let expected = u8::try_from(i).expect("index fits u8") * 2;
         assert_eq!(
             got.as_deref(),
             Some([expected].as_slice()),

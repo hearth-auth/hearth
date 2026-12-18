@@ -94,7 +94,7 @@ fn bloom_filter_unit_insert_and_query() {
             let key = format!("k{i:04}").into_bytes();
             (
                 CompositeKey::new(realm.clone(), key),
-                MemtableValue::Data(vec![i as u8]),
+                MemtableValue::Data(vec![u8::try_from(i).expect("i < 50")]),
             )
         })
         .collect();

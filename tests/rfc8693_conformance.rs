@@ -108,7 +108,8 @@ fn act_chain_round_trip_from_fixture() {
     for v in vectors {
         let id = v["id"].as_str().unwrap_or("?");
         let json_val = &v["json"];
-        let expected_depth = v["expected_depth"].as_u64().unwrap() as usize;
+        let expected_depth =
+            usize::try_from(v["expected_depth"].as_u64().unwrap()).expect("depth fits usize");
 
         let claim: ActClaim = serde_json::from_value(json_val.clone())
             .unwrap_or_else(|e| panic!("{id}: deserialization failed: {e}"));

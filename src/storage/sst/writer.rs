@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::storage::encryption::{
     self, block_nonce, DataEncryptionKey, EncryptionHeader, SST_FOOTER_BLOCK_INDEX,
 };
-use crate::storage::error::StorageError;
+use crate::storage::error::{u32_len, StorageError};
 #[cfg(test)]
 use crate::storage::fs::RealFs;
 use crate::storage::fs::{Fs, FsFile};
@@ -72,7 +72,11 @@ impl SstWriter {
         Ok(metadata)
     }
 
-    pub(super) fn serialize_entry(buf: &mut Vec<u8>, key: &CompositeKey, value: &MemtableValue) {
+    pub(super) fn serialize_entry(
+        buf: &mut Vec<u8>,
+        key: &CompositeKey,
+        value: &MemtableValue,
+    ) -> Result<(), StorageError> {
         match value {
             MemtableValue::Data(_) => buf.push(0x00),
             MemtableValue::Tombstone => buf.push(0x01),
@@ -80,13 +84,13 @@ impl SstWriter {
 
         buf.extend_from_slice(key.realm_id().as_uuid().as_bytes());
 
-        let key_len = key.key().len() as u32;
+        let key_len = u32_len(key.key().len())?;
         buf.extend_from_slice(&key_len.to_le_bytes());
         buf.extend_from_slice(key.key());
 
         match value {
             MemtableValue::Data(v) => {
-                let val_len = v.len() as u32;
+                let val_len = u32_len(v.len())?;
                 buf.extend_from_slice(&val_len.to_le_bytes());
                 buf.extend_from_slice(v);
             }
@@ -94,6 +98,7 @@ impl SstWriter {
                 buf.extend_from_slice(&0u32.to_le_bytes());
             }
         }
+        Ok(())
     }
 
     pub(super) fn write_sst_streaming_with_fs<I>(
@@ -190,7 +195,7 @@ impl<'a> V4BodyWriter<'a> {
             self.min_key = Some(key.clone());
         }
         self.max_key = Some(key.clone());
-        SstWriter::serialize_entry(&mut self.block, key, value);
+        SstWriter::serialize_entry(&mut self.block, key, value)?;
         self.written = self.written.saturating_add(1);
         if self.block.len() >= BLOCK_TARGET_BYTES {
             self.seal_data_block()?;
@@ -245,7 +250,7 @@ impl<'a> V4BodyWriter<'a> {
         let handle = self.seal(&block);
         self.block = block;
         self.block.clear();
-        write_footer_key(&mut self.partition_index, &first_key);
+        write_footer_key(&mut self.partition_index, &first_key)?;
         handle?.write(&mut self.partition_index);
         if self.partition_index.len() >= INDEX_PARTITION_TARGET_BYTES {
             self.seal_partition()?;
@@ -270,7 +275,7 @@ impl<'a> V4BodyWriter<'a> {
         let index_handle = self.seal(&index);
         self.partition_index = index;
         self.partition_index.clear();
-        write_footer_key(&mut self.partitions, &first_key);
+        write_footer_key(&mut self.partitions, &first_key)?;
         index_handle?.write(&mut self.partitions);
         self.partitions.push(1);
         filter_handle.write(&mut self.partitions);
@@ -296,8 +301,8 @@ impl<'a> V4BodyWriter<'a> {
         match (&self.min_key, &self.max_key) {
             (Some(mn), Some(mx)) => {
                 footer.push(1);
-                write_footer_key(&mut footer, mn);
-                write_footer_key(&mut footer, mx);
+                write_footer_key(&mut footer, mn)?;
+                write_footer_key(&mut footer, mx)?;
             }
             _ => footer.push(0),
         }
@@ -393,7 +398,7 @@ impl<'a> V3BodyWriter<'a> {
             self.min_key = Some(key.clone());
         }
         self.max_key = Some(key.clone());
-        SstWriter::serialize_entry(&mut self.block, key, value);
+        SstWriter::serialize_entry(&mut self.block, key, value)?;
         self.written = self.written.saturating_add(1);
         if self.block.len() >= BLOCK_TARGET_BYTES {
             self.seal_block()?;
@@ -411,14 +416,14 @@ impl<'a> V3BodyWriter<'a> {
                 .ok_or_else(|| StorageError::InvalidSstFormat {
                     reason: "v3 writer: non-empty block without a first key".to_string(),
                 })?;
-        let block_index = self.index.len() as u32;
+        let block_index = u32_len(self.index.len())?;
         let nonce = block_nonce(self.sst_number, block_index);
         let ct = encryption::encrypt_section(&self.block, self.dek, &nonce, &nonce)?;
         self.index.push(BlockIndexEntry {
             first_key,
             file_offset: self.file_offset,
-            ciphertext_len: ct.len() as u32,
-            plaintext_len: self.block.len() as u32,
+            ciphertext_len: u32_len(ct.len())?,
+            plaintext_len: u32_len(self.block.len())?,
         });
         self.file_offset = self.file_offset.saturating_add(ct.len() as u64);
         if !self.pending.is_empty() && self.pending.len() + ct.len() > WRITE_CHUNK_BYTES {
@@ -436,22 +441,22 @@ impl<'a> V3BodyWriter<'a> {
         self.pending = Vec::new();
 
         let mut footer = Vec::new();
-        footer.extend_from_slice(&(self.index.len() as u32).to_le_bytes());
+        footer.extend_from_slice(&u32_len(self.index.len())?.to_le_bytes());
         for e in &self.index {
             footer.extend_from_slice(&e.file_offset.to_le_bytes());
             footer.extend_from_slice(&e.ciphertext_len.to_le_bytes());
             footer.extend_from_slice(&e.plaintext_len.to_le_bytes());
-            write_footer_key(&mut footer, &e.first_key);
+            write_footer_key(&mut footer, &e.first_key)?;
         }
         match (&self.min_key, &self.max_key) {
             (Some(mn), Some(mx)) => {
                 footer.push(1);
-                write_footer_key(&mut footer, mn);
-                write_footer_key(&mut footer, mx);
+                write_footer_key(&mut footer, mn)?;
+                write_footer_key(&mut footer, mx)?;
             }
             _ => footer.push(0),
         }
-        let bloom_byte_count = self.filter.bits.len() as u32;
+        let bloom_byte_count = u32_len(self.filter.bits.len())?;
         footer.extend_from_slice(&bloom_byte_count.to_le_bytes());
         if bloom_byte_count > 0 {
             footer.push(self.filter.k);
@@ -467,7 +472,7 @@ impl<'a> V3BodyWriter<'a> {
 
         self.file.write_all(&footer_offset.to_le_bytes())?;
         self.file
-            .write_all(&(footer_ct.len() as u32).to_le_bytes())?;
+            .write_all(&u32_len(footer_ct.len())?.to_le_bytes())?;
         let file_size = footer_offset
             .saturating_add(footer_ct.len() as u64)
             .saturating_add(TRAILER_SIZE as u64);

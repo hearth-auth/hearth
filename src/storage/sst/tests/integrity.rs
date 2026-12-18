@@ -156,7 +156,7 @@ fn read_encryption_header_reads_only_the_header() {
     let (dek, enc_header) = test_encryption_context();
     SstWriter::write_sst(&sst_path, &entries, 1, &dek, &enc_header).expect("write_sst");
 
-    let file_len = std::fs::metadata(&sst_path).expect("metadata").len() as usize;
+    let file_len = at(std::fs::metadata(&sst_path).expect("metadata").len());
     assert!(
         file_len > 512 * 1024,
         "the fixture must be large enough for the difference to matter, got {file_len} bytes"
@@ -207,7 +207,7 @@ fn v3_block_tamper_fails_aead_no_panic() {
 
     let mut raw = std::fs::read(&sst_path).expect("read");
     let index = read_v3_index(&raw, 1, &dek);
-    let off0 = index[0].file_offset as usize;
+    let off0 = at(index[0].file_offset);
     raw[off0 + 3] ^= 0xFF;
     std::fs::write(&sst_path, &raw).expect("rewrite");
 
@@ -236,11 +236,8 @@ fn v3_block_swap_forgery_fails_position_binding() {
         index[0].ciphertext_len, index[1].ciphertext_len,
         "test needs equal-length blocks for a clean splice"
     );
-    let (off0, len0) = (
-        index[0].file_offset as usize,
-        index[0].ciphertext_len as usize,
-    );
-    let off1 = index[1].file_offset as usize;
+    let (off0, len0) = (at(index[0].file_offset), index[0].ciphertext_len as usize);
+    let off1 = at(index[1].file_offset);
     let block0 = raw[off0..off0 + len0].to_vec();
     raw[off1..off1 + len0].copy_from_slice(&block0);
     std::fs::write(&sst_path, &raw).expect("rewrite");
@@ -274,8 +271,8 @@ fn v4_index_and_filter_block_tamper_fails_aead_no_panic() {
     };
 
     let mut raw = std::fs::read(&sst_path).expect("read");
-    raw[index0.file_offset as usize + 3] ^= 0xFF;
-    raw[filter1.file_offset as usize + 3] ^= 0xFF;
+    raw[at(index0.file_offset) + 3] ^= 0xFF;
+    raw[at(filter1.file_offset) + 3] ^= 0xFF;
     std::fs::write(&sst_path, &raw).expect("rewrite");
 
     let reader = SstReader::open(&sst_path, 1, &dek).expect("open");
@@ -311,7 +308,7 @@ fn v4_filter_block_swap_forgery_fails_position_binding() {
     );
 
     let mut raw = std::fs::read(&sst_path).expect("read");
-    let (off0, off1) = (filter0.file_offset as usize, filter1.file_offset as usize);
+    let (off0, off1) = (at(filter0.file_offset), at(filter1.file_offset));
     let len = filter0.ciphertext_len as usize;
     let block0 = raw[off0..off0 + len].to_vec();
     raw[off1..off1 + len].copy_from_slice(&block0);
@@ -354,4 +351,8 @@ fn truncated_v3_and_v4_files_are_clean_errors() {
             );
         }
     }
+}
+
+fn at(offset: u64) -> usize {
+    usize::try_from(offset).expect("offset fits usize")
 }
