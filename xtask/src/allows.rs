@@ -54,7 +54,7 @@ impl<'ast> Visit<'ast> for Finder {
     }
 }
 
-fn includes_only_generated_code(items: &[Item]) -> bool {
+pub fn includes_only_generated_code(items: &[Item]) -> bool {
     !items.is_empty()
         && items.iter().all(|item| {
             let Item::Macro(item) = item else {

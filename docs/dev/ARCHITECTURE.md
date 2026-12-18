@@ -485,7 +485,7 @@ src/storage/
 └── types.rs        # Internal types (pub(crate))
 ```
 
-- `mod.rs` MUST contain only trait definitions, re-exports, and module declarations. No implementation logic.
+- `mod.rs` MUST contain only trait definitions, re-exports, and module declarations. No implementation logic. `make structure-check` (`xtask mod-rs check`) refuses any other item in a `src/**/mod.rs`: `fn`, `impl`, `struct`, `enum`, `const`, `static`, `type`, macros, and an inline `mod` with a body (one whose only items are `include!("...generated/...")` calls may stay). `structure/mod-rs.baseline` lists the files that held implementation when the check came in, each with its item count as a ceiling; the list only shrinks.
 - Each implementation file SHOULD contain a single major type or concept.
 - Inline `#[cfg(test)] mod tests` at the bottom of each implementation file.
 
