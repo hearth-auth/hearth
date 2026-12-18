@@ -1,6 +1,3 @@
-src/abuse/captcha/mod.rs 16
-src/abuse/mod.rs 7
-src/abuse/secrets_backend/mod.rs 18
 src/protocol/scim/mod.rs 1
 src/protocol/web/admin/mod.rs 23
 src/protocol/web/mod.rs 41
