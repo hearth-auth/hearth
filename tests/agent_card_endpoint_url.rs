@@ -87,12 +87,10 @@ async fn api(h: &common::TestHarness) -> Api {
 }
 
 async fn harness() -> common::TestHarness {
-    unsafe {
-        std::env::set_var(
-            "HEARTH_MASTER_KEY",
-            "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-        );
-    }
+    std::env::set_var(
+        "HEARTH_MASTER_KEY",
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+    );
     common::TestHarness::server_with_agent_auth()
         .await
         .expect("server harness")

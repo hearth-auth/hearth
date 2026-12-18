@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub(crate) mod abuse_challenge;
 pub mod admin_auth;
 pub(crate) mod audit_log;

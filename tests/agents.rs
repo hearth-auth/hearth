@@ -968,12 +968,10 @@ async fn agent_credential_quota_enforced() {
 
 #[tokio::test]
 async fn agent_endpoints_require_auth() {
-    unsafe {
-        std::env::set_var(
-            "HEARTH_MASTER_KEY",
-            "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-        );
-    }
+    std::env::set_var(
+        "HEARTH_MASTER_KEY",
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+    );
     let h = common::TestHarness::server_with_agent_auth()
         .await
         .expect("server harness");
@@ -1050,12 +1048,10 @@ async fn agent_endpoints_require_auth() {
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn agent_endpoint_cross_realm_bola() {
-    unsafe {
-        std::env::set_var(
-            "HEARTH_MASTER_KEY",
-            "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-        );
-    }
+    std::env::set_var(
+        "HEARTH_MASTER_KEY",
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+    );
     let h = common::TestHarness::server_with_agent_auth()
         .await
         .expect("server harness");
@@ -1202,12 +1198,10 @@ async fn agent_credential_audit_actor_attributed() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn agent_rest_crud_positive_http() {
-    unsafe {
-        std::env::set_var(
-            "HEARTH_MASTER_KEY",
-            "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-        );
-    }
+    std::env::set_var(
+        "HEARTH_MASTER_KEY",
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+    );
     let h = common::TestHarness::server_with_agent_auth()
         .await
         .expect("server harness");
@@ -1392,12 +1386,10 @@ async fn agent_rest_crud_positive_http() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn agent_rest_list_supports_filters_and_cursor() {
-    unsafe {
-        std::env::set_var(
-            "HEARTH_MASTER_KEY",
-            "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-        );
-    }
+    std::env::set_var(
+        "HEARTH_MASTER_KEY",
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+    );
     let h = common::TestHarness::server_with_agent_auth()
         .await
         .expect("server harness");
@@ -1520,12 +1512,10 @@ async fn agent_rest_list_supports_filters_and_cursor() {
 
 #[cfg(feature = "dev-endpoints")]
 async fn agent_lifecycle_fixture() -> (common::TestHarness, String, String, String, String) {
-    unsafe {
-        std::env::set_var(
-            "HEARTH_MASTER_KEY",
-            "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-        );
-    }
+    std::env::set_var(
+        "HEARTH_MASTER_KEY",
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+    );
     let h = common::TestHarness::server_with_agent_auth()
         .await
         .expect("server harness");

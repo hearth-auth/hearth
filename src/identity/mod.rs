@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 mod api;
 pub mod approval_notifier;
 pub mod audit_prune;

@@ -363,8 +363,8 @@ Each layer validates what it is responsible for. **Each layer MUST validate its 
 
 `unsafe` MUST be minimized and isolated. Hearth leans on well-audited crates (`memmap2`, `crossbeam-epoch`) for operations that would otherwise require custom `unsafe` code.
 
-- Every `unsafe` block MUST have a `// SAFETY:` comment explaining why the operation is sound.
-- `unsafe` MUST NOT appear in the protocol or identity layers. It is permitted only in:
+- Every `unsafe` block and `unsafe impl` MUST have a `// SAFETY:` comment explaining why the operation is sound. Clippy's `undocumented_unsafe_blocks` lint (`deny` in the workspace lint table) refuses one without it.
+- `unsafe` MUST NOT appear in the protocol or identity layers: `src/protocol/mod.rs` and `src/identity/mod.rs` start with `#![forbid(unsafe_code)]`. It is permitted only in:
   - Storage engine (memory-mapped I/O, pointer arithmetic for data structures) — only if crate abstractions prove insufficient via profiling
   - `src/core/epoch_cell.rs` — the `Arc` raw-pointer round trip and pinned dereference behind `EpochCell`, the hot path's epoch-reclaimed atomic `Arc` (task 26.5). The grace period itself is `crossbeam-epoch`'s; the cell adds four small blocks, each with its `// SAFETY:` argument
   - Performance-critical data structures in the RBAC engine (if profiling shows crate abstractions are insufficient; this is unlikely given RBAC runs off the hot path)

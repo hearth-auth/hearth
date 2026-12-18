@@ -29,6 +29,8 @@ fn bytes(n: usize) -> i64 {
     i64::try_from(n).expect("byte count fits i64")
 }
 
+// SAFETY: each method passes its arguments unchanged to `System`. The counting around the
+// call reads only atomics and const thread-locals, which do not allocate.
 unsafe impl GlobalAlloc for PeakAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         note(bytes(layout.size()));

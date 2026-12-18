@@ -192,13 +192,11 @@ async fn backup_create_requires_admin_role() {
 
 #[tokio::test]
 async fn backup_create_returns_archive() {
-    unsafe {
-        std::env::set_var(
-            "HEARTH_MASTER_KEY",
-            "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-        );
-        std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
-    }
+    std::env::set_var(
+        "HEARTH_MASTER_KEY",
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+    );
+    std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
@@ -268,13 +266,11 @@ async fn backup_create_returns_archive() {
 
 #[tokio::test]
 async fn backup_create_realm_filter() {
-    unsafe {
-        std::env::set_var(
-            "HEARTH_MASTER_KEY",
-            "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-        );
-        std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
-    }
+    std::env::set_var(
+        "HEARTH_MASTER_KEY",
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+    );
+    std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
@@ -506,10 +502,8 @@ async fn backup_restore_missing_file_field_returns_400() {
 const TEST_MASTER_KEY: &str = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
 
 fn set_master_key() {
-    unsafe {
-        std::env::set_var("HEARTH_MASTER_KEY", TEST_MASTER_KEY);
-        std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
-    }
+    std::env::set_var("HEARTH_MASTER_KEY", TEST_MASTER_KEY);
+    std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
 }
 
 async fn export_archive(harness: &common::TestHarness, realm: &RealmId, token: &str) -> Vec<u8> {
@@ -2067,11 +2061,9 @@ async fn send_backup(h: &common::TestHarness, realm: &RealmId) -> axum::response
 
 #[tokio::test]
 async fn a_backup_wraps_its_key_with_the_backup_passphrase_not_the_master_key() {
-    unsafe {
-        std::env::set_var("HEARTH_MASTER_KEY", TEST_MASTER_KEY);
-        std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
-        std::env::set_var("HEARTH_BACKUP_PASSPHRASE", TEST_BACKUP_PASSPHRASE);
-    }
+    std::env::set_var("HEARTH_MASTER_KEY", TEST_MASTER_KEY);
+    std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
+    std::env::set_var("HEARTH_BACKUP_PASSPHRASE", TEST_BACKUP_PASSPHRASE);
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
@@ -2112,11 +2104,9 @@ async fn a_backup_wraps_its_key_with_the_backup_passphrase_not_the_master_key() 
 
 #[tokio::test]
 async fn a_backup_without_a_backup_passphrase_is_refused() {
-    unsafe {
-        std::env::set_var("HEARTH_MASTER_KEY", TEST_MASTER_KEY);
-        std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
-        std::env::remove_var("HEARTH_BACKUP_PASSPHRASE");
-    }
+    std::env::set_var("HEARTH_MASTER_KEY", TEST_MASTER_KEY);
+    std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
+    std::env::remove_var("HEARTH_BACKUP_PASSPHRASE");
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");

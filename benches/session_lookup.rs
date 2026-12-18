@@ -20,6 +20,8 @@ static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 static COUNTING: AtomicBool = AtomicBool::new(false);
 
+// SAFETY: each method passes its arguments unchanged to `System`. The counting around the
+// call reads only atomics and const thread-locals, which do not allocate.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if COUNTING.load(Ordering::Relaxed) {

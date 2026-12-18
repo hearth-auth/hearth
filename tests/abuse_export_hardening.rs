@@ -134,13 +134,11 @@ fn a30_canonical_bytes_is_stable_across_signature_values() {
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn a30_backup_endpoint_allows_admin_with_export_capability() {
-    unsafe {
-        std::env::set_var(
-            "HEARTH_MASTER_KEY",
-            "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-        );
-        std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
-    }
+    std::env::set_var(
+        "HEARTH_MASTER_KEY",
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+    );
+    std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
     let h = common::TestHarness::server().await.expect("server harness");
     let base = h.base_url().expect("base_url");
     let (token, realm_id) = bootstrap(base).await;
@@ -172,13 +170,11 @@ fn a30_permission_set_without_hearth_export_fails_capability_check() {
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn a30_backup_endpoint_rate_limits_after_quota() {
-    unsafe {
-        std::env::set_var(
-            "HEARTH_MASTER_KEY",
-            "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-        );
-        std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
-    }
+    std::env::set_var(
+        "HEARTH_MASTER_KEY",
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+    );
+    std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
     let h = common::TestHarness::server().await.expect("server harness");
     let base = h.base_url().expect("base_url");
     let (token, realm_id) = bootstrap(base).await;
@@ -198,13 +194,11 @@ async fn a30_backup_endpoint_rate_limits_after_quota() {
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn a30_backup_endpoint_emits_watermark_audit_event() {
-    unsafe {
-        std::env::set_var(
-            "HEARTH_MASTER_KEY",
-            "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-        );
-        std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
-    }
+    std::env::set_var(
+        "HEARTH_MASTER_KEY",
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+    );
+    std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
     let h = common::TestHarness::server().await.expect("server harness");
     let base = h.base_url().expect("base_url");
     let (token, realm_id) = bootstrap(base).await;

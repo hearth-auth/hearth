@@ -366,12 +366,10 @@ fn confirm_link_submit_redirect_on_failure_goes_to_login() {
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn agent_card_is_realm_scoped() {
-    unsafe {
-        std::env::set_var(
-            "HEARTH_MASTER_KEY",
-            "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-        );
-    }
+    std::env::set_var(
+        "HEARTH_MASTER_KEY",
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+    );
     let h = common::TestHarness::server_with_agent_auth()
         .await
         .expect("server harness");

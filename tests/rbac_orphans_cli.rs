@@ -21,9 +21,7 @@ struct Engines {
 }
 
 fn open(dir: &Path) -> Engines {
-    unsafe {
-        std::env::set_var("HEARTH_MASTER_KEY", MASTER_KEY);
-    }
+    std::env::set_var("HEARTH_MASTER_KEY", MASTER_KEY);
     let storage = Arc::new(
         EmbeddedStorageEngine::open(StorageConfig::dev(dir.to_path_buf())).expect("storage"),
     ) as Arc<dyn StorageEngine>;
