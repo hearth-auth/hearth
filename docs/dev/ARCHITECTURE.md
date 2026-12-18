@@ -191,7 +191,7 @@ incompatible, startup MUST fail with a clear error directing the operator to re-
 ### 5.1 Error Types
 
 - Each layer MUST define its own error enum (`StorageError`, `IdentityError`, `RbacError`, `ProtocolError`, `ClusterError`).
-- All error enums MUST be `#[non_exhaustive]`.
+- All error enums MUST be `#[non_exhaustive]`. `make structure-check` (`xtask errors check`) refuses a `pub enum` in `src/` whose name ends in `Error` and that lacks the attribute.
 - All error enums MUST implement `std::error::Error` and `Display`.
 - Errors MUST NOT cross layer boundaries as concrete types. Upper layers convert lower-layer errors into their own types via `From` implementations, using categorized conversion: `LayerError::Internal { source: Box<dyn Error> }`. Upper layers see "internal failure" and can walk the error chain via `source()`, but do not match on lower-layer error variants.
 

@@ -9,6 +9,7 @@ pub const MAX_JSON_ARRAY_LEN: usize = 65_536;
 pub const MAX_DECOMPRESSED_SIZE: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum BodyGuardError {
     #[error("JSON nesting depth exceeds maximum ({MAX_JSON_DEPTH})")]
     JsonDepthExceeded,
