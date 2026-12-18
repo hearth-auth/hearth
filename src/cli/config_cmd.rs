@@ -1,4 +1,5 @@
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -259,13 +260,14 @@ pub(crate) fn run_config_validate(
 ) -> Result<(), Box<dyn std::error::Error>> {
     match config_validation_report(file, false) {
         Ok(config) => {
-            println!("✓ Configuration valid");
-            println!();
-            config_validate_print_summary(&config);
+            let mut stdout = std::io::stdout().lock();
+            writeln!(stdout, "✓ Configuration valid")?;
+            writeln!(stdout)?;
+            config_validate_print_summary(&mut stdout, &config)?;
             Ok(())
         }
         Err(report) => {
-            eprint!("{report}");
+            let _ = write!(std::io::stderr(), "{report}");
             Err("configuration validation failed".into())
         }
     }
@@ -337,7 +339,10 @@ fn config_validate_tls_files(config: &Config, issues: &mut Vec<ValidationIssue>)
     }
 }
 
-fn config_validate_print_summary(config: &Config) {
+fn config_validate_print_summary(
+    out: &mut impl std::io::Write,
+    config: &Config,
+) -> std::io::Result<()> {
     let issuer = config
         .oidc
         .issuer
@@ -352,19 +357,19 @@ fn config_validate_print_summary(config: &Config) {
 
     let email_transport = format!("{:?}", config.email.transport).to_ascii_lowercase();
 
-    println!("  issuer:           {issuer}");
-    println!("  storage:          {}", config.storage.data_dir);
-    println!("  email transport:  {email_transport}");
-    println!("  TLS:              {tls_mode}");
+    writeln!(out, "  issuer:           {issuer}")?;
+    writeln!(out, "  storage:          {}", config.storage.data_dir)?;
+    writeln!(out, "  email transport:  {email_transport}")?;
+    writeln!(out, "  TLS:              {tls_mode}")?;
 
     if let Some(warning) = config_validate_host_key_warning(config) {
-        println!();
-        println!("  ! storage host key: {warning}");
+        writeln!(out)?;
+        writeln!(out, "  ! storage host key: {warning}")?;
     }
 
     if let Some(warning) = config_validate_cluster_master_key_warning(config) {
-        println!();
-        println!("  ! cluster master key: {warning}");
+        writeln!(out)?;
+        writeln!(out, "  ! cluster master key: {warning}")?;
     }
 
     if let Some(warning) = config
@@ -372,9 +377,10 @@ fn config_validate_print_summary(config: &Config) {
         .as_ref()
         .and_then(hearth::config::cluster_join_existing_warning)
     {
-        println!();
-        println!("  ! cluster.join_existing: {warning}");
+        writeln!(out)?;
+        writeln!(out, "  ! cluster.join_existing: {warning}")?;
     }
+    Ok(())
 }
 
 fn config_validate_hint(field: &str, reason: &str) -> Option<String> {
@@ -425,9 +431,13 @@ pub(crate) fn run_config_example(
     if let Some(path) = output {
         std::fs::write(path, EXAMPLE_YAML)
             .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
-        println!("wrote example configuration to {}", path.display());
+        writeln!(
+            std::io::stdout().lock(),
+            "wrote example configuration to {}",
+            path.display()
+        )?;
     } else {
-        print!("{EXAMPLE_YAML}");
+        write!(std::io::stdout().lock(), "{EXAMPLE_YAML}")?;
     }
     Ok(())
 }
