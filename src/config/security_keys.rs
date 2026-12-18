@@ -79,7 +79,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.captcha.provider",
-        "src/abuse/captcha/mod.rs, src/cli/serve/guards.rs",
+        "src/abuse/captcha/turnstile.rs, src/cli/serve/guards.rs",
     ),
     key(
         "security.captcha.window_secs",
@@ -107,15 +107,15 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.captcha.turnstile.site_key",
-        "src/abuse/captcha/mod.rs",
+        "src/abuse/captcha/turnstile.rs",
     ),
     secret(
         "security.captcha.turnstile.secret_key",
-        "src/abuse/captcha/mod.rs",
+        "src/abuse/captcha/turnstile.rs",
     ),
     key(
         "security.captcha.turnstile.verify_url",
-        "src/abuse/captcha/mod.rs",
+        "src/abuse/captcha/turnstile.rs",
     ),
     key(
         "security.distributed_attack_detector.enabled",
