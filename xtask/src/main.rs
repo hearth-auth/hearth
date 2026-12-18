@@ -4,6 +4,7 @@ mod comments;
 mod errors;
 mod json_values;
 mod layers;
+mod mod_files;
 mod sizes;
 mod spawns;
 
@@ -27,6 +28,8 @@ const USAGE: &str = "usage:
   cargo run -q -p xtask -- json check
   cargo run -q -p xtask -- sizes check
   cargo run -q -p xtask -- errors check
+  cargo run -q -p xtask -- mod-rs check
+  cargo run -q -p xtask -- mod-rs baseline
   cargo run -q -p xtask -- allows check
   cargo run -q -p xtask -- allows baseline";
 
@@ -110,6 +113,20 @@ Add #[non_exhaustive] above the enum. A match on it outside the hearth crate the
 wildcard arm.
 Not checked: pub(crate) and private enums, enums inside a function or a #[cfg(test)] module, and
 @generated files.";
+
+const MOD_RS_GUIDANCE: &str =
+    "A mod.rs under src/ holds only module declarations (mod a;), use items and re-exports,
+and trait definitions (https://github.com/hearth-auth/hearth/issues/1017). Everything else is
+implementation: fn, impl, struct, enum, const, static, type, macro, and an inline mod with a body.
+Move each such item into a sibling file of the mod.rs, named for its topic (a type and its impl
+blocks go together), declare that file with mod, and re-export the items the module's users need
+with pub use, so that their paths stay the same. Move an inline #[cfg(test)] mod tests into its
+own tests.rs. An inline mod whose only items are include!(\"...generated/...\") calls may stay.
+structure/mod-rs.baseline lists the mod.rs files that held implementation when the check came in,
+each with its item count as the ceiling. A file may not go over its ceiling, and no line may be
+added. When a move leaves fewer items, lower the ceiling to the new count, or delete the line
+when none are left (cargo run -q -p xtask -- mod-rs baseline prints the current counts).";
+
 const ALLOW_GUIDANCE: &str = "Hearth code fixes what a lint reports; it does not silence the lint
 (https://github.com/hearth-auth/hearth/issues/1017). Each #[allow(...)], #[expect(...)] and
 allow(...) inside #[cfg_attr(...)] counts once per lint it names, in every tracked .rs file.
@@ -134,6 +151,8 @@ fn main() -> ExitCode {
         ["json", "check"] => check_json_values(),
         ["sizes", "check"] => check_sizes(),
         ["errors", "check"] => check_errors(),
+        ["mod-rs", "check"] => check_mod_files(),
+        ["mod-rs", "baseline"] => print_mod_files_baseline(),
         ["allows", "check"] => check_allows(),
         ["allows", "baseline"] => print_allows_baseline(),
         _ => Err(USAGE.to_owned()),
@@ -402,6 +421,49 @@ fn check_errors() -> Result<ExitCode, String> {
     }
     writeln!(out, "\n{count} problem(s).\n\n{ERROR_GUIDANCE}").map_err(|e| e.to_string())?;
     Ok(ExitCode::FAILURE)
+}
+
+fn find_mod_files(root: &Path) -> Result<Vec<(String, Vec<mod_files::Finding>)>, String> {
+    let mut files = Vec::new();
+    for file in rust_files(root, &[PRODUCTION_CODE])? {
+        if Path::new(&file)
+            .file_name()
+            .is_some_and(|name| name == "mod.rs")
+        {
+            let found =
+                mod_files::find(&read(root, &file)?).map_err(|error| format!("{file}:{error}"))?;
+            files.push((file, found));
+        }
+    }
+    Ok(files)
+}
+
+fn check_mod_files() -> Result<ExitCode, String> {
+    let root = repo_root()?;
+    let baseline = fs::read_to_string(root.join(mod_files::BASELINE))
+        .map_err(|error| format!("{}: {error}", mod_files::BASELINE))?;
+    let problems = mod_files::check(&find_mod_files(&root)?, &baseline);
+    if problems.is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut out = io::stdout().lock();
+    for problem in &problems {
+        writeln!(out, "{problem}").map_err(|e| e.to_string())?;
+    }
+    writeln!(out, "\n{} problem(s).\n\n{MOD_RS_GUIDANCE}", problems.len())
+        .map_err(|e| e.to_string())?;
+    Ok(ExitCode::FAILURE)
+}
+
+fn print_mod_files_baseline() -> Result<ExitCode, String> {
+    let root = repo_root()?;
+    let mut out = io::stdout().lock();
+    for (file, findings) in find_mod_files(&root)? {
+        if !findings.is_empty() {
+            writeln!(out, "{file} {}", findings.len()).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn find_allows(root: &Path) -> Result<Vec<(String, Vec<allows::Allow>)>, String> {

@@ -102,7 +102,7 @@ Every module in `src/lib.rs` sits on one tier of `structure/layers` (the source 
 - A module uses only modules on lower tiers. Not its own tier, not a higher one.
 - One lateral exception: `identity` may use `rbac` during token issuance. Never the reverse.
 - Every module may use `core`. `src/main.rs` wires the modules together and may use any of them. `#[cfg(test)]` code is not checked.
-- `mod.rs` contains ONLY trait definitions, re-exports, and module declarations. No implementation.
+- `mod.rs` contains ONLY trait definitions, re-exports, and module declarations. No implementation: `make structure-check` refuses a `fn`, `impl`, `struct`, `enum`, `const`, `static`, `type`, macro or inline `mod { }` body in a `src/**/mod.rs`. Move it to a sibling file and re-export it. `structure/mod-rs.baseline` lists the older files with their item counts: never raise a count or add a line; lower or delete it when you move items out.
 - Internal types default to private. `pub(crate)` where necessary.
 
 ### Hot Path Rules
