@@ -178,7 +178,7 @@ Avoid false-confidence anti-patterns (vacuous `is_ok()`/`is_err()` asserts, zero
 
 ### Error Handling
 
-- Each layer defines its own error enum (`#[non_exhaustive]`, `Error` + `Display`).
+- Each layer defines its own error enum (`#[non_exhaustive]`, `Error` + `Display`). `make structure-check` refuses a `pub enum *Error` in `src/` without `#[non_exhaustive]`.
 - Errors MUST NOT cross layer boundaries as concrete types — convert via `From`.
 - Error messages MUST NOT contain sensitive data.
 

@@ -1,6 +1,7 @@
 mod allows;
 mod blocking;
 mod comments;
+mod errors;
 mod json_values;
 mod layers;
 mod sizes;
@@ -25,6 +26,7 @@ const USAGE: &str = "usage:
   cargo run -q -p xtask -- layers check
   cargo run -q -p xtask -- json check
   cargo run -q -p xtask -- sizes check
+  cargo run -q -p xtask -- errors check
   cargo run -q -p xtask -- allows check
   cargo run -q -p xtask -- allows baseline";
 
@@ -100,6 +102,14 @@ with its ceiling. A listed file may not grow past its ceiling; lower the ceiling
 and delete its line once it is at or under the cap. Do not add a line except in a reviewed change.
 Counted: every tracked .rs file under src/, physical lines.";
 
+const ERROR_GUIDANCE: &str =
+    "A public error enum in src/ (a pub enum whose name ends in Error) carries
+#[non_exhaustive] (https://github.com/hearth-auth/hearth/issues/1017). Each layer defines its own
+error enum, and a new variant must not break the code that matches on it in another crate.
+Add #[non_exhaustive] above the enum. A match on it outside the hearth crate then needs a
+wildcard arm.
+Not checked: pub(crate) and private enums, enums inside a function or a #[cfg(test)] module, and
+@generated files.";
 const ALLOW_GUIDANCE: &str = "Hearth code fixes what a lint reports; it does not silence the lint
 (https://github.com/hearth-auth/hearth/issues/1017). Each #[allow(...)], #[expect(...)] and
 allow(...) inside #[cfg_attr(...)] counts once per lint it names, in every tracked .rs file.
@@ -123,6 +133,7 @@ fn main() -> ExitCode {
         ["layers", "check"] => check_layers(),
         ["json", "check"] => check_json_values(),
         ["sizes", "check"] => check_sizes(),
+        ["errors", "check"] => check_errors(),
         ["allows", "check"] => check_allows(),
         ["allows", "baseline"] => print_allows_baseline(),
         _ => Err(USAGE.to_owned()),
@@ -366,6 +377,30 @@ fn check_sizes() -> Result<ExitCode, String> {
     }
     writeln!(out, "\n{} problem(s).\n\n{SIZE_GUIDANCE}", problems.len())
         .map_err(|e| e.to_string())?;
+    Ok(ExitCode::FAILURE)
+}
+
+fn check_errors() -> Result<ExitCode, String> {
+    let root = repo_root()?;
+    let mut out = io::stdout().lock();
+    let mut count = 0;
+    for file in rust_files(&root, &[PRODUCTION_CODE])? {
+        let findings =
+            errors::find(&read(&root, &file)?).map_err(|error| format!("{file}:{error}"))?;
+        for finding in findings {
+            count += 1;
+            writeln!(
+                out,
+                "{file}:{}: pub enum {} has no #[non_exhaustive]",
+                finding.line, finding.name
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    if count == 0 {
+        return Ok(ExitCode::SUCCESS);
+    }
+    writeln!(out, "\n{count} problem(s).\n\n{ERROR_GUIDANCE}").map_err(|e| e.to_string())?;
     Ok(ExitCode::FAILURE)
 }
 

@@ -317,6 +317,7 @@ where
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UserCeilingError {
     Exceeded,
     Unresolved,
