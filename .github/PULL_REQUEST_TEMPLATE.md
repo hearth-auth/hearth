@@ -2,6 +2,23 @@
 
 <!-- What does this PR do? Why is it needed? Link the relevant issue. -->
 
+## State chart
+
+<!-- Delete this section if the PR adds or changes no state machine. -->
+
+If this PR adds or changes a state machine (a value with states and transitions, for example a
+refresh-token family, a session, an MFA challenge, an approval request or cluster membership),
+draw its states after the change as a Mermaid `stateDiagram-v2`. Mark the new or changed
+transitions. The chart below is an example: replace it.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Active: issue
+    Active --> Rotated: refresh
+    Rotated --> Revoked: reuse of the old token
+    Active --> Revoked: revoke
+```
+
 ## SDK Conformance Checklist
 
 If this PR touches any SDK (`sdks/typescript`, `sdks/go`, `sdks/python`, `sdks/php`),
