@@ -142,3 +142,25 @@ reason = "Not an approved HTTP client; use ureq."
 [[bans.deny]]
 name = "arc-swap"
 reason = "Corrupts the heap under load + rcu (tasks 26.1/26.5); use core::EpochCell or core::SwapCell."
+
+# Tokio is the only async runtime (CLAUDE.md "Async Model").
+[[bans.deny]]
+name = "async-std"
+reason = "Tokio is the only async runtime."
+[[bans.deny]]
+name = "smol"
+reason = "Tokio is the only async runtime."
+[[bans.deny]]
+name = "async-global-executor"
+reason = "Tokio is the only async runtime."
+
+# No ORM: the storage engine is Hearth's own (CLAUDE.md "Dependency Policy").
+[[bans.deny]]
+name = "diesel"
+reason = "No ORM; data lives in Hearth's own storage engine."
+[[bans.deny]]
+name = "sqlx"
+reason = "No ORM; data lives in Hearth's own storage engine."
+[[bans.deny]]
+name = "sea-orm"
+reason = "No ORM; data lives in Hearth's own storage engine."

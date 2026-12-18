@@ -59,7 +59,7 @@ Every module declared in `src/lib.rs` sits on one tier of [`structure/layers`](.
 
 ## 2. Async Model
 
-Hearth uses **Tokio** as its async runtime. No other async runtime MAY be used.
+Hearth uses **Tokio** as its async runtime. No other async runtime MAY be used: `deny.toml` bans `async-std`, `smol` and `async-global-executor`.
 
 All layers expose `async fn` interfaces. This provides a uniform API and ensures the cluster layer (which is inherently asynchronous due to Raft network operations) integrates without sync/async boundary friction.
 
@@ -554,7 +554,7 @@ These crates are pre-approved and need no additional justification:
 
 ### 15.3 Banned Patterns
 
-- No ORM crates. There is no external database.
+- No ORM crates. There is no external database. `deny.toml` bans `diesel`, `sqlx` and `sea-orm`.
 - No `lazy_static`. Use `std::sync::OnceLock` or `std::sync::LazyLock`. Clippy pedantic `non_std_lazy_statics` refuses `lazy_static!`.
 - No `async-trait` on hot path code — it heap-allocates. Use return-position `impl Trait` in traits (RPITIT, stable since Rust 1.75).
 - No `reqwest` in production code. Hearth is a server, not an HTTP client. Test-only is fine.

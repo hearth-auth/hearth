@@ -207,7 +207,7 @@ All UI code MUST comply with `docs/dev/THEME.md`. Read it before touching anythi
 
 ## Async Model
 
-- **Tokio only.** No other async runtime.
+- **Tokio only.** No other async runtime (`deny.toml` bans `async-std`, `smol`, `async-global-executor`).
 - Blocking operations (file I/O, crypto hashing) use `spawn_blocking`.
 - Tokio tasks start only in the files listed in `structure/spawn.owners` (checked by `make structure-check`).
 - Protocol code calls identity only through `IdentityFacade` (`src/identity/facade.rs`); `spawn_blocking`, `IdentityEngine`, its domain traits (`src/identity/api/`) and `identity::prelude` are refused in `src/protocol/` (`make structure-check`).
@@ -216,7 +216,7 @@ All UI code MUST comply with `docs/dev/THEME.md`. Read it before touching anythi
 ## Dependency Policy
 
 - New deps must be justified, pass `cargo-audit`, and have compatible license (Apache 2.0/MIT/BSD/MPL-2.0).
-- Bans: no ORM, no `lazy_static`, no `async-trait` on hot path, no `reqwest` in production.
+- Bans: no ORM (`deny.toml` bans `diesel`, `sqlx`, `sea-orm`), no `lazy_static`, no `async-trait` on hot path, no `reqwest` in production (`deny.toml` + `scripts/check-production-deps.sh`).
 
 ## Changelog Process
 
