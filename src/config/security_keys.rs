@@ -464,6 +464,15 @@ fn matches_pattern(pattern: &str, path: &str) -> bool {
         .all(|(p, s)| *p == "*" || p.trim_end_matches("[]") == *s)
 }
 
+#[must_use]
+pub fn security_key_liveness_issues(yaml: &str) -> Vec<ValidationIssue> {
+    liveness_issues(yaml)
+}
+
+pub fn registered_security_key_paths() -> impl Iterator<Item = &'static str> {
+    registered_paths()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
