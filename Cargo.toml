@@ -309,6 +309,7 @@ workspace = true
 pedantic = { level = "warn", priority = -1 }
 unwrap_used = "deny"
 await_holding_lock = "warn"
+undocumented_unsafe_blocks = "deny"
 # Each allow below has a reason (#1017).
 # The doc lints: the code has no doc comments (#1017), and doc_markdown
 # fires only on the doc comments that prost generates from proto/.

@@ -188,7 +188,7 @@ Avoid false-confidence anti-patterns (vacuous `is_ok()`/`is_err()` asserts, zero
 - **Password hashing**: Argon2id, OWASP parameters. Off hot path.
 - **Crypto**: `ring` or `RustCrypto`. No hand-rolled crypto. Constant-time secret comparisons.
 - **Input validation**: Each layer validates its own invariants. Must not assume upstream validated.
-- Every `unsafe` block MUST have a `// SAFETY:` comment. No `unsafe` in protocol or identity layers.
+- Every `unsafe` block and `unsafe impl` has a `// SAFETY:` comment (clippy `undocumented_unsafe_blocks` denies one without it). `src/protocol` and `src/identity` start with `#![forbid(unsafe_code)]`.
 - No `lazy_static` — use `std::sync::OnceLock` or `LazyLock`.
 - `Mutex` MUST NOT be held across `.await` points.
 

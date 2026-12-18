@@ -35,6 +35,8 @@ fn note_allocation() {
     }
 }
 
+// SAFETY: each method passes its arguments unchanged to `System`. The counting around the
+// call reads only atomics and const thread-locals, which do not allocate.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         note_allocation();
