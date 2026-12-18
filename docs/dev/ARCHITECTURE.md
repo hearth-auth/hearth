@@ -501,7 +501,7 @@ src/storage/
 
 ### 14.1 Logging
 
-- Use `tracing` exclusively. No `println!`, `eprintln!`, or the `log` crate.
+- Use `tracing` exclusively. No `println!`, `eprintln!`, `dbg!`, or the `log` crate. A CLI command writes its output with `writeln!` on a locked stdout or stderr handle. Clippy enforces this: `print_stdout`, `print_stderr` and `dbg_macro` are denied in `src/lib.rs` and `src/main.rs`, and `clippy.toml` lists the `log` macros in `disallowed-macros`. Examples, benches and `build.rs` may print.
 - **Log levels**: `error` (system is degraded), `warn` (unexpected but recoverable), `info` (significant events — startup, shutdown, config changes, security-critical mutations), `debug` (internal state for troubleshooting), `trace` (hot path tracing, disabled by default).
 - Hot path code MUST NOT log at `info` level or above in the steady state.
 - Use structured fields: user IDs, realm IDs, operation names. MUST NOT log passwords, tokens, keys, or PII.
@@ -555,7 +555,7 @@ These crates are pre-approved and need no additional justification:
 ### 15.3 Banned Patterns
 
 - No ORM crates. There is no external database.
-- No `lazy_static`. Use `std::sync::OnceLock` or `std::sync::LazyLock`.
+- No `lazy_static`. Use `std::sync::OnceLock` or `std::sync::LazyLock`. Clippy pedantic `non_std_lazy_statics` refuses `lazy_static!`.
 - No `async-trait` on hot path code — it heap-allocates. Use return-position `impl Trait` in traits (RPITIT, stable since Rust 1.75).
 - No `reqwest` in production code. Hearth is a server, not an HTTP client. Test-only is fine.
   Enforced by `deny.toml` and by `scripts/check-production-deps.sh`, which fails if a banned

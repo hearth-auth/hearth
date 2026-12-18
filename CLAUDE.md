@@ -169,7 +169,7 @@ Avoid false-confidence anti-patterns (vacuous `is_ok()`/`is_err()` asserts, zero
 - `rustfmt` with `rustfmt.toml` (max_width=100, edition=2021).
 - **No comments, doc comments included** (#1017). `make structure-check` enforces this in the paths listed in `structure/comments.paths`. Only a plain `// SAFETY:` or `// INVARIANT:` comment may stay. No `#[doc = ...]` attributes either.
 - A file under `src/` holds at most 1,500 lines, tests included (`make structure-check`). Split a larger one by topic into sibling files. `structure/file-size.baseline` lists the older oversized files with their ceilings: never raise a ceiling or add a line; lower or delete it when the file shrinks.
-- **No `println!`, `eprintln!`, or `log` crate.** Use `tracing` only.
+- **No `println!`, `eprintln!`, `dbg!` or `log` crate.** Use `tracing`. A CLI command writes its output with `writeln!` on a locked `std::io::stdout()` or `stderr()` handle. Clippy refuses the macros: `#![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]` in `src/lib.rs` and `src/main.rs`, `disallowed-macros` for `log::*` in `clippy.toml`.
 - Hot path MUST NOT log at `info` or above in steady state.
 - MUST NOT log passwords, tokens, keys, or PII.
 - Entity IDs are newtypes: `UserId(Uuid)`, `RealmId(Uuid)`, etc. No `Deref` — use `.as_uuid()`.
@@ -189,7 +189,7 @@ Avoid false-confidence anti-patterns (vacuous `is_ok()`/`is_err()` asserts, zero
 - **Crypto**: `ring` or `RustCrypto`. No hand-rolled crypto. Constant-time secret comparisons.
 - **Input validation**: Each layer validates its own invariants. Must not assume upstream validated.
 - Every `unsafe` block and `unsafe impl` has a `// SAFETY:` comment (clippy `undocumented_unsafe_blocks` denies one without it). `src/protocol` and `src/identity` start with `#![forbid(unsafe_code)]`.
-- No `lazy_static` — use `std::sync::OnceLock` or `LazyLock`.
+- No `lazy_static` — use `std::sync::OnceLock` or `LazyLock` (clippy pedantic `non_std_lazy_statics`).
 - `Mutex` MUST NOT be held across `.await` points.
 
 ## UI Theme (MANDATORY)

@@ -1,3 +1,7 @@
+#![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
+
+use std::io::Write as _;
+
 use clap::{CommandFactory, Parser};
 
 mod cli;
@@ -43,7 +47,12 @@ async fn async_main() {
             }
         }
         Commands::Realm { action } => match action {
-            RealmAction::Create => run_realm_create(),
+            RealmAction::Create => {
+                if let Err(e) = run_realm_create() {
+                    error!("{e}");
+                    std::process::exit(1);
+                }
+            }
         },
         Commands::App { action } => match action {
             AppAction::Create {
@@ -294,10 +303,10 @@ fn error_exit_code(result: Result<(), Box<dyn std::error::Error>>) -> i32 {
     }
 }
 
-fn run_realm_create() {
+fn run_realm_create() -> std::io::Result<()> {
     let realm_id = uuid::Uuid::new_v4();
     let output = serde_json::json!({ "realm_id": realm_id.to_string() });
-    println!("{output}");
+    writeln!(std::io::stdout().lock(), "{output}")
 }
 
 fn run_app_create(
@@ -321,7 +330,7 @@ fn run_app_create(
         .body_mut()
         .read_json()?;
 
-    println!("{response}");
+    writeln!(std::io::stdout().lock(), "{response}")?;
     Ok(())
 }
 
@@ -353,7 +362,7 @@ fn report_startup_fatal(msg: &str) {
     if tracing::dispatcher::has_been_set() {
         tracing::error!("{msg}");
     } else {
-        eprintln!("{msg}");
+        let _ = writeln!(std::io::stderr(), "{msg}");
     }
 }
 

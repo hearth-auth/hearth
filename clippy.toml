@@ -12,3 +12,12 @@ disallowed-methods = [
     { path = "std::time::SystemTime::elapsed", reason = "read the wall clock through the `Clock` held by the engine or server state (`hearth::core::Clock`: `state.clock.now()`, `self.clock.now()`); tests use `FakeClock` or `SystemClock`" },
     { path = "time::OffsetDateTime::now_utc", reason = "read the wall clock through the `Clock` held by the engine or server state (`hearth::core::Clock`: `state.clock.now()`, `self.clock.now()`); tests use `FakeClock` or `SystemClock`" },
 ]
+
+disallowed-macros = [
+    { path = "log::trace", reason = "use `tracing`, not the `log` crate" },
+    { path = "log::debug", reason = "use `tracing`, not the `log` crate" },
+    { path = "log::info", reason = "use `tracing`, not the `log` crate" },
+    { path = "log::warn", reason = "use `tracing`, not the `log` crate" },
+    { path = "log::error", reason = "use `tracing`, not the `log` crate" },
+    { path = "log::log", reason = "use `tracing`, not the `log` crate" },
+]
