@@ -118,6 +118,14 @@ module.exports = {
           orange: "#e8743b", // gradient mid-stop, hover state for ember elements
           deep: "#a8321f",   // gradient deep-stop, decorative only
         },
+        // Realm theme swatches in the onboarding wizard's theme picker
+        swatch: {
+          ember: "#e8743b",
+          ocean: "#3b82f6",
+          midnight: "#6d68d8",
+          forest: "#22a66a",
+          slate: "#64748b",
+        },
         // Accent ramps — bg/fg are CSS-variable-backed for theme adaptability
         teal: {
           bg:      'var(--ht-teal-bg)',
