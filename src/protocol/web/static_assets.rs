@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 
 use super::{
     etag_for_bytes, is_not_modified, WebState, ADMIN_API_TOKENS_JS, ADMIN_ATTR_ROWS_JS, ADMIN_JS,
@@ -131,4 +131,13 @@ fn not_found() -> Response {
         .status(StatusCode::NOT_FOUND)
         .body(Body::from("not found"))
         .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+pub(super) async fn serve_favicon() -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/svg+xml")
+        .header(header::CACHE_CONTROL, "public, max-age=86400")
+        .body(Body::from(FAVICON_SVG))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }

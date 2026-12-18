@@ -59,7 +59,7 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     ),
     key(
         "security.allowed_return_to_origins",
-        "src/protocol/web/mod.rs (WebState::allowed_return_to_origins)",
+        "src/protocol/web/state.rs (WebState::allowed_return_to_origins)",
     ),
     key(
         "security.backup.export_rate_limit",
