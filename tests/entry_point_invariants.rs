@@ -435,7 +435,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "src/protocol/scim/mod.rs",
+        "src/protocol/scim/routes.rs",
         &[
             "GET /ServiceProviderConfig service_provider_config",
             "GET /ResourceTypes resource_types",
