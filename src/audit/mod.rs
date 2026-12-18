@@ -1,85 +1,25 @@
+mod chain_material;
 pub mod context;
 mod engine;
 pub mod error;
+mod import;
 pub(crate) mod keys;
 pub mod off_thread;
+mod pending;
 pub(crate) mod record;
 mod types;
 
+pub use chain_material::AuditChainMaterial;
 pub use context::{Actor, AuditContext, AuditMetadata};
 pub use engine::{first_broken_link, ChainVerifier, EmbeddedAuditEngine};
 pub use error::AuditError;
+pub use import::{AuditImportOutcome, AuditImportPlan};
+pub use pending::{AuditEnqueueFn, AuditPendingWrite};
 pub use types::{
     AuditAction, AuditEvent, AuditFailurePolicy, AuditQuery, AuditRetentionConfig, CreateAuditEvent,
 };
 
 use crate::core::{RealmId, Timestamp};
-use crate::storage::{StorageDurabilityHandle, StorageError};
-
-pub struct AuditPendingWrite {
-    pub event: AuditEvent,
-    pub handle: StorageDurabilityHandle,
-    pub on_failure: Box<dyn FnOnce() + Send>,
-    pub on_success: Box<dyn FnOnce() + Send>,
-}
-
-pub type AuditEnqueueFn<'a> =
-    Box<dyn FnOnce(&[(Vec<u8>, Vec<u8>)]) -> Result<StorageDurabilityHandle, StorageError> + 'a>;
-
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub struct AuditChainMaterial {
-    pub chain_key_b64: String,
-    pub anchor: String,
-}
-
-impl std::fmt::Debug for AuditChainMaterial {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AuditChainMaterial")
-            .field("chain_key_b64", &"[REDACTED]")
-            .field("anchor", &self.anchor)
-            .finish()
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AuditImportOutcome {
-    pub imported: u64,
-    pub duplicates: u64,
-    pub restamped: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AuditImportPlan {
-    last: Option<Timestamp>,
-    newest: Option<Timestamp>,
-    descending: bool,
-}
-
-impl AuditImportPlan {
-    pub fn of(events: &[AuditEvent]) -> Self {
-        let mut plan = Self::default();
-        for event in events {
-            plan.observe(event);
-        }
-        plan
-    }
-
-    pub fn observe(&mut self, event: &AuditEvent) {
-        if self.last.is_some_and(|last| event.timestamp < last) {
-            self.descending = true;
-        }
-        self.last = Some(event.timestamp);
-        self.newest = self.newest.max(Some(event.timestamp));
-    }
-
-    pub fn ascending(&self) -> bool {
-        !self.descending
-    }
-
-    pub fn newest(&self) -> Option<Timestamp> {
-        self.newest
-    }
-}
 
 pub trait AuditEngine: Send + Sync {
     fn read_view(

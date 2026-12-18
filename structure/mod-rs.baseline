@@ -1,11 +1,6 @@
 src/abuse/captcha/mod.rs 16
 src/abuse/mod.rs 7
 src/abuse/secrets_backend/mod.rs 18
-src/audit/mod.rs 7
-src/backup/mod.rs 20
-src/config/mod.rs 2
 src/protocol/scim/mod.rs 1
 src/protocol/web/admin/mod.rs 23
 src/protocol/web/mod.rs 41
-src/storage/mod.rs 6
-src/webhook/mod.rs 3

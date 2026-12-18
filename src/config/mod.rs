@@ -21,15 +21,7 @@ pub use custom_css::{load_custom_css, CustomCssError, MAX_CUSTOM_CSS_BYTES};
 pub use diff::{compute_diff, ConfigDiff, ConfigSnapshot};
 pub use env::{EnvVarWarning, EnvVarWarningKind};
 pub use error::ConfigError;
-
-#[must_use]
-pub fn security_key_liveness_issues(yaml: &str) -> Vec<types::ValidationIssue> {
-    security_keys::liveness_issues(yaml)
-}
-
-pub fn registered_security_key_paths() -> impl Iterator<Item = &'static str> {
-    security_keys::registered_paths()
-}
+pub use security_keys::{registered_security_key_paths, security_key_liveness_issues};
 pub use types::parse_duration_to_micros;
 pub use types::BackupSecurityYaml;
 pub use types::{

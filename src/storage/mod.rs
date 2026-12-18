@@ -1,6 +1,8 @@
 pub mod auto_size;
 pub(crate) mod block_cache;
 mod compaction_worker;
+mod counter;
+mod durability;
 pub mod encryption;
 mod engine;
 pub mod error;
@@ -14,6 +16,7 @@ pub(crate) mod key_registry;
 pub(crate) mod memtable;
 pub mod migrations;
 mod paging;
+mod scan;
 mod sealed_file;
 mod snapshot;
 pub(crate) mod sst;
@@ -22,51 +25,17 @@ pub mod wal;
 pub(crate) mod write_pipeline;
 
 pub use compaction_worker::CompactionWorker;
+pub use counter::decode_u64_counter;
+pub use durability::StorageDurabilityHandle;
+pub(crate) use durability::StorageDurabilityHandleKind;
 pub use engine::{CompactionConfig, EmbeddedStorageEngine, RestoreFinisher, StorageConfig};
 pub use error::{ClusterUnavailableCause, RetryClass, StorageError};
 pub use fs::{Fs, FsFile, RealFs};
 pub use key_merge::EntryVisitor;
+pub use scan::{prefix_scan_end, ScanEntry};
 pub use sealed_file::{SealedFiles, SealedReader, SealedWriter, CHUNK_LEN as SEALED_CHUNK_LEN};
 
 use crate::core::RealmId;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScanEntry {
-    pub key: Vec<u8>,
-    pub value: Vec<u8>,
-}
-
-pub fn prefix_scan_end(prefix: &[u8]) -> Vec<u8> {
-    let mut end = prefix.to_vec();
-    if let Some(last) = end.last_mut() {
-        *last = last.saturating_add(1);
-    }
-    end
-}
-
-pub fn decode_u64_counter(raw: Option<&[u8]>) -> Result<u64, StorageError> {
-    match raw {
-        None => Ok(0),
-        Some(bytes) => <[u8; 8]>::try_from(bytes)
-            .map(u64::from_le_bytes)
-            .map_err(|_| StorageError::DeserializationFailed {
-                reason: format!("u64 counter is {} bytes, expected 8", bytes.len()),
-            }),
-    }
-}
-
-pub struct StorageDurabilityHandle(pub(crate) StorageDurabilityHandleKind);
-
-impl StorageDurabilityHandle {
-    pub(crate) fn leads_commit(&self) -> bool {
-        matches!(&self.0, StorageDurabilityHandleKind::Pending(pending) if pending.am_leader)
-    }
-}
-
-pub(crate) enum StorageDurabilityHandleKind {
-    Immediate,
-    Pending(crate::storage::engine::PendingBatchHandle),
-}
 
 pub trait StorageEngine: Send + Sync {
     fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError>;
