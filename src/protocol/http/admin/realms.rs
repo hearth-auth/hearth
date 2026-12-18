@@ -322,9 +322,7 @@ pub(super) async fn admin_patch_realm_config(
         config.email_otp_expiry_seconds = Some(v);
     }
     if let Some(v) = body["email_otp_max_attempts"].as_u64() {
-        {
-            config.email_otp_max_attempts = Some(v as u32);
-        }
+        config.email_otp_max_attempts = Some(u32::try_from(v).unwrap_or(u32::MAX));
     }
     if let Err(resp) = apply_dcr_policy(&body, &mut config) {
         return resp;

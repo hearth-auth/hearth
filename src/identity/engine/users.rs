@@ -231,7 +231,7 @@ impl EmbeddedIdentityEngine {
         let mut items: Vec<User> = Vec::new();
         let mut position = page.offset;
         while (items.len() as u64) < u64::from(limit) {
-            let want = limit - items.len() as u32;
+            let want = limit - u32::try_from(items.len()).unwrap_or(limit);
             let walk_cap = position.saturating_add(u64::from(want));
             let (entries, _) = self
                 .storage

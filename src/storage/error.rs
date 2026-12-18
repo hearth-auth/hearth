@@ -18,6 +18,9 @@ pub enum StorageError {
         reason: String,
     },
     HotTierFull,
+    RecordTooLarge {
+        len: usize,
+    },
     Crypto {
         reason: String,
     },
@@ -139,6 +142,10 @@ impl fmt::Display for StorageError {
                 write!(f, "invalid SST format: {reason}")
             }
             Self::HotTierFull => write!(f, "hot tier is full and eviction could not free space"),
+            Self::RecordTooLarge { len } => write!(
+                f,
+                "a storage record field of {len} bytes is larger than the 4 GiB on-disk limit"
+            ),
             Self::InvalidRange => write!(
                 f,
                 "invalid scan range: the start key is greater than the end key"
@@ -252,6 +259,7 @@ impl std::error::Error for StorageError {
             | Self::Corrupted { .. }
             | Self::InvalidSstFormat { .. }
             | Self::HotTierFull
+            | Self::RecordTooLarge { .. }
             | Self::Crypto { .. }
             | Self::UnsupportedWalVersion { .. }
             | Self::HostKeyMismatch { .. }
@@ -268,6 +276,10 @@ impl std::error::Error for StorageError {
     }
 }
 
+pub(crate) fn u32_len(len: usize) -> Result<u32, StorageError> {
+    u32::try_from(len).map_err(|_| StorageError::RecordTooLarge { len })
+}
+
 impl From<std::io::Error> for StorageError {
     fn from(err: std::io::Error) -> Self {
         Self::Io(err)
@@ -277,6 +289,19 @@ impl From<std::io::Error> for StorageError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_length_past_u32_is_refused_as_too_large() {
+        let limit = usize::try_from(u32::MAX).expect("u32 fits usize");
+        assert_eq!(u32_len(limit).expect("u32::MAX fits"), u32::MAX);
+        assert_eq!(u32_len(0).expect("0 fits"), 0);
+        let err = u32_len(limit + 1).expect_err("u32::MAX + 1 does not fit");
+        assert!(
+            matches!(err, StorageError::RecordTooLarge { len } if len == limit + 1),
+            "got: {err:?}"
+        );
+        assert!(err.to_string().contains("4294967296 bytes"), "got: {err}");
+    }
 
     #[test]
     fn storage_error_display() {

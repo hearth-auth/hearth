@@ -205,7 +205,8 @@ fn install_admission_gates(config: &Config) {
     hearth::identity::init_gate(kdf_gate_cfg);
     info!(
         max_in_flight = kdf_gate_cfg.max_in_flight,
-        max_queue_wait_ms = kdf_gate_cfg.max_queue_wait.as_millis() as u64,
+        max_queue_wait_ms =
+            u64::try_from(kdf_gate_cfg.max_queue_wait.as_millis()).unwrap_or(u64::MAX),
         "kdf admission gate installed from security.password.kdf"
     );
 

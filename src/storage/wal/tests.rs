@@ -7,8 +7,8 @@ use std::io::Write;
 
 fn test_kek() -> (encryption::KeyEncryptionKey, KekId) {
     let mut kek_bytes = [0u8; 32];
-    for (i, byte) in kek_bytes.iter_mut().enumerate() {
-        *byte = (i * 13 + 7) as u8;
+    for (byte, i) in kek_bytes.iter_mut().zip(0u8..) {
+        *byte = i.wrapping_mul(13).wrapping_add(7);
     }
     let kek = encryption::KeyEncryptionKey::from_bytes(kek_bytes);
     let kek_id = [0x42u8; KEK_ID_SIZE];
@@ -56,7 +56,7 @@ fn new_wal_file_has_hwal_version_header() {
     );
     assert_eq!(
         data.len(),
-        V1_RECORD_OFFSET as usize,
+        V1_RECORD_START,
         "new empty WAL should be exactly {V1_RECORD_OFFSET} bytes"
     );
 }
@@ -271,7 +271,7 @@ fn v1_wal_entries_survive_reopen() {
 #[test]
 fn wal_entry_put_serde_round_trip() {
     let entry = make_entry(b"users/alice", b"data-here", WalOperation::Put);
-    let bytes = entry.serialize();
+    let bytes = entry.serialize().expect("serialize");
     let decoded = WalEntry::deserialize(&bytes).expect("deserialize");
     assert_eq!(entry, decoded);
 }
@@ -279,7 +279,7 @@ fn wal_entry_put_serde_round_trip() {
 #[test]
 fn wal_entry_delete_serde_round_trip() {
     let entry = make_entry(b"users/bob", b"", WalOperation::Delete);
-    let bytes = entry.serialize();
+    let bytes = entry.serialize().expect("serialize");
     let decoded = WalEntry::deserialize(&bytes).expect("deserialize");
     assert_eq!(entry, decoded);
 }
@@ -459,7 +459,7 @@ fn corrupt_tail_truncated_so_post_recovery_appends_survive_reopen() {
 }
 
 fn frame_offset(data: &[u8], index: usize) -> usize {
-    let mut pos = V1_RECORD_OFFSET as usize;
+    let mut pos = V1_RECORD_START;
     for _ in 0..index {
         let len = u32::from_le_bytes(data[pos..pos + 4].try_into().expect("len bytes")) as usize;
         pos += 4 + len + 4;
@@ -553,7 +553,9 @@ fn open_refuses_an_authenticated_record_that_does_not_decode() {
         let wal = open_test_wal(&wal_path, config.clone());
         wal.append(&make_entry(b"before", b"v", WalOperation::Put))
             .expect("append");
-        let mut undecodable = make_entry(b"future", b"v", WalOperation::Put).serialize();
+        let mut undecodable = make_entry(b"future", b"v", WalOperation::Put)
+            .serialize()
+            .expect("serialize");
         undecodable[24] = 0x7F;
         assert!(WalEntry::deserialize(&undecodable).is_err());
         wal.write_entry_no_sync(&undecodable, || Ok(()), || Ok(()))
@@ -757,7 +759,7 @@ fn wal_tampered_gcm_ciphertext_detected() {
 
     {
         let mut data = std::fs::read(&wal_path).expect("read wal");
-        let mut pos = V1_RECORD_OFFSET as usize;
+        let mut pos = V1_RECORD_START;
 
         if pos + 4 <= data.len() {
             let len0 =
@@ -821,7 +823,7 @@ fn decode_batch_payload_oversized_count_does_not_over_allocate() {
 proptest! {
     #[test]
     fn proptest_entry_serde_round_trip(entry in arb_wal_entry()) {
-        let bytes = entry.serialize();
+        let bytes = entry.serialize().expect("serialize");
         let decoded = WalEntry::deserialize(&bytes).expect("deserialize");
         prop_assert_eq!(entry, decoded);
     }

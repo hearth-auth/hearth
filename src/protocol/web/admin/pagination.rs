@@ -377,7 +377,7 @@ mod tests {
     fn make_result(total: u64, offset: u64, limit: u32) -> PagedResult<u32> {
         let end = (offset + u64::from(limit)).min(total);
         let count = if offset < total {
-            (end - offset) as usize
+            usize::try_from(end - offset).expect("page size fits usize")
         } else {
             0
         };

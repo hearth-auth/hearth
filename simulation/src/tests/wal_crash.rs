@@ -57,7 +57,7 @@ fn simulation_crash_mid_write() {
     }
 
     {
-        let payload = entry3.serialize();
+        let payload = entry3.serialize().expect("serialize");
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&wal_path)
@@ -106,7 +106,9 @@ fn simulation_crash_mid_fsync() {
     }
 
     {
-        let payload = make_entry(b"unsafe-key", b"unsafe-val").serialize();
+        let payload = make_entry(b"unsafe-key", b"unsafe-val")
+            .serialize()
+            .expect("serialize");
 
         let mut file = std::fs::OpenOptions::new()
             .append(true)

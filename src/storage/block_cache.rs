@@ -96,7 +96,8 @@ impl BlockCache {
             .reader_id
             .wrapping_mul(0x9e37_79b9_7f4a_7c15)
             .wrapping_add(u64::from(id.block_index).wrapping_mul(0x0000_0100_0000_01b3));
-        (h as usize) & (self.shards.len() - 1)
+        let mask = (self.shards.len() - 1) as u64;
+        usize::try_from(h & mask).unwrap_or(0)
     }
 
     pub(crate) fn get(&self, id: BlockId) -> Option<Arc<CachedBlock>> {

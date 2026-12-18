@@ -133,7 +133,8 @@ mod webauthn_helper {
             });
             data.extend_from_slice(&0u32.to_be_bytes());
             data.extend_from_slice(&[0u8; 16]);
-            let cred_id_len = self.credential_id.len() as u16;
+            let cred_id_len =
+                u16::try_from(self.credential_id.len()).expect("credential id fits u16");
             data.extend_from_slice(&cred_id_len.to_be_bytes());
             data.extend_from_slice(&self.credential_id);
             data.extend_from_slice(&self.cose_public_key());

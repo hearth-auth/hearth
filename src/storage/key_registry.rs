@@ -10,7 +10,7 @@ use crate::storage::encryption::{
     decrypt_kek, encrypt_kek, generate_host_key, generate_kek, HostKey, KekId, KeyEncryptionKey,
     KEK_ID_SIZE,
 };
-use crate::storage::error::StorageError;
+use crate::storage::error::{u32_len, StorageError};
 use crate::storage::fs::Fs;
 #[cfg(test)]
 use crate::storage::fs::RealFs;
@@ -184,7 +184,7 @@ impl KeyRegistry {
         realm_id: &RealmId,
         encrypted_kek: &[u8],
     ) -> Result<(), StorageError> {
-        let entry_len = encrypted_kek.len() as u32;
+        let entry_len = u32_len(encrypted_kek.len())?;
 
         let mut entry = Vec::with_capacity(16 + 4 + encrypted_kek.len() + 4);
         entry.extend_from_slice(realm_id.as_uuid().as_bytes());
@@ -435,7 +435,7 @@ fn rewrite_keys_file(
             id
         };
         let encrypted = encrypt_kek(kek, host_key, kek_id)?;
-        let entry_len = encrypted.len() as u32;
+        let entry_len = u32_len(encrypted.len())?;
 
         let mut entry = Vec::with_capacity(16 + 4 + encrypted.len() + 4);
         entry.extend_from_slice(realm_id.as_uuid().as_bytes());

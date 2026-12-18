@@ -2,7 +2,7 @@ use crate::core::{RealmId, Timestamp};
 use crate::storage::encryption::{
     self, counter_nonce, DataEncryptionKey, EncryptionHeader, KekId, ENCRYPTION_HEADER_SIZE,
 };
-use crate::storage::error::StorageError;
+use crate::storage::error::{u32_len, StorageError};
 use crate::storage::fs::{Fs, FsFile};
 use crate::storage::migrations::{self, WAL_MAGIC, WAL_VERSION_CURRENT, WAL_VERSION_HEADER_SIZE};
 use std::collections::VecDeque;
@@ -34,7 +34,7 @@ pub struct WalEntry {
 }
 
 impl WalEntry {
-    pub fn serialize(&self) -> Vec<u8> {
+    pub fn serialize(&self) -> Result<Vec<u8>, StorageError> {
         let mut buf = Vec::with_capacity(8 + 16 + 1 + 4 + self.key.len() + 4 + self.value.len());
 
         buf.extend_from_slice(&self.timestamp.as_micros().to_le_bytes());
@@ -48,15 +48,15 @@ impl WalEntry {
         };
         buf.push(op_byte);
 
-        let key_len = self.key.len() as u32;
+        let key_len = u32_len(self.key.len())?;
         buf.extend_from_slice(&key_len.to_le_bytes());
         buf.extend_from_slice(&self.key);
 
-        let val_len = self.value.len() as u32;
+        let val_len = u32_len(self.value.len())?;
         buf.extend_from_slice(&val_len.to_le_bytes());
         buf.extend_from_slice(&self.value);
 
-        buf
+        Ok(buf)
     }
 
     pub fn deserialize(data: &[u8]) -> Result<Self, StorageError> {
@@ -160,7 +160,7 @@ pub struct BatchEntry {
 
 pub fn encode_batch_payload(entries: &[BatchEntry]) -> Result<Vec<u8>, StorageError> {
     let mut buf = Vec::with_capacity(4 + entries.len() * 16);
-    let count = entries.len() as u32;
+    let count = u32_len(entries.len())?;
     buf.extend_from_slice(&count.to_le_bytes());
     for entry in entries {
         let sub_op: u8 = match entry.operation {
@@ -173,10 +173,10 @@ pub fn encode_batch_payload(entries: &[BatchEntry]) -> Result<Vec<u8>, StorageEr
             }
         };
         buf.push(sub_op);
-        let k_len = entry.key.len() as u32;
+        let k_len = u32_len(entry.key.len())?;
         buf.extend_from_slice(&k_len.to_le_bytes());
         buf.extend_from_slice(&entry.key);
-        let v_len = entry.value.len() as u32;
+        let v_len = u32_len(entry.value.len())?;
         buf.extend_from_slice(&v_len.to_le_bytes());
         buf.extend_from_slice(&entry.value);
     }
@@ -268,7 +268,8 @@ pub fn decode_batch_payload(data: &[u8]) -> Result<Vec<BatchEntry>, StorageError
     Ok(entries)
 }
 
-const V1_RECORD_OFFSET: u64 = (WAL_VERSION_HEADER_SIZE + ENCRYPTION_HEADER_SIZE) as u64;
+const V1_RECORD_START: usize = WAL_VERSION_HEADER_SIZE + ENCRYPTION_HEADER_SIZE;
+const V1_RECORD_OFFSET: u64 = V1_RECORD_START as u64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncMode {
@@ -564,11 +565,11 @@ fn rebuild_truncated_segment(
         let record_num = u64::try_from(i).map_err(|_| StorageError::Crypto {
             reason: "WAL record count exceeds u64".to_string(),
         })?;
-        let plaintext = entry.serialize();
+        let plaintext = entry.serialize()?;
         let nonce = counter_nonce(record_num);
         let aad = record_num.to_le_bytes();
         let ciphertext = encryption::encrypt_section(&plaintext, &new_dek, &nonce, &aad)?;
-        let payload_len = ciphertext.len() as u32;
+        let payload_len = u32_len(ciphertext.len())?;
         rebuilt.extend_from_slice(&payload_len.to_le_bytes());
         rebuilt.extend_from_slice(&ciphertext);
         rebuilt.extend_from_slice(&crc32fast::hash(&ciphertext).to_le_bytes());
@@ -598,7 +599,7 @@ fn write_fresh_header(
     let dek = encryption::generate_dek()?;
     let enc_header = encryption::wrap_dek(&dek, kek, kek_id)?;
 
-    let mut header = Vec::with_capacity(V1_RECORD_OFFSET as usize);
+    let mut header = Vec::with_capacity(V1_RECORD_START);
     header.extend_from_slice(&WAL_MAGIC);
     header.extend_from_slice(&WAL_VERSION_CURRENT.to_le_bytes());
     header.extend_from_slice(&enc_header.to_bytes());
@@ -799,7 +800,7 @@ impl Wal {
             )));
         }
 
-        let plaintext = entry.serialize();
+        let plaintext = entry.serialize()?;
 
         if self.config.sync_mode != SyncMode::EveryWrite {
             return self
@@ -883,7 +884,7 @@ impl Wal {
             )));
         }
 
-        let plaintext = entry.serialize();
+        let plaintext = entry.serialize()?;
 
         if self.config.sync_mode != SyncMode::EveryWrite {
             return self.write_entry_no_sync(&plaintext, apply, pre_rotate);
@@ -1033,7 +1034,7 @@ impl Wal {
             let ciphertext = encryption::encrypt_section(plaintext, &dek, &nonce, &aad)?;
             let crc = crc32fast::hash(&ciphertext);
 
-            let payload_len = ciphertext.len() as u32;
+            let payload_len = u32_len(ciphertext.len())?;
             let mut buf = Vec::with_capacity(4 + ciphertext.len() + 4);
             buf.extend_from_slice(&payload_len.to_le_bytes());
             buf.extend_from_slice(&ciphertext);
@@ -1159,13 +1160,13 @@ impl Wal {
 
             let cipher = encryption::SectionCipher::new(&dek)?;
 
-            let mut buf: Vec<u8> = Vec::with_capacity(approx_total as usize);
+            let mut buf: Vec<u8> = Vec::with_capacity(usize::try_from(approx_total).unwrap_or(0));
             for (i, slot) in batch.iter().enumerate() {
                 let record_num = first_record_num + i as u64;
                 let nonce = counter_nonce(record_num);
                 let aad = record_num.to_le_bytes();
 
-                let payload_len = (slot.plaintext.len() + encryption::TAG_SIZE) as u32;
+                let payload_len = u32_len(slot.plaintext.len() + encryption::TAG_SIZE)?;
                 buf.extend_from_slice(&payload_len.to_le_bytes());
 
                 let ct_start = buf.len();
@@ -1320,7 +1321,7 @@ impl Wal {
             file.set_len(0)?;
             file.seek(SeekFrom::Start(0))?;
 
-            let mut header = Vec::with_capacity(V1_RECORD_OFFSET as usize);
+            let mut header = Vec::with_capacity(V1_RECORD_START);
             header.extend_from_slice(&WAL_MAGIC);
             header.extend_from_slice(&WAL_VERSION_CURRENT.to_le_bytes());
             header.extend_from_slice(&new_enc_header.to_bytes());

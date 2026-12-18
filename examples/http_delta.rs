@@ -403,7 +403,9 @@ impl Fixture {
         let mut out = Vec::new();
 
         out.push(Self::sweep_engine("introspect_token", LADDER, |tid, n| {
-            let tok = &self.warm_tokens[(tid * 7919 + n as usize) % self.warm_tokens.len()];
+            let tok = &self.warm_tokens[(tid * 7919
+                + usize::try_from(n).expect("op count fits usize"))
+                % self.warm_tokens.len()];
             let req = TokenIntrospectionRequest {
                 token: tok.clone(),
                 token_type_hint: None,
@@ -423,7 +425,8 @@ impl Fixture {
             "validate_token+get_user",
             LADDER,
             |tid, n| {
-                let i = (tid * 7919 + n as usize) % self.warm_tokens.len();
+                let i = (tid * 7919 + usize::try_from(n).expect("op count fits usize"))
+                    % self.warm_tokens.len();
                 match self
                     .engine
                     .validate_token(&self.realm, &self.warm_tokens[i])
@@ -441,7 +444,9 @@ impl Fixture {
             "verify_password+create_session",
             LOGIN_LADDER,
             |tid, n| {
-                let email = &self.login_emails[(tid + n as usize) % self.login_emails.len()];
+                let email = &self.login_emails[(tid
+                    + usize::try_from(n).expect("op count fits usize"))
+                    % self.login_emails.len()];
                 let Ok(Some(user)) = self.engine.get_user_by_email(&self.realm, email) else {
                     return false;
                 };
@@ -733,7 +738,7 @@ where
                 while !stop.load(Ordering::Relaxed) {
                     let t0 = Instant::now();
                     let good = body(tid, n);
-                    lat.push(t0.elapsed().as_nanos() as u64);
+                    lat.push(u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX));
                     ok += u64::from(good);
                     n += 1;
                 }
@@ -777,17 +782,19 @@ fn drive_http(_op: &str, addr: SocketAddr, threads: usize, requests: &[Vec<u8>])
 
                 let warm_end = Instant::now() + WARMUP;
                 while Instant::now() < warm_end {
-                    let req = &requests[(tid + n as usize) % requests.len()];
+                    let req = &requests
+                        [(tid + usize::try_from(n).expect("op count fits usize")) % requests.len()];
                     let _ = conn.round_trip(req);
                     n += 1;
                 }
 
                 barrier.wait();
                 while !stop.load(Ordering::Relaxed) {
-                    let req = &requests[(tid + n as usize) % requests.len()];
+                    let req = &requests
+                        [(tid + usize::try_from(n).expect("op count fits usize")) % requests.len()];
                     let t0 = Instant::now();
                     let status = conn.round_trip(req).unwrap_or(0);
-                    lat.push(t0.elapsed().as_nanos() as u64);
+                    lat.push(u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX));
                     match statuses.iter_mut().find(|(s, _)| *s == status) {
                         Some(e) => e.1 += 1,
                         None => statuses.push((status, 1)),

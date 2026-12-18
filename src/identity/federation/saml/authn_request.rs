@@ -50,7 +50,7 @@ pub fn parse_xsd_datetime(s: &str) -> Option<Timestamp> {
     use time::format_description::well_known::Iso8601;
     let odt = time::OffsetDateTime::parse(s, &Iso8601::DEFAULT).ok()?;
     let nanos = odt.unix_timestamp_nanos();
-    let micros = (nanos / 1000) as i64;
+    let micros = i64::try_from(nanos / 1000).ok()?;
     Some(Timestamp::from_micros(micros))
 }
 

@@ -7,6 +7,7 @@ use crate::core::EpochCell;
 use crate::identity::tokens::TokenClaims;
 
 const SHARD_COUNT: usize = 64;
+const SHARD_MASK: u64 = (SHARD_COUNT - 1) as u64;
 
 pub(crate) struct ShardedEpochMap<K, V> {
     shards: Box<[EpochCell<HashMap<K, V>>]>,
@@ -34,7 +35,7 @@ where
     where
         Q: Hash + ?Sized,
     {
-        (self.hasher.hash_one(key) as usize) & (SHARD_COUNT - 1)
+        usize::try_from(self.hasher.hash_one(key) & SHARD_MASK).unwrap_or(0)
     }
 
     #[inline]

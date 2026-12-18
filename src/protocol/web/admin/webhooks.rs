@@ -125,12 +125,13 @@ pub async fn admin_webhooks_list(
     }
 
     let total = webhook_rows.len() as u64;
-    let per = super::pagination::validate_per_page(params.per_page.unwrap_or(25)) as usize;
+    let per_page = super::pagination::validate_per_page(params.per_page.unwrap_or(25));
+    let per = per_page as usize;
     let offset = ((params.page.unwrap_or(1).saturating_sub(1)) as usize) * per;
     let start = offset.min(webhook_rows.len());
     let end_idx = (start + per).min(webhook_rows.len());
     let page_webhooks: Vec<WebhookRow> = webhook_rows.drain(start..end_idx).collect();
-    let mock_page = crate::core::PagedResult::new(page_webhooks, total, offset as u64, per as u32);
+    let mock_page = crate::core::PagedResult::new(page_webhooks, total, offset as u64, per_page);
     let preserved = super::pagination::join_params(&[
         super::pagination::encode_param("q", &search_query),
         super::pagination::encode_param("sort", &sort_field_str),

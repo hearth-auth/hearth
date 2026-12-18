@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::core::RealmId;
 use crate::storage::block_cache::{BlockCache, BlockId, CachedBlock};
 use crate::storage::encryption::{self, block_nonce, DataEncryptionKey, EncryptionHeader, KekId};
-use crate::storage::error::StorageError;
+use crate::storage::error::{u32_len, StorageError};
 #[cfg(test)]
 use crate::storage::fs::RealFs;
 use crate::storage::fs::{FileBacking, Fs};
@@ -201,11 +201,12 @@ fn staging_path_for(path: &Path) -> std::path::PathBuf {
     path.with_file_name(name)
 }
 
-fn write_footer_key(buf: &mut Vec<u8>, key: &CompositeKey) {
+fn write_footer_key(buf: &mut Vec<u8>, key: &CompositeKey) -> Result<(), StorageError> {
     buf.extend_from_slice(key.realm_id().as_uuid().as_bytes());
-    let len = key.key().len() as u32;
+    let len = u32_len(key.key().len())?;
     buf.extend_from_slice(&len.to_le_bytes());
     buf.extend_from_slice(key.key());
+    Ok(())
 }
 
 fn read_footer_key(data: &[u8], pos: usize) -> Result<(CompositeKey, usize), StorageError> {
@@ -358,7 +359,7 @@ impl DataBlock {
     pub(crate) fn from_entries(entries: &[(CompositeKey, MemtableValue)]) -> Self {
         let mut plaintext = Vec::new();
         for (key, value) in entries {
-            SstWriter::serialize_entry(&mut plaintext, key, value);
+            SstWriter::serialize_entry(&mut plaintext, key, value).expect("serialize");
         }
         Self::decode(plaintext).expect("serialized entries decode")
     }

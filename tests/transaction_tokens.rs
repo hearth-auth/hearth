@@ -232,7 +232,7 @@ async fn concurrent_issue_same_txn_id_exactly_one_wins() {
     );
     assert_eq!(
         replayed,
-        (N as u32) - 1,
+        u32::try_from(N).expect("N fits u32") - 1,
         "the remaining {N} - 1 must return TransactionTokenReplayed"
     );
 }

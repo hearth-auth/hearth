@@ -322,7 +322,7 @@ mod tests {
     }
 
     fn plaintext(len: usize) -> Vec<u8> {
-        (0..len).map(|i| (i % 251) as u8).collect()
+        (0u8..251).cycle().take(len).collect()
     }
 
     fn chunk_ranges(member: &[u8]) -> Vec<std::ops::Range<usize>> {

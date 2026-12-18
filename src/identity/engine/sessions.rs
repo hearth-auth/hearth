@@ -616,7 +616,7 @@ impl EmbeddedIdentityEngine {
                     &crate::core::PageRequest::new(0, crate::core::MAX_PAGE_LIMIT),
                 )?;
                 let mut live: Vec<_> = page.items.into_iter().filter(|s| s.is_valid(now)).collect();
-                let active = live.len() as u32;
+                let active = u32::try_from(live.len()).unwrap_or(u32::MAX);
 
                 if active >= limit {
                     let (evicted, required) = match &policy {
@@ -972,7 +972,9 @@ impl SessionEngine for EmbeddedIdentityEngine {
         }
 
         let total = all.len() as u64;
-        let start = (page.offset as usize).min(all.len());
+        let start = usize::try_from(page.offset)
+            .unwrap_or(usize::MAX)
+            .min(all.len());
         let end_idx = (start + page.limit as usize).min(all.len());
         let items = all[start..end_idx].to_vec();
 

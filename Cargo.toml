@@ -326,5 +326,4 @@ option_option = "allow" # PATCH bodies use Option<Option<T>> for absent, null an
 unused_async_trait_impl = "allow" # an external trait (axum, openraft) sets the async fn signature.
 # Real work that waits for an owner decision (#1017).
 too_many_arguments = "allow"
-cast_possible_truncation = "allow"
 result_large_err = "allow"

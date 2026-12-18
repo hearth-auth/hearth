@@ -717,7 +717,9 @@ mod tests {
 
         let cell = Arc::new(EpochCell::from_pointee(Versioned::new(0)));
         let stop = Arc::new(AtomicBool::new(false));
-        let start = Arc::new(Barrier::new(4 + WRITERS as usize));
+        let start = Arc::new(Barrier::new(
+            4 + usize::try_from(WRITERS).expect("writer count fits usize"),
+        ));
 
         let readers: Vec<_> = (0..4)
             .map(|i| {

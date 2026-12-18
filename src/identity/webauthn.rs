@@ -447,7 +447,7 @@ fn parse_extension_value(auth_data: &[u8], key: &str) -> Option<ciborium::Value>
         let cose_bytes = &auth_data[cose_key_start..];
         let mut cursor = std::io::Cursor::new(cose_bytes);
         match ciborium::from_reader::<ciborium::Value, _>(&mut cursor) {
-            Ok(_) => cose_key_start + cursor.position() as usize,
+            Ok(_) => cose_key_start + usize::try_from(cursor.position()).ok()?,
             Err(_) => return None,
         }
     } else {

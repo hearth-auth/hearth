@@ -142,7 +142,11 @@ impl SstReader {
             StorageError::InvalidSstFormat {
                 reason: "SST trailer: invalid footer offset".to_string(),
             }
-        })?) as usize;
+        })?);
+        let footer_offset =
+            usize::try_from(footer_offset).map_err(|_| StorageError::InvalidSstFormat {
+                reason: "SST trailer: footer offset is past the address space".to_string(),
+            })?;
         let footer_len = u32::from_le_bytes(trailer[8..12].try_into().map_err(|_| {
             StorageError::InvalidSstFormat {
                 reason: "SST trailer: invalid footer length".to_string(),
@@ -237,7 +241,7 @@ impl SstReader {
                 })?,
             };
             Self::check_block_range(&handle, footer_offset)?;
-            write_footer_key(&mut index_plaintext, &e.first_key);
+            write_footer_key(&mut index_plaintext, &e.first_key)?;
             handle.write(&mut index_plaintext);
         }
         let partitions = match index.first() {
@@ -739,8 +743,8 @@ impl SstReader {
         }
 
         if let Some(expected_count) = expected_count {
-            let actual_count = entries.len() as u32;
-            if actual_count != expected_count {
+            let actual_count = entries.len();
+            if u32::try_from(actual_count).ok() != Some(expected_count) {
                 return Err(StorageError::InvalidSstFormat {
                     reason: format!(
                         "entry count mismatch: header says {expected_count}, found {actual_count}"

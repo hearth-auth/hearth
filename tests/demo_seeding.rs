@@ -128,14 +128,15 @@ async fn seeding_is_idempotent_and_resumable() {
         .expect("get_realm_by_name")
         .expect("realm exists");
 
-    let count = |id: &hearth::core::RealmId| {
-        identity
+    let count = |id: &hearth::core::RealmId| -> usize {
+        let total = identity
             .list_users(
                 id,
                 &hearth::core::PageRequest::new(0, hearth::core::MAX_PAGE_LIMIT),
             )
             .expect("list_users")
-            .total as usize
+            .total;
+        usize::try_from(total).expect("total fits usize")
     };
     assert_eq!(count(realm.id()), 20, "first run seeds 20");
 

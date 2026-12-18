@@ -231,37 +231,37 @@ impl Fixture {
     fn run_all(&self) -> (Vec<OpResult>, WriteResult) {
         let read_results = vec![
             Self::sweep_op("validate_token", "hot", |tid, n| {
-                let i = mix(tid, n) % self.warm_tokens.len();
+                let i = mix(tid, n, self.warm_tokens.len());
                 let _ = self
                     .engine
                     .validate_token(&self.realm, &self.warm_tokens[i]);
             }),
             Self::sweep_op("validate_token", "miss", |tid, n| {
-                let i = mix(tid, n) % self.miss_tokens.len();
+                let i = mix(tid, n, self.miss_tokens.len());
                 let _ = self
                     .engine
                     .validate_token(&self.realm, &self.miss_tokens[i]);
             }),
             Self::sweep_op("session_lookup", "hot", |tid, n| {
-                let i = mix(tid, n) % self.sessions.len();
+                let i = mix(tid, n, self.sessions.len());
                 let _ = self.engine.get_session(&self.realm, &self.sessions[i]);
             }),
             Self::sweep_op("session_lookup", "miss", |tid, n| {
-                let i = mix(tid, n) % self.miss_session_ids.len();
+                let i = mix(tid, n, self.miss_session_ids.len());
                 let _ = self
                     .engine
                     .get_session(&self.realm, &self.miss_session_ids[i]);
             }),
             Self::sweep_op("user_lookup", "hot", |tid, n| {
-                let i = mix(tid, n) % self.users.len();
+                let i = mix(tid, n, self.users.len());
                 let _ = self.engine.get_user(&self.realm, &self.users[i]);
             }),
             Self::sweep_op("user_lookup", "miss", |tid, n| {
-                let i = mix(tid, n) % self.miss_user_ids.len();
+                let i = mix(tid, n, self.miss_user_ids.len());
                 let _ = self.engine.get_user(&self.realm, &self.miss_user_ids[i]);
             }),
             Self::sweep_op("permission_check", "hot", |tid, n| {
-                let i = mix(tid, n) % self.users.len();
+                let i = mix(tid, n, self.users.len());
                 let _ = self
                     .rbac
                     .resolve_permissions(&self.users[i], &self.realm, None, None);
@@ -291,7 +291,7 @@ impl Fixture {
                 let sync_before = self.storage.wal_sync_count();
                 let prof_before = self.storage.wal_commit_profile();
                 let (point, mut latencies_ns) = measure_write_cell(threads, |tid, n| {
-                    let i = mix(tid, n) % self.users.len();
+                    let i = mix(tid, n, self.users.len());
                     let _ = self.engine.create_session(
                         &self.realm,
                         &self.users[i],
@@ -611,7 +611,7 @@ where
                     loop {
                         let op_start = Instant::now();
                         body(tid, n);
-                        lats.push(op_start.elapsed().as_nanos() as u64);
+                        lats.push(u64::try_from(op_start.elapsed().as_nanos()).unwrap_or(u64::MAX));
                         n += 1;
                         if Instant::now() >= deadline {
                             break;
@@ -644,8 +644,9 @@ where
     (point, all_latencies)
 }
 
-fn mix(tid: usize, n: u64) -> usize {
-    (tid.wrapping_mul(0x9E37_79B9) as u64).wrapping_add(n.wrapping_mul(2_654_435_761)) as usize
+fn mix(tid: usize, n: u64, len: usize) -> usize {
+    let h = (tid.wrapping_mul(0x9E37_79B9) as u64).wrapping_add(n.wrapping_mul(2_654_435_761));
+    usize::try_from(h % len as u64).expect("an index below len fits usize")
 }
 
 fn print_tables(results: &[OpResult], cores: usize) {

@@ -1137,11 +1137,14 @@ mod tests {
 
             for _ in 0..500 {
                 let r = next_u64(&mut rng_state);
-                let idx = (r as usize) / 10;
+                let pick = |keys: &[Vec<u8>]| {
+                    let len = u64::try_from(keys.len()).expect("key count fits u64");
+                    usize::try_from(r / 10 % len).expect("index fits usize")
+                };
                 let key = if r % 10 < 8 {
-                    &hot_keys[idx % hot_keys.len()]
+                    &hot_keys[pick(&hot_keys)]
                 } else {
-                    &cold_keys[idx % cold_keys.len()]
+                    &cold_keys[pick(&cold_keys)]
                 };
 
                 if tier.get(&realm, key).is_none() {
@@ -1161,7 +1164,7 @@ mod tests {
                         tier.promote_now(&realm, key, &[42u8; 8]);
                     }
                 }
-                tier.promote_now(&realm, &[200u8, i as u8], &[7u8; 8]);
+                tier.promote_now(&realm, &[200u8, u8::try_from(i).expect("i < ROUNDS")], &[7u8; 8]);
                 resident_total += u32::try_from(
                     hot_keys.iter().filter(|k| tier.contains(&realm, k)).count(),
                 )

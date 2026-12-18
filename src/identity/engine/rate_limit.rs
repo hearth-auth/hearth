@@ -55,7 +55,10 @@ pub(super) struct PasswordResetWatermark {
 
 pub(super) fn parse_blob(value: &[u8]) -> Option<(u32, i64)> {
     let blob = serde_json::from_slice::<RateTrackerBlob>(value).ok()?;
-    Some((blob.failed_count as u32, blob.last_failure_micros))
+    Some((
+        u32::try_from(blob.failed_count).unwrap_or(u32::MAX),
+        blob.last_failure_micros,
+    ))
 }
 
 pub(super) fn failure_count_is_forgotten(
