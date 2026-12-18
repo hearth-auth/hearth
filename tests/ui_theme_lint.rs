@@ -43,3 +43,95 @@ fn no_text_white_in_templates() {
         offenders.join("\n")
     );
 }
+
+fn without_comments(contents: &str) -> String {
+    let mut out = String::with_capacity(contents.len());
+    let mut rest = contents;
+    while let Some((start, open, close)) = [("{#", "#}"), ("<!--", "-->")]
+        .iter()
+        .filter_map(|(open, close)| rest.find(open).map(|at| (at, *open, *close)))
+        .min_by_key(|(at, _, _)| *at)
+    {
+        out.push_str(&rest[..start]);
+        let body = &rest[start + open.len()..];
+        let end = body.find(close).map_or(body.len(), |at| at + close.len());
+        out.extend(body[..end].chars().filter(|c| *c == '\n'));
+        rest = &body[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn hex_colour_at(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    (0..bytes.len()).find(|&at| {
+        let before_ok = at == 0 || b"\"' :(,=".contains(&bytes[at - 1]);
+        let digits = bytes[at + 1..]
+            .iter()
+            .take_while(|b| b.is_ascii_hexdigit())
+            .count();
+        let after = bytes.get(at + 1 + digits);
+        bytes[at] == b'#'
+            && before_ok
+            && matches!(digits, 3 | 4 | 6 | 8)
+            && !after.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+    })
+}
+
+fn offending_lines(dirs: &[&str], offends: impl Fn(&str) -> bool) -> Vec<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for dir in dirs {
+        collect_html(&root.join(dir), &mut files);
+    }
+    assert!(!files.is_empty(), "no templates found under {dirs:?}");
+    let mut offenders = Vec::new();
+    for file in &files {
+        let contents = fs::read_to_string(file).expect("template should be readable");
+        for (idx, line) in without_comments(&contents).lines().enumerate() {
+            if offends(line) {
+                let rel = file.strip_prefix(root).unwrap_or(file);
+                offenders.push(format!("{}:{}", rel.display(), idx + 1));
+            }
+        }
+    }
+    offenders
+}
+
+#[test]
+fn hex_colour_scan_finds_colours_and_skips_ids_and_issue_numbers() {
+    assert_eq!(hex_colour_at(r##"<circle fill="#e8743b"/>"##), Some(14));
+    assert_eq!(hex_colour_at("color: #fff;"), Some(7));
+    assert_eq!(hex_colour_at(r##"data-target="#add-role-1""##), None);
+    assert_eq!(hex_colour_at(r##"<a href="#main">"##), None);
+    assert_eq!(hex_colour_at("item #12345 of a list"), None);
+    assert_eq!(
+        without_comments("a {# #644 #} b <!-- #fff --> c\n{# x\n#}d"),
+        "a  b  c\n\nd"
+    );
+}
+
+#[test]
+fn no_dark_variants_in_templates() {
+    let offenders = offending_lines(&["templates/ui", "templates/dev"], |line| {
+        line.contains("dark:")
+    });
+    assert!(
+        offenders.is_empty(),
+        "`dark:` variants are banned by docs/dev/THEME.md (Hearth is dark-mode only); found at:\n{}",
+        offenders.join("\n")
+    );
+}
+
+#[test]
+fn no_raw_hex_colours_in_ui_templates() {
+    let offenders = offending_lines(&["templates/ui", "templates/dev"], |line| {
+        hex_colour_at(line).is_some()
+    });
+    assert!(
+        offenders.is_empty(),
+        "raw hex colours are banned outside ui/tailwind.config.js by docs/dev/THEME.md \
+         (add a colour token there and use its class); found at:\n{}",
+        offenders.join("\n")
+    );
+}
