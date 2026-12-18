@@ -324,6 +324,5 @@ match_same_arms = "allow" # error-mapping tables keep one arm per variant, so ea
 struct_excessive_bools = "allow" # the structs mirror the flags of a wire format, a YAML file or a template.
 option_option = "allow" # PATCH bodies use Option<Option<T>> for absent, null and a value.
 unused_async_trait_impl = "allow" # an external trait (axum, openraft) sets the async fn signature.
-# Real work that waits for an owner decision (#1017).
-too_many_arguments = "allow"
-result_large_err = "allow"
+too_many_arguments = "allow" # axum handlers take one argument per extractor; kept by owner decision.
+result_large_err = "allow" # the large Err types are external: axum Response, openraft StorageError.
