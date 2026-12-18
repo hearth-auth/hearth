@@ -3,6 +3,7 @@ use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::identity::engine::refresh_commit::RotationCommit;
 use crate::identity::oidc::{StoredGrantFamily, TokenRevocationRequest};
 use crate::storage::{ScanEntry, StorageDurabilityHandle, StorageError};
 
@@ -799,5 +800,75 @@ fn a_device_code_that_cannot_be_consumed_does_not_mint_tokens() {
         "a device code that could not be consumed must not mint a token pair — \
          returning one hands the caller a live session over a code that is \
          still redeemable. Got: {result:?}"
+    );
+}
+
+fn commit_stale_rotation(
+    engine: &EmbeddedIdentityEngine,
+    realm_id: &RealmId,
+    session_id: &SessionId,
+    refresh: &str,
+    stale: &StoredGrantFamily,
+) -> Result<RotationCommit, IdentityError> {
+    let exp = crate::identity::tokens::decode_claims_unverified(refresh)
+        .expect("decode refresh")
+        .exp;
+    let mut written_back = stale.clone();
+    written_back.current_refresh_hash = "rotated-after-the-revocation".to_string();
+    engine.commit_refresh_rotation(
+        realm_id,
+        session_id,
+        &keys::encode_consumed_refresh(&EmbeddedIdentityEngine::sha256_hex(refresh.as_bytes())),
+        crate::core::Timestamp::from_micros(exp.saturating_mul(1_000_000)),
+        (
+            keys::encode_grant_family(&stale.family_id),
+            serde_json::to_vec(&written_back).expect("encode family"),
+        ),
+    )
+}
+
+#[test]
+fn a_rotation_commit_after_its_session_was_revoked_writes_nothing() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm_id = create_test_realm(&engine);
+    let (_user, session_id, refresh, fid) = seed_family(&engine, &realm_id);
+    let stale = load_family(&engine, &realm_id, &fid).expect("family");
+
+    engine
+        .revoke_session(&realm_id, &session_id)
+        .expect("revoke session");
+    let commit = commit_stale_rotation(&engine, &realm_id, &session_id, &refresh, &stale);
+
+    assert!(
+        matches!(commit, Err(IdentityError::SessionNotFound)),
+        "a rotation that read the family before its session was revoked must be refused \
+         at commit by the session re-check, not by any other defense"
+    );
+    let family = load_family(&engine, &realm_id, &fid).expect("family still stored");
+    assert!(family.revoked, "the refused commit wrote family {fid} back");
+    assert_eq!(family.current_refresh_hash, stale.current_refresh_hash);
+}
+
+#[test]
+fn a_rotation_commit_after_its_family_was_revoked_finds_the_token_spent() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm_id = create_test_realm(&engine);
+    let (_user, session_id, refresh, fid) = seed_family(&engine, &realm_id);
+    let stale = load_family(&engine, &realm_id, &fid).expect("family");
+
+    engine
+        .mark_grant_family_revoked(&realm_id, &stale)
+        .expect("tombstone");
+    let commit = commit_stale_rotation(&engine, &realm_id, &session_id, &refresh, &stale);
+
+    assert!(
+        matches!(commit, Ok(RotationCommit::AlreadyClaimed)),
+        "revoking a grant family must spend its current refresh token, so that a rotation \
+         that read the family before the revocation cannot commit"
+    );
+    let family = load_family(&engine, &realm_id, &fid).expect("family still stored");
+    assert_eq!(
+        family.current_refresh_hash, stale.current_refresh_hash,
+        "the refused commit wrote family {fid} back"
     );
 }
