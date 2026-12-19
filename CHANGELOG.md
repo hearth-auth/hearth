@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+## [4.18.6] — 2026-12-18
+
 ### Fixed
 - **Very long lockout, window and cooldown values no longer wrap**: a
   `security.rate_limiting.login_per_account.lockout_seconds`,

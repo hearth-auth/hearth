@@ -1298,7 +1298,7 @@ dependencies = [
 
 [[package]]
 name = "hearth"
-version = "4.18.4"
+version = "4.18.6"
 dependencies = [
  "argon2",
  "askama",
