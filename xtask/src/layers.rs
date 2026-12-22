@@ -152,6 +152,23 @@ impl Finding {
     }
 }
 
+pub fn newly_allowed(old: &str, new: &str) -> Vec<(String, String)> {
+    let (old, _) = Table::parse(old);
+    let (new, _) = Table::parse(new);
+    let known: BTreeSet<&String> = old
+        .tiers
+        .iter()
+        .flatten()
+        .filter(|module| new.tier(module).is_some())
+        .collect();
+    known
+        .iter()
+        .flat_map(|from| known.iter().map(move |to| (*from, *to)))
+        .filter(|(from, to)| new.allows(from, to) && !old.allows(from, to))
+        .map(|(from, to)| (from.clone(), to.clone()))
+        .collect()
+}
+
 struct Table {
     tiers: Vec<Vec<String>>,
     lateral: Vec<(String, String)>,

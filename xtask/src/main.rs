@@ -7,6 +7,7 @@ mod layers;
 mod mod_files;
 mod sizes;
 mod spawns;
+mod weaker;
 
 use std::fs;
 use std::io::{self, Write};
@@ -31,7 +32,8 @@ const USAGE: &str = "usage:
   cargo run -q -p xtask -- mod-rs check
   cargo run -q -p xtask -- mod-rs baseline
   cargo run -q -p xtask -- allows check
-  cargo run -q -p xtask -- allows baseline";
+  cargo run -q -p xtask -- allows baseline
+  cargo run -q -p xtask -- weaker check <base>";
 
 const GUIDANCE: &str =
     "Hearth bans comments, doc comments included (https://github.com/hearth-auth/hearth/issues/1017).
@@ -139,6 +141,15 @@ and delete the line at zero. Do not add a line or raise a ceiling except in a re
 To print the baseline for the tree as it is now:
   cargo run -q -p xtask -- allows baseline";
 
+const WEAKER_GUIDANCE: &str =
+    "This change makes a structure check weaker than it is on the base branch
+(https://github.com/hearth-auth/hearth/issues/1017). Fix the code so that the check passes as it is.
+If the check itself must change, stop and ask the owner: the owner puts the label weaker-check-ok
+on the pull request and runs the failed job again. An agent does not put the label on.
+Compared: structure/, the lint tables of the workspace crates, clippy.toml, the bans in deny.toml,
+the xtask checks in the Makefile, the check steps in ci.yml, and the deny and forbid attributes in
+src/. Not compared: the code of the checks in xtask/, which needs a reviewer.";
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -155,6 +166,7 @@ fn main() -> ExitCode {
         ["mod-rs", "baseline"] => print_mod_files_baseline(),
         ["allows", "check"] => check_allows(),
         ["allows", "baseline"] => print_allows_baseline(),
+        ["weaker", "check", base] => check_weaker(base),
         _ => Err(USAGE.to_owned()),
     };
     match result {
@@ -516,6 +528,67 @@ fn strip_comments(paths: &[&str]) -> Result<ExitCode, String> {
     )
     .map_err(|e| e.to_string())?;
     Ok(ExitCode::SUCCESS)
+}
+
+struct WorkingTree(PathBuf);
+
+impl weaker::Tree for WorkingTree {
+    fn read(&self, file: &str) -> Result<String, String> {
+        match fs::read_to_string(self.0.join(file)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            result => result.map_err(|error| format!("{file}: {error}")),
+        }
+    }
+
+    fn lint_attributes(&self) -> Result<Vec<String>, String> {
+        grep_lint_attributes(&self.0, &[])
+    }
+}
+
+struct Commit {
+    root: PathBuf,
+    id: String,
+}
+
+impl weaker::Tree for Commit {
+    fn read(&self, file: &str) -> Result<String, String> {
+        let listed = git(
+            &self.root,
+            &["ls-tree", "--name-only", &self.id, "--", file],
+        )?;
+        if listed.is_empty() {
+            return Ok(String::new());
+        }
+        git(&self.root, &["show", &format!("{}:{file}", self.id)])
+    }
+
+    fn lint_attributes(&self) -> Result<Vec<String>, String> {
+        grep_lint_attributes(&self.root, &[&self.id])
+    }
+}
+
+fn grep_lint_attributes(root: &Path, commit: &[&str]) -> Result<Vec<String>, String> {
+    let pattern = r"^\s*#!?\[(deny|forbid)\(";
+    let mut args = vec!["grep", "-h", "-E", pattern];
+    args.extend_from_slice(commit);
+    args.extend_from_slice(&["--", "src/*.rs"]);
+    Ok(git(root, &args)?.lines().map(str::to_owned).collect())
+}
+
+fn check_weaker(base: &str) -> Result<ExitCode, String> {
+    let root = repo_root()?;
+    let id = git(&root, &["merge-base", base, "HEAD"])?.trim().to_owned();
+    let commit = Commit {
+        root: root.clone(),
+        id,
+    };
+    let problems = weaker::check(&commit, &WorkingTree(root))?;
+    if problems.is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut out = io::stdout().lock();
+    writeln!(out, "{}\n\n{WEAKER_GUIDANCE}", problems.join("\n")).map_err(|e| e.to_string())?;
+    Ok(ExitCode::FAILURE)
 }
 
 fn repo_root() -> Result<PathBuf, String> {

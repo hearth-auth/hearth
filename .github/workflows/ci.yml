@@ -112,6 +112,10 @@ jobs:
               - 'benches/**'
               - 'simulation/**'
               - 'test-support/**'
+              # #1017: a PR that only edits a structure check must still run it.
+              - 'structure/**'
+              - 'xtask/**'
+              - 'verification/**'
               - 'build.rs'
               # HEA-1862: a PR that only weakens the ROPC gate must still run it.
               - 'scripts/check-ropc-ban.sh'
@@ -786,6 +790,10 @@ jobs:
     if: (needs.filter.result == 'success' && needs.filter.outputs.rust == 'true') || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # pull-requests: the weaker-check step reads the labels of the PR.
+    permissions:
+      contents: read
+      pull-requests: read
 
     steps:
       - name: Checkout
@@ -819,6 +827,24 @@ jobs:
       - name: make structure-check (comment ban, task owners, blocking facade, layers, typed JSON, file size — #1017)
         if: ${{ !cancelled() }}
         run: make structure-check
+
+      # Fails when the PR makes a structure check weaker than it is on main
+      # (#1017). The label is read from the API, not from the event, so that a
+      # re-run of this job sees a label that the owner added after the push.
+      - name: make weaker-check (no weaker structure check without the owner's label — #1017)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LABELS_URL: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels
+        run: |
+          status=0
+          make weaker-check || status=$?
+          [ "$status" -eq 0 ] && exit 0
+          if gh api "$LABELS_URL" --jq '.[].name' | grep -qx 'weaker-check-ok'; then
+            echo "::warning::The owner approved a weaker structure check (label weaker-check-ok)."
+            exit 0
+          fi
+          exit "$status"
 
       # Asserts the ROPC (RFC 6749 §4.3) password grant stays unreachable, in both
       # the config allowlist and the HTTP token dispatch. HEA-1862: the two drifted

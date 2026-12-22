@@ -4,11 +4,12 @@
 # Enabled by `make setup`, which sets:
 #   git config core.hooksPath .githooks
 #
-# Three regenerations happen here:
+# These run here:
 #   1. Proto format + lint + SDK type regen from staged proto/*.proto changes (TS + Go).
-#   2. Tailwind app.css from staged template/CSS/config changes.
+#   2. cargo fmt, clippy and the structure checks (#1017) for staged Rust.
+#   3. Tailwind app.css from staged template/CSS/config changes.
 #
-# Both produce checked-in artifacts that CI verifies via `make ci-fast`
+# 1 and 3 produce checked-in artifacts that CI verifies via `make ci-fast`
 # (proto-lint + proto-format-check + css-check). Regenerating here keeps the commit atomic.
 
 set -euo pipefail
@@ -141,6 +142,19 @@ EOF
 
   echo "rust changes staged; running 'cargo clippy'..."
   cargo clippy --all-targets -- -D warnings
+fi
+
+# ── Structure: run the #1017 checks when Rust or structure files change ────
+#
+# Why: CI runs the same checks, but only after a push. `weaker-check` only
+# warns here: the owner can approve a weaker check on the PR.
+staged_structure=$(git diff --cached --name-only --diff-filter=ACMRD \
+  | grep -E '\.rs$|^structure/|Cargo\.toml$|^clippy\.toml$|^deny\.toml$|^Makefile$' || true)
+
+if [ -n "$staged_structure" ]; then
+  echo "running 'make structure-check'..."
+  make --no-print-directory structure-check
+  make --no-print-directory weaker-check || true
 fi
 
 # ── Changelog: warn when src/proto/sdks change but CHANGELOG.md does not ─

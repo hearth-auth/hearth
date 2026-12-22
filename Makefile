@@ -13,7 +13,7 @@ BUF := buf
 ## with `--workspace`.
 DEV_FEATURES ?= --features hearth/dev-endpoints
 
-.PHONY: setup build test test-detached test-no-dev-endpoints test-heap-profile clippy fmt miri asan kani heap-check unsafe-check leak-check test-lsan-excluded loadtest loadtest-check loadtest-smoke seed check coverage css css-check css-watch tailwind-install openapi openapi-check sdk-admin-gen sdk-admin-check sdk-conformance proto-gen proto-lint proto-format proto-format-check proto-breaking proto-check sdk-test sdk-lint test-quality structure-check abuse-check auth-discard-check security-gate notice notice-check ci-fast bench-gate cluster-route-check cluster-smoke jepsen jepsen-binary jepsen-up jepsen-down jepsen-unit conformance-oidf conformance-oidf-check ci-standard ci-local-fast ci-local-full sdk-smoke-local dev dev-reset seed-large seed-large-reset ui-test ui-test-smoke ui-coverage-check ui-test-visual ui-test-cross-browser helm-lint helm-template monitoring-check scratch-prune scratch-prune-dry-run scratch-timer-install pentest pentest-check pentest-test
+.PHONY: setup build test test-detached test-no-dev-endpoints test-heap-profile clippy fmt miri asan kani heap-check unsafe-check leak-check test-lsan-excluded loadtest loadtest-check loadtest-smoke seed check coverage css css-check css-watch tailwind-install openapi openapi-check sdk-admin-gen sdk-admin-check sdk-conformance proto-gen proto-lint proto-format proto-format-check proto-breaking proto-check sdk-test sdk-lint test-quality structure-check weaker-check abuse-check auth-discard-check security-gate notice notice-check ci-fast bench-gate cluster-route-check cluster-smoke jepsen jepsen-binary jepsen-up jepsen-down jepsen-unit conformance-oidf conformance-oidf-check ci-standard ci-local-fast ci-local-full sdk-smoke-local dev dev-reset seed-large seed-large-reset ui-test ui-test-smoke ui-coverage-check ui-test-visual ui-test-cross-browser helm-lint helm-template monitoring-check scratch-prune scratch-prune-dry-run scratch-timer-install pentest pentest-check pentest-test
 
 # ── Contributor Setup ─────────────────────────────────
 
@@ -249,6 +249,13 @@ structure-check:
 	cargo run -q -p xtask -- mod-rs check || status=1; \
 	cargo run -q -p xtask -- allows check || status=1; \
 	exit $$status
+
+## Refuses a change that makes a structure check weaker than it is on WEAKER_BASE
+## (#1017): a new allow, owner, exception or layer edge, or a lint or check that
+## is gone. In CI, the owner approves such a change with the label weaker-check-ok.
+WEAKER_BASE ?= origin/main
+weaker-check: ## Refuse a change that weakens a structure check
+	cargo run -q -p xtask -- weaker check $(WEAKER_BASE)
 
 # ── Unsafe code (docs/dev/ARCHITECTURE.md §9.2) ────────────────
 

@@ -77,7 +77,7 @@ Generated proto code lives at `src/protocol/generated/` (gitignored, produced by
 
 ### Git Hooks
 
-`make setup` enables `.githooks/`. The pre-commit hook runs `cargo fmt` + clippy on staged Rust, regenerates SDK types when `proto/**/*.proto` is staged, and rebuilds `app.css` when UI files are staged (details: `CONTRIBUTING.md`).
+`make setup` enables `.githooks/`. The pre-commit hook runs `cargo fmt`, clippy and `make structure-check` on staged Rust, regenerates SDK types when `proto/**/*.proto` is staged, and rebuilds `app.css` when UI files are staged (details: `CONTRIBUTING.md`).
 
 ## Architecture
 
@@ -166,6 +166,8 @@ A PR that adds or changes a state machine draws its states as a Mermaid `stateDi
 - `make clippy` runs `clippy::pedantic` with `-D warnings`. The allowed lints, each with its reason, are in the `Cargo.toml` lint table.
 - `clippy::unwrap_used` is denied outside tests: return an error instead. `expect()` only in tests and at startup.
 - Fix what a lint reports. `make structure-check` refuses a new `#[allow]` or `#[expect]`; lower `structure/allows.baseline` when you remove one.
+- Leave each check as strict as it is on `main` (`make weaker-check`: `structure/`, lint tables, `clippy.toml`, `deny.toml` bans). A weaker check needs the owner, who puts the label `weaker-check-ok` on the PR; an agent asks and does not add it.
+- When the owner corrects a code pattern, use the `correction-to-check` skill.
 - `make fmt` checks `rustfmt.toml` (max_width=100).
 - **No comments, doc comments included** (#1017). `make structure-check` allows only `// SAFETY:` and `// INVARIANT:`; `cargo run -q -p xtask -- comments strip <path>` deletes the rest.
 - A file under `src/` holds at most 1,500 lines (`make structure-check`): split it by topic into sibling files.
