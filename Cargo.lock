@@ -4722,6 +4722,7 @@ dependencies = [
  "proc-macro2",
  "ra-ap-rustc_lexer",
  "syn 2.0.117",
+ "toml_edit",
 ]
 
 [[package]]

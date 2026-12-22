@@ -9,6 +9,7 @@ publish = false
 proc-macro2 = { version = "1.0.106", default-features = false, features = ["span-locations"] }
 ra-ap-rustc_lexer = "0.186"
 syn = { version = "2.0.117", default-features = false, features = ["clone-impls", "full", "parsing", "visit"] }
+toml_edit = { version = "0.25.11", default-features = false, features = ["parse"] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
