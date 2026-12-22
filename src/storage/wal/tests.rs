@@ -812,6 +812,24 @@ fn arb_wal_entry() -> impl Strategy<Value = WalEntry> {
         })
 }
 
+fn arb_batch_entries() -> impl Strategy<Value = Vec<BatchEntry>> {
+    let entry = (
+        any::<bool>(),
+        proptest::collection::vec(any::<u8>(), 0..48),
+        proptest::collection::vec(any::<u8>(), 0..48),
+    )
+        .prop_map(|(put, key, value)| BatchEntry {
+            operation: if put {
+                WalOperation::Put
+            } else {
+                WalOperation::Delete
+            },
+            key,
+            value,
+        });
+    proptest::collection::vec(entry, 0..12)
+}
+
 #[test]
 fn decode_batch_payload_oversized_count_does_not_over_allocate() {
     let mut data = vec![0u8; 4];
@@ -826,6 +844,33 @@ proptest! {
         let bytes = entry.serialize().expect("serialize");
         let decoded = WalEntry::deserialize(&bytes).expect("deserialize");
         prop_assert_eq!(entry, decoded);
+    }
+
+    #[test]
+    fn proptest_batch_payload_round_trips(entries in arb_batch_entries()) {
+        let bytes = encode_batch_payload(&entries).expect("encode");
+        let decoded = decode_batch_payload(&bytes).expect("decode");
+        prop_assert_eq!(entries, decoded);
+    }
+
+    #[test]
+    fn proptest_decode_batch_payload_reads_only_its_input(
+        entries in arb_batch_entries(),
+        damaged_at in any::<prop::sample::Index>(),
+        damage in any::<u8>(),
+        cut_at in any::<prop::sample::Index>(),
+    ) {
+        let mut data = encode_batch_payload(&entries).expect("encode");
+        let at = damaged_at.index(data.len());
+        data[at] = damage;
+        data.truncate(cut_at.index(data.len() + 1));
+        if let Ok(entries) = decode_batch_payload(&data) {
+            let read: usize = entries
+                .iter()
+                .map(|entry| 9 + entry.key.len() + entry.value.len())
+                .sum();
+            prop_assert!(4 + read <= data.len());
+        }
     }
 
     #[test]

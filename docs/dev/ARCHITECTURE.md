@@ -257,6 +257,7 @@ incompatible, startup MUST fail with a clear error directing the operator to re-
 
 - A node MUST be able to read storage formats (WAL, SST) from the previous minor version.
 - Format version migration machinery is deferred until the first format-breaking change post-v1.0.
+- The pure codecs of these formats carry Kani proofs (`src/storage/**/proofs.rs`, `make kani`, CI job `kani`): each encoding round-trips, and each decoder returns `Ok` or `Err` for every input up to the harness's bound.
 
 ---
 
