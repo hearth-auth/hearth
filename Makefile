@@ -13,7 +13,7 @@ BUF := buf
 ## with `--workspace`.
 DEV_FEATURES ?= --features hearth/dev-endpoints
 
-.PHONY: setup build test test-detached test-no-dev-endpoints test-heap-profile clippy fmt miri asan heap-check unsafe-check leak-check test-lsan-excluded loadtest loadtest-check loadtest-smoke seed check coverage css css-check css-watch tailwind-install openapi openapi-check sdk-admin-gen sdk-admin-check sdk-conformance proto-gen proto-lint proto-format proto-format-check proto-breaking proto-check sdk-test sdk-lint test-quality structure-check abuse-check auth-discard-check security-gate notice notice-check ci-fast bench-gate cluster-route-check cluster-smoke jepsen jepsen-binary jepsen-up jepsen-down jepsen-unit conformance-oidf conformance-oidf-check ci-standard ci-local-fast ci-local-full sdk-smoke-local dev dev-reset seed-large seed-large-reset ui-test ui-test-smoke ui-coverage-check ui-test-visual ui-test-cross-browser helm-lint helm-template monitoring-check scratch-prune scratch-prune-dry-run scratch-timer-install pentest pentest-check pentest-test
+.PHONY: setup build test test-detached test-no-dev-endpoints test-heap-profile clippy fmt miri asan kani heap-check unsafe-check leak-check test-lsan-excluded loadtest loadtest-check loadtest-smoke seed check coverage css css-check css-watch tailwind-install openapi openapi-check sdk-admin-gen sdk-admin-check sdk-conformance proto-gen proto-lint proto-format proto-format-check proto-breaking proto-check sdk-test sdk-lint test-quality structure-check abuse-check auth-discard-check security-gate notice notice-check ci-fast bench-gate cluster-route-check cluster-smoke jepsen jepsen-binary jepsen-up jepsen-down jepsen-unit conformance-oidf conformance-oidf-check ci-standard ci-local-fast ci-local-full sdk-smoke-local dev dev-reset seed-large seed-large-reset ui-test ui-test-smoke ui-coverage-check ui-test-visual ui-test-cross-browser helm-lint helm-template monitoring-check scratch-prune scratch-prune-dry-run scratch-timer-install pentest pentest-check pentest-test
 
 # ── Contributor Setup ─────────────────────────────────
 
@@ -287,6 +287,15 @@ HEAP_CHECK_FILTER = binary(epoch_cell_hot_path) \
 miri: ## Run the unsafe modules' unit tests under Miri
 	cd unsafe-check && MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-ignore-leaks -Zmiri-many-seeds=$(MIRI_SEEDS)" \
 	  cargo miri nextest run --locked --no-fail-fast
+
+## Kani bounded proofs of the storage formats (src/storage/**/proofs.rs): the
+## WAL entry codec and the SST entry, block, index, filter and
+## footer-key codecs round-trip, and their decoders return Ok or Err for every
+## input up to each harness's bound. `-Z stubbing` replaces fmt::format, whose machinery
+## CBMC cannot finish on. Needs cargo-kani (`cargo install --locked
+## kani-verifier && cargo kani setup`); CI's `kani` job pins its version.
+kani: ## Run the Kani proofs of the WAL and SST formats
+	PROTOC=$(PROTOC) cargo kani -p hearth --lib -Z stubbing
 
 ## The same tests natively under AddressSanitizer (LeakSanitizer included), at
 ## full stress size, with real threads and real preemption, ASAN_RUNS times.

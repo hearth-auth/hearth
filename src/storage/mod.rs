@@ -9,6 +9,8 @@ pub mod error;
 pub mod format;
 pub mod fs;
 mod heap;
+#[cfg(kani)]
+mod kani_support;
 pub mod kek;
 mod key_count;
 mod key_merge;

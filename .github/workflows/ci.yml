@@ -81,6 +81,7 @@ jobs:
       # scanners rather than skipping them.
       docs-only: ${{ steps.docs.outputs.non-docs == 'false' && 'true' || 'false' }}
       abuse-coverage: ${{ steps.filter.outputs.abuse-coverage }}
+      kani: ${{ steps.filter.outputs.kani }}
 
     steps:
       - name: Checkout
@@ -235,6 +236,15 @@ jobs:
               - '.github/workflows/ci.yml'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - '.github/workflows/ci.yml'
+            # Gates the `kani` job: the storage codecs, the core types they
+            # use, and the proofs themselves (#1017).
+            kani:
+              - 'src/storage/**'
+              - 'src/core/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'Makefile'
               - '.github/workflows/ci.yml'
             # Gates the two monitoring guard steps below (#648): they start
             # the Prometheus image 18 times, so they run only when an input
@@ -1700,6 +1710,35 @@ jobs:
       - name: make leak-check
         run: PROTOC=protoc make leak-check
 
+  # ── Kani proofs of the storage formats (#1017) ───────────────────────────────
+  #
+  # `make kani` runs the bounded proofs in src/storage/**/proofs.rs: the WAL and
+  # SST codecs round-trip, and their decoders return Ok or Err on every input up
+  # to each harness's bound. The action is pinned to a main commit: its v1.1 tag
+  # cannot read the version line of Kani 0.68 (fixed upstream in #58).
+  kani:
+    name: kani (storage format proofs)
+    needs: filter
+    if: (needs.filter.result == 'success' && needs.filter.outputs.kani == 'true') || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install protoc
+        run: sudo apt-get update -qq && sudo apt-get install -y protobuf-compiler
+
+      - name: make kani
+        uses: model-checking/kani-github-action@69d357bade1eb7b32bc3fc3d5c3d173c5bfa5237 # main @ 2026-09-20
+        with:
+          kani-version: '0.68.0'
+          command: make
+          args: kani
+
   # ── Required-summary gate (HEA-693) ──────────────────────────────────────────
   #
   # Branch protection requires ONLY this job for the CI workflow. It always runs
@@ -1795,7 +1834,7 @@ jobs:
   required-summary:
     name: required-summary
     if: always()
-    needs: [filter, lint, quality, proto-freshness, ui, sdk-python, sdk-php, sdk-go, sdk-typescript, sdk-conformance, sdk-admin-freshness, abuse-coverage, cluster-chaos, no-dev-endpoints, cargo-deny, msrv, unsafe-code, leak-check, commit-lint, proto-governance, sdk-smoke, security, loadtest-smoke]
+    needs: [filter, lint, quality, proto-freshness, ui, sdk-python, sdk-php, sdk-go, sdk-typescript, sdk-conformance, sdk-admin-freshness, abuse-coverage, cluster-chaos, no-dev-endpoints, cargo-deny, msrv, unsafe-code, leak-check, kani, commit-lint, proto-governance, sdk-smoke, security, loadtest-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 1
 
@@ -1820,20 +1859,21 @@ jobs:
           MSRV: ${{ needs.msrv.result }}
           UNSAFE_CODE: ${{ needs.unsafe-code.result }}
           LEAK_CHECK: ${{ needs.leak-check.result }}
+          KANI: ${{ needs.kani.result }}
           COMMIT_LINT: ${{ needs.commit-lint.result }}
           PROTO_GOVERNANCE: ${{ needs.proto-governance.result }}
           SDK_SMOKE: ${{ needs.sdk-smoke.result }}
           SECURITY: ${{ needs.security.result }}
           LOADTEST_SMOKE: ${{ needs.loadtest-smoke.result }}
         run: |
-          echo "filter=$FILTER lint=$LINT quality=$QUALITY proto-freshness=$PROTO_FRESHNESS ui=$UI sdk-python=$SDK_PYTHON sdk-php=$SDK_PHP sdk-go=$SDK_GO sdk-typescript=$SDK_TYPESCRIPT sdk-conformance=$SDK_CONFORMANCE sdk-admin-freshness=$SDK_ADMIN_FRESHNESS abuse-coverage=$ABUSE_COVERAGE cluster-chaos=$CLUSTER_CHAOS no-dev-endpoints=$NO_DEV_ENDPOINTS cargo-deny=$CARGO_DENY msrv=$MSRV unsafe-code=$UNSAFE_CODE leak-check=$LEAK_CHECK commit-lint=$COMMIT_LINT proto-governance=$PROTO_GOVERNANCE sdk-smoke=$SDK_SMOKE security=$SECURITY loadtest-smoke=$LOADTEST_SMOKE"
+          echo "filter=$FILTER lint=$LINT quality=$QUALITY proto-freshness=$PROTO_FRESHNESS ui=$UI sdk-python=$SDK_PYTHON sdk-php=$SDK_PHP sdk-go=$SDK_GO sdk-typescript=$SDK_TYPESCRIPT sdk-conformance=$SDK_CONFORMANCE sdk-admin-freshness=$SDK_ADMIN_FRESHNESS abuse-coverage=$ABUSE_COVERAGE cluster-chaos=$CLUSTER_CHAOS no-dev-endpoints=$NO_DEV_ENDPOINTS cargo-deny=$CARGO_DENY msrv=$MSRV unsafe-code=$UNSAFE_CODE leak-check=$LEAK_CHECK kani=$KANI commit-lint=$COMMIT_LINT proto-governance=$PROTO_GOVERNANCE sdk-smoke=$SDK_SMOKE security=$SECURITY loadtest-smoke=$LOADTEST_SMOKE"
           # ALLOWLIST, not a denylist (production-readiness task 24.4). This
           # loop used to fail only on "failure" or "cancelled". That is
           # fail-open by construction: any result GitHub adds, and any empty
           # string from an expression that did not evaluate, would have been
           # read as "fine". `success` and `skipped` are the only two results
           # that may pass; everything else — including "" — blocks the merge.
-          for result in "$FILTER" "$LINT" "$QUALITY" "$PROTO_FRESHNESS" "$UI" "$SDK_PYTHON" "$SDK_PHP" "$SDK_GO" "$SDK_TYPESCRIPT" "$SDK_CONFORMANCE" "$SDK_ADMIN_FRESHNESS" "$ABUSE_COVERAGE" "$CLUSTER_CHAOS" "$NO_DEV_ENDPOINTS" "$CARGO_DENY" "$MSRV" "$UNSAFE_CODE" "$LEAK_CHECK" "$COMMIT_LINT" "$PROTO_GOVERNANCE" "$SDK_SMOKE" "$SECURITY" "$LOADTEST_SMOKE"; do
+          for result in "$FILTER" "$LINT" "$QUALITY" "$PROTO_FRESHNESS" "$UI" "$SDK_PYTHON" "$SDK_PHP" "$SDK_GO" "$SDK_TYPESCRIPT" "$SDK_CONFORMANCE" "$SDK_ADMIN_FRESHNESS" "$ABUSE_COVERAGE" "$CLUSTER_CHAOS" "$NO_DEV_ENDPOINTS" "$CARGO_DENY" "$MSRV" "$UNSAFE_CODE" "$LEAK_CHECK" "$KANI" "$COMMIT_LINT" "$PROTO_GOVERNANCE" "$SDK_SMOKE" "$SECURITY" "$LOADTEST_SMOKE"; do
             case "$result" in
               success|skipped) ;;
               *)

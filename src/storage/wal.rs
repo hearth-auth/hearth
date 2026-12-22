@@ -1369,3 +1369,6 @@ impl std::fmt::Debug for Wal {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(kani)]
+mod proofs;
