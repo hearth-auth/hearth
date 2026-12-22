@@ -321,7 +321,7 @@ struct ClientData {
 }
 
 fn client_challenge_matches(received: &str, expected: &[u8]) -> bool {
-    crate::core::ct_eq_secret_str(received, &URL_SAFE_NO_PAD.encode(expected))
+    received == URL_SAFE_NO_PAD.encode(expected)
 }
 
 fn parse_client_data_json(raw: &[u8]) -> Result<ClientData, IdentityError> {

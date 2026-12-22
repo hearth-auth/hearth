@@ -156,6 +156,8 @@ impl EmbeddedIdentityEngine {
         let now = self.clock.now();
 
         let cache_key = (realm_id.clone(), session_id.clone());
+        let label = format!("{realm_id}/{session_id}");
+        tracing::trace!(%label, "session lookup");
         {
             let cache = self.session_cache.load();
             if let Some(s) = cache.get(&cache_key) {
