@@ -1,0 +1,109 @@
+name: Rules review
+
+# An agent reviews a pull request against the rules of CLAUDE.md that need
+# judgment, which no check in `make structure-check` or clippy can enforce
+# (#1017). It only writes comments: it is not in `required-summary`, and it
+# never blocks a merge.
+#
+# It runs once, when a PR opens or leaves draft, and only when the PR changes
+# production Rust code (scripts/changed-code-lines.sh). Version bumps, docs, CI,
+# tests, pure moves and bot PRs do not start it. For a second review, set the PR
+# to draft and back.
+#
+# Needs the repository secret CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`).
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, ready_for_review]
+    paths: ['src/**.rs', '.github/workflows/rules-review.yml', 'scripts/changed-code-lines.sh']
+
+permissions: {}
+
+concurrency:
+  group: rules-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: rules review (advisory)
+    # A fork PR gets no secrets, and a bot PR changes no Hearth code.
+    if: >-
+      !github.event.pull_request.draft
+      && github.event.pull_request.user.type != 'Bot'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Count the changed lines of production code
+        id: code
+        env:
+          BASE: origin/${{ github.base_ref }}
+          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          bash scripts/tests/changed-code-lines.test.sh
+          lines=$(bash scripts/changed-code-lines.sh "$BASE")
+          echo "Changed lines of production code: $lines" | tee -a "$GITHUB_STEP_SUMMARY"
+          run=false
+          if [ "$lines" -gt 0 ]; then
+            if [ -n "$TOKEN" ]; then
+              run=true
+            else
+              echo "::warning::No review: the secret CLAUDE_CODE_OAUTH_TOKEN is not set."
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - name: Review
+        if: steps.code.outputs.run == 'true'
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: |
+            Review pull request ${{ github.event.pull_request.number }} of ${{ github.repository }}
+            against the rules of this repository that need judgment. The code of the pull request is
+            in the working directory.
+
+            Read CLAUDE.md first. Then read the diff with `gh pr diff`, and read the code around each
+            change until you know how it is used.
+
+            Report a violation of these rules only:
+            - Hot Path Rules: no allocation, syscall, lock or `.await` in `validate_token()`,
+              `lookup_session()`, `lookup_user()` or anything they call.
+            - Storage Engine: fsync before a write is acknowledged, a RealmId on each operation, and
+              scans that stay in one realm.
+            - Secrets: no password, token, key or personal data in a log, an error message, or a
+              `Debug`, `Display` or `Serialize` output; secrets are zeroized on drop and compared in
+              constant time.
+            - Error Handling: an error converts at the layer boundary.
+            - Input validation: each layer checks its own invariants.
+            - Authorization: a new or changed route checks the permission and the realm of the caller.
+            - TDD Workflow: new behavior has a test that fails without it.
+
+            CI already checks format, lints, layers, comments, file size, types for JSON and
+            dependencies. Leave those, style, names and praise out.
+
+            For each finding you must be able to name the line, the rule, and an input or a call path
+            that shows the harm. Try to disprove it in the code first, and drop it if you cannot
+            confirm it. Pure moves of code are not findings.
+
+            Post each finding with `mcp__github_inline_comment__create_inline_comment`
+            (`confirmed: true`) on the line: the rule, the harm in one or two sentences, and the fix.
+            Do not put an exploit for released code in a comment, because this repository is public:
+            write "possible security problem, see the owner" with the rule and the line.
+            When there is no finding, post nothing.
+          claude_args: |
+            --model claude-opus-5-5
+            --max-turns 60
+            --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment,Bash(gh pr diff:*),Bash(gh pr view:*)"
