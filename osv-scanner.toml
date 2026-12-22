@@ -330,3 +330,17 @@ reason = "css-what 6.2.2 in docs-site build tooling only: cheerio-select 2.1.0 (
 [[IgnoredVulns]]
 id = "GHSA-4x64-245j-54h4"
 reason = "css-what 6.2.2 in docs-site build tooling only: cheerio-select 2.1.0 (through cheerio, for the blog plugin and the local search index), svgo 3.3.5 (SVG minification) and css-select 5.2.2 and 4.3.0 (renderkid, for dev-server error output). The flaw: css-what accepts raw CSS structural delimiters in a selector and writes them back out, so a consumer that builds CSS from an outside selector can have its scope escaped. Every selector these tools parse comes from this repository: plugin code and the site's own CSS and SVG files. The docs site ships as static HTML, so no outside input reaches css-what. The fix exists only in css-what 8.1.0, two major versions ahead: the newest cheerio-select (2.1.0) still requires ^6.1.0 and the newest svgo (4.1.0) requires ^7.0.0 (checked 2026-12-09). Revisit when cheerio-select, css-select and svgo releases that Docusaurus uses accept css-what >= 8.1.0."
+
+# Advisories that OSV started to report on 2026-12-21 against dev and build
+# tooling (CVE-2026-133245 parse5, CVE-2026-127109 promzard). Neither package
+# ships in the server binary or an SDK runtime.
+
+# guard: package=parse5 lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-wp8c-jm64-5g84"
+reason = "parse5 7.3.0 in build and test tooling only: docs-site (cheerio 1.2.0 and 1.0.0-rc.12 for the blog plugin and the local search index, hast-util-raw 9.1.0 for MDX) and sdks/typescript (jsdom 25.0.1, a devDependency used as the test environment). The flaw: HTML with a badly paired low surrogate makes the parser use too much CPU, a denial of service. Every document these tools parse comes from this repository: the site's own Markdown and generated HTML, and the SDK's test fixtures. The docs site ships as static HTML and the SDK package does not include jsdom, so no outside input reaches parse5. The fix exists only in parse5 8.1.1, a major release: the newest cheerio (1.2.0) still requires ^7.3.0, so docs-site cannot take it (checked 2026-12-21). jsdom accepts parse5 ^8.1.1 from 31.x. Revisit when cheerio accepts parse5 >= 8.1.1, and when the TypeScript SDK moves to jsdom >= 31."
+
+# guard: package=promzard lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-fc4x-77cm-c82f"
+reason = "promzard 3.0.1 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only copy in a scanned lockfile. npm uses it through init-package-json, for the prompts of `npm init`. The flaw: a caller that lets outside input choose the property names of the promzard context can inject JavaScript. The release tooling never runs `npm init`, and init-package-json passes a fixed set of names. The advisory lists no fixed release: promzard 4.0.0, the newest, is in the affected range (checked 2026-12-21), and a lockfile cannot change a copy bundled in npm. Revisit when a fixed promzard exists and an npm release bundles it."
