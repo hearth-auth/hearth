@@ -133,6 +133,8 @@ Everything else (user creation, hashing, token issuance, WAL writes, admin ops) 
 
 A PR that adds or changes a state machine draws its states as a Mermaid `stateDiagram-v2` in the PR body (`.github/PULL_REQUEST_TEMPLATE.md` § "State chart").
 
+The `rules review (advisory)` check comments on a PR that changes production Rust code. Before the merge, fix each comment or reply with the reason that it is wrong.
+
 `make test-quality` refuses false-confidence test patterns (vacuous `is_ok()`/`is_err()` asserts, unconditional sleeps, untracked ignores); the full taxonomy is in `docs/dev/TESTING.md` § "Test Quality Anti-Patterns".
 
 ### Testing Tooling
