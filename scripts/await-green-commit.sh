@@ -57,8 +57,8 @@ echo "Deadline: ${TIMEOUT_SECONDS}s   Poll interval: ${POLL_SECONDS}s"
 while :; do
     attempts=$((attempts + 1))
 
-    if "$GH_BIN" api \
-        "repos/${REPO}/commits/${COMMIT_SHA}/check-runs?per_page=100" \
+    if "$GH_BIN" api -X GET -f "check_name=${CHECK_NAME}" -F per_page=100 \
+        "repos/${REPO}/commits/${COMMIT_SHA}/check-runs" \
         > "$response" 2>/dev/null
     then
         api_reached=1

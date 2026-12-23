@@ -274,14 +274,16 @@ Level 1 can be bypassed by a hand-pushed tag; level 2 cannot.
 | SLSA provenance | `release.yml` | `validation` (same workflow) | Blocks |
 | Container image | `docker.yml` | `Release validation (test matrix + bench gate)` | Blocks |
 | Helm chart | `helm.yml` | `Release validation (test matrix + bench gate)` | Blocks |
-| npm `@hearth-auth/sdk` | `sdk-publish-typescript.yml` | `required-summary` | Blocks |
-| PyPI `hearth-sdk` | `sdk-publish-python.yml` | `required-summary` | Blocks |
+| npm `@hearth-auth/sdk` | `sdk-publish-typescript.yml` | `required-summary`, then `Release validation (test matrix + bench gate)` | Blocks |
+| PyPI `hearth-sdk` | `sdk-publish-python.yml` | `required-summary`, then `Release validation (test matrix + bench gate)` | Blocks |
 | Go module proxy | `sdk-publish-go.yml` | `required-summary` | Alarms at level 2 |
 | Packagist `hearth-auth/php-sdk` | `sdk-publish-php.yml` | `required-summary` | Alarms at level 2 |
 
 Server release tags wait for the release-validation job by name. SDK tags point at a
 commit on `main`, so they wait for `required-summary`, the repository's single required
-context.
+context. `semantic-release.yml` tags the server on the same commit, so npm and PyPI also
+wait for its release validation: an SDK does not appear when its server is refused. When
+you re-run a failed validation, re-run the SDK publish workflows after it.
 
 **The Go and PHP channels behave differently at level 2.** `proxy.golang.org` and
 Packagist publish from the git tag itself, not from a workflow step. If a tag exists,
