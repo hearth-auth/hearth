@@ -685,9 +685,8 @@ fn validate_cluster_all(
             field: "operational.request_timeout_secs".to_string(),
             reason: format!(
                 "must be at least {min_request_timeout_secs} with this `cluster:` section: a \
-                 request must outlast the write it makes, which can take \
-                 cluster.write_timeout_ms plus {} ms",
-                ClusterConfig::FORWARD_GRACE_MS
+                 request must outlast the write it makes, so its limit has to be more than \
+                 3 s longer than cluster.write_timeout_ms"
             ),
         });
     }
@@ -702,6 +701,35 @@ fn validate_cluster_all(
                     ClusterConfig::MIN_READ_LAG_THRESHOLD_MS,
                     ClusterConfig::RAFT_TICK_INTERVAL_MS,
                     ClusterConfig::READ_LAG_MARGIN_MS
+                ),
+            });
+        }
+    }
+    validate_cluster_addresses(cluster, issues);
+}
+
+fn validate_cluster_addresses(cluster: &ClusterConfig, issues: &mut Vec<ValidationIssue>) {
+    let forms_the_cluster =
+        !cluster.join_existing && cluster.peers.iter().all(|p| cluster.node_id <= p.id);
+    if forms_the_cluster && crate::cluster::is_wildcard_address(&cluster.peer_address) {
+        issues.push(ValidationIssue {
+            field: "cluster.peer_address".to_string(),
+            reason: format!(
+                "'{}' is a wildcard. This node has the lowest node ID, so it forms the cluster \
+                 and stores this address as the one that the other nodes dial, and it cannot be \
+                 changed later. Set the IP address on which the other nodes reach this node",
+                cluster.peer_address
+            ),
+        });
+    }
+    for (i, peer) in cluster.peers.iter().enumerate() {
+        if crate::cluster::is_wildcard_address(&peer.address) {
+            issues.push(ValidationIssue {
+                field: format!("cluster.peers[{i}].address"),
+                reason: format!(
+                    "'{}' is a wildcard, which no node can dial. Set the address on which this \
+                     node reaches node {}",
+                    peer.address, peer.id
                 ),
             });
         }

@@ -22,6 +22,8 @@ pub(crate) struct StoredMagicLink {
     pub user_id: Option<String>,
     pub created_at_micros: i64,
     pub used: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_mark: Option<uuid::Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +34,8 @@ pub(crate) struct StoredPasswordReset {
     pub used: bool,
     #[serde(default)]
     pub purpose: PasswordLinkPurpose,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_mark: Option<uuid::Uuid>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +128,7 @@ mod tests {
             user_id: Some("user-123".to_string()),
             created_at_micros: 1_000_000,
             used: false,
+            link_mark: None,
         };
         let bytes = serde_json::to_vec(&stored).expect("serialize");
         let deserialized: StoredMagicLink = serde_json::from_slice(&bytes).expect("deserialize");

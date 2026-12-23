@@ -52,12 +52,19 @@ impl ClusterConfig {
             .write_timeout_ms
             .unwrap_or(Self::DEFAULT_WRITE_TIMEOUT_MS)
             .saturating_add(Self::FORWARD_GRACE_MS);
-        write_bound_ms / 1_000 + 1
+        let start_of_the_request_ms = 1_000;
+        write_bound_ms.saturating_add(start_of_the_request_ms) / 1_000 + 1
     }
 
     fn default_peer_address() -> String {
         "127.0.0.1:8421".to_string()
     }
+}
+
+#[must_use]
+pub fn is_wildcard_address(addr: &str) -> bool {
+    addr.parse::<std::net::SocketAddr>()
+        .is_ok_and(|a| a.ip().to_canonical().is_unspecified())
 }
 
 #[cfg(test)]

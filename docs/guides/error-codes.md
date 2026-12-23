@@ -211,6 +211,7 @@ whose target state already holds is not refused: it answers success.
 | Code | Meaning |
 |------|---------|
 | `HEARTH_DUPLICATE_SCIM_EXTERNAL_ID` | SCIM `externalId` is already associated with a different resource. |
+| `HEARTH_VERSION_MISMATCH` | The resource changed after the version named in `If-Match`. Read it again and repeat the request. |
 
 ### Access Control
 

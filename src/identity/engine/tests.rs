@@ -86,6 +86,7 @@ mod mfa_verification;
 mod password_auth;
 mod realm_lifecycle;
 mod scim_external_ids;
+mod scim_write_races;
 mod session_lifecycle;
 mod signing_key_cache;
 mod user_crud;

@@ -12,15 +12,19 @@ use serde_json::json;
 use crate::abuse::{MAX_SCIM_OPERATIONS, SCIM_FILTER_SCAN_LIMIT};
 use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{RealmId, UserId};
-use crate::identity::{CreateUserRequest, UpdateUserRequest, User, UserStatus};
+use crate::identity::{
+    CreateScimUserRequest, CreateUserRequest, ExternalIdChange, UpdateScimUserRequest,
+    UpdateUserRequest, User, UserStatus,
+};
 use crate::protocol::admin_auth::{check_user_admin_ceiling, is_own_operator_account, OWN_ADMIN};
 use crate::protocol::http::AppState;
 use crate::protocol::scim::auth::{authenticate, ScimAuth, ScimResource};
+use crate::protocol::scim::body::ScimBody;
 use crate::protocol::scim::error::{from_ceiling_error, from_identity_error, ScimError};
-use crate::protocol::scim::etag::{check_if_match, resource_response};
+use crate::protocol::scim::etag::{check_if_match, resource_response, version_of};
 use crate::protocol::scim::filter::{self, FilterExpr};
 use crate::protocol::scim::mount::{ResourceIdPath, ScimBase};
-use crate::protocol::scim::patch_apply::apply_user_patch;
+use crate::protocol::scim::patch_apply::{UserPatch, ONE_ADDRESS};
 use crate::protocol::scim::types::{
     ListResponse, Meta, PatchRequest, ScimEmail, ScimName, ScimUser, USER_SCHEMA,
 };
@@ -31,7 +35,7 @@ fn user_location(base: &ScimBase, user: &User) -> String {
 
 fn user_to_scim(user: &User, external_id: Option<String>, base: &ScimBase) -> ScimUser {
     let location = user_location(base, user);
-    let version = format!("W/\"{}\"", user.updated_at().as_micros());
+    let version = user_version(user);
     let name = if user.first_name().is_empty() && user.last_name().is_empty() {
         None
     } else {
@@ -69,7 +73,7 @@ fn user_to_scim(user: &User, external_id: Option<String>, base: &ScimBase) -> Sc
             primary: Some(true),
             r#type: None,
         }],
-        active: matches!(user.status(), UserStatus::Active),
+        active: Some(user.status() == UserStatus::Active),
         meta: Some(Meta {
             resource_type: "User".to_string(),
             created: iso8601(user.created_at().as_micros()),
@@ -81,7 +85,7 @@ fn user_to_scim(user: &User, external_id: Option<String>, base: &ScimBase) -> Sc
 }
 
 fn user_version(user: &User) -> String {
-    format!("W/\"{}\"", user.updated_at().as_micros())
+    version_of(user.updated_at())
 }
 
 fn iso8601(micros: i64) -> String {
@@ -95,21 +99,36 @@ fn iso8601(micros: i64) -> String {
         .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
 }
 
-fn primary_email(u: &ScimUser) -> String {
-    u.emails
-        .iter()
-        .find(|e| e.primary.unwrap_or(false))
-        .or_else(|| u.emails.first())
-        .map_or_else(|| u.user_name.clone(), |e| e.value.clone())
+fn login_address(u: &ScimUser) -> Result<&str, ScimError> {
+    let named = |email: &ScimEmail| email.value.eq_ignore_ascii_case(&u.user_name);
+    let mut primaries = u.emails.iter().filter(|e| e.primary == Some(true));
+    if primaries.all(named) && (u.emails.is_empty() || u.emails.iter().any(named)) {
+        Ok(&u.user_name)
+    } else {
+        Err(ScimError::invalid_value(ONE_ADDRESS))
+    }
 }
 
 fn name_parts(u: &ScimUser) -> (String, String) {
-    match u.name.as_ref() {
-        Some(n) => (
-            n.given_name.clone().unwrap_or_default(),
-            n.family_name.clone().unwrap_or_default(),
-        ),
-        None => (String::new(), String::new()),
+    let name = u.name.clone().unwrap_or_default();
+    (
+        name.given_name.unwrap_or_default(),
+        name.family_name.unwrap_or_default(),
+    )
+}
+
+fn display_name_or(display_name: &str, first: &str, last: &str, address: &str) -> String {
+    let full_name = format!("{first} {last}");
+    let candidates = [display_name, full_name.as_str(), address];
+    let chosen = candidates.iter().find(|name| !name.trim().is_empty());
+    chosen.map_or_else(String::new, |name| name.trim().to_string())
+}
+
+const fn status_of(active: bool) -> UserStatus {
+    if active {
+        UserStatus::Active
+    } else {
+        UserStatus::Disabled
     }
 }
 
@@ -170,7 +189,7 @@ pub async fn create_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     base: ScimBase,
-    Json(body): Json<ScimUser>,
+    ScimBody(body): ScimBody<ScimUser>,
 ) -> Response {
     let auth = match authenticate(&headers, &state, ScimResource::Users).await {
         Ok(a) => a,
@@ -212,80 +231,46 @@ async fn create_user_admitted(
         "hearth.scim.resource_type" = "User",
     );
     async {
-        if let Some(ext) = &body.external_id {
-            match state
-                .identity
-                .find_user_by_scim_external_id(&auth.realm_id, ext)
-                .await
-            {
-                Ok(Some(_)) => {
-                    return ScimError::uniqueness("externalId already provisioned").into_response();
-                }
-                Ok(None) => {}
-                Err(e) => return from_identity_error(&e).into_response(),
-            }
-        }
-
-        let email = primary_email(body);
-        let (first_name, last_name) = name_parts(body);
-        let display_name = body.display_name.clone().unwrap_or_default();
-
-        let req = CreateUserRequest {
-            email,
-            display_name,
-            first_name,
-            last_name,
-            attributes: BTreeMap::new(),
+        let address = match login_address(body) {
+            Ok(address) => address,
+            Err(e) => return e.into_response(),
         };
-
-        let user = match state.identity.create_user(&auth.realm_id, &req).await {
+        let (first_name, last_name) = name_parts(body);
+        let display_name = display_name_or(
+            body.display_name.as_deref().unwrap_or_default(),
+            &first_name,
+            &last_name,
+            address,
+        );
+        let req = CreateScimUserRequest {
+            user: CreateUserRequest {
+                email: address.to_string(),
+                display_name,
+                first_name,
+                last_name,
+                attributes: BTreeMap::new(),
+            },
+            status: status_of(body.active.unwrap_or(true)),
+            external_id: body.external_id.clone(),
+            reuse_reserved_email: auth.provisioning_token,
+        };
+        let user = match state.identity.create_scim_user(&auth.realm_id, &req).await {
             Ok(u) => u,
             Err(e) => return from_identity_error(&e).into_response(),
         };
-
-        if !body.active {
-            let _ = state
-                .identity
-                .update_user(
-                    &auth.realm_id,
-                    user.id(),
-                    &UpdateUserRequest {
-                        status: Some(UserStatus::Disabled),
-                        ..Default::default()
-                    },
-                )
-                .await;
-        }
-
-        if let Some(ext) = &body.external_id {
-            if let Err(e) = state
-                .identity
-                .set_scim_external_id(&auth.realm_id, user.id(), ext)
-                .await
-            {
-                return from_identity_error(&e).into_response();
-            }
-        }
-
-        let refreshed = state
-            .identity
-            .get_user(&auth.realm_id, user.id())
-            .ok()
-            .flatten()
-            .unwrap_or(user.clone());
 
         audit(
             state,
             &auth.realm_id,
             &auth.actor,
             AuditAction::ScimUserCreated,
-            refreshed.id(),
+            user.id(),
             body.external_id.as_deref(),
         );
 
-        let scim = user_to_scim(&refreshed, body.external_id.clone(), base);
+        let scim = user_to_scim(&user, body.external_id.clone(), base);
         let mut resp = (StatusCode::CREATED, Json(scim.clone())).into_response();
-        if let Ok(location) = HeaderValue::from_str(&user_location(base, &refreshed)) {
+        if let Ok(location) = HeaderValue::from_str(&user_location(base, &user)) {
             resp.headers_mut()
                 .insert(axum::http::header::LOCATION, location);
         }
@@ -529,7 +514,7 @@ pub async fn replace_user(
     headers: HeaderMap,
     base: ScimBase,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
-    Json(body): Json<ScimUser>,
+    ScimBody(body): ScimBody<ScimUser>,
 ) -> Response {
     let auth = match authenticate(&headers, &state, ScimResource::Users).await {
         Ok(a) => a,
@@ -546,9 +531,10 @@ pub async fn replace_user(
         Err(e) => return from_identity_error(&e).into_response(),
     };
 
-    if let Err(e) = check_if_match(&headers, &user_version(&existing)) {
-        return e.into_response();
-    }
+    let expected_updated_at = match check_if_match(&headers, existing.updated_at()) {
+        Ok(expected) => expected,
+        Err(e) => return e.into_response(),
+    };
 
     if let Err(resp) = admin_principal_guard(
         &state,
@@ -561,62 +547,42 @@ pub async fn replace_user(
         return resp;
     }
 
-    if !body.active {
+    if body.active == Some(false) {
         if let Err(resp) = refuse_own_account(&auth, &user_id) {
             return resp;
         }
     }
 
-    let (first_name, last_name) = name_parts(&body);
-    let email = primary_email(&body);
-    let display_name = body.display_name.clone();
-
-    let req = UpdateUserRequest {
-        email: Some(email),
-        display_name,
-        first_name: Some(first_name),
-        last_name: Some(last_name),
-        status: Some(if body.active {
-            UserStatus::Active
-        } else {
-            UserStatus::Disabled
-        }),
-        attributes: None,
-        add_required_actions: Vec::new(),
-        remove_required_actions: Vec::new(),
-        email_otp_enabled: None,
+    let address = match login_address(&body) {
+        Ok(address) => address.to_string(),
+        Err(e) => return e.into_response(),
     };
-
+    let (first_name, last_name) = name_parts(&body);
+    let req = UpdateScimUserRequest {
+        user: UpdateUserRequest {
+            email: Some(address),
+            display_name: body.display_name.clone(),
+            first_name: Some(first_name),
+            last_name: Some(last_name),
+            status: body.active.map(status_of),
+            ..UpdateUserRequest::default()
+        },
+        external_id: match body.external_id.clone() {
+            Some(external_id) if !external_id.is_empty() => ExternalIdChange::Set(external_id),
+            _ => ExternalIdChange::Clear,
+        },
+        expected_updated_at,
+    };
     let user = match state
         .identity
-        .update_user(&auth.realm_id, &user_id, &req)
+        .update_scim_user(&auth.realm_id, &user_id, &req)
         .await
     {
         Ok(u) => u,
         Err(e) => return from_identity_error(&e).into_response(),
     };
 
-    if let Err(resp) = sync_scim_external_id(
-        &state,
-        &auth.realm_id,
-        &user_id,
-        body.external_id.as_deref(),
-    )
-    .await
-    {
-        return resp;
-    }
-
-    audit(
-        &state,
-        &auth.realm_id,
-        &auth.actor,
-        AuditAction::ScimUserUpdated,
-        &user_id,
-        body.external_id.as_deref(),
-    );
-
-    refreshed_user_response(&state, &auth.realm_id, &user_id, user, &base).await
+    updated_user_response(&state, &auth, &user, &base).await
 }
 
 pub async fn patch_user(
@@ -624,7 +590,7 @@ pub async fn patch_user(
     headers: HeaderMap,
     base: ScimBase,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
-    Json(body): Json<PatchRequest>,
+    ScimBody(body): ScimBody<PatchRequest>,
 ) -> Response {
     let auth = match authenticate(&headers, &state, ScimResource::Users).await {
         Ok(a) => a,
@@ -647,9 +613,10 @@ pub async fn patch_user(
         Err(e) => return from_identity_error(&e).into_response(),
     };
 
-    if let Err(e) = check_if_match(&headers, &user_version(&existing)) {
-        return e.into_response();
-    }
+    let expected_updated_at = match check_if_match(&headers, existing.updated_at()) {
+        Ok(expected) => expected,
+        Err(e) => return e.into_response(),
+    };
 
     if let Err(resp) = admin_principal_guard(
         &state,
@@ -662,154 +629,72 @@ pub async fn patch_user(
         return resp;
     }
 
-    let current_ext = state
-        .identity
-        .get_scim_external_id(&auth.realm_id, &user_id)
-        .await
-        .ok()
-        .flatten();
-
-    let mut scim = user_to_scim(&existing, current_ext.clone(), &base);
-    if let Err(e) = apply_user_patch(&mut scim, &body.operations) {
-        return e.into_response();
-    }
-
-    if !scim.active {
+    let patch = match UserPatch::read(&id, existing.email(), &body.operations) {
+        Ok(patch) => patch,
+        Err(e) => return e.into_response(),
+    };
+    if patch.active == Some(false) {
         if let Err(resp) = refuse_own_account(&auth, &user_id) {
             return resp;
         }
     }
-    let req = patched_user_update(&scim, &existing);
 
-    if let Err(e) = state
+    let user = match patched_user_update(&patch, &existing) {
+        Ok(user) => user,
+        Err(e) => return e.into_response(),
+    };
+    let req = UpdateScimUserRequest {
+        user,
+        external_id: patch.external_id,
+        expected_updated_at,
+    };
+    let user = match state
         .identity
-        .update_user(&auth.realm_id, &user_id, &req)
+        .update_scim_user(&auth.realm_id, &user_id, &req)
         .await
     {
-        return from_identity_error(&e).into_response();
-    }
+        Ok(u) => u,
+        Err(e) => return from_identity_error(&e).into_response(),
+    };
+    updated_user_response(&state, &auth, &user, &base).await
+}
 
-    if scim.external_id != current_ext {
-        if let Err(resp) = sync_scim_external_id(
-            &state,
-            &auth.realm_id,
-            &user_id,
-            scim.external_id.as_deref(),
+fn patched_user_update(patch: &UserPatch, existing: &User) -> Result<UpdateUserRequest, ScimError> {
+    let address = patch.login_address()?;
+    let display_name = patch.display_name.as_deref().map(|display_name| {
+        display_name_or(
+            display_name,
+            patch.given_name.as_deref().unwrap_or(existing.first_name()),
+            patch.family_name.as_deref().unwrap_or(existing.last_name()),
+            address.unwrap_or(existing.email()),
         )
-        .await
-        {
-            return resp;
-        }
-    }
+    });
+    Ok(UpdateUserRequest {
+        email: address.map(str::to_string),
+        display_name,
+        first_name: patch.given_name.clone(),
+        last_name: patch.family_name.clone(),
+        status: patch.active.map(status_of),
+        ..UpdateUserRequest::default()
+    })
+}
 
+async fn updated_user_response(
+    state: &AppState,
+    auth: &ScimAuth,
+    user: &User,
+    base: &ScimBase,
+) -> Response {
+    let scim = scim_user_with_external_id(state, &auth.realm_id, user, base).await;
     audit(
-        &state,
+        state,
         &auth.realm_id,
         &auth.actor,
         AuditAction::ScimUserUpdated,
-        &user_id,
+        user.id(),
         scim.external_id.as_deref(),
     );
-
-    refreshed_user_response(&state, &auth.realm_id, &user_id, existing, &base).await
-}
-
-fn patched_user_update(scim: &ScimUser, existing: &User) -> UpdateUserRequest {
-    let (first_name, last_name) = name_parts(scim);
-    let email = primary_email(scim);
-    let status = if scim.active {
-        UserStatus::Active
-    } else {
-        UserStatus::Disabled
-    };
-
-    let req = UpdateUserRequest {
-        email: Some(email),
-        display_name: scim.display_name.clone().or(Some(String::new())),
-        first_name: Some(first_name),
-        last_name: Some(last_name),
-        status: Some(status),
-        attributes: None,
-        add_required_actions: Vec::new(),
-        remove_required_actions: Vec::new(),
-        email_otp_enabled: None,
-    };
-    let display_name_final = req
-        .display_name
-        .clone()
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            let fn_ = scim
-                .name
-                .as_ref()
-                .and_then(|n| n.given_name.clone())
-                .unwrap_or_default();
-            let ln = scim
-                .name
-                .as_ref()
-                .and_then(|n| n.family_name.clone())
-                .unwrap_or_default();
-            let synth = format!("{fn_} {ln}").trim().to_string();
-            if synth.is_empty() {
-                Some(existing.display_name().to_string())
-            } else {
-                Some(synth)
-            }
-        });
-    UpdateUserRequest {
-        display_name: display_name_final,
-        ..req
-    }
-}
-
-async fn sync_scim_external_id(
-    state: &AppState,
-    realm_id: &RealmId,
-    user_id: &UserId,
-    external_id: Option<&str>,
-) -> Result<(), Response> {
-    match external_id {
-        Some(ext) if !ext.is_empty() => {
-            if let Err(e) = state
-                .identity
-                .set_scim_external_id(realm_id, user_id, ext)
-                .await
-            {
-                return Err(from_identity_error(&e).into_response());
-            }
-        }
-        _ => {
-            let _ = state
-                .identity
-                .clear_scim_external_id(realm_id, user_id)
-                .await;
-        }
-    }
-    Ok(())
-}
-
-async fn refreshed_user_response(
-    state: &AppState,
-    realm_id: &RealmId,
-    user_id: &UserId,
-    fallback: User,
-    base: &ScimBase,
-) -> Response {
-    let refreshed = state
-        .identity
-        .get_user(realm_id, user_id)
-        .ok()
-        .flatten()
-        .unwrap_or(fallback);
-    let ext = state
-        .identity
-        .get_scim_external_id(realm_id, user_id)
-        .await
-        .ok()
-        .flatten();
-    let version = user_version(&refreshed);
-    let scim = user_to_scim(&refreshed, ext, base);
-    resource_response(&scim, &version)
+    resource_response(&scim, &user_version(user))
 }
 
 pub async fn delete_user(
@@ -829,7 +714,7 @@ pub async fn delete_user(
     if headers.contains_key(axum::http::header::IF_MATCH) {
         match state.identity.get_user(&auth.realm_id, &user_id) {
             Ok(Some(user)) => {
-                if let Err(e) = check_if_match(&headers, &user_version(&user)) {
+                if let Err(e) = check_if_match(&headers, user.updated_at()) {
                     return e.into_response();
                 }
             }

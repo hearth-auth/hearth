@@ -9,6 +9,7 @@ use hearth::storage::{EmbeddedStorageEngine, StorageEngine};
 use crate::cli::engines::build_all_engines;
 use crate::cli::engines::cli_storage_config;
 use crate::cli::engines::cli_webhook_engine;
+use crate::cli::engines::refuse_cluster_node_store;
 use crate::cli::keys::resolve_cli_kek;
 
 pub(crate) fn run_backup_create(
@@ -348,6 +349,7 @@ pub(crate) fn run_backup_restore(
         check_restore_signature, BackupArchive, BackupImporter, ImportOptions, SignatureCheck,
     };
 
+    refuse_cluster_node_store(data_dir, "hearth backup restore", flags.dry_run)?;
     let RestoreFlags {
         dry_run,
         skip_verify,

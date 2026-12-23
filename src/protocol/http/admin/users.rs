@@ -2,7 +2,7 @@ use crate::protocol::admin_auth::{is_own_operator_account, OWN_ADMIN};
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -467,16 +467,42 @@ pub(super) async fn admin_update_user(
         )),
     };
 
+    let unproven = if request.status.is_some() {
+        match state
+            .identity
+            .unproven_sign_in_methods(&auth.realm_id, &uid)
+            .await
+        {
+            Ok(methods) => methods,
+            Err(e) => return identity_error_to_response(&e).into_response(),
+        }
+    } else {
+        Vec::new()
+    };
+
     match state
         .identity
         .update_user_attributed(&auth.realm_id, &uid, &request, &audit_ctx)
         .await
     {
-        Ok(user) => (
-            StatusCode::OK,
-            Json(proto_to_rest_json(&pb::User::from(&user))),
-        )
-            .into_response(),
+        Ok(user) => {
+            let mut response = (
+                StatusCode::OK,
+                Json(proto_to_rest_json(&pb::User::from(&user))),
+            )
+                .into_response();
+            let waits = user.status() == crate::identity::UserStatus::PendingVerification;
+            if let (false, false, Ok(removed)) = (
+                waits,
+                unproven.is_empty(),
+                HeaderValue::from_str(&unproven.join(", ")),
+            ) {
+                response
+                    .headers_mut()
+                    .insert("hearth-removed-sign-in-methods", removed);
+            }
+            response
+        }
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }

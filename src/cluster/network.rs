@@ -33,6 +33,10 @@ use crate::cluster::rpc::{
 use crate::cluster::types::{FollowerStamp, ForwardDeadline, HearthNode, HearthRaftConfig};
 use crate::cluster::wire::{self, APPEND_BATCH_BYTES, MAX_PEER_MESSAGE_BYTES};
 
+const PEER_PING_INTERVAL: Duration = Duration::from_secs(5);
+
+const PEER_SILENCE_LIMIT: Duration = Duration::from_secs(10);
+
 const SNAPSHOT_CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) struct TlsCredentials {
@@ -307,7 +311,7 @@ impl RefusalReporter {
         };
         if refusal == PeerRefusal::Removed {
             if let Some(removal) = &self.removal {
-                removal.told();
+                removal.told(target);
             }
         }
         let Ok(mut last) = self.last.lock() else {
@@ -909,7 +913,7 @@ impl NodeInfoClient {
                 Ok(resp) => {
                     NodeInfo::from_response(resp.into_inner()).map_err(NodeInfoFailure::NoAnswer)
                 }
-                Err(status) => Err(self.failure(&status)),
+                Err(status) => Err(self.failure(target, &status)),
             }
         };
         tokio::time::timeout(timeout, call)
@@ -921,7 +925,7 @@ impl NodeInfoClient {
             })
     }
 
-    fn failure(&self, status: &tonic::Status) -> NodeInfoFailure {
+    fn failure(&self, target: u64, status: &tonic::Status) -> NodeInfoFailure {
         if status.code() == tonic::Code::Unimplemented {
             return NodeInfoFailure::Unsupported;
         }
@@ -930,7 +934,7 @@ impl NodeInfoClient {
         };
         if refusal == PeerRefusal::Removed {
             if let Some(removal) = &self.removal {
-                removal.told();
+                removal.told(target);
             }
         }
         NodeInfoFailure::Refused(refusal)
@@ -951,6 +955,10 @@ async fn connect_mtls(
 
     Channel::from_shared(endpoint.clone())
         .map_err(|e| TransportError::Connect(Box::new(e)))?
+        .connect_timeout(PEER_SILENCE_LIMIT)
+        .http2_keep_alive_interval(PEER_PING_INTERVAL)
+        .keep_alive_timeout(PEER_SILENCE_LIMIT)
+        .keep_alive_while_idle(true)
         .tls_config_with_verifier(tls, Arc::new(verifier))
         .map_err(|e| TransportError::Tls(e.to_string()))?
         .connect()

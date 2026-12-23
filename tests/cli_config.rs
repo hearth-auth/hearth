@@ -383,7 +383,7 @@ fn cluster_config_with_request_timeout(secs: u64, write_timeout_ms: Option<u64>)
 #[test]
 fn validate_refuses_a_request_timeout_that_ends_before_a_cluster_write_can() {
     for (secs, write_timeout_ms, smallest) in
-        [(12, None, 13), (4, Some(2_500), 5), (4, Some(2_000), 5)]
+        [(13, None, 14), (5, Some(2_500), 6), (5, Some(2_000), 6)]
     {
         let output = run_validate(&cluster_config_with_request_timeout(secs, write_timeout_ms));
         let stderr = String::from_utf8_lossy(&output.stderr);

@@ -148,6 +148,12 @@ pub struct GetNodeInfoResponse {
     /// with its own key-encryption key.
     #[prost(enumeration = "SigningKeyCheck", tag = "4")]
     pub signing_key_check: i32,
+    /// SHA-256 over the realm IDs in the node's store and the rows of its system
+    /// realm, without the node-local rate limits, taken when the node started.
+    /// Set only while the node belongs to no cluster: the node that forms one
+    /// compares it with its own.
+    #[prost(bytes = "vec", optional, tag = "5")]
+    pub store_digest: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
 }
 /// The outcome of a node's attempt to unwrap the system realm's global
 /// signing key with its own key-encryption key.
