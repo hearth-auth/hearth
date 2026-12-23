@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::core::RealmId;
 
 use crate::rbac::error::RbacError;
@@ -6,6 +8,15 @@ use crate::rbac::prelude::*;
 use crate::rbac::types::{CreateRoleRequest, Page, Role, RoleId, RoleStatus, UpdateRoleRequest};
 
 use super::EmbeddedRbacEngine;
+
+pub(super) fn distinct(parents: &[RoleId]) -> Vec<RoleId> {
+    let mut seen = HashSet::new();
+    parents
+        .iter()
+        .filter(|p| seen.insert(*p))
+        .cloned()
+        .collect()
+}
 
 impl RoleEngine for EmbeddedRbacEngine {
     fn create_role(&self, realm_id: &RealmId, req: &CreateRoleRequest) -> Result<Role, RbacError> {
@@ -19,7 +30,7 @@ impl RoleEngine for EmbeddedRbacEngine {
             name: req.name.clone(),
             description: req.description.clone(),
             permissions: req.permissions.clone(),
-            parent_roles: req.parent_roles.clone(),
+            parent_roles: distinct(&req.parent_roles),
             scope_kind: req.scope_kind,
             status: RoleStatus::Active,
             yaml_managed: false,
@@ -67,7 +78,7 @@ impl RoleEngine for EmbeddedRbacEngine {
                 role.permissions.clone_from(permissions);
             }
             if let Some(parents) = &req.parent_roles {
-                role.parent_roles.clone_from(parents);
+                role.parent_roles = distinct(parents);
             }
             if let Some(scope_kind) = req.scope_kind {
                 role.scope_kind = scope_kind;
@@ -96,32 +107,14 @@ impl RoleEngine for EmbeddedRbacEngine {
         limit: usize,
     ) -> Result<Page<Role>, RbacError> {
         let prefix = keys::role_name_scan_prefix(realm_id);
-        let end = keys::prefix_end(&prefix);
-        let start = match cursor {
-            Some(c) => {
-                let mut v = prefix.clone();
-                v.extend_from_slice(c.as_bytes());
-                v.push(0);
-                v
-            }
-            None => prefix.clone(),
-        };
-        let entries = self.store.scan(realm_id, &start, &end)?;
-
-        let mut items = Vec::new();
-        let mut next_cursor = None;
+        let (entries, next_cursor) = self.page_of(realm_id, &prefix, cursor, limit)?;
+        let mut items = Vec::with_capacity(entries.len());
         for entry in entries {
-            if items.len() >= limit {
-                let name_bytes = &entry.key[prefix.len()..];
-                next_cursor = Some(String::from_utf8_lossy(name_bytes).to_string());
-                break;
-            }
             let id: RoleId = Self::de(&entry.value)?;
             if let Some(role) = self.load_role(realm_id, &id)? {
                 items.push(role);
             }
         }
-
         Ok(Page { items, next_cursor })
     }
 }

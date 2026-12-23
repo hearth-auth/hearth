@@ -491,3 +491,58 @@ async fn admin_can_assign_realm_role_to_group() {
         "empty-state should be gone after a successful assign",
     );
 }
+
+#[tokio::test]
+async fn a_large_group_says_how_many_members_it_does_not_show_and_offers_every_role() {
+    let rig = build_rig();
+    let group = rig
+        .rbac
+        .create_group(
+            &rig.realm_id,
+            &hearth::rbac::CreateGroupRequest {
+                name: "Everyone".to_string(),
+                slug: "everyone".to_string(),
+                description: None,
+            },
+        )
+        .expect("group")
+        .id;
+    for n in 1..=503 {
+        let user = hearth::core::UserId::new(uuid::Uuid::from_u128(n));
+        rig.rbac
+            .add_group_member(
+                &rig.realm_id,
+                &group,
+                &hearth::rbac::GroupMember::User(user),
+            )
+            .expect("member");
+    }
+    for n in 0..=200 {
+        let req = hearth::rbac::CreateRoleRequest {
+            name: format!("zz-{n:03}"),
+            ..Default::default()
+        };
+        rig.rbac.create_role(&rig.realm_id, &req).expect("role");
+    }
+    for (tab, expected) in [
+        (
+            "members",
+            ["503 direct members", "3 more members are not shown"],
+        ),
+        ("roles", ["zz-000", "zz-200"]),
+    ] {
+        let uri = format!("/ui/admin/realms/acme/groups/{}?tab={tab}", group.as_uuid());
+        let request = Request::builder()
+            .uri(uri)
+            .header(header::COOKIE, admin_cookie(&rig, "csrf-large"))
+            .body(Body::empty())
+            .expect("build");
+        let response = rig.app.clone().oneshot(request).await.expect("oneshot");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1 << 22).await.expect("body");
+        let html = std::str::from_utf8(&body).expect("utf8");
+        for text in expected {
+            assert!(html.contains(text), "{tab}: {text} is missing");
+        }
+    }
+}

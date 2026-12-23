@@ -760,3 +760,70 @@ fn an_organization_role_added_while_another_role_takes_the_name_is_not_a_grant_o
     nodes.storage.assert_hook_ran();
     assert_eq!(nodes.org_roles(&org, &user), [] as [&str; 0]);
 }
+
+#[test]
+fn two_role_chains_that_grow_at_once_stay_within_the_depth_limit() {
+    let nodes = TwoNodes::new();
+    let chain = |name: &str, length: usize| {
+        let mut roles = vec![nodes.role(&format!("{name}-top"))];
+        for n in 1..length {
+            let child = nodes.child_of(&format!("{name}-{n}"), &[&roles[n - 1]]);
+            roles.push(child);
+        }
+        roles
+    };
+    let (lower, upper) = (chain("lower", 6), chain("upper", 5));
+    let above = nodes.role("above");
+    let parent = |role: &Role| UpdateRoleRequest {
+        parent_roles: Some(vec![role.id.clone()]),
+        ..UpdateRoleRequest::default()
+    };
+    let (top, grow) = (upper[0].id.clone(), parent(&above));
+    nodes.there_before_writing("rba:role:", move |there, realm| {
+        there.update_role(realm, &top, &grow).unwrap();
+    });
+
+    let joined = nodes
+        .here
+        .update_role(&nodes.realm, &lower[0].id, &parent(&upper[4]));
+
+    nodes.storage.assert_hook_ran();
+    assert!(
+        matches!(joined, Err(RbacError::DepthExceeded { .. })),
+        "{joined:?}"
+    );
+}
+
+#[test]
+fn two_group_chains_that_grow_at_once_stay_within_the_depth_limit() {
+    let nodes = TwoNodes::new();
+    let nest = |outer: &GroupId, inner: &GroupId| {
+        nodes
+            .here
+            .add_group_member(&nodes.realm, outer, &GroupMember::Group(inner.clone()))
+    };
+    let chain = |name: &str| {
+        let groups: Vec<GroupId> = (0..5)
+            .map(|n| nodes.group(&format!("{name}-{n}")))
+            .collect();
+        for pair in groups.windows(2) {
+            nest(&pair[0], &pair[1]).unwrap();
+        }
+        groups
+    };
+    let (outer, inner) = (chain("outer"), chain("inner"));
+    let (last, below) = (inner[4].clone(), nodes.group("below"));
+    nodes.there_before_writing("rba:gm:", move |there, realm| {
+        there
+            .add_group_member(realm, &last, &GroupMember::Group(below))
+            .unwrap();
+    });
+
+    let joined = nest(&outer[4], &inner[0]);
+
+    nodes.storage.assert_hook_ran();
+    assert!(
+        matches!(joined, Err(RbacError::DepthExceeded { .. })),
+        "{joined:?}"
+    );
+}

@@ -1,22 +1,12 @@
 // One-off preparation of a fresh server, as the realm admin:
 //
-//   1. The `api` client's secret is regenerated. A secret declared in
-//      hearth.yaml is stored as an Argon2id hash, which every introspection
-//      would pay for; a regenerated secret is checked with one SHA-256. Its
-//      mode (access_token_authorization: introspection) is declared in
-//      hearth.yaml: Hearth refuses to change it at runtime (409).
-//   2. Password-less users are imported through the product's bulk path
-//      (Hearth: POST /admin/users/import; PRODUCT selects the adapter), in
-//      batches, to grow the store: emails bulk<index>@<host> for index in
-//      [IMPORT_FROM, IMPORT_TO). Re-importing an existing email fails that
-//      entry and changes nothing, so a range can be re-run.
+// Password-less users are imported through the product's bulk path (Hearth:
+// POST /admin/users/import; PRODUCT selects the adapter), in batches, to grow
+// the store: emails bulk<index>@<host> for index in [IMPORT_FROM, IMPORT_TO).
+// Re-importing an existing email fails that entry and changes nothing, so a
+// range can be re-run. The summary goes to $PREPARE_OUT (JSON).
 //
-// Step 1 runs when PREPARE_CLIENTS=1. The new secret is written to
-// $PREPARE_OUT (JSON): `api_secret` (realm 1) and `api_secrets`, every realm's
-// secret by its generator.env variable. Import progress goes to the summary.
-//
-// Several realms (STRESS_REALMS > 1): step 1 runs in every realm. The import
-// splits the users [IMPORT_ALL_FROM, IMPORT_ALL_TO) (default: this job's
+// Several realms (STRESS_REALMS > 1): the import splits the users [IMPORT_ALL_FROM, IMPORT_ALL_TO) (default: this job's
 // range) evenly over the realms in order, in contiguous blocks; with 1M users
 // and 10 realms, realm 1 gets bulk00000000..bulk00099999. cloud.sh import sets
 // IMPORT_ALL_* to its whole range, so the split is the same on every generator.
@@ -66,28 +56,8 @@ export const options = {
 };
 
 export function setup() {
-  const admins = [];
-  const apiSecrets = {};
-  for (const r of realms) {
-    const a = adminContext(adminSession(r).access);
-    admins.push(a);
-    if (__ENV.PREPARE_CLIENTS === '1') {
-      if (!product.regenerateSecret) throw new Error(`PREPARE_CLIENTS is not for ${product.name}`);
-      const regen = send(product.regenerateSecret(env, r, a), { timeout: '60s' });
-      const secret = product.newSecret(regen);
-      if (secret === null) {
-        const where = realms.length > 1 ? ` in realm ${r.name}` : '';
-        throw new Error(`regenerate-secret${where} answered ${regen.status}: ${regen.body}`);
-      }
-      apiSecrets[r.secretVar] = secret;
-    }
-  }
-  return {
-    admins,
-    realmId: admins[0].realmId,
-    apiSecret: apiSecrets[realms[0].secretVar] || null,
-    apiSecrets: __ENV.PREPARE_CLIENTS === '1' ? apiSecrets : null,
-  };
+  const admins = realms.map((r) => adminContext(adminSession(r).access));
+  return { admins, realmId: admins[0].realmId };
 }
 
 export default function (data) {
@@ -118,8 +88,6 @@ export function handleSummary(data) {
   const out = {};
   const m = (name) => (data.metrics[name] ? data.metrics[name].values.count : 0);
   const result = {
-    api_secret: data.setup_data ? data.setup_data.apiSecret : null,
-    api_secrets: data.setup_data ? data.setup_data.apiSecrets : null,
     realm_id: data.setup_data ? data.setup_data.realmId : null,
     import_from: from,
     import_to: to,
@@ -129,10 +97,6 @@ export function handleSummary(data) {
     duration_s: data.state.testRunDurationMs / 1000,
   };
   if (__ENV.PREPARE_OUT) out[__ENV.PREPARE_OUT] = JSON.stringify(result, null, 2);
-  const shown = Object.assign({}, result, {
-    api_secret: result.api_secret ? '<written>' : null,
-    api_secrets: result.api_secrets ? Object.keys(result.api_secrets) : null,
-  });
-  out.stdout = `${JSON.stringify(shown, null, 2)}\n`;
+  out.stdout = `${JSON.stringify(result, null, 2)}\n`;
   return out;
 }

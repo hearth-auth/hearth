@@ -36,6 +36,7 @@ class AdminCreateRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleRequestEntityTooLargeException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminRole
      */
@@ -51,6 +52,9 @@ class AdminCreateRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
         }
         if (409 === $status) {
             throw new \Hearth\Generated\Admin\Exception\AdminCreateRoleConflictException($response);
+        }
+        if (413 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateRoleRequestEntityTooLargeException($response);
         }
     }
     public function getAuthenticationScopes(): array

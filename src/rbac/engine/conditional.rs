@@ -111,17 +111,21 @@ impl EmbeddedRbacEngine {
     fn set_parents(
         &self,
         realm_id: &RealmId,
-        role: &Role,
+        before: Option<&Role>,
+        parents: &[RoleId],
         change: &mut Change,
     ) -> Result<(), RbacError> {
         let hierarchy = self.row_as_read(realm_id, keys::ROLE_HIERARCHY.to_vec())?;
         change.replace(hierarchy, new_mark());
-        for parent in &role.parent_roles {
+        for parent in parents {
             let (_, unchanged) = self.load_role_row(realm_id, parent)?;
             change.conditions.push(unchanged);
             change.mark_role_used(parent);
         }
-        self.check_role_parents_no_cycle(realm_id, &role.id, &role.parent_roles)
+        match before {
+            Some(role) => self.check_new_role_parents(realm_id, role, parents),
+            None => self.check_first_role_parents(realm_id, parents),
+        }
     }
 
     fn release_role_name(
@@ -184,7 +188,7 @@ impl EmbeddedRbacEngine {
             let mut change = Change::default();
             self.take_role_name(realm_id, role, TakenName::Refuse, &mut change)?;
             if !role.parent_roles.is_empty() {
-                self.set_parents(realm_id, role, &mut change)?;
+                self.set_parents(realm_id, None, &role.parent_roles, &mut change)?;
             }
             change
                 .puts
@@ -214,7 +218,7 @@ impl EmbeddedRbacEngine {
                 self.take_role_name(realm_id, &role, TakenName::Refuse, &mut change)?;
             }
             if role.parent_roles != before.parent_roles {
-                self.set_parents(realm_id, &role, &mut change)?;
+                self.set_parents(realm_id, Some(&before), &role.parent_roles, &mut change)?;
             }
             change.replace(unchanged, Self::ser(&role)?);
             if self.commit(realm_id, &change)? {
@@ -497,7 +501,9 @@ impl EmbeddedRbacEngine {
             let (_, unchanged) = self.load_group_row(realm_id, group_id)?;
             change.conditions.push(unchanged);
             change.mark_group_used(group_id);
-            self.check_group_no_cycle(realm_id, group_id, member)?;
+            if let GroupMember::Group(child) = member {
+                self.check_nested_group(realm_id, group_id, child)?;
+            }
             change.puts.extend([
                 (
                     keys::encode_gm_forward(group_id, member),

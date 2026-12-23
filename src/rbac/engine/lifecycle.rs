@@ -13,6 +13,7 @@ use crate::rbac::types::{
 };
 use crate::storage::existing_or_created;
 
+use super::roles::distinct;
 use super::EmbeddedRbacEngine;
 
 impl LifecycleEngine for EmbeddedRbacEngine {
@@ -169,6 +170,8 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                     }
                 }
             }
+
+            let parent_roles = distinct(&parent_roles);
 
             let (role_id, created) = existing_or_created(
                 || self.load_role_id_by_name(realm_id, &spec.name),

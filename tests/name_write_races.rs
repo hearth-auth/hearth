@@ -596,12 +596,11 @@ fn a_start_does_not_undo_a_suspension_made_at_the_same_moment() {
     nodes.storage.assert_hook_ran();
     let stored = nodes.here.get_realm(&realm).unwrap().unwrap();
     assert_eq!(stored.status(), RealmStatus::Suspended);
-    assert_eq!(report.inactive, ["internal-tools"]);
     assert_eq!(report.unarchived, [] as [String; 0]);
 }
 
 #[test]
-fn a_suspended_realm_does_not_keep_the_other_realms_from_the_file() {
+fn a_suspended_realm_takes_the_file_and_keeps_no_other_realm_from_it() {
     let nodes = TwoNodes::new();
     let suspended = nodes.here.create_realm(&named("customer-portal")).unwrap();
     nodes
@@ -609,17 +608,19 @@ fn a_suspended_realm_does_not_keep_the_other_realms_from_the_file() {
         .update_realm(suspended.id(), &status(RealmStatus::Suspended))
         .unwrap();
 
-    let report = start(&nodes.storage, &nodes.here);
+    start(&nodes.storage, &nodes.here);
 
-    assert_eq!(report.inactive, ["customer-portal"]);
     let alone = TwoNodes::new();
     start(&alone.storage, &alone.here);
-    let others = |nodes: &TwoNodes| -> Vec<String> {
-        let mut objects = declared_objects(nodes);
-        objects.retain(|object| !object.starts_with("customer-portal "));
-        objects
-    };
-    assert_eq!(others(&nodes), others(&alone));
+    let mut expected = declared_objects(&alone);
+    expected.retain(|object| !object.starts_with("customer-portal user"));
+    for object in &mut expected {
+        if object == "customer-portal realm Active" {
+            *object = "customer-portal realm Suspended".into();
+        }
+    }
+    expected.sort();
+    assert_eq!(declared_objects(&nodes), expected);
 }
 
 #[test]
