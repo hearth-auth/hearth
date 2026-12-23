@@ -152,7 +152,8 @@ server:
 
   # TLS is optional. If you set one of cert/key, you MUST set both.
   # Enabling TLS also spawns an HTTP→HTTPS redirect listener on `port - 1`
-  # (or port 80 when `port: 443`). Send SIGHUP to reload cert + key.
+  # (or port 80 when `port: 443`). Renewed files are used within a minute;
+  # send SIGHUP to load them at once.
   # tls_cert_path: "./tls/server.crt"
   # tls_key_path:  "./tls/server.key"
 

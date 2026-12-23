@@ -39,6 +39,9 @@ mod router;
 mod setup;
 mod storage;
 
+#[cfg(unix)]
+pub(crate) use setup::server_data_dir;
+
 pub(super) type ShutdownSignal = tokio::sync::watch::Receiver<Option<tokio::time::Instant>>;
 
 fn split_bind_override(bind: &str) -> (String, Option<u16>) {
@@ -479,13 +482,20 @@ fn spawn_sighup_reloader(engines: &identity::Engines<'_>, protocol: &router::Pro
                     info!("programmatic reload triggered");
                 }
             }
-            run_config_reconciliation(
-                engine.as_ref(),
-                rbac.as_ref(),
-                cfg_path.as_deref(),
-                is_dev,
-                &registry,
-            );
+            let (engine, rbac) = (Arc::clone(&engine), Arc::clone(&rbac));
+            let (cfg_path, registry) = (cfg_path.clone(), Arc::clone(&registry));
+            let reload = tokio::task::spawn_blocking(move || {
+                run_config_reconciliation(
+                    engine.as_ref(),
+                    rbac.as_ref(),
+                    cfg_path.as_deref(),
+                    is_dev,
+                    &registry,
+                );
+            });
+            if let Err(e) = reload.await {
+                error!(error = %e, "configuration reload stopped");
+            }
         }
     });
 }
@@ -638,5 +648,21 @@ mod tests {
             DEV_MODE_BANNER.contains("full"),
             "the banner must say the setup URL is logged with the full token: {DEV_MODE_BANNER}"
         );
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_signal_before_the_listener_task_runs_is_not_lost() {
+        let (tx, mut rx) = tokio::sync::watch::channel(None);
+        spawn_shutdown_listener(tx, 0);
+        let sent = std::process::Command::new("kill")
+            .args(["-TERM", &std::process::id().to_string()])
+            .status()
+            .expect("send SIGTERM");
+        assert!(sent.success());
+        let limit = std::time::Duration::from_secs(10);
+        tokio::time::timeout(limit, rx.wait_for(Option::is_some))
+            .await
+            .expect("the signal arrives")
+            .expect("the listener is alive");
     }
 }

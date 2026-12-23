@@ -11,7 +11,7 @@ description: >
 This guide is for **Django developers** who want to protect views with Hearth tokens. The `hearth-sdk` package ships a dedicated Django middleware adapter — `hearth.django` — that integrates with Django's `MIDDLEWARE` settings list, attaches the verified token to every request, and provides a `@require_permission` per-view decorator.
 
 :::note[Dedicated adapter vs generic WSGI middleware]
-This page covers the `hearth.django` adapter, which reads its configuration from Django's `settings.py` and sets `request.hearth_token` on every request. For **Flask** or any other WSGI application, use the generic [`WsgiPermissionMiddleware`](./python.md#wsgi--flask) from `hearth.middleware` instead.
+This page covers the `hearth.django` adapter, which reads its configuration from Django's `settings.py` and sets `request.hearth_claims` on every request. For **Flask** or any other WSGI application, use the generic [`WsgiPermissionMiddleware`](./python.md#wsgi--flask) from `hearth.middleware` instead.
 :::
 
 ## Install
@@ -44,10 +44,17 @@ MIDDLEWARE = [
 ]
 ```
 
-The middleware extracts the Bearer token from the `Authorization` header on every request and sets `request.hearth_token` — either the raw JWT string or `None` if the header is absent.
+The middleware checks the Bearer token of every request and sets two attributes:
+
+- `request.hearth_claims` — the claims of the checked token (`subject()`, `hasPermission()`, `organization_id()`, `get()`).
+- `request.hearth_token` — the raw JWT string.
+
+Both are `None` when the request carries no Bearer token. A token that is sent must be valid: a bad one gets `401`, and the view does not run.
+
+In `"decision"` mode without `HEARTH_PERMISSION` there is no permission to ask Hearth about, so both stay `None` until `@require_permission` has checked the token.
 
 :::tip[Building the client automatically]
-You can omit `HEARTH_CLIENT` and set `HEARTH_BASE_URL` + `HEARTH_REALM_ID` instead. The middleware constructs a `HearthClient` on startup. The pre-built `HEARTH_CLIENT` option is preferred because it lets you reuse a single client across middleware and other code.
+You can omit `HEARTH_CLIENT` and set `HEARTH_BASE_URL` + `HEARTH_REALM_ID` instead. The adapter then builds one `HearthClient`, which the middleware and the decorator share. The pre-built `HEARTH_CLIENT` option is preferred because you can reuse the client in other code.
 :::
 
 :::note[Audience]
@@ -61,12 +68,12 @@ Token verification always checks `aud` against the client's `audience`, default 
 from django.http import JsonResponse
 
 def profile(request):
-    if not request.hearth_token:
+    if request.hearth_claims is None:
         return JsonResponse({"error": "unauthorized"}, status=401)
-    return JsonResponse({"authenticated": True})
+    return JsonResponse({"user": request.hearth_claims.subject()})
 ```
 
-Checking `request.hearth_token` directly is useful for views that serve both authenticated and anonymous users. For views that always require a valid token, use the `@require_permission` decorator or the global permission gate.
+Checking `request.hearth_claims` directly is useful for views that serve both authenticated and anonymous users. For views that always require a valid token, use the `@require_permission` decorator or the global permission gate.
 
 ## Per-view `@require_permission` decorator
 
@@ -83,13 +90,15 @@ def list_docs(request):
 
 @require_permission("docs.write")
 def create_doc(request):
-    return JsonResponse({"created": True})
+    return JsonResponse({"created": True, "by": request.hearth_claims.subject()})
 ```
 
-The decorator reads `request.hearth_token` when set by `HearthDjangoMiddleware`, or extracts the Bearer token directly from the `Authorization` header — both work regardless of middleware order.
+The decorator works with or without `HearthDjangoMiddleware`. It uses the same `HEARTH_*` settings; an argument such as `mode="decision"` overrides the setting for one view.
 
 Views protected by `@require_permission` return:
-- `403 Forbidden` — token missing or lacks the required permission.
+- `401 Unauthorized` (`WWW-Authenticate: Bearer realm="hearth"`) — no token, or a bad one (`error="invalid_token"`).
+- `403 Forbidden` — the token lacks the required permission, or Hearth could not be asked in `"introspection"` or `"decision"` mode.
+- `503 Service Unavailable` — `"embedded"` mode could not fetch the keys to verify the token.
 - `401 Unauthorized` (`WWW-Authenticate: Bearer realm="hearth", error="required_action"`) — token has `token_type: "required_action"` (user must complete a pending required action before accessing the API).
 
 ## Global permission gate
@@ -101,7 +110,7 @@ Set `HEARTH_PERMISSION` in `settings.py` to require a permission on **every** re
 HEARTH_PERMISSION = "app.access"
 ```
 
-Any request whose token lacks `app.access` receives `403 Forbidden`. Requests with no `Authorization` header also receive `403`.
+Any request whose token lacks `app.access` receives `403 Forbidden`. Requests without a token receive `401 Unauthorized`.
 
 ## Django settings reference
 
@@ -111,21 +120,23 @@ Any request whose token lacks `app.access` receives `403 Forbidden`. Requests wi
 | `HEARTH_BASE_URL` | `str` | — | Hearth server URL. Used when `HEARTH_CLIENT` is absent. |
 | `HEARTH_REALM_ID` | `str` | — | Target realm ID. Used when `HEARTH_CLIENT` is absent. |
 | `HEARTH_MODE` | `str` | `"embedded"` | Authorization mode: `"embedded"`, `"introspection"`, or `"decision"`. |
-| `HEARTH_PERMISSION` | `str` | — | When set, every request must carry a token with this permission. |
-| `HEARTH_CLIENT_ID` | `str` | `""` | Required for `mode="introspection"`. |
-| `HEARTH_CLIENT_SECRET` | `str` | `""` | Required for `mode="introspection"` — introspection serves confidential clients only. |
-| `HEARTH_ORGANIZATION_ID` | `str` | — | Org scope for decision/introspection checks. |
-| `HEARTH_RESOURCE` | `str` | — | RFC 8707 resource indicator. |
+| `HEARTH_PERMISSION` | `str` | — | When set, every request must carry a token with this permission. An empty value is an error at startup. |
+| `HEARTH_CLIENT_ID` | `str` | the client's | Required for `"introspection"` mode. |
+| `HEARTH_CLIENT_SECRET` | `str` | the client's | Required for `"introspection"` mode — introspection serves confidential clients only. |
+| `HEARTH_ORGANIZATION_ID` | `str` | — | Accept only tokens issued in this organization. |
+| `HEARTH_RESOURCE` | `str` | — | Accept only tokens whose `aud` names this RFC 8707 resource. |
 
 ## Permission delivery modes
 
-The `HEARTH_MODE` / `mode=` parameter is always explicit — the adapter never auto-detects the mode from JWT claim presence (per spec §15.3):
+The `HEARTH_MODE` / `mode=` parameter is always explicit — the adapter never auto-detects the mode from JWT claim presence (per spec §15.3). An unknown mode raises `ConfigurationError`:
 
 | Mode | How it works | When to use |
 |------|-------------|-------------|
 | `"embedded"` (default) | Permissions baked into the JWT at issuance. Zero extra network calls on the hot path. | Most services |
 | `"decision"` | Live per-request `POST /oauth/authorize`. Fail-closed on errors. | When post-issuance role changes must take effect immediately |
 | `"introspection"` | `POST /realms/{id}/introspect` (RFC 7662). Echoes a `mode` field that is validated. | Stateless resource servers delegating trust to the authorization server |
+
+In `"introspection"` and `"decision"` mode the SDK checks the token's audience and leaves the signature to Hearth.
 
 Introspection mode requires `HEARTH_CLIENT_ID` and `HEARTH_CLIENT_SECRET` — Hearth answers a
 public client (no secret) with `401 invalid_client`, so every request would be denied:
@@ -175,9 +186,9 @@ from hearth.django import require_permission
 
 def profile(request):
     """Works for both authenticated and anonymous users."""
-    if request.hearth_token:
-        return JsonResponse({"authenticated": True})
-    return JsonResponse({"authenticated": False})
+    if request.hearth_claims is None:
+        return JsonResponse({"authenticated": False})
+    return JsonResponse({"user": request.hearth_claims.subject()})
 
 @require_permission("docs.read")
 def list_docs(request):

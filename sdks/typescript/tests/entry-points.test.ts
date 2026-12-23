@@ -26,6 +26,22 @@ describe("package entry points", () => {
     await expect(import(path)).resolves.toBeDefined();
   });
 
+  it("has no session-version tracking, which Hearth no longer offers", async () => {
+    const sdk = await import("../src/index.js");
+    const facade = sdk.createHearth({
+      baseUrl: "https://hearth.test",
+      realmId: "r",
+      issuerUrl: "https://hearth.test/realms/r",
+      getToken: () => null,
+    });
+    const names = [
+      ...Object.keys(sdk),
+      ...Object.keys(facade),
+      ...Object.getOwnPropertyNames(sdk.HearthClient.prototype),
+    ];
+    expect(names.filter((name) => /sessionversion|^sv/i.test(name))).toEqual([]);
+  });
+
   it("@hearth-auth/sdk/react has the provider and the hooks", async () => {
     expect(pkg.exports["./react"]).toEqual({
       types: "./dist/react.d.ts",

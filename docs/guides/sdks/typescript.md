@@ -16,8 +16,8 @@ npm install @hearth-auth/sdk
 ```
 
 **Peer dependencies:** both optional. React 17–19 is needed only for
-`@hearth-auth/sdk/react`. Next.js 14 or later is needed only for
-`@hearth-auth/sdk/nextjs` and `@hearth-auth/sdk/nextjs/edge`. The `HearthClient`
+`@hearth-auth/sdk/react`. Next.js (14.2.25 or later in the 14 line, or 15.2.3 and
+later) is needed only for `@hearth-auth/sdk/nextjs` and `@hearth-auth/sdk/nextjs/edge`. The `HearthClient`
 and `createHearth` factory work in any TypeScript environment.
 
 One package covers the browser and the server:
@@ -122,7 +122,8 @@ const client = new HearthApiClient({
 });
 
 // Verify state before exchanging the code
-if (new URLSearchParams(window.location.search).get("state") !== sessionStorage.getItem("oauth_state")) {
+const state = sessionStorage.getItem("oauth_state");
+if (!state || new URLSearchParams(window.location.search).get("state") !== state) {
   throw new Error("state mismatch");
 }
 
@@ -238,8 +239,7 @@ if (await hearth.hasPermission("invoices.write")) {
 They resolve `false` when `getToken()` returns nothing or the token does not
 verify. `getToken` may return the token or a `Promise` of it. `audience`
 (default `"hearth"`) sets the `aud` the token must carry; see
-[Audience](#audience). With `sessionVersions` enabled, a check may reject with
-`SessionVersionRevokedError` or `SessionVersionCacheStaleError`.
+[Audience](#audience).
 
 ### Browser token storage
 
@@ -259,6 +259,11 @@ At creation, `createHearthAuth` removes `hearth_refresh_token` and
 `hearth_id_token` from `localStorage` unless `localStorage` is the configured
 store. See [Browser SPA Token Handling](../browser-spa-tokens.md) for the
 trade-offs.
+
+If a tab reloads again before an in-flight refresh has finished, two loads can
+present the same refresh token; Hearth rotates refresh tokens and rejects the
+reused one with `invalid_grant`, so the SDK signs the user out. An ordinary
+reload is safe — only reloads quicker than one refresh round-trip collide.
 
 ### Live permission check (post-issuance)
 
@@ -310,6 +315,14 @@ checks that itself and throws `TokenNotYetValidError`. The clock-skew allowance 
 5 s on every time claim (`clockSkewSeconds` widens it). A `kid` still unknown
 after the re-fetch throws `TokenInvalidError`; `JWKSFetchError` means the JWKS
 endpoint itself failed.
+
+### ID tokens
+
+The SDK does not verify ID tokens. `verifyToken` accepts only access tokens: the header `typ` must be
+`at+jwt` (RFC 9068), so it refuses an ID token and a refresh token.
+To read who signed in, call the userinfo endpoint with the access token. If you need the
+claims of the ID token itself, verify it with an OpenID Connect library: signature, `iss`,
+`aud` (your client ID), `exp` and `nonce`.
 
 ### Audience
 
@@ -400,7 +413,7 @@ HTTP 429 is surfaced as `OAuthFlowError`.
 
 On a Node.js server, `HearthClient` handles the OAuth callback, verifies incoming bearer
 tokens, and protects Express and Fastify routes. Create one `HearthClient` per process so the
-discovery document and JWKS cache are shared. Requires Node.js 18 or later.
+discovery document and JWKS cache are shared. Requires Node.js 20 or later.
 
 ### Login with PKCE on the server
 
@@ -428,7 +441,7 @@ app.get("/login", async (req, res) => {
 });
 
 app.get("/callback", async (req, res) => {
-  if (req.query.state !== req.session.oauth.state) {
+  if (!req.session.oauth || req.query.state !== req.session.oauth.state) {
     return res.status(400).send("state mismatch");
   }
   const tokens = await client.completeLogin(
@@ -563,7 +576,7 @@ if (!result.active) {
 // result.permissions, result.roles, result.groups
 ```
 
-### UserInfo, live permissions and the session-version feed
+### UserInfo and live permissions
 
 ```typescript
 // OIDC claims released by the granted scopes (sub is always present)
@@ -571,15 +584,10 @@ const info = await client.userinfo(accessToken);
 
 // Roles, groups and permissions as they are now on the server (needs realmId)
 const { roles, groups, permissions } = await client.mePermissions(accessToken);
-
-// Session-version feed (needs realmId and a service token with the hearth.sv_feed scope)
-const snap = await client.svSnapshot(serviceToken);
-const delta = await client.svDelta(serviceToken, snap.current_seq, 500); // null when nothing changed
 ```
 
-`SessionVersionCache` runs the snapshot and delta loop for you and checks a token's `sv` claim
-without a network call. Call `client.invalidateCache()` to drop the cached discovery document,
-JWKS and introspection client.
+Call `client.invalidateCache()` to drop the cached discovery document, JWKS and introspection
+client.
 
 ### Admin API
 
@@ -631,7 +639,7 @@ Errors raised by the SDK itself extend `HearthSdkError`:
 | `TokenInvalidError` | Bad signature, wrong algorithm, malformed JWT |
 | `TokenIssuerError`, `TokenAudienceError` | `iss` mismatch / `aud` does not contain the configured `audience` |
 | `IntrospectionError` | The introspection request failed or returned non-JSON |
-| `OAuthFlowError` | A token, userinfo, permissions or session-version request failed (`statusCode`, `errorCode`) |
+| `OAuthFlowError` | A token, userinfo, or permissions request failed (`statusCode`, `errorCode`) |
 | `AuthorizationModeMismatchError` | Introspection echoed a mode other than `expectedMode` |
 
 `AdminClient` and `HearthApiClient` throw `HearthError` on a non-2xx response, with `status`
@@ -677,7 +685,7 @@ The middleware in [Server-side (Node.js)](#server-side-nodejs) answers 401 to a
 
 `sdks/typescript/conformance/run.sh` runs the shared SDK scenarios
 (`sdks/conformance/scenarios.yaml`) through this SDK's public API. `make
-sdk-conformance` runs it against live servers, next to the Go, Python and PHP
+sdk-conformance` runs it against live servers, next to the other SDKs'
 runners, and fails when an SDK gives a different answer.
 
 ## Runnable example

@@ -421,9 +421,9 @@ fn a_realm_name_with_a_space_fails_the_shared_check() {
 }
 
 #[test]
-fn a_realm_that_got_its_name_before_it_was_reserved_still_loads() {
+fn a_reserved_realm_name_fails_the_shared_check() {
     for name in ["webhooks", "login"] {
-        assert!(issues_for_realm_named(name).is_empty(), "{name}");
+        assert_eq!(issues_for_realm_named(name), [format!("realms.{name}")]);
     }
 }
 

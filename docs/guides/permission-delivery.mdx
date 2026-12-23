@@ -79,8 +79,8 @@ if (!claims.hasPermission('docs.edit')) {
 <TabItem value="go" label="Go">
 
 ```go
-// Synchronous, no network call — reads from JWT claims
-if !client.HasPermission(accessToken, "docs.edit") {
+// Verifies the token locally, then reads its claims — no network call once the keys are cached
+if !client.HasPermission(ctx, accessToken, "docs.edit") {
     http.Error(w, "Forbidden", http.StatusForbidden)
     return
 }
@@ -97,18 +97,6 @@ if not claims.hasPermission("docs.edit"):
 ```
 
 </TabItem>
-<TabItem value="php" label="PHP">
-
-```php
-// Synchronous, no network call — reads from JWT claims
-$claims = $hearth->verifyToken($bearerToken);
-if (!$claims->hasPermission('docs.edit')) {
-    http_response_code(403);
-    exit;
-}
-```
-
-</TabItem>
 </Tabs>
 
 ### `introspection`
@@ -116,6 +104,8 @@ if (!$claims->hasPermission('docs.edit')) {
 The JWT carries only identity claims (`sub`, `tid`, etc.). Resource servers call `POST /realms/{realm}/introspect` with the bearer token to get the live RBAC claim set.
 
 The resource server must authenticate as a **confidential client** — `client_secret_basic`, `client_secret_post`, or `private_key_jwt`. Hearth refuses a public client (one registered without a secret) with `401 invalid_client`, because a `client_id` on its own is public information. Every SDK below therefore takes a client secret for introspection.
+
+A DPoP-bound token (one with a `cnf` claim) is also `active: true`, and the answer does not say that it is bound. The SDK middleware refuses such a token; code that calls introspection itself must do so too, or check the proof.
 
 **Introspection call:**
 
@@ -140,7 +130,7 @@ if (!result.permissions?.includes('docs.edit')) return res.status(403).end();
 <TabItem value="go" label="Go">
 
 ```go
-import hearth "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+import hearth "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 
 result, err := client.Introspect(ctx, hearth.IntrospectRequest{
     Token:        accessToken,
@@ -177,19 +167,6 @@ if "docs.edit" not in (resp.permissions or []):
 ```
 
 </TabItem>
-<TabItem value="php" label="PHP">
-
-```php
-$result = $hearth->introspect($bearerToken, clientId: '<cid>', clientSecret: '<sec>');
-if (!$result->active) {
-    http_response_code(401); exit;
-}
-if (!in_array('docs.edit', $result->permissions ?? [], strict: true)) {
-    http_response_code(403); exit;
-}
-```
-
-</TabItem>
 </Tabs>
 
 Hearth includes RBAC claims in introspection responses **only** when the requesting client has `access_token_authorization: introspection` configured. See [Configuring the mode](#configuring-the-mode).
@@ -223,11 +200,11 @@ app.get('/docs', hearthMiddleware({
 <TabItem value="go" label="Go">
 
 ```go
-import hearth "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+import hearth "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 
-result, err := client.CheckPermission(ctx, accessToken, "docs.edit",
-    hearth.AccessTokenAuthorizationDecision,
-)
+result, err := client.CheckPermission(ctx, accessToken, hearth.CheckPermissionRequest{
+    Permission: "docs.edit",
+})
 if err != nil || !result.Allowed {
     http.Error(w, "Forbidden", http.StatusForbidden)
     return
@@ -238,19 +215,9 @@ if err != nil || !result.Allowed {
 <TabItem value="python" label="Python">
 
 ```python
-result = client.check_permission(access_token, "docs.edit", mode="decision")
+result = client.check_permission(access_token, "docs.edit")
 if not result.allowed:
     raise HTTPException(status_code=403, detail="Forbidden")
-```
-
-</TabItem>
-<TabItem value="php" label="PHP">
-
-```php
-$result = $hearth->checkPermission($bearerToken, 'docs.edit', mode: 'decision');
-if (!$result->allowed) {
-    http_response_code(403); exit;
-}
 ```
 
 </TabItem>
@@ -323,7 +290,6 @@ The resulting token's `permissions` claim reflects only org-scoped assignments f
 - [Go SDK](sdks/go.mdx) — `HasPermission`, `RequirePermission` middleware, `ModeEmbedded`/`ModeIntrospection`/`ModeDecision`
 - [TypeScript SDK](sdks/typescript.md#permission-delivery-modes) — `hearthMiddleware({ client, mode })`, `introspect()`
 - [Python SDK](sdks/python.mdx) — `verify_token()`, `introspect()`, `check_permission()`
-- [PHP SDK](sdks/php.mdx) — `verifyToken()`, `introspect()`, `checkPermission()`
 
 ## Reference
 

@@ -64,7 +64,7 @@ def get_profile(claims: VerifiedClaims = Depends(auth)):
     }
 ```
 
-`auth` raises `HTTP 401 Unauthorized` on a missing or invalid token. FastAPI never calls the route handler on failure.
+`auth` raises `HTTP 401 Unauthorized` on a missing or invalid token, and `HTTP 503 Service Unavailable` when `"embedded"` mode cannot fetch the keys to verify one. FastAPI never calls the route handler on failure.
 
 ## Require a permission
 
@@ -98,7 +98,7 @@ Every protected route receives a `VerifiedClaims` object with all JWT claims pre
 | `iss` | `str` | Issuer URL |
 | `exp` | `int \| None` | Expiry (Unix seconds) |
 | `aud` | `list[str] \| None` | Audiences |
-| `permissions` | `list[str]` | Embedded permission set (`permissions` claim) |
+| `permissions` | `list[str]` | Permission set (`permissions` claim, or the live set in introspection mode) |
 | `roles` | `list[str]` | Assigned roles (`roles` claim) |
 | `groups` | `list[str]` | Group memberships (`groups` claim) |
 | `organization_id` | `str \| None` | Organization (`oid` claim) |
@@ -120,7 +120,7 @@ def list_docs(claims: VerifiedClaims = Depends(auth)):
 
 ## Permission delivery modes
 
-`HearthFastAPIDep` accepts an explicit `mode` — it never auto-detects the mode from JWT claim presence (per spec §15.3):
+`HearthFastAPIDep` accepts an explicit `mode` — it never auto-detects the mode from JWT claim presence (per spec §15.3). An unknown mode raises `ConfigurationError`:
 
 | Mode | How it works | When to use |
 |------|-------------|-------------|
@@ -128,8 +128,18 @@ def list_docs(claims: VerifiedClaims = Depends(auth)):
 | `"decision"` | Live per-request `POST /oauth/authorize`. Fail-closed on errors. | When post-issuance role changes must take effect immediately |
 | `"introspection"` | `POST /realms/{id}/introspect` (RFC 7662). Echoes a `mode` field that is validated. | Stateless resource servers delegating trust to the authorization server |
 
+In `"introspection"` and `"decision"` mode the SDK checks the token's audience and leaves the signature to Hearth. The claims your handler gets in `"introspection"` mode hold the live roles, groups and permissions, not the ones in the token.
+
+Decision mode answers one permission at a time: use `require_permission()` or `HearthFastAPIDep(..., permission=...)`. A route that depends on a decision-mode `auth` without a permission raises `ConfigurationError`.
+
 ```python
-# Introspection mode — supply client credentials for your resource server
+# Introspection mode — the client carries the credentials of your resource server
+client = HearthClient(
+    base_url=os.environ["HEARTH_BASE_URL"],
+    realm_id=os.environ["HEARTH_REALM_ID"],
+    client_id=os.environ["HEARTH_CLIENT_ID"],
+    client_secret=os.environ["HEARTH_CLIENT_SECRET"],
+)
 auth = HearthFastAPIDep(
     client=client,
     mode="introspection",
