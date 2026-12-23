@@ -1439,6 +1439,110 @@ async fn a_restart_of_each_node_in_turn_brings_a_new_file_in_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_new_issuer_on_one_node_after_the_other_ends_with_every_node_ready() {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let differs = (503, "\"settings\":[\"oidc.issuer\"]");
+    let ready = (200, "\"ready\"");
+    for (changed, answers) in [[differs, ready, ready], [ready, ready, differs], [ready; 3]]
+        .into_iter()
+        .enumerate()
+    {
+        replace_in(&configs[changed], ISSUER, "https://new.hearth.example");
+        servers.remove(0);
+        servers.push(spawn_node(f.path(), &nodes[changed], &configs[changed]).0);
+        for (node, answer) in nodes.iter().zip(answers) {
+            f.await_all(std::slice::from_ref(node), answer).await;
+        }
+    }
+
+    let logs = f.logs();
+    assert!(
+        logs.contains("because it has another value than the cluster"),
+        "{logs}"
+    );
+    for node in nodes {
+        let (_, body) = readyz_of(&f.client, node.port).await.expect("an answer");
+        assert!(!body.contains("hearth.example"), "{body}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pepper_that_the_other_nodes_cannot_read_makes_its_node_not_ready() {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let old = format!("version: 1, key_hex: \"{}\"", "11".repeat(32));
+    let previous = format!(
+        ", previous_version: 1, previous_key_hex: \"{}\"",
+        "11".repeat(32)
+    );
+    let new = format!("version: 2, key_hex: \"{}\"{previous}", "22".repeat(32));
+    for config in &configs {
+        let pepper = format!("security:\n  password: {{ pepper: {{ {old} }} }}\n");
+        replace_in(config, "security:\n", &pepper);
+    }
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    drop(servers.remove(0));
+    replace_in(&configs[0], &old, &new);
+    servers.push(spawn_node(f.path(), &nodes[0], &configs[0]).0);
+
+    let differs = (503, "\"settings\":[\"security.password.pepper\"]");
+    f.await_all(&nodes[..1], differs).await;
+    f.await_all(&nodes[1..], (200, "\"ready\"")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_setting_that_differs_is_named_and_its_node_stays_ready() {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let follower = (f.leader(nodes, &token).await + 1) % 3;
+    drop(servers.remove(follower));
+    replace_in(
+        &configs[follower],
+        "storage:\n",
+        "token: { access_token_ttl: 7m }\nstorage:\n  max_writes_in_flight: 77\n",
+    );
+    servers.push(spawn_node(f.path(), &nodes[follower], &configs[follower]).0);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let url = node_url(&nodes[follower], "/admin/cluster/status");
+    let (status, body) = admin_json(&f.client, reqwest::Method::GET, &url, &token, None).await;
+    assert_eq!(status, 200, "{body}");
+    let named = serde_json::json!(["token.access_token_ttl"]);
+    assert_eq!(body["settings_differ"], named, "{}", f.logs());
+    assert_eq!(body["settings_not_ready"], serde_json::json!([]));
+    let log = f.log_of(nodes[follower].id);
+    assert!(log.contains("token.access_token_ttl"), "{log}");
+}
+
+fn replace_in(config: &Path, from: &str, to: &str) {
+    let yaml = std::fs::read_to_string(config).expect("read config");
+    assert!(yaml.contains(from), "{from}");
+    std::fs::write(config, yaml.replace(from, to)).expect("write config");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_new_leader_does_not_apply_a_file_that_changed_after_its_start() {
     let f = FourNodes::new();
     let nodes = &f.nodes[..3];

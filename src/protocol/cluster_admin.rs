@@ -131,6 +131,7 @@ pub(crate) async fn admin_cluster_status(
         })
         .collect();
 
+    let differences = cluster.settings_differ();
     (
         StatusCode::OK,
         Json(serde_json::json!({
@@ -141,6 +142,8 @@ pub(crate) async fn admin_cluster_status(
             "peers_drift": cluster.peers_drift(),
             "config_not_applied": state.config_status.not_applied(),
             "config_differs": cluster.config_differs().then_some(crate::cluster::CONFIG_DIFFERS_WAY_OUT),
+            "settings_not_ready": differences.not_ready,
+            "settings_differ": differences.named,
         })),
     )
         .into_response()

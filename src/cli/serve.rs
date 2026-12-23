@@ -174,6 +174,10 @@ pub(crate) async fn run_serve(
     let mut core_stop = drain_on_signal_or_core_stop(shutdown_signal_tx, drain_secs, &node.cluster);
 
     let reloader = reloader_for(&engines, &protocol, &onboarding, dev, cluster_file);
+    if config.cluster.is_some() {
+        node.cluster
+            .compare_settings(reloader.running.of_node(&config)?);
+    }
     let mut drain_incomplete =
         serve_until_shutdown(&config, protocol, reloader, tls, &shutdown_signal_rx).await?;
 

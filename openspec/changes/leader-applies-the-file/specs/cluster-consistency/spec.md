@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Only the leader applies hearth.yaml
-In a cluster only the leader SHALL apply `realms`, `auth` and `email.branding` of `hearth.yaml` to the store. The cluster SHALL remember the files that it applied. Without a reload on the leader it SHALL NOT apply a file again that a later file replaced. A node whose file differs from the last applied one SHALL answer `503` on `/readyz` with the reason `config_differs`, and SHALL name the difference in its log. `realms.<name>.web` and all other settings belong to the node and SHALL NOT be compared.
+In a cluster only the leader SHALL apply `realms`, `auth` and `email.branding` of `hearth.yaml` to the store. The cluster SHALL remember the files that it applied. Without a reload on the leader it SHALL NOT apply a file again that a later file replaced. A node whose file differs from the last applied one SHALL answer `503` on `/readyz` with the reason `config_differs`, and SHALL name the difference in its log. `realms.<name>.web` and all other settings are not stored in the cluster and SHALL NOT be a part of this comparison.
 
 #### Scenario: Nodes start together with a new realm
 - **WHEN** three nodes start or reload at the same time with a realm that the store does not have

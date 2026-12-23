@@ -16,6 +16,7 @@ use crate::cluster::peers_drift;
 use crate::cluster::read_gate::{ReadGate, Refusal};
 use crate::cluster::removal::{self, Removal};
 use crate::cluster::server::{IncomingRpcDispatch, LeaderRpcAnswer};
+use crate::cluster::settings::{Comparison, Differences};
 use crate::cluster::state_machine::{HearthStateMachine, RetiredNodes};
 use crate::cluster::types::{
     ClusterId, FollowerStamp, ForwardDeadline, HearthNode, HearthRaftConfig, RaftCommand,
@@ -196,7 +197,7 @@ pub const CONFIG_DIFFERS_WAY_OUT: &str =
 
 pub struct ClusterEngine {
     inner: Arc<EmbeddedStorageEngine>,
-    raft: Option<openraft::Raft<HearthRaftConfig>>,
+    pub(in crate::cluster) raft: Option<openraft::Raft<HearthRaftConfig>>,
     read_gate: Option<Arc<ReadGate>>,
     read_lag_threshold_ms: u64,
     write_timeout: Duration,
@@ -216,6 +217,7 @@ pub struct ClusterEngine {
     join_existing: bool,
     peers_drift: Option<Arc<std::sync::atomic::AtomicBool>>,
     config_differs: std::sync::atomic::AtomicBool,
+    pub(in crate::cluster) settings: Comparison,
     stepping_down: tokio::sync::watch::Sender<bool>,
 }
 
@@ -243,6 +245,7 @@ impl ClusterEngine {
             join_existing: false,
             peers_drift: None,
             config_differs: false.into(),
+            settings: Comparison::default(),
             stepping_down: tokio::sync::watch::Sender::new(false),
         }
     }
@@ -405,6 +408,7 @@ impl ClusterEngine {
             join_existing: config.join_existing,
             peers_drift: Some(peers_drift),
             config_differs: false.into(),
+            settings: Comparison::default(),
             stepping_down: tokio::sync::watch::Sender::new(false),
         })
     }
@@ -539,6 +543,15 @@ impl ClusterEngine {
                 })
             })
             .or_else(|| self.config_differs().then_some("config_differs"))
+            .or_else(|| self.settings.not_ready_reason())
+    }
+
+    pub fn settings_differ(&self) -> Differences {
+        self.settings.found()
+    }
+
+    pub(in crate::cluster) fn leader_id(&self) -> Option<u64> {
+        self.raft.as_ref()?.metrics().borrow().current_leader
     }
 
     pub fn config_differs(&self) -> bool {

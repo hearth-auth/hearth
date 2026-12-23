@@ -634,6 +634,14 @@ Only the leader now applies the file, and a node whose file differs from the app
 ready. Before the upgrade, make `realms`, `auth` and `email.branding` the same in the file of every
 node. See [Changing `hearth.yaml` in a cluster](./clustering.md#changing-hearthyaml-in-a-cluster).
 
+### The issuer and the pepper in a cluster
+
+A cluster node whose issuer or password pepper does not fit the other nodes is not ready. Make them
+the same on every node before the upgrade. While you change the issuer later, a rollout that waits for
+each node to be ready (a Kubernetes StatefulSet does) stops at the first node: restart the others by
+hand. A pepper can change with every node ready. See
+[Settings that every node must share](./clustering.md#settings-that-every-node-must-share).
+
 ### One-time actions are commands
 
 `archive_drop`, `rotate_signing_key` and `token.signing_key_rotation_grace_period` left
