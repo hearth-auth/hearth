@@ -30,8 +30,8 @@ use crate::abuse::redirect::validate_return_to;
 const CONFIRM_LINK_COOKIE: &str = "hearth_ui_fed_confirm";
 
 const FED_BIND_COOKIE: &str = "hearth_fed_bind";
-const NO_ACCOUNT_COPY: &str = "You have no account here yet, and this sign-in cannot create one. \
-     Ask an administrator to add you.";
+const REFUSED_COPY: &str = "This sign-in could not be completed. If you already have an account \
+     here, sign in the way you did before. If not, ask an administrator to add you.";
 pub(super) const SAME_SITE_CROSS_SITE_POST: &str = "None; Secure";
 
 #[derive(Debug, Deserialize)]
@@ -343,17 +343,16 @@ async fn provision_jit_user_and_login(
     identity: &ExternalIdentity,
     return_to: &str,
 ) -> Response {
-    let email_taken = if identity.email.is_empty() {
-        false
-    } else {
+    let email_taken = if identity.is_linkable_by_email() {
         match state.identity.get_user_by_email(realm_id, &identity.email) {
-            Ok(Some(_)) => true,
-            Ok(None) => false,
+            Ok(existing) => existing.is_some(),
             Err(e) => {
                 tracing::warn!(error = %e, "federation email collision lookup failed");
                 return handlers_common::server_error();
             }
         }
+    } else {
+        false
     };
     let synthetic = identity.email.is_empty() || email_taken;
     let email = if synthetic {
@@ -380,17 +379,8 @@ async fn provision_jit_user_and_login(
         .await;
     let new_user = match created {
         Ok(u) => u,
-        Err(
-            IdentityError::RegistrationDisabled
-            | IdentityError::RegistrationRequiresInvitation
-            | IdentityError::RegistrationDomainNotAllowed { .. },
-        ) => {
-            tracing::info!(idp = %identity.idp_id, "federation: this connector admits no new users");
-            return handlers_common::forbidden(NO_ACCOUNT_COPY);
-        }
         Err(e) => {
-            tracing::warn!(error = %e, "JIT user create failed");
-            return handlers_common::server_error();
+            return refused_first_sign_in(state, headers, realm_id, realm_name, identity, &e).await
         }
     };
     if let Err(e) = state
@@ -409,7 +399,26 @@ async fn provision_jit_user_and_login(
     audit_federation_jit(state, realm_id, &identity.idp_id, new_user.id());
     audit_federation_linked(state, realm_id, &identity.idp_id, new_user.id(), "initial");
     if new_user.status() == UserStatus::PendingVerification {
-        return await_email_verification(state, headers, realm_id, realm_name, &new_user).await;
+        let token = match state
+            .identity
+            .issue_email_verification_token(realm_id, new_user.id())
+            .await
+        {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!(error = %e, "federation: verification token issue failed");
+                return handlers_common::server_error();
+            }
+        };
+        return await_email_verification(
+            state,
+            headers,
+            realm_id,
+            realm_name,
+            new_user.email(),
+            &token,
+        )
+        .await;
     }
     audit_federation_completed(state, realm_id, &identity.idp_id, new_user.id(), true);
     complete_login(
@@ -421,6 +430,79 @@ async fn provision_jit_user_and_login(
         return_to,
     )
     .await
+}
+
+async fn refused_first_sign_in(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    realm_id: &RealmId,
+    realm_name: &str,
+    identity: &ExternalIdentity,
+    refusal: &IdentityError,
+) -> Response {
+    let idp = &identity.idp_id;
+    let unverified = !identity.email.is_empty() && !identity.email_verified;
+    match refusal {
+        IdentityError::RegistrationDisabled
+        | IdentityError::RegistrationRequiresInvitation
+        | IdentityError::RegistrationDomainNotAllowed { .. } => {
+            let has_account = !identity.email.is_empty()
+                && matches!(
+                    state.identity.get_user_by_email(realm_id, &identity.email),
+                    Ok(Some(_))
+                );
+            tracing::warn!(
+                %idp,
+                realm = realm_name,
+                reason = %refusal,
+                "federation: first sign-in refused: {}",
+                refusal_hint(has_account, unverified)
+            );
+            handlers_common::forbidden(REFUSED_COPY)
+        }
+        IdentityError::DuplicateEmail | IdentityError::EmailReserved if unverified => {
+            tracing::warn!(
+                %idp,
+                realm = realm_name,
+                reason = %refusal,
+                "federation: no account created: {}",
+                refusal_hint(matches!(refusal, IdentityError::DuplicateEmail), true)
+            );
+            let token = crate::core::random_secret_hex();
+            await_email_verification(
+                state,
+                headers,
+                realm_id,
+                realm_name,
+                &identity.email,
+                &token,
+            )
+            .await
+        }
+        IdentityError::DuplicateEmail | IdentityError::EmailReserved => {
+            tracing::warn!(%idp, realm = realm_name, reason = %refusal, "federation: no account created");
+            handlers_common::forbidden(REFUSED_COPY)
+        }
+        e => {
+            tracing::warn!(error = %e, "JIT user create failed");
+            handlers_common::server_error()
+        }
+    }
+}
+
+fn refusal_hint(has_account: bool, unverified: bool) -> &'static str {
+    match (has_account, unverified) {
+        (true, true) => {
+            "an account has this address, but the provider did not say that the address is \
+             verified. For a SAML provider that you trust, set `trust_asserted_email: true`; an \
+             OIDC provider has to send `email_verified: true`"
+        }
+        (true, false) => "an account has this address, but `link_existing_accounts` is `disabled`",
+        (false, _) => {
+            "no account has this address. To let this provider's users in, set \
+             `allow_new_users: true` on it, or change `auth.registration`"
+        }
+    }
 }
 
 fn jit_display_name(identity: &ExternalIdentity, email: &str) -> String {
@@ -831,30 +913,20 @@ async fn await_email_verification(
     headers: &HeaderMap,
     realm_id: &RealmId,
     realm_name: &str,
-    user: &crate::identity::User,
+    recipient: &str,
+    token: &str,
 ) -> Response {
     let clear_bind = format!("{FED_BIND_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0");
     let Ok(Some(realm)) = state.identity.get_realm(realm_id).await else {
         tracing::warn!("federation: realm lookup failed after JIT provisioning");
         return handlers_common::server_error();
     };
-    let token = match state
-        .identity
-        .issue_email_verification_token(realm_id, user.id())
-        .await
-    {
-        Ok(t) => t,
-        Err(e) => {
-            tracing::warn!(error = %e, "federation: verification token issue failed");
-            return handlers_common::server_error();
-        }
-    };
     let action_prefix = format!("/ui/realms/{realm_name}");
     super::handlers::send_verification_email_off_path(
         state,
         &realm,
-        user.email().to_string(),
-        &token,
+        recipient.to_string(),
+        token,
         &action_prefix,
         headers,
     );
@@ -864,7 +936,7 @@ async fn await_email_verification(
         &mut response,
         &super::link_token::federated_origin_cookie(
             &state.cookie_secret,
-            &token,
+            token,
             state.is_secure_request(headers),
         ),
     );

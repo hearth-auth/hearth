@@ -266,6 +266,7 @@ realms:
       providers:
         corp-saml:
           type: saml
+          allow_new_users: true           # staff get an account at their first sign-in
           display_name: "Corporate IdP"
           entity_id: "https://idp.corp.example.com/metadata"
           sso_url: "https://idp.corp.example.com/saml/sso"

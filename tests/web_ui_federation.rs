@@ -1557,7 +1557,8 @@ fn a_first_external_sign_in_follows_the_registration_policy() {
 
         assert_eq!(user_count(&rig), 1 + usize::from(admitted), "users: {case}");
         assert_eq!(has_session(&resp), admitted, "session: {case}");
-        let expected = if admitted {
+        let mailed = email == "taken@corp.example";
+        let expected = if admitted || mailed {
             StatusCode::SEE_OTHER
         } else {
             StatusCode::FORBIDDEN
@@ -1596,16 +1597,88 @@ fn a_connector_that_allows_new_users_admits_them_while_registration_is_closed() 
     }
 }
 
+fn add_local_user(rig: &Rig, email: &str) -> hearth::core::UserId {
+    rig.identity
+        .create_user(
+            &rig.realm_id,
+            &CreateUserRequest {
+                email: email.to_string(),
+                display_name: "Local".to_string(),
+                ..CreateUserRequest::default()
+            },
+        )
+        .expect("add user")
+        .id()
+        .clone()
+}
+
 #[test]
-fn a_refused_first_sign_in_says_what_to_do() {
-    let stub = Arc::new(StubFederationTransport::new());
-    let rig = build_rig(Arc::clone(&stub));
-    set_allow_new_users(&rig, false);
-    let resp = sign_in_upstream(&rig, &stub, "ext-new", "new@other.example", true);
-    let runtime = tokio::runtime::Runtime::new().expect("runtime");
-    let body = runtime
-        .block_on(to_bytes(resp.into_body(), 1 << 20))
-        .expect("body");
-    let page = String::from_utf8(body.to_vec()).expect("utf-8");
-    assert!(page.contains("Ask an administrator to add you"), "{page}");
+fn a_refused_first_sign_in_reads_the_same_with_and_without_an_account() {
+    let mut pages = Vec::new();
+    for has_account in [false, true] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        set_allow_new_users(&rig, false);
+        if has_account {
+            add_local_user(&rig, "person@corp.example");
+        }
+        let resp = sign_in_upstream(&rig, &stub, "ext-1", "person@corp.example", false);
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{has_account}");
+        pages.push(body_text(resp));
+    }
+    assert_eq!(pages[0], pages[1]);
+    assert!(
+        pages[0].contains("If you already have an account"),
+        "{}",
+        pages[0]
+    );
+    assert!(pages[0].contains("ask an administrator"), "{}", pages[0]);
+}
+
+#[test]
+fn an_unverified_address_gets_one_answer_whether_it_is_free_taken_or_deleted() {
+    let mut answers = Vec::new();
+    for state in ["free", "taken", "deleted"] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        set_allow_new_users(&rig, false);
+        set_registration_policy(
+            &rig,
+            Some(RegistrationPolicy::DomainRestricted(vec![
+                "corp.example".to_string()
+            ])),
+        );
+        if state != "free" {
+            let user = add_local_user(&rig, "person@corp.example");
+            if state == "deleted" {
+                rig.identity
+                    .delete_user(&rig.realm_id, &user)
+                    .expect("delete user");
+            }
+        }
+        let resp = sign_in_upstream(&rig, &stub, "ext-1", "person@corp.example", false);
+        assert!(!has_session(&resp), "{state}");
+        let cookies: Vec<String> = resp
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .map(|v| {
+                let cookie = v.to_str().expect("text");
+                let (name, tail) = cookie.split_once('=').expect("a cookie has a name");
+                let (value, attributes) = tail.split_once(';').expect("attributes");
+                format!("{name} {} {attributes}", value.len())
+            })
+            .collect();
+        answers.push((
+            state,
+            resp.status(),
+            resp.headers().get("location").cloned(),
+            cookies,
+        ));
+    }
+    let (_, status, location, cookies) = &answers[0];
+    assert_eq!(*status, StatusCode::SEE_OTHER);
+    for (state, s, l, c) in &answers[1..] {
+        assert_eq!((s, l, c), (status, location, cookies), "{state}");
+    }
 }

@@ -98,6 +98,7 @@ realms:
       providers:
         azure:
           type: microsoft
+          allow_new_users: true    # staff get an account at their first sign-in
           display_name: "Microsoft (Contoso)"
           # Pin to your tenant to prevent cross-tenant token acceptance.
           # Replace {tenant-id} with your Azure AD tenant GUID or domain.

@@ -6,7 +6,7 @@ A realm decides who may create an account with `auth.registration`, which is clo
 
 - **BREAKING**: a first sign-in through an OIDC, GitHub, Apple or SAML provider creates an account only if the realm's registration policy admits the person.
 - Each provider in `hearth.yaml` gets `allow_new_users` (default `false`). With `true`, its new users are admitted whatever the policy says.
-- A refused person sees a page that says to ask an administrator.
+- A refused person sees a page that says what to do without saying whether an account exists. The log names the setting that would change it.
 
 ## Capabilities
 
