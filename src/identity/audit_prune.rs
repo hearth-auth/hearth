@@ -1,5 +1,4 @@
 use std::ops::ControlFlow;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,16 +39,17 @@ pub async fn run_audit_pruner(
     let mut interval = tokio::time::interval_at(start, schedule.interval);
     loop {
         interval.tick().await;
-        let swept = catch_unwind(AssertUnwindSafe(|| {
-            prune_all_realms(
-                audit.as_ref(),
-                identity.as_ref(),
-                storage.as_ref(),
-                clock.now(),
-            )
-        }));
-        if swept.is_err() {
-            warn!("audit prune panicked, retrying at the next sweep");
+        let (audit, identity, storage) = (
+            Arc::clone(&audit),
+            Arc::clone(&identity),
+            Arc::clone(&storage),
+        );
+        let now = clock.now();
+        let run = tokio::task::spawn_blocking(move || {
+            prune_all_realms(audit.as_ref(), identity.as_ref(), storage.as_ref(), now)
+        });
+        if let Err(e) = run.await {
+            warn!(error = %e, "audit prune: run failed");
         }
     }
 }

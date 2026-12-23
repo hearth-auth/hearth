@@ -26,7 +26,9 @@ pub use keyspace::{
     USER_RECORD_KEY_PREFIX,
 };
 pub use limiter::{rate_limit_key, rate_limit_key_str, ExpiringMap, LimiterClock, SWEEP_FLOOR};
-pub use locks::LockUnpoisoned;
+#[cfg(test)]
+pub(crate) use locks::panic_under;
+pub use locks::{HalfWritten, LockOrRefuse, LockUnpoisoned, RwLockUnpoisoned};
 pub use pagination::{
     Page, PageRequest, PagedResult, DEFAULT_COUNT_CAP, DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT,
 };

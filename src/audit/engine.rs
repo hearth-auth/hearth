@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ring::hmac;
 use ring::rand::SecureRandom as _;
@@ -110,7 +111,9 @@ pub(crate) struct ChainHead {
 
 pub(crate) const IMPORT_CHUNK: usize = 512;
 
-const PRUNE_BATCH: usize = 10_000;
+const PRUNE_BATCH: usize = 500;
+
+const PRUNE_PAUSE: Duration = Duration::from_millis(1);
 
 pub struct EmbeddedAuditEngine {
     storage: Arc<dyn StorageEngine>,
@@ -474,16 +477,19 @@ impl EmbeddedAuditEngine {
         Ok((new_head, delete_keys, deleted))
     }
 
-    fn prune_batch(&self, realm_id: &RealmId, end: &[u8], max: usize) -> Result<u64, AuditError> {
+    fn prune_batch(
+        &self,
+        realm_id: &RealmId,
+        start: &mut Vec<u8>,
+        end: &[u8],
+        max: usize,
+    ) -> Result<u64, AuditError> {
         let chain_lock = self.realm_chain_lock(realm_id);
         let mut cached = chain_lock.lock_or_reset(|cached| *cached = None);
 
         let mut entries: Vec<ScanEntry> = Vec::new();
-        self.storage.visit_entries(
-            realm_id,
-            &keys::event_scan_prefix(),
-            end,
-            &mut |key, value| {
+        self.storage
+            .visit_entries(realm_id, start, end, &mut |key, value| {
                 entries.push(ScanEntry {
                     key: key.to_vec(),
                     value: value.to_vec(),
@@ -493,11 +499,12 @@ impl EmbeddedAuditEngine {
                 } else {
                     ControlFlow::Break(())
                 }
-            },
-        )?;
-        if entries.is_empty() {
+            })?;
+        let Some(last) = entries.last() else {
             return Ok(0);
-        }
+        };
+        let mut next = last.key.clone();
+        next.push(0);
 
         let hmac_key = self.get_realm_hmac_key(realm_id)?;
         let head = match cached.as_ref() {
@@ -508,13 +515,19 @@ impl EmbeddedAuditEngine {
         let (new_head, delete_keys, deleted) = Self::plan_prune(&hmac_key, &head, entries.iter())?;
         let head_value = Self::head_bytes(&new_head)?;
 
-        self.storage.write_batch(
+        let handle = self.storage.enqueue_write_batch(
             realm_id,
             &[(keys::chain_head_key(), head_value)],
             &delete_keys,
         )?;
-
         *cached = Some(new_head);
+        drop(cached);
+
+        if let Err(e) = self.storage.await_batch_durable(handle) {
+            *chain_lock.lock_unpoisoned() = None;
+            return Err(AuditError::from(e));
+        }
+        *start = next;
         Ok(deleted)
     }
 }
@@ -575,40 +588,33 @@ impl AuditEngine for EmbeddedAuditEngine {
         if key != keys::chain_head_key() {
             return;
         }
-        let Ok(map) = self.chain_locks.lock() else {
-            return;
-        };
+        let map = self.chain_locks.lock_unpoisoned();
         let Some(lock) = map.get(realm_id).map(Arc::clone) else {
             return;
         };
         drop(map);
-        if let Ok(mut cached) = lock.try_lock() {
+        if let Some(mut cached) = lock.try_lock_unpoisoned() {
             *cached = None;
         }
         drop(lock);
     }
 
     fn on_replicated_snapshot(&self) {
-        let Ok(map) = self.chain_locks.lock() else {
-            return;
-        };
+        let map = self.chain_locks.lock_unpoisoned();
         let locks: Vec<Arc<Mutex<Option<ChainHead>>>> = map.values().map(Arc::clone).collect();
         drop(map);
         for lock in locks {
-            if let Ok(mut cached) = lock.try_lock() {
+            if let Some(mut cached) = lock.try_lock_unpoisoned() {
                 *cached = None;
             }
         }
     }
 
     fn forget_realm(&self, realm_id: &RealmId) {
-        if let Ok(mut map) = self.chain_locks.lock() {
-            map.remove(realm_id);
-        }
-        if let Ok(mut cache) = self.hmac_key_cache.lock() {
-            if let Some(mut key) = cache.remove(realm_id) {
-                zeroize::Zeroize::zeroize(&mut key);
-            }
+        self.chain_locks.lock_unpoisoned().remove(realm_id);
+        let forgotten = self.hmac_key_cache.lock_unpoisoned().remove(realm_id);
+        if let Some(mut key) = forgotten {
+            zeroize::Zeroize::zeroize(&mut key);
         }
     }
 
@@ -636,6 +642,7 @@ impl AuditEngine for EmbeddedAuditEngine {
         request: &CreateAuditEvent,
         enqueue_fn: super::AuditEnqueueFn<'_>,
     ) -> Result<super::AuditPendingWrite, AuditError> {
+        let request = &super::acting::attribute(request.clone());
         if self.known_realms_only && !self.realm_is_known(&request.realm_id)? {
             return Err(AuditError::UnknownRealm);
         }
@@ -1020,14 +1027,16 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn prune_before(&self, realm_id: &RealmId, cutoff: Timestamp) -> Result<u64, AuditError> {
+        let mut start = keys::event_scan_prefix();
         let end = keys::event_scan_end(cutoff);
         let mut deleted: u64 = 0;
         loop {
-            let batch = self.prune_batch(realm_id, &end, PRUNE_BATCH)?;
+            let batch = self.prune_batch(realm_id, &mut start, &end, PRUNE_BATCH)?;
             deleted += batch;
             if batch < PRUNE_BATCH as u64 {
                 return Ok(deleted);
             }
+            std::thread::sleep(PRUNE_PAUSE);
         }
     }
 
@@ -1038,15 +1047,17 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn prune_oldest(&self, realm_id: &RealmId, n: u64) -> Result<u64, AuditError> {
-        let end = keys::prefix_end(&keys::event_scan_prefix());
+        let mut start = keys::event_scan_prefix();
+        let end = keys::prefix_end(&start);
         let mut deleted: u64 = 0;
         while deleted < n {
             let want = usize::try_from(n - deleted).map_or(PRUNE_BATCH, |r| r.min(PRUNE_BATCH));
-            let batch = self.prune_batch(realm_id, &end, want)?;
+            let batch = self.prune_batch(realm_id, &mut start, &end, want)?;
             deleted += batch;
             if batch < want as u64 {
                 break;
             }
+            std::thread::sleep(PRUNE_PAUSE);
         }
         Ok(deleted)
     }
@@ -1316,6 +1327,9 @@ mod property_tests;
 
 #[cfg(test)]
 mod import_concurrency_tests;
+
+#[cfg(test)]
+mod prune_lock_tests;
 
 #[cfg(test)]
 mod bounded_read_tests;

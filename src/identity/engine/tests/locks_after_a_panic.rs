@@ -1,14 +1,5 @@
-use std::sync::Mutex;
-
 use super::*;
-
-fn panic_under<T>(lock: &Mutex<T>) {
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _guard = lock.lock().expect("lock");
-        panic!("a request panics while it holds the lock");
-    }));
-    assert!(panicked.is_err_and(|_| lock.is_poisoned()));
-}
+use crate::core::panic_under;
 
 #[test]
 fn a_panic_under_a_shared_lock_does_not_stop_later_requests() {
@@ -40,7 +31,7 @@ fn a_panic_under_a_shared_lock_does_not_stop_later_requests() {
         panic_under(locks);
         let held = advisory_lock::AdvisoryLock::acquire(locks, "key");
         panic_under(held.mutex());
-        drop(held.lock());
+        drop(held.hold());
     }
     panic_under(&engine.mfa_dek_cache);
     panic_under(&engine.dpop_nonce_cache);
@@ -101,4 +92,45 @@ fn a_panic_under_a_shared_lock_does_not_stop_later_requests() {
         .expect("password reset");
     let enrolled = engine.enroll_totp(&realm, &user).expect("enroll");
     assert!(enrolled.provisioning_uri.starts_with("otpauth://"));
+}
+
+#[test]
+fn a_deleted_realm_leaves_no_key_in_memory_after_a_panic() {
+    let (_dir, engine, _clock) = setup_engine();
+    let request = CreateRealmRequest {
+        name: "acme".to_string(),
+        config: None,
+    };
+    let realm = engine.create_realm(&request).expect("create").id().clone();
+    let enroll = |email: &str| {
+        let request = CreateUserRequest {
+            email: email.to_string(),
+            display_name: "Ada".to_string(),
+            ..Default::default()
+        };
+        let user = engine.create_user(&realm, &request).expect("user");
+        engine.enroll_totp(&realm, user.id()).expect("enroll");
+        user.id().clone()
+    };
+    enroll("ada@example.com");
+    panic_under(&engine.mfa_dek_cache);
+    panic_under(&engine.dummy_hashes);
+    panic_under(&engine.dpop_nonce_cache);
+
+    let archived = UpdateRealmRequest {
+        status: Some(RealmStatus::Archived),
+        ..Default::default()
+    };
+    engine.update_realm(&realm, &archived).expect("archive");
+    engine.delete_realm(&realm).expect("delete");
+    engine
+        .import_realm(&request, Some(realm.clone()), None)
+        .expect("the same realm id again");
+    let user = enroll("bob@example.com");
+
+    crate::core::LockUnpoisoned::lock_unpoisoned(&engine.mfa_dek_cache).clear();
+    let secret = engine
+        .load_pending_totp_secret(&realm, &user)
+        .expect("the stored key of the new realm opens the secret");
+    assert!(secret.is_some_and(|s| !s.is_empty()));
 }

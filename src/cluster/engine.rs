@@ -486,7 +486,11 @@ impl ClusterEngine {
                 .state_machine_alive
                 .as_ref()
                 .is_some_and(|alive| alive.strong_count() == 0);
-            if state_machine_gone || metrics.has_changed().is_err() {
+            let log_half_written = self
+                .cluster_identity
+                .as_ref()
+                .is_some_and(|identity| identity.log_is_half_written());
+            if state_machine_gone || log_half_written || metrics.has_changed().is_err() {
                 return Some("raft_stopped");
             }
             let m = metrics.borrow();

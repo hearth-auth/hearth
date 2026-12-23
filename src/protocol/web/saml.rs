@@ -1,6 +1,6 @@
 use axum::extract::{Form, Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use std::sync::Arc;
 use tracing::Instrument as _;
@@ -14,9 +14,9 @@ use crate::identity::federation::saml::types::{
 use crate::identity::federation::saml::SamlError;
 use crate::identity::federation::saml::{
     build_authn_request_xml, build_redirect_url, build_sp_metadata, parse_post_form_saml,
-    SamlSpOutcome, SamlSpService, SpMetadataParams,
+    parse_response, SamlSpOutcome, SamlSpService, SpMetadataParams,
 };
-use crate::identity::federation::IdpKind;
+use crate::identity::federation::{IdpConfig, IdpKind};
 use crate::identity::IdentityError;
 
 use super::WebState;
@@ -50,20 +50,22 @@ pub async fn sp_metadata(
     let acs_url = format!("{realm_url}/federation/saml/acs");
     let sp_entity_id = realm_url.clone();
 
-    let signing_key = state
+    let signing_key = match state
         .identity
         .get_or_create_saml_signing_key(&realm, &sp_entity_id)
         .await
-        .ok();
-    let cert_der = signing_key.as_ref().map(|k| k.cert_der().to_vec());
+    {
+        Ok(key) => key,
+        Err(error) => return saml_key_unavailable(&error),
+    };
 
     let xml = build_sp_metadata(&SpMetadataParams {
         entity_id: &sp_entity_id,
         acs_url: &acs_url,
         slo_url: None,
-        sign_authn_requests: false,
+        sign_authn_requests: idp.sign_authn_requests,
         want_assertions_signed: true,
-        signing_cert_der: cert_der.as_deref(),
+        signing_cert_der: Some(signing_key.cert_der()),
     });
 
     Response::builder()
@@ -101,15 +103,17 @@ pub async fn sp_acs(
         "hearth.saml.role" = "sp",
     );
     async {
+        let begun_here = form
+            .relay_state
+            .as_deref()
+            .filter(|relay| super::federation::began_in_this_browser(&state, &headers, relay));
+        let Some(relay) = begun_here else {
+            return begin_from_portal(&state, &headers, &realm, &realm_name, &form.saml_response)
+                .await;
+        };
         let xml = match parse_post_form_saml(&form.saml_response) {
             Ok(b) => b,
             Err(e) => return saml_endpoint_error(&e),
-        };
-
-        let Some(relay) = form.relay_state.as_deref() else {
-            return saml_refusal(SamlError::InvalidAuthnRequest {
-                reason: "missing RelayState".to_string(),
-            });
         };
         let Ok(bag) = state.identity.take_saml_state(&realm, relay).await else {
             return saml_refusal(SamlError::InvalidAuthnRequest {
@@ -148,7 +152,7 @@ pub async fn sp_acs(
                 assertion,
                 ..
             } => {
-                accept_saml_assertion(
+                let mut response = accept_saml_assertion(
                     &state,
                     &headers,
                     peer_addr,
@@ -160,7 +164,11 @@ pub async fn sp_acs(
                     *assertion,
                     now,
                 )
-                .await
+                .await;
+                if portal_round_running(&headers) {
+                    super::handlers::append_cookie(&mut response, &portal_cookie("", 0));
+                }
+                response
             }
             SamlSpOutcome::Rejected { error } => reject_saml_response(&state, &realm, &error),
         }
@@ -181,7 +189,7 @@ fn saml_idp_config(
         idp_certificates_pem: crate::identity::federation::saml::split_pem_certificates(
             idp_cfg.client_secret.expose_secret(),
         ),
-        sign_authn_requests: false,
+        sign_authn_requests: idp_cfg.sign_authn_requests,
         want_assertions_signed: idp_cfg.want_assertions_signed,
         trust_asserted_email: idp_cfg.trust_asserted_email,
         attribute_map: idp_cfg.claim_mappings.clone(),
@@ -396,12 +404,109 @@ pub async fn sp_begin(
     if idp_cfg.kind != IdpKind::Saml {
         return saml_refusal(SamlError::UnknownIdp);
     }
+    begin_sign_in(
+        &state,
+        &headers,
+        &realm,
+        &realm_name,
+        &idp_cfg,
+        q.return_to.as_deref(),
+    )
+    .await
+}
 
-    let Some(realm_url) = realm_base_url_from_headers(&state, &headers, &realm_name) else {
+const PORTAL_COOKIE: &str = "hearth_saml_portal";
+const PORTAL_ROUND_SECS: u32 = 60;
+
+fn portal_cookie(value: &str, max_age_secs: u32) -> String {
+    let same_site = super::federation::SAME_SITE_CROSS_SITE_POST;
+    format!(
+        "{PORTAL_COOKIE}={value}; HttpOnly; Path=/; SameSite={same_site}; Max-Age={max_age_secs}"
+    )
+}
+
+fn portal_round_running(headers: &axum::http::HeaderMap) -> bool {
+    super::auth::cookie_value_from_headers(headers, PORTAL_COOKIE).is_some()
+}
+
+async fn begin_from_portal(
+    state: &WebState,
+    headers: &axum::http::HeaderMap,
+    realm: &RealmId,
+    realm_name: &str,
+    saml_response: &str,
+) -> Response {
+    let refuse = |reason: &str| {
+        tracing::warn!(%reason, "SAML response refused");
+        saml_refusal(SamlError::InvalidAuthnRequest {
+            reason: reason.to_string(),
+        })
+    };
+    let Some(connector) = portal_connector(state, realm, saml_response).await else {
+        return refuse("the sign-in did not begin in this browser");
+    };
+    if portal_round_running(headers) {
+        return refuse("the provider answered a sign-in request with another portal message");
+    }
+    let mut response = begin_sign_in(state, headers, realm, realm_name, &connector, None).await;
+    if response.status().is_redirection() {
+        super::handlers::append_cookie(&mut response, &portal_cookie("1", PORTAL_ROUND_SECS));
+    }
+    response
+}
+
+async fn portal_connector(
+    state: &WebState,
+    realm: &RealmId,
+    saml_response: &str,
+) -> Option<IdpConfig> {
+    let mut connectors = state.identity.list_idps(realm).await.ok()?;
+    connectors.retain(|idp| idp.kind == IdpKind::Saml && idp.portal_sign_in);
+    if connectors.is_empty() {
+        return None;
+    }
+    let message = parse_response(&parse_post_form_saml(saml_response).ok()?).ok()?;
+    if message.in_response_to.is_some() {
+        return None;
+    }
+    let issuer = if message.issuer.is_empty() {
+        &message.assertions.first()?.issuer
+    } else {
+        &message.issuer
+    };
+    connectors.retain(|idp| idp.issuer == *issuer);
+    match connectors.len() {
+        1 => connectors.pop(),
+        _ => None,
+    }
+}
+
+async fn begin_sign_in(
+    state: &WebState,
+    headers: &axum::http::HeaderMap,
+    realm: &RealmId,
+    realm_name: &str,
+    idp_cfg: &IdpConfig,
+    return_to: Option<&str>,
+) -> Response {
+    let Some(realm_url) = realm_base_url_from_headers(state, headers, realm_name) else {
         return saml_origin_unconfigured();
     };
     let sp_entity_id = realm_url.clone();
     let acs_url = format!("{realm_url}/federation/saml/acs");
+
+    let signing_key = if idp_cfg.sign_authn_requests {
+        match state
+            .identity
+            .get_or_create_saml_signing_key(realm, &sp_entity_id)
+            .await
+        {
+            Ok(key) => Some(key),
+            Err(error) => return saml_key_unavailable(&error),
+        }
+    } else {
+        None
+    };
 
     let req_id = format!("_h{}", uuid::Uuid::new_v4().simple());
     let state_token = crate::core::random_secret_hex();
@@ -417,10 +522,8 @@ pub async fn sp_begin(
         force_authn: false,
     });
 
-    let validated_return_to = q
-        .return_to
-        .as_deref()
-        .and_then(|u| validate_return_to(u, state.allowed_return_to_origins()));
+    let validated_return_to =
+        return_to.and_then(|u| validate_return_to(u, state.allowed_return_to_origins()));
     let bag = SamlStateBag {
         token: state_token.clone(),
         request_id: req_id.clone(),
@@ -438,6 +541,7 @@ pub async fn sp_begin(
         "SAMLRequest",
         authn_xml.as_bytes(),
         Some(&state_token),
+        signing_key.as_deref(),
     ) else {
         return saml_refusal(SamlError::InvalidAuthnRequest {
             reason: "redirect build failed".to_string(),
@@ -458,7 +562,12 @@ pub async fn sp_begin(
         },
     );
 
-    Redirect::to(&url).into_response()
+    super::federation::redirect_bound_to_browser(
+        state,
+        &url,
+        &state_token,
+        super::federation::SAME_SITE_CROSS_SITE_POST,
+    )
 }
 
 async fn resolve_realm(state: &WebState, realm_name: &str) -> Option<RealmId> {
@@ -487,6 +596,11 @@ fn saml_endpoint_error(err: &IdentityError) -> Response {
 
 fn saml_refusal(err: SamlError) -> Response {
     saml_endpoint_error(&IdentityError::Saml(err))
+}
+
+fn saml_key_unavailable(error: &IdentityError) -> Response {
+    tracing::error!(%error, "the realm's SAML signing key is not available");
+    saml_endpoint_error(error)
 }
 
 fn saml_origin_unconfigured() -> Response {
@@ -551,6 +665,15 @@ fn realm_base_url_from_headers(
     realm_name: &str,
 ) -> Option<String> {
     trusted_base_url(state, headers).map(|base| format!("{base}/ui/realms/{realm_name}"))
+}
+
+pub(crate) fn acs_url(
+    state: &WebState,
+    headers: &axum::http::HeaderMap,
+    realm_name: &str,
+) -> Option<String> {
+    realm_base_url_from_headers(state, headers, realm_name)
+        .map(|realm_url| format!("{realm_url}/federation/saml/acs"))
 }
 
 #[cfg(test)]

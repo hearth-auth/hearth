@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::sync::Mutex;
 
 use crate::identity::IdentityError;
@@ -120,7 +121,7 @@ impl StubFederationTransport {
         status: u16,
         body: impl Into<String>,
     ) {
-        self.stubs.lock().expect("lock").push(StubResponse {
+        self.stubs.lock_unpoisoned().push(StubResponse {
             method,
             url: url.into(),
             status,
@@ -129,7 +130,7 @@ impl StubFederationTransport {
     }
 
     pub fn recorded(&self) -> Vec<FedHttpRequest> {
-        self.recorded.lock().expect("lock").clone()
+        self.recorded.lock_unpoisoned().clone()
     }
 }
 
@@ -141,8 +142,8 @@ impl Default for StubFederationTransport {
 
 impl FederationHttpTransport for StubFederationTransport {
     fn send(&self, request: &FedHttpRequest) -> Result<FedHttpResponse, IdentityError> {
-        self.recorded.lock().expect("lock").push(request.clone());
-        let stubs = self.stubs.lock().expect("lock");
+        self.recorded.lock_unpoisoned().push(request.clone());
+        let stubs = self.stubs.lock_unpoisoned();
         for s in stubs.iter() {
             if s.method == request.method && s.url == request.url {
                 return Ok(FedHttpResponse {

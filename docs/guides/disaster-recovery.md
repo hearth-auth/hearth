@@ -249,7 +249,9 @@ that one does hold records.
 
 ### Failure shape
 
-A write fault in the WAL fences it. A fenced node serves reads normally and
+A write fault in the WAL fences it. So does a panic in the server while it
+writes the log, the memtable, an SST or the realm key file, because the data may
+then be half written. A fenced node serves reads normally and
 refuses **every** write, because bytes written after a torn record are discarded
 on replay: acknowledging them would acknowledge data that recovery throws away.
 
@@ -263,7 +265,8 @@ ERROR storage: WAL write fence engaged — every subsequent write is refused
 
 `reason` names the fault that engaged it: `group_commit_write_fault`,
 `rotation_write_fault`, `write_rollback_failed`,
-`record_counter_unreleasable`, or `panic_in_log_write`.
+`record_counter_unreleasable`, `panic_in_log_write`, `panic_in_memtable_write`,
+`panic_in_flush`, or `panic_in_key_file_write`.
 
 ### How to detect it
 

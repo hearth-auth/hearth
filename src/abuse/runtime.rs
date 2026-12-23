@@ -1,6 +1,7 @@
+use crate::core::LockUnpoisoned;
 use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::abuse::challenge::{
@@ -207,21 +208,18 @@ impl AbuseGuards {
     }
 
     fn limit_audit(&self, key: u64, window: Duration, now: Instant) -> bool {
-        self.audit_limiter
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .upsert(
-                key,
-                now,
-                || now,
-                |next_write| {
-                    let write = now >= *next_write;
-                    if write {
-                        *next_write = now.plus(window);
-                    }
-                    (write, *next_write)
-                },
-            )
+        self.audit_limiter.lock_unpoisoned().upsert(
+            key,
+            now,
+            || now,
+            |next_write| {
+                let write = now >= *next_write;
+                if write {
+                    *next_write = now.plus(window);
+                }
+                (write, *next_write)
+            },
+        )
     }
 
     #[must_use]

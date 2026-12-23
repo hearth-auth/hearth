@@ -30,7 +30,7 @@ impl EmbeddedIdentityEngine {
             realm_id.as_uuid(),
             user_id.as_uuid()
         ));
-        let _guard = lock.lock();
+        let _guard = lock.hold();
         if self.get_user(realm_id, user_id)?.is_none() {
             return Ok(());
         }
@@ -54,7 +54,7 @@ impl EmbeddedIdentityEngine {
             realm_id.as_uuid(),
             user_id.as_uuid()
         ));
-        let _guard = lock.lock();
+        let _guard = lock.hold();
         let key = keys::encode_ra_generation(user_id);
         let existed = self
             .storage

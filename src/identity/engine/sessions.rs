@@ -501,7 +501,8 @@ impl EmbeddedIdentityEngine {
     ) -> Result<Session, IdentityError> {
         self.require_active_realm(realm_id)?;
 
-        self.check_realm_network_policy(realm_id, context.ip_address.as_deref())?;
+        self.check_realm_network_policy(realm_id, context.ip_address.as_deref())
+            .inspect_err(|_| self.audit_network_refusal(realm_id, user_id, context))?;
 
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(quotas) = &realm.config().quotas {
@@ -605,7 +606,7 @@ impl EmbeddedIdentityEngine {
 
                 let user_lock =
                     advisory_lock::AdvisoryLock::acquire(&self.session_limit_locks, &lock_key);
-                let _guard = user_lock.lock();
+                let _guard = user_lock.hold();
 
                 let now = self.clock.now();
                 let page = self.list_sessions_by_user(
@@ -740,9 +741,11 @@ impl EmbeddedIdentityEngine {
 
         let session_audit_ctx = AuditContext {
             actor: Actor::User(user_id.clone()),
-            metadata: Some(AuditMetadata::of(&audit_metadata::ClientOrigin {
+            metadata: Some(AuditMetadata::of(&audit_metadata::NewSession {
                 ip: context.ip_address.as_deref(),
                 ua: context.user_agent_raw.as_deref(),
+                method: context.sign_in.label(),
+                second_factor: context.second_factor_label(),
             })),
         };
         let audit_request = CreateAuditEvent {
@@ -839,7 +842,7 @@ impl SessionEngine for EmbeddedIdentityEngine {
         let session = {
             let row_lock = self.session_row_lock(realm_id, session_id);
             // INVARIANT: guard held only across the sync load + revoke + persist; no .await in scope.
-            let _row = row_lock.lock();
+            let _row = row_lock.hold();
             let mut session = self
                 .load_session_raw(realm_id, session_id)?
                 .ok_or(IdentityError::SessionNotFound)?;
@@ -861,7 +864,7 @@ impl SessionEngine for EmbeddedIdentityEngine {
                 let family_key = keys::encode_grant_family(family_id);
                 let lock = self.grant_family_lock(realm_id, family_id);
                 // INVARIANT: guard held only across the sync re-read + revoke-write; no .await in scope.
-                let _guard = lock.lock();
+                let _guard = lock.hold();
                 if let Ok(Some(fbytes)) = self.storage.get(realm_id, &family_key) {
                     if let Ok(mut fam) = serde_json::from_slice::<StoredGrantFamily>(&fbytes) {
                         if !fam.revoked {
@@ -918,7 +921,7 @@ impl SessionEngine for EmbeddedIdentityEngine {
     ) -> Result<Session, IdentityError> {
         let row_lock = self.session_row_lock(realm_id, session_id);
         // INVARIANT: guard held only across the sync load + check + persist; no .await in scope.
-        let row = row_lock.lock();
+        let row = row_lock.hold();
         let mut session = self.refreshable_session_locked(realm_id, session_id)?;
 
         session.refresh(self.clock.now(), self.config.session.ttl_micros);

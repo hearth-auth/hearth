@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::collections::BTreeSet;
 use std::io::{BufReader, Read};
 use std::ops::ControlFlow;
@@ -46,17 +47,13 @@ fn to_read_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> StorageErr
 type SnapshotSlot = Arc<std::sync::Mutex<Option<Arc<StoredSnapshot>>>>;
 
 fn snapshot_slot_get(slot: &SnapshotSlot) -> Option<Arc<StoredSnapshot>> {
-    slot.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    slot.lock_unpoisoned().clone()
 }
 
 fn snapshot_slot_offer(slot: &SnapshotSlot, snap: Arc<StoredSnapshot>) {
     let loser;
     {
-        let mut guard = slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = slot.lock_unpoisoned();
         let newer = guard
             .as_ref()
             .is_none_or(|cur| cur.meta.last_log_id <= snap.meta.last_log_id);

@@ -319,7 +319,8 @@ curl -s -X POST http://127.0.0.1:8420/clients \
   }'
 ```
 
-A token without `hearth.clients.admin` receives `403 Forbidden`.
+A token without `hearth.clients.admin` receives `403 Forbidden`. Creating, changing or deleting a
+first-party app (`trust_level`) needs `hearth.admin`; `hearth.clients.admin` alone receives `403`.
 
 #### Confidential clients: a generated secret, returned once
 

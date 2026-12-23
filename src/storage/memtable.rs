@@ -1,3 +1,4 @@
+use crate::core::LockOrRefuse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -103,10 +104,7 @@ impl Memtable {
         };
         let new_value = MemtableValue::Data(value.to_vec());
 
-        let mut published = self
-            .write_lock
-            .lock()
-            .map_err(|_| StorageError::Io(std::io::Error::other("memtable mutex poisoned")))?;
+        let mut published = self.write_lock.lock_or_refuse()?;
 
         let map = self.data.load_full();
 
@@ -127,6 +125,15 @@ impl Memtable {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn panic_under_its_lock(&self) {
+        crate::core::panic_under(&self.write_lock);
+    }
+
+    pub(crate) fn is_half_written(&self) -> bool {
+        self.write_lock.is_poisoned()
+    }
+
     pub(crate) fn put_batch(
         &self,
         realm_id: &RealmId,
@@ -145,10 +152,7 @@ impl Memtable {
             return Ok(());
         }
 
-        let mut published = self
-            .write_lock
-            .lock()
-            .map_err(|_| StorageError::Io(std::io::Error::other("memtable mutex poisoned")))?;
+        let mut published = self.write_lock.lock_or_refuse()?;
 
         let map = self.data.load_full();
 
@@ -198,10 +202,7 @@ impl Memtable {
         F: FnOnce(&SkipMap<CompositeKey, MemtableValue>) -> Result<(), StorageError>,
     {
         let parked = {
-            let mut published = self
-                .write_lock
-                .lock()
-                .map_err(|_| StorageError::Io(std::io::Error::other("memtable mutex poisoned")))?;
+            let mut published = self.write_lock.lock_or_refuse()?;
 
             let current = self.data.load_full();
             if current.is_empty() {
@@ -219,9 +220,9 @@ impl Memtable {
         let outcome = match write_sst(&parked) {
             Ok(()) => {
                 self.flushing.store(None);
-                if let Ok(mut published) = self.write_lock.lock() {
-                    published.set(MemtableStateLabel::Flushing, 0, 0);
-                }
+                self.write_lock
+                    .lock_or_refuse()?
+                    .set(MemtableStateLabel::Flushing, 0, 0);
                 Ok(true)
             }
             Err(e) => {
@@ -236,10 +237,7 @@ impl Memtable {
     }
 
     fn reabsorb(&self, parked: &SkipMap<CompositeKey, MemtableValue>) -> Result<(), StorageError> {
-        let mut published = self
-            .write_lock
-            .lock()
-            .map_err(|_| StorageError::Io(std::io::Error::other("memtable mutex poisoned")))?;
+        let mut published = self.write_lock.lock_or_refuse()?;
 
         let active = self.data.load_full();
         let mut restored: usize = 0;
@@ -266,10 +264,7 @@ impl Memtable {
         };
         let new_value = MemtableValue::Tombstone;
 
-        let mut published = self
-            .write_lock
-            .lock()
-            .map_err(|_| StorageError::Io(std::io::Error::other("memtable mutex poisoned")))?;
+        let mut published = self.write_lock.lock_or_refuse()?;
 
         let map = self.data.load_full();
 

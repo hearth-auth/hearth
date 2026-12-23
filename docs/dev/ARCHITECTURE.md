@@ -147,6 +147,7 @@ Summary of the surface this document is responsible for:
 - **JWT claims** carry `roles`, `groups`, `permissions`, and (when org-scoped) `oid`. Clients read these synchronously for authorization decisions. See [openspec/specs/rbac-token-claims/spec.md](../../openspec/specs/rbac-token-claims/spec.md).
 - **`GET /v1/me/permissions`** — live-introspection escape hatch for backends that want to re-resolve permissions during long-running operations without trusting a possibly-stale JWT. See [openspec/specs/rbac-admin-api/spec.md](../../openspec/specs/rbac-admin-api/spec.md).
 - **Admin endpoints** under `/admin/roles`, `/admin/groups`, `/admin/users/{id}/roles`, `/admin/groups/{id}/members`, `/admin/groups/{id}/roles` — full CRUD and introspection. Gated by the `hearth.admin` permission. See [openspec/specs/rbac-admin-api/spec.md](../../openspec/specs/rbac-admin-api/spec.md).
+- **The admin check** is one extractor, `Admin<Permission, RealmRule>` (`src/protocol/http/admin/gate.rs`). A handler that takes it runs only for a caller with that permission, in a realm the caller may act in. `AdminAuth::may_grant` is the one rule for grants: nobody hands out a permission they do not hold. New admin handlers MUST take the extractor as their first argument. The older ones do not take it yet: `structure/admin-check.baseline` lists them, and only shrinks. A console page under `/ui/admin` MUST take `RequireAdmin`. `every_admin_route_takes_the_admin_check` (`tests/entry_point_invariants.rs`) refuses a route without its check.
 - No service-to-service `Check` endpoint; callers decode the JWT locally.
 
 #### Permission-delivery modes and hot-path designation
@@ -297,6 +298,7 @@ Hearth's internal hot path validates tokens via **session lookup**, not signatur
 **Signing:**
 
 - Token signing MUST use asymmetric algorithms only. **Ed25519 (EdDSA)** signs everything Hearth issues and validates. The one exception is RS256 for the **ID tokens** of a client that registered `id_token_signed_response_alg: RS256` (OIDC Core §15.1 interop; see [openspec/specs/oidc-provider/spec.md](../../openspec/specs/oidc-provider/spec.md)). RS256 MUST NOT be accepted by any path that validates an access, refresh, logout or required-action token.
+- A SAML `AuthnRequest` is not a token. Hearth signs it with RSA-SHA256 and the realm's SAML key when the connector sets `sign_authn_requests`, because SAML identity providers do not verify Ed25519 (see [openspec/specs/saml-sp-profile/spec.md](../../openspec/specs/saml-sp-profile/spec.md)). That key signs nothing else.
 - Symmetric signing algorithms (HS256, HS384, HS512) MUST NOT be supported. This eliminates the class of vulnerabilities where a verification key can forge tokens.
 - `alg: none` MUST be rejected unconditionally.
 - Hearth MUST manage its own signing key lifecycle: generation, rotation, and JWKS endpoint for external consumers. Operators MUST NOT need to manually generate or distribute keys in the default configuration.
@@ -333,6 +335,9 @@ Each layer validates what it is responsible for. **Each layer MUST validate its 
 
 - Security-critical mutations MUST emit structured `tracing` events at `info` level with sufficient context for forensic investigation: actor, action, target entity, realm, result (success/failure). This provides real-time breach detection via log alerting from Phase 0.
 - The WAL is the authoritative durable record of all mutations.
+- A state change MUST write its audit event inside the engine operation, not in the handler after the operation returns: a client that disconnects ends the handler, but not the operation.
+- A handler that changes something for a signed-in person MUST call the engine through `IdentityFacade::acting_as(AuditContext)`. Each event that the call writes then names that person as the actor and carries the context's metadata. If the engine names another user (for example the owner of a revoked session), that ID stays in the event as `metadata.subject`. Code outside the facade (a restore, a CLI command) wraps its engine calls in `audit::acting_as`.
+- The scope covers the thread that runs the call. Work that moves to another thread or task MUST open its own scope there.
 - An audit trail MAY be materialized asynchronously from the WAL as a background process in Phase 1+. This background job tails the WAL, extracts mutation events, and writes them into a separate append-only, queryable audit store. The write path MUST NOT block on audit trail materialization.
 - The WAL MUST NOT be truncated past the audit materialization job's read cursor.
 - When present, the audit store MUST be append-only and immutable — no update, no delete through any API.
@@ -359,6 +364,9 @@ Each layer validates what it is responsible for. **Each layer MUST validate its 
 - Read-heavy shared data MUST use lock-free structures: `core::EpochCell` (built on `crossbeam-epoch`) on the hot path. `RwLock` (`core::SwapCell`) is a fallback when lock-free is impractical, and is not permitted on the hot path.
 - `arc-swap` MUST NOT be used: 1.9.2 corrupts the heap under the `load` + `rcu` pattern and no release fixes it (tasks 26.1 and 26.5, [`reports/arc-swap-use-after-free-2026-09-21.md`](https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/arc-swap-use-after-free-2026-09-21.md)). `deny.toml` bans it.
 - `Mutex` MUST NOT be held across `.await` points. Use `tokio::sync::Mutex` only when necessary, with a comment explaining why.
+- A std lock MUST be taken through the helpers in `src/core/locks.rs`, which decide what a panic under the lock means. `make structure-check` (`xtask locks check`) refuses a bare `.lock()`, `.read()` or `.write()` in `src/`.
+  - The data is whole after each step (caches, claim maps, counters): `lock_unpoisoned()` or `lock_or_reset()` takes the lock after a panic too.
+  - A panic can leave the data half written (write-ahead log, key file, memtable, flush): `lock_or_refuse()` returns an error until a restart. `/readyz` MUST be red for each of these, and a write MUST be refused before anything is written.
 
 ### 9.2 Unsafe Code
 

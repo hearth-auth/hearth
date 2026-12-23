@@ -38,7 +38,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<TokenPair, IdentityError> {
         let rotation_lock = self.grant_family_lock(realm_id, fid);
         // INVARIANT: guard held only across the sync rotation window; no .await in scope.
-        let rotation_guard = rotation_lock.lock();
+        let rotation_guard = rotation_lock.hold();
 
         let family_key = keys::encode_grant_family(fid);
         let family = self.load_grant_family(realm_id, &family_key)?;
@@ -174,7 +174,7 @@ impl EmbeddedIdentityEngine {
 
         let row_lock = self.session_row_lock(realm_id, session_id);
         // INVARIANT: guard held only across the sync load + check; no .await in scope.
-        let _row = row_lock.lock();
+        let _row = row_lock.hold();
         self.refreshable_session_locked(realm_id, session_id)?;
         Ok(())
     }

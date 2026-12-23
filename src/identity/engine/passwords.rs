@@ -7,6 +7,7 @@ use crate::identity::error::IdentityError;
 use crate::identity::prelude::*;
 use crate::identity::{keys, validation};
 
+use super::failed_sign_ins::{Account, Step};
 use super::{remaining_lockout, AuditGap, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
@@ -127,10 +128,7 @@ impl EmbeddedIdentityEngine {
     pub(crate) fn dummy_hash_for_realm(&self, realm_id: &RealmId) -> String {
         // INVARIANT: the cache mutex guards a HashMap only; nothing it calls
         // can panic while the lock is held, so it cannot be poisoned.
-        let mut cache = self
-            .dummy_hashes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = self.dummy_hashes.lock_unpoisoned();
         if let Some(hash) = cache.get(realm_id) {
             return hash.clone();
         }
@@ -444,7 +442,7 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         let token_hash = hex::encode(sha2::Sha256::digest(ra_session_token.as_bytes()));
         let marker = keys::encode_consumed_ra_password(&token_hash);
         let lock = self.token_redemption_lock(&format!("ra-password:{token_hash}"));
-        let _guard = lock.lock();
+        let _guard = lock.hold();
         if !self.claim_single_use(realm_id, &marker, ra_expires_at)? {
             return Err(IdentityError::InvalidToken);
         }
@@ -482,6 +480,16 @@ impl CredentialEngine for EmbeddedIdentityEngine {
 
     fn check_ip_login_rate_limit(&self, realm_id: &RealmId, ip: &str) -> Result<(), IdentityError> {
         self.enforce_ip_login_limit(realm_id, ip)
+    }
+
+    fn record_failed_sign_in(&self, realm_id: &RealmId, method: &str, reason: &str) {
+        self.audit_failed_sign_in(
+            realm_id,
+            Account::Unknown,
+            Step::First(method),
+            reason,
+            None,
+        );
     }
 
     fn record_ip_login_attempt(&self, realm_id: &RealmId, ip: &str) {

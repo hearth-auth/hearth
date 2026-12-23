@@ -413,3 +413,17 @@ async fn a_panic_while_a_write_is_applied_is_reported_at_once() {
     assert_eq!(tokio::time::timeout(at_once, reported).await, Ok(true));
     write.abort();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_while_the_raft_log_is_written_is_reported_at_once() {
+    let dir = tempdir().unwrap();
+    let node = clustered_node(dir.path(), 1, &[]).await;
+    let members = node.initial_members().unwrap().clone();
+    node.initialize_cluster(members).await.unwrap();
+    assert!(eventually(|| node.not_ready_reason().is_none()).await);
+
+    let identity = node.cluster_identity.as_ref().unwrap();
+    identity.panic_under_the_log_lock();
+
+    assert_eq!(node.not_ready_reason(), Some("raft_stopped"));
+}

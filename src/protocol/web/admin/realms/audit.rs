@@ -753,7 +753,7 @@ pub async fn admin_api_audit_prune(
         tracing::warn!(error = %e, "audit prune: failed to record prune event");
     }
 
-    match state.audit.prune_before(target.id(), cutoff) {
+    match crate::audit::off_thread::prune_before(&state.audit, target.id().clone(), cutoff).await {
         Ok(deleted) => {
             tracing::info!(
                 realm = %target.0.name(),

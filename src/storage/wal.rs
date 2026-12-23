@@ -1,3 +1,5 @@
+use crate::core::LockOrRefuse;
+use crate::core::LockUnpoisoned;
 use crate::core::{RealmId, Timestamp};
 use crate::storage::encryption::{
     self, counter_nonce, DataEncryptionKey, EncryptionHeader, KekId, ENCRYPTION_HEADER_SIZE,
@@ -335,10 +337,7 @@ impl Drop for LeaderGuard<'_> {
             return;
         }
         let (highest_issued, first_queued) = {
-            let mut gs = self
-                .group
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut gs = self.group.lock_unpoisoned();
             gs.leader_active = false;
             let first_queued = gs.pending.front().map(|slot| slot.ticket);
             gs.pending.clear();
@@ -349,9 +348,7 @@ impl Drop for LeaderGuard<'_> {
 
         let (lock, cv) = self.signal;
         {
-            let mut sig = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sig = lock.lock_unpoisoned();
             if let Some(from) = failed_from {
                 if sig.failed_from.is_none() {
                     sig.failed_from = Some((
@@ -825,10 +822,7 @@ impl Wal {
     where
         A: FnOnce() -> Result<(), StorageError>,
     {
-        let mut gs = self
-            .group
-            .lock()
-            .map_err(|_| StorageError::Io(std::io::Error::other("WAL group mutex poisoned")))?;
+        let mut gs = self.group.lock_or_refuse()?;
         apply()?;
         let ticket = gs.next_ticket;
         gs.next_ticket += 1;
@@ -920,10 +914,7 @@ impl Wal {
             return Ok(());
         }
         let newest = {
-            let gs = self
-                .group
-                .lock()
-                .map_err(|_| StorageError::Io(std::io::Error::other("WAL group mutex poisoned")))?;
+            let gs = self.group.lock_or_refuse()?;
             gs.next_ticket.saturating_sub(1)
         };
         if newest == 0 {
@@ -943,9 +934,7 @@ impl Wal {
         let (lock, cv) = &self.commit_signal;
         loop {
             {
-                let mut sig = lock.lock().map_err(|_| {
-                    StorageError::Io(std::io::Error::other("WAL commit mutex poisoned"))
-                })?;
+                let mut sig = lock.lock_or_refuse()?;
                 while sig.completed < ticket && !sig.leader_vacant {
                     sig = cv.wait(sig).map_err(|_| {
                         StorageError::Io(std::io::Error::other("WAL commit condvar poisoned"))
@@ -962,9 +951,7 @@ impl Wal {
                 sig.leader_vacant = false;
             }
             let claimed = {
-                let mut gs = self.group.lock().map_err(|_| {
-                    StorageError::Io(std::io::Error::other("WAL group mutex poisoned"))
-                })?;
+                let mut gs = self.group.lock_or_refuse()?;
                 if gs.leader_active || gs.pending.is_empty() {
                     false
                 } else {
@@ -988,10 +975,7 @@ impl Wal {
         A: FnOnce() -> Result<(), StorageError>,
         F: FnOnce() -> Result<(), StorageError>,
     {
-        let mut file = self
-            .file
-            .lock()
-            .map_err(|_| StorageError::Io(std::io::Error::other("WAL mutex poisoned")))?;
+        let mut file = self.file.lock_or_refuse()?;
 
         let file_size = file.seek(SeekFrom::End(0))?;
         let approx_record_size = 4 + plaintext.len() as u64 + encryption::TAG_SIZE as u64 + 4;
@@ -1019,10 +1003,7 @@ impl Wal {
         // mutex is held.  No other writer can take a record number between the
         // reservation below and the rollback, so releasing it is race-free.
         let (record_num, nonce, aad, dek) = {
-            let mut rot = self
-                .rotation
-                .lock()
-                .map_err(|_| StorageError::Io(std::io::Error::other("rotation mutex poisoned")))?;
+            let mut rot = self.rotation.lock_or_refuse()?;
             let record_num = rot.record_counter;
             rot.record_counter += 1;
             let nonce = counter_nonce(record_num);
@@ -1053,7 +1034,7 @@ impl Wal {
         if let Err(err) = write_result {
             match file.set_len(base_len) {
                 Ok(()) => {
-                    if let Ok(mut rot) = self.rotation.lock() {
+                    if let Ok(mut rot) = self.rotation.lock_or_refuse() {
                         rot.record_counter = record_num;
                     } else {
                         self.engage_fence("record_counter_unreleasable");
@@ -1093,9 +1074,7 @@ impl Wal {
 
         loop {
             {
-                let mut gs = self.group.lock().map_err(|_| {
-                    StorageError::Io(std::io::Error::other("WAL group mutex poisoned"))
-                })?;
+                let mut gs = self.group.lock_or_refuse()?;
                 if gs.pending.is_empty() {
                     gs.leader_active = false;
                     guard.disarmed = true;
@@ -1120,9 +1099,7 @@ impl Wal {
 
     fn announce_leader_vacancy(&self) {
         let (lock, cv) = &self.commit_signal;
-        lock.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .leader_vacant = true;
+        lock.lock_unpoisoned().leader_vacant = true;
         cv.notify_all();
     }
 
@@ -1131,10 +1108,7 @@ impl Wal {
         F: FnOnce() -> Result<(), StorageError>,
     {
         let commit_result: Result<(), StorageError> = (|| {
-            let mut file = self
-                .file
-                .lock()
-                .map_err(|_| StorageError::Io(std::io::Error::other("WAL file mutex poisoned")))?;
+            let mut file = self.file.lock_or_refuse()?;
 
             let file_size = file.seek(SeekFrom::End(0))?;
             let approx_total: u64 = batch
@@ -1155,9 +1129,7 @@ impl Wal {
 
             let t_encrypt = Instant::now();
             let (first_record_num, dek) = {
-                let mut rot = self.rotation.lock().map_err(|_| {
-                    StorageError::Io(std::io::Error::other("rotation mutex poisoned"))
-                })?;
+                let mut rot = self.rotation.lock_or_refuse()?;
                 let first = rot.record_counter;
                 rot.record_counter += batch.len() as u64;
                 let mut dek_bytes = [0u8; 32];
@@ -1216,9 +1188,7 @@ impl Wal {
         if let Some(last) = batch.last() {
             let (lock, cv) = &self.commit_signal;
             {
-                let mut sig = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut sig = lock.lock_unpoisoned();
                 if let Some(msg) = err_msg {
                     if sig.failed_from.is_none() {
                         sig.failed_from = Some((batch[0].ticket, msg));
@@ -1234,16 +1204,10 @@ impl Wal {
     }
 
     pub fn read_all(&self) -> Result<Vec<WalEntry>, StorageError> {
-        let mut file = self
-            .file
-            .lock()
-            .map_err(|_| StorageError::Io(std::io::Error::other("WAL mutex poisoned")))?;
+        let mut file = self.file.lock_or_refuse()?;
 
         let dek = {
-            let rot = self
-                .rotation
-                .lock()
-                .map_err(|_| StorageError::Io(std::io::Error::other("rotation mutex poisoned")))?;
+            let rot = self.rotation.lock_or_refuse()?;
             let mut bytes = [0u8; 32];
             bytes.copy_from_slice(rot.dek.as_bytes());
             DataEncryptionKey::from_bytes(bytes)
@@ -1262,10 +1226,7 @@ impl Wal {
     }
 
     pub fn sync(&self) -> Result<(), StorageError> {
-        let file = self
-            .file
-            .lock()
-            .map_err(|_| StorageError::Io(std::io::Error::other("WAL mutex poisoned")))?;
+        let file = self.file.lock_or_refuse()?;
         file.sync_all()?;
         Ok(())
     }
@@ -1351,10 +1312,7 @@ impl Wal {
         }
 
         {
-            let mut rot = self
-                .rotation
-                .lock()
-                .map_err(|_| StorageError::Io(std::io::Error::other("rotation mutex poisoned")))?;
+            let mut rot = self.rotation.lock_or_refuse()?;
             rot.dek = new_dek;
             rot.record_counter = 0;
         }
@@ -1365,7 +1323,10 @@ impl Wal {
 
 impl std::fmt::Debug for Wal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let record_counter = self.rotation.try_lock().map_or(0, |r| r.record_counter);
+        let record_counter = self
+            .rotation
+            .try_lock_unpoisoned()
+            .map_or(0, |r| r.record_counter);
         f.debug_struct("Wal")
             .field("path", &self.path)
             .field("config", &self.config)

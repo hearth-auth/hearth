@@ -1,3 +1,5 @@
+use crate::core::LockOrRefuse;
+use crate::core::LockUnpoisoned;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -51,9 +53,7 @@ struct DirLockGuard(PathBuf);
 
 impl Drop for DirLockGuard {
     fn drop(&mut self) {
-        if let Ok(mut set) = OPEN_DIRS.lock() {
-            set.remove(&self.0);
-        }
+        OPEN_DIRS.lock_unpoisoned().remove(&self.0);
     }
 }
 
@@ -375,18 +375,12 @@ impl EmbeddedStorageEngine {
 
     #[cfg(feature = "test-hooks")]
     pub fn set_post_ack_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
-        if let Ok(mut slot) = self.post_ack_hook.lock() {
-            *slot = Some(hook);
-        }
+        *self.post_ack_hook.lock_unpoisoned() = Some(hook);
     }
 
     #[cfg(feature = "test-hooks")]
     fn run_post_ack_hook(&self) {
-        let hook = self
-            .post_ack_hook
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(Arc::clone));
+        let hook = self.post_ack_hook.lock_unpoisoned().clone();
         if let Some(hook) = hook {
             hook();
         }
@@ -394,24 +388,17 @@ impl EmbeddedStorageEngine {
 
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn set_pre_wal_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
-        if let Ok(mut slot) = self.pre_wal_hook.lock() {
-            *slot = Some(hook);
-        }
+        *self.pre_wal_hook.lock_unpoisoned() = Some(hook);
     }
 
     #[cfg(feature = "test-hooks")]
     pub fn set_post_enqueue_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
-        if let Ok(mut slot) = self.post_enqueue_hook.lock() {
-            *slot = Some(hook);
-        }
+        *self.post_enqueue_hook.lock_unpoisoned() = Some(hook);
     }
 
     #[cfg(any(test, feature = "test-hooks"))]
     fn run_hook(slot: &Mutex<Option<Arc<dyn Fn() + Send + Sync>>>) {
-        let hook = slot
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(Arc::clone));
+        let hook = slot.lock_unpoisoned().clone();
         if let Some(hook) = hook {
             hook();
         }
@@ -419,18 +406,12 @@ impl EmbeddedStorageEngine {
 
     #[cfg(feature = "test-hooks")]
     pub fn set_pre_promote_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
-        if let Ok(mut slot) = self.pre_promote_hook.lock() {
-            *slot = Some(hook);
-        }
+        *self.pre_promote_hook.lock_unpoisoned() = Some(hook);
     }
 
     #[cfg(feature = "test-hooks")]
     fn run_pre_promote_hook(&self) {
-        let hook = self
-            .pre_promote_hook
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(Arc::clone));
+        let hook = self.pre_promote_hook.lock_unpoisoned().clone();
         if let Some(hook) = hook {
             hook();
         }
@@ -441,6 +422,17 @@ impl EmbeddedStorageEngine {
     }
 
     fn flush_after_write(&self) -> Result<(), StorageError> {
+        let flushed = self.flush_if_due();
+        if flushed.is_err() && self.flush_lock.is_poisoned() {
+            tracing::warn!(
+                "the write is in the log, but a panic stopped the flush; later writes are refused"
+            );
+            return Ok(());
+        }
+        flushed
+    }
+
+    fn flush_if_due(&self) -> Result<(), StorageError> {
         if self.active_memtable.should_flush() {
             self.flush_if_full()?;
         }
@@ -453,16 +445,31 @@ impl EmbeddedStorageEngine {
         Ok(())
     }
 
+    fn wal_for_a_write(&self) -> &Wal {
+        for (half_written, reason) in [
+            (self.flush_lock.is_poisoned(), "panic_in_flush"),
+            (
+                self.active_memtable.is_half_written(),
+                "panic_in_memtable_write",
+            ),
+            (
+                self.key_registry.is_half_written(),
+                "panic_in_key_file_write",
+            ),
+        ] {
+            if half_written {
+                self.wal.engage_fence(reason);
+            }
+        }
+        &self.wal
+    }
+
     fn trigger_flush(&self) -> Result<(), StorageError> {
         self.flush_active(false)
     }
 
     fn flush_active(&self, only_if_full: bool) -> Result<(), StorageError> {
-        let Ok(_guard) = self.flush_lock.lock() else {
-            return Err(StorageError::Io(std::io::Error::other(
-                "flush mutex poisoned",
-            )));
-        };
+        let _guard = self.flush_lock.lock_or_refuse()?;
         if only_if_full && !self.active_memtable.should_flush() {
             return Ok(());
         }
@@ -677,9 +684,23 @@ fn load_sst_readers(
     Ok(readers)
 }
 
+fn batch_entries(puts: &[(Vec<u8>, Vec<u8>)], deletes: &[Vec<u8>]) -> Vec<BatchEntry> {
+    let puts = puts.iter().map(|(k, v)| BatchEntry {
+        operation: WalOperation::Put,
+        key: k.clone(),
+        value: v.clone(),
+    });
+    let deletes = deletes.iter().map(|k| BatchEntry {
+        operation: WalOperation::Delete,
+        key: k.clone(),
+        value: Vec::new(),
+    });
+    puts.chain(deletes).collect()
+}
+
 impl StorageEngine for EmbeddedStorageEngine {
     fn is_write_fenced(&self) -> bool {
-        self.wal.is_fenced()
+        self.wal_for_a_write().is_fenced()
     }
 
     fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
@@ -792,7 +813,7 @@ impl StorageEngine for EmbeddedStorageEngine {
         #[cfg(any(test, feature = "test-hooks"))]
         Self::run_hook(&self.pre_wal_hook);
 
-        self.wal.append_applying(
+        self.wal_for_a_write().append_applying(
             &entry,
             || {
                 if key_count::counted_prefix_of(key).is_some() {
@@ -834,7 +855,7 @@ impl StorageEngine for EmbeddedStorageEngine {
         #[cfg(any(test, feature = "test-hooks"))]
         Self::run_hook(&self.pre_wal_hook);
 
-        self.wal.append_applying(
+        self.wal_for_a_write().append_applying(
             &entry,
             || {
                 if key_count::counted_prefix_of(key).is_some() {
@@ -892,7 +913,7 @@ impl StorageEngine for EmbeddedStorageEngine {
         #[cfg(any(test, feature = "test-hooks"))]
         Self::run_hook(&self.pre_wal_hook);
 
-        self.wal.append_applying(
+        self.wal_for_a_write().append_applying(
             &wal_entry,
             || {
                 self.apply_to_memtable(realm_id, entries, &[])?;
@@ -917,23 +938,25 @@ impl StorageEngine for EmbeddedStorageEngine {
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<StorageDurabilityHandle, StorageError> {
-        if entries.is_empty() {
+        self.enqueue_write_batch(realm_id, entries, &[])
+    }
+
+    fn enqueue_write_batch(
+        &self,
+        realm_id: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<StorageDurabilityHandle, StorageError> {
+        if puts.is_empty() && deletes.is_empty() {
             return Ok(StorageDurabilityHandle(
                 StorageDurabilityHandleKind::Immediate,
             ));
         }
-        if let Some((entries, _)) = key_count::without_counter_keys(entries, &[]) {
-            return self.enqueue_batch(realm_id, &entries);
+        if let Some((puts, deletes)) = key_count::without_counter_keys(puts, deletes) {
+            return self.enqueue_write_batch(realm_id, &puts, &deletes);
         }
 
-        let sub_entries: Vec<BatchEntry> = entries
-            .iter()
-            .map(|(k, v)| BatchEntry {
-                operation: WalOperation::Put,
-                key: k.clone(),
-                value: v.clone(),
-            })
-            .collect();
+        let sub_entries = batch_entries(puts, deletes);
         let payload = crate::storage::wal::encode_batch_payload(&sub_entries)?;
         let wal_entry = WalEntry {
             timestamp: self.clock.now(),
@@ -943,11 +966,11 @@ impl StorageEngine for EmbeddedStorageEngine {
             value: payload,
         };
 
-        let wal_handle = self.wal.enqueue_entry(
+        let wal_handle = self.wal_for_a_write().enqueue_entry(
             &wal_entry,
             || {
-                self.apply_to_memtable(realm_id, entries, &[])?;
-                for (key, _) in entries {
+                self.apply_to_memtable(realm_id, puts, deletes)?;
+                for key in puts.iter().map(|(key, _)| key).chain(deletes) {
                     self.hot_tier.invalidate(realm_id, key);
                 }
                 Ok(())
@@ -1012,11 +1035,7 @@ impl StorageEngine for EmbeddedStorageEngine {
         guard_value: &[u8],
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
-        let Ok(_guard) = self.put_if_absent_lock.lock() else {
-            return Err(StorageError::Io(std::io::Error::other(
-                "put_if_absent mutex poisoned",
-            )));
-        };
+        let _guard = self.put_if_absent_lock.lock_unpoisoned();
         if self.get(realm_id, guard_key)?.is_some() {
             return Ok(None);
         }
@@ -1027,11 +1046,7 @@ impl StorageEngine for EmbeddedStorageEngine {
     }
 
     fn increment_u64(&self, realm_id: &RealmId, key: &[u8]) -> Result<u64, StorageError> {
-        let Ok(_guard) = self.counter_lock.lock() else {
-            return Err(StorageError::Io(std::io::Error::other(
-                "increment_u64 mutex poisoned",
-            )));
-        };
+        let _guard = self.counter_lock.lock_unpoisoned();
         let next =
             super::decode_u64_counter(self.get(realm_id, key)?.as_deref())?.saturating_add(1);
         self.put(realm_id, key, &next.to_le_bytes())?;
@@ -1056,22 +1071,7 @@ impl StorageEngine for EmbeddedStorageEngine {
             .with_label_values(&["write_batch"])
             .start_timer();
 
-        let mut sub_entries: Vec<BatchEntry> = Vec::with_capacity(puts.len() + deletes.len());
-        for (k, v) in puts {
-            sub_entries.push(BatchEntry {
-                operation: WalOperation::Put,
-                key: k.clone(),
-                value: v.clone(),
-            });
-        }
-        for k in deletes {
-            sub_entries.push(BatchEntry {
-                operation: WalOperation::Delete,
-                key: k.clone(),
-                value: Vec::new(),
-            });
-        }
-
+        let sub_entries = batch_entries(puts, deletes);
         let payload = crate::storage::wal::encode_batch_payload(&sub_entries)?;
         let wal_entry = WalEntry {
             timestamp: self.clock.now(),
@@ -1083,7 +1083,7 @@ impl StorageEngine for EmbeddedStorageEngine {
         #[cfg(any(test, feature = "test-hooks"))]
         Self::run_hook(&self.pre_wal_hook);
 
-        self.wal.append_applying(
+        self.wal_for_a_write().append_applying(
             &wal_entry,
             || {
                 self.apply_to_memtable(realm_id, puts, deletes)?;
@@ -1295,11 +1295,7 @@ impl StorageEngine for EmbeddedStorageEngine {
 
     fn read_snapshot(&self) -> Result<Option<Arc<dyn StorageEngine>>, StorageError> {
         let readers = {
-            let Ok(_guard) = self.flush_lock.lock() else {
-                return Err(StorageError::Io(std::io::Error::other(
-                    "flush mutex poisoned",
-                )));
-            };
+            let _guard = self.flush_lock.lock_or_refuse()?;
             self.flush_holding_lock()?;
             self.sst_readers.load_full()
         };

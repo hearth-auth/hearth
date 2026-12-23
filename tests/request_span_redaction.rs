@@ -107,7 +107,7 @@ fn bare_and_oversized_query_entries_are_not_recorded() {
 #[test]
 fn federation_callback_code_and_state_are_not_recorded() {
     let logged = logged_for(&format!(
-        "/ui/realms/acme/federation/callback?code={CANARY}&state=S-{CANARY}"
+        "/ui/realms/acme/federation/callback/corp?code={CANARY}&state=S-{CANARY}"
     ));
     assert!(
         !logged.contains(CANARY),

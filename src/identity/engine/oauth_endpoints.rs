@@ -38,9 +38,11 @@ impl EmbeddedIdentityEngine {
         if let Some(jti) = claims.jti.as_deref().filter(|j| !j.is_empty()) {
             return format!("jti:{jti}");
         }
-        use sha2::{Digest, Sha256};
-        let digest = hex::encode(Sha256::digest(token.as_bytes()));
-        format!("sha256:{}", digest.get(..16).unwrap_or(digest.as_str()))
+        Self::audit_code_reference(&Self::sha256_hex(token.as_bytes()))
+    }
+
+    pub(super) fn audit_code_reference(sha256_hex: &str) -> String {
+        format!("sha256:{}", sha256_hex.get(..16).unwrap_or(sha256_hex))
     }
 
     fn token_issued_to_client(
@@ -124,7 +126,7 @@ impl EmbeddedIdentityEngine {
                     let family_key = keys::encode_grant_family(fid);
                     let lock = self.grant_family_lock(realm_id, fid);
                     // INVARIANT: guard held only across the sync re-read + revoke-write; no .await in scope.
-                    let _guard = lock.lock();
+                    let _guard = lock.hold();
                     if let Some(family_bytes) = self
                         .storage
                         .get(realm_id, &family_key)

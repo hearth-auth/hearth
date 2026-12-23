@@ -33,7 +33,7 @@ impl EmbeddedIdentityEngine {
 
         let lock = self.code_exchange_lock(&dc_hash);
         // INVARIANT: sync window only — no `.await` between here and return.
-        let _decision_guard = lock.lock();
+        let _decision_guard = lock.hold();
 
         let dc_key = keys::encode_device_code(&dc_hash);
         let dc_bytes = self
@@ -87,7 +87,7 @@ impl EmbeddedIdentityEngine {
             }),
             AuditAction::AuthorizationCodeExchanged,
             "device",
-            user_code,
+            &Self::audit_code_reference(&dc_hash),
         )?;
 
         Ok(())
@@ -390,7 +390,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             .ok_or(IdentityError::DeviceCodeExpired)?;
         let lock = self.code_exchange_lock(&dc_hash);
         // INVARIANT: sync window only — no `.await` between here and return.
-        let _decision_guard = lock.lock();
+        let _decision_guard = lock.hold();
         let (dc_key_loaded, mut stored) = self
             .load_pending_device_code(realm_id, user_code)?
             .ok_or(IdentityError::DeviceCodeExpired)?;
@@ -420,7 +420,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             }),
             AuditAction::ConsentDenied,
             "device",
-            user_code,
+            &Self::audit_code_reference(&dc_hash),
         )?;
         Ok(())
     }
@@ -437,7 +437,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         let dc_hash = Self::sha256_hex(device_code.as_bytes());
         let dc_key = keys::encode_device_code(&dc_hash);
         let lock = self.code_exchange_lock(&dc_hash);
-        let poll_guard = lock.lock();
+        let poll_guard = lock.hold();
         let dc_bytes = self
             .storage
             .get(realm_id, &dc_key)

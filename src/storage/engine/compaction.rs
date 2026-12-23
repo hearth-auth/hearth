@@ -1,3 +1,5 @@
+use crate::core::LockOrRefuse;
+use crate::core::LockUnpoisoned;
 use std::sync::Arc;
 
 use crate::storage::encryption;
@@ -23,18 +25,10 @@ impl EmbeddedStorageEngine {
     fn compact_ssts_unrecorded(&self, min_sst_count: usize) -> Result<usize, StorageError> {
         self.sst_readers.reclaim();
 
-        let Ok(_compaction_guard) = self.compaction_lock.lock() else {
-            return Err(StorageError::Io(std::io::Error::other(
-                "compaction mutex poisoned",
-            )));
-        };
+        let _compaction_guard = self.compaction_lock.lock_unpoisoned();
 
         let (sst_readers, sst_num) = {
-            let Ok(_alloc_guard) = self.flush_lock.lock() else {
-                return Err(StorageError::Io(std::io::Error::other(
-                    "flush mutex poisoned",
-                )));
-            };
+            let _alloc_guard = self.flush_lock.lock_or_refuse()?;
             let readers = self.sst_readers.load_full();
             if readers.len() < min_sst_count {
                 return Ok(0);
@@ -75,11 +69,7 @@ impl EmbeddedStorageEngine {
 
         drop(sst_readers);
 
-        let Ok(commit_guard) = self.flush_lock.lock() else {
-            return Err(StorageError::Io(std::io::Error::other(
-                "flush mutex poisoned",
-            )));
-        };
+        let commit_guard = self.flush_lock.lock_or_refuse()?;
 
         self.fs.rename(&tmp_path, &final_path)?;
         self.fs.sync_dir(&self.data_dir)?;
@@ -140,11 +130,7 @@ impl EmbeddedStorageEngine {
 
         let merge_min = self.compaction.merge_min.max(2);
 
-        let Ok(_compaction_guard) = self.compaction_lock.lock() else {
-            return Err(StorageError::Io(std::io::Error::other(
-                "compaction mutex poisoned",
-            )));
-        };
+        let _compaction_guard = self.compaction_lock.lock_unpoisoned();
 
         let sst_readers = self.sst_readers.load_full();
         let Some((start, end)) = select_partial_run(&sst_readers, merge_min) else {
@@ -190,11 +176,7 @@ impl EmbeddedStorageEngine {
 
         drop(sst_readers);
 
-        let Ok(commit_guard) = self.flush_lock.lock() else {
-            return Err(StorageError::Io(std::io::Error::other(
-                "flush mutex poisoned",
-            )));
-        };
+        let commit_guard = self.flush_lock.lock_or_refuse()?;
 
         self.fs.rename(&tmp_path, &final_path)?;
         self.fs.sync_dir(&self.data_dir)?;

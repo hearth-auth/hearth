@@ -277,7 +277,7 @@ impl EmbeddedIdentityEngine {
         let key = keys::encode_password_reset_token(&token_hash);
 
         let lock = self.token_redemption_lock(&token_hash);
-        let _guard = lock.lock();
+        let _guard = lock.hold();
 
         let bytes = self
             .storage

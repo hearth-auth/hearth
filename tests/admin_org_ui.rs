@@ -40,6 +40,7 @@ struct Rig {
     admin_realm_id: RealmId,
     org_realm_id: RealmId,
     audit: Arc<dyn hearth::audit::AuditEngine>,
+    rbac: Arc<dyn RbacEngine>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -202,6 +203,7 @@ fn build_rig_with_email(email: Option<Arc<EmailService>>) -> Rig {
         admin_realm_id,
         org_realm_id: realm.id().clone(),
         audit,
+        rbac: authz,
     }
 }
 
@@ -741,4 +743,84 @@ async fn invite_reports_that_nothing_was_sent_when_no_transport_is_configured() 
         message.contains("no email transport is configured"),
         "the flash must name the cause: {message}"
     );
+}
+
+#[tokio::test]
+async fn an_admin_role_cannot_be_assigned_for_one_organization_in_the_console() {
+    let rig = build_rig();
+    let realm = &rig.org_realm_id;
+    rig.rbac.seed_realm(realm).expect("seed realm");
+    let group = rig
+        .rbac
+        .create_group(
+            realm,
+            &hearth::rbac::CreateGroupRequest {
+                name: "Staff".into(),
+                slug: "staff".into(),
+                description: None,
+            },
+        )
+        .expect("group")
+        .id;
+    let csrf = "csrf-org-scope";
+    let org = rig.org_id.as_uuid();
+    let user = rig.member_user_id.as_uuid();
+    let forms = [
+        format!("/ui/admin/realms/acme/organizations/{org}/members/{user}/rbac/assign"),
+        format!("/ui/admin/realms/acme/users/{user}/roles/assign"),
+        format!(
+            "/ui/admin/realms/acme/groups/{}/roles/assign",
+            group.as_uuid()
+        ),
+    ];
+    let take_assignments = || {
+        let mut found = rig
+            .rbac
+            .list_user_assignments(realm, &rig.member_user_id)
+            .expect("user assignments");
+        found.extend(
+            rig.rbac
+                .list_group_assignments(realm, &group)
+                .expect("group assignments"),
+        );
+        for assignment in &found {
+            rig.rbac
+                .unassign_role(realm, &assignment.id)
+                .expect("unassign");
+        }
+        found.len()
+    };
+    for (role, stored) in [("hearth.users.admin", 0), ("org.member", 1)] {
+        let role_id = rig
+            .rbac
+            .get_role_by_name(realm, role)
+            .expect("lookup")
+            .expect("seed role")
+            .id;
+        for uri in &forms {
+            let response = rig
+                .app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header(header::COOKIE, admin_cookie(&rig, csrf))
+                        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                        .body(Body::from(format!(
+                            "role_id={}&scope=org:{org}&_csrf={csrf}",
+                            role_id.as_uuid()
+                        )))
+                        .expect("build request"),
+                )
+                .await
+                .expect("oneshot");
+            assert!(
+                !response.status().is_client_error() && !response.status().is_server_error(),
+                "{role} at {uri}: {}",
+                response.status()
+            );
+            assert_eq!(take_assignments(), stored, "{role} at {uri}");
+        }
+    }
 }

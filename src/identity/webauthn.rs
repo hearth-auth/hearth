@@ -163,6 +163,15 @@ pub struct AuthenticationOptions {
     pub rp_id: String,
 }
 
+#[must_use]
+pub fn user_of_handle(handle: &[u8]) -> Option<UserId> {
+    std::str::from_utf8(handle)
+        .ok()
+        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        .or_else(|| uuid::Uuid::from_slice(handle).ok())
+        .map(UserId::new)
+}
+
 #[derive(Debug)]
 pub struct CompleteAuthenticationParams<'a> {
     pub credential_id: &'a [u8],

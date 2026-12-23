@@ -1,13 +1,15 @@
+use crate::core::RwLockUnpoisoned;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use super::{etag_for, etag_for_bytes, secret_reveal, CookieSecret, APP_CSS_FALLBACK};
-use crate::audit::AuditEngine;
+use crate::audit::{Actor, AuditEngine};
 use crate::config::{Config, EnvVarWarning};
 use crate::core::RealmId;
 use crate::identity::onboarding::OnboardingService;
-use crate::identity::{EmailService, IdentityFacade};
+use crate::identity::{EmailService, IdentityFacade, SessionContext};
+use crate::protocol::audit_log::signing_in;
 use crate::rbac::RbacEngine;
 
 pub const DEFAULT_LOGO_URL: &str = "/ui/static/img/hearth-wide-web.svg";
@@ -72,6 +74,12 @@ pub(super) fn resolve_public_origin(issuer: Option<&str>, is_secure: bool, host:
 }
 
 impl WebState {
+    #[must_use]
+    pub(crate) fn identity_for(&self, client: &SessionContext) -> IdentityFacade {
+        self.identity
+            .acting_as(signing_in(Actor::Anonymous, client.ip_address.as_deref()))
+    }
+
     #[must_use]
     pub fn allowed_return_to_origins(&self) -> &[String] {
         self.config
@@ -373,14 +381,12 @@ impl WebState {
     }
 
     pub fn set_current_realm(&self, realm_id: RealmId) {
-        if let Ok(mut guard) = self.current_realm.write() {
-            *guard = Some(realm_id);
-        }
+        *self.current_realm.write_unpoisoned() = Some(realm_id);
     }
 
     #[must_use]
     pub fn current_realm(&self) -> Option<RealmId> {
-        self.current_realm.read().ok().and_then(|g| g.clone())
+        self.current_realm.read_unpoisoned().clone()
     }
 
     #[must_use]

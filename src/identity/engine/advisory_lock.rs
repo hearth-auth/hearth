@@ -28,12 +28,12 @@ impl<'a> AdvisoryLock<'a> {
         }
     }
 
-    pub(super) fn lock(&self) -> MutexGuard<'_, ()> {
+    pub(super) fn hold(&self) -> MutexGuard<'_, ()> {
         self.inner.lock_unpoisoned()
     }
 
-    pub(super) fn try_lock(&self) -> std::sync::TryLockResult<MutexGuard<'_, ()>> {
-        self.inner.try_lock()
+    pub(super) fn try_hold(&self) -> Option<MutexGuard<'_, ()>> {
+        self.inner.try_lock_unpoisoned()
     }
 
     #[cfg(test)]

@@ -135,7 +135,7 @@ impl EmbeddedIdentityEngine {
             None,
             AuditAction::AuthorizationCodeExchanged,
             "authz_code",
-            &request.code,
+            &Self::audit_code_reference(&code_hash),
         )?;
 
         let refresh_token = if client.allows_refresh_token() {
@@ -221,7 +221,7 @@ impl EmbeddedIdentityEngine {
         code_key: &[u8],
     ) -> Result<StoredAuthorizationCode, IdentityError> {
         let lock = self.code_exchange_lock(code_hash);
-        let _guard = lock.lock();
+        let _guard = lock.hold();
 
         let code_bytes = self
             .storage

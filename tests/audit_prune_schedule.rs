@@ -49,12 +49,12 @@ async fn wait_for_trim(
     bound: Duration,
 ) -> Option<Duration> {
     let start = tokio::time::Instant::now();
+    let mut poll = tokio::time::interval(Duration::from_secs(10));
     while start.elapsed() <= bound {
         if audit.count_events(realm).expect("count") == ROW_LIMIT {
             return Some(start.elapsed());
         }
-        tokio::time::advance(Duration::from_secs(10)).await;
-        tokio::task::yield_now().await;
+        poll.tick().await;
     }
     None
 }

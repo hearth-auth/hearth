@@ -407,7 +407,8 @@ observability:
 
 ### `operational`
 
-Operational limits and timeouts.
+Operational limits and timeouts. Each `*_secs` value is at most 3,153,600,000 (100 years); a larger
+one is refused at start.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1548,10 +1549,10 @@ Each entry under `providers` declares one external identity provider. The `type`
 
 #### Callback URL
 
-The `redirect_uri` Hearth sends upstream is **realm-scoped**:
+The `redirect_uri` Hearth sends upstream names the realm and the provider key:
 
 ```
-{onboarding.base_url}/ui/realms/{realm}/federation/callback
+{onboarding.base_url}/ui/realms/{realm}/federation/callback/{provider key}
 ```
 
 Register that exact string at each upstream provider. The admin Identity

@@ -1,3 +1,4 @@
+use crate::core::LockOrRefuse;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -235,11 +236,7 @@ pub(super) struct RotationFlush {
 
 impl RotationFlush {
     pub(super) fn run(&self) -> Result<(), StorageError> {
-        let Ok(_guard) = self.flush_lock.lock() else {
-            return Err(StorageError::Io(std::io::Error::other(
-                "flush mutex poisoned",
-            )));
-        };
+        let _guard = self.flush_lock.lock_or_refuse()?;
         let flushed = self.memtable.flush_streaming(|map| {
             let sst_num = self
                 .sst_counter

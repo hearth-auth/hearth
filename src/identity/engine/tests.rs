@@ -80,6 +80,7 @@ mod clients;
 mod delegation;
 mod dpop_replay;
 mod email_links;
+mod failed_sign_ins;
 mod locks_after_a_panic;
 mod login_rate_limit;
 mod mfa_verification;

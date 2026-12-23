@@ -1,4 +1,5 @@
-use std::sync::{Mutex, PoisonError};
+use crate::core::LockUnpoisoned;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::core::{rate_limit_key_str, ClientId, ExpiringMap, RealmId, UserId};
@@ -28,28 +29,25 @@ fn count_request(
     now_micros: i64,
     window_micros: i64,
 ) -> (u32, i64) {
-    trackers
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .upsert(
-            key,
-            now_micros,
-            || RateTracker {
-                count: 0,
-                window_start_micros: now_micros,
-            },
-            |tracker| {
-                if now_micros - tracker.window_start_micros > window_micros {
-                    tracker.count = 0;
-                    tracker.window_start_micros = now_micros;
-                }
-                tracker.count = tracker.count.saturating_add(1);
-                (
-                    (tracker.count, tracker.window_start_micros),
-                    tracker.window_start_micros.saturating_add(window_micros),
-                )
-            },
-        )
+    trackers.lock_unpoisoned().upsert(
+        key,
+        now_micros,
+        || RateTracker {
+            count: 0,
+            window_start_micros: now_micros,
+        },
+        |tracker| {
+            if now_micros - tracker.window_start_micros > window_micros {
+                tracker.count = 0;
+                tracker.window_start_micros = now_micros;
+            }
+            tracker.count = tracker.count.saturating_add(1);
+            (
+                (tracker.count, tracker.window_start_micros),
+                tracker.window_start_micros.saturating_add(window_micros),
+            )
+        },
+    )
 }
 
 #[derive(Debug)]
@@ -953,6 +951,55 @@ pub async fn admin_realm_scope(
          policy governs this realm pair"
     );
     Ok(AdminRealmScope::Permitted)
+}
+
+pub(crate) fn realm_wide_permissions(
+    rbac: &dyn crate::rbac::RbacEngine,
+    realm_id: &RealmId,
+    claims: &crate::identity::TokenClaims,
+) -> Result<Vec<String>, crate::rbac::RbacError> {
+    if claims.oid.is_none() {
+        return Ok(claims.permissions.clone());
+    }
+    let subject = claims.sub.strip_prefix("user_").unwrap_or(&claims.sub);
+    let Ok(user) = subject.parse::<uuid::Uuid>() else {
+        return Ok(Vec::new());
+    };
+    let realm_wide = rbac.realm_wide_permissions(realm_id, &UserId::new(user))?;
+    Ok(claims
+        .permissions
+        .iter()
+        .filter(|p| realm_wide.iter().any(|r| r.as_str() == p.as_str()))
+        .cloned()
+        .collect())
+}
+
+pub(crate) fn refuse_admin_role_in_one_organization(
+    rbac: &dyn crate::rbac::RbacEngine,
+    realm_id: &RealmId,
+    role_id: &crate::rbac::RoleId,
+) -> Result<(), crate::rbac::RbacError> {
+    let conferred = rbac.resolve_role_permissions(realm_id, role_id)?;
+    match conferred
+        .into_iter()
+        .find(crate::rbac::Permission::is_reserved)
+    {
+        None => Ok(()),
+        Some(permission) => Err(crate::rbac::RbacError::AdminRoleNeedsRealmScope {
+            permission: permission.as_str().to_string(),
+        }),
+    }
+}
+
+pub(crate) fn assign_role(
+    rbac: &dyn crate::rbac::RbacEngine,
+    realm_id: &RealmId,
+    req: &crate::rbac::AssignRoleRequest,
+) -> Result<crate::rbac::RoleAssignment, crate::rbac::RbacError> {
+    if matches!(req.scope, crate::rbac::Scope::Org { .. }) {
+        refuse_admin_role_in_one_organization(rbac, realm_id, &req.role_id)?;
+    }
+    rbac.assign_role(realm_id, req)
 }
 
 pub(crate) async fn token_client_may_administer(

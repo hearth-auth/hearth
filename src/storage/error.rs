@@ -280,6 +280,12 @@ pub(crate) fn u32_len(len: usize) -> Result<u32, StorageError> {
     u32::try_from(len).map_err(|_| StorageError::RecordTooLarge { len })
 }
 
+impl From<crate::core::HalfWritten> for StorageError {
+    fn from(err: crate::core::HalfWritten) -> Self {
+        Self::Io(std::io::Error::other(err))
+    }
+}
+
 impl From<std::io::Error> for StorageError {
     fn from(err: std::io::Error) -> Self {
         Self::Io(err)

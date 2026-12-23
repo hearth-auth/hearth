@@ -52,15 +52,9 @@ impl EmbeddedIdentityEngine {
                 m
             });
         }
-        if let Ok(mut mfa) = self.mfa_dek_cache.lock() {
-            mfa.remove(realm_id);
-        }
-        if let Ok(mut dummies) = self.dummy_hashes.lock() {
-            dummies.remove(realm_id);
-        }
-        if let Ok(mut nonce) = self.dpop_nonce_cache.lock() {
-            nonce.remove(realm_id);
-        }
+        self.mfa_dek_cache.lock_unpoisoned().remove(realm_id);
+        self.dummy_hashes.lock_unpoisoned().remove(realm_id);
+        self.dpop_nonce_cache.lock_unpoisoned().remove(realm_id);
         self.realm_key_epoch.remove(realm_id);
     }
 

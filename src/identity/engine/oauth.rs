@@ -272,7 +272,7 @@ impl EmbeddedIdentityEngine {
             }
             let lock = self.grant_family_lock(realm_id, &listed.family_id);
             // INVARIANT: guard held only across the sync re-read + revoke-write window; no .await in scope.
-            let _guard = lock.lock();
+            let _guard = lock.hold();
             let Some(bytes) = self
                 .storage
                 .get(realm_id, &entry.key)

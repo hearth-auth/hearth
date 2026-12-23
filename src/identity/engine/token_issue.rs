@@ -380,7 +380,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
 
         let jti_key = keys::encode_dpop_jti(jti);
         let lock = self.jwt_bearer_jti_lock(realm_id);
-        let _guard = lock.lock();
+        let _guard = lock.hold();
 
         let expires_at = now_secs.saturating_add(DPOP_MAX_AGE_SECS);
         if self

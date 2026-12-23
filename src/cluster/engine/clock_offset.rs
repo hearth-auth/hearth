@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use openraft::raft::AppendEntriesRequest;
 use openraft::EntryPayload;
 
@@ -72,10 +73,7 @@ struct OffsetWindow {
 
 impl ClockOffsetMonitor {
     pub(super) fn observe(&self, min_age_micros: i64, now_micros: i64) -> Option<ClockOffset> {
-        let mut slot = self
-            .window
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut slot = self.window.lock_unpoisoned();
         let window = slot.get_or_insert(OffsetWindow {
             start_micros: now_micros,
             min_age_micros,
