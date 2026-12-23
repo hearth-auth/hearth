@@ -50,10 +50,11 @@ async fn readyz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         );
     }
 
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({"status": "ready", "storage": "ok"})),
-    )
+    let mut answer = serde_json::json!({"status": "ready", "storage": "ok"});
+    if !state.config_status.is_applied() {
+        answer["config"] = "not_applied".into();
+    }
+    (StatusCode::OK, Json(answer))
 }
 
 async fn metrics_handler(

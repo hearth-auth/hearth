@@ -2,10 +2,11 @@ use std::sync::Arc;
 
 use tracing::{error, info, warn};
 
-use hearth::config::reconcile::{MigrationHistoryRecord, OrphanRecord};
+use hearth::config::reconcile::{Applied, MigrationHistoryRecord, OrphanRecord};
 use hearth::config::{Config, RealmYamlConfig};
+use hearth::identity::IdentityError;
 
-use super::cluster_file::{ClusterFile, Turn};
+use super::cluster_file::{not_applied, ClusterFile, Turn};
 use super::identity::Engines;
 use super::storage::NodeStorage;
 use crate::cli::rbac::log_orphaned_references;
@@ -27,10 +28,22 @@ pub(super) async fn reconcile_config(
         Some(file) => file.turn_at_start().await,
         None => Turn::Apply,
     };
-    let applies = turn == Turn::Apply;
-    if applies {
-        apply_config_diff(config, node, engines)?;
-    }
+    let applied = match cluster_file {
+        _ if turn != Turn::Apply => false,
+        Some(file) => {
+            let apply =
+                || apply_config_diff(config, node, engines).unwrap_or_else(|e| Err(vec![e]));
+            file.apply_at_start(apply).is_ok()
+        }
+        None => {
+            let applied = apply_config_diff(config, node, engines)
+                .map_err(|e| not_applied(&[e]))?
+                .inspect_err(|parts| error!("{}", not_applied(parts)));
+            node.config_status
+                .set(applied.as_ref().err().map_or(&[], Vec::as_slice));
+            applied.is_ok()
+        }
+    };
 
     engines
         .window
@@ -54,16 +67,13 @@ pub(super) async fn reconcile_config(
         engines.rbac.as_ref(),
     );
 
-    if applies {
+    if applied {
         finish_apply(config, node, engines);
-        if let Some(file) = cluster_file {
-            file.applied_at_start();
-        }
     }
 
     log_orphaned_references(engines.identity.as_ref(), engines.rbac.as_ref(), config);
 
-    let orphaned_realms = if matches!(turn, Turn::Apply | Turn::Applied) {
+    let orphaned_realms = if matches!(turn, Turn::Apply | Turn::Applied | Turn::Retry) {
         hearth::config::reconcile::detect_orphaned_realms(
             engines.identity.as_ref(),
             config,
@@ -114,7 +124,7 @@ fn apply_config_diff(
     config: &Config,
     node: &NodeStorage,
     engines: &Engines<'_>,
-) -> Result<(), String> {
+) -> Result<Applied, String> {
     let prev_snapshot = match hearth::config::reconcile::load_snapshot(node.storage.as_ref()) {
         Ok(snap) => snap,
         Err(e) => {
@@ -142,9 +152,7 @@ fn apply_config_diff(
         config,
         engines.identity.as_ref(),
         engines.rbac.as_ref(),
-    )
-    .err()
-    .map(|e| e.to_string());
+    );
 
     let realms = match hearth::config::reconcile::reconcile_realms(
         engines.identity.as_ref(),
@@ -165,29 +173,22 @@ fn apply_config_diff(
                     "realm reconciliation complete"
                 );
             }
-            None
+            report.left_out
         }
-        Err(e) => Some(e.to_string()),
+        Err(e) => parts_of(e)?,
     };
-    not_applied(config, changes, realms)
+    let mut parts = changes.map_or_else(parts_of, |()| Ok(Vec::new()))?;
+    parts.extend(realms);
+    parts.sort();
+    parts.dedup();
+    Ok(if parts.is_empty() { Ok(()) } else { Err(parts) })
 }
 
-fn not_applied(
-    config: &Config,
-    changes: Option<String>,
-    realms: Option<String>,
-) -> Result<(), String> {
-    let e = match (changes, realms) {
-        (None, None) => return Ok(()),
-        (Some(e), None) | (None, Some(e)) => e,
-        (Some(changes), Some(realms)) if realms.contains(&changes) => realms,
-        (Some(changes), Some(realms)) => format!("{changes}; {realms}"),
-    };
-    if config.cluster.is_none() {
-        return Err(format!("hearth.yaml could not be applied: {e}"));
+fn parts_of(error: IdentityError) -> Result<Vec<String>, String> {
+    match error {
+        IdentityError::ConfigNotApplied { parts } => Ok(parts),
+        other => Err(other.to_string()),
     }
-    error!(error = e, "hearth.yaml could not be applied on this node");
-    Ok(())
 }
 
 fn warn_about_system_sourced_policies(engines: &Engines<'_>) {

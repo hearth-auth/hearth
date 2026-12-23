@@ -2,6 +2,7 @@
 
 use hearth_test_support::poll;
 
+use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -160,6 +161,49 @@ impl Site {
         )
     }
 
+    fn file(&self) -> std::path::PathBuf {
+        self.dir.path().join("hearth.yaml")
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("log")).expect("read log")
+    }
+
+    fn rewrite(&self, change: impl Fn(&str) -> String) {
+        let yaml = std::fs::read_to_string(self.file()).expect("read hearth.yaml");
+        let changed = change(&yaml);
+        assert_ne!(changed, yaml, "the edit must change the file");
+        std::fs::write(self.file(), changed).expect("edit hearth.yaml");
+    }
+
+    fn reload(&self) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_hearth"))
+            .args(["config", "reload", "--config"])
+            .arg(self.file())
+            .current_dir(self.dir.path())
+            .env("HEARTH_KEK", "33".repeat(32))
+            .output()
+            .expect("run hearth config reload")
+    }
+
+    fn get(&self, path: &str) -> String {
+        let yaml = std::fs::read_to_string(self.file()).expect("read hearth.yaml");
+        let port = yaml
+            .split("  port: ")
+            .nth(1)
+            .and_then(|rest| rest.lines().next());
+        let address = format!("127.0.0.1:{}", port.expect("a port"));
+        let mut stream = TcpStream::connect(&address).expect("connect");
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: auth.example.com\r\nConnection: close\r\n\r\n"
+        )
+        .expect("ask");
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).expect("read the answer");
+        answer
+    }
+
     fn open(&self) -> Arc<dyn IdentityEngine> {
         open(&self.data()).1
     }
@@ -311,12 +355,13 @@ fn one_message_names_every_realm_that_failed_and_the_others_take_the_file() {
         }
     }
 
-    let (code, text) = site.output(
-        &["serve", "--config"],
-        &format!("{two}  cc:\n{}", app("three")),
-    );
+    let file = format!("{two}  cc:\n{}metrics: {{ enabled: true }}\n", app("three"));
+    let running = site.start(&file);
 
-    assert_eq!(code, Some(1), "{text}");
+    assert!(site.get("/readyz").contains("\"config\":\"not_applied\""));
+    let metrics = site.get("/metrics");
+    assert!(metrics.contains("hearth_config_not_applied 1"), "{metrics}");
+    let text = site.log();
     let message = text
         .lines()
         .find(|line| line.contains("hearth.yaml could not be applied:"))
@@ -329,7 +374,54 @@ fn one_message_names_every_realm_that_failed_and_the_others_take_the_file() {
         message.contains("realm 'bb', applications.two"),
         "{message}"
     );
+    let reload = site.reload();
+    let said = String::from_utf8_lossy(&reload.stderr).into_owned();
+    assert_eq!(reload.status.code(), Some(1), "{said}");
+    assert!(said.contains("realm 'bb', applications.two"), "{said}");
+
+    site.rewrite(|yaml| {
+        yaml.replace(&two, "")
+            .replace("default_realm: aa", "default_realm: cc")
+    });
+    let reload = site.reload();
+    assert_eq!(reload.status.code(), Some(0), "{reload:?}");
+    assert!(!site.get("/readyz").contains("not_applied"));
+    assert!(site.get("/metrics").contains("hearth_config_not_applied 0"));
+    drop(running);
     assert!(app_of(&site, "cc", "three"), "the third realm is there");
+}
+
+#[test]
+fn a_file_that_the_check_refuses_changes_nothing() {
+    let site = Site::new();
+    let faulty = "  aa:\n    roles: [{ name: \"a b\" }]\n  new: {}\n";
+    let running = site.start("  aa: {}\n  zz: {}\n");
+    let unchanged = |site: &Site| {
+        let engine = site.open();
+        assert_eq!(realm(engine.as_ref(), "zz").status(), RealmStatus::Active);
+        assert!(engine.get_realm_by_name("new").expect("read").is_none());
+    };
+
+    site.rewrite(|yaml| yaml.replace("  aa: {}\n  zz: {}\n", faulty));
+    let reload = site.reload();
+    assert_eq!(reload.status.code(), Some(1), "{reload:?}");
+    let kill = Command::new("kill")
+        .args(["-HUP", &running.0.id().to_string()])
+        .status()
+        .expect("run kill");
+    assert!(kill.success());
+    poll::blocking::eventually(Duration::from_secs(20), || {
+        let log = site.log();
+        let refused = log.contains("hearth.yaml was not loaded; the earlier settings stay");
+        refused.then_some(()).ok_or(log)
+    });
+    assert!(!site.get("/readyz").contains("not_applied"));
+    drop(running);
+    unchanged(&site);
+
+    let (code, text) = site.output(&["serve", "--config"], faulty);
+    assert_eq!(code, Some(1), "{text}");
+    unchanged(&site);
 }
 
 #[test]
@@ -427,22 +519,11 @@ fn a_reload_names_the_changed_settings_that_need_a_restart() {
     )
     .expect("edit hearth.yaml");
 
-    let reload = Command::new(env!("CARGO_BIN_EXE_hearth"))
-        .args(["config", "reload", "--config"])
-        .arg(&file)
-        .current_dir(site.dir.path())
-        .env("HEARTH_KEK", "33".repeat(32))
-        .output()
-        .expect("run hearth config reload");
+    let reload = site.reload();
     assert!(reload.status.success(), "{reload:?}");
-
-    let line = poll::blocking::eventually(Duration::from_secs(20), || {
-        let log = std::fs::read_to_string(site.dir.path().join("log")).expect("read log");
-        log.lines()
-            .find(|line| line.contains("NOT in force"))
-            .map(str::to_string)
-            .ok_or(log)
-    });
+    let line = String::from_utf8_lossy(&reload.stdout).into_owned();
+    assert!(line.contains("hearth.yaml is applied"), "{line}");
+    assert!(site.log().contains("are NOT in force"));
     assert!(
         line.contains("server.default_realm, token.access_token_ttl"),
         "{line}"

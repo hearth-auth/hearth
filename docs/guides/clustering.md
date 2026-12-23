@@ -560,9 +560,10 @@ checked.
 `realms` (without `web`), `auth` and `email.branding` go into the shared store, so they must be the
 same on every node. Only the leader applies them:
 
-1. Put the new file on **every** node.
+1. **Put the new file on every node first.** When the leader has applied it, a node that does not have
+   it is not ready, and its load goes to the others.
 2. Run `hearth config reload` on every node. The leader applies the file. The other nodes take it over
-   within a few seconds. The leader answers `GET /admin/cluster/status` with `"role": "leader"`.
+   within a few seconds. The command waits for the answer of its node and prints it. The leader answers `GET /admin/cluster/status` with `"role": "leader"`.
 
 A restart works too: a leader applies its file when it starts, or when it becomes the leader, if the
 cluster never applied that file. It does not apply a file again that a later file replaced, so a node
@@ -577,8 +578,11 @@ ready** (a Kubernetes StatefulSet does), it stops at the first node: change the 
 reload instead of restarting. Hearth compares the values after it has
 filled in the `${VAR}` references, so a different environment variable counts as a different file.
 
-If a part of the file cannot be applied, the leader logs each realm and part, and keeps running. Fix
-the cause and reload on the leader.
+If a part of the file cannot be applied, the rest of the file is applied and the file does not count as
+applied. The leader tries again, after 2 seconds and then with a growing pause of up to one minute,
+and a new leader goes on with it. Until then every node says so: see
+[When a part of the file cannot be applied](./configuration-reference.md#when-a-part-of-the-file-cannot-be-applied).
+`GET /admin/cluster/status` lists the realms and parts in `config_not_applied`.
 
 ### System-realm tokens
 

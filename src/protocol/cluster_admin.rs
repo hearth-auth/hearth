@@ -138,6 +138,7 @@ pub(crate) async fn admin_cluster_status(
             "last_applied_index": last_applied_index,
             "peers": peers,
             "peers_drift": cluster.peers_drift(),
+            "config_not_applied": state.config_status.not_applied(),
         })),
     )
         .into_response()

@@ -180,6 +180,7 @@ impl IdentityError {
             | Self::Serialization { .. }
             | Self::Internal { .. }
             | Self::ConfigInvalid { .. }
+            | Self::ConfigNotApplied { .. }
             | Self::AuditFailure { .. } => None,
         }
     }

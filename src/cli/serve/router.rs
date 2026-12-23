@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
+use hearth::config::reconcile::ConfigStatus;
 use hearth::config::{Config, EmailTransport};
 use hearth::core::TrustedProxies;
 use hearth::identity::onboarding::OnboardingService;
@@ -26,6 +27,7 @@ pub(super) struct Protocol {
     pub(super) addr: SocketAddr,
     pub(super) app_router: axum::Router,
     pub(super) reload_notify: Arc<Notify>,
+    pub(super) config_status: Arc<ConfigStatus>,
     pub(super) reload_config_path: Option<PathBuf>,
 }
 
@@ -116,6 +118,7 @@ pub(super) fn build_router(
         .with_realm_product_names(overrides.product_names)
         .with_realm_logos(overrides.logos)
         .with_reload_notify(Arc::clone(&reload_notify))
+        .with_config_status(Arc::clone(&node.config_status))
         .with_tls_enabled(config.server.tls_cert_path.is_some())
         .with_trust_forwarded_proto(config.server.trust_forwarded_proto);
 
@@ -150,6 +153,7 @@ pub(super) fn build_router(
         addr,
         app_router,
         reload_notify,
+        config_status: Arc::clone(&node.config_status),
         reload_config_path,
     })
 }
@@ -198,6 +202,7 @@ fn app_state(
         )
         .with_rate_limiters_disabled(guards.load_test_unthrottled)
         .with_backup_verify_key(guards.backup_verify_key)
+        .with_config_status(Arc::clone(&node.config_status))
         .with_backup_marker_dir(Some(node.config.data_dir.clone()))
         .with_agent_identity(agent_identity)
         .with_agent_approval(agent_approval)

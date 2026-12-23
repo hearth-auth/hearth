@@ -14,9 +14,13 @@ use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::key_encryption::StorageKek;
 use hearth::identity::prelude::*;
 use hearth::identity::{
-    CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig,
+    CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
+    IdentityConfig, OidcConfig, SessionContext, TokenConfig,
 };
-use hearth::rbac::{prelude::*, AssignRoleRequest, EmbeddedRbacEngine, Scope, Subject};
+use hearth::rbac::{
+    prelude::*, AssignRoleRequest, CreateRoleRequest, EmbeddedRbacEngine, Permission, Scope,
+    Subject,
+};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const MASTER_KEY: &str = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4";
@@ -160,7 +164,7 @@ fn write_certs(dir: &Path) -> String {
     ca.pem()
 }
 
-fn seed_operator(data_dir: &Path) {
+fn open_seed(data_dir: &Path) -> (EmbeddedIdentityEngine, Arc<EmbeddedRbacEngine>) {
     std::env::set_var("HEARTH_MASTER_KEY", MASTER_KEY);
     std::env::remove_var("HEARTH_KEK");
     let storage: Arc<dyn StorageEngine> = Arc::new(
@@ -190,13 +194,84 @@ fn seed_operator(data_dir: &Path) {
         IdentityConfig {
             credential: CredentialConfig::fast_for_testing(),
             key_encryption_key: Some(StorageKek::new(kek)),
+            token: TokenConfig {
+                issuer: ISSUER.to_string(),
+                ..TokenConfig::default()
+            },
+            oidc: OidcConfig {
+                issuer: ISSUER.to_string(),
+                ..OidcConfig::default()
+            },
             ..IdentityConfig::default()
         },
         Arc::clone(&rbac) as Arc<dyn RbacEngine>,
         audit as Arc<dyn AuditEngine>,
     )
     .expect("identity engine");
+    (identity, rbac)
+}
 
+struct RoleByHand {
+    realm: String,
+    role: String,
+    token: String,
+}
+
+fn seed_role_by_hand(data_dir: &Path) -> RoleByHand {
+    let (identity, rbac) = open_seed(data_dir);
+    let realm = identity
+        .create_realm(&CreateRealmRequest {
+            name: "acme".into(),
+            config: None,
+        })
+        .expect("realm");
+    rbac.seed_realm(realm.id()).expect("seed the realm roles");
+    let role = rbac
+        .create_role(
+            realm.id(),
+            &CreateRoleRequest {
+                name: "clerk".into(),
+                permissions: vec![Permission::new("till.close").expect("permission")],
+                ..Default::default()
+            },
+        )
+        .expect("role made by hand");
+    let admin = rbac.get_role_by_name(realm.id(), "realm.admin");
+    let user = identity
+        .create_user(
+            realm.id(),
+            &CreateUserRequest {
+                email: "admin@acme.example".into(),
+                display_name: "Admin".into(),
+                ..Default::default()
+            },
+        )
+        .expect("user");
+    rbac.assign_role(
+        realm.id(),
+        &AssignRoleRequest {
+            subject: Subject::User(user.id().clone()),
+            role_id: admin.expect("read").expect("realm.admin").id,
+            scope: Scope::Realm,
+            assigned_by: None,
+        },
+    )
+    .expect("grant realm.admin");
+    let session = identity
+        .create_session(realm.id(), user.id(), &SessionContext::default())
+        .expect("session");
+    let tokens = identity
+        .issue_tokens(realm.id(), user.id(), session.id())
+        .expect("tokens");
+    RoleByHand {
+        realm: realm.id().as_uuid().to_string(),
+        role: role.id.as_uuid().to_string(),
+        token: tokens.access_token().to_string(),
+    }
+}
+
+fn seed_operator(data_dir: &Path) {
+    let (identity, rbac) = open_seed(data_dir);
     let sys = RealmId::new(uuid::Uuid::nil());
     rbac.seed_realm(&sys).expect("seed system realm roles");
     let role = rbac
@@ -1473,4 +1548,149 @@ async fn a_node_that_refuses_the_applied_file_is_not_ready_until_it_can_load_it(
     f.await_all(nodes, (200, "\"ready\"")).await;
     f.await_realms(&nodes[follower], &token, &["acme", "late"])
         .await;
+}
+
+impl FourNodes {
+    async fn not_applied(&self, node: &NodeSpec, token: &str) -> String {
+        let url = node_url(node, "/admin/cluster/status");
+        let (_, body) = admin_json(&self.client, reqwest::Method::GET, &url, token, None).await;
+        body["config_not_applied"].to_string()
+    }
+
+    async fn await_applied(&self, nodes: &[NodeSpec], token: &str) {
+        self.await_all(nodes, (200, "\"ready\"")).await;
+        for node in nodes {
+            poll::eventually(Duration::from_secs(90), async || {
+                match self.not_applied(node, token).await {
+                    parts if parts == "[]" => Ok(()),
+                    parts => Err(Diagnosis(move || format!("{parts}\n{}", self.logs()))),
+                }
+            })
+            .await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_that_failed_is_named_on_every_node_and_tried_again_until_it_works() {
+    let f = FourNodes::new();
+    let by_hand = seed_role_by_hand(&f.seed);
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n  late: {}\n");
+    }
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_applied(nodes, &token).await;
+    let leader = f.leader(nodes, &token).await;
+    for config in &configs {
+        declare(
+            config,
+            "  acme:\n    permissions: [{ name: till.open, display_name: Open }]\n    roles: \
+             [{ name: clerk, permissions: [till.open] }]\n",
+        );
+    }
+    let reload = hearth()
+        .args(["config", "reload", "--config"])
+        .arg(&configs[leader])
+        .output()
+        .expect("run hearth config reload");
+
+    let said = String::from_utf8_lossy(&reload.stderr).into_owned();
+    assert_eq!(reload.status.code(), Some(1), "{said}");
+    assert!(said.contains("realm 'acme', roles.clerk"), "{said}");
+    f.await_all(nodes, (200, "\"config\":\"not_applied\""))
+        .await;
+    for node in nodes {
+        let parts = f.not_applied(node, &token).await;
+        assert!(parts.contains("realm 'acme', roles.clerk"), "{parts}");
+        let (_, public) = readyz_of(&f.client, node.port).await.expect("readyz");
+        assert!(!public.contains("acme"), "{public}");
+    }
+    let realms = f.realms(&nodes[leader], &token).await;
+    assert_eq!(realms[0], ("acme".into(), "REALM_STATUS_ACTIVE".into()));
+    assert_eq!(realms[1], ("late".into(), "REALM_STATUS_SUSPENDED".into()));
+
+    drop(servers.remove(leader));
+    let (_back, _) = spawn_node(f.path(), &nodes[leader], &configs[leader]);
+    f.await_all(nodes, (200, "\"config\":\"not_applied\""))
+        .await;
+
+    let node = &nodes[f.leader(nodes, &token).await];
+    let deleted = f
+        .client
+        .delete(node_url(node, &format!("/admin/roles/{}", by_hand.role)))
+        .bearer_auth(&by_hand.token)
+        .header("X-Realm-ID", &by_hand.realm)
+        .send()
+        .await
+        .expect("delete the role made by hand");
+    assert!(deleted.status().is_success(), "{deleted:?}");
+    f.await_applied(nodes, &token).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_the_leader_applies_without_a_majority_is_applied_completely_later() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+    let (servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_applied(nodes, &token).await;
+    let leader = f.leader(nodes, &token).await;
+    let apps = (0..20)
+        .map(|i| format!("      app{i}: {{ name: App, redirect_uris: [\"https://a.test/{i}\"] }}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for config in &configs {
+        declare(
+            config,
+            &format!("  acme:\n    applications:\n{apps}\n  late:\n    applications:\n{apps}\n"),
+        );
+    }
+    let signal = |name: &str| {
+        for (_, server) in servers.iter().enumerate().filter(|(i, _)| *i != leader) {
+            let sent = Command::new("kill")
+                .args([name, &server.0.id().to_string()])
+                .status()
+                .expect("run kill");
+            assert!(sent.success());
+        }
+    };
+
+    signal("-STOP");
+    let reload = hearth()
+        .args(["config", "reload", "--config"])
+        .arg(&configs[leader])
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run hearth config reload");
+    f.await_all(&nodes[leader..=leader], (503, "not_ready"))
+        .await;
+    signal("-CONT");
+    let reload = reload.wait_with_output().expect("the answer");
+    for (_, server) in servers.iter().enumerate().filter(|(i, _)| *i != leader) {
+        ask_for_a_reload(server);
+    }
+
+    let said = String::from_utf8_lossy(&reload.stderr).into_owned();
+    assert!(
+        reload.status.success() || said.contains("hearth.yaml could not be applied"),
+        "{said}"
+    );
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    for node in nodes {
+        f.await_realms(node, &token, &["acme", "late"]).await;
+    }
+    f.await_applied(nodes, &token).await;
 }

@@ -5,11 +5,19 @@ use std::sync::Arc;
 
 use tracing::{error, info, warn};
 
+use hearth::config::reconcile::{
+    failed_parts, reconcile_realms, AppReconcileAction, Applied, ConfigStatus, ReloadAnswer,
+};
 use hearth::config::{Config, RestartSettings, ValidationIssue};
 use hearth::identity::IdentityEngine;
 use hearth::rbac::RbacEngine;
 
-use crate::cli::serve::ClusterFile;
+use crate::cli::serve::{not_applied, ClusterFile};
+
+#[cfg(unix)]
+const RELOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+#[cfg(unix)]
+const RELOAD_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 pub(crate) fn effective_config_path(config_path: Option<&std::path::Path>) -> Option<PathBuf> {
     if let Some(path) = config_path {
@@ -60,26 +68,54 @@ pub(crate) struct Reloader {
     pub(crate) dev: bool,
     pub(crate) running: RestartSettings,
     pub(crate) cluster: Option<ClusterFile>,
+    pub(crate) status: Arc<ConfigStatus>,
+    pub(crate) answer_file: PathBuf,
 }
 
 impl Reloader {
     pub(crate) fn run(&self) {
-        let path = self.config_path.as_deref();
-        match &self.cluster {
-            None if !self.apply() => return,
-            None => {}
-            Some(_) if self.checked().is_none() => return,
-            Some(file) => file.reload(|| self.apply()),
+        let started_us = ReloadAnswer::now_us();
+        let result = self.reload();
+        match &result {
+            Ok(message) => info!("{message}"),
+            Err(message) => error!("{message}"),
         }
-        let settings = path.map_or_else(Vec::new, |path| {
+        let answer = ReloadAnswer {
+            started_us,
+            applied: result.is_ok(),
+            message: result.unwrap_or_else(|e| e),
+        };
+        if let Err(e) = answer.write(&self.answer_file) {
+            warn!(error = %e, "`hearth config reload` gets no answer");
+        }
+        self.status.answer(answer);
+    }
+
+    fn reload(&self) -> Result<String, String> {
+        let config = self.checked()?;
+        let mut result = if let Some(file) = &self.cluster {
+            file.reload(|| self.apply())
+        } else {
+            let applied = self.apply_config(&config);
+            self.status
+                .set(applied.as_ref().err().map_or(&[], Vec::as_slice));
+            applied
+                .map(|()| "hearth.yaml is applied".to_string())
+                .map_err(|parts| not_applied(&parts))
+        };
+        let settings = self.config_path.as_deref().map_or_else(Vec::new, |path| {
             RestartSettings::read(path).changed_since(&self.running)
         });
         if !settings.is_empty() {
-            warn!(
-                settings = settings.join(", "),
-                "these changed settings of hearth.yaml are NOT in force; restart Hearth to apply them"
+            let (Ok(message) | Err(message)) = &mut result;
+            let _ = write!(
+                message,
+                ". These changed settings of hearth.yaml are NOT in force; restart Hearth to \
+                 apply them: {}",
+                settings.join(", ")
             );
         }
+        result
     }
 
     pub(crate) fn follow_cluster(&self) {
@@ -88,85 +124,43 @@ impl Reloader {
         }
     }
 
-    fn apply(&self) -> bool {
-        let path = self.config_path.as_deref();
-        let (engine, rbac) = (self.engine.as_ref(), self.rbac.as_ref());
-        run_config_reconciliation(engine, rbac, path, self.dev)
+    fn apply(&self) -> Applied {
+        self.apply_config(&self.checked().map_err(|e| vec![e])?)
     }
 
-    fn checked(&self) -> Option<Config> {
+    fn checked(&self) -> Result<Config, String> {
         load_config(self.dev, self.config_path.as_deref())
-            .map_err(
-                |e| error!(error = %e, "hearth.yaml was not loaded; the earlier settings stay"),
-            )
-            .ok()
+            .map_err(|e| format!("hearth.yaml was not loaded; the earlier settings stay: {e}"))
     }
 
     fn adopt(&self) -> bool {
-        self.checked().is_some()
-    }
-}
-
-fn run_config_reconciliation(
-    engine: &dyn IdentityEngine,
-    rbac: &dyn RbacEngine,
-    config_path: Option<&std::path::Path>,
-    dev: bool,
-) -> bool {
-    let config = match load_config(dev, config_path) {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            error!(error = %e, "config reload failed: could not parse config file");
-            return false;
-        }
-    };
-
-    match hearth::config::reconcile::reconcile_realms(engine, rbac, &config) {
-        Ok(report) => {
-            let app_created = report
-                .applications
-                .iter()
-                .filter(|e| e.action == hearth::config::reconcile::AppReconcileAction::Created)
-                .count();
-            let app_updated = report
-                .applications
-                .iter()
-                .filter(|e| e.action == hearth::config::reconcile::AppReconcileAction::Updated)
-                .count();
-            let app_archived = report
-                .applications
-                .iter()
-                .filter(|e| e.action == hearth::config::reconcile::AppReconcileAction::Archived)
-                .count();
-            let app_refused = report
-                .applications
-                .iter()
-                .filter(|e| {
-                    matches!(
-                        e.action,
-                        hearth::config::reconcile::AppReconcileAction::Refused { .. }
-                    )
-                })
-                .count();
-            info!(
-                realms_created = report.created.len(),
-                realms_updated = report.updated.len(),
-                realms_archived = report.archived.len(),
-                realms_unarchived = report.unarchived.len(),
-                apps_created = app_created,
-                apps_updated = app_updated,
-                apps_archived = app_archived,
-                apps_refused = app_refused,
-                "configuration reconciliation complete"
-            );
-        }
-        Err(e) => {
-            error!(error = %e, "configuration reconciliation failed");
-            return false;
-        }
+        self.checked().inspect_err(|e| error!("{e}")).is_ok()
     }
 
-    true
+    fn apply_config(&self, config: &Config) -> Applied {
+        let report = reconcile_realms(self.engine.as_ref(), self.rbac.as_ref(), config)
+            .map_err(failed_parts)?;
+        let apps = |wanted: fn(&AppReconcileAction) -> bool| {
+            let apps = report.applications.iter();
+            apps.filter(|app| wanted(&app.action)).count()
+        };
+        info!(
+            realms_created = report.created.len(),
+            realms_updated = report.updated.len(),
+            realms_archived = report.archived.len(),
+            realms_unarchived = report.unarchived.len(),
+            apps_created = apps(|a| *a == AppReconcileAction::Created),
+            apps_updated = apps(|a| *a == AppReconcileAction::Updated),
+            apps_archived = apps(|a| *a == AppReconcileAction::Archived),
+            apps_refused = apps(|a| matches!(a, AppReconcileAction::Refused { .. })),
+            "configuration reconciliation complete"
+        );
+        if report.left_out.is_empty() {
+            Ok(())
+        } else {
+            Err(report.left_out)
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -211,14 +205,39 @@ pub(crate) fn run_config_reload(
         )
         .into());
     }
+    let asked_us = ReloadAnswer::now_us();
     rustix::process::kill_process(pid, rustix::process::Signal::HUP)
         .map_err(|e| format!("could not send SIGHUP to process {pid}: {e}"))?;
     writeln!(
         std::io::stdout().lock(),
-        "Asked Hearth (process {pid}) to reload. Its log says whether the new configuration \
-         was applied."
+        "Asked Hearth (process {pid}) to reload."
     )?;
+    let answer = reload_answer(&pid_path, asked_us)?;
+    if !answer.applied {
+        return Err(answer.message.into());
+    }
+    writeln!(std::io::stdout().lock(), "{}", answer.message)?;
     Ok(())
+}
+
+#[cfg(unix)]
+fn reload_answer(pid_path: &std::path::Path, asked_us: i64) -> Result<ReloadAnswer, String> {
+    let path = pid_path.with_file_name(ReloadAnswer::FILE);
+    let deadline = std::time::Instant::now() + RELOAD_WAIT;
+    while std::time::Instant::now() < deadline {
+        let answer = ReloadAnswer::read(&path);
+        if let Some(answer) = answer.filter(|a| a.started_us >= asked_us) {
+            return Ok(answer);
+        }
+        if !server_holds_data_dir(pid_path)? {
+            return Err("the server stopped before it answered: its log says why".to_string());
+        }
+        std::thread::sleep(RELOAD_POLL);
+    }
+    Err(format!(
+        "no answer from the server within {} seconds: its log says whether hearth.yaml was applied",
+        RELOAD_WAIT.as_secs()
+    ))
 }
 
 #[cfg(not(unix))]

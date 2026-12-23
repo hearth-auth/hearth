@@ -10,8 +10,8 @@ use crate::config::{
 use crate::core::{ClientId, RealmId, Timestamp};
 use crate::identity::error::IdentityError;
 use crate::identity::keys::{
-    config_applied_files_key, config_migration_history_key, config_migration_history_scan_prefix,
-    config_orphan_key, config_orphan_scan_prefix, config_snapshot_key, prefix_end,
+    config_migration_history_key, config_migration_history_scan_prefix, config_orphan_key,
+    config_orphan_scan_prefix, config_snapshot_key, prefix_end,
 };
 use crate::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, DemoSeedSpec, EmbeddedIdentityEngine,
@@ -24,12 +24,14 @@ use crate::storage::{existing_or_created, StorageEngine, StorageError};
 mod applications;
 mod failures;
 mod federation;
+mod outcome;
 mod rbac;
 
 use applications::DesiredApp;
 use failures::Failures;
 pub use federation::cap_federation_leeway;
 use federation::{check_provider, reconcile_federation_for_realm};
+pub use outcome::{failed_parts, Applied, AppliedFiles, ConfigStatus, ReloadAnswer};
 use rbac::reconcile_rbac_for_realm;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -133,6 +135,7 @@ pub struct ReconcileReport {
     pub archived: Vec<String>,
     pub unarchived: Vec<String>,
     pub wedged: Vec<String>,
+    pub left_out: Vec<String>,
     pub applications: Vec<AppReconcileEntry>,
 }
 
@@ -618,9 +621,14 @@ fn reconcile_declared_realms(
         desired.push((name, yaml_cfg, realm_config));
     }
 
+    archive_undeclared_realms(engine, &yaml_names, report, &mut failures)?;
+
     for (name, yaml_cfg, realm_config) in desired {
         let stored = store_declared_realm(engine, rbac, name, realm_config, report);
         let Some(Some(realm_id)) = failures.keep(name, "settings", stored) else {
+            report.left_out.push(format!(
+                "realm '{name}': it was deleted, or its deletion is not finished"
+            ));
             continue;
         };
         let roles_left = reconcile_rbac_for_realm(rbac, &realm_id, name, yaml_cfg, &mut failures);
@@ -641,7 +649,6 @@ fn reconcile_declared_realms(
         reconcile_federation_for_realm(engine, &realm_id, name, fed, &mut failures);
     }
 
-    archive_undeclared_realms(engine, &yaml_names, report, &mut failures)?;
     failures.into_result()
 }
 
@@ -780,29 +787,6 @@ pub fn save_snapshot(
             reason: format!("config snapshot serialisation: {e}"),
         })?;
     storage.put_batch(&sys, &[(key, bytes)])
-}
-
-const APPLIED_FILES_KEPT: usize = 100;
-
-pub fn load_applied_files(storage: &dyn StorageEngine) -> Result<Vec<String>, StorageError> {
-    let sys = crate::identity::keys::system_realm_id();
-    let stored = storage.get(&sys, &config_applied_files_key())?;
-    let text = stored.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-    Ok(text
-        .iter()
-        .flat_map(|t| t.lines())
-        .map(str::to_string)
-        .collect())
-}
-
-pub fn save_applied_file(storage: &dyn StorageEngine, digest: &str) -> Result<(), StorageError> {
-    let sys = crate::identity::keys::system_realm_id();
-    let mut files = load_applied_files(storage)?;
-    files.retain(|known| known != digest);
-    files.push(digest.to_string());
-    let kept = files.len().saturating_sub(APPLIED_FILES_KEPT);
-    let bytes = files[kept..].join("\n").into_bytes();
-    storage.put_batch(&sys, &[(config_applied_files_key(), bytes)])
 }
 
 pub fn apply_diff(

@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tracing::{error, info, warn};
 
 use hearth::cluster::{ClusterEngine, CONFIG_DIFFERS_WAY_OUT};
-use hearth::config::reconcile::{load_applied_files, save_applied_file};
+use hearth::config::reconcile::{Applied, AppliedFiles, ConfigStatus};
 use hearth::config::{shared_digest, Config};
-use hearth::storage::StorageEngine;
+use hearth::storage::{StorageEngine, StorageError};
 
 use super::storage::NodeStorage;
 use crate::cli::config_cmd::effective_config_path;
@@ -15,18 +15,27 @@ use crate::cli::config_cmd::effective_config_path;
 const START_WAIT: Duration = Duration::from_secs(10);
 const START_POLL: Duration = Duration::from_millis(250);
 
+const RETRY_FIRST: Duration = Duration::from_secs(2);
+const RETRY_LAST: Duration = Duration::from_secs(60);
+const UNFINISHED: &str = "the server that applied the file stopped before it was done";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Turn {
     Apply,
     Applied,
+    Retry,
     Wait,
     Outdated,
 }
 
-fn turn(applied: &[String], loaded: &str, leads: bool) -> Turn {
-    if applied.last().is_some_and(|last| last == loaded) {
-        Turn::Applied
-    } else if applied.iter().any(|known| known == loaded) {
+fn turn(applied: &AppliedFiles, loaded: &str, leads: bool) -> Turn {
+    if applied.is_last(loaded) {
+        if applied.not_applied.is_empty() {
+            Turn::Applied
+        } else {
+            Turn::Retry
+        }
+    } else if applied.files.iter().any(|known| known == loaded) {
         Turn::Outdated
     } else if leads {
         Turn::Apply
@@ -38,6 +47,7 @@ fn turn(applied: &[String], loaded: &str, leads: bool) -> Turn {
 pub(crate) struct ClusterFile {
     cluster: Arc<ClusterEngine>,
     storage: Arc<dyn StorageEngine>,
+    status: Arc<ConfigStatus>,
     path: PathBuf,
     files: Mutex<Files>,
 }
@@ -46,6 +56,22 @@ struct Files {
     loaded: String,
     refused: String,
     not_reloaded: String,
+    retry: Option<Retry>,
+}
+
+struct Retry {
+    at: Instant,
+    pause: Duration,
+}
+
+impl Retry {
+    fn after(earlier: Option<&Self>) -> Self {
+        let pause = earlier.map_or(RETRY_FIRST, |r| (r.pause * 2).min(RETRY_LAST));
+        Self {
+            at: Instant::now() + pause,
+            pause,
+        }
+    }
 }
 
 impl ClusterFile {
@@ -60,10 +86,12 @@ impl ClusterFile {
         Ok(Some(Self {
             cluster: Arc::clone(&node.cluster),
             storage: Arc::clone(&node.storage),
+            status: Arc::clone(&node.config_status),
             files: Mutex::new(Files {
                 loaded: shared_digest(&path)?,
                 refused: String::new(),
                 not_reloaded: String::new(),
+                retry: None,
             }),
             path,
         }))
@@ -71,7 +99,7 @@ impl ClusterFile {
 
     fn turn(&self, loaded: &str) -> Option<Turn> {
         let leads = self.leads();
-        let applied = load_applied_files(self.storage.as_ref()).ok()?;
+        let applied = AppliedFiles::load(self.storage.as_ref()).ok()?;
         Some(turn(&applied, loaded, leads))
     }
 
@@ -88,51 +116,101 @@ impl ClusterFile {
         }
     }
 
-    pub(super) fn applied_at_start(&self) {
-        self.record(&self.lock().loaded);
+    pub(super) fn apply_at_start(&self, apply: impl FnOnce() -> Applied) -> Applied {
+        self.apply(&mut self.lock(), apply)
     }
 
-    pub(crate) fn reload(&self, apply: impl FnOnce() -> bool) {
+    pub(crate) fn reload(&self, apply: impl FnOnce() -> Applied) -> Result<String, String> {
         let mut files = self.lock();
-        match shared_digest(&self.path) {
-            Ok(digest) => files.loaded = digest,
-            Err(e) => {
-                error!(error = %e, "could not read hearth.yaml");
-                return;
-            }
-        }
+        files.loaded = shared_digest(&self.path)
+            .map_err(|e| format!("hearth.yaml could not be read again: {e}"))?;
         if self.leads() {
-            self.apply(&files.loaded, apply);
+            let applied = self.apply(&mut files, apply);
+            self.report(&files.loaded);
+            return applied
+                .map(|()| {
+                    "hearth.yaml is applied. This node leads the cluster: a node that does not \
+                     have this file yet is not ready until it has it"
+                        .to_string()
+                })
+                .map_err(|parts| not_applied(&parts));
         }
         self.report(&files.loaded);
-    }
-
-    fn apply(&self, loaded: &str, apply: impl FnOnce() -> bool) {
-        if apply() || self.leads() {
-            self.record(loaded);
+        match self.turn(&files.loaded) {
+            Some(Turn::Applied) => Ok("the cluster has applied this hearth.yaml".to_string()),
+            Some(Turn::Retry) => Err(not_applied(&self.status.not_applied())),
+            Some(_) => Ok(format!(
+                "this node has read hearth.yaml, but the cluster has not applied this file, and \
+                 this node does not lead: {CONFIG_DIFFERS_WAY_OUT}"
+            )),
+            None => Err("the store does not say which hearth.yaml is applied".to_string()),
         }
     }
 
-    pub(crate) fn follow(&self, apply: impl FnOnce() -> bool, adopt: impl FnOnce() -> bool) {
+    fn apply(&self, files: &mut Files, apply: impl FnOnce() -> Applied) -> Applied {
+        let applied = self
+            .begin(&files.loaded)
+            .and_then(|()| self.end(&files.loaded, apply()));
+        files.retry = applied.is_err().then(|| Retry::after(files.retry.as_ref()));
+        applied
+    }
+
+    fn begin(&self, loaded: &str) -> Applied {
+        let mut applied = AppliedFiles::load(self.storage.as_ref()).map_err(|e| not_stored(&e))?;
+        if turn(&applied, loaded, true) == Turn::Retry {
+            return Ok(());
+        }
+        applied.put_last(loaded);
+        applied.not_applied = vec![UNFINISHED.to_string()];
+        applied
+            .save(self.storage.as_ref())
+            .map_err(|e| not_stored(&e))
+    }
+
+    fn end(&self, loaded: &str, result: Applied) -> Applied {
+        let mut applied = AppliedFiles::load(self.storage.as_ref()).map_err(|e| not_stored(&e))?;
+        if !applied.is_last(loaded) {
+            return Err(vec![
+                "another node applied another hearth.yaml at the same time".to_string(),
+            ]);
+        }
+        let parts = result.as_ref().err().cloned().unwrap_or_default();
+        if applied.not_applied != parts {
+            applied.not_applied = parts;
+            applied
+                .save(self.storage.as_ref())
+                .map_err(|e| not_stored(&e))?;
+        }
+        if result.is_ok() {
+            info!("the cluster applied hearth.yaml of this node");
+        }
+        result
+    }
+
+    pub(crate) fn follow(&self, apply: impl FnOnce() -> Applied, adopt: impl FnOnce() -> bool) {
         let mut files = self.lock();
         match self.turn(&files.loaded) {
             None => return,
-            Some(Turn::Apply) => {
+            Some(Turn::Apply | Turn::Retry) if self.leads() => {
                 let on_disk = shared_digest(&self.path).unwrap_or_default();
                 if on_disk == files.loaded {
-                    self.apply(&files.loaded, apply);
+                    if files.retry.as_ref().is_none_or(|r| Instant::now() >= r.at) {
+                        let _ = self.apply(&mut files, apply);
+                    }
                 } else if on_disk != files.not_reloaded {
                     warn!(
-                        "hearth.yaml changed on the disk after this node read it, so this new \
+                        "hearth.yaml changed on the disk after this node read it, so this \
                          leader applies nothing: run `hearth config reload` here"
                     );
                     files.not_reloaded = on_disk;
                 }
             }
-            Some(Turn::Applied) => {}
+            Some(Turn::Applied | Turn::Apply | Turn::Retry) => files.retry = None,
             Some(Turn::Wait | Turn::Outdated) => {
+                files.retry = None;
                 let on_disk = shared_digest(&self.path).unwrap_or_default();
-                if on_disk != files.refused && self.turn(&on_disk) == Some(Turn::Applied) {
+                let current = [Some(Turn::Applied), Some(Turn::Retry)];
+                if on_disk != files.refused && current.contains(&self.turn(&on_disk)) {
                     if adopt() {
                         files.loaded = on_disk;
                     } else {
@@ -152,18 +230,18 @@ impl ClusterFile {
             )
     }
 
-    fn record(&self, loaded: &str) {
-        match save_applied_file(self.storage.as_ref(), loaded) {
-            Ok(()) => info!("the cluster applied hearth.yaml of this node"),
-            Err(e) => error!(error = %e, "could not store that the cluster applied hearth.yaml"),
-        }
-    }
-
     fn report(&self, loaded: &str) {
-        let Some(turn) = self.turn(loaded) else {
+        let Ok(applied) = AppliedFiles::load(self.storage.as_ref()) else {
             return;
         };
-        let differs = turn != Turn::Applied;
+        if self.status.set(&applied.not_applied) {
+            if applied.not_applied.is_empty() {
+                info!("the cluster has applied its hearth.yaml completely");
+            } else {
+                error!("{}", not_applied(&applied.not_applied));
+            }
+        }
+        let differs = !applied.is_last(loaded);
         if self.cluster.set_config_differs(differs) == differs {
             return;
         }
@@ -182,13 +260,26 @@ impl ClusterFile {
     }
 }
 
+pub(crate) fn not_applied(parts: &[String]) -> String {
+    format!("hearth.yaml could not be applied: {}", parts.join("; "))
+}
+
+fn not_stored(e: &StorageError) -> Vec<String> {
+    vec![format!(
+        "the store does not take which file is applied: {e}"
+    )]
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{turn, Turn};
+    use super::{turn, AppliedFiles, Retry, Turn, RETRY_LAST};
 
     #[test]
     fn only_a_leader_applies_and_only_a_file_that_the_cluster_never_applied() {
-        let applied = ["one", "two"].map(str::to_string);
+        let mut applied = AppliedFiles::default();
+        assert_eq!(turn(&applied, "one", true), Turn::Apply);
+        applied.put_last("one");
+        applied.put_last("two");
         for (loaded, leads, expected) in [
             ("two", true, Turn::Applied),
             ("two", false, Turn::Applied),
@@ -199,6 +290,27 @@ mod tests {
         ] {
             assert_eq!(turn(&applied, loaded, leads), expected, "{loaded} {leads}");
         }
-        assert_eq!(turn(&[], "one", true), Turn::Apply);
+    }
+
+    #[test]
+    fn a_file_with_a_part_that_failed_is_tried_again_and_no_earlier_file_comes_back() {
+        let mut applied = AppliedFiles::default();
+        applied.put_last("one");
+        applied.put_last("two");
+        applied.not_applied = vec!["realm 'acme', roles.clerk: taken".to_string()];
+        assert_eq!(turn(&applied, "two", true), Turn::Retry);
+        assert_eq!(turn(&applied, "two", false), Turn::Retry);
+        assert_eq!(turn(&applied, "one", true), Turn::Outdated);
+    }
+
+    #[test]
+    fn the_pause_between_two_tries_grows_to_a_minute() {
+        let mut last = Retry::after(None);
+        let mut pauses = vec![last.pause.as_secs()];
+        for _ in 0..6 {
+            last = Retry::after(Some(&last));
+            pauses.push(last.pause.as_secs());
+        }
+        assert_eq!(pauses, [2, 4, 8, 16, 32, 60, RETRY_LAST.as_secs()]);
     }
 }

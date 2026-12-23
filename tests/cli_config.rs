@@ -547,8 +547,6 @@ fn reload_in(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
 #[cfg(unix)]
 #[test]
 fn reload_finds_the_server_through_the_configured_data_dir() {
-    use std::os::unix::process::ExitStatusExt;
-
     let dir = tempfile::tempdir().expect("tempdir");
     let store = dir.path().join("store");
     std::fs::create_dir(&store).expect("store");
@@ -560,7 +558,20 @@ fn reload_finds_the_server_through_the_configured_data_dir() {
     let message = String::from_utf8_lossy(&missing.stderr);
     assert!(message.contains("store/hearth.pid"), "{message}");
 
-    let mut server = Command::new("sleep").arg("60").spawn().expect("stand-in");
+    let answers = "trap 'cp answer store/hearth.reload; exit 0' HUP; while :; do sleep 0.1; done";
+    let mut server = Command::new("sh")
+        .args(["-c", answers])
+        .current_dir(dir.path())
+        .spawn()
+        .expect("stand-in");
+    let answer = |started_us: i64, applied: bool, message: &str| {
+        serde_json::json!({ "started_us": started_us, "applied": applied, "message": message })
+            .to_string()
+    };
+    let earlier = answer(1, true, "an earlier answer");
+    std::fs::write(store.join("hearth.reload"), earlier).expect("an earlier answer");
+    let failed = answer(i64::MAX, false, "realm 'acme', roles.clerk: taken");
+    std::fs::write(dir.path().join("answer"), failed).expect("the answer to this reload");
     std::fs::write(store.join("hearth.pid"), server.id().to_string()).expect("pid file");
     let lock = std::fs::File::create(store.join("LOCK")).expect("lock file");
 
@@ -582,10 +593,12 @@ fn reload_finds_the_server_through_the_configured_data_dir() {
 
     fs2::FileExt::lock_exclusive(&lock).expect("hold the lock as a server does");
     let sent = reload_in(dir.path(), &["--config", "custom.yaml"]);
-    assert_eq!(sent.status.code(), Some(0), "{sent:?}");
+    assert_eq!(sent.status.code(), Some(1), "{sent:?}");
     let message = String::from_utf8_lossy(&sent.stdout);
     assert!(message.contains("to reload"), "{message}");
-    assert_eq!(server.wait().expect("signalled").signal(), Some(1));
+    let message = String::from_utf8_lossy(&sent.stderr);
+    assert!(message.contains("roles.clerk: taken"), "{message}");
+    assert!(server.wait().expect("signalled").success());
 }
 
 #[cfg(unix)]

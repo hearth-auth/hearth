@@ -107,6 +107,33 @@ The editor (**Settings → Config Editor**) opens a copy of `hearth.yaml`. You c
 - The check uses the server's environment variables, but its answer never holds their values. When a value from the environment is not valid, the answer names the key only. Run `hearth config validate` on the server for the details.
 - If the edited file does not declare a realm that exists, the check names it. Hearth archives such a realm when you apply the file, and its users are signed out.
 
+## Applying a Changed File
+
+`hearth config reload` checks the file, asks the running server to load it, waits up to one minute for
+the result and prints it. It exits with `1` if the server did not load the file or could not apply a
+part of it. `SIGHUP` does the same without an answer. The answer also names the changed settings that
+need a restart.
+
+A file that `hearth config validate` refuses changes nothing: a start stops, and a reload keeps the
+earlier settings.
+
+### When a part of the file cannot be applied
+
+The check does not see the stored data, so a file that passes it can still meet something in the store,
+for example a role with the same name that was made by hand. One rule holds for a start, for a reload and
+for the leader of a cluster: Hearth applies every part that it can, goes on with what is stored for the
+rest, and says so until everything is applied:
+
+- the log names each realm and part, and so do `hearth config reload` and, in a cluster,
+  `config_not_applied` in `GET /admin/cluster/status`;
+- `/readyz` answers `200` with `"config": "not_applied"`, without names, because it has no login;
+- the metric `hearth_config_not_applied` is `1`.
+
+A part that is not applied keeps its earlier state, **also where the file wants less**. A role keeps
+its earlier permissions, and a realm, application or connector that the file no longer names stays
+active if it could not be switched off. Realms that left the file are switched off first. Fix the
+cause and reload; the leader of a cluster tries again by itself.
+
 ## Strict Key Validation
 
 All configuration structs reject **unknown keys** at startup. A misspelled or removed key in `hearth.yaml` is a hard parse error — Hearth will refuse to start rather than silently ignoring it.
@@ -396,6 +423,7 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | `hearth_storage_writes_in_flight` | gauge | — | Single-node storage writes in progress: running, or waiting for an `fsync`. Each one holds a thread (#596) |
 | `hearth_storage_write_permits` | gauge | — | Configured maximum single-node storage writes in progress (`storage.max_writes_in_flight`) |
 | `hearth_storage_writes_shed_total` | counter | — | Single-node storage writes refused (`503`/`Retry-After`) because `storage.max_writes_in_flight` writes were already in progress |
+| `hearth_config_not_applied` | gauge | — | `1` while a part of `hearth.yaml` could not be applied, else `0`. Alert on it: such a server is ready and serves |
 | `hearth_cluster_forwarded_writes_total` | counter | `outcome` | Cluster mode: writes this node forwarded to the Raft leader, by outcome — a fixed set: `committed`, `not_applied_locally`, `not_leader`, `unreachable`, `busy`, `rejected`, `outcome_unknown` (all present at 0). See the clustering guide (H-3) |
 
 ### `observability`
@@ -1691,7 +1719,7 @@ Declarative role, permission, group, and scope setup for the realm's RBAC model.
 | `permissions[].description` | string | — | Optional longer explanation. |
 | `permissions[].category` | string | — | Optional tag for admin UI grouping. |
 | `roles` | array of role | `[]` | Role definitions. |
-| `roles[].name` | string | *required* | Role identifier, unique per realm: letters, digits, `.`, `_` and `-`, ≤128 chars. The name of a built-in role is refused; use that role as a parent instead. If a role with this name was made by hand, the file takes it over only when both grant the same permissions, parents included, and have the same `scope_kind`. Otherwise the start or reload names the role as a failure: declare it as it is, or leave it out of the file until you have renamed or deleted it. Roles of the file that have it as a parent, and new seed users that get it, wait and are named too. |
+| `roles[].name` | string | *required* | Role identifier, unique per realm: letters, digits, `.`, `_` and `-`, ≤128 chars. The name of a built-in role is refused; use that role as a parent instead. If a role with this name was made by hand, the file takes it over only when both grant the same permissions, parents included, and have the same `scope_kind`. Otherwise the role is [not applied](#when-a-part-of-the-file-cannot-be-applied), and the log names it: declare it as it is, or leave it out of the file until you have renamed or deleted it. Roles of the file that have it as a parent, and new seed users that get it, wait and are named too. |
 | `roles[].scope_kind` | `realm` \| `organization` \| `any` | `realm` | Controls where this role may be assigned. Realm-kind roles cannot be assigned at org scope and vice versa; `any` accepts either. |
 | `roles[].permissions` | array of strings | `[]` | Permission names granted by this role. All must be declared in the realm's `permissions` list. |
 | `roles[].parents` | array of strings | `[]` | Parent role names: roles of this file, in any order, or built-in roles. An unknown name is refused. Resolution unions parent permissions (composition depth capped at 10, cycle-detected). |

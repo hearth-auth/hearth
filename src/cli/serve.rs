@@ -6,6 +6,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
+use hearth::config::reconcile::ReloadAnswer;
 use hearth::config::RestartSettings;
 use hearth::protocol::{http, web};
 
@@ -33,7 +34,7 @@ use crate::cli::tls::build_tls_acceptor;
 use crate::cli::tls::run_serve_tls;
 use crate::report_startup_fatal;
 
-pub(crate) use cluster_file::ClusterFile;
+pub(crate) use cluster_file::{not_applied, ClusterFile};
 
 const CLUSTER_FILE_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -170,7 +171,7 @@ pub(crate) async fn run_serve(
     let drain_secs = config.operational.shutdown_timeout_secs;
     spawn_shutdown_listener(shutdown_signal_tx, drain_secs);
 
-    let reloader = reloader_for(&engines, &protocol, dev, cluster_file);
+    let reloader = reloader_for(&engines, &protocol, &onboarding, dev, cluster_file);
     let mut drain_incomplete =
         serve_until_shutdown(&config, protocol, reloader, tls, &shutdown_signal_rx).await?;
 
@@ -197,6 +198,7 @@ pub(crate) async fn run_serve(
 fn reloader_for(
     engines: &identity::Engines<'_>,
     protocol: &router::Protocol,
+    onboarding: &setup::Onboarding,
     dev: bool,
     cluster: Option<ClusterFile>,
 ) -> Arc<Reloader> {
@@ -211,6 +213,8 @@ fn reloader_for(
         config_path: path,
         dev,
         cluster,
+        status: Arc::clone(&protocol.config_status),
+        answer_file: onboarding.data_dir.join(ReloadAnswer::FILE),
     })
 }
 

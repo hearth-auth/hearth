@@ -4,6 +4,7 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 
 use hearth::cluster::{ClusterEngine, ClusterStorageAdapter, StartUpReads};
+use hearth::config::reconcile::ConfigStatus;
 use hearth::config::{ClusterConfig, Config, StorageSection};
 use hearth::core::{Clock, SystemClock};
 use hearth::storage::{CompactionConfig, EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -22,6 +23,7 @@ pub(super) struct NodeStorage {
     pub(super) raft_server: Option<JoinHandle<()>>,
     pub(super) start_up_reads: StartUpReads,
     pub(super) storage: Arc<dyn StorageEngine>,
+    pub(super) config_status: Arc<ConfigStatus>,
 }
 
 pub(super) async fn open_storage(
@@ -112,6 +114,7 @@ pub(super) async fn open_storage(
         raft_server,
         start_up_reads,
         storage,
+        config_status: Arc::default(),
     })
 }
 

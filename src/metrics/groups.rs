@@ -26,6 +26,7 @@ pub(super) struct AgentAndFlagMetrics {
     pub(super) agent_txn_token_total: CounterVec,
     pub(super) rate_limiters_disabled: GaugeVec,
     pub(super) wal_write_fenced: GaugeVec,
+    pub(super) config_not_applied: IntGauge,
 }
 
 pub(super) struct StorageReadMetrics {
@@ -246,6 +247,14 @@ pub(super) fn agent_and_flag_metrics(registry: &Registry) -> AgentAndFlagMetrics
     registry
         .register(Box::new(wal_write_fenced.clone()))
         .expect("metric registration succeeds on a fresh registry");
+    let config_not_applied = IntGauge::new(
+        "hearth_config_not_applied",
+        "1 while a part of hearth.yaml could not be applied, else 0",
+    )
+    .expect("metric descriptor is valid");
+    registry
+        .register(Box::new(config_not_applied.clone()))
+        .expect("metric registration succeeds on a fresh registry");
 
     AgentAndFlagMetrics {
         agent_delegation_total,
@@ -255,6 +264,7 @@ pub(super) fn agent_and_flag_metrics(registry: &Registry) -> AgentAndFlagMetrics
         agent_txn_token_total,
         rate_limiters_disabled,
         wal_write_fenced,
+        config_not_applied,
     }
 }
 
