@@ -143,7 +143,7 @@ impl StorageEngine for HookedStorage {
         puts: &[(Vec<u8>, Vec<u8>)],
         deletes: &[Vec<u8>],
     ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
-        for (key, _) in puts {
+        for key in puts.iter().map(|(key, _)| key).chain(deletes) {
             self.run_hook(Moment::BeforeWrite, key);
         }
         let written = self

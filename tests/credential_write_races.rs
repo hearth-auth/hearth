@@ -859,3 +859,43 @@ fn a_connector_change_also_removes_the_link_that_came_in_between() {
         assert_eq!(owner(&f, &idp, "sub-a"), None, "removed: {remove}");
     }
 }
+
+#[test]
+fn an_unlink_also_removes_the_link_that_came_in_between() {
+    let f = Fixture::new();
+    let idp = connector(&f).id;
+    link(&f, &idp, "sub-a").unwrap();
+    let same = idp.clone();
+    before_the_next_write(&f, "fed:ext:", move |engine, realm, user| {
+        engine.unlink_external_identity(realm, user, &same).unwrap();
+        engine
+            .link_external_identity(realm, user, &same, ISSUER, "sub-b")
+            .unwrap();
+    });
+
+    f.engine
+        .unlink_external_identity(&f.realm, &f.user, &idp)
+        .unwrap();
+
+    f.storage.assert_hook_ran();
+    assert_eq!(owner(&f, &idp, "sub-a"), None);
+    assert_eq!(owner(&f, &idp, "sub-b"), None, "a link that no list shows");
+}
+
+#[test]
+fn a_user_who_is_deleted_during_a_link_leaves_no_link() {
+    let f = Fixture::new();
+    let idp = connector(&f).id;
+    before_the_next_write(&f, "fed:ext:", |engine, realm, user| {
+        engine.delete_user(realm, user).unwrap();
+    });
+
+    let refused = link(&f, &idp, "sub-a");
+
+    f.storage.assert_hook_ran();
+    assert!(
+        matches!(refused, Err(IdentityError::UserNotFound)),
+        "{refused:?}"
+    );
+    assert_eq!(owner(&f, &idp, "sub-a"), None, "a link to nobody");
+}

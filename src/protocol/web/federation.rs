@@ -436,6 +436,9 @@ async fn provision_jit_user_and_login(
         Ok(u) => u,
         Err(e) => {
             tracing::warn!(error = %e, "JIT user create failed");
+            if matches!(e, IdentityError::DuplicateEmail) {
+                return login_error(realm_name, "federation_failed", Some(return_to));
+            }
             return handlers_common::server_error();
         }
     };

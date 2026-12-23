@@ -348,22 +348,18 @@ impl FederationEngine for EmbeddedIdentityEngine {
             if Self::parse_idp(&connector)?.issuer != issuer {
                 return Err(IdentityError::FederationInvalidState);
             }
-            let mut conditions = vec![Precondition::unchanged(connector_key.clone(), connector)];
+            let mut conditions = vec![
+                Precondition::unchanged(connector_key.clone(), connector),
+                self.user_still_exists(realm_id, user_id)?,
+            ];
             for (key, value) in &rows {
-                let expected = self.storage.get(realm_id, key).map_err(Self::storage_err)?;
-                if expected.as_ref().is_some_and(|held| held != value) {
+                let row = self.row_as_seen(realm_id, key.clone())?;
+                if row.expected.as_ref().is_some_and(|held| held != value) {
                     return Err(IdentityError::FederationAlreadyLinked);
                 }
-                conditions.push(Precondition {
-                    key: key.clone(),
-                    expected,
-                });
+                conditions.push(row);
             }
-            if self
-                .storage
-                .write_batch_if(realm_id, &conditions, &rows, &[])
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(realm_id, &conditions, &rows, &[])? {
                 break;
             }
         }
@@ -396,16 +392,8 @@ impl FederationEngine for EmbeddedIdentityEngine {
                 })?;
             let reverse_key = keys::encode_federation_ext_key(idp_id, external_sub);
             let unchanged = Precondition::unchanged(forward_key.clone(), held);
-            if self
-                .storage
-                .write_batch_if(
-                    realm_id,
-                    &[unchanged],
-                    &[],
-                    &[reverse_key, forward_key.clone()],
-                )
-                .map_err(Self::storage_err)?
-            {
+            let rows = [reverse_key, forward_key.clone()];
+            if self.write_if(realm_id, &[unchanged], &[], &rows)? {
                 break;
             }
         }
