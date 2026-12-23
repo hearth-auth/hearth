@@ -91,14 +91,15 @@ pub(crate) fn unfinished_moves(
     Some(if is_cluster_node(config) {
         format!(
             "a cluster does not move or copy the users of a realm ({moves}). They stay in the \
-             source realm, and cannot sign in when hearth.yaml no longer has that realm. Put the \
-             realm back and remove `migrate_from` and `copy_from`, or follow \"A move in a \
-             cluster\" in docs/guides/config-migration.md"
+             source realm. Put that realm back into hearth.yaml and remove `migrate_from` and \
+             `copy_from`, or follow \"A move in a cluster\" in docs/guides/config-migration.md"
         )
     } else {
         format!(
             "a reload does not move or copy the users of a realm ({moves}); the next start of \
-             Hearth does"
+             Hearth does. If a user could not be moved, the log of the last start names the \
+             reason. To give up the move, put the source realm back into hearth.yaml and remove \
+             `migrate_from` and `copy_from`"
         )
     })
 }
