@@ -3066,7 +3066,8 @@
           "type": "string"
         },
         "aud": {
-          "type": "string"
+          "type": "string",
+          "description": "The REST answer sends a string for one audience and a list of strings for\nseveral (RFC 7662)."
         },
         "mode": {
           "$ref": "#/definitions/v1AccessTokenAuthorization"

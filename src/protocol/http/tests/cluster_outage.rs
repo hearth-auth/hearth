@@ -538,6 +538,8 @@ async fn hosted_pages_answer_503_while_reads_are_refused() {
     fixture.outage(3);
     for uri in [
         "/ui/realms/acme/login",
+        "/ui/realms/acme/device",
+        "/ui/realms/acme/oauth/authorize?client_id=x",
         "/ui/realms/acme/federation/begin?idp=x",
         "/ui/realms/acme/federation/saml/begin?idp=x",
     ] {

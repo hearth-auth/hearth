@@ -43,6 +43,7 @@ pub use scan::{prefix_scan_end, ScanEntry};
 pub use sealed_file::{SealedFiles, SealedReader, SealedWriter, CHUNK_LEN as SEALED_CHUNK_LEN};
 pub use write_trace::WriteTrace;
 
+use crate::core::LockUnpoisoned;
 use crate::core::RealmId;
 
 pub trait StorageEngine: Send + Sync {
@@ -194,9 +195,7 @@ pub trait StorageEngine: Send + Sync {
 
     fn increment_u64(&self, realm_id: &RealmId, key: &[u8]) -> Result<u64, StorageError> {
         static DEFAULT_INCREMENT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = DEFAULT_INCREMENT_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = DEFAULT_INCREMENT_LOCK.lock_unpoisoned();
         let next = decode_u64_counter(self.get(realm_id, key)?.as_deref())?.saturating_add(1);
         self.put(realm_id, key, &next.to_le_bytes())?;
         Ok(next)

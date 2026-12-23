@@ -562,6 +562,50 @@ fn report_wedged_realm(
     true
 }
 
+pub fn warn_about_unfinished_realms(engine: &dyn IdentityEngine) -> Result<(), IdentityError> {
+    let mut offset = 0u64;
+    loop {
+        let page = engine.list_realms(&crate::core::PageRequest::new(
+            offset,
+            crate::core::MAX_PAGE_LIMIT,
+        ))?;
+        for realm in &page.items {
+            let realm_id = realm.id().as_uuid();
+            if realm.status() == RealmStatus::DeletingInProgress {
+                warn!(
+                    realm = realm.name(),
+                    %realm_id,
+                    "a delete of this realm did not finish and part of its data is still stored; \
+                     finish it with DELETE /admin/realms/{realm_id} as a system-realm admin"
+                );
+            } else if realm.unfinished_restore().is_some()
+                && realm.status() == RealmStatus::Archived
+            {
+                warn!(
+                    realm = realm.name(),
+                    %realm_id,
+                    "a restore of this archived realm did not finish and part of its data can be \
+                     missing; run the restore again, or delete the realm with DELETE \
+                     /admin/realms/{realm_id} as a system-realm admin"
+                );
+            } else if realm.unfinished_restore().is_some() {
+                warn!(
+                    realm = realm.name(),
+                    %realm_id,
+                    "a restore of this realm did not finish, so the realm is closed and part of \
+                     its data can be missing; run the restore again, or unsuspend the realm to \
+                     open it as it is"
+                );
+            }
+        }
+        let n = page.items.len() as u64;
+        if n == 0 || offset + n >= page.total {
+            return Ok(());
+        }
+        offset += n;
+    }
+}
+
 fn update_existing_realm(
     engine: &dyn IdentityEngine,
     existing: Realm,
@@ -569,7 +613,8 @@ fn update_existing_realm(
     report: &mut ReconcileReport,
 ) -> Result<Realm, IdentityError> {
     let needs_config_update = existing.config() != &realm_config;
-    let needs_unarchive = existing.status() == RealmStatus::Archived;
+    let needs_unarchive =
+        existing.status() == RealmStatus::Archived && existing.unfinished_restore().is_none();
     if !needs_config_update && !needs_unarchive {
         return Ok(existing);
     }

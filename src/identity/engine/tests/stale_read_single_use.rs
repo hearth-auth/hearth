@@ -318,6 +318,7 @@ fn a_confirm_link_ticket_is_taken_once_despite_a_stale_read() {
             user_id: UserId::generate(),
             identity: crate::identity::federation::ExternalIdentity {
                 idp_id: crate::core::IdpId::generate(),
+                issuer: "https://idp.example".to_string(),
                 external_sub: "sub-1".to_string(),
                 email: "a@example.com".to_string(),
                 email_verified: true,
@@ -326,6 +327,7 @@ fn a_confirm_link_ticket_is_taken_once_despite_a_stale_read() {
                 last_name: String::new(),
                 picture_url: None,
             },
+            return_to: "/ui/account".to_string(),
             expires_at: f.engine.clock.now().add_micros(600_000_000),
         })
         .expect("put ticket");
@@ -351,6 +353,7 @@ fn a_pending_authorization_ticket_is_taken_once_despite_a_stale_read() {
         .put_pending_authorization(
             &f.realm,
             &crate::identity::types::PendingAuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 realm_id: f.realm.clone(),
                 user_id: UserId::generate(),

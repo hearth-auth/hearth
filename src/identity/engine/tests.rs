@@ -33,6 +33,7 @@ mod filtered_lists;
 mod refresh_races;
 
 mod aat_chain_links;
+mod aat_derive_expiry;
 mod act_chain_ceiling;
 mod approval_expiry;
 mod delegation_audit_required;
@@ -75,16 +76,19 @@ mod advisory_locks;
 mod authorization_codes;
 mod authorize_requests;
 mod claims_cache;
+mod client_metadata;
 mod client_secrets;
 mod clients;
 mod delegation;
 mod dpop_replay;
 mod email_links;
 mod failed_sign_ins;
+mod locks_after_a_panic;
 mod login_rate_limit;
 mod mfa_verification;
 mod password_auth;
 mod realm_lifecycle;
+mod realm_restore;
 mod scim_external_ids;
 mod scim_write_races;
 mod session_lifecycle;
@@ -510,6 +514,7 @@ fn mint_test_code(
         .authorize(
             realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),

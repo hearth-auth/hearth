@@ -4,6 +4,7 @@ use hearth::core::{Clock, SystemClock};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command};
+use std::sync::Arc;
 use std::time::Duration;
 
 fn find_available_port() -> u16 {
@@ -1113,4 +1114,144 @@ fn rbac_orphans_purge_failure_reports_the_reason() {
         out.contains("HEARTH_MASTER_KEY is not set"),
         "the refusal must be reported and name HEARTH_MASTER_KEY, got: {out:?}"
     );
+}
+
+const MASTER_KEY: &str = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+
+fn peppered_store(data_dir: &Path, key: [u8; 32]) {
+    use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
+    use hearth::core::{Clock, SystemClock};
+    use hearth::identity::prelude::*;
+    use hearth::identity::{
+        BreachCheckConfig, CleartextPassword, CreateRealmRequest, CreateUserRequest,
+        CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, PepperConfig, PepperKey,
+        RealmConfig,
+    };
+    use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+
+    std::env::set_var("HEARTH_MASTER_KEY", MASTER_KEY);
+    let storage: Arc<dyn StorageEngine> = Arc::new(
+        EmbeddedStorageEngine::open(StorageConfig::production(
+            data_dir.to_path_buf(),
+            1 << 20,
+            1 << 20,
+            64,
+        ))
+        .expect("storage"),
+    );
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let audit: Arc<dyn AuditEngine> = Arc::new(EmbeddedAuditEngine::new(
+        Arc::clone(&storage),
+        Arc::clone(&clock),
+    ));
+    let config = IdentityConfig {
+        credential: CredentialConfig {
+            pepper: Some(PepperConfig {
+                active_version: 3,
+                active_key: PepperKey::new(key.to_vec()).expect("key"),
+                previous_version: None,
+                previous_key: None,
+            }),
+            ..CredentialConfig::fast_for_testing()
+        },
+        ..IdentityConfig::default()
+    };
+    let identity =
+        EmbeddedIdentityEngine::new(storage, clock, config, audit).expect("identity engine");
+    let realm = identity
+        .create_realm(&CreateRealmRequest {
+            name: "peppered".to_string(),
+            config: Some(RealmConfig {
+                breach_check: BreachCheckConfig {
+                    enabled: false,
+                    ..BreachCheckConfig::default()
+                },
+                ..RealmConfig::default()
+            }),
+        })
+        .expect("realm");
+    let user = identity
+        .create_user(
+            realm.id(),
+            &CreateUserRequest {
+                email: "ada@example.com".to_string(),
+                display_name: "Ada".to_string(),
+                ..Default::default()
+            },
+        )
+        .expect("user");
+    identity
+        .set_password(
+            realm.id(),
+            user.id(),
+            &CleartextPassword::from_string("correct horse battery staple".to_string()),
+        )
+        .expect("password");
+}
+
+#[test]
+fn backup_restore_reads_the_pepper_from_its_config() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key = [7_u8; 32];
+    peppered_store(&dir.path().join("source"), key);
+    let config = dir.path().join("hearth.yaml");
+    let hex = "07".repeat(32);
+    std::fs::write(
+        &config,
+        format!(
+            "server:\n  port: 8420\n  bind_address: \"127.0.0.1\"\noidc:\n  issuer: \"http://127.0.0.1:8420\"\n\
+             email:\n  transport: log\nsecurity:\n  password:\n    pepper:\n      version: 3\n      key_hex: \"{hex}\"\n"
+        ),
+    )
+    .expect("write config");
+    let archive = dir.path().join("a.hearth-backup");
+    let source = dir.path().join("source");
+    let run = |args: &[&std::ffi::OsStr]| {
+        let output = Command::new(hearth_bin())
+            .args(args)
+            .env("RUST_LOG", "info")
+            .env_remove("HEARTH_KEK")
+            .env("HEARTH_MASTER_KEY", MASTER_KEY)
+            .env("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the test")
+            .output()
+            .expect("run hearth");
+        let text = [output.stdout, output.stderr].concat();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&text).into_owned(),
+        )
+    };
+    let (code, out) = run(&[
+        os("backup"),
+        os("create"),
+        os("--encrypt"),
+        os("--output"),
+        archive.as_os_str(),
+        os("--data-dir"),
+        source.as_os_str(),
+    ]);
+    assert_eq!(code, Some(0), "create: {out}");
+
+    for (with_config, warned) in [(true, false), (false, true)] {
+        let target = dir.path().join(format!("target-{with_config}"));
+        let mut args = vec![
+            os("backup"),
+            os("restore"),
+            os("--allow-unsigned"),
+            os("--input"),
+            archive.as_os_str(),
+            os("--data-dir"),
+            target.as_os_str(),
+        ];
+        if with_config {
+            args.extend([os("--config"), config.as_os_str()]);
+        }
+        let (code, out) = run(&args);
+        assert_eq!(code, Some(0), "restore: {out}");
+        assert_eq!(
+            out.contains("not in security.password.pepper"),
+            warned,
+            "with the config: {with_config}: {out}"
+        );
+    }
 }

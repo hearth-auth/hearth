@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Router;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::conn_guard::PerIpLimiter;
+use super::conn_guard::{LastAnswer, PerIpLimiter};
 use crate::storage::WriteTrace;
 
 const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
@@ -26,6 +26,10 @@ const DEFAULT_MAX_CONNECTIONS_PER_IP: u32 = 64;
 
 const DEFAULT_HTTP2_KEEPALIVE_INTERVAL_SECS: u64 = 30;
 
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
+
+const LARGE_ANSWER_BYTES: u64 = 1024 * 1024;
+
 const TIMEOUT_EXEMPT_PREFIXES: &[&str] = &["/admin/backup"];
 
 #[derive(Debug, Clone)]
@@ -40,6 +44,7 @@ pub struct ServerLimits {
     pub max_connections_per_ip: u32,
     pub per_ip_exempt: crate::core::TrustedProxies,
     pub http2_keepalive_interval: Option<Duration>,
+    pub idle_timeout: Duration,
 }
 
 impl Default for ServerLimits {
@@ -57,6 +62,7 @@ impl Default for ServerLimits {
             http2_keepalive_interval: Some(Duration::from_secs(
                 DEFAULT_HTTP2_KEEPALIVE_INTERVAL_SECS,
             )),
+            idle_timeout: IDLE_TIMEOUT,
         }
     }
 }
@@ -94,6 +100,10 @@ fn installed() -> &'static Installed {
 
 pub(crate) fn server_limits() -> ServerLimits {
     installed().limits.clone()
+}
+
+pub(super) fn request_timeout() -> Duration {
+    installed().limits.request_timeout
 }
 
 pub(crate) fn connection_gate() -> Arc<ConnectionGate> {
@@ -138,32 +148,42 @@ impl ConnectionGate {
 }
 
 pub(crate) fn apply_request_timeout(app: Router) -> Router {
-    let timeout = server_limits().request_timeout;
+    let timeout = request_timeout();
     app.layer(axum::middleware::from_fn(
         move |req: Request, next: Next| async move {
             let path = req.uri().path().to_owned();
-            if TIMEOUT_EXEMPT_PREFIXES
-                .iter()
-                .any(|prefix| path.starts_with(prefix))
-            {
-                return WriteTrace::over_request(next.run(req)).await;
+            let answer = req.extensions().get::<Arc<LastAnswer>>().cloned();
+            if let Some(answer) = &answer {
+                answer.begin(req.extensions().get().cloned());
             }
-            match tokio::time::timeout(timeout, WriteTrace::over_request(next.run(req))).await {
-                Ok(response) => response,
-                Err(_elapsed) => {
-                    tracing::warn!(
-                        path = %path,
-                        timeout_secs = timeout.as_secs(),
-                        "request exceeded operational.request_timeout_secs"
-                    );
-                    timeout_response()
+            let exempt = TIMEOUT_EXEMPT_PREFIXES
+                .iter()
+                .any(|prefix| path.starts_with(prefix));
+            let run = WriteTrace::over_request(next.run(req));
+            let response = if exempt {
+                run.await
+            } else if let Ok(response) = tokio::time::timeout(timeout, run).await {
+                response
+            } else {
+                tracing::warn!(
+                    path = %path,
+                    timeout_secs = timeout.as_secs(),
+                    "request exceeded operational.request_timeout_secs"
+                );
+                timeout_response()
+            };
+            if let Some(answer) = answer.filter(|_| response.status().is_success()) {
+                let size = axum::body::HttpBody::size_hint(response.body());
+                if size.upper().is_none_or(|bytes| bytes > LARGE_ANSWER_BYTES) {
+                    answer.allow_slow_reader();
                 }
             }
+            response
         },
     ))
 }
 
-fn timeout_response() -> Response {
+pub(super) fn timeout_response() -> Response {
     (
         StatusCode::GATEWAY_TIMEOUT,
         [(axum::http::header::CONTENT_TYPE, "application/json")],

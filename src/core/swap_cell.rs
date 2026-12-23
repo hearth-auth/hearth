@@ -1,4 +1,5 @@
-use std::sync::{Arc, PoisonError, RwLock};
+use super::locks::RwLockUnpoisoned;
+use std::sync::{Arc, RwLock};
 
 #[derive(Debug)]
 pub struct SwapCell<T> {
@@ -20,18 +21,18 @@ impl<T> SwapCell<T> {
 
     #[must_use]
     pub fn load(&self) -> Arc<T> {
-        Arc::clone(&self.inner.read().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(&self.inner.read_unpoisoned())
     }
 
     pub fn store(&self, value: Arc<T>) {
-        *self.inner.write().unwrap_or_else(PoisonError::into_inner) = value;
+        *self.inner.write_unpoisoned() = value;
     }
 
     pub fn rcu<F>(&self, f: F)
     where
         F: FnOnce(&Arc<T>) -> T,
     {
-        let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.inner.write_unpoisoned();
         let next = Arc::new(f(&guard));
         *guard = next;
     }

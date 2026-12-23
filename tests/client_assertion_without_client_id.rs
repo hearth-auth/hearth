@@ -199,6 +199,7 @@ impl Env {
             .authorize(
                 &self.realm_id,
                 &AuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     client_id: self.client.clone(),
                     redirect_uri: REDIRECT_URI.to_string(),

@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::sync::Mutex;
 
 use super::EmailError;
@@ -101,7 +102,7 @@ impl StubHttpTransport {
     }
 
     pub fn requests(&self) -> Vec<RecordedRequest> {
-        self.requests.lock().expect("lock").clone()
+        self.requests.lock_unpoisoned().clone()
     }
 }
 
@@ -113,7 +114,7 @@ impl HttpTransport for StubHttpTransport {
             body: request.body.clone(),
             content_type: request.content_type.clone(),
         };
-        self.requests.lock().expect("lock").push(recorded);
+        self.requests.lock_unpoisoned().push(recorded);
 
         Ok(HttpResponse {
             status: self.response_status,

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use openraft::Membership;
@@ -12,6 +12,7 @@ use crate::cluster::log_store::RemovedMark;
 use crate::cluster::network::NodeInfoClient;
 use crate::cluster::state_machine::RetiredNodes;
 use crate::cluster::types::{HearthNode, HearthRaftConfig};
+use crate::core::LockUnpoisoned;
 
 const SILENCE_MS: u64 = 2 * ELECTION_TIMEOUT_MAX_MS;
 
@@ -52,17 +53,14 @@ impl Removal {
     }
 
     pub(crate) fn told(&self, peer: u64) {
-        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut told = self.told.lock_unpoisoned();
         if told.insert(peer) {
             self.wake.notify_one();
         }
     }
 
     pub(crate) fn told_by(&self) -> BTreeSet<u64> {
-        self.told
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.told.lock_unpoisoned().clone()
     }
 }
 

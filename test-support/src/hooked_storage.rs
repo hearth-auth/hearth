@@ -94,6 +94,7 @@ impl StorageEngine for HookedStorage {
     }
 
     fn delete(&self, realm_id: &RealmId, key: &[u8]) -> Result<(), StorageError> {
+        self.run_hook(Moment::BeforeWrite, key);
         let done = self.inner.delete(realm_id, key);
         if done.is_ok() {
             self.run_hook(Moment::AfterWrite, key);
