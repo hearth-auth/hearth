@@ -247,9 +247,6 @@ pub(in crate::protocol::web) async fn finish_device_approval(
             state.device_approval_guard.record_success(&guard_key);
             Redirect::to("/ui/device?flash=approved").into_response()
         }
-        Err(IdentityError::DeviceCodeExpired) => {
-            Redirect::to("/ui/device?flash=expired").into_response()
-        }
         Err(e @ IdentityError::Storage(_)) => device_lookup_failed(&e),
         Err(e) => {
             tracing::warn!(error = %e, "device_approve: approve_device failed");
@@ -257,7 +254,12 @@ pub(in crate::protocol::web) async fn finish_device_approval(
             if decision != DeviceApprovalDecision::Allow {
                 return device_approval_refusal(decision);
             }
-            Redirect::to("/ui/device?flash=invalid").into_response()
+            let flash = if matches!(e, IdentityError::DeviceCodeExpired) {
+                "expired"
+            } else {
+                "invalid"
+            };
+            Redirect::to(&format!("/ui/device?flash={flash}")).into_response()
         }
     }
 }

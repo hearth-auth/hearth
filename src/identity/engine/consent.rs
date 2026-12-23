@@ -54,7 +54,7 @@ impl EmbeddedIdentityEngine {
             .cloned()
             .collect();
         let granted: BTreeSet<String> = scopes.iter().cloned().collect();
-        let overrides = self.claim_profile_overrides(realm_id);
+        let overrides = self.claim_profile_overrides(realm_id)?;
         let claims: BTreeSet<String> = released_claim_targets(&overrides, client, &granted)
             .into_iter()
             .map(|(claim, target)| format!("{claim}@{}", target.as_str()))

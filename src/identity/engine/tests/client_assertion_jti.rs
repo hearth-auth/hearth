@@ -190,3 +190,44 @@ fn sweep_keeps_marker_inside_the_skew_window() {
         "replay of the still-live assertion after a sweep",
     );
 }
+
+#[test]
+fn an_assertion_used_in_one_way_cannot_be_used_in_the_other() {
+    let (_dir, engine, clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    let (client_id, key) = register_pkjwt(&engine, &realm);
+    let refused = |result: Result<(), IdentityError>| {
+        matches!(result, Err(IdentityError::JwtBearerAssertionInvalid { .. }))
+    };
+
+    let (jwt, exp) = sign(&engine, &clock, &realm, &client_id, &key, "jti-both", 60);
+    engine
+        .verify_client_assertion(&realm, &client_id, &jwt)
+        .expect("authenticate");
+    assert!(
+        refused(engine.check_and_consume_jwt_bearer_jti(&realm, "jti-both", exp)),
+        "an assertion that authenticated the client must not work as a grant"
+    );
+
+    let (jwt, exp) = sign(&engine, &clock, &realm, &client_id, &key, "jti-grant", 60);
+    engine
+        .check_and_consume_jwt_bearer_jti(&realm, "jti-grant", exp)
+        .expect("grant");
+    assert_replay_refused(
+        engine.verify_client_assertion(&realm, &client_id, &jwt),
+        "an assertion spent as a grant",
+    );
+
+    engine
+        .storage
+        .put(
+            &realm,
+            &keys::encode_jwt_bearer_jti("jti-old"),
+            &exp.to_be_bytes(),
+        )
+        .expect("row of an earlier version");
+    assert!(
+        refused(engine.check_and_consume_jwt_bearer_jti(&realm, "jti-old", exp)),
+        "an assertion spent before the update must stay spent"
+    );
+}

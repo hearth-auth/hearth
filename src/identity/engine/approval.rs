@@ -114,7 +114,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<String, IdentityError> {
         use crate::identity::tokens::TokenClaims;
 
-        let signing_key = self.get_signing_key_or_default(realm_id);
+        let signing_key = self.issuing_key(realm_id)?;
         let jti = uuid::Uuid::new_v4().to_string();
         let exp = now_secs + ttl;
         let sub = request.agent_id.as_uuid().to_string();

@@ -222,7 +222,7 @@ fn a_dpop_proof_jti_is_recorded_once_despite_a_stale_read() {
 #[test]
 fn a_jwt_bearer_assertion_jti_is_consumed_once_despite_a_stale_read() {
     let f = fixture();
-    f.storage.arm("oauth:jb-jti:");
+    f.storage.arm("oauth:ca-jti:");
     let exp = now_secs(&f) + 300;
     f.engine
         .check_and_consume_jwt_bearer_jti(&f.realm, "jb-1", exp)

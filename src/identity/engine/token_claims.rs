@@ -80,14 +80,15 @@ pub(super) struct ClaimPayloadSize<'a> {
     pub(super) permissions: &'a [String],
 }
 
+pub(super) type ProfileClaims = (Vec<String>, Vec<String>, Vec<String>, CustomClaims);
+
 impl EmbeddedIdentityEngine {
     pub(super) fn claim_profile_overrides(
         &self,
         realm_id: &RealmId,
-    ) -> Vec<crate::identity::claims_config::ClaimMapping> {
-        self.get_realm(realm_id)
-            .ok()
-            .flatten()
+    ) -> Result<Vec<crate::identity::claims_config::ClaimMapping>, IdentityError> {
+        Ok(self
+            .get_realm(realm_id)?
             .and_then(|realm| realm.config().claim_profile.clone())
             .map(|profile| {
                 profile
@@ -96,7 +97,7 @@ impl EmbeddedIdentityEngine {
                     .filter(|m| !crate::rbac::registry::TIER1_CLAIMS.contains(&m.claim.as_str()))
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
     pub(super) fn apply_claim_profile(
@@ -108,13 +109,13 @@ impl EmbeddedIdentityEngine {
         granted_scopes: &BTreeSet<String>,
         oid: Option<&str>,
         target: ClaimTarget,
-    ) -> (Vec<String>, Vec<String>, Vec<String>, CustomClaims) {
+    ) -> Result<ProfileClaims, IdentityError> {
         let permissions: Vec<String> = resolved
             .permissions
             .iter()
             .map(|permission| permission.as_str().to_string())
             .collect();
-        let overrides = self.claim_profile_overrides(realm_id);
+        let overrides = self.claim_profile_overrides(realm_id)?;
         let ctx = ClaimEvaluationContext {
             user,
             client,
@@ -131,7 +132,7 @@ impl EmbeddedIdentityEngine {
         claims.remove("roles");
         claims.remove("groups");
         claims.retain(|name| !crate::rbac::registry::TIER1_CLAIMS.contains(&name));
-        (roles, groups, permissions, claims)
+        Ok((roles, groups, permissions, claims))
     }
 
     pub(super) fn validate_client_scope_request(

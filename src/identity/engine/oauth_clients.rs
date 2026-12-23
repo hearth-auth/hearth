@@ -14,7 +14,6 @@ use crate::identity::tokens::{self, issued_client_id};
 use crate::identity::validation;
 
 use super::EmbeddedIdentityEngine;
-use super::CLOCK_SKEW_SECS;
 
 impl EmbeddedIdentityEngine {
     pub(super) fn store_new_client(
@@ -658,13 +657,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
                 reason: "jti claim is required for private_key_jwt assertions".to_string(),
             })?;
 
-        let jti_key = keys::encode_client_assertion_jti(jti);
-        let marker_expires_at = claims.exp.saturating_add(CLOCK_SKEW_SECS);
-        let fresh = self
-            .storage
-            .put_if_absent(realm_id, &jti_key, &marker_expires_at.to_le_bytes())
-            .map_err(Self::storage_err)?;
-        if !fresh {
+        if !self.claim_assertion_jti(realm_id, jti, claims.exp)? {
             return Err(IdentityError::InvalidClientAssertion {
                 reason: "assertion jti has already been used (replay)".to_string(),
             });
@@ -765,6 +758,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
     ) -> Result<String, IdentityError> {
+        self.require_active_realm(realm_id)?;
         let key = keys::encode_oauth_client(client_id);
         let bytes = self
             .storage

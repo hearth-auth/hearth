@@ -58,7 +58,7 @@ impl EmbeddedIdentityEngine {
                 .collect()
         };
 
-        let signing_key = self.get_signing_key_or_default(realm_id);
+        let signing_key = self.issuing_key(realm_id)?;
         let jti = uuid::Uuid::new_v4().to_string();
         let issued_claims = self.exchanged_token_claims(
             realm_id,

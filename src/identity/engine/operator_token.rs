@@ -66,7 +66,7 @@ impl EmbeddedIdentityEngine {
             ..self.config.token.clone()
         };
         let pair = self
-            .get_signing_key_or_default(&realm_id)
+            .issuing_key(&realm_id)?
             .issue_token_pair(&IssueTokenRequest {
                 amr: Vec::new(),
                 sub: &user_id.to_string(),
@@ -144,7 +144,7 @@ impl EmbeddedIdentityEngine {
             &BTreeSet::new(),
             None,
             ClaimTarget::AccessToken,
-        );
+        )?;
         validate_claim_payload(ClaimTarget::AccessToken, &roles, &groups, &permissions)?;
         if !permissions.iter().any(|p| p == "hearth.admin") {
             return Err(IdentityError::Unauthorized);

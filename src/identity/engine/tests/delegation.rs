@@ -326,7 +326,8 @@ fn token_exchange_rejects_revoked_agent_in_act_chain() {
         act: None,
     });
     let subject_token = engine
-        .get_signing_key_or_default(&realm)
+        .issuing_key(&realm)
+        .expect("signing key")
         .issue_token(&claims)
         .expect("re-sign subject token with act chain");
 
@@ -486,7 +487,8 @@ fn decide_denies_a_delegated_token_after_its_delegation_is_revoked() {
     assert!(claims.act.is_some(), "the exchanged token is delegated");
     claims.permissions = vec!["tools.invoke".to_string()];
     let with_permission = engine
-        .get_signing_key_or_default(&realm)
+        .issuing_key(&realm)
+        .expect("signing key")
         .issue_token(&claims)
         .expect("re-sign delegated token");
     let decide = |token: &str| {
