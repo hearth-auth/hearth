@@ -11,12 +11,11 @@ use crate::identity::types::{
     DemoSeedSpec, ExternalIdChange, OrganizationMembership, UpdateScimUserRequest,
     UpdateUserRequest, User, UserStatus,
 };
-use crate::identity::webauthn::StoredWebAuthnCredential;
 use crate::identity::{keys, validation};
 
 use super::scim_ids::ScimSubject;
 use super::user_write::Row;
-use super::{user_search, user_write::LinkedRows, EmbeddedIdentityEngine};
+use super::{access_cut::RowChange, user_search, EmbeddedIdentityEngine};
 
 pub(super) struct NewUser<'a> {
     pub(super) status: UserStatus,
@@ -276,7 +275,7 @@ impl EmbeddedIdentityEngine {
         audit_ctx: Option<&AuditContext>,
     ) -> Result<User, IdentityError> {
         let change = |user: &mut User| self.apply_user_update(realm_id, user, request);
-        let link = || Ok(LinkedRows::default());
+        let link = || Ok(RowChange::default());
         self.update_user_and(realm_id, user_id, change, link, audit_ctx)
     }
 
@@ -285,7 +284,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         change: impl Fn(&mut User) -> Result<(), IdentityError>,
-        linked: impl Fn() -> Result<LinkedRows, IdentityError>,
+        linked: impl Fn() -> Result<RowChange, IdentityError>,
         audit_ctx: Option<&AuditContext>,
     ) -> Result<User, IdentityError> {
         self.require_active_realm(realm_id)?;
@@ -298,10 +297,10 @@ impl EmbeddedIdentityEngine {
                 rows.conditions.extend(waiting.conditions);
                 rows.puts.extend(waiting.puts);
                 rows.deletes.extend(waiting.deletes);
+                rows.ends_access |= waiting.ends_access;
                 Ok(rows)
             })?
             .ok_or(IdentityError::UserNotFound)?;
-        let status_disabled = user.status() == UserStatus::Disabled;
 
         self.record_audit(
             realm_id,
@@ -312,22 +311,6 @@ impl EmbeddedIdentityEngine {
         )?;
 
         self.record_removed_sign_in(realm_id, user_id)?;
-
-        self.end_sessions_of_changed_address(realm_id, user_id)?;
-
-        if status_disabled {
-            let _revoked = self
-                .revoke_all_user_sessions(realm_id, user_id, None)
-                .map_err(|e| {
-                    tracing::error!(
-                        user_id = %user_id.as_uuid(),
-                        error = %e,
-                        "revoke_all_user_sessions failed on user disable; \
-                         reporting the disable as failed"
-                    );
-                    e
-                })?;
-        }
 
         Ok(user)
     }
@@ -399,6 +382,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         if !self.remove_user(realm_id, user_id)? {
             let mut found_any = self.cascade_user_rows(realm_id, user_id)?;
+            found_any |= self.delete_second_factors(realm_id, user_id)?;
             found_any |= self.delete_ra_generation(realm_id, user_id)?;
             if found_any {
                 self.sweep_orphaned_email_index(realm_id, user_id)?;
@@ -452,7 +436,7 @@ impl EmbeddedIdentityEngine {
             keys::encode_credential_history_key(user_id),
             keys::encode_password_reset_watermark(user_id),
             keys::encode_left_waiting(user_id),
-            keys::encode_address_change_sessions(user_id),
+            keys::encode_access_generation(user_id),
             keys::encode_link_mark(user_id),
             keys::encode_sign_in_removal(user_id),
             keys::encode_latest_session(user_id),
@@ -468,29 +452,6 @@ impl EmbeddedIdentityEngine {
             self.storage
                 .delete(realm_id, &key)
                 .map_err(Self::storage_err)?;
-        }
-
-        let mfa_key = keys::encode_mfa_totp_key(user_id);
-        self.storage
-            .delete(realm_id, &mfa_key)
-            .map_err(Self::storage_err)?;
-
-        let webauthn_prefix = keys::encode_webauthn_credentials_prefix(user_id);
-        let webauthn_end = keys::prefix_end(&webauthn_prefix);
-        let webauthn_entries = self
-            .storage
-            .scan(realm_id, &webauthn_prefix, &webauthn_end)
-            .map_err(Self::storage_err)?;
-
-        found_any |= !webauthn_entries.is_empty();
-        for entry in &webauthn_entries {
-            if let Ok(stored) = serde_json::from_slice::<StoredWebAuthnCredential>(&entry.value) {
-                self.delete_passkey_rows(realm_id, user_id, &stored.credential_id_b64)?;
-            } else {
-                self.storage
-                    .delete(realm_id, &entry.key)
-                    .map_err(Self::storage_err)?;
-            }
         }
 
         Ok(found_any)
@@ -862,7 +823,7 @@ impl UserEngine for EmbeddedIdentityEngine {
     }
 
     fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_active_or_restoring_realm(realm_id)?;
         self.delete_user_impl(realm_id, user_id, None)
     }
 

@@ -635,6 +635,9 @@ pub(super) async fn complete_login(
         return handlers_common::server_error();
     };
 
+    let Ok(access_generation) = state.identity.access_generation(realm_id, user_id) else {
+        return handlers_common::server_error();
+    };
     if user.status() == UserStatus::Disabled || realm.status() != RealmStatus::Active {
         return login_error(realm.name(), "federation_account_blocked", None);
     }
@@ -648,6 +651,7 @@ pub(super) async fn complete_login(
                 user_id,
                 step,
                 first,
+                access_generation,
                 Some(return_to),
                 secure,
             );
@@ -671,6 +675,7 @@ pub(super) async fn complete_login(
             sign_in: crate::identity::SignInMethod::Federated,
             ..build_session_context(headers, peer_addr, &state.trusted_proxies)
         },
+        access_generation,
         auth::FirstFactor::Federated,
         headers,
         now,
@@ -687,7 +692,11 @@ pub(super) async fn complete_login(
         ..build_session_context(headers, peer_addr, &state.trusted_proxies)
     };
     auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
-    let session = match state.identity.create_session(realm_id, user_id, &ctx).await {
+    let session = match state
+        .identity
+        .start_session(realm_id, user_id, access_generation, &ctx)
+        .await
+    {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!(error = %e, "create_session after federation failed");

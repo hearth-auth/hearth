@@ -504,14 +504,15 @@ async fn a_deny_exception_inside_an_allowed_range_is_refused() {
 }
 
 #[tokio::test]
-async fn step_up_grant_from_a_denied_network_is_refused() {
+async fn the_removed_step_up_grant_opens_nothing() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm, _) = create_realm(&h, loopback_denied());
+    let (realm, _) = create_realm(&h, RealmConfig::default());
     let user = create_user(&h, &realm);
     let secret = enrol_totp(&h, &realm, &user);
 
     let (status, text) = step_up_grant(&h, &realm, &user, &secret).await;
-    assert_ne!(status, StatusCode::OK, "body: {text}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {text}");
+    assert!(text.contains("unsupported_grant_type"), "body: {text}");
     assert!(!text.contains("access_token"), "no tokens: {text}");
 }
 
@@ -550,4 +551,58 @@ async fn passkey_login_from_a_denied_network_is_refused() {
     let response = passkey_complete(&h, &realm_name, &user, &authenticator, &challenge).await;
     let cookies = set_cookies(&response);
     assert!(!has_session_cookie(&cookies), "no session: {cookies:?}");
+}
+
+#[tokio::test]
+async fn a_closed_realm_answers_the_same_to_every_password() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let (realm, realm_name) = create_realm(&h, RealmConfig::default());
+    let user = create_user(&h, &realm);
+    let app = build_web_app(&h);
+    h.identity()
+        .set_realm_suspended(
+            &realm,
+            true,
+            &hearth::audit::AuditContext {
+                actor: hearth::audit::Actor::System,
+                metadata: None,
+            },
+        )
+        .expect("suspend");
+    let uri = format!("/ui/realms/{realm_name}/login");
+
+    let mut answers = Vec::new();
+    for form in [None, Some(password()), Some("not-the-password".to_string())] {
+        let mut request = match form {
+            None => Request::builder().uri(&uri).body(Body::empty()),
+            Some(password) => Request::builder()
+                .method("POST")
+                .uri(&uri)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "email={}&password={password}",
+                    user.email()
+                ))),
+        }
+        .expect("request");
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                40_000,
+            ))));
+        let response = app.clone().oneshot(request).await.expect("response");
+        let cookies = set_cookies(&response);
+        assert!(!has_session_cookie(&cookies), "{cookies:?}");
+        answers.push((response.status(), body_text(response).await));
+    }
+
+    for (status, body) in &answers {
+        assert_eq!(*status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            body.contains("Sign-in is not available right now"),
+            "{body}"
+        );
+    }
+    assert_eq!(answers[1].1, answers[2].1);
 }

@@ -123,6 +123,7 @@ fn dpop_nonce_secret_does_not_outlive_the_realm() {
             },
             Some(realm.clone()),
             None,
+            None,
         )
         .expect("re-import realm under its old ID");
 

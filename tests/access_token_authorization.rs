@@ -5,10 +5,16 @@ use hearth::core::{OrganizationId, RealmId, UserId};
 use hearth::identity::{
     decode_claims_unverified, AccessTokenAuthorization, CreateOrganizationRequest,
     CreateRealmRequest, CreateUserRequest, DecidePermissionRequest, OrganizationConfig,
-    RegisterClientRequest, SessionContext, TokenIntrospectionRequest, TokenIssuanceContext,
-    UpdateClientRequest,
+    OrganizationRole, RegisterClientRequest, SessionContext, TokenIntrospectionRequest,
+    TokenIssuanceContext, UpdateClientRequest,
 };
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, Scope, Subject};
+
+fn join(h: &common::TestHarness, realm: &RealmId, org: &OrganizationId, user: &UserId) {
+    h.identity()
+        .add_member(realm, org, user, OrganizationRole::Member)
+        .expect("add member");
+}
 
 fn make_org(h: &common::TestHarness, realm: &RealmId, slug: &str) -> OrganizationId {
     h.identity()
@@ -242,6 +248,7 @@ async fn org_scoping_no_cross_org_bleed() {
     let user = make_user(&h, &realm);
 
     let org_a = make_org(&h, &realm, "org-a");
+    join(&h, &realm, &org_a, &user);
     let perm_obj = Permission::new("billing.view").expect("valid perm");
     let role = h
         .rbac()
@@ -271,6 +278,7 @@ async fn org_scoping_no_cross_org_bleed() {
         .expect("assign role to org A");
 
     let org_b = make_org(&h, &realm, "org-b");
+    join(&h, &realm, &org_b, &user);
 
     let client = register_client(&h, &realm, AccessTokenAuthorization::Decision);
     let session = h
@@ -532,6 +540,7 @@ async fn decision_endpoint_org_scoping() {
     let user = make_user(&h, &realm);
 
     let org = make_org(&h, &realm, "decision-org");
+    join(&h, &realm, &org, &user);
     let perm_obj = Permission::new("team.manage").expect("valid perm");
     let role = h
         .rbac()

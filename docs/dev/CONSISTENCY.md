@@ -42,7 +42,7 @@ application storage then goes through `ClusterStorageAdapter` (`src/cli/serve/st
 | **Applied** | A node's state machine has written the entry's effect to its local storage. |
 | **Acknowledged** | Hearth answered the HTTP request with success. |
 | **Unknown outcome** | Hearth answered `503` with `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN`. The write may or may not have committed. |
-| **Unavailable** | Hearth answered `503` with `HEARTH_CLUSTER_UNAVAILABLE`. The write was not proposed, or the read was refused. |
+| **Unavailable** | Hearth answered `503` with `HEARTH_CLUSTER_UNAVAILABLE`. No write of the request was proposed, or the read was refused. |
 | **Stale read** | A read that does not show a write that was acknowledged before the read began. |
 | **In contact** | A node has heard from the current leader of the highest term it knows within `read_lag_threshold_ms`. |
 | **Node-local state** | State one node holds for itself. It is not replicated (section 7). |
@@ -105,6 +105,16 @@ Evidence:
   `a_forwarded_membership_change_delivered_after_its_caller_gave_up_changes_nothing`,
   `a_write_refused_as_too_late_is_sent_again_with_a_newer_stamp`,
   `a_membership_change_refused_as_too_late_is_sent_again_with_a_newer_stamp`.
+- **W3, a request that has written.** Most requests write more than once: the change, then its
+  audit event, sometimes a clean-up. When the node loses the cluster in between, the answer is
+  **unknown outcome**, never **unavailable**. Every "unavailable" is made by
+  `WriteTrace::unavailable`, for the storage adapter (`src/cluster/engine/adapter.rs`) and for the
+  limit on identity calls. It asks a flag of the request whether a write was made before. A change can then stay without its audit event; the node logs that at
+  `error` with the action and the ID of the target. Tests: `tests/cluster_honest_unavailable.rs`.
+- **W3, a write that a new leader cut off.** openraft answers "not the leader" both for a write
+  that it never took and for an entry that a new leader removed from this node's log. Another
+  node can still hold that entry. The log store counts its truncations; when one happened while
+  the proposal waited, the answer is **unknown outcome** and the write is not sent again.
 - **W3, a request that times out.** After `operational.request_timeout_secs` the client gets a
   `504`, but the call goes on in its blocking task, so its writes can still be made. With a
   `cluster:` section the server refuses a timeout that is not more than 3 s longer

@@ -988,6 +988,10 @@ impl ChainVerifier {
         }
     }
 
+    pub(super) fn go_on_after(&mut self, event: &AuditEvent) {
+        self.prev.clone_from(&event.integrity_hash);
+    }
+
     pub fn check(&mut self, event: &AuditEvent) -> bool {
         if !integrity_tag_matches(
             &event.integrity_hash,

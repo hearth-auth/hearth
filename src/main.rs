@@ -1,6 +1,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
 use std::io::Write as _;
+use std::time::Duration;
 
 use clap::{CommandFactory, Parser};
 
@@ -20,6 +21,7 @@ use cli::config_cmd::{run_config_example, run_config_reload, run_config_validate
 use cli::migrate::{run_migrate_auth0, run_migrate_keycloak, run_migrate_rotate_pepper};
 use cli::rbac::run_rbac_command;
 use cli::serve::run_serve;
+use hearth::webhook::outbound;
 use tracing::error;
 
 const MAX_BLOCKING_THREADS: usize =
@@ -232,6 +234,7 @@ fn backup_exit_code(action: BackupAction) -> i32 {
             dry_run,
             skip_verify,
             allow_missing_signing_key,
+            accept_broken_audit_chain,
             replace_system_signing_key,
             verify_key,
             allow_unsigned,
@@ -246,6 +249,7 @@ fn backup_exit_code(action: BackupAction) -> i32 {
                     dry_run,
                     skip_verify,
                     allow_missing_signing_key,
+                    accept_broken_audit_chain,
                     allow_unsigned,
                     replace_system_signing_key,
                 },
@@ -330,13 +334,14 @@ fn run_app_create(
         "redirect_uris": [redirect_uri],
     });
 
-    let response: serde_json::Value = ureq::post(&url)
+    let calls = outbound::config(Duration::from_secs(10), Duration::from_secs(60)).build();
+    let answer = outbound::agent_for_one_call(calls)
+        .post(&url)
         .header("Authorization", &format!("Bearer {token}"))
         .header("X-Realm-ID", realm_id)
         .header("Content-Type", "application/json")
-        .send_json(&body)?
-        .body_mut()
-        .read_json()?;
+        .send_json(&body)?;
+    let response: serde_json::Value = outbound::json(answer)?;
 
     writeln!(std::io::stdout().lock(), "{response}")?;
     Ok(())

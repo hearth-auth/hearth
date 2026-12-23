@@ -57,6 +57,22 @@ impl EmbeddedIdentityEngine {
         Ok(ways)
     }
 
+    pub(super) fn another_way_in(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        row: &[u8],
+    ) -> Result<Option<Precondition>, IdentityError> {
+        let ways = self.sign_in_ways(realm_id, user_id)?;
+        if ways.iter().all(|way| way.key != row) {
+            return Ok(None);
+        }
+        ways.into_iter()
+            .find(|way| way.key != row)
+            .map(|other| Some(Precondition::unchanged(other.key, other.value)))
+            .ok_or(IdentityError::LastSignInMethod)
+    }
+
     pub(super) fn remove_sign_in_way(
         &self,
         realm_id: &RealmId,
@@ -73,15 +89,8 @@ impl EmbeddedIdentityEngine {
                 .ok_or_else(&missing)?;
             let mut deletes = also(&seen)?;
             deletes.push(row.to_vec());
-            let ways = self.sign_in_ways(realm_id, user_id)?;
             let mut conditions = vec![Precondition::unchanged(row.to_vec(), seen)];
-            if ways.iter().any(|way| way.key == row) {
-                let other = ways
-                    .into_iter()
-                    .find(|way| way.key != row)
-                    .ok_or(IdentityError::LastSignInMethod)?;
-                conditions.push(Precondition::unchanged(other.key, other.value));
-            }
+            conditions.extend(self.another_way_in(realm_id, user_id, row)?);
             if self
                 .storage
                 .write_batch_if(realm_id, &conditions, &[], &deletes)

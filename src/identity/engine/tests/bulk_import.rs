@@ -387,6 +387,7 @@ fn an_imported_password_with_an_impossible_date_still_gets_too_old() {
         request.credential = Some(crate::identity::RawCredential {
             phc_string: hash.hash.clone(),
             created_at_micros: Some(created_at),
+            pepper_version: None,
         });
         let imported = engine.import_users(realm.id(), &[request]).remove(0);
         imported.expect("import").id().clone()

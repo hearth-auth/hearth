@@ -66,14 +66,13 @@ pub(in crate::protocol::http) async fn dev_seed_session(
             .into_response();
     };
     let user_id = UserId::new(user_uuid);
-    match state
-        .identity
-        .create_session(
-            &realm_id,
-            &user_id,
-            &dev_session_context(crate::identity::MfaProof::Proved),
-        )
-        .await
+    match dev_session(
+        &state,
+        &realm_id,
+        &user_id,
+        crate::identity::MfaProof::Proved,
+    )
+    .await
     {
         Ok(session) => (
             StatusCode::CREATED,
@@ -109,14 +108,13 @@ pub(in crate::protocol::http) async fn dev_seed_token(
             .into_response();
     };
     let user_id = UserId::new(user_uuid);
-    let session = match state
-        .identity
-        .create_session(
-            &realm_id,
-            &user_id,
-            &dev_session_context(crate::identity::MfaProof::Proved),
-        )
-        .await
+    let session = match dev_session(
+        &state,
+        &realm_id,
+        &user_id,
+        crate::identity::MfaProof::Proved,
+    )
+    .await
     {
         Ok(s) => s,
         Err(e) => return identity_error_to_response(&e).into_response(),
@@ -190,13 +188,21 @@ pub(super) async fn dev_seed_system_admin(state: &AppState) -> Option<(String, S
 }
 
 #[cfg(feature = "dev-endpoints")]
-pub(super) fn dev_session_context(
+pub(super) async fn dev_session(
+    state: &AppState,
+    realm_id: &crate::core::RealmId,
+    user_id: &UserId,
     proof: crate::identity::MfaProof,
-) -> crate::identity::SessionContext {
-    crate::identity::SessionContext {
+) -> Result<crate::identity::Session, crate::identity::IdentityError> {
+    let access_generation = state.identity.access_generation(realm_id, user_id)?;
+    let context = crate::identity::SessionContext {
         mfa_proof: proof,
         ..Default::default()
-    }
+    };
+    state
+        .identity
+        .start_session(realm_id, user_id, access_generation, &context)
+        .await
 }
 
 #[cfg(feature = "dev-endpoints")]
@@ -216,11 +222,7 @@ pub(super) async fn dev_system_admin_token(
             return None;
         }
     };
-    let session = match state
-        .identity
-        .create_session(&sys, admin.id(), &dev_session_context(proof))
-        .await
-    {
+    let session = match dev_session(state, &sys, admin.id(), proof).await {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!(error = %e, "dev bootstrap: system admin session creation failed");

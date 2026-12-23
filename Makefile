@@ -424,6 +424,7 @@ validation-summary-check: ## Assert the release-validation summary parser is hon
 proto-freshness-check: ## Assert nothing can drift generated SDK types past the PR gate
 	@bash scripts/check-proto-freshness-gate.sh
 	@bash scripts/tests/check-proto-freshness-gate.test.sh
+	@bash scripts/tests/proto-orphan-check.test.sh
 
 ## Guard: the attribution freshness key must move on a licence change and stay
 ## put on the release's own version bump (audit 2026-08-28 §4.8#10).
@@ -540,6 +541,7 @@ proto-breaking:
 proto-check:
 	@echo "Checking generated code is up-to-date..."
 	cd proto && $(BUF) generate
+	@bash scripts/proto-orphan-check.sh
 	@if git diff --quiet sdks/typescript/src/generated sdks/go/generated docs/api/openapi_proto_derived.swagger.json; then \
 		echo "Generated code is up-to-date."; \
 	else \
@@ -934,13 +936,13 @@ ui-test-accessibility:
 	cd tests/ui && npx wait-on http://127.0.0.1:8420/health --timeout 30000
 	bash tests/ui/pw-run.sh test --project=accessibility
 
-## Run the exploratory deep crawl (non-blocking) against a running dev server.
+## Run the exploratory deep crawl against a running dev server.
 ## Discovers forms and pagination links; writes reports/deep-crawl-gaps.txt.
 ui-test-exploratory:
 	@command -v node >/dev/null 2>&1 || (echo "ERROR: node not found — install Node.js 20+" && exit 1)
 	cd tests/ui && npm install
 	cd tests/ui && npx wait-on http://127.0.0.1:8420/health --timeout 30000
-	bash tests/ui/pw-run.sh test --project=exploratory || true
+	bash tests/ui/pw-run.sh test --project=exploratory
 
 ## Run visual regression baselines against a running dev server.
 ## First run generates snapshots/; subsequent runs diff against them.
@@ -968,7 +970,10 @@ ui-test-cross-browser:
 	else \
 		cd tests/ui && npx playwright install chromium firefox webkit; \
 	fi
-	bash tests/ui/pw-run.sh test --project=smoke --project=flows --project=regression
+	@failed=0; for browser in chromium firefox webkit; do \
+		echo "── $$browser"; \
+		UI_BROWSER=$$browser bash tests/ui/pw-run.sh test --project=smoke --project=flows --project=regression || failed=1; \
+	done; exit $$failed
 
 # ── Scratch Retention ─────────────────────────────────
 

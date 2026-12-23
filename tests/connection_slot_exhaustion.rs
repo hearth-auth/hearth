@@ -223,6 +223,7 @@ async fn the_per_address_cap_refuses_extra_connections_but_exempts_trusted_proxi
          timeout",
         PER_IP_CAP + 1
     );
+    drop(held);
 
     let mut proxied = Vec::new();
     for i in 0..(PER_IP_CAP + 2) {
@@ -234,7 +235,7 @@ async fn the_per_address_cap_refuses_extra_connections_but_exempts_trusted_proxi
         );
         proxied.push(sock);
     }
-    drop((held, proxied));
+    drop(proxied);
 }
 
 fn generate_server_cert(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {

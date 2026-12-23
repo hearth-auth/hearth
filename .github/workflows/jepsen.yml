@@ -66,6 +66,7 @@ jobs:
           echo $! > "$RUNNER_TEMP/sampler.pid"
 
       - name: Unit tests
+        timeout-minutes: 10
         run: make jepsen-unit
       - name: Run the suite
         env:

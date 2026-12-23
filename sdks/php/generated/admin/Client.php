@@ -107,6 +107,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     }
     /**
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupCreateServiceUnavailableException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -117,6 +118,9 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param null|string|resource|\Psr\Http\Message\StreamInterface $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreInsufficientStorageException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -779,6 +783,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * Body: `{permission, org_id?}`. A sub-admin may grant only a permission it holds; `granted_by` is the caller.
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionNotFoundException
      *
@@ -820,6 +825,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $id
      * @param null|\Hearth\Generated\Admin\Model\AdminAssignRoleRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleNotFoundException
      *

@@ -43,6 +43,7 @@ mod epoch_sync_debounce;
 mod join_window;
 mod read_fence;
 
+mod access_cut_races;
 mod authorize_resource_consent;
 mod bulk_import;
 mod client_assertion_audience;
@@ -58,6 +59,7 @@ mod migration_user_walk;
 mod par_consume_race;
 mod password_email;
 mod refresh_durable_write;
+mod replaced_secrets;
 mod retiring_key_import_kid;
 mod revocation_reload_races;
 mod rotation_atomicity;
@@ -88,6 +90,7 @@ mod login_rate_limit;
 mod mfa_verification;
 mod password_auth;
 mod realm_lifecycle;
+mod realm_restore;
 mod scim_external_ids;
 mod scim_write_races;
 mod session_lifecycle;
@@ -98,7 +101,12 @@ mod validate_and_introspect;
 struct NeverPwnedStub;
 
 impl HibpTransport for NeverPwnedStub {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, HibpError> {
         Ok(String::new())
     }
 }

@@ -10,11 +10,11 @@ use crate::identity::keys;
 use crate::identity::oidc::{OAuthClient, RefreshBindContext};
 use crate::identity::prelude::*;
 use crate::identity::tokens::{IssueTokenRequest, TokenClaims, TokenConfig, TokenPair};
-use crate::identity::types::{OrganizationStatus, RealmStatus, Session};
+use crate::identity::types::{OrganizationStatus, Session};
 
 use super::{
     audit_metadata, scope_grant, validate_claim_payload, EmbeddedIdentityEngine,
-    TokenIssuanceContext, CLOCK_SKEW_SECS,
+    TokenIssuanceContext,
 };
 
 impl TokenEngine for EmbeddedIdentityEngine {
@@ -208,6 +208,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
         scope: Option<&str>,
     ) -> Result<TokenPair, IdentityError> {
         self.require_serving_reads()?;
+        self.require_active_realm(realm_id)?;
 
         let claims = self.verify_token_signature_for_realm(realm_id, refresh_token)?;
 
@@ -215,25 +216,15 @@ impl TokenEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidToken);
         }
 
-        if claims.tid.parse::<RealmId>().ok().as_ref() != Some(realm_id) {
-            return Err(IdentityError::InvalidToken);
-        }
-
         if !claims.aud.contains(&self.config.token.audience) {
             return Err(IdentityError::InvalidToken);
         }
 
-        let now = self.clock.now();
-        let now_secs = now.as_micros() / 1_000_000;
-        if now_secs >= claims.exp {
-            return Err(IdentityError::TokenExpired);
+        self.check_token_apart_from_session(realm_id, &claims)?;
+        if self.token_is_revoked(realm_id, &claims) {
+            return Err(IdentityError::TokenRevoked);
         }
-        if claims.iat > now_secs + CLOCK_SKEW_SECS {
-            return Err(IdentityError::InvalidToken);
-        }
-        if claims.iat > claims.exp {
-            return Err(IdentityError::InvalidToken);
-        }
+        let now_secs = self.clock.now().as_micros() / 1_000_000;
 
         let session_id = claims
             .sid
@@ -323,41 +314,18 @@ impl TokenEngine for EmbeddedIdentityEngine {
         self.get_realm(realm_id)?
             .ok_or(IdentityError::RealmNotFound)?;
 
-        let secret_key = keys::dpop_nonce_secret_key();
         let kek = self
             .config
             .key_encryption_key
             .as_ref()
             .map(crate::storage::kek::StorageKek::as_bytes);
 
-        let secret: [u8; 32] = if let Some(raw) = self
-            .storage
-            .get(realm_id, &secret_key)
-            .map_err(Self::storage_err)?
-        {
-            let plaintext = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)?;
-            plaintext
-                .as_slice()
-                .try_into()
-                .map_err(|_| IdentityError::Internal {
-                    reason: format!(
-                        "dpop nonce secret has wrong length {} (expected 32)",
-                        plaintext.len()
-                    ),
-                })?
-        } else {
-            use ring::rand::SecureRandom as _;
-            let rng = ring::rand::SystemRandom::new();
-            let mut bytes = [0u8; 32];
-            rng.fill(&mut bytes).map_err(|_| IdentityError::Internal {
-                reason: "dpop nonce secret: ring CSPRNG error".to_string(),
-            })?;
-            let stored = crate::identity::key_encryption::wrap_key(&bytes, kek)?;
-            self.storage
-                .put(realm_id, &secret_key, &stored)
-                .map_err(Self::storage_err)?;
-            bytes
-        };
+        let secret = crate::storage::kek::existing_or_new_secret::<IdentityError>(
+            self.storage.as_ref(),
+            realm_id,
+            &keys::dpop_nonce_secret_key(),
+            kek,
+        )?;
 
         let mut cache = self.dpop_nonce_cache.lock_unpoisoned();
         cache.insert(realm_id.clone(), secret);
@@ -390,6 +358,7 @@ impl EmbeddedIdentityEngine {
         };
         let rbac_org = self.active_org_context(
             realm_id,
+            user_id,
             ctx.oid
                 .as_deref()
                 .and_then(|oid| oid.parse::<crate::core::OrganizationId>().ok()),
@@ -562,43 +531,6 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidToken);
         }
 
-        if let Some(act) = &claims.act {
-            let ceiling = usize::from(self.config.max_act_chain_depth);
-            if act.depth_up_to(ceiling) > ceiling {
-                return Err(IdentityError::InvalidToken);
-            }
-        }
-
-        let now = self.clock.now();
-        let now_secs = now.as_micros() / 1_000_000;
-        if now_secs >= claims.exp {
-            return Err(IdentityError::TokenExpired);
-        }
-        if claims.iat > now_secs + CLOCK_SKEW_SECS {
-            return Err(IdentityError::InvalidToken);
-        }
-        if claims.iat > claims.exp {
-            return Err(IdentityError::InvalidToken);
-        }
-        if let Some(nbf) = claims.nbf {
-            if now_secs < nbf - CLOCK_SKEW_SECS {
-                return Err(IdentityError::InvalidToken);
-            }
-        }
-
-        if claims.tid.parse::<RealmId>().ok().as_ref() != Some(realm_id) {
-            return Err(IdentityError::InvalidToken);
-        }
-
-        {
-            let status_cache = self.realm_status_cache.load();
-            if let Some(&status) = status_cache.get(realm_id) {
-                if status != RealmStatus::Active {
-                    return Err(IdentityError::RealmSuspended);
-                }
-            }
-        }
-
         let oidc_base = self.config.oidc.issuer.as_str();
         let issuer_ok = claims.iss == self.config.token.issuer
             || claims
@@ -609,35 +541,7 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidToken);
         }
 
-        if let Some(ref cnf) = claims.cnf {
-            if self.blocked_dpop_jkt_cache.contains_key(cnf.jkt.as_str()) {
-                return Err(IdentityError::DPopJktBlocked);
-            }
-        }
-
-        if self.is_audience_cut_off(realm_id, &claims) {
-            return Err(IdentityError::InvalidToken);
-        }
-
-        let session_id = Self::parse_session_id_claim(&claims)?;
-        let Some(sid) = session_id else {
-            self.verify_client_credentials_token(realm_id, &claims)?;
-            return Ok(claims);
-        };
-
-        if self.is_token_jti_revoked(realm_id, &claims) {
-            return Err(IdentityError::InvalidToken);
-        }
-
-        let session = self
-            .get_session_arc(realm_id, &sid)?
-            .ok_or(IdentityError::InvalidToken)?;
-
-        let user_id = Self::parse_user_id_claim(&claims)?;
-        if session.user_id() != &user_id {
-            return Err(IdentityError::InvalidToken);
-        }
-
+        self.check_token_alive(realm_id, &claims)?;
         Ok(claims)
     }
 }

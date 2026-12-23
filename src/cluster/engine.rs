@@ -85,6 +85,12 @@ pub enum ClusterError {
     )]
     ForwardOutcomeUnknown { leader_addr: String, reason: String },
 
+    #[error(
+        "a new leader removed the write from this node's log before it committed; another node \
+         may still hold it, so its outcome is unknown"
+    )]
+    CutOffFromLog,
+
     #[error("the leader at {leader_addr} is at its write limit; retry shortly")]
     LeaderBusy { leader_addr: String },
 
@@ -166,6 +172,7 @@ struct Forwarding {
     chain_writer: std::sync::OnceLock<Arc<dyn AuditChainWriter>>,
     proposals: tokio::sync::Semaphore,
     stamps: LeaderStamps,
+    log_cuts: Arc<std::sync::atomic::AtomicU64>,
 }
 
 pub const MAX_CONCURRENT_FORWARDED_WRITES: usize = 256;
@@ -397,6 +404,7 @@ impl ClusterEngine {
             chain_writer: std::sync::OnceLock::new(),
             proposals: tokio::sync::Semaphore::new(lag_monitor::writes_below_the_gate(threshold)),
             stamps: LeaderStamps::default(),
+            log_cuts: log_store.cuts(),
         };
 
         let seen_members = network_factory.seen_members();

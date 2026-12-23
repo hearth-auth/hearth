@@ -11,7 +11,8 @@ use axum::Router;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_stream::StreamExt as _;
 
-use super::conn_guard::PerIpLimiter;
+use super::conn_guard::{LastAnswer, PerIpLimiter};
+use crate::storage::WriteTrace;
 
 const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
 
@@ -27,6 +28,10 @@ const DEFAULT_MAX_CONNECTIONS_PER_IP: u32 = 64;
 
 const DEFAULT_HTTP2_KEEPALIVE_INTERVAL_SECS: u64 = 30;
 
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
+
+const LARGE_ANSWER_BYTES: u64 = 1024 * 1024;
+
 const TIMEOUT_EXEMPT_PREFIXES: &[&str] = &["/admin/backup"];
 
 #[derive(Debug, Clone)]
@@ -41,6 +46,7 @@ pub struct ServerLimits {
     pub max_connections_per_ip: u32,
     pub per_ip_exempt: crate::core::TrustedProxies,
     pub http2_keepalive_interval: Option<Duration>,
+    pub idle_timeout: Duration,
 }
 
 impl Default for ServerLimits {
@@ -58,6 +64,7 @@ impl Default for ServerLimits {
             http2_keepalive_interval: Some(Duration::from_secs(
                 DEFAULT_HTTP2_KEEPALIVE_INTERVAL_SECS,
             )),
+            idle_timeout: IDLE_TIMEOUT,
         }
     }
 }
@@ -95,6 +102,10 @@ fn installed() -> &'static Installed {
 
 pub(crate) fn server_limits() -> ServerLimits {
     installed().limits.clone()
+}
+
+pub(super) fn request_timeout() -> Duration {
+    installed().limits.request_timeout
 }
 
 pub(crate) fn connection_gate() -> Arc<ConnectionGate> {
@@ -146,33 +157,32 @@ static RUNNING_WRITES: Semaphore = Semaphore::const_new(MAX_WRITE_REQUESTS);
 static ADMITTED_WRITES: Semaphore =
     Semaphore::const_new(MAX_WRITE_REQUESTS + MAX_WAITING_WRITE_REQUESTS);
 
-pub(crate) fn limit_write_requests(app: Router) -> Router {
-    app.layer(axum::middleware::from_fn(
-        |req: Request, next: Next| async move {
-            let path = req.uri().path();
-            let handled_inline = path.starts_with("/admin/") || path.starts_with("/ui/");
-            if !handled_inline || req.method().is_safe() {
-                return next.run(req).await;
-            }
-            let (parts, body) = req.into_parts();
-            let Ok(body) = arrived(body).await else {
-                return StatusCode::BAD_REQUEST.into_response();
-            };
-            let req = Request::from_parts(parts, body);
-            let Ok(_admitted) = ADMITTED_WRITES.try_acquire() else {
-                return too_many_writes_response();
-            };
-            let _running = RUNNING_WRITES.acquire().await;
-            next.run(req).await
-        },
-    ))
+pub(super) async fn limit_write_requests(req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    let handled_inline = path.starts_with("/admin/") || path.starts_with("/ui/");
+    if !handled_inline || req.method().is_safe() {
+        return next.run(req).await;
+    }
+    let (parts, body) = req.into_parts();
+    let Ok(body) = arrived(body).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let req = Request::from_parts(parts, body);
+    let Ok(_admitted) = ADMITTED_WRITES.try_acquire() else {
+        return too_many_writes_response();
+    };
+    let _running = RUNNING_WRITES.acquire().await;
+    next.run(req).await
 }
 
 async fn arrived(body: Body) -> Result<Body, axum::Error> {
     let mut rest = body.into_data_stream();
     let (mut first, mut length) = (Vec::new(), 0);
+    let deadline = tokio::time::Instant::now() + request_timeout();
     while length <= super::BODY_LIMIT_DEFAULT {
-        let Some(part) = rest.next().await else { break };
+        let Ok(Some(part)) = tokio::time::timeout_at(deadline, rest.next()).await else {
+            break;
+        };
         let part = part?;
         length += part.len();
         first.push(Ok(part));
@@ -193,32 +203,42 @@ fn too_many_writes_response() -> Response {
 }
 
 pub(crate) fn apply_request_timeout(app: Router) -> Router {
-    let timeout = server_limits().request_timeout;
+    let timeout = request_timeout();
     app.layer(axum::middleware::from_fn(
         move |req: Request, next: Next| async move {
             let path = req.uri().path().to_owned();
-            if TIMEOUT_EXEMPT_PREFIXES
-                .iter()
-                .any(|prefix| path.starts_with(prefix))
-            {
-                return next.run(req).await;
+            let answer = req.extensions().get::<Arc<LastAnswer>>().cloned();
+            if let Some(answer) = &answer {
+                answer.begin(req.extensions().get().cloned());
             }
-            match tokio::time::timeout(timeout, next.run(req)).await {
-                Ok(response) => response,
-                Err(_elapsed) => {
-                    tracing::warn!(
-                        path = %path,
-                        timeout_secs = timeout.as_secs(),
-                        "request exceeded operational.request_timeout_secs"
-                    );
-                    timeout_response()
+            let exempt = TIMEOUT_EXEMPT_PREFIXES
+                .iter()
+                .any(|prefix| path.starts_with(prefix));
+            let run = WriteTrace::over_request(next.run(req));
+            let response = if exempt {
+                run.await
+            } else if let Ok(response) = tokio::time::timeout(timeout, run).await {
+                response
+            } else {
+                tracing::warn!(
+                    path = %path,
+                    timeout_secs = timeout.as_secs(),
+                    "request exceeded operational.request_timeout_secs"
+                );
+                timeout_response()
+            };
+            if let Some(answer) = answer.filter(|_| response.status().is_success()) {
+                let size = axum::body::HttpBody::size_hint(response.body());
+                if size.upper().is_none_or(|bytes| bytes > LARGE_ANSWER_BYTES) {
+                    answer.allow_slow_reader();
                 }
             }
+            response
         },
     ))
 }
 
-fn timeout_response() -> Response {
+pub(super) fn timeout_response() -> Response {
     (
         StatusCode::GATEWAY_TIMEOUT,
         [(axum::http::header::CONTENT_TYPE, "application/json")],
@@ -265,7 +285,7 @@ mod tests {
         let echo = axum::routing::post(|body: String| async { body });
         let limit = axum::extract::DefaultBodyLimit::max(super::super::BODY_LIMIT_DEFAULT);
         let echo = Router::new().route("/ui/login", echo).layer(limit);
-        let app = limit_write_requests(echo);
+        let app = echo.layer(axum::middleware::from_fn(limit_write_requests));
         let never = Body::from_stream(tokio_stream::pending::<Result<Vec<u8>, std::io::Error>>());
         let mut slow = Box::pin(app.clone().oneshot(write_request(never)));
         let soon = Duration::from_millis(50);
@@ -305,5 +325,37 @@ mod tests {
             .await
             .expect("answer");
         assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn the_calls_of_one_request_know_that_it_wrote_and_the_next_request_does_not() {
+        use tower::ServiceExt;
+
+        async fn call(wrote_before: fn() -> bool) -> bool {
+            let trace = WriteTrace::of_request();
+            tokio::task::spawn_blocking(move || trace.during(wrote_before))
+                .await
+                .expect("join")
+        }
+        async fn two_calls() -> String {
+            let first = call(|| {
+                let before = WriteTrace::has_written();
+                WriteTrace::note_write();
+                before
+            })
+            .await;
+            format!("{first} {}", call(WriteTrace::has_written).await)
+        }
+        let exempt = TIMEOUT_EXEMPT_PREFIXES[0];
+        let get = axum::routing::get(two_calls);
+        let app = Router::new().route("/two", get.clone()).route(exempt, get);
+        let app = apply_request_timeout(app);
+        for path in ["/two", "/two", exempt] {
+            let request = Request::get(path).body(axum::body::Body::empty());
+            let answer = app.clone().oneshot(request.expect("request")).await;
+            let body = answer.expect("answer").into_body();
+            let body = axum::body::to_bytes(body, 64).await.expect("body");
+            assert_eq!(&body[..], b"false true", "{path}");
+        }
     }
 }

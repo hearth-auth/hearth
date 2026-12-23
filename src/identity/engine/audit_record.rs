@@ -1,13 +1,14 @@
-use crate::audit::{AuditAction, AuditContext, AuditFailurePolicy, CreateAuditEvent};
+use crate::audit::{AuditAction, AuditContext, AuditError, AuditFailurePolicy, CreateAuditEvent};
 use crate::core::RealmId;
 use crate::identity::error::IdentityError;
+use crate::storage::StorageError;
 
 use super::EmbeddedIdentityEngine;
 
 #[must_use]
 pub(super) struct AuditGap {
-    action: AuditAction,
-    reason: String,
+    pub(super) action: AuditAction,
+    pub(super) error: AuditError,
 }
 
 impl AuditGap {
@@ -18,9 +19,14 @@ impl AuditGap {
 
 impl From<AuditGap> for IdentityError {
     fn from(gap: AuditGap) -> Self {
-        Self::AuditFailure {
-            action: gap.action.as_str().to_string(),
-            reason: gap.reason,
+        match gap.error {
+            AuditError::Storage(e) if StorageError::retry_class_of(&*e).is_some() => {
+                Self::Storage(e)
+            }
+            error => Self::AuditFailure {
+                action: gap.action.as_str().to_string(),
+                reason: error.to_string(),
+            },
         }
     }
 }
@@ -56,14 +62,14 @@ impl EmbeddedIdentityEngine {
                     );
                     Err(AuditGap {
                         action: event.action,
-                        reason: e.to_string(),
+                        error: e,
                     })
                 } else {
-                    tracing::warn!(
+                    tracing::error!(
                         error = %e,
                         action = %event.action.as_str(),
                         resource_id = %resource_id,
-                        "Audit append failed (non-blocking)"
+                        "The change was made, but its audit event could not be written"
                     );
                     Ok(())
                 }
@@ -76,6 +82,9 @@ impl EmbeddedIdentityEngine {
 mod tests {
     use std::sync::Arc;
 
+    use crate::audit::AuditError;
+    use crate::storage::{ClusterUnavailableCause, RetryClass, StorageError};
+
     use uuid::Uuid;
 
     use super::AuditGap;
@@ -85,6 +94,40 @@ mod tests {
     use crate::identity::engine::{EmbeddedIdentityEngine, IdentityConfig};
     use crate::identity::error::IdentityError;
     use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+
+    #[test]
+    fn a_gap_from_a_lost_cluster_keeps_what_the_client_may_do_next() {
+        let of = |error: StorageError| {
+            IdentityError::from(AuditGap {
+                action: AuditAction::SessionRevoked,
+                error: AuditError::from(error),
+            })
+        };
+        let unknown = StorageError::ClusterWriteOutcomeUnknown {
+            reason: "test".to_string(),
+        };
+        let unavailable = StorageError::ClusterUnavailable {
+            cause: ClusterUnavailableCause::NoLeader,
+            reason: "test".to_string(),
+        };
+        for (error, class) in [
+            (unknown, RetryClass::OutcomeUnknown),
+            (unavailable, RetryClass::Unavailable),
+        ] {
+            let error = of(error);
+            assert!(
+                matches!(&error, IdentityError::Storage(e)
+                    if StorageError::retry_class_of(&**e) == Some(class)),
+                "{error:?}"
+            );
+        }
+        let disk = of(StorageError::Io(std::io::Error::other("disk")));
+        assert!(
+            matches!(&disk, IdentityError::AuditFailure { action, .. }
+                if action == "session_revoked"),
+            "{disk:?}"
+        );
+    }
 
     #[test]
     fn the_action_policy_alone_decides_whether_a_failed_write_is_a_gap() {

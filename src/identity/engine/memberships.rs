@@ -15,7 +15,7 @@ use crate::identity::types::{
 use crate::identity::{keys, validation};
 use crate::storage::Precondition;
 
-use super::user_write::LinkedRows;
+use super::access_cut::RowChange;
 use super::{audit_metadata, hex_encode, EmbeddedIdentityEngine};
 
 const MEMBERS_PER_WRITE: usize = 1_000;
@@ -70,7 +70,7 @@ impl EmbeddedIdentityEngine {
                     return Err(IdentityError::MemberLimitReached);
                 }
             }
-            let mut rows = LinkedRows::default();
+            let mut rows = RowChange::default();
             Self::push_joining_member(&mut rows, &membership, still_a_user)?;
             Ok(rows)
         })?;
@@ -106,10 +106,10 @@ impl EmbeddedIdentityEngine {
                 {
                     return Err(IdentityError::LastOwner);
                 }
-                Ok(LinkedRows {
+                Ok(RowChange {
                     conditions: vec![unchanged],
-                    puts: Vec::new(),
                     deletes: vec![fwd_key.clone(), rev_key.clone()],
+                    ..RowChange::default()
                 })
             },
         )?;
@@ -132,7 +132,7 @@ impl EmbeddedIdentityEngine {
     }
 
     fn push_joining_member(
-        rows: &mut LinkedRows,
+        rows: &mut RowChange,
         membership: &OrganizationMembership,
         still_a_user: Precondition,
     ) -> Result<(), IdentityError> {
@@ -155,7 +155,7 @@ impl EmbeddedIdentityEngine {
         org: &Organization,
         add: &[UserId],
         remove: &[UserId],
-        rows: &mut LinkedRows,
+        rows: &mut RowChange,
     ) -> Result<MemberStep, IdentityError> {
         let prefix = keys::membership_by_org_prefix(org.id());
         let mut current = HashMap::new();
@@ -337,10 +337,10 @@ impl EmbeddedIdentityEngine {
                 serde_json::to_vec(&membership).map_err(|e| IdentityError::Serialization {
                     reason: e.to_string(),
                 })?;
-            Ok(LinkedRows {
+            Ok(RowChange {
                 conditions: vec![unchanged],
                 puts: vec![(fwd_key.clone(), bytes.clone()), (rev_key.clone(), bytes)],
-                deletes: Vec::new(),
+                ..RowChange::default()
             })
         })?;
 

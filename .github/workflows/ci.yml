@@ -7,7 +7,7 @@ name: CI
 #   filter ─┬─> lint           (Rust changes: clippy, fmt, guards, css, openapi)
 #           ├─> quality        (Rust changes: nextest, heap-check)
 #           ├─> proto-freshness (proto/ or generated SDK types — audit §4.8#8)
-#           ├─> ui             (UI changes — replaces ui-tests + ui-tests-exploratory)
+#           ├─> ui             (UI changes)
 #           ├─> sdk-*          (one job per supported SDK: go, typescript, python, php)
 #           └─> sdk-conformance (any SDK / spec / script change — folded from sdk-conformance.yml)
 #
@@ -157,11 +157,13 @@ jobs:
             # (exactly how the createRealm 405 shipped unnoticed) reruns them.
             sdks-go:
               - 'sdks/go/**'
+              - 'examples/full-stack-demo/backend/**'
               - 'proto/**'
               - 'src/protocol/**'
               - '.github/workflows/ci.yml'
             sdks-typescript:
               - 'sdks/typescript/**'
+              - 'examples/full-stack-demo/frontend/**'
               - 'proto/**'
               - 'src/protocol/**'
               - '.github/workflows/ci.yml'
@@ -1047,15 +1049,12 @@ jobs:
       - name: make proto-check (regenerate SDKs and fail if generated code drifts)
         run: make proto-check
 
-  # ── UI tests — merged smoke/regression/accessibility + exploratory ──────────
+  # ── UI tests — smoke/regression/accessibility ───────────────────────────────
   #
-  # Previously two separate jobs (ci.ui-tests + ci.ui-tests-exploratory), each
-  # paying for its own checkout + build + dev-server startup. Now: one setup,
-  # two sequential pw-run.sh invocations sharing the running dev server. Only
-  # the exploratory step is non-blocking (continue-on-error: true).
+  # The exploratory deep crawl runs in ui-nightly.yml, where its result counts.
 
   ui:
-    name: ui (Playwright — smoke + regression + accessibility + exploratory)
+    name: ui (Playwright — smoke + regression + accessibility)
     needs: filter
     # HEA-685: guard with `needs.filter.result == 'success'` — see `quality` above.
     if: (needs.filter.result == 'success' && needs.filter.outputs.ui == 'true') || github.ref == 'refs/heads/main'
@@ -1105,10 +1104,6 @@ jobs:
       - name: Run smoke + regression + components + accessibility (blocking)
         run: bash tests/ui/pw-run.sh test --project=smoke --project=regression --project=components --project=destructive --project=accessibility
 
-      - name: Run exploratory deep crawl (non-blocking)
-        continue-on-error: true
-        run: bash tests/ui/pw-run.sh test --project=exploratory || true
-
       - name: Generate coverage gaps report
         if: always()
         run: make ui-coverage-check
@@ -1124,24 +1119,20 @@ jobs:
             tests/ui/reports/axe-*.json
           retention-days: 7
 
-      - name: Upload coverage gaps + exploratory crawl artifacts
+      - name: Upload coverage gaps
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ui-extras
           path: |
             tests/ui/reports/coverage-gaps.txt
-            tests/ui/reports/deep-crawl-manifest.json
-            tests/ui/reports/deep-crawl-gaps.txt
-            tests/ui/reports/screenshots-deep/
           retention-days: 7
           if-no-files-found: ignore
 
-      - name: Summarize coverage + exploratory gaps in CI log
+      - name: Summarize coverage gaps in CI log
         if: always()
         run: |
           GAP_FILE=tests/ui/reports/coverage-gaps.txt
-          DEEP_GAP_FILE=tests/ui/reports/deep-crawl-gaps.txt
           if [ -f "$GAP_FILE" ]; then
             {
               echo "## UI Coverage Gaps"
@@ -1151,14 +1142,6 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           else
             echo "coverage-gaps.txt not found — run make ui-coverage-check" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -f "$DEEP_GAP_FILE" ]; then
-            {
-              echo "## Deep Crawl Gaps"
-              echo '```'
-              cat "$DEEP_GAP_FILE"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
   # ── SDK spec conformance (folded from sdk-conformance.yml) ───────────────────
@@ -1334,6 +1317,11 @@ jobs:
       - name: go test
         working-directory: sdks/go
         run: go test ./...
+      # The demo compiles the SDK from its sources.
+      - name: go test (full-stack demo backend)
+        if: always()
+        working-directory: examples/full-stack-demo/backend
+        run: go test ./...
 
   # TypeScript SDK — integration suite; the tests build and boot the hearth
   # server, so Rust + protoc + Node are provisioned. Gated.
@@ -1364,6 +1352,10 @@ jobs:
       - name: Format check (prettier)
         working-directory: sdks/typescript
         run: npm run format:check
+      # The demo reads the SDK from its sources.
+      - name: Typecheck the full-stack demo's front end
+        working-directory: examples/full-stack-demo/frontend
+        run: npm ci && npx tsc --noEmit
       - name: Free disk space (hearth debug build needs headroom)
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
       - name: Setup Rust toolchain + protoc

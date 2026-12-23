@@ -43,7 +43,7 @@
 
     <div>
       <label for="slug" class="block text-sm font-medium text-ht-content-secondary">Slug</label>
-      <input type="text" id="slug" name="slug" required maxlength="128" pattern="[a-z0-9_-]+" value="{{ form_slug }}"
+      <input type="text" id="slug" name="slug" required maxlength="128" pattern="[a-z0-9_\-]+" value="{{ form_slug }}"
              class="mt-1 input font-mono">
       <p class="mt-1 text-xs text-ht-content-muted">Renaming a slug invalidates any external references that resolve groups by slug.</p>
     </div>

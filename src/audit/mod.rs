@@ -1,4 +1,5 @@
 mod acting;
+mod chain_breaks;
 mod chain_material;
 pub mod context;
 mod engine;
@@ -11,6 +12,7 @@ pub(crate) mod record;
 mod types;
 
 pub use acting::acting_as;
+pub use chain_breaks::ChainBreaks;
 pub use chain_material::AuditChainMaterial;
 pub use context::{Actor, AuditContext, AuditMetadata};
 pub use engine::{first_broken_link, ChainVerifier, EmbeddedAuditEngine};

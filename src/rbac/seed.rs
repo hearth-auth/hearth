@@ -92,6 +92,10 @@ struct SeedRoleSpec {
     scope_kind: RoleScopeKind,
 }
 
+pub(crate) fn is_seed_role(name: &str) -> bool {
+    SEED_ROLES.iter().any(|spec| spec.name == name)
+}
+
 const SEED_ROLES: &[SeedRoleSpec] = &[
     SeedRoleSpec {
         name: "realm.admin",
@@ -171,10 +175,6 @@ const SEED_ROLES: &[SeedRoleSpec] = &[
         scope_kind: RoleScopeKind::Organization,
     },
 ];
-
-pub(crate) fn is_seed_role(name: &str) -> bool {
-    SEED_ROLES.iter().any(|spec| spec.name == name)
-}
 
 fn seed_scope_map() -> Vec<(&'static str, Option<Vec<&'static str>>)> {
     vec![
