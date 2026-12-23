@@ -278,14 +278,7 @@ async fn callback_impl(
     let secure = state.is_secure_request(&headers);
 
     {
-        let cookie_hdr = headers
-            .get(header::COOKIE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        let bind_mac = cookie_hdr.split(';').find_map(|part| {
-            let part = part.trim();
-            part.strip_prefix(&format!("{FED_BIND_COOKIE}="))
-        });
+        let bind_mac = super::auth::cookie_value_from_headers(&headers, FED_BIND_COOKIE);
         match bind_mac {
             Some(mac)
                 if verify_federation_state_mac(cookie_secret_32(&state), &state_token, mac) => {}
