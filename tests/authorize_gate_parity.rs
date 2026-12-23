@@ -531,6 +531,7 @@ fn par_request(client: &OAuthClient) -> hearth::identity::PushedAuthorizationReq
         request: None,
         response_mode: None,
         prompt: None,
+        max_age: None,
     }
 }
 
@@ -784,6 +785,38 @@ async fn a_signed_max_age_makes_the_user_sign_in_again() {
         Some("login_required"),
         "got {loc}"
     );
+}
+
+#[tokio::test]
+async fn a_signed_prompt_login_returns_without_the_spent_request_object() {
+    let rig = rig().await;
+    let (client, pair) = jar_client(&rig, false);
+    let uri = jar_uri(
+        &rig,
+        &client,
+        &pair,
+        &serde_json::json!({ "prompt": "login", "nonce": "jar-nonce" }),
+        "",
+    );
+    let resp = get(&rig, &uri, &session_cookie(&rig)).await;
+    let loc = location(&resp);
+    let back = redirect_param(&loc, "return_to", false)
+        .unwrap_or_else(|| panic!("a sign-in page with a return address; got {loc}"));
+    for (name, value) in [
+        ("request", None),
+        ("client_id", Some(client.client_id().as_uuid().to_string())),
+        ("redirect_uri", Some(REDIRECT.to_string())),
+        ("state", Some("jar-state".to_string())),
+        ("nonce", Some("jar-nonce".to_string())),
+        ("prompt", Some("login".to_string())),
+        ("code_challenge", Some(pkce_challenge())),
+    ] {
+        assert_eq!(
+            redirect_param(&back, name, false),
+            value,
+            "{name} in {back}"
+        );
+    }
 }
 
 #[tokio::test]

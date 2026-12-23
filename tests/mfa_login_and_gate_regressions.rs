@@ -1287,6 +1287,7 @@ async fn par_resource_reaches_the_access_token_audience() {
                 request: None,
                 response_mode: None,
                 prompt: None,
+                max_age: None,
             },
         )
         .await

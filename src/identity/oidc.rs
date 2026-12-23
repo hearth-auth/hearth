@@ -954,6 +954,7 @@ impl JarClaims {
             request: None,
             response_mode: self.response_mode,
             prompt: self.prompt,
+            max_age: self.max_age,
         })
     }
 }
@@ -973,6 +974,39 @@ pub struct PushedAuthorizationRequest {
     pub request: Option<String>,
     pub response_mode: Option<String>,
     pub prompt: Option<String>,
+    pub max_age: Option<u32>,
+}
+
+impl PushedAuthorizationRequest {
+    pub(crate) fn into_authorization_request(
+        self,
+        user_id: crate::core::UserId,
+    ) -> Result<AuthorizationRequest, crate::identity::IdentityError> {
+        let response_mode = self
+            .response_mode
+            .as_deref()
+            .map(str::parse::<ResponseMode>)
+            .transpose()
+            .map_err(|()| crate::identity::IdentityError::InvalidInput {
+                reason: "unsupported_response_mode".to_string(),
+            })?;
+        Ok(AuthorizationRequest {
+            client_id: self.client_id,
+            redirect_uri: self.redirect_uri,
+            scope: self.scope,
+            state: self.state,
+            resource: self.resource,
+            organization: self.organization,
+            response_type: self.response_type,
+            user_id,
+            code_challenge: self.code_challenge,
+            code_challenge_method: self.code_challenge_method,
+            nonce: self.nonce,
+            amr_values: Vec::new(),
+            response_mode,
+            request: None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1001,6 +1035,8 @@ pub struct StoredPushedAuthorizationRequest {
     pub(crate) response_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) max_age: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) organization: Option<String>,
     pub(crate) created_at: Timestamp,

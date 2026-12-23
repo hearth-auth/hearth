@@ -529,7 +529,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    fn session_parent(
+    pub(super) fn session_parent(
         &self,
         realm_id: &RealmId,
         token_session: &SessionId,
