@@ -344,6 +344,42 @@ func (e AdminRemoveGroupMemberParamsType) Valid() bool {
 	}
 }
 
+// Defines values for AdminExportUsersParamsFormat.
+const (
+	Ndjson AdminExportUsersParamsFormat = "ndjson"
+)
+
+// Valid indicates whether the value is a known member of the AdminExportUsersParamsFormat enum.
+func (e AdminExportUsersParamsFormat) Valid() bool {
+	switch e {
+	case Ndjson:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AdminExportUsersParamsStatus.
+const (
+	AdminExportUsersParamsStatusActive              AdminExportUsersParamsStatus = "active"
+	AdminExportUsersParamsStatusDisabled            AdminExportUsersParamsStatus = "disabled"
+	AdminExportUsersParamsStatusPendingVerification AdminExportUsersParamsStatus = "pending_verification"
+)
+
+// Valid indicates whether the value is a known member of the AdminExportUsersParamsStatus enum.
+func (e AdminExportUsersParamsStatus) Valid() bool {
+	switch e {
+	case AdminExportUsersParamsStatusActive:
+		return true
+	case AdminExportUsersParamsStatusDisabled:
+		return true
+	case AdminExportUsersParamsStatusPendingVerification:
+		return true
+	default:
+		return false
+	}
+}
+
 // AdminAddAdditionalRoleRequest defines model for AdminAddAdditionalRoleRequest.
 type AdminAddAdditionalRoleRequest struct {
 	RoleName string `json:"role_name"`
@@ -934,12 +970,14 @@ type V1UpdateUserRequest struct {
 
 // V1User A user record within a realm.
 type V1User struct {
-	CreatedAt   *int64  `json:"created_at,omitempty"`
-	DisplayName *string `json:"display_name,omitempty"`
-	Email       *string `json:"email,omitempty"`
-	FirstName   *string `json:"first_name,omitempty"`
-	Id          *string `json:"id,omitempty"`
-	LastName    *string `json:"last_name,omitempty"`
+	// Attributes Custom attributes. Left out of the JSON when the user has none.
+	Attributes  *map[string]string `json:"attributes,omitempty"`
+	CreatedAt   *int64             `json:"created_at,omitempty"`
+	DisplayName *string            `json:"display_name,omitempty"`
+	Email       *string            `json:"email,omitempty"`
+	FirstName   *string            `json:"first_name,omitempty"`
+	Id          *string            `json:"id,omitempty"`
+	LastName    *string            `json:"last_name,omitempty"`
 
 	// RequiredActions Actions the user must complete before full access is granted.
 	// Values: "VERIFY_EMAIL", "UPDATE_PASSWORD".
@@ -1050,6 +1088,28 @@ type IdentityAdminServiceListUsersParams struct {
 
 // AdminBulkUsersJSONBody defines parameters for AdminBulkUsers.
 type AdminBulkUsersJSONBody = map[string]interface{}
+
+// AdminExportUsersParams defines parameters for AdminExportUsers.
+type AdminExportUsersParams struct {
+	// Format `ndjson` for one user per line; JSON without it
+	Format *AdminExportUsersParamsFormat `form:"format,omitempty" json:"format,omitempty"`
+
+	// Email Exact email match
+	Email *string `form:"email,omitempty" json:"email,omitempty"`
+
+	// Username Part of the display name
+	Username *string                       `form:"username,omitempty" json:"username,omitempty"`
+	Status   *AdminExportUsersParamsStatus `form:"status,omitempty" json:"status,omitempty"`
+
+	// Attr An attribute as `key:value`
+	Attr *string `form:"attr,omitempty" json:"attr,omitempty"`
+}
+
+// AdminExportUsersParamsFormat defines parameters for AdminExportUsers.
+type AdminExportUsersParamsFormat string
+
+// AdminExportUsersParamsStatus defines parameters for AdminExportUsers.
+type AdminExportUsersParamsStatus string
 
 // AdminRevokeUserPermissionParams defines parameters for AdminRevokeUserPermission.
 type AdminRevokeUserPermissionParams struct {
@@ -1752,7 +1812,7 @@ type ClientInterface interface {
 	// AdminExportUsers Export users
 	//
 	// Corresponds with GET /admin/users/export (the `AdminExportUsers` operationId).
-	AdminExportUsers(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	AdminExportUsers(ctx context.Context, params *AdminExportUsersParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminImportUsersWithBody Import users (migration)
 	//
@@ -3084,8 +3144,8 @@ func (c *Client) AdminBulkUsers(ctx context.Context, body AdminBulkUsersJSONRequ
 // AdminExportUsers Export users
 //
 // Corresponds with GET /admin/users/export (the `AdminExportUsers` operationId).
-func (c *Client) AdminExportUsers(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminExportUsersRequest(c.Server)
+func (c *Client) AdminExportUsers(ctx context.Context, params *AdminExportUsersParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminExportUsersRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -5970,7 +6030,7 @@ func NewAdminBulkUsersRequestWithBody(server string, contentType string, body io
 }
 
 // NewAdminExportUsersRequest constructs an http.Request for the AdminExportUsers method
-func NewAdminExportUsersRequest(server string) (*http.Request, error) {
+func NewAdminExportUsersRequest(server string, params *AdminExportUsersParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -5986,6 +6046,81 @@ func NewAdminExportUsersRequest(server string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Format != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "format", *params.Format, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Email != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "email", *params.Email, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Username != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "username", *params.Username, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Status != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "status", *params.Status, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Attr != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "attr", *params.Attr, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -7433,7 +7568,7 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /admin/users/export (the `AdminExportUsers` operationId).
-	AdminExportUsersWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AdminExportUsersResponse, error)
+	AdminExportUsersWithResponse(ctx context.Context, params *AdminExportUsersParams, reqEditors ...RequestEditorFn) (*AdminExportUsersResponse, error)
 
 	// AdminImportUsersWithBodyWithResponse Import users (migration)
 	//
@@ -11884,8 +12019,8 @@ func (c *ClientWithResponses) AdminBulkUsersWithResponse(ctx context.Context, bo
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /admin/users/export (the `AdminExportUsers` operationId).
-func (c *ClientWithResponses) AdminExportUsersWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AdminExportUsersResponse, error) {
-	rsp, err := c.AdminExportUsers(ctx, reqEditors...)
+func (c *ClientWithResponses) AdminExportUsersWithResponse(ctx context.Context, params *AdminExportUsersParams, reqEditors ...RequestEditorFn) (*AdminExportUsersResponse, error) {
+	rsp, err := c.AdminExportUsers(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}

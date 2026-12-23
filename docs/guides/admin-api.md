@@ -73,9 +73,10 @@ holders of a changed role over a token limit, the log says how many users get no
 delete or disable their own account, and cannot take away their own `hearth.admin`, for example by
 deleting the group it comes from. `PATCH`/`DELETE /admin/users/{id}` and the `disable` operation of
 `POST /admin/users/bulk` answer `409 own_account`, SCIM answers `409`; the console shows the reason.
-Let another operator make the change. This is one check before the change. Two operators who remove
-each other at the same moment can both succeed, and so can one operator who sends two removals of
-their own rights at the same moment. Keep at least two operators.
+Let another operator make the change. When two operators remove each other at the same moment, one of
+them stays and the other request gets `403`; in a cluster this holds once every node runs a version
+that has it. Keep at least two operators, so that one can help when the other loses their access.
+If no operator can sign in, [create a new one on the host](./disaster-recovery.md#no-administrator-can-sign-in).
 
 The limits on the size of a token (100 permissions, 50 roles, 50 groups) do not close the console to an
 operator, but an operator over one of them gets no access token. An operator in more than 1,000 groups
@@ -183,7 +184,7 @@ Returns a single user record by UUID.
 }
 ```
 
-`required_actions` is omitted from the response when the array is empty. Possible values: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`.
+`required_actions` and `attributes` are omitted from the response when they are empty. Possible values: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`.
 
 ---
 
@@ -212,7 +213,7 @@ To update custom attributes, pass the full replacement map:
 }
 ```
 
-Attributes are replaced atomically — the entire map is overwritten with the provided value. To clear all attributes, pass `"attributes": {}`.
+Attributes are replaced atomically — the entire map is overwritten with the provided value. To keep a key, send it again: read the user first. To clear all attributes, pass `"clear_attributes": true`; an empty map (`"attributes": {}`) changes nothing.
 
 When `status` takes an account out of `pending_verification` for the first time and its address was
 never verified, the password, second factors, passkeys and provider links set until then are removed,
@@ -332,7 +333,9 @@ An entry that fails gets an error in `results` and no user. The other entries co
 
 `GET /admin/users/export`
 
-Downloads all users as NDJSON (`Content-Disposition: attachment`). Accepts the same filter parameters as list users.
+Returns the users of the realm in one answer: a JSON object with `count` and `users`, or one user per line with `?format=ndjson`.
+
+It takes the filters `email`, `username`, `status` and `attr` of [list users](#list-users), combined with AND. Any other parameter, `search` included, gets `400`: an export never drops a filter silently.
 
 ---
 

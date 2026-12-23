@@ -19,6 +19,7 @@ impl From<&domain::User> for pb::User {
                 .map(required_action_to_str)
                 .map(str::to_owned)
                 .collect(),
+            attributes: u.attributes().clone().into_iter().collect(),
         }
     }
 }

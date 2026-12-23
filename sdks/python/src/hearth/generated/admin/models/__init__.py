@@ -25,6 +25,8 @@ from .admin_create_organization_request_attributes import (
 )
 from .admin_create_role_request import AdminCreateRoleRequest
 from .admin_create_webhook_body import AdminCreateWebhookBody
+from .admin_export_users_format import AdminExportUsersFormat
+from .admin_export_users_status import AdminExportUsersStatus
 from .admin_group import AdminGroup
 from .admin_group_member_page import AdminGroupMemberPage
 from .admin_group_membership import AdminGroupMembership
@@ -84,6 +86,7 @@ from .v1_update_client_request import V1UpdateClientRequest
 from .v1_update_user_request import V1UpdateUserRequest
 from .v1_update_user_request_attributes import V1UpdateUserRequestAttributes
 from .v1_user import V1User
+from .v1_user_attributes import V1UserAttributes
 from .v1_user_page import V1UserPage
 from .v1_user_status import V1UserStatus
 from .v1o_auth_client import V1OAuthClient
@@ -113,6 +116,8 @@ __all__ = (
     "AdminCreateOrganizationRequestAttributes",
     "AdminCreateRoleRequest",
     "AdminCreateWebhookBody",
+    "AdminExportUsersFormat",
+    "AdminExportUsersStatus",
     "AdminGroup",
     "AdminGroupMemberPage",
     "AdminGroupMembership",
@@ -166,6 +171,7 @@ __all__ = (
     "V1UpdateUserRequest",
     "V1UpdateUserRequestAttributes",
     "V1User",
+    "V1UserAttributes",
     "V1UserPage",
     "V1UserStatus",
 )
