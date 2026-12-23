@@ -22,8 +22,18 @@ pub(crate) fn permission_beyond_caller<'g>(
     for grant in grants {
         let conferred = match grant {
             Grant::Permission(permission) => vec![permission.clone()],
-            Grant::Role(role) => rbac.resolve_role_permissions(realm_id, role)?,
-            Grant::Group(group) => rbac.group_conferred_permissions(realm_id, group)?,
+            Grant::Role(role) => {
+                if rbac.get_role(realm_id, role)?.is_none() {
+                    return Err(RbacError::RoleNotFound);
+                }
+                rbac.resolve_role_permissions(realm_id, role)?
+            }
+            Grant::Group(group) => {
+                if rbac.get_group(realm_id, group)?.is_none() {
+                    return Err(RbacError::GroupNotFound);
+                }
+                rbac.group_conferred_permissions(realm_id, group)?
+            }
         };
         let missing = conferred
             .into_iter()

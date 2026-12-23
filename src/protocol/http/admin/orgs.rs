@@ -379,7 +379,7 @@ pub(super) async fn admin_add_additional_role(
         }
         Err(e) => return rbac_error_to_response(&e).into_response(),
     };
-    if let Err(refusal) = auth.may_grant(&state, [Grant::Role(&role.id)]) {
+    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [Grant::Role(&role.id)]) {
         return refusal;
     }
     match state

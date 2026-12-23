@@ -149,7 +149,11 @@ pub(super) async fn admin_create_role(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    if let Err(refusal) = auth.may_grant(&state, definition_grants(&permissions, &parent_roles)) {
+    if let Err(refusal) = auth.may_grant(
+        &state,
+        &auth.realm_id,
+        definition_grants(&permissions, &parent_roles),
+    ) {
         return refusal;
     }
     match state.rbac.create_role(
@@ -219,7 +223,7 @@ pub(super) async fn admin_update_role(
         permissions.as_deref().unwrap_or_default(),
         parent_roles.as_deref().unwrap_or_default(),
     );
-    if let Err(refusal) = auth.may_grant(&state, grants) {
+    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, grants) {
         return refusal;
     }
     let update = UpdateRoleRequest {
@@ -317,7 +321,7 @@ pub(super) async fn admin_assign_role(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    if let Err(refusal) = auth.may_grant(&state, [Grant::Role(&role_id)]) {
+    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [Grant::Role(&role_id)]) {
         return refusal;
     }
     let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {

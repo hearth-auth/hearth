@@ -430,7 +430,7 @@ fn realm_mail_routes(realm: &str) -> Vec<(&'static str, String)> {
 }
 
 #[tokio::test]
-async fn the_admin_check_answers_before_the_request_body_is_read() {
+async fn the_admin_check_answers_before_the_request_body_is_parsed() {
     let f = admin_surface_fixture().await;
     let mut routes: Vec<(&str, String)> = role_routes()
         .into_iter()
@@ -489,5 +489,55 @@ async fn a_tenant_admin_reaches_the_mail_settings_of_its_own_realm_only() {
         let status =
             admin_request_status(&f.state, method, &uri, &f.admin_token, &f.realm_id, "{}").await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn a_grant_is_judged_in_the_realm_it_is_made_in() {
+    use crate::protocol::role_ceiling::Grant;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = test_state_dev_full(dir.path());
+    let (own, other) = (
+        crate::core::RealmId::generate(),
+        crate::core::RealmId::generate(),
+    );
+    for realm in [&own, &other] {
+        state.rbac.seed_realm(realm).expect("seed");
+    }
+    let role_in = |realm: &crate::core::RealmId, name: &str| {
+        let role = state.rbac.get_role_by_name(realm, name);
+        role.expect("lookup").expect("seed role").id
+    };
+    let group = state
+        .rbac
+        .create_group(
+            &other,
+            &crate::rbac::CreateGroupRequest {
+                name: "Staff".into(),
+                slug: "staff".into(),
+                description: None,
+            },
+        )
+        .expect("group")
+        .id;
+    let caller = AdminAuth {
+        realm_id: own.clone(),
+        user_id: crate::core::UserId::generate(),
+        permissions: vec!["hearth.clients.admin".into()],
+    };
+    let held = role_in(&other, "hearth.clients.admin");
+    let stronger = role_in(&other, "hearth.users.admin");
+
+    for (realm, grant, expected) in [
+        (&other, Grant::Role(&held), None),
+        (&other, Grant::Role(&stronger), Some(StatusCode::FORBIDDEN)),
+        (&other, Grant::Group(&group), None),
+        (&own, Grant::Role(&held), Some(StatusCode::NOT_FOUND)),
+        (&own, Grant::Role(&stronger), Some(StatusCode::NOT_FOUND)),
+        (&own, Grant::Group(&group), Some(StatusCode::NOT_FOUND)),
+    ] {
+        let refused = caller.may_grant(&state, realm, [grant]).err();
+        assert_eq!(refused.map(|r| r.status()), expected, "{grant:?}");
     }
 }

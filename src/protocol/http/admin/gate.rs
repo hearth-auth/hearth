@@ -103,21 +103,18 @@ impl AdminAuth {
     pub(crate) fn may_grant<'g>(
         &self,
         state: &AppState,
+        realm_id: &RealmId,
         grants: impl IntoIterator<Item = Grant<'g>>,
     ) -> Result<(), Response> {
-        let missing = permission_beyond_caller(
-            state.rbac.as_ref(),
-            &self.realm_id,
-            &self.permissions,
-            grants,
-        )
-        .map_err(|e| rbac_error_to_response(&e).into_response())?;
+        let missing =
+            permission_beyond_caller(state.rbac.as_ref(), realm_id, &self.permissions, grants)
+                .map_err(|e| rbac_error_to_response(&e).into_response())?;
         let Some(missing) = missing else {
             return Ok(());
         };
         tracing::warn!(
             caller = %self.user_id,
-            realm_id = %self.realm_id,
+            realm_id = %realm_id,
             missing_permission = %missing,
             "grant refused: it confers a permission the caller does not hold"
         );

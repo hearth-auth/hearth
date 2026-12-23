@@ -297,7 +297,7 @@ pub(super) async fn admin_add_group_member(
                 .into_response();
         }
     };
-    if let Err(refusal) = auth.may_grant(&state, [Grant::Group(&group_id)]) {
+    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [Grant::Group(&group_id)]) {
         return refusal;
     }
     match state

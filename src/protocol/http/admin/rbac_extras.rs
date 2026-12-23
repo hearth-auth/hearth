@@ -140,7 +140,7 @@ pub(super) async fn admin_assign_group_role(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    if let Err(refusal) = auth.may_grant(&state, [Grant::Role(&role_id)]) {
+    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [Grant::Role(&role_id)]) {
         return refusal;
     }
     let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
@@ -261,7 +261,7 @@ pub(super) async fn admin_grant_user_permission(
     let Ok(permission) = Permission::new(&body.permission) else {
         return bad_request("invalid permission name");
     };
-    if let Err(refusal) = auth.may_grant(&state, [Grant::Permission(&permission)]) {
+    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [Grant::Permission(&permission)]) {
         return refusal;
     }
     let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
