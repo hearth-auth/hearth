@@ -125,6 +125,7 @@ This usually indicates one of:
      --input /backups/latest.hearth-backup \
      --config /etc/hearth/hearth.yaml \
      --data-dir /var/lib/hearth/data-restored
+   chown -R hearth:hearth /var/lib/hearth/data-restored   # the user that runs the service
 
    # Cut over only after the restore reports success.
    mv /var/lib/hearth/data /var/lib/hearth/data.corrupt.$(date -u +%Y%m%dT%H%M%SZ)
@@ -704,6 +705,7 @@ post-restore validation checklist appropriate for an incident.
      --input /backups/latest.hearth-backup \
      --config /etc/hearth/hearth.yaml \
      --data-dir /var/lib/hearth/data
+   chown -R hearth:hearth /var/lib/hearth/data   # the user that runs the service
    ```
 
    Exit code `0` means every record imported cleanly. Exit `1` means
