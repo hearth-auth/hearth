@@ -266,7 +266,7 @@ identity_facade! {
         fn provision_federated_user(
             realm_id: &RealmId,
             request: &CreateUserRequest,
-            idp_id: &crate::core::IdpId,
+            identity: &federation::ExternalIdentity,
             address: federation::FederatedAddress,
         ) -> Result<User, IdentityError>;
         fn create_admin_user(request: &CreateUserRequest) -> Result<User, IdentityError>;
@@ -279,6 +279,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<Vec<&'static str>, IdentityError>;
+        fn awaits_first_proof(realm_id: &RealmId, user: &User) -> Result<bool, IdentityError>;
         fn unproven_sign_in_methods(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -974,6 +975,7 @@ identity_facade! {
         ) -> Result<Option<federation::IdpConfig>, IdentityError>;
         fn list_idps(realm_id: &RealmId) -> Result<Vec<federation::IdpConfig>, IdentityError>;
         fn delete_idp(realm_id: &RealmId, idp_id: &crate::core::IdpId) -> Result<(), IdentityError>;
+        fn is_administrator(realm_id: &RealmId, user_id: &UserId) -> Result<bool, IdentityError>;
         fn put_federation_state(bag: &federation::StateBag) -> Result<(), IdentityError>;
         fn take_federation_state(
             realm_id: &RealmId,
@@ -994,6 +996,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
             idp_id: &crate::core::IdpId,
+            issuer: &str,
             external_sub: &str,
         ) -> Result<(), IdentityError>;
         fn unlink_external_identity(
