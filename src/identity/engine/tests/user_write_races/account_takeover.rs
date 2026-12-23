@@ -427,3 +427,19 @@ fn a_link_that_ends_while_it_is_opened_activates_nothing() {
     let stored = w.f.stored(w.user.id()).expect("user");
     assert_eq!(stored.status(), UserStatus::PendingVerification);
 }
+
+#[test]
+fn an_administrator_who_activates_a_waiting_account_ends_what_was_opened_before() {
+    let w = Waiting::new();
+    let (engine, realm, id) = (&w.f.engine, &w.f.realm, w.user.id());
+    let before = engine.access_generation(realm, id).expect("before");
+
+    w.f.update(id, &activate()).expect("activate");
+
+    assert!(!w.password_works(STRANGERS));
+    assert!(engine
+        .get_session(realm, &w.session)
+        .expect("session")
+        .is_none());
+    assert_ne!(engine.access_generation(realm, id).expect("after"), before);
+}
