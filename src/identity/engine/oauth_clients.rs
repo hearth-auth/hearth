@@ -301,6 +301,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
         request: &crate::identity::oidc::UpdateClientRequest,
+        from_config: bool,
     ) -> Result<OAuthClient, IdentityError> {
         let key = keys::encode_oauth_client(client_id);
         let bytes = self
@@ -314,6 +315,7 @@ impl EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
+        let stored = client.clone();
         Self::apply_client_identity_update(&mut client, request)?;
         Self::apply_client_logout_update(&mut client, request)?;
         let archiving = request
@@ -328,6 +330,14 @@ impl EmbeddedIdentityEngine {
             client.set_id_token_signed_response_alg(
                 self.resolve_client_id_token_alg(realm_id, Some(alg))?,
             );
+        }
+        if client == stored {
+            return Ok(client);
+        }
+        if stored.is_yaml_managed() && !from_config {
+            return Err(IdentityError::YamlManagedResource {
+                kind: "application",
+            });
         }
 
         let updated_bytes =
@@ -769,23 +779,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         request: &crate::identity::oidc::UpdateClientRequest,
     ) -> Result<OAuthClient, IdentityError> {
         self.require_active_realm(realm_id)?;
-        let touches_credentials = request.jwks.is_some()
-            || request.assertion_public_key.is_some()
-            || request.dpop_bound_access_tokens.is_some()
-            || request.require_pkce.is_some();
-        if touches_credentials || request.access_token_authorization.is_some() {
-            if let Some(client) = self.get_client(realm_id, client_id)? {
-                let changes_mode = request
-                    .access_token_authorization
-                    .is_some_and(|mode| mode != client.access_token_authorization());
-                if client.is_yaml_managed() && (touches_credentials || changes_mode) {
-                    return Err(IdentityError::YamlManagedResource {
-                        kind: "application",
-                    });
-                }
-            }
-        }
-        self.apply_client_update(realm_id, client_id, request)
+        self.apply_client_update(realm_id, client_id, request, false)
     }
 
     fn update_client_from_config(
@@ -795,7 +789,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         request: &crate::identity::oidc::UpdateClientRequest,
     ) -> Result<OAuthClient, IdentityError> {
         self.require_active_realm(realm_id)?;
-        self.apply_client_update(realm_id, client_id, request)
+        self.apply_client_update(realm_id, client_id, request, true)
     }
 
     fn delete_client(

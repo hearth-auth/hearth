@@ -82,68 +82,6 @@ impl<'a> DesiredApp<'a> {
     }
 }
 
-struct AppChanges {
-    was_archived: bool,
-    name_changed: bool,
-    uris_changed: bool,
-    grants_changed: bool,
-    consent_changed: bool,
-    logo_changed: bool,
-    dpop_changed: bool,
-    pkce_changed: bool,
-    mode_changed: bool,
-    jwks_changed: bool,
-    post_logout_changed: bool,
-    id_token_alg_changed: bool,
-}
-
-impl AppChanges {
-    fn of(existing: &OAuthClient, desired: &DesiredApp<'_>) -> Self {
-        let was_archived = existing.status() == ApplicationStatus::Archived;
-        let name_changed = existing.client_name() != desired.app_cfg.name;
-        let uris_changed = existing.redirect_uris() != desired.redirect_uris;
-        let grants_changed = existing.grant_types() != desired.grant_types;
-        let consent_changed = existing.require_consent() != desired.cfg_require_consent;
-        let logo_changed = existing.client_logo_url() != desired.cfg_logo.as_deref();
-        let dpop_changed = existing.dpop_bound_access_tokens() != desired.cfg_dpop;
-        let pkce_changed = existing.require_pkce() != desired.cfg_require_pkce;
-        let mode_changed = existing.access_token_authorization() != desired.cfg_mode;
-        let jwks_changed = existing.jwks() != desired.cfg_jwks.as_deref();
-        let post_logout_changed = existing.post_logout_redirect_uris() != desired.cfg_post_logout;
-        let id_token_alg_changed =
-            existing.id_token_signed_response_alg().as_str() != desired.cfg_id_token_alg;
-        Self {
-            was_archived,
-            name_changed,
-            uris_changed,
-            grants_changed,
-            consent_changed,
-            logo_changed,
-            dpop_changed,
-            pkce_changed,
-            mode_changed,
-            jwks_changed,
-            post_logout_changed,
-            id_token_alg_changed,
-        }
-    }
-
-    fn any(&self) -> bool {
-        self.was_archived
-            || self.name_changed
-            || self.uris_changed
-            || self.grants_changed
-            || self.consent_changed
-            || self.logo_changed
-            || self.dpop_changed
-            || self.pkce_changed
-            || self.mode_changed
-            || self.jwks_changed
-            || self.post_logout_changed
-            || self.id_token_alg_changed
-    }
-}
-
 pub(super) fn update_existing_application(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
@@ -152,18 +90,20 @@ pub(super) fn update_existing_application(
     existing: &OAuthClient,
     report: &mut ReconcileReport,
 ) -> Result<(), IdentityError> {
-    let changes = AppChanges::of(existing, &desired);
-    if refuses_publicizing_change(realm_name, &desired, &changes, existing, report) {
-        return Ok(());
-    }
-    if !changes.any() {
+    if refuses_publicizing_change(realm_name, &desired, existing, report) {
         return Ok(());
     }
     let app_key = desired.app_key;
     let client_id = desired.client_id.clone();
-    let was_archived = changes.was_archived;
-    engine.update_client_from_config(realm_id, &client_id, &update_request(desired, &changes))?;
-    if was_archived {
+    let updated = engine.update_client_from_config(
+        realm_id,
+        &client_id,
+        &update_request(desired, existing),
+    )?;
+    if updated == *existing {
+        return Ok(());
+    }
+    if existing.status() == ApplicationStatus::Archived {
         info!(
             realm = realm_name,
             app = app_key,
@@ -192,22 +132,14 @@ pub(super) fn update_existing_application(
 fn refuses_publicizing_change(
     realm_name: &str,
     desired: &DesiredApp<'_>,
-    changes: &AppChanges,
     existing: &OAuthClient,
     report: &mut ReconcileReport,
 ) -> bool {
     let app_key = desired.app_key;
-    let cfg_jwks = &desired.cfg_jwks;
-    let jwks_changed = changes.jwks_changed;
-    let jwks_after = if jwks_changed {
-        cfg_jwks.as_deref()
-    } else {
-        existing.jwks()
-    };
     let public_after = existing.client_secret_hash().is_none()
         && existing.assertion_public_key().is_none()
         && existing.jwks_uri().is_none()
-        && jwks_after.is_none();
+        && desired.cfg_jwks.is_none();
     if !existing.is_public() && public_after {
         let reason = "the change would remove the client's last credential \
                       (its jwks) and make it a public client; \
@@ -228,82 +160,36 @@ fn refuses_publicizing_change(
     false
 }
 
-fn update_request(desired: DesiredApp<'_>, changes: &AppChanges) -> UpdateClientRequest {
-    let DesiredApp {
-        app_key,
-        app_cfg,
-        client_id: _,
-        grant_types,
-        redirect_uris,
-        cfg_require_consent,
-        cfg_logo,
-        cfg_post_logout,
-        cfg_id_token_alg,
-        cfg_jwks,
-        cfg_dpop,
-        cfg_require_pkce,
-        cfg_mode,
-    } = desired;
-    let AppChanges {
-        was_archived,
-        name_changed,
-        uris_changed,
-        grants_changed,
-        consent_changed,
-        logo_changed,
-        dpop_changed,
-        pkce_changed,
-        mode_changed,
-        jwks_changed,
-        post_logout_changed,
-        id_token_alg_changed,
-    } = *changes;
+fn update_request(desired: DesiredApp<'_>, existing: &OAuthClient) -> UpdateClientRequest {
+    let app_cfg = desired.app_cfg;
     UpdateClientRequest {
-        client_name: if name_changed {
-            Some(app_cfg.name.clone())
-        } else {
-            None
-        },
-        redirect_uris: if uris_changed {
-            Some(redirect_uris)
-        } else {
-            None
-        },
-        grant_types: if grants_changed {
-            Some(grant_types)
-        } else {
-            None
-        },
-        require_consent: if consent_changed {
-            Some(cfg_require_consent)
-        } else {
-            None
-        },
-        client_logo_url: if logo_changed {
-            Some(cfg_logo.clone())
-        } else {
-            None
-        },
-        dpop_bound_access_tokens: dpop_changed.then_some(cfg_dpop),
-        require_pkce: pkce_changed.then_some(cfg_require_pkce),
-        access_token_authorization: mode_changed.then_some(cfg_mode),
-        jwks: jwks_changed.then(|| cfg_jwks.clone()),
-        post_logout_redirect_uris: if post_logout_changed {
-            Some(cfg_post_logout.clone())
-        } else {
-            None
-        },
-        id_token_signed_response_alg: id_token_alg_changed.then(|| cfg_id_token_alg.clone()),
-        slug: Some(app_cfg.slug.clone().unwrap_or_else(|| app_key.to_string())),
+        client_name: Some(app_cfg.name.clone()),
+        redirect_uris: (desired.redirect_uris != existing.redirect_uris())
+            .then_some(desired.redirect_uris),
+        grant_types: Some(desired.grant_types),
+        require_consent: Some(desired.cfg_require_consent),
+        client_logo_url: Some(desired.cfg_logo),
+        dpop_bound_access_tokens: Some(desired.cfg_dpop),
+        require_pkce: Some(desired.cfg_require_pkce),
+        access_token_authorization: Some(desired.cfg_mode),
+        jwks: Some(desired.cfg_jwks),
+        post_logout_redirect_uris: Some(desired.cfg_post_logout),
+        id_token_signed_response_alg: Some(desired.cfg_id_token_alg),
+        slug: Some(
+            app_cfg
+                .slug
+                .clone()
+                .unwrap_or_else(|| desired.app_key.to_string()),
+        ),
         trust_level: app_cfg.trust_level,
-        declared_scopes: app_cfg.declared_scopes.clone(),
-        consent_spans_orgs: app_cfg.consent_spans_orgs,
-        status: if was_archived {
-            Some(ApplicationStatus::Active)
-        } else {
-            None
-        },
-        ..Default::default()
+        declared_scopes: Some(app_cfg.declared_scopes.clone().unwrap_or_default()),
+        consent_spans_orgs: Some(app_cfg.consent_spans_orgs.unwrap_or(false)),
+        backchannel_logout_uri: Some(app_cfg.backchannel_logout_uri.clone()),
+        frontchannel_logout_uri: Some(app_cfg.frontchannel_logout_uri.clone()),
+        mfa_required: Some(app_cfg.mfa_required),
+        cors_origins: Some(app_cfg.cors_origins.clone().unwrap_or_default()),
+        status: Some(ApplicationStatus::Active),
+        assertion_public_key: None,
     }
 }
 
@@ -363,6 +249,10 @@ pub(super) fn create_application(
             jwks: cfg_jwks.clone(),
             post_logout_redirect_uris: cfg_post_logout.clone(),
             require_pkce: Some(cfg_require_pkce),
+            backchannel_logout_uri: app_cfg.backchannel_logout_uri.clone(),
+            frontchannel_logout_uri: app_cfg.frontchannel_logout_uri.clone(),
+            mfa_required: app_cfg.mfa_required,
+            cors_origins: app_cfg.cors_origins.clone().unwrap_or_default(),
             ..Default::default()
         },
     )?;

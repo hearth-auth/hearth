@@ -149,7 +149,7 @@ async fn patch(
 }
 
 #[tokio::test]
-async fn rest_refuses_credential_changes_on_a_yaml_managed_application() {
+async fn rest_refuses_every_change_of_a_yaml_managed_application() {
     let h = common::TestHarness::in_process().await.expect("harness");
     reconcile(&h, &config("")).expect("reconcile");
     let realm = realm(&h);
@@ -160,7 +160,11 @@ async fn rest_refuses_credential_changes_on_a_yaml_managed_application() {
     for body in [
         serde_json::json!({ "jwks": JWKS_JSON }),
         serde_json::json!({ "assertion_public_key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc" }),
-        serde_json::json!({ "require_pkce": true }),
+        serde_json::json!({ "dpop_bound_access_tokens": true }),
+        serde_json::json!({ "client_name": "Renamed" }),
+        serde_json::json!({ "redirect_uris": ["https://other.example.com/callback"] }),
+        serde_json::json!({ "trust_level": "third_party", "require_consent": true }),
+        serde_json::json!({ "backchannel_logout_uri": "https://other.example.com/logout" }),
     ] {
         let (status, resp) = patch(&h, &token, &realm, client.client_id(), body.clone()).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}: {resp}");
@@ -169,23 +173,11 @@ async fn rest_refuses_credential_changes_on_a_yaml_managed_application() {
             "{body}: the refusal must say the application is managed by hearth.yaml: {resp}"
         );
     }
-    let after = find_client(&h).expect("client");
-    assert_eq!(after.jwks(), None);
-    assert_eq!(after.assertion_public_key(), None);
-
-    let (status, resp) = patch(
-        &h,
-        &token,
-        &realm,
-        client.client_id(),
-        serde_json::json!({ "client_name": "Renamed" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "a non-credential edit: {resp}");
+    assert_eq!(find_client(&h).expect("client"), client);
 }
 
 #[tokio::test]
-async fn the_engine_refuses_credential_changes_on_a_yaml_managed_application() {
+async fn the_engine_refuses_every_change_of_a_yaml_managed_application() {
     let h = common::TestHarness::in_process().await.expect("harness");
     reconcile(&h, &config("")).expect("reconcile");
     let realm = realm(&h);
@@ -196,18 +188,22 @@ async fn the_engine_refuses_credential_changes_on_a_yaml_managed_application() {
             ..Default::default()
         },
         UpdateClientRequest {
-            assertion_public_key: Some(None),
+            dpop_bound_access_tokens: Some(true),
             ..Default::default()
         },
         UpdateClientRequest {
-            require_pkce: Some(true),
+            mfa_required: Some(Some(true)),
+            ..Default::default()
+        },
+        UpdateClientRequest {
+            redirect_uris: Some(vec!["https://other.example.com/callback".to_string()]),
             ..Default::default()
         },
     ] {
         let err = h
             .identity()
             .update_client(&realm, client.client_id(), &request)
-            .expect_err("a credential change on a YAML-managed application must be refused");
+            .expect_err("a change of a YAML-managed application must be refused");
         assert!(
             matches!(err, IdentityError::YamlManagedResource { .. }),
             "{err:?}"
@@ -257,4 +253,69 @@ async fn reconcile_creates_an_application_in_one_write_or_not_at_all() {
         find_client(&h).is_none(),
         "a failed creation must not leave a (public) client behind"
     );
+}
+
+#[tokio::test]
+async fn every_key_of_a_declared_application_follows_the_file() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    reconcile(&h, &config("")).expect("v1");
+    let v1 = find_client(&h).expect("client");
+    assert_eq!(v1.backchannel_logout_uri(), None);
+
+    let lines = [
+        ("slug", "portal"),
+        ("declared_scopes", "[profile]"),
+        ("consent_spans_orgs", "true"),
+        ("backchannel_logout_uri", "https://svc.example.com/bc"),
+        ("frontchannel_logout_uri", "https://svc.example.com/fc"),
+        ("mfa_required", "true"),
+        ("cors_origins", "[\"https://svc.example.com\"]"),
+    ];
+    for (key, value) in lines {
+        reconcile(&h, &config("")).expect("reset");
+        let before = find_client(&h).expect("client");
+        reconcile(&h, &config(&format!("        {key}: {value}"))).expect(key);
+        assert_ne!(find_client(&h).expect("client"), before, "{key} alone");
+    }
+
+    let all: Vec<String> = lines
+        .iter()
+        .map(|(k, v)| format!("        {k}: {v}"))
+        .collect();
+    let all = config(&all.join("\n"));
+    reconcile(&h, &all).expect("all");
+    let client = find_client(&h).expect("client");
+    assert_eq!(client.slug(), "portal");
+    assert_eq!(client.declared_scopes(), ["profile"]);
+    assert_eq!(
+        client.backchannel_logout_uri(),
+        Some("https://svc.example.com/bc")
+    );
+    assert_eq!(
+        client.frontchannel_logout_uri(),
+        Some("https://svc.example.com/fc")
+    );
+    assert_eq!(client.mfa_required(), Some(true).into());
+    assert_eq!(client.cors_origins(), ["https://svc.example.com"]);
+
+    let again = reconcile(&h, &all).expect("again");
+    assert!(again.applications.is_empty(), "nothing changed: {again:?}");
+}
+
+#[test]
+fn an_invalid_logout_uri_or_origin_fails_the_check() {
+    for (key, value) in [
+        ("backchannel_logout_uri", "\"javascript:alert(1)\""),
+        ("frontchannel_logout_uri", "\"http://svc.example.com/fc\""),
+        ("cors_origins", "[\"svc.example.com\"]"),
+        ("cors_origins", "[\"*\"]"),
+    ] {
+        let issues = config(&format!("        {key}: {value}")).validate_all();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.field == format!("realms.yamlcreds.applications.svc.{key}")),
+            "{key}: {value}: {issues:?}"
+        );
+    }
 }

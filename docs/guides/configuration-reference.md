@@ -1450,17 +1450,21 @@ Declarative OAuth 2.0 client definitions. Keyed by a **slug** (used to derive a 
 | `grant_types` | list | `["authorization_code"]` | Allowed grant types: `authorization_code`, `client_credentials`, `refresh_token`, `device_code`. |
 | `confidential` | bool | `false` | Whether this is a confidential client (has a client secret). |
 | `client_secret` | string | — | Client secret. Supports `${ENV_VAR}` substitution. **Required** when `confidential: true`. Hashed with Argon2id before storage: a configured secret is caller-chosen, so its entropy is unknown (Hearth-generated secrets use a fast SHA-256 format instead; see `docs/guides/security-hardening.md`). |
-| `access_token_authorization` | *not a YAML key* | `embedded` | **Admin API / admin UI only — not settable in `hearth.yaml`.** Controls how resource servers resolve RBAC permissions for tokens issued to this client. One of: `embedded`, `introspection`, `decision`. Set it via `POST /admin/applications` / `PATCH /admin/applications/{id}` or the client edit form. Putting it under `applications.<slug>` in a config file is rejected at startup by `deny_unknown_fields`. See [Token Authorization Modes](rbac.mdx#token-authorization-modes). |
 | `require_consent` | bool | `true` | Whether users must approve the OAuth consent screen before tokens are issued. Set `false` only for first-party clients you control. |
 | `jwks` | mapping or string | — | The client's public JWK Set (RFC 7517), inline: a YAML mapping `{keys: [...]}` or the same object as a JSON string. Its keys verify the client's `private_key_jwt` assertions and signed request objects (JAR). Public keys only. YAML is authoritative: removing the key removes the client's JWKS on the next reconcile — unless that would leave the client with no credential at all (no secret, no JWKS), which would make it a public client: that change is refused with a warning, reported in the reconcile report, and the application is left unchanged. The REST admin API refuses runtime changes to `jwks`, `assertion_public_key` and `dpop_bound_access_tokens` of a YAML-declared application (`409`). |
 | `access_token_authorization` | string | `embedded` | How the client's tokens deliver RBAC data: `embedded`, `introspection` or `decision` (see [Token Authorization Modes](rbac.mdx#token-authorization-modes)). A client in `introspection` or `decision` mode is a declared resource server: it may introspect every user-session token of the realm that has no `azp`, such as the access tokens an SPA gets from the authorization-code flow. Config load refuses any other value, including the admin API's upper-case spelling. YAML is authoritative: every reconcile applies the value, and an omitted key sets `embedded`. The REST admin API refuses a different mode for a YAML-declared application (`409`). |
 | `require_pkce` | bool | `true` | Whether every authorization request from this client must carry a PKCE `code_challenge` (S256). Set `false` only for a confidential client (`confidential: true` or `jwks`) that cannot send PKCE; for any other client, `false` fails `hearth config validate` and startup. A public client always needs PKCE. With `false`, a request that does carry `code_challenge` is still checked, and a token request that sends `code_verifier` for a code issued without `code_challenge` is refused (`invalid_grant`). YAML is authoritative: the value is re-applied on every reconcile, and the REST admin API refuses a runtime change of a YAML-declared application (`409`). |
 | `dpop_bound_access_tokens` | bool | `false` | RFC 9449 §5.2 client metadata. When `true`, every token request from this client — `authorization_code`, `refresh_token`, `client_credentials`, `jwt-bearer` and `device_code` — must carry a `DPoP` proof, or it is refused with `invalid_dpop_proof`; the issued tokens are bound to the proof key (`cnf.jkt`, `token_type: DPoP`). YAML is authoritative: the value is re-applied on every reconcile. |
 | `id_token_signed_response_alg` | string | `"EdDSA"` | Algorithm this client's **ID tokens** are signed with: `"EdDSA"` or `"RS256"` (case-sensitive; anything else fails `hearth config validate` and startup). `RS256` is for relying parties that only verify the OpenID Connect default; it creates the realm's RSA-3072 ID-token key on first use and publishes it in the realm JWKS. Access and refresh tokens are always EdDSA. Clients registered through Dynamic Client Registration default to `RS256` instead — see [openspec/specs/oidc-provider/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/oidc-provider/spec.md). |
+| `backchannel_logout_uri` | string | — | Where Hearth sends the logout token when a user's session ends (OIDC Back-Channel Logout). |
+| `frontchannel_logout_uri` | string | — | Page that the browser loads in a hidden frame at logout (OIDC Front-Channel Logout). |
+| `mfa_required` | bool | inherits the realm | Whether a sign-in to this application needs a second factor. |
+| `cors_origins` | list | `[]` | Origins whose pages may call Hearth for this client, for example `https://app.example.com`: scheme, host, and the port if it is not the default. |
 
 Reconciliation:
 - New slug → client **created** with deterministic UUID
-- Existing slug → `name`, `redirect_uris`, `post_logout_redirect_uris`, `grant_types`, `id_token_signed_response_alg`, `dpop_bound_access_tokens`, `require_pkce` **updated** if changed
+- Existing slug → every field above **follows the file**: a changed value is applied, and a key that you remove goes back to its default. Two exceptions: a changed `client_secret` or `confidential` is not applied to an existing client, and a removed `trust_level` leaves the trust level as it is
+- The admin API and the console refuse to change or delete a declared application (`409`): change it in `hearth.yaml`
 - Removed slug → client **archived**
 
 ```yaml
@@ -1482,7 +1486,7 @@ realms:
         client_secret: "${API_CLIENT_SECRET}"
         grant_types:
           - client_credentials
-        # `access_token_authorization` is NOT a YAML key — set it via the admin API.
+        access_token_authorization: introspection
 ```
 
 ### `realms.<name>.federation`

@@ -17,3 +17,14 @@ Hearth SHALL refuse a `hearth.yaml` that holds `realms.<name>.organizations`, an
 #### Scenario: A file from an earlier version
 - **WHEN** Hearth starts with a file that holds `realms.acme.organizations`
 - **THEN** it does not start, and the error says that organizations are managed through the console and `/admin/organizations`
+
+### Requirement: A declared application changes in hearth.yaml only
+Hearth SHALL refuse a change or a deletion of an application that `hearth.yaml` declares, through the admin API and the console, with `409`, and SHALL change nothing. A request that names only values which the application already has SHALL NOT be refused. Every reconcile SHALL apply each declared field, and SHALL apply the default of a field that the file no longer holds. `client_secret`, `confidential` and a removed `trust_level` are not covered by this requirement.
+
+#### Scenario: An admin changes a declared application
+- **WHEN** an admin sends `PATCH /admin/applications/{id}` for a declared application
+- **THEN** the answer is `409` and the application is unchanged
+
+#### Scenario: The operator removes a key
+- **WHEN** the operator removes `cors_origins` from a declared application and Hearth reconciles again
+- **THEN** the application has no allowed origins

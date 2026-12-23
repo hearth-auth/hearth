@@ -14,3 +14,8 @@
 
 - [x] 3.1 Refuse `realms.<name>.organizations`. Test: `organizations_are_data_and_not_a_setting`
 - [x] 3.2 The setup wizard shows how to declare a realm and creates none. Test: `the_wizard_does_not_create_a_realm`
+
+## 4. Declared applications
+
+- [x] 4.1 Refuse every change of a declared application. Test: `rest_refuses_every_change_of_a_yaml_managed_application`
+- [x] 4.2 Apply every declared field on each reconcile. Test: `every_key_of_a_declared_application_follows_the_file`

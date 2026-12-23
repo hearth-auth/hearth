@@ -295,6 +295,14 @@ pub struct ApplicationYamlConfig {
     pub id_token_signed_response_alg: Option<String>,
     #[serde(default)]
     pub require_pkce: Option<bool>,
+    #[serde(default)]
+    pub backchannel_logout_uri: Option<String>,
+    #[serde(default)]
+    pub frontchannel_logout_uri: Option<String>,
+    #[serde(default)]
+    pub mfa_required: Option<bool>,
+    #[serde(default)]
+    pub cors_origins: Option<Vec<String>>,
 }
 
 impl ApplicationYamlConfig {
