@@ -1,4 +1,7 @@
-use super::response::{extract_and_validate_assertion, parse_response, Assertion, ValidateParams};
+use super::response::{
+    extract_and_validate_assertion, parse_response, with_signed_assertion, Assertion,
+    ValidateParams,
+};
 use super::signature::verify_signed_element_with_any;
 use super::types::{AttributeMap, SamlIdpConfig};
 use super::xml::{check_signature_placement, count_elements, ns};
@@ -65,18 +68,13 @@ impl SamlSpService {
 
         check_signature_placement(xml)?;
 
-        let verified_assertion_id =
-            if let Ok(verified) = verify_signed_element_with_any(xml, "Assertion", certs) {
-                Some(verified.id)
-            } else {
-                if idp.want_assertions_signed {
-                    return Err(IdentityError::Saml(SamlError::Signature));
-                }
-                verify_signed_element_with_any(xml, "Response", certs)?;
-                None
-            };
-
-        let resp = parse_response(xml)?;
+        let resp = match verify_signed_element_with_any(xml, "Assertion", certs) {
+            Ok(signed) => with_signed_assertion(parse_response(xml)?, &signed.canonical)?,
+            Err(error) if idp.want_assertions_signed => return Err(error),
+            Err(_) => {
+                parse_response(&verify_signed_element_with_any(xml, "Response", certs)?.canonical)?
+            }
+        };
         let assertion = extract_and_validate_assertion(
             &resp,
             &ValidateParams {
@@ -88,12 +86,6 @@ impl SamlSpService {
                 clock_skew_secs: 60,
             },
         )?;
-
-        if let Some(verified_id) = verified_assertion_id {
-            if assertion.id != verified_id {
-                return Err(IdentityError::Saml(SamlError::Signature));
-            }
-        }
 
         let identity = assertion_to_external_identity(
             idp.idp_id.clone(),
@@ -117,6 +109,14 @@ fn assertion_to_external_identity(
             reason: "assertion has no subject NameID".to_string(),
         })
     };
+    if let Some(name) = map
+        .values()
+        .find(|name| a.repeated_attributes.contains(*name))
+    {
+        return Err(IdentityError::Saml(SamlError::Parse {
+            reason: format!("attribute {name} is mapped to a user field and occurs more than once"),
+        }));
+    }
     let nameid = a
         .subject_name_id
         .as_deref()
@@ -176,6 +176,7 @@ mod tests {
             not_on_or_after: None,
             audience_restrictions: Vec::new(),
             attributes: BTreeMap::new(),
+            repeated_attributes: std::collections::BTreeSet::new(),
             in_response_to: None,
             session_index: None,
             destination: None,
@@ -199,6 +200,7 @@ mod tests {
             not_on_or_after: None,
             audience_restrictions: Vec::new(),
             attributes: BTreeMap::new(),
+            repeated_attributes: std::collections::BTreeSet::new(),
             in_response_to: None,
             session_index: None,
             destination: None,
