@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use openraft::ServerState;
@@ -14,17 +14,13 @@ use crate::cluster::members::{ChangeOrigin, MemberRole, MemberView, MembersView,
 use crate::cluster::membership_plan::{MembershipRequest, NotReady, Refusal};
 use crate::cluster::{ClusterEngine, ClusterError, MembershipAuditor};
 use crate::core::RealmId;
-use crate::protocol::http::{extract_cluster_admin_auth, AppState};
+use crate::protocol::http::{Admin, AdminAuth, AppState, ClusterOperator};
 use crate::protocol::{audit_log, error_codes};
 
 pub(crate) async fn admin_cluster_bootstrap(
+    _operator: Admin<ClusterOperator>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Err(e) = extract_cluster_admin_auth(&headers, &state).await {
-        return e.into_response();
-    }
-
     let Some(cluster) = state.cluster.as_ref() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -80,13 +76,9 @@ pub(crate) async fn admin_cluster_bootstrap(
 }
 
 pub(crate) async fn admin_cluster_status(
+    _operator: Admin<ClusterOperator>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
 ) -> Response {
-    if let Err(e) = extract_cluster_admin_auth(&headers, &state).await {
-        return e.into_response();
-    }
-
     let Some(cluster) = state.cluster.as_ref() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -156,14 +148,10 @@ pub(crate) const TARGETED_TRANSFER_UNSUPPORTED: &str =
      down; the response's new_leader_id reports which voter won the election";
 
 pub(crate) async fn admin_cluster_transfer_leadership(
+    _operator: Admin<ClusterOperator>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     raw: axum::body::Bytes,
 ) -> Response {
-    if let Err(e) = extract_cluster_admin_auth(&headers, &state).await {
-        return e.into_response();
-    }
-
     let body: TransferLeadershipRequest = if raw.is_empty() {
         TransferLeadershipRequest {
             target_node_id: None,
@@ -239,10 +227,10 @@ pub(crate) struct ReplaceMemberRequest {
 }
 
 pub(crate) async fn admin_cluster_members(
+    Admin { auth, .. }: Admin<ClusterOperator>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
 ) -> Response {
-    let (_, cluster) = match members_cluster(&state, &headers).await {
+    let (_, cluster) = match members_cluster(&state, &auth) {
         Ok(checked) => checked,
         Err(resp) => return resp,
     };
@@ -253,11 +241,11 @@ pub(crate) async fn admin_cluster_members(
 }
 
 pub(crate) async fn admin_cluster_add_member(
+    Admin { auth, .. }: Admin<ClusterOperator>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     raw: axum::body::Bytes,
 ) -> Response {
-    let (caller, cluster) = match members_cluster(&state, &headers).await {
+    let (caller, cluster) = match members_cluster(&state, &auth) {
         Ok(checked) => checked,
         Err(resp) => return resp,
     };
@@ -293,34 +281,34 @@ pub(crate) async fn admin_cluster_add_member(
 }
 
 pub(crate) async fn admin_cluster_promote_member(
+    Admin { auth, .. }: Admin<ClusterOperator>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(node_id): Path<String>,
 ) -> Response {
-    member_change(&state, &headers, &node_id, |node_id| {
+    member_change(&state, &auth, &node_id, |node_id| {
         Ok(MembershipRequest::Promote { node_id })
     })
     .await
 }
 
 pub(crate) async fn admin_cluster_remove_member(
+    Admin { auth, .. }: Admin<ClusterOperator>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(node_id): Path<String>,
 ) -> Response {
-    member_change(&state, &headers, &node_id, |node_id| {
+    member_change(&state, &auth, &node_id, |node_id| {
         Ok(MembershipRequest::Remove { node_id })
     })
     .await
 }
 
 pub(crate) async fn admin_cluster_replace_member(
+    Admin { auth, .. }: Admin<ClusterOperator>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(node_id): Path<String>,
     raw: axum::body::Bytes,
 ) -> Response {
-    member_change(&state, &headers, &node_id, |dead| {
+    member_change(&state, &auth, &node_id, |dead| {
         let body: ReplaceMemberRequest = parse_body(&raw)?;
         Ok(MembershipRequest::Replace {
             dead,
@@ -332,11 +320,11 @@ pub(crate) async fn admin_cluster_replace_member(
 
 async fn member_change(
     state: &AppState,
-    headers: &HeaderMap,
+    auth: &AdminAuth,
     node_id: &str,
     request: impl FnOnce(u64) -> Result<MembershipRequest, Response>,
 ) -> Response {
-    let (caller, cluster) = match members_cluster(state, headers).await {
+    let (caller, cluster) = match members_cluster(state, auth) {
         Ok(checked) => checked,
         Err(resp) => return resp,
     };
@@ -353,13 +341,10 @@ async fn member_change(
     }
 }
 
-async fn members_cluster<'a>(
+fn members_cluster<'a>(
     state: &'a AppState,
-    headers: &HeaderMap,
+    auth: &AdminAuth,
 ) -> Result<(String, &'a Arc<ClusterEngine>), Response> {
-    let auth = extract_cluster_admin_auth(headers, state)
-        .await
-        .map_err(IntoResponse::into_response)?;
     let cluster = state.cluster.as_ref().ok_or_else(|| {
         (
             StatusCode::SERVICE_UNAVAILABLE,

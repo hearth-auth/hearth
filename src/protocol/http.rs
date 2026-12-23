@@ -40,10 +40,11 @@ pub use serve::{
 };
 pub use state::AppState;
 
+pub(crate) use admin::{Admin, ClusterOperator};
 pub(crate) use auth::AdminAuth;
 pub(crate) use auth::{
-    ceiling_refusal, extract_admin_auth, extract_cluster_admin_auth, require_admin_permission,
-    require_any_admin_permission, require_app_admin, require_superuser, require_user_admin_ceiling,
+    ceiling_refusal, extract_admin_auth, require_admin_permission, require_any_admin_permission,
+    require_app_admin, require_cluster_operator, require_superuser, require_user_admin_ceiling,
 };
 
 pub(crate) use auth::{

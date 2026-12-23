@@ -8,13 +8,9 @@ use serde::Deserialize;
 
 use crate::audit::CreateAuditEvent;
 
-use super::super::{
-    check_export_capability, check_export_rate_limit, emit_export_watermark, extract_admin_auth,
-    AppState,
-};
-use super::common::{
-    authorize_export_realms, require_restore_superuser, require_system_backup_superuser,
-};
+use super::super::{check_export_rate_limit, emit_export_watermark, AppState};
+use super::common::authorize_export_realms;
+use super::gate::{Admin, BackupCreator, BackupRestorer};
 use super::webhooks::require_webhook_engine;
 
 #[derive(Debug, Deserialize)]
@@ -33,21 +29,10 @@ pub(super) struct BackupRestoreParams {
 }
 
 pub(super) async fn admin_backup_create(
+    Admin { auth, .. }: Admin<BackupCreator>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(params): Query<BackupCreateParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-
-    if let Err(e) = check_export_capability(&auth) {
-        return e.into_response();
-    }
-    if let Err(e) = require_system_backup_superuser(&auth) {
-        return e.into_response();
-    }
     let webhooks = match require_webhook_engine(&state) {
         Ok(w) => w,
         Err(e) => return e.into_response(),
@@ -159,22 +144,12 @@ fn restore_refusal_status(kind: crate::backup::RestoreRefusalKind) -> StatusCode
 }
 
 pub(super) async fn admin_backup_restore(
+    Admin { auth, .. }: Admin<BackupRestorer>,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(params): Query<BackupRestoreParams>,
     mut multipart: axum::extract::Multipart,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-
-    if let Err(e) = check_export_capability(&auth) {
-        return e.into_response();
-    }
-    if let Err(e) = require_restore_superuser(&auth) {
-        return e.into_response();
-    }
     let webhooks = match require_webhook_engine(&state) {
         Ok(w) => w,
         Err(e) => return e.into_response(),

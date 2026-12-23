@@ -1,11 +1,14 @@
 use axum::body::{Body, Bytes};
+use axum::http::StatusCode;
 use hearth::core::{RealmId, UserId};
 use hearth::identity::{
     CreateUserRequest, MfaProof, SessionContext, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::http::AppState;
-use hearth::rbac::{AssignRoleRequest, Scope, Subject};
+use hearth::protocol::web::{auth::issue_auth_cookies, CookieSecret};
+use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Scope, Subject};
 use hearth_test_support::common::TestHarness;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
@@ -232,18 +235,36 @@ impl Rig {
     }
 }
 
-fn admin_routes(tenant: &RealmId) -> Vec<(String, String, String)> {
+fn admin_prefix(route: &super::FoundRoute) -> Option<&'static str> {
+    let (_, prefix) = ADMIN_ROUTE_FILES.iter().find(|(f, _)| *f == route.file)?;
+    let in_oauth = route.file.ends_with("oauth.rs");
+    (!in_oauth || route.path == "/clients").then_some(prefix)
+}
+
+pub(super) fn is_admin_route(route: &super::FoundRoute) -> bool {
+    !route.file.starts_with("src/protocol/scim/") && admin_prefix(route).is_some()
+}
+
+struct AdminRoute {
+    template: String,
+    method: String,
+    uri: String,
+    checks_before_the_body: bool,
+}
+
+fn admin_routes(tenant: &RealmId) -> Vec<AdminRoute> {
+    let baseline = super::repo_root().join("structure/admin-check.baseline");
+    let baseline = std::fs::read_to_string(baseline).expect("read the baseline");
     let missing = uuid::Uuid::from_u128(0xff).to_string();
     let mut routes = Vec::new();
     for route in super::walk_routes() {
-        let Some((_, prefix)) = ADMIN_ROUTE_FILES.iter().find(|(f, _)| *f == route.file) else {
+        let Some(prefix) = admin_prefix(&route) else {
             continue;
         };
-        if route.file.ends_with("oauth.rs") && route.path != "/clients" {
-            continue;
-        }
         let path = format!("{prefix}{}", route.path);
         let template = format!("{} {path}", route.method);
+        let key = format!("{} {} {}", route.method, route.path, route.handler);
+        let checks_before_the_body = !baseline.lines().any(|line| line == key);
         let uri: Vec<String> = path
             .replace("{realm_id}", &tenant.as_uuid().to_string())
             .split('/')
@@ -256,7 +277,12 @@ fn admin_routes(tenant: &RealmId) -> Vec<(String, String, String)> {
                 .to_string()
             })
             .collect();
-        routes.push((template, route.method, uri.join("/")));
+        routes.push(AdminRoute {
+            template,
+            method: route.method,
+            uri: uri.join("/"),
+            checks_before_the_body,
+        });
     }
     routes
 }
@@ -285,7 +311,13 @@ async fn every_admin_and_scim_route_refuses_a_request_that_would_work() {
     let routes = admin_routes(&tenant);
     assert!(routes.len() > 100, "only {} routes found", routes.len());
     let mut wrong = Vec::new();
-    for (template, method, uri) in routes {
+    for route in routes {
+        let AdminRoute {
+            template,
+            method,
+            uri,
+            checks_before_the_body,
+        } = route;
         let body = ADMIN_BODIES.iter().find(|(route, _)| *route == template);
         let body = body.map_or("{}", |(_, body)| body);
         let mut refusals = Vec::new();
@@ -295,6 +327,15 @@ async fn every_admin_and_scim_route_refuses_a_request_that_would_work() {
                 wrong.push(format!("{template}: {} gets {status}", caller.name));
             }
             refusals.push(text);
+            if checks_before_the_body {
+                let (status, _) = rig.send(&method, &uri, "{not json", caller).await;
+                if ![401, 403].contains(&status) {
+                    let name = caller.name;
+                    wrong.push(format!(
+                        "{template}: {name} sends a broken body, gets {status}"
+                    ));
+                }
+            }
         }
         let past_the_check = |(status, text): &Answer| match status {
             401 => !refusals.contains(text),
@@ -320,12 +361,192 @@ async fn every_admin_and_scim_route_refuses_a_request_that_would_work() {
     assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
 }
 
+const CSRF: &str = "console-walk";
+
+fn console_cookie(rig: &Rig, secret: &CookieSecret, caller: &Caller) -> String {
+    let context = SessionContext {
+        mfa_proof: MfaProof::Proved,
+        ..Default::default()
+    };
+    let session = rig
+        .h
+        .identity()
+        .create_session(&caller.realm, &caller.id, &context);
+    let session = session.expect("session").id().clone();
+    let cookies = issue_auth_cookies(secret, &caller.realm, &session, false);
+    let session = cookies.session_cookie.split(';').next().expect("cookie");
+    format!("{session}; hearth_ui_csrf={CSRF}")
+}
+
+async fn ask_console(app: &axum::Router, method: &str, uri: &str, cookie: &str) -> (u16, String) {
+    let request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("cookie", cookie)
+        .header("x-csrf-token", CSRF)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(format!("_csrf={CSRF}&csrf={CSRF}")))
+        .expect("request");
+    let answer = app.clone().oneshot(request).await.expect("answer");
+    let location = answer.headers().get("location");
+    let location = location.map_or("", |value| value.to_str().expect("ascii"));
+    (answer.status().as_u16(), location.to_string())
+}
+
+#[tokio::test]
+async fn every_console_admin_route_refuses_the_admin_of_a_realm() {
+    let fx = super::fixture::fixture().await;
+    let (app, secret) = (fx.web, fx.secret);
+    let rig = Rig {
+        h: fx.h,
+        app: fx.rest,
+    };
+    let system = RealmId::new(uuid::Uuid::nil());
+    let tenant = rig.h.create_realm();
+    let other = rig.h.create_realm();
+    let [own_name, other_name] = [&tenant, &other].map(|id| {
+        let realm = rig.h.identity().get_realm(id).expect("read");
+        realm.expect("realm").name().to_string()
+    });
+    let refused = [
+        rig.user("the admin of a realm", &tenant, Some("realm.admin")),
+        rig.user("an ordinary system user", &system, None),
+        rig.user("a system user admin", &system, Some("hearth.users.admin")),
+    ];
+    let refused = refused.map(|caller| (caller.name, console_cookie(&rig, &secret, &caller)));
+    let operator = rig.user("an operator", &system, Some("realm.admin"));
+
+    let missing = uuid::Uuid::from_u128(0xff).to_string();
+    let routes: Vec<_> = super::walk_routes()
+        .into_iter()
+        .filter(|route| route.file == super::WEB && route.path.starts_with("/admin/"))
+        .filter(|route| {
+            let key = format!("{} {} {}", route.method, route.path, route.handler);
+            !super::OPEN_CONSOLE_PAGES.contains(&&*key)
+        })
+        .collect();
+    assert!(routes.len() > 100, "only {} routes found", routes.len());
+    let uri = |path: &str, realm: &str| {
+        let parts = path.split('/').map(|part| match part {
+            "{realm}" | "{name}" => realm,
+            part if part.starts_with('{') => &missing,
+            part => part,
+        });
+        format!("/ui{}", parts.collect::<Vec<_>>().join("/"))
+    };
+    let mut wrong = Vec::new();
+    for route in &routes {
+        for realm in [&*own_name, &other_name, "system"] {
+            let uri = uri(&route.path, realm);
+            for (name, cookie) in &refused {
+                let (status, _) = ask_console(&app, &route.method, &uri, cookie).await;
+                if status != 403 {
+                    wrong.push(format!("{} {uri}: {name} gets {status}", route.method));
+                }
+            }
+            let (status, to) = ask_console(&app, &route.method, &uri, "").await;
+            if !(to.starts_with("/ui/admin/login") || [401, 403].contains(&status)) {
+                wrong.push(format!("{} {uri}: nobody gets {status} {to}", route.method));
+            }
+        }
+    }
+    let asks_for_the_password =
+        |route: &&super::FoundRoute| route.method == "POST" && route.path == "/admin/api-tokens";
+    for route in routes.iter().filter(|route| !asks_for_the_password(route)) {
+        let uri = uri(&route.path, &other_name);
+        let cookie = console_cookie(&rig, &secret, &operator);
+        let (status, to) = ask_console(&app, &route.method, &uri, &cookie).await;
+        if [401, 403].contains(&status) || to.starts_with("/ui/admin/login") {
+            wrong.push(format!(
+                "{} {uri}: an operator gets {status} {to}",
+                route.method
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
+}
+
+async fn refused_unread(rig: &Rig, prefix: &str, callers: &[Caller]) {
+    let routes = admin_routes(&rig.h.create_realm());
+    let routes: Vec<_> = routes
+        .iter()
+        .filter(|route| route.uri.starts_with(prefix))
+        .collect();
+    assert!(!routes.is_empty(), "no route under {prefix}");
+    for route in routes {
+        for caller in callers {
+            let read = Arc::new(AtomicBool::new(false));
+            let seen = Arc::clone(&read);
+            let body = tokio_stream::iter(std::iter::from_fn(move || {
+                seen.store(true, Ordering::Relaxed);
+                None::<Result<Bytes, std::io::Error>>
+            }));
+            let bearer = caller.bearer.as_deref().expect("signed in");
+            let request = axum::http::Request::builder()
+                .method(&*route.method)
+                .uri(&route.uri)
+                .header("x-realm-id", caller.realm.as_uuid().to_string())
+                .header("content-type", "multipart/form-data; boundary=b")
+                .header("authorization", format!("Bearer {bearer}"))
+                .body(Body::from_stream(body))
+                .expect("request");
+            let answer = rig.app.clone().oneshot(request).await.expect("answer");
+            let case = format!("{} as {}", route.template, caller.name);
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{case}");
+            assert!(!read.load(Ordering::Relaxed), "{case}: the body was read");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_realm_admin_is_refused_at_the_cluster_before_the_body_is_read() {
+    let rig = Rig::new().await;
+    let tenant = rig.h.create_realm();
+    let system = RealmId::new(uuid::Uuid::nil());
+    let callers = [
+        rig.user("the admin of a realm", &tenant, Some("realm.admin")),
+        rig.user("a system realm admin", &system, Some("hearth.realm.admin")),
+    ];
+    refused_unread(&rig, "/admin/cluster", &callers).await;
+}
+
+#[tokio::test]
+async fn a_realm_admin_is_refused_at_the_backup_before_the_body_is_read() {
+    let rig = Rig::new().await;
+    let tenant = rig.h.create_realm();
+    let system = RealmId::new(uuid::Uuid::nil());
+    let rbac = rig.h.rbac();
+    rbac.seed_realm(&system).expect("seed");
+    let both = ["hearth.realm.admin", "hearth.export"].map(|name| {
+        let role = rbac.get_role_by_name(&system, name).expect("lookup");
+        role.expect("seed role").id
+    });
+    let role = CreateRoleRequest {
+        name: "export.admin".into(),
+        parent_roles: both.into(),
+        ..CreateRoleRequest::default()
+    };
+    rbac.create_role(&system, &role).expect("role");
+    let callers = [
+        rig.user("a realm admin", &tenant, Some("hearth.realm.admin")),
+        rig.user("a system realm admin", &system, Some("hearth.realm.admin")),
+        rig.user("a system realm exporter", &system, Some("export.admin")),
+    ];
+    refused_unread(&rig, "/admin/backup", &callers).await;
+}
+
 #[tokio::test]
 async fn no_route_ends_the_callers_own_operator_account() {
     let rig = Rig::new().await;
     let system = RealmId::new(uuid::Uuid::nil());
     let mut wrong = Vec::new();
-    for (template, method, uri) in admin_routes(&system) {
+    for route in admin_routes(&system) {
+        let AdminRoute {
+            template,
+            method,
+            uri,
+            ..
+        } = route;
         if method == "GET" {
             continue;
         }

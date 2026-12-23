@@ -141,19 +141,16 @@ pub(crate) async fn enforce_admin_dpop(
     }
 }
 
-pub(crate) async fn extract_cluster_admin_auth(
-    headers: &HeaderMap,
-    state: &AppState,
-) -> Result<AdminAuth, (StatusCode, Json<serde_json::Value>)> {
-    let auth = extract_admin_auth(headers, state).await?;
+pub(crate) fn require_cluster_operator(
+    auth: &AdminAuth,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     if !auth.realm_id.as_uuid().is_nil() {
         return Err((
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error": "cluster admin requires system realm"})),
         ));
     }
-    require_superuser(&auth, "cluster operations")?;
-    Ok(auth)
+    require_superuser(auth, "cluster operations")
 }
 
 pub(crate) fn require_superuser(
