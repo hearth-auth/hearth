@@ -283,7 +283,7 @@ pub(super) fn manifest(
                  flush are lost if it held any"
             );
         }
-        Manifest::write(data_dir, &**fs, &listing)?;
+        Manifest::write_for_upgrade(data_dir, &**fs, &listing)?;
         format::write_format(data_dir, &**fs)?;
         tracing::warn!(
             data_dir = %data_dir.display(),

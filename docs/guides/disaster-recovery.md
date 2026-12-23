@@ -192,6 +192,11 @@ writes could be missing.
 The usual cause is an incomplete copy of the data directory, a copy taken while
 Hearth was running, or a file from an older copy.
 
+The message can also name `MANIFEST` itself (`the MANIFEST file is missing`,
+`cannot be used`), or say that `FORMAT says store format 6, but there is a MANIFEST
+file`. The last one means that an old `FORMAT` file, or a whole older copy, was put
+into a directory that Hearth had already upgraded.
+
 An SST that is not in `MANIFEST` does not stop the start. Hearth does not read
 it and logs a warning with its name.
 
@@ -207,6 +212,12 @@ it and logs a warning with its name.
    from `MANIFEST` (`sst 12 …` for `000012.sst`, `wal …` for `hearth.wal`) and
    start. Writes and deletions that were only in that file are gone, so a deleted
    user or a removed role can come back. Check the users and roles after the start.
+
+**A lost or damaged `MANIFEST` cannot be made again.** The SSTs do not say in which
+order they are read, so a list made by hand can bring back old values and deleted
+records. Put back the `MANIFEST` of the same copy as the other files, or restore a
+backup into a new data directory. Do not set `FORMAT` back to 6 to make Hearth build
+the list again: it would take a wrong order without a message.
 
 ---
 

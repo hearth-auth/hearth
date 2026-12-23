@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::error::StorageError;
 use super::fs::Fs;
-use super::manifest::{Listing, Manifest};
+use super::manifest::{self, Listing, Manifest, MANIFEST_FILE};
 
 pub const STORE_FORMAT_VERSION: u32 = 7;
 
@@ -29,7 +29,7 @@ pub(crate) fn check_or_init(data_dir: &Path, fs: &dyn Fs) -> Result<StoreFormat,
                 .and_then(|v| v.parse::<u32>().ok());
             match version {
                 Some(STORE_FORMAT_VERSION) => return Ok(StoreFormat::Current),
-                Some(PREVIOUS_FORMAT_VERSION) => return Ok(StoreFormat::Previous),
+                Some(PREVIOUS_FORMAT_VERSION) => return previous(data_dir, fs),
                 _ => {}
             }
             Err(StorageError::UnsupportedStoreFormat {
@@ -50,6 +50,20 @@ pub(crate) fn check_or_init(data_dir: &Path, fs: &dyn Fs) -> Result<StoreFormat,
             Ok(StoreFormat::Current)
         }
         Err(e) => Err(StorageError::Io(e)),
+    }
+}
+
+fn previous(data_dir: &Path, fs: &dyn Fs) -> Result<StoreFormat, StorageError> {
+    match fs.read(&data_dir.join(MANIFEST_FILE)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StoreFormat::Previous),
+        Err(e) => Err(StorageError::Io(e)),
+        Ok(_) => Err(manifest::mismatch(
+            data_dir,
+            format!(
+                "FORMAT says store format {PREVIOUS_FORMAT_VERSION}, but there is a MANIFEST \
+                 file, which only store format {STORE_FORMAT_VERSION} has"
+            ),
+        )),
     }
 }
 

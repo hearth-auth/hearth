@@ -366,12 +366,35 @@ fn a_kill_at_any_change_during_the_upgrade_leaves_a_store_that_starts() {
         }
     }
     let format = |n| format!("hearth-store-format {n}\n");
-    for state in [(false, format(6)), (true, format(6)), (true, format(7))] {
-        assert!(
-            states.contains(&state),
-            "no kill left {state:?}: {states:?}"
-        );
-    }
+    assert_eq!(
+        states.into_iter().collect::<Vec<_>>(),
+        [(false, format(6)), (false, format(7)), (true, format(7))],
+        "a killed upgrade must not leave FORMAT 6 next to a MANIFEST"
+    );
+}
+
+#[test]
+fn an_upgraded_store_with_an_old_format_file_is_refused() {
+    let dir = copy_of_the_format_6_store();
+    drop(open(dir.path()));
+    let manifest = std::fs::read(dir.path().join("MANIFEST")).expect("read MANIFEST");
+    let old = "hearth-store-format 6\n";
+    std::fs::write(dir.path().join("FORMAT"), old).expect("write FORMAT");
+
+    let text = refusal(dir.path());
+
+    assert!(
+        text.contains("FORMAT says store format 6") && text.contains("disaster-recovery.md"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("FORMAT")).expect("read FORMAT"),
+        old
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("MANIFEST")).expect("read MANIFEST"),
+        manifest
+    );
 }
 
 #[test]

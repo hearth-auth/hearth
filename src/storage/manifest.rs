@@ -10,6 +10,8 @@ use super::fs::Fs;
 
 pub(crate) const MANIFEST_FILE: &str = "MANIFEST";
 
+const UPGRADE_FILE: &str = "MANIFEST.upgrade";
+
 const HEADER: &str = "hearth-manifest 1";
 
 const ID_LEN: usize = 16;
@@ -135,7 +137,14 @@ pub(crate) struct Manifest {
 
 impl Manifest {
     pub(crate) fn load(data_dir: &Path, fs: Arc<dyn Fs>) -> Result<Self, StorageError> {
-        let listing = match fs.read(&data_dir.join(MANIFEST_FILE)) {
+        let path = data_dir.join(MANIFEST_FILE);
+        let read = match fs.read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Self::finish_upgrade(data_dir, &*fs).and_then(|()| fs.read(&path))
+            }
+            read => read,
+        };
+        let listing = match read {
             Ok(bytes) => Listing::parse(&String::from_utf8_lossy(&bytes))
                 .map_err(|reason| format!("the MANIFEST file cannot be used: {reason}")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -150,7 +159,29 @@ impl Manifest {
         })
     }
 
+    fn finish_upgrade(data_dir: &Path, fs: &dyn Fs) -> std::io::Result<()> {
+        fs.rename(&data_dir.join(UPGRADE_FILE), &data_dir.join(MANIFEST_FILE))?;
+        fs.sync_dir(data_dir)
+    }
+
     pub(crate) fn write(
+        data_dir: &Path,
+        fs: &dyn Fs,
+        listing: &Listing,
+    ) -> Result<(), StorageError> {
+        Self::write_as(MANIFEST_FILE, data_dir, fs, listing)
+    }
+
+    pub(crate) fn write_for_upgrade(
+        data_dir: &Path,
+        fs: &dyn Fs,
+        listing: &Listing,
+    ) -> Result<(), StorageError> {
+        Self::write_as(UPGRADE_FILE, data_dir, fs, listing)
+    }
+
+    fn write_as(
+        name: &str,
         data_dir: &Path,
         fs: &dyn Fs,
         listing: &Listing,
@@ -160,7 +191,7 @@ impl Manifest {
         file.write_all(listing.render().as_bytes())?;
         file.sync_all()?;
         drop(file);
-        fs.rename(&tmp, &data_dir.join(MANIFEST_FILE))?;
+        fs.rename(&tmp, &data_dir.join(name))?;
         fs.sync_dir(data_dir)?;
         Ok(())
     }
@@ -212,7 +243,7 @@ pub(crate) fn sst_path(data_dir: &Path, number: u64) -> PathBuf {
     data_dir.join(format!("{number:06}.sst"))
 }
 
-fn mismatch(data_dir: &Path, reason: String) -> StorageError {
+pub(crate) fn mismatch(data_dir: &Path, reason: String) -> StorageError {
     StorageError::StoreFilesMismatch {
         data_dir: data_dir.to_path_buf(),
         reason,
