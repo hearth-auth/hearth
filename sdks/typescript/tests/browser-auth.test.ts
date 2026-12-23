@@ -166,6 +166,30 @@ describe("createHearthAuth — storage option", () => {
     expect(localStorage.length).toBe(0);
   });
 
+  it("a browser that blocks storage can use a memory store", () => {
+    const blocked = vi.spyOn(globalThis, "localStorage", "get").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    try {
+      createHearthAuth(stubClient(), { ...CONFIG, storage: "memory" });
+      createHearthAuth(stubClient(), { ...CONFIG, storage: memoryStore() });
+    } finally {
+      blocked.mockRestore();
+    }
+  });
+
+  it("signs in and refreshes without crypto.randomUUID", async () => {
+    vi.stubGlobal("crypto", {
+      subtle: crypto.subtle,
+      getRandomValues: crypto.getRandomValues.bind(crypto),
+    });
+    const auth = createHearthAuth(stubClient(), { ...CONFIG, clientId: "old-browser" });
+    await signIn(auth, () => sessionStorage.getItem("hearth_oauth_state"));
+    await auth.refreshAccessToken();
+    expect(auth.getAccessToken()).toBe("access-2");
+    expect(localStorage.length).toBe(1);
+  });
+
   it('"localStorage" is an explicit opt-in and keeps its own keys at init', async () => {
     const auth = createHearthAuth(stubClient(), { ...CONFIG, storage: "localStorage" });
     await signIn(auth, () => localStorage.getItem("hearth_oauth_state"));
@@ -450,6 +474,51 @@ describe("createHearthAuth — two tabs with one session", () => {
     await first.auth.refreshAccessToken();
     expect(refreshTokens).toHaveBeenCalledTimes(3);
     expect(JSON.stringify(localStorage)).not.toContain("refresh-");
+  });
+
+  it("a reload right after a refresh keeps the session", async () => {
+    vi.stubGlobal("window", { location: { origin: "https://app.example.com", href: "" } });
+    const { client } = rotatingClient();
+    const tab = openCopy(client, new Map());
+    await signIn(tab.auth, () => tab.store.getItem("hearth_oauth_state"));
+    await tab.auth.refreshAccessToken();
+
+    // What a page load finds that comes as soon as the new token is stored.
+    let page = new Map<string, string>();
+    let local: [string, string][] = [];
+    const { setItem } = tab.store;
+    tab.store.setItem = (name, value) => {
+      setItem(name, value);
+      if (value !== "refresh-3") return;
+      queueMicrotask(() => {
+        page = new Map(tab.store.data);
+        local = Object.entries(localStorage);
+      });
+    };
+    await tab.auth.refreshAccessToken();
+    expect(page.get("hearth_refresh_token")).toBe("refresh-3");
+
+    localStorage.clear();
+    local.forEach(([name, value]) => localStorage.setItem(name, value));
+    await openCopy(client, page).auth.refreshAccessToken();
+  });
+
+  it("a full localStorage does not sign the tab out", async () => {
+    vi.stubGlobal("window", { location: { origin: "https://app.example.com", href: "" } });
+    const { client } = rotatingClient();
+    const { store, auth } = openCopy(client, new Map());
+    await signIn(auth, () => store.getItem("hearth_oauth_state"));
+    await auth.refreshAccessToken();
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    try {
+      await auth.refreshAccessToken();
+      await auth.refreshAccessToken();
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(auth.getRefreshToken()).toBe("refresh-4");
   });
 
   it("logout in one tab signs the other out", async () => {
