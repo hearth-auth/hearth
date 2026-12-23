@@ -18,7 +18,7 @@ const START_POLL: Duration = Duration::from_millis(250);
 
 const RETRY_FIRST: Duration = Duration::from_secs(2);
 const RETRY_LAST: Duration = Duration::from_secs(60);
-const UNFINISHED: &str = "the server that applied the file stopped before it was done";
+const UNFINISHED: &str = "the leader is not done with the file";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Turn {
@@ -238,6 +238,8 @@ impl ClusterFile {
         if self.status.set(&applied.not_applied) {
             if applied.not_applied.is_empty() {
                 info!("the cluster has applied its hearth.yaml completely");
+            } else if applied.not_applied == [UNFINISHED] {
+                info!("the leader of the cluster is applying hearth.yaml");
             } else {
                 error!("{}", not_applied(&applied.not_applied));
             }

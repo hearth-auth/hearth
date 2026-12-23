@@ -1504,6 +1504,111 @@ async fn a_pepper_that_the_other_nodes_cannot_read_makes_its_node_not_ready() {
     f.await_all(&nodes[1..], (200, "\"ready\"")).await;
 }
 
+fn with_pepper(config: &Path, byte: &str) {
+    let key = byte.repeat(32);
+    let pepper =
+        format!("security:\n  password: {{ pepper: {{ version: 1, key_hex: \"{key}\" }} }}\n");
+    replace_in(config, "security:\n", &pepper);
+}
+
+const PEPPER_DIFFERS: (u16, &str) = (503, "\"settings\":[\"security.password.pepper\"]");
+
+impl FourNodes {
+    async fn never_answers(&self, node: &NodeSpec, answer: (u16, &str), during: Duration) {
+        poll::throughout(during, || async move {
+            match readyz_of(&self.client, node.port).await {
+                Some((status, body)) if status == answer.0 && body.contains(answer.1) => {
+                    let id = node.id;
+                    Err(Diagnosis(move || {
+                        format!("node {id}: {status} {body}\n{}", self.logs())
+                    }))
+                }
+                _ => Ok(()),
+            }
+        })
+        .await;
+    }
+}
+
+async fn start_together_with_a_wrong_pepper_on(wrong: usize) {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    for (i, config) in configs.iter().enumerate() {
+        with_pepper(config, if i == wrong { "22" } else { "11" });
+    }
+    let (_servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+
+    f.never_answers(&nodes[wrong], (200, ""), Duration::from_secs(20))
+        .await;
+    for (i, node) in nodes.iter().enumerate() {
+        let answer = if i == wrong {
+            PEPPER_DIFFERS
+        } else {
+            (200, "\"ready\"")
+        };
+        f.await_all(std::slice::from_ref(node), answer).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_with_a_wrong_pepper_is_never_ready_when_all_nodes_start_together() {
+    tokio::join!(
+        start_together_with_a_wrong_pepper_on(0),
+        start_together_with_a_wrong_pepper_on(2)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_with_a_wrong_pepper_stays_not_ready_when_it_leads_and_another_one_restarts() {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    for (i, config) in configs.iter().enumerate() {
+        with_pepper(config, if i == 0 { "22" } else { "11" });
+    }
+    let token = mint_token(&f.seed, &configs[1]);
+    let (servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    let mut servers: Vec<Option<Server>> = servers.into_iter().map(Some).collect();
+    let all_known = async || {
+        f.await_all(&nodes[..1], PEPPER_DIFFERS).await;
+        f.await_all(&nodes[1..], (200, "\"ready\"")).await;
+    };
+    all_known().await;
+
+    let mut stopped = 1;
+    for _ in 0..20 {
+        let leader = f.leader(nodes, &token).await;
+        if leader == 0 {
+            break;
+        }
+        stopped = leader;
+        servers[leader] = None;
+        let serving = [nodes[0].clone(), nodes[3 - leader].clone()];
+        if f.leader(&serving, &token).await == 0 {
+            break;
+        }
+        servers[leader] = Some(spawn_node(f.path(), &nodes[leader], &configs[leader]).0);
+        all_known().await;
+    }
+    servers[stopped] = None;
+    assert_eq!(f.leader(&nodes[..1], &token).await, 0);
+
+    let during = Duration::from_secs(15);
+    tokio::join!(
+        f.never_answers(&nodes[0], (200, ""), during),
+        f.never_answers(&nodes[3 - stopped], PEPPER_DIFFERS, during)
+    );
+    servers[stopped] = Some(spawn_node(f.path(), &nodes[stopped], &configs[stopped]).0);
+    all_known().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn another_setting_that_differs_is_named_and_its_node_stays_ready() {
     let f = &FourNodes::new();

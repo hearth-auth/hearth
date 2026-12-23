@@ -636,9 +636,12 @@ Only keyed digests go to the other nodes, over the peer connection. No value doe
 `hearth_cluster_settings_differ` counts the settings that differ.
 
 The value that the majority of the voters has is the right one. Without a majority it is the leader's.
-A node of an earlier version sends no digests and is not compared. A node that hears neither the
-leader nor a majority keeps its last result, and is not ready if it has none yet. A node that is not
-ready still answers requests that reach it, so let your load balancer follow `/readyz`.
+A voter that stops or restarts keeps its vote until it answers again, with the values that it had. A
+node of an earlier version sends no digests and is not compared. A node that hears neither the
+leader nor a majority keeps its last result, and is not ready if it has none yet; the leader itself
+needs a majority. If a node that starts hears that values differ, it waits up to 10 seconds for the
+voters that did not answer yet before it says which value is right. A node that is not ready still
+answers requests that reach it, so let your load balancer follow `/readyz`.
 
 **To change the issuer**, change it on every node, then restart one node after the other. Do not wait
 for a restarted node to become ready: it is not ready until the majority has the new value. A rollout

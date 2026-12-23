@@ -385,9 +385,13 @@ mod tests {
         };
         config.storage.data_dir = dir.path().join("data").display().to_string();
         let (_stop, shutdown) = tokio::sync::watch::channel(None);
-        let node = super::super::storage::open_storage(&config, &shutdown)
-            .await
-            .expect("storage");
+        let node = super::super::storage::open_storage(
+            &config,
+            &hearth::config::RestartSettings::default(),
+            &shutdown,
+        )
+        .await
+        .expect("storage");
         let (engines, webhook_rx) =
             super::super::identity::load_identity(&config, &node, &|| true, None)
                 .await
