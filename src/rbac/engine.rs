@@ -8,6 +8,7 @@ use super::RbacEngine;
 
 mod assignments;
 mod groups;
+mod holders;
 mod lifecycle;
 mod lookups;
 mod records;

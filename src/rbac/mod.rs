@@ -1,4 +1,5 @@
 mod api;
+mod chain;
 mod engine;
 pub mod error;
 pub(crate) mod keys;
