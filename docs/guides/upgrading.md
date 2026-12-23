@@ -157,7 +157,12 @@ Work through this list for every upgrade, including patch releases.
   ran on it. Those releases start on it without an error, but they do not build the user lists
   that later releases read. The users themselves are complete and can sign in.
 
-  To recognise such a directory, open **Users** of a realm in the admin console. The first page
+  When a server upgrades the store format of a data directory, it first counts the users and their
+  list entries on a copy. If entries are missing, it refuses to start, names a realm, and changes
+  nothing, so the release that ran until now still starts on the directory. The copy takes at most
+  the size of `hearth.wal` on the same volume and is removed afterwards.
+
+  To check by hand, open **Users** of a realm in the admin console. The first page
   looks right. Sort the list by name, or search for a part of a name: users are missing. New users
   and changed users do appear, so check with a user who has not changed since.
 

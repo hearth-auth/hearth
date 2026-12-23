@@ -53,6 +53,11 @@ pub(crate) fn check_or_init(data_dir: &Path, fs: &dyn Fs) -> Result<StoreFormat,
     }
 }
 
+pub(crate) fn is_previous(data_dir: &Path) -> bool {
+    std::fs::read_to_string(data_dir.join(FORMAT_FILE))
+        .is_ok_and(|text| text.trim() == format!("{FORMAT_PREFIX}{PREVIOUS_FORMAT_VERSION}"))
+}
+
 fn previous(data_dir: &Path, fs: &dyn Fs) -> Result<StoreFormat, StorageError> {
     match fs.read(&data_dir.join(MANIFEST_FILE)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StoreFormat::Previous),
