@@ -9,7 +9,7 @@ use axum::http::{Request, StatusCode};
 use hearth::core::{OrganizationId, RealmId, UserId};
 use hearth::identity::{
     CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, OrganizationRole,
-    RealmConfig, SessionContext, UpdateRealmRequest,
+    RealmConfig, SessionContext, TokenIssuanceContext, UpdateRealmRequest,
 };
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{
@@ -1223,4 +1223,151 @@ async fn scim_create_group_with_a_bad_member_creates_nothing() {
             "no organization '{slug}' was created"
         );
     }
+}
+
+#[tokio::test]
+async fn an_admin_role_held_in_one_organization_opens_no_admin_route() {
+    let f = Fixture::new().await;
+    let org = f.org("acme");
+    let member = f.user("org-admin");
+    f.join(&org, &member);
+    let other = f.user("bystander");
+    let org_token = |user: &UserId| {
+        let session =
+            f.h.identity()
+                .create_session(&f.realm, user, &SessionContext::default())
+                .expect("session");
+        f.h.identity()
+            .issue_tokens_with_context(
+                &f.realm,
+                user,
+                session.id(),
+                &TokenIssuanceContext {
+                    oid: Some(org.as_uuid().to_string()),
+                    ..Default::default()
+                },
+            )
+            .expect("tokens")
+            .access_token()
+            .to_string()
+    };
+    let user_uri = format!("/admin/users/{}", other.as_uuid());
+    let rename = json!({"display_name": "Renamed"});
+
+    f.h.rbac()
+        .assign_role(
+            &f.realm,
+            &AssignRoleRequest {
+                subject: Subject::User(member.clone()),
+                role_id: f.role_id("realm.admin"),
+                scope: Scope::Org {
+                    org_id: org.clone(),
+                },
+                assigned_by: None,
+            },
+        )
+        .expect("organization-scoped assignment");
+    f.h.identity()
+        .update_realm(
+            &f.realm,
+            &UpdateRealmRequest {
+                config: Some(RealmConfig {
+                    dcr_policy: Some(hearth::identity::DcrPolicy::Authenticated),
+                    ..RealmConfig::default()
+                }),
+                ..UpdateRealmRequest::default()
+            },
+        )
+        .expect("registration needs an admin token");
+    let registration = json!({
+        "client_name": "app",
+        "redirect_uris": ["https://app.example.com/callback"],
+    });
+    let token = org_token(&member);
+    for (method, uri, body) in [
+        ("GET", "/admin/users", None),
+        ("GET", user_uri.as_str(), None),
+        ("PATCH", user_uri.as_str(), Some(&rename)),
+        ("GET", "/scim/v2/Users", None),
+        ("GET", "/oauth/session-versions?since=0", None),
+        ("GET", "/oauth/session-versions/snapshot", None),
+        ("POST", "/register", Some(&registration)),
+    ] {
+        assert_eq!(
+            f.rest(method, uri, &token, body).await,
+            StatusCode::FORBIDDEN,
+            "{method} {uri} with a role held in one organization"
+        );
+    }
+
+    f.assign(&member, &f.role_id("hearth.clients.admin"));
+    let token = org_token(&member);
+    assert_eq!(
+        f.rest("GET", "/admin/applications", &token, None).await,
+        StatusCode::OK,
+        "a role held in the whole realm still counts in an organization's token"
+    );
+    assert_eq!(
+        f.rest("GET", "/admin/users", &token, None).await,
+        StatusCode::FORBIDDEN,
+        "the organization's role does not add to it"
+    );
+    assert_eq!(
+        f.rest("POST", "/register", &token, Some(&registration))
+            .await,
+        StatusCode::CREATED,
+        "the realm-wide clients role may register an app"
+    );
+}
+
+#[tokio::test]
+async fn an_admin_role_cannot_be_assigned_for_one_organization() {
+    let f = Fixture::new().await;
+    let org = f.org("acme");
+    let member = f.user("member");
+    f.join(&org, &member);
+    let root = f.user("root");
+    f.assign(&root, &f.role_id("realm.admin"));
+    let token = f.token(&root);
+    let group =
+        f.h.rbac()
+            .create_group(
+                &f.realm,
+                &CreateGroupRequest {
+                    name: "Staff".into(),
+                    slug: "staff".into(),
+                    description: None,
+                },
+            )
+            .expect("group");
+    let org_id = org.as_uuid().to_string();
+    let extra = format!(
+        "/admin/organizations/{org_id}/members/{}/roles",
+        member.as_uuid()
+    );
+    for (role, expected) in [
+        ("hearth.users.admin", StatusCode::BAD_REQUEST),
+        ("org.member", StatusCode::CREATED),
+    ] {
+        let body = json!({"role_id": f.role_id(role).as_uuid().to_string(), "org_id": org_id});
+        for uri in [
+            format!("/admin/users/{}/roles", member.as_uuid()),
+            format!("/admin/groups/{}/roles", group.id.as_uuid()),
+        ] {
+            assert_eq!(
+                f.rest("POST", &uri, &token, Some(&body)).await,
+                expected,
+                "{role} at {uri}"
+            );
+        }
+        let added = f
+            .rest("POST", &extra, &token, Some(&json!({"role_name": role})))
+            .await;
+        assert_eq!(added.is_success(), expected.is_success(), "{role}: {added}");
+    }
+    let roles =
+        f.h.rbac()
+            .list_user_assignments(&f.realm, &member)
+            .expect("assignments");
+    assert_eq!(roles.len(), 1, "only org.member was assigned");
 }
