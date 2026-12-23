@@ -1030,8 +1030,8 @@ proptest! {
     }
 }
 
-fn test_signal() -> (Mutex<CommitSignal>, Condvar) {
-    (Mutex::new(CommitSignal::default()), Condvar::new())
+fn test_signal() -> Arc<(Mutex<CommitSignal>, Condvar)> {
+    Arc::new((Mutex::new(CommitSignal::default()), Condvar::new()))
 }
 
 #[test]
@@ -1039,17 +1039,17 @@ fn leader_guard_drop_does_not_fail_committed_writer() {
     let signal = test_signal();
     signal.0.lock().expect("fresh mutex").completed = 3;
 
-    let group = Mutex::new(GroupState {
+    let group = Arc::new(Mutex::new(GroupState {
         pending: VecDeque::new(),
         leader_active: true,
         next_ticket: 4,
-    });
+    }));
 
     let guard = LeaderGuard {
-        group: &group,
-        signal: &signal,
+        group: Arc::clone(&group),
+        signal: Arc::clone(&signal),
         in_flight_from: None,
-        disarmed: false,
+        lead: Lead::Committing,
     };
     drop(guard);
 
@@ -1070,21 +1070,21 @@ fn leader_guard_drop_does_not_fail_committed_writer() {
 #[test]
 fn no_writer_can_lead_before_the_failure_of_the_last_leader_is_recorded() {
     let signal = test_signal();
-    let group = Mutex::new(GroupState {
+    let group = Arc::new(Mutex::new(GroupState {
         pending: VecDeque::new(),
         leader_active: true,
         next_ticket: 3,
-    });
+    }));
     let (leads, next_leader) = std::sync::mpsc::channel();
 
     std::thread::scope(|scope| {
         let signal_held = signal.0.lock().expect("fresh mutex");
         scope.spawn(|| {
             drop(LeaderGuard {
-                group: &group,
-                signal: &signal,
+                group: Arc::clone(&group),
+                signal: Arc::clone(&signal),
                 in_flight_from: Some(1),
-                disarmed: false,
+                lead: Lead::Committing,
             });
         });
         scope.spawn(|| {
@@ -1133,10 +1133,10 @@ fn leader_guard_drop_on_poisoned_group_mutex_releases_in_flight() {
     );
 
     let guard = LeaderGuard {
-        group: &group,
-        signal: &signal,
+        group: Arc::clone(&group),
+        signal: Arc::clone(&signal),
         in_flight_from: Some(1),
-        disarmed: false,
+        lead: Lead::Committing,
     };
     drop(guard);
 

@@ -32,11 +32,6 @@ fn record_sst_readers(readers: &[Arc<SstReader>]) {
         ));
 }
 
-pub(crate) struct PendingBatchHandle {
-    pub(crate) am_leader: bool,
-    pub(crate) ticket: u64,
-}
-
 const SNAPSHOT_RESTORE_MARKER: &str = "SNAPSHOT_RESTORE_IN_PROGRESS";
 
 const SNAPSHOT_RESTORE_MARKER_TMP: &str = "SNAPSHOT_RESTORE_IN_PROGRESS.tmp";
@@ -540,8 +535,8 @@ impl EmbeddedStorageEngine {
                     StorageDurabilityHandleKind::Immediate,
                 ))
             }
-            WalDurabilityHandle::Pending { am_leader, ticket } => Ok(StorageDurabilityHandle(
-                StorageDurabilityHandleKind::Pending(PendingBatchHandle { am_leader, ticket }),
+            WalDurabilityHandle::Pending(ticket) => Ok(StorageDurabilityHandle(
+                StorageDurabilityHandleKind::Pending(ticket),
             )),
         }
     }
@@ -883,13 +878,9 @@ impl StorageEngine for EmbeddedStorageEngine {
             StorageDurabilityHandleKind::Pending(p) => p,
         };
 
-        let wal_result = self.wal.await_entry_durable(
-            &WalDurabilityHandle::Pending {
-                am_leader: pending.am_leader,
-                ticket: pending.ticket,
-            },
-            || self.trigger_flush(),
-        );
+        let wal_result = self
+            .wal
+            .await_entry_durable(pending, || self.trigger_flush());
 
         if wal_result.is_ok() {
             self.flush_after_write()?;

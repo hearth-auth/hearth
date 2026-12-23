@@ -308,7 +308,18 @@ pub(crate) struct GroupSlot {
 
 pub(crate) enum WalDurabilityHandle {
     Immediate,
-    Pending { am_leader: bool, ticket: u64 },
+    Pending(CommitTicket),
+}
+
+pub(crate) struct CommitTicket {
+    leader: Option<LeaderGuard>,
+    ticket: u64,
+}
+
+impl CommitTicket {
+    pub(crate) fn leads_commit(&self) -> bool {
+        self.leader.is_some()
+    }
 }
 
 const MAX_LEADER_BATCHES: usize = 16;
@@ -326,25 +337,43 @@ struct CommitSignal {
     leader_vacant: bool,
 }
 
-struct LeaderGuard<'a> {
-    group: &'a Mutex<GroupState>,
-    signal: &'a (Mutex<CommitSignal>, Condvar),
-    in_flight_from: Option<u64>,
-    disarmed: bool,
+#[derive(PartialEq)]
+enum Lead {
+    Claimed,
+    Committing,
+    Done,
 }
 
-impl Drop for LeaderGuard<'_> {
+struct LeaderGuard {
+    group: Arc<Mutex<GroupState>>,
+    signal: Arc<(Mutex<CommitSignal>, Condvar)>,
+    in_flight_from: Option<u64>,
+    lead: Lead,
+}
+
+fn announce_leader_vacancy(signal: &(Mutex<CommitSignal>, Condvar)) {
+    signal.0.lock_unpoisoned().leader_vacant = true;
+    signal.1.notify_all();
+}
+
+impl Drop for LeaderGuard {
     fn drop(&mut self) {
-        if self.disarmed {
+        if self.lead == Lead::Done {
             return;
         }
         let mut gs = self.group.lock_unpoisoned();
+        if self.lead == Lead::Claimed {
+            gs.leader_active = false;
+            drop(gs);
+            announce_leader_vacancy(&self.signal);
+            return;
+        }
         let failed_from = self
             .in_flight_from
             .or(gs.pending.front().map(|slot| slot.ticket));
         gs.pending.clear();
 
-        let (lock, cv) = self.signal;
+        let (lock, cv) = &*self.signal;
         {
             let mut sig = lock.lock_unpoisoned();
             if let Some(from) = failed_from {
@@ -396,8 +425,8 @@ pub struct Wal {
     pre_rotate_fn: Option<PreRotateFn>,
     manifest: Option<Arc<Mutex<Manifest>>>,
     opened_at: u64,
-    group: Mutex<GroupState>,
-    commit_signal: (Mutex<CommitSignal>, Condvar),
+    group: Arc<Mutex<GroupState>>,
+    commit_signal: Arc<(Mutex<CommitSignal>, Condvar)>,
     sync_count: AtomicU64,
     commit_profile: CommitProfile,
     fenced: AtomicBool,
@@ -659,12 +688,12 @@ impl Wal {
             kek: kek.clone_key(),
             kek_id,
             record_start: V1_RECORD_OFFSET,
-            commit_signal: (Mutex::new(CommitSignal::default()), Condvar::new()),
-            group: Mutex::new(GroupState {
+            commit_signal: Arc::new((Mutex::new(CommitSignal::default()), Condvar::new())),
+            group: Arc::new(Mutex::new(GroupState {
                 pending: VecDeque::new(),
                 leader_active: false,
                 next_ticket: 1,
-            }),
+            })),
             sync_count: AtomicU64::new(0),
             commit_profile: CommitProfile::default(),
             fenced: AtomicBool::new(false),
@@ -777,11 +806,11 @@ impl Wal {
 
         drop(pre_rotate);
 
-        let (am_leader, ticket) = self.enqueue_slot(plaintext, apply)?;
-        Ok(WalDurabilityHandle::Pending { am_leader, ticket })
+        self.enqueue_slot(plaintext, apply)
+            .map(WalDurabilityHandle::Pending)
     }
 
-    fn enqueue_slot<A>(&self, plaintext: Vec<u8>, apply: A) -> Result<(bool, u64), StorageError>
+    fn enqueue_slot<A>(&self, plaintext: Vec<u8>, apply: A) -> Result<CommitTicket, StorageError>
     where
         A: FnOnce() -> Result<(), StorageError>,
     {
@@ -790,32 +819,38 @@ impl Wal {
         let ticket = gs.next_ticket;
         gs.next_ticket += 1;
         gs.pending.push_back(GroupSlot { plaintext, ticket });
-        let am_leader = !gs.leader_active;
-        gs.leader_active = true;
-        Ok((am_leader, ticket))
+        let leader = self.claim_lead(&mut gs);
+        Ok(CommitTicket { leader, ticket })
+    }
+
+    fn claim_lead(&self, gs: &mut GroupState) -> Option<LeaderGuard> {
+        if std::mem::replace(&mut gs.leader_active, true) {
+            return None;
+        }
+        Some(LeaderGuard {
+            group: Arc::clone(&self.group),
+            signal: Arc::clone(&self.commit_signal),
+            in_flight_from: None,
+            lead: Lead::Claimed,
+        })
     }
 
     pub(crate) fn await_entry_durable<F>(
         &self,
-        handle: &WalDurabilityHandle,
+        CommitTicket { leader, ticket }: CommitTicket,
         pre_rotate: F,
     ) -> Result<(), StorageError>
     where
         F: FnOnce() -> Result<(), StorageError>,
     {
-        let (am_leader, ticket) = match handle {
-            WalDurabilityHandle::Immediate => return Ok(()),
-            WalDurabilityHandle::Pending { am_leader, ticket } => (*am_leader, *ticket),
-        };
-
         #[cfg(feature = "test-hooks")]
         if let Some(ref b) = self.commit_barrier {
             b.wait();
         }
 
         let mut pre_rotate = Some(pre_rotate);
-        if am_leader {
-            self.lead_group_commit(pre_rotate.take())?;
+        if let Some(leader) = leader {
+            self.lead_group_commit(leader, pre_rotate.take())?;
         }
 
         self.await_ticket_or_lead(ticket, &mut pre_rotate)
@@ -850,19 +885,8 @@ impl Wal {
             return self.write_entry_no_sync(&plaintext, apply, pre_rotate);
         }
 
-        let (am_leader, ticket) = self.enqueue_slot(plaintext, apply)?;
-
-        #[cfg(feature = "test-hooks")]
-        if let Some(ref b) = self.commit_barrier {
-            b.wait();
-        }
-
-        let mut pre_rotate = Some(pre_rotate);
-        if am_leader {
-            self.lead_group_commit(pre_rotate.take())?;
-        }
-
-        self.await_ticket_or_lead(ticket, &mut pre_rotate)
+        let ticket = self.enqueue_slot(plaintext, apply)?;
+        self.await_entry_durable(ticket, pre_rotate)
     }
 
     pub(crate) fn await_applied_durable<F>(&self, pre_rotate: F) -> Result<(), StorageError>
@@ -890,7 +914,7 @@ impl Wal {
     where
         F: FnOnce() -> Result<(), StorageError>,
     {
-        let (lock, cv) = &self.commit_signal;
+        let (lock, cv) = &*self.commit_signal;
         loop {
             {
                 let mut sig = lock.lock_or_refuse()?;
@@ -911,15 +935,14 @@ impl Wal {
             }
             let claimed = {
                 let mut gs = self.group.lock_or_refuse()?;
-                if gs.leader_active || gs.pending.is_empty() {
-                    false
+                if gs.pending.is_empty() {
+                    None
                 } else {
-                    gs.leader_active = true;
-                    true
+                    self.claim_lead(&mut gs)
                 }
             };
-            if claimed {
-                self.lead_group_commit(pre_rotate.take())?;
+            if let Some(leader) = claimed {
+                self.lead_group_commit(leader, pre_rotate.take())?;
             }
         }
     }
@@ -1010,16 +1033,15 @@ impl Wal {
         Ok(())
     }
 
-    fn lead_group_commit<F>(&self, pre_rotate: Option<F>) -> Result<(), StorageError>
+    fn lead_group_commit<F>(
+        &self,
+        mut guard: LeaderGuard,
+        pre_rotate: Option<F>,
+    ) -> Result<(), StorageError>
     where
         F: FnOnce() -> Result<(), StorageError>,
     {
-        let mut guard = LeaderGuard {
-            group: &self.group,
-            signal: &self.commit_signal,
-            in_flight_from: None,
-            disarmed: false,
-        };
+        guard.lead = Lead::Committing;
 
         let mut pre_rotate_opt = pre_rotate;
         let mut batch: Vec<GroupSlot>;
@@ -1030,14 +1052,14 @@ impl Wal {
                 let mut gs = self.group.lock_or_refuse()?;
                 if gs.pending.is_empty() {
                     gs.leader_active = false;
-                    guard.disarmed = true;
+                    guard.lead = Lead::Done;
                     return Ok(());
                 }
                 if committed >= MAX_LEADER_BATCHES {
                     gs.leader_active = false;
-                    guard.disarmed = true;
+                    guard.lead = Lead::Done;
                     drop(gs);
-                    self.announce_leader_vacancy();
+                    announce_leader_vacancy(&self.commit_signal);
                     return Ok(());
                 }
                 batch = gs.pending.drain(..).collect();
@@ -1048,12 +1070,6 @@ impl Wal {
             guard.in_flight_from = None;
             committed += 1;
         }
-    }
-
-    fn announce_leader_vacancy(&self) {
-        let (lock, cv) = &self.commit_signal;
-        lock.lock_unpoisoned().leader_vacant = true;
-        cv.notify_all();
     }
 
     fn commit_batch<F>(&self, batch: &[GroupSlot], pre_rotate: Option<F>)
@@ -1138,7 +1154,7 @@ impl Wal {
         let t_signal = Instant::now();
 
         if let Some(last) = batch.last() {
-            let (lock, cv) = &self.commit_signal;
+            let (lock, cv) = &*self.commit_signal;
             {
                 let mut sig = lock.lock_unpoisoned();
                 if let Some(msg) = err_msg {
