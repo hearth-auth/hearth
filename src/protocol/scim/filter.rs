@@ -46,21 +46,22 @@ pub fn parse(input: &str) -> Result<FilterExpr, ScimError> {
 pub fn matches_user(expr: &FilterExpr, u: &ScimUser) -> bool {
     match expr {
         FilterExpr::Eq(attr, v) => user_attr(u, attr).is_some_and(|s| match v {
-            Value::Str(lit) => s.eq_ignore_ascii_case(lit),
+            Value::Str(lit) => same_text(&s, lit),
             Value::Bool(b) => *s == bool_as_str(*b),
         }),
         FilterExpr::Ne(attr, v) => user_attr(u, attr).is_none_or(|s| match v {
-            Value::Str(lit) => !s.eq_ignore_ascii_case(lit),
+            Value::Str(lit) => !same_text(&s, lit),
             Value::Bool(b) => *s != bool_as_str(*b),
         }),
-        FilterExpr::Co(attr, lit) => user_attr(u, attr)
-            .is_some_and(|s| s.to_ascii_lowercase().contains(&lit.to_ascii_lowercase())),
-        FilterExpr::Sw(attr, lit) => user_attr(u, attr).is_some_and(|s| {
-            s.to_ascii_lowercase()
-                .starts_with(&lit.to_ascii_lowercase())
-        }),
-        FilterExpr::Ew(attr, lit) => user_attr(u, attr)
-            .is_some_and(|s| s.to_ascii_lowercase().ends_with(&lit.to_ascii_lowercase())),
+        FilterExpr::Co(attr, lit) => {
+            user_attr(u, attr).is_some_and(|s| s.to_lowercase().contains(&lit.to_lowercase()))
+        }
+        FilterExpr::Sw(attr, lit) => {
+            user_attr(u, attr).is_some_and(|s| s.to_lowercase().starts_with(&lit.to_lowercase()))
+        }
+        FilterExpr::Ew(attr, lit) => {
+            user_attr(u, attr).is_some_and(|s| s.to_lowercase().ends_with(&lit.to_lowercase()))
+        }
         FilterExpr::Pr(attr) => user_attr(u, attr).is_some_and(|s| !s.is_empty()),
         FilterExpr::And(a, b) => matches_user(a, u) && matches_user(b, u),
         FilterExpr::Or(a, b) => matches_user(a, u) || matches_user(b, u),
@@ -70,25 +71,30 @@ pub fn matches_user(expr: &FilterExpr, u: &ScimUser) -> bool {
 pub fn matches_group(expr: &FilterExpr, g: &ScimGroup) -> bool {
     match expr {
         FilterExpr::Eq(attr, v) => group_attr(g, attr).is_some_and(|s| match v {
-            Value::Str(lit) => s.eq_ignore_ascii_case(lit),
+            Value::Str(lit) => same_text(&s, lit),
             Value::Bool(_) => false,
         }),
         FilterExpr::Ne(attr, v) => group_attr(g, attr).is_none_or(|s| match v {
-            Value::Str(lit) => !s.eq_ignore_ascii_case(lit),
+            Value::Str(lit) => !same_text(&s, lit),
             Value::Bool(_) => true,
         }),
-        FilterExpr::Co(attr, lit) => group_attr(g, attr)
-            .is_some_and(|s| s.to_ascii_lowercase().contains(&lit.to_ascii_lowercase())),
-        FilterExpr::Sw(attr, lit) => group_attr(g, attr).is_some_and(|s| {
-            s.to_ascii_lowercase()
-                .starts_with(&lit.to_ascii_lowercase())
-        }),
-        FilterExpr::Ew(attr, lit) => group_attr(g, attr)
-            .is_some_and(|s| s.to_ascii_lowercase().ends_with(&lit.to_ascii_lowercase())),
+        FilterExpr::Co(attr, lit) => {
+            group_attr(g, attr).is_some_and(|s| s.to_lowercase().contains(&lit.to_lowercase()))
+        }
+        FilterExpr::Sw(attr, lit) => {
+            group_attr(g, attr).is_some_and(|s| s.to_lowercase().starts_with(&lit.to_lowercase()))
+        }
+        FilterExpr::Ew(attr, lit) => {
+            group_attr(g, attr).is_some_and(|s| s.to_lowercase().ends_with(&lit.to_lowercase()))
+        }
         FilterExpr::Pr(attr) => group_attr(g, attr).is_some_and(|s| !s.is_empty()),
         FilterExpr::And(a, b) => matches_group(a, g) && matches_group(b, g),
         FilterExpr::Or(a, b) => matches_group(a, g) || matches_group(b, g),
     }
+}
+
+fn same_text(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 fn bool_as_str(b: bool) -> String {
@@ -104,7 +110,7 @@ fn user_attr(u: &ScimUser, attr: &str) -> Option<String> {
         "username" => Some(u.user_name.clone()),
         "externalid" => u.external_id.clone(),
         "displayname" => u.display_name.clone(),
-        "active" => Some(bool_as_str(u.active)),
+        "active" => u.active.map(bool_as_str),
         "id" => u.id.clone(),
         "name.familyname" => u.name.as_ref().and_then(|n| n.family_name.clone()),
         "name.givenname" => u.name.as_ref().and_then(|n| n.given_name.clone()),
@@ -162,25 +168,18 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, ScimError> {
             ));
         }
         if c == b'"' {
-            i += 1;
             let start = i;
-            let mut lit = String::new();
+            i += 1;
             while i < bytes.len() && bytes[i] != b'"' {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    let next = bytes[i + 1];
-                    lit.push(next as char);
-                    i += 2;
-                    continue;
-                }
-                lit.push(bytes[i] as char);
-                i += 1;
+                i += if bytes[i] == b'\\' { 2 } else { 1 };
             }
             if i >= bytes.len() {
                 return Err(ScimError::invalid_filter("unterminated string literal"));
             }
             i += 1;
-            let _ = start;
-            out.push(Tok::Str(lit));
+            let literal = serde_json::from_slice(&bytes[start..i])
+                .map_err(|_| ScimError::invalid_filter("string literal is not valid JSON"))?;
+            out.push(Tok::Str(literal));
             continue;
         }
         if c.is_ascii_alphabetic() {
@@ -275,7 +274,7 @@ impl Parser {
                 return Err(ScimError::invalid_filter("expected attribute name"));
             };
             let op = match self.bump() {
-                Some(Tok::Ident(s)) => s.to_ascii_lowercase(),
+                Some(Tok::Ident(s)) => s.to_lowercase(),
                 _ => return Err(ScimError::invalid_filter("expected operator")),
             };
             if op == "pr" {
@@ -335,7 +334,7 @@ mod tests {
                 primary: Some(true),
                 r#type: None,
             }],
-            active: true,
+            active: Some(true),
             meta: None,
         }
     }
@@ -444,7 +443,7 @@ mod tests {
         let expr = parse("active eq true").expect("parse");
         assert!(matches_user(&expr, &user()));
         let mut u = user();
-        u.active = false;
+        u.active = Some(false);
         assert!(!matches_user(&expr, &u));
     }
 }

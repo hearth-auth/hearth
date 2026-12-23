@@ -354,6 +354,23 @@ pub struct UserPermissionGrant {
     pub granted_by: Option<UserId>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccessRemoval {
+    Assignment(AssignmentId),
+    Permission(UserId, Permission, Scope),
+    Member(GroupId, GroupMember),
+    Group(GroupId),
+    Role(RoleId),
+    RolePermissions(RoleId, Vec<Permission>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PermissionSource {
+    Direct,
+    Role(RoleId),
+    Group(GroupId),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateRoleRequest {
     pub name: String,

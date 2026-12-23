@@ -24,11 +24,11 @@ A sub-admin, a caller that holds realm-scoped admin permissions but not `hearth.
 - **THEN** the response is `403`, and when the role returns to `hearth.yaml` the sub-admin holds nothing new
 
 ### Requirement: Sub-admins cannot demote a user who outranks them
-A sub-admin MUST NOT change what a user holds in the ways listed below, modify the user, or read or end the user's sessions, when the user holds an admin-grade permission (`hearth.admin`, `hearth.users.admin`, `hearth.clients.admin`, `hearth.realm.admin`, `hearth.agents.admin`) that the sub-admin lacks. The user's permissions SHALL count at realm level and in each of the user's organizations. Organization-scoped permissions SHALL count for every organization the user belongs to and for every organization named by one of the user's organization-scoped role assignments (direct or through a group) or direct grants. Operations that affect several users SHALL apply the check to each of them. The check SHALL cover:
+A sub-admin MUST NOT change what a user holds in the ways listed below, modify the user, or read or end the user's sessions or OAuth consents, when the user holds an admin-grade permission (`hearth.admin`, `hearth.users.admin`, `hearth.clients.admin`, `hearth.realm.admin`, `hearth.agents.admin`) that the sub-admin lacks. The user's permissions SHALL count at realm level and in each of the user's organizations. Organization-scoped permissions SHALL count for every organization the user belongs to and for every organization named by one of the user's organization-scoped role assignments (direct or through a group) or direct grants. Operations that affect several users SHALL apply the check to each of them. The check SHALL cover:
 
 - role unassignment, permission revocation, extra-role removal, group-member removal and group deletion;
 - giving a role, a direct permission or an extra organization role to the user, giving a role to a group, for every user the group holds at any depth, and adding a member to a group, for the user, or for every user the added group holds at any depth;
-- listing and revoking the user's sessions;
+- listing and revoking the user's sessions and OAuth consents;
 - adding a member to an organization or removing one (SCIM `POST`/`PUT`/`PATCH /Groups`) and organization deletion (`DELETE /admin/organizations/{id}`, SCIM `DELETE /Groups`), for every affected member;
 - a new slug for a group (`PATCH /admin/groups/{id}`), for every user the group holds at any depth;
 - a role update or deletion (`PATCH`/`DELETE /admin/roles/{id}`) that removes an admin permission from the role's transitive set, including a rename, for every holder of the role or of a role inheriting from it: directly, through a group, or as an extra organization role;

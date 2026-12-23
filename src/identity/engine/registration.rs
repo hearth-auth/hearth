@@ -10,6 +10,7 @@ use crate::identity::types::{
 };
 use crate::identity::{keys, validation};
 
+use super::users::NewUser;
 use super::{AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
 
 impl EmbeddedIdentityEngine {
@@ -210,24 +211,24 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        let user = self.create_user_with_status(
+        let user = self.create_user_record(
             realm_id,
             &profile,
-            UserStatus::PendingVerification,
+            &NewUser {
+                password: Some(&request.password),
+                ..NewUser::with_status(UserStatus::PendingVerification)
+            },
             None,
         )?;
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::CredentialSet,
+            "credential",
+            &user.id().as_uuid().to_string(),
+        )?;
 
-        if let Err(e) = self.set_password(realm_id, user.id(), &request.password) {
-            if let Err(cleanup) = self.delete_user(realm_id, user.id()) {
-                tracing::warn!(
-                    error = %cleanup,
-                    "register_user: could not remove the account after a refused password"
-                );
-            }
-            return Err(e);
-        }
-
-        let verification_token = self.issue_email_verification_token(realm_id, user.id())?;
+        let verification_token = self.store_verification_token(realm_id, &user, None)?;
 
         let new_user_id = user.id().clone();
         self.record_audit(
