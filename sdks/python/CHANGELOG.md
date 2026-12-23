@@ -5,6 +5,9 @@ All notable changes to `hearth-python` are documented here.
 ## [Unreleased]
 
 ### Changed
+- **Breaking: `AdminClient.list_realms()` is paginated.** It takes `cursor` and `limit` and
+  returns a `PageResponse[Realm]` (was a plain `list[Realm]`), so a long realm list is no longer
+  silently truncated to the first page. Read `.items` and follow `.next_cursor`.
 - **Breaking: `introspect()` raises `IntrospectionError`** (was `HearthError`) when the
   introspection request fails (non-200). The original `HearthError`, with its status code and
   body, is available on the exception's `.cause`.

@@ -203,11 +203,12 @@ class AdminClient:
     # PATCH /admin/realms/{id} (HEA-2171, audit 2026-08-28 §25.4). Only read
     # paths and deletion are exposed.
 
-    def list_realms(self) -> list[Realm]:
-        """List all realms."""
-        resp = self._send(identity_admin_service_list_realms, _OK)
-        data = self._decode(_gen.V1RealmPage, resp)
-        return [Realm(**r) for r in data.get("items", data)]
+    def list_realms(
+        self, cursor: str | None = None, limit: int = 50
+    ) -> PageResponse[Realm]:
+        """List realms with cursor-based pagination."""
+        resp = self._send(identity_admin_service_list_realms, _OK, **_page(cursor, limit))
+        return PageResponse[Realm](**self._decode(_gen.V1RealmPage, resp))
 
     def get_realm(self, realm_id: str) -> Realm:
         """Get a realm by ID."""

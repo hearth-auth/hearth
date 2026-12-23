@@ -324,6 +324,25 @@ class TestAdminClients:
         assert len(result.items) == 1
         assert result.items[0].id == "c1"
 
+    def test_list_realms_passes_cursor_and_limit(self, respx_mock):
+        route = respx_mock.get("http://localhost:8420/admin/realms").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {"id": "r1", "name": "realm-1", "status": "REALM_STATUS_ACTIVE"}
+                    ],
+                    "next_cursor": "50",
+                },
+            )
+        )
+        page = self._admin().list_realms(cursor="0", limit=50)
+        params = route.calls.last.request.url.params
+        assert params["cursor"] == "0"
+        assert params["limit"] == "50"
+        assert [r.name for r in page.items] == ["realm-1"]
+        assert page.next_cursor == "50"
+
     def test_get_client(self, respx_mock):
         respx_mock.get("http://localhost:8420/admin/applications/c1").mock(
             return_value=httpx.Response(
