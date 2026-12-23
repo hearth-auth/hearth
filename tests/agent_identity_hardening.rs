@@ -410,7 +410,12 @@ fn register_exchange_client_at(
 
 #[tokio::test]
 async fn token_exchange_refuses_a_suspended_agent_actor() {
-    let harness = common::TestHarness::in_process().await.expect("harness");
+    let clock = std::sync::Arc::new(hearth::core::FakeClock::new(hearth::core::Clock::now(
+        &hearth::core::SystemClock,
+    )));
+    let harness = common::TestHarness::in_process_with_clock(clock.clone())
+        .await
+        .expect("harness");
     let identity = harness.identity();
     let realm = make_realm(identity, "exchange-suspended");
     harness.declare_scopes(&realm, &["mcp:tools:invoke"]);
@@ -452,6 +457,7 @@ async fn token_exchange_refuses_a_suspended_agent_actor() {
     identity
         .reactivate_agent(&realm, &agent, None)
         .expect("reactivate agent");
+    clock.advance(61_000_000);
     identity
         .rfc8693_token_exchange(&realm, &make_req())
         .expect("a reactivated agent must be able to exchange again");

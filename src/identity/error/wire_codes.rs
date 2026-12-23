@@ -140,6 +140,7 @@ impl IdentityError {
             Self::AgentNotFound => Some("agent_not_found"),
             Self::AgentRevoked => Some("agent_revoked"),
             Self::AgentRateLimitExceeded => Some("agent_rate_limit_exceeded"),
+            Self::AgentNotReady { .. } => Some("agent_not_ready"),
 
             Self::PreTokenWebhookFailed { .. } => Some("HEARTH_PRE_TOKEN_WEBHOOK_FAILED"),
 

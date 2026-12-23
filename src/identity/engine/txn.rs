@@ -25,6 +25,9 @@ impl EmbeddedIdentityEngine {
 
         self.serve_agent(realm_id, &request.requesting_agent_id)?;
         self.require_active_agent(realm_id, &request.target_agent_id)?;
+        for party in [&request.requesting_agent_id, &request.target_agent_id] {
+            self.refuse_agent_not_ready(realm_id, party)?;
+        }
 
         let now = self.clock.now();
         let now_secs = now.as_micros() / 1_000_000;

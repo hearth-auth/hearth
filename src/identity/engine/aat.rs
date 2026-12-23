@@ -21,6 +21,7 @@ impl EmbeddedIdentityEngine {
         request: &IssueAatRequest,
     ) -> Result<AatResponse, IdentityError> {
         self.serve_agent(realm_id, &request.agent_id)?;
+        self.refuse_agent_not_ready(realm_id, &request.agent_id)?;
 
         for tool_perm in &request.tools {
             validate_constraint_type(&tool_perm.constraints)?;

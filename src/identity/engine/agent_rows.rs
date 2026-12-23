@@ -8,7 +8,8 @@ use crate::identity::types::{Agent, AgentStatus};
 use crate::storage::Precondition;
 
 use super::agent_login::{encode_agent_row, encode_login_row, login_id, login_status};
-use super::token_validation::{AGENT_CUT_OFF_KEEP_SECS, AGENT_CUT_OFF_PREFIX};
+use super::control::decode_revoked_jti_expiry;
+use super::token_validation::{agent_cut_off_at, agent_cut_off_value, AGENT_CUT_OFF_PREFIX};
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
 pub(super) struct AgentRows {
@@ -64,6 +65,7 @@ impl EmbeddedIdentityEngine {
         loop {
             let (agent, agent_unchanged) = self.agent_row(realm_id, agent_id)?;
             let (login, login_unchanged) = self.login_row(realm_id, agent_id)?;
+            let old_status = agent.status();
             let mut rows = AgentRows { agent, login };
             let done = change(&mut rows)?;
 
@@ -73,7 +75,13 @@ impl EmbeddedIdentityEngine {
                 login.set_status(login_status(status));
                 puts.push(encode_login_row(login)?);
             }
-            let cut_off = (status != AgentStatus::Active).then(|| self.agent_cut_off(agent_id));
+            let cut_off = if status == old_status {
+                None
+            } else if status == AgentStatus::Active {
+                Some(self.cut_off_of_reactivated_agent(realm_id, agent_id)?)
+            } else {
+                Some(self.cut_off_of_stopped_agent(agent_id))
+            };
             if let Some((id, value)) = &cut_off {
                 puts.push((keys::encode_revoked_jti(id), value.to_le_bytes().to_vec()));
             }
@@ -111,7 +119,7 @@ impl EmbeddedIdentityEngine {
                 ),
                 keys::encode_agent_id(agent_id),
             ];
-            let (id, value) = self.agent_cut_off(agent_id);
+            let (id, value) = self.cut_off_of_stopped_agent(agent_id);
             let puts = [(keys::encode_revoked_jti(&id), value.to_le_bytes().to_vec())];
             if self
                 .storage
@@ -151,11 +159,29 @@ impl EmbeddedIdentityEngine {
             })
     }
 
-    fn agent_cut_off(&self, agent_id: &AgentId) -> (String, i64) {
+    fn cut_off_of_stopped_agent(&self, agent_id: &AgentId) -> (String, i64) {
+        let never_issued_so_late = agent_cut_off_value(self.clock.now().as_micros() / 1_000_000);
         (
-            format!("{AGENT_CUT_OFF_PREFIX}{}", agent_id.as_uuid()),
-            (self.clock.now().as_micros() / 1_000_000).saturating_add(AGENT_CUT_OFF_KEEP_SECS),
+            agent_cut_off_id(agent_id),
+            agent_cut_off_value(never_issued_so_late),
         )
+    }
+
+    fn cut_off_of_reactivated_agent(
+        &self,
+        realm_id: &RealmId,
+        agent_id: &AgentId,
+    ) -> Result<(String, i64), IdentityError> {
+        let id = agent_cut_off_id(agent_id);
+        let stopped = self
+            .storage
+            .get(realm_id, &keys::encode_revoked_jti(&id))
+            .map_err(Self::storage_err)?;
+        let value = match stopped {
+            Some(value) => agent_cut_off_at(decode_revoked_jti_expiry(&value)),
+            None => agent_cut_off_value(self.clock.now().as_micros() / 1_000_000),
+        };
+        Ok((id, value))
     }
 
     pub(super) fn audit_agent_change(
@@ -182,6 +208,15 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(super) fn acting_agent_is_cut_off(&self, realm_id: &RealmId, claims: &TokenClaims) -> bool {
+        let own = claims
+            .sub
+            .strip_prefix("client_")
+            .and_then(|id| uuid::Uuid::parse_str(id).ok());
+        if own
+            .is_some_and(|id| self.agent_token_is_cut_off(realm_id, &AgentId::new(id), claims.iat))
+        {
+            return true;
+        }
         let mut link = claims.act.as_ref();
         while let Some(act) = link {
             let id = match TokenSubject::parse(&act.sub) {
@@ -199,4 +234,8 @@ impl EmbeddedIdentityEngine {
         }
         false
     }
+}
+
+fn agent_cut_off_id(agent_id: &AgentId) -> String {
+    format!("{AGENT_CUT_OFF_PREFIX}{}", agent_id.as_uuid())
 }

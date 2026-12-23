@@ -202,6 +202,13 @@ impl EmbeddedIdentityEngine {
                 });
             }
 
+            if self.token_is_revoked(realm_id, &actor_claims) {
+                return Err(IdentityError::TokenExchangeRejected {
+                    reason: "actor_token is revoked".to_string(),
+                    oauth_error: "invalid_grant",
+                });
+            }
+
             if crate::core::TokenSubject::parse(&actor_claims.sub)
                 != Some(crate::core::TokenSubject::Client(request.client_id.clone()))
             {

@@ -497,6 +497,14 @@ and `client_secret`) before processing the request. A missing, wrong, or unrecog
 secret on any of these paths returns `401 invalid_client` — the same RFC 6749-registered
 code returned by the `authorization_code` and `refresh_token` arms.
 
+**A suspended agent that is active again.** Suspending an agent ends every token that it got
+before, for good. Because the clocks of two nodes can differ, Hearth also refuses tokens that were
+issued up to 60 seconds after the suspension. An agent that is reactivated earlier than that
+cannot get a token yet: a sign-in or a token exchange with a valid login answers
+`503 temporarily_unavailable` with `error_code: agent_not_ready` and a `Retry-After` header. Wait
+that many seconds and send the request again. Creating an AAT or a transaction token for the agent
+answers in the same way.
+
 `POST /introspect` (and `POST /realms/<realm-name>/introspect`) serves **confidential
 clients only** (RFC 7662 §2.1). Authenticate with `client_secret_basic`,
 `client_secret_post`, or `private_key_jwt` (`client_id` + `client_assertion_type` +

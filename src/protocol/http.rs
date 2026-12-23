@@ -76,7 +76,30 @@ pub(crate) fn identity_error_response(err: &crate::identity::IdentityError) -> R
     if let crate::identity::IdentityError::KdfOverloaded { retry_after } = err {
         return kdf_shed_json_response(*retry_after);
     }
+    if let crate::identity::IdentityError::AgentNotReady { retry_after } = err {
+        return agent_not_ready_response(err, *retry_after);
+    }
     auth::identity_error_to_response(err).into_response()
+}
+
+fn agent_not_ready_response(
+    err: &crate::identity::IdentityError,
+    retry_after: std::time::Duration,
+) -> Response {
+    let mut resp = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        axum::Json(serde_json::json!({
+            "error": "temporarily_unavailable",
+            "error_description": err.to_string(),
+            "error_code": err.wire_error_code(),
+        })),
+    )
+        .into_response();
+    resp.headers_mut().insert(
+        axum::http::header::RETRY_AFTER,
+        axum::http::HeaderValue::from(retry_after.as_secs()),
+    );
+    resp
 }
 
 pub(crate) fn kdf_shed_json_response(retry_after: std::time::Duration) -> Response {

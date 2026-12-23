@@ -242,7 +242,9 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         self.refuse_unserved_agent_login(realm_id, client)?;
         if client.is_agent() {
-            self.count_agent_request(realm_id, &AgentId::new(*client.client_id().as_uuid()))?;
+            let agent_id = AgentId::new(*client.client_id().as_uuid());
+            self.refuse_agent_not_ready(realm_id, &agent_id)?;
+            self.count_agent_request(realm_id, &agent_id)?;
         }
         Ok(())
     }

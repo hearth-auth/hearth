@@ -360,16 +360,24 @@ impl TestHarness {
     }
 
     pub async fn server_with_agent_auth() -> Result<Self, TestHarnessError> {
-        Self::agent_server(true).await
+        Self::agent_server(true, Arc::new(SystemClock)).await
+    }
+
+    pub async fn server_with_agent_auth_and_clock(
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, TestHarnessError> {
+        Self::agent_server(true, clock).await
     }
 
     pub async fn server_with_agents_switched_off() -> Result<Self, TestHarnessError> {
-        Self::agent_server(false).await
+        Self::agent_server(false, Arc::new(SystemClock)).await
     }
 
-    async fn agent_server(agents_enabled: bool) -> Result<Self, TestHarnessError> {
+    async fn agent_server(
+        agents_enabled: bool,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, TestHarnessError> {
         let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
-        let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
         let mut config = StorageConfig::dev(temp_dir.path().to_path_buf());
         config.clock = Arc::clone(&clock);
         let engine = Arc::new(EmbeddedStorageEngine::open(config)?);

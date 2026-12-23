@@ -14,7 +14,19 @@ pub(super) const CLIENT_TOKEN_CUTOFF_PREFIX: &str = "client-cutoff:";
 
 pub(super) const AGENT_CUT_OFF_PREFIX: &str = "agent-cutoff:";
 
-pub(super) const AGENT_CUT_OFF_KEEP_SECS: i64 = 86_400;
+const AGENT_CUT_OFF_KEEP_SECS: i64 = 86_400;
+
+pub(super) fn agent_cut_off_value(cut_off_at: i64) -> i64 {
+    cut_off_at.saturating_add(AGENT_CUT_OFF_KEEP_SECS)
+}
+
+pub(super) fn agent_cut_off_at(value: i64) -> i64 {
+    value.saturating_sub(AGENT_CUT_OFF_KEEP_SECS)
+}
+
+fn agent_cut_off_until(value: i64) -> i64 {
+    agent_cut_off_at(value).saturating_add(CLOCK_SKEW_SECS)
+}
 
 pub(super) const AUDIENCE_TOKEN_CUTOFF_PREFIX: &str = "aud-cutoff:";
 
@@ -146,7 +158,22 @@ impl EmbeddedIdentityEngine {
         issued_at: i64,
     ) -> bool {
         self.cut_off_value(realm_id, AGENT_CUT_OFF_PREFIX, agent_id.as_uuid())
-            .is_some_and(|value| issued_at <= value.saturating_sub(AGENT_CUT_OFF_KEEP_SECS))
+            .is_some_and(|value| issued_at <= agent_cut_off_until(value))
+    }
+
+    pub(super) fn refuse_agent_not_ready(
+        &self,
+        realm_id: &RealmId,
+        agent_id: &AgentId,
+    ) -> Result<(), IdentityError> {
+        let now_secs = self.clock.now().as_micros() / 1_000_000;
+        let value = self.cut_off_value(realm_id, AGENT_CUT_OFF_PREFIX, agent_id.as_uuid());
+        match value.map(|value| agent_cut_off_until(value).saturating_sub(now_secs)) {
+            Some(left) if left >= 0 => Err(IdentityError::AgentNotReady {
+                retry_after: std::time::Duration::from_secs(left.unsigned_abs().saturating_add(1)),
+            }),
+            _ => Ok(()),
+        }
     }
 
     fn cut_off_value(

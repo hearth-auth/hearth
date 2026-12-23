@@ -1,9 +1,11 @@
-use hearth_test_support::{common, poll};
+use hearth_test_support::common;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use std::sync::Arc;
+
 use hearth::audit::{AuditAction, AuditQuery};
-use hearth::core::{AgentId, ClientId, RealmId, UserId};
+use hearth::core::{AgentId, ClientId, Clock, FakeClock, RealmId, SystemClock, UserId};
 use hearth::identity::{
     AgentLoginRequest, AgentOwner, AgentStatus, ClientCredentialsRequest, CreateAgentRequest,
     CreateUserRequest, IdentityError, SessionContext, TokenIssuanceContext,
@@ -407,12 +409,6 @@ async fn suspend_and_revoke_stop_the_login_and_its_tokens() {
         let (status, body) = f.exchange(&login, &f.subject_token()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{action}: {body}");
     }
-
-    let login = f.agent(&["docs:read"]).await;
-    f.transition(&login, "suspend").await;
-    f.transition(&login, "reactivate").await;
-    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]
@@ -687,7 +683,19 @@ async fn too_many_tool_calls_suspend_an_agent_on_default_limits_until_an_admin_l
 
     f.transition(&login, "reactivate").await;
     let (status, body) = f.sign_in(&login, Some("docs:read")).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["error_code"], "agent_not_ready", "{status}: {body}");
+    let request = hearth::identity::IssueAatRequest {
+        agent_id: login.agent.clone(),
+        aud: None,
+        tools: vec![],
+        scope: vec![],
+        expires_in_secs: None,
+    };
+    let counted = f.h.identity().issue_aat(&f.realm, &request).map(drop);
+    assert!(
+        matches!(counted, Err(IdentityError::AgentNotReady { .. })),
+        "the count starts again: {counted:?}"
+    );
 }
 
 #[tokio::test]
@@ -923,22 +931,169 @@ async fn a_cut_off_ends_every_token_of_the_agent_everywhere() {
     }
 }
 
+const SECOND: i64 = 1_000_000;
+
+async fn fixture_with_clock() -> (Fixture, Arc<FakeClock>) {
+    let clock = Arc::new(FakeClock::new(SystemClock.now()));
+    let h = common::TestHarness::server_with_agent_auth_and_clock(clock.clone())
+        .await
+        .unwrap();
+    (fixture_on(h), clock)
+}
+
 #[tokio::test]
-async fn a_reactivated_agent_gets_new_tokens_that_work() {
-    let f = fixture().await;
+async fn a_stopped_agent_is_refused_whatever_the_time_in_its_token() {
+    for action in ["suspend", "revoke"] {
+        let (f, clock) = fixture_with_clock().await;
+        let login = f.agent(&["docs:read"]).await;
+        clock.advance(600 * SECOND);
+        let (_, own) = f.sign_in(&login, Some("docs:read")).await;
+        let (_, delegated) = f.exchange(&login, &f.subject_token()).await;
+        let tokens = [access(&own), access(&delegated)];
+        clock.advance(-600 * SECOND);
+        f.transition(&login, action).await;
+        clock.advance(600 * SECOND);
+        assert!(tokens.iter().all(|t| !f.accepted(t)), "{action}");
+    }
+}
+
+#[tokio::test]
+async fn a_token_from_a_node_that_runs_ahead_stays_dead_after_a_reactivation() {
+    let (f, clock) = fixture_with_clock().await;
     let login = f.agent(&["docs:read"]).await;
     let subject = f.subject_token();
+    clock.advance(30 * SECOND);
+    let (_, own) = f.sign_in(&login, Some("docs:read")).await;
+    let (_, delegated) = f.exchange(&login, &subject).await;
+    let old = [access(&own), access(&delegated)];
+    assert!(old.iter().all(|t| f.accepted(t)), "control");
+    clock.advance(-30 * SECOND);
     f.transition(&login, "suspend").await;
+    clock.advance(10 * SECOND);
     f.transition(&login, "reactivate").await;
-    poll::eventually(std::time::Duration::from_secs(10), || async {
-        let (status, own) = f.sign_in(&login, Some("docs:read")).await;
-        assert_eq!(status, StatusCode::OK, "{own}");
-        let (status, delegated) = f.exchange(&login, &subject).await;
-        assert_eq!(status, StatusCode::OK, "{delegated}");
-        let accepted = f.accepted(access(&own)) && f.accepted(access(&delegated));
-        accepted.then_some(()).ok_or("a token is still refused")
-    })
-    .await;
+    assert!(old.iter().all(|t| !f.accepted(t)));
+
+    let sign_in = [
+        ("grant_type", "client_credentials"),
+        ("client_id", &login.id),
+        ("client_secret", &login.secret),
+    ];
+    let exchange = [
+        ("grant_type", EXCHANGE),
+        ("client_id", &login.id),
+        ("client_secret", &login.secret),
+        ("subject_token", &subject),
+        ("subject_token_type", ACCESS),
+    ];
+    let url = format!("{}/realms/{}/token", f.h.base_url().unwrap(), f.realm_name);
+    for form in [&sign_in[..], &exchange[..]] {
+        let response = f.http.post(&url).form(form).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()["retry-after"], "51");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"], "temporarily_unavailable", "{body}");
+        assert_eq!(body["error_code"], "agent_not_ready", "{body}");
+    }
+    let wrong = [sign_in[0], sign_in[1], ("client_secret", "wrong")];
+    let (status, body) = f.token(&wrong).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+    clock.advance(51 * SECOND);
+    let (status, own) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    let (status, delegated) = f.exchange(&login, &subject).await;
+    assert_eq!(status, StatusCode::OK, "{delegated}");
+    assert!(f.accepted(access(&own)) && f.accepted(access(&delegated)));
+    assert!(old.iter().all(|t| !f.accepted(t)));
+}
+
+#[tokio::test]
+async fn an_agent_is_ready_at_once_after_a_longer_suspension() {
+    let (f, clock) = fixture_with_clock().await;
+    let login = f.agent(&["docs:read"]).await;
+    f.transition(&login, "suspend").await;
+    clock.advance(61 * SECOND);
+    f.transition(&login, "reactivate").await;
+    let (status, own) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    assert!(f.accepted(access(&own)));
+}
+
+#[tokio::test]
+async fn an_exchange_refuses_a_cut_off_actor_token() {
+    let (f, clock) = fixture_with_clock().await;
+    let login = f.agent(&["docs:read"]).await;
+    let subject = f.subject_token();
+    let (_, before) = f.sign_in(&login, Some("docs:read")).await;
+    f.transition(&login, "suspend").await;
+    clock.advance(61 * SECOND);
+    f.transition(&login, "reactivate").await;
+    let (_, after) = f.sign_in(&login, Some("docs:read")).await;
+    for (actor, expected) in [
+        (access(&before), StatusCode::BAD_REQUEST),
+        (access(&after), StatusCode::OK),
+    ] {
+        let (status, body) = f
+            .token(&[
+                ("grant_type", EXCHANGE),
+                ("client_id", &login.id),
+                ("client_secret", &login.secret),
+                ("subject_token", &subject),
+                ("subject_token_type", ACCESS),
+                ("actor_token", actor),
+                ("actor_token_type", "urn:ietf:params:oauth:token-type:jwt"),
+            ])
+            .await;
+        assert_eq!(status, expected, "{body}");
+        if status != StatusCode::OK {
+            assert_eq!(body["error"], "invalid_grant", "{body}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_reactivated_agent_gets_no_aat_or_transaction_token_that_is_dead_at_once() {
+    use hearth::identity::{CreateTransactionTokenRequest, IssueAatRequest};
+
+    let (f, clock) = fixture_with_clock().await;
+    let id = f.h.identity();
+    let agent = f.agent(&[]).await.agent;
+    let other = f.agent(&[]).await.agent;
+    let aat = || {
+        let request = IssueAatRequest {
+            agent_id: agent.clone(),
+            aud: None,
+            tools: vec![],
+            scope: vec![],
+            expires_in_secs: None,
+        };
+        id.issue_aat(&f.realm, &request).map(drop)
+    };
+    let transaction = |from: &AgentId, to: &AgentId| {
+        let request = CreateTransactionTokenRequest {
+            txn_id: uuid::Uuid::new_v4().to_string(),
+            requesting_agent_id: from.clone(),
+            target_agent_id: to.clone(),
+            delegation_context: None,
+        };
+        id.issue_transaction_token(&f.realm, &request).map(drop)
+    };
+    id.suspend_agent(&f.realm, &agent, None).unwrap();
+    id.reactivate_agent(&f.realm, &agent, None).unwrap();
+    for refused in [
+        aat(),
+        transaction(&agent, &other),
+        transaction(&other, &agent),
+    ] {
+        assert!(
+            matches!(refused, Err(IdentityError::AgentNotReady { .. })),
+            "{refused:?}"
+        );
+    }
+    clock.advance(61 * SECOND);
+    aat().unwrap();
+    transaction(&agent, &other).unwrap();
+    transaction(&other, &agent).unwrap();
 }
 
 #[tokio::test]

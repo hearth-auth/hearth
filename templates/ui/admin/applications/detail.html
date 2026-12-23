@@ -41,6 +41,7 @@
       Back to list
     </a>
 
+    {% if !app.is_agent() %}
     <dialog id="app-delete-dialog"
             class="w-full max-w-sm rounded-md bg-ht-surface-elevated p-6 shadow-md backdrop:bg-black/50">
       <h3 class="text-lg font-semibold text-ht-content-primary">Delete application?</h3>
@@ -64,6 +65,7 @@
         </form>
       </div>
     </dialog>
+    {% endif %}
   </div>
 </div>
 

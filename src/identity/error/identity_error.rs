@@ -249,6 +249,8 @@ pub enum IdentityError {
     AgentRevoked,
     #[error("agent request rate limit exceeded; agent has been suspended")]
     AgentRateLimitExceeded,
+    #[error("the agent was reactivated a moment ago; retry in {} seconds", retry_after.as_secs())]
+    AgentNotReady { retry_after: std::time::Duration },
     #[error("pre-token webhook failed: {reason}")]
     PreTokenWebhookFailed { reason: String },
     #[error(transparent)]
