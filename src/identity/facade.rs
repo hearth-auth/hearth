@@ -11,11 +11,12 @@ use super::{
     CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest, CreateScimUserRequest,
     CreateUserRequest, CreateWebhookRequest, DemoSeedOutcome, DemoSeedSpec,
     DeviceAuthorizationRequest, DeviceAuthorizationResponse, FederationLinkExport, IdentityError,
-    ImportClientRequest, ImportOutcome, ImportUserRequest, IntrospectionResponse, InvitationId,
-    JarClaims, JwksDocument, JwtBearerRequest, MagicLinkResponse, MfaFactorExport, MfaProof,
-    OAuthClient, OidcDiscoveryDocument, OidcTokenResponse, OperatorToken, OperatorTokenIssuer,
-    Organization, OrganizationId, OrganizationInvitation, OrganizationMembership, OrganizationRole,
-    Page, PageRequest, PagedResult, PasswordEmail, PasswordEmailKind, PendingAuthorizationRequest,
+    ImportClientRequest, ImportOutcome, ImportUserRequest, IntrospectionResponse,
+    InvitationAcceptor, InvitationDetails, InvitationId, JarClaims, JwksDocument, JwtBearerRequest,
+    MagicLinkResponse, MfaFactorExport, MfaProof, OAuthClient, OidcDiscoveryDocument,
+    OidcTokenResponse, OperatorToken, OperatorTokenIssuer, Organization, OrganizationId,
+    OrganizationInvitation, OrganizationMembership, OrganizationRole, Page, PageRequest,
+    PagedResult, PasswordEmail, PasswordEmailKind, PendingAuthorizationRequest,
     PushedAuthorizationRequest, PushedAuthorizationResponse, Realm, RealmId, RealmStatus,
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
@@ -24,8 +25,8 @@ use super::{
     TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
     TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
     UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest,
-    User, UserId, UserInfoResponse, VerificationOrigin, WebAuthnAuthResult, WebAuthnCredentialInfo,
-    Webhook, WebhookId,
+    User, UserId, UserInfoResponse, UserStatus, VerificationOrigin, WebAuthnAuthResult,
+    WebAuthnCredentialInfo, Webhook, WebhookId,
 };
 
 #[macro_use]
@@ -168,6 +169,12 @@ identity_facade! {
             request: &CreateUserRequest,
             identity: &federation::ExternalIdentity,
             address: federation::FederatedAddress,
+        ) -> Result<User, IdentityError>;
+        fn create_user_with_password(
+            realm_id: &RealmId,
+            request: &CreateUserRequest,
+            password: CleartextPassword,
+            status: UserStatus,
         ) -> Result<User, IdentityError>;
         fn create_admin_user(request: &CreateUserRequest) -> Result<User, IdentityError>;
         fn update_user(
@@ -620,6 +627,11 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<String, IdentityError>;
+        fn request_verification_link(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            asked: bool,
+        ) -> Result<Option<String>, IdentityError>;
         fn issue_provider_verification_token(
             realm_id: &RealmId,
             user: &User,
@@ -837,7 +849,12 @@ identity_facade! {
         fn accept_invitation(
             realm_id: &RealmId,
             token: &str,
+            acceptor: InvitationAcceptor,
         ) -> Result<OrganizationMembership, IdentityError>;
+        fn invitation_details(
+            realm_id: &RealmId,
+            token: &str,
+        ) -> Result<InvitationDetails, IdentityError>;
         fn revoke_invitation(
             realm_id: &RealmId,
             invitation_id: &InvitationId,

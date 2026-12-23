@@ -596,6 +596,28 @@ async fn admin_create_user_succeeds() {
 }
 
 #[tokio::test]
+async fn a_refused_password_leaves_the_address_free_for_the_next_try() {
+    let rig = build_rig();
+    let csrf = "csrf-retry";
+    for (password, expected) in [
+        ("short", StatusCode::OK),
+        ("super-secret-password-12", StatusCode::SEE_OTHER),
+    ] {
+        let form =
+            format!("email=dora%40acme.test&display_name=Dora&password={password}&_csrf={csrf}");
+        let request = Request::builder()
+            .method("POST")
+            .uri("/ui/admin/realms/acme/users/new")
+            .header(header::COOKIE, admin_cookie(&rig, csrf))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form))
+            .expect("build request");
+        let response = rig.app.clone().oneshot(request).await.expect("oneshot");
+        assert_eq!(response.status(), expected, "{password}");
+    }
+}
+
+#[tokio::test]
 async fn admin_create_user_duplicate_email_shows_error() {
     let rig = build_rig();
     let csrf = "csrf-dup";

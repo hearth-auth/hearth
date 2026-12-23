@@ -812,7 +812,7 @@ async fn await_email_verification(
             &realm,
             recipient.to_string(),
             token,
-            &action_prefix,
+            &format!("{action_prefix}/verify-email"),
         );
         super::handlers::append_cookie(
             &mut response,

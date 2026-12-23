@@ -2317,7 +2317,9 @@ async fn a_revoked_invitation_is_not_accepted_across_a_leader_change() {
 
     let realm = seeded.realm_id.clone();
     let accept: Racer<bool> = Arc::new(move |identity: &EmbeddedIdentityEngine| {
-        identity.accept_invitation(&realm, &token).is_ok()
+        identity
+            .accept_invitation(&realm, &token, &hearth_test_support::common::new_member())
+            .is_ok()
     });
     let (new_leader_id, accepted) = raced_against_the_leader_across_a_leader_change(
         &cluster,
@@ -2366,7 +2368,13 @@ async fn an_invitation_is_accepted_once_across_a_leader_change() {
     let realm = seeded.realm_id.clone();
     let racer_token = token.clone();
     let accept: Racer<bool> = Arc::new(move |identity: &EmbeddedIdentityEngine| {
-        identity.accept_invitation(&realm, &racer_token).is_ok()
+        identity
+            .accept_invitation(
+                &realm,
+                &racer_token,
+                &hearth_test_support::common::new_member(),
+            )
+            .is_ok()
     });
     let (new_leader_id, accepted) = raced_against_the_leader_across_a_leader_change(
         &cluster,
@@ -2375,7 +2383,11 @@ async fn an_invitation_is_accepted_once_across_a_leader_change() {
         &accept,
         |identity| {
             let membership = identity
-                .accept_invitation(&seeded.realm_id, &token)
+                .accept_invitation(
+                    &seeded.realm_id,
+                    &token,
+                    &hearth_test_support::common::new_member(),
+                )
                 .expect("precondition: the leader accepts a pending invitation");
             identity
                 .remove_member(&seeded.realm_id, &org, membership.user_id())

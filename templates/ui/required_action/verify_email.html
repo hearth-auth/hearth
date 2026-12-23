@@ -26,9 +26,12 @@
     </div>
 
     <div class="mt-6 rounded-lg bg-ht-surface px-4 py-3 text-sm text-ht-content-muted ring-1 ring-divider-subtle">
-      <p>Didn't receive an email?
-        <a href="/required-action/VERIFY_EMAIL" class="font-medium text-accent hover:underline">Send again</a>
-      </p>
+      {% if let Some(notice) = notice %}<p class="mb-3 text-ht-content-secondary" role="status">{{ notice }}</p>{% endif %}
+      <form method="post" action="/required-action/VERIFY_EMAIL" data-testid="verify-email-send-again">
+        {% if let Some(token) = csrf %}<input type="hidden" name="_csrf" value="{{ token }}">{% endif %}
+        Didn't receive an email?
+        <button type="submit" class="font-medium text-accent hover:underline">Send again</button>
+      </form>
     </div>
   </div>
 </div>
