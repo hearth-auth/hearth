@@ -2,10 +2,13 @@ use std::collections::{HashMap, HashSet};
 
 use crate::config::RealmYamlConfig;
 use crate::core::{RealmId, Timestamp};
+use crate::identity::error::IdentityError;
 use crate::rbac::{
     Group, GroupId, Permission, ProtectedResource, RbacEngine, RbacError, RoleId, RoleScopeKind,
     RoleSpec, RoleStatus, ScopeBundle, ScopeSpec,
 };
+
+use super::failures::Failures;
 
 const MAX_HOLDERS_CHECKED: usize = 100_000;
 
@@ -14,20 +17,18 @@ pub(super) fn reconcile_rbac_for_realm(
     realm_id: &RealmId,
     realm_name: &str,
     yaml_cfg: &RealmYamlConfig,
-) -> Result<(), RbacError> {
-    let permissions: Vec<String> = yaml_cfg
-        .permissions
-        .iter()
-        .flatten()
-        .map(|p| p.name.clone())
-        .collect();
-    rbac.reconcile_permissions(realm_id, &permissions)?;
-    rbac.archive_removed_permissions(realm_id, &permissions.into_iter().collect())?;
+    failures: &mut Failures,
+) -> HashSet<String> {
+    let permissions = replace_permissions(rbac, realm_id, yaml_cfg);
+    failures.keep(realm_name, "permissions", refusal(permissions));
 
     let before = role_definitions(rbac, realm_id);
-    let roles = replace_roles(rbac, realm_id, &role_specs(yaml_cfg));
+    let specs = role_specs(yaml_cfg);
+    let not_applied = apply_role_specs(rbac, realm_id, realm_name, &specs, failures);
+    let names = specs.into_iter().map(|spec| spec.name).collect();
+    let archived = rbac.archive_removed_roles(realm_id, &names);
+    failures.keep(realm_name, "roles", refusal(archived));
     warn_about_holders_without_tokens(rbac, realm_id, realm_name, &before);
-    roles?;
 
     let scopes: Vec<ScopeSpec> = yaml_cfg
         .scopes
@@ -38,19 +39,103 @@ pub(super) fn reconcile_rbac_for_realm(
             permissions: Some(s.permissions.clone()),
         })
         .collect();
-    rbac.reconcile_scopes(realm_id, &scopes)?;
-    rbac.reconcile_protected_resources(realm_id, &protected_resources(yaml_cfg))?;
-    rbac.reconcile_groups(realm_id, &groups(realm_id, yaml_cfg))
+    let scopes = rbac.reconcile_scopes(realm_id, &scopes);
+    failures.keep(realm_name, "scopes", refusal(scopes));
+    let resources = rbac.reconcile_protected_resources(realm_id, &protected_resources(yaml_cfg));
+    failures.keep(realm_name, "protected_resources", refusal(resources));
+    let groups = rbac.reconcile_groups(realm_id, &groups(realm_id, yaml_cfg));
+    failures.keep(realm_name, "groups", refusal(groups));
+    not_applied
 }
 
-fn replace_roles(
+fn refusal(result: Result<(), RbacError>) -> Result<(), IdentityError> {
+    result.map_err(|e| IdentityError::InvalidInput {
+        reason: e.to_string(),
+    })
+}
+
+fn replace_permissions(
     rbac: &dyn RbacEngine,
     realm_id: &RealmId,
-    roles: &[RoleSpec],
+    yaml_cfg: &RealmYamlConfig,
 ) -> Result<(), RbacError> {
-    apply_roles(rbac, realm_id, roles)?;
-    let names: HashSet<String> = roles.iter().map(|r| r.name.clone()).collect();
-    rbac.archive_removed_roles(realm_id, &names)
+    let permissions: Vec<String> = yaml_cfg
+        .permissions
+        .iter()
+        .flatten()
+        .map(|p| p.name.clone())
+        .collect();
+    rbac.reconcile_permissions(realm_id, &permissions)?;
+    rbac.archive_removed_permissions(realm_id, &permissions.into_iter().collect())
+}
+
+fn role_specs(yaml_cfg: &RealmYamlConfig) -> Vec<RoleSpec> {
+    yaml_cfg
+        .roles
+        .iter()
+        .flatten()
+        .map(|r| RoleSpec {
+            name: r.name.clone(),
+            description: r.description.clone(),
+            permissions: r.permissions.clone(),
+            parent_names: r.parents.clone(),
+            scope_kind: match r.scope_kind.as_deref() {
+                Some("organization") => RoleScopeKind::Organization,
+                Some("any") => RoleScopeKind::Any,
+                _ => RoleScopeKind::Realm,
+            },
+        })
+        .collect()
+}
+
+enum NotApplied<'a> {
+    WaitsFor(&'a str),
+    Refused(RbacError),
+}
+
+fn apply_role_specs(
+    rbac: &dyn RbacEngine,
+    realm_id: &RealmId,
+    realm_name: &str,
+    specs: &[RoleSpec],
+    failures: &mut Failures,
+) -> HashSet<String> {
+    let mut waiting: HashSet<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
+    let mut pending: Vec<&RoleSpec> = specs.iter().collect();
+    let left = loop {
+        let mut left = Vec::new();
+        for spec in &pending {
+            let parents = spec.parent_names.iter().map(String::as_str);
+            let reason = match parents.into_iter().find(|p| waiting.contains(p)) {
+                Some(parent) => NotApplied::WaitsFor(parent),
+                None => match rbac.reconcile_roles(realm_id, std::slice::from_ref(*spec)) {
+                    Ok(()) => {
+                        waiting.remove(spec.name.as_str());
+                        continue;
+                    }
+                    Err(e) => NotApplied::Refused(e),
+                },
+            };
+            left.push((*spec, reason));
+        }
+        if left.len() == pending.len() {
+            break left;
+        }
+        pending = left.into_iter().map(|(spec, _)| spec).collect();
+    };
+    for (spec, reason) in left {
+        let refused = match reason {
+            NotApplied::WaitsFor(parent) => Err(IdentityError::InvalidInput {
+                reason: format!(
+                    "the file also declares its parent '{parent}', which is not applied"
+                ),
+            }),
+            NotApplied::Refused(e) => refusal(Err(e)),
+        };
+        let what = format!("roles.{}", spec.name);
+        failures.keep::<()>(realm_name, &what, refused);
+    }
+    waiting.into_iter().map(str::to_string).collect()
 }
 
 type RoleDefinition = (Vec<Permission>, Vec<RoleId>, RoleStatus);
@@ -97,48 +182,6 @@ fn warn_about_holders_without_tokens(
             error = %e,
             "could not check the holders of the changed roles against the token limits"
         ),
-    }
-}
-
-fn role_specs(yaml_cfg: &RealmYamlConfig) -> Vec<RoleSpec> {
-    yaml_cfg
-        .roles
-        .iter()
-        .flatten()
-        .map(|r| RoleSpec {
-            name: r.name.clone(),
-            description: r.description.clone(),
-            permissions: r.permissions.clone(),
-            parent_names: r.parents.clone(),
-            scope_kind: match r.scope_kind.as_deref() {
-                Some("organization") => RoleScopeKind::Organization,
-                Some("any") => RoleScopeKind::Any,
-                _ => RoleScopeKind::Realm,
-            },
-        })
-        .collect()
-}
-
-fn apply_roles(
-    rbac: &dyn RbacEngine,
-    realm_id: &RealmId,
-    roles: &[RoleSpec],
-) -> Result<(), RbacError> {
-    let mut pending: Vec<&RoleSpec> = roles.iter().collect();
-    loop {
-        let mut refused = Vec::new();
-        for role in &pending {
-            if let Err(e) = rbac.reconcile_roles(realm_id, std::slice::from_ref(*role)) {
-                refused.push((*role, e));
-            }
-        }
-        if refused.len() == pending.len() {
-            for (role, e) in &refused {
-                tracing::warn!(role = %role.name, error = %e, "failed to reconcile YAML role");
-            }
-            return refused.pop().map_or(Ok(()), |(_, e)| Err(e));
-        }
-        pending = refused.into_iter().map(|(role, _)| role).collect();
     }
 }
 
