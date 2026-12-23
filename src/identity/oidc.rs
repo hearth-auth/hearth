@@ -922,6 +922,40 @@ pub struct JarClaims {
     pub response_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<u32>,
+}
+
+impl JarClaims {
+    pub(crate) fn into_request(
+        self,
+        client_id: ClientId,
+    ) -> Result<PushedAuthorizationRequest, crate::identity::IdentityError> {
+        let code_challenge_method = match self.code_challenge_method.as_deref() {
+            None => None,
+            Some("S256") => Some(CodeChallengeMethod::S256),
+            Some(_) => {
+                return Err(crate::identity::IdentityError::InvalidJar {
+                    reason: "code_challenge_method must be S256".to_string(),
+                })
+            }
+        };
+        Ok(PushedAuthorizationRequest {
+            client_id,
+            redirect_uri: self.redirect_uri.unwrap_or_default(),
+            scope: self.scope.unwrap_or_default(),
+            state: self.state.unwrap_or_default(),
+            resource: self.resource,
+            organization: self.organization,
+            response_type: self.response_type.unwrap_or_default(),
+            code_challenge: self.code_challenge.filter(|c| !c.is_empty()),
+            code_challenge_method,
+            nonce: self.nonce,
+            request: None,
+            response_mode: self.response_mode,
+            prompt: self.prompt,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -78,6 +78,36 @@ where
     }
 }
 
+fn invalid_request(description: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({
+            "error": "invalid_request",
+            "error_description": description,
+        })),
+    )
+        .into_response()
+}
+
+fn refuse_interactive_prompt(prompt: Option<&str>) -> Option<Response> {
+    let error = prompt?.split_whitespace().find_map(|value| match value {
+        "login" => Some("login_required"),
+        "consent" => Some("consent_required"),
+        "select_account" => Some("account_selection_required"),
+        _ => None,
+    })?;
+    Some(
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": error,
+                "error_description": "the pushed prompt needs the browser authorization page",
+            })),
+        )
+            .into_response(),
+    )
+}
+
 async fn non_interactive_authorization_request(
     state: &AppState,
     realm_id: &RealmId,
@@ -95,14 +125,7 @@ async fn non_interactive_authorization_request(
         let stored = match state.identity.consume_par(realm_id, request_uri).await {
             Ok(s) => s,
             Err(IdentityError::InvalidPushedAuthorizationRequest) => {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "error": "invalid_request",
-                        "error_description": "invalid or expired request_uri"
-                    })),
-                )
-                    .into_response());
+                return Err(invalid_request("invalid or expired request_uri"));
             }
             Err(e) => {
                 tracing::warn!(error = %e, "consume_par failed");
@@ -114,26 +137,18 @@ async fn non_interactive_authorization_request(
             let body_client_id = match uuid::Uuid::parse_str(&body.client_id) {
                 Ok(u) => ClientId::new(u),
                 Err(_) => {
-                    return Err((
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({
-                            "error": "invalid_request",
-                            "error_description": "invalid client_id"
-                        })),
-                    )
-                        .into_response());
+                    return Err(invalid_request("invalid client_id"));
                 }
             };
             if body_client_id != stored.client_id {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "error": "invalid_request",
-                        "error_description": "client_id mismatch with pushed authorization request"
-                    })),
-                )
-                    .into_response());
+                return Err(invalid_request(
+                    "client_id mismatch with pushed authorization request",
+                ));
             }
+        }
+
+        if let Some(refusal) = refuse_interactive_prompt(stored.prompt.as_deref()) {
+            return Err(refusal);
         }
 
         let Ok(response_mode) = stored
@@ -142,14 +157,7 @@ async fn non_interactive_authorization_request(
             .map(str::parse::<crate::identity::ResponseMode>)
             .transpose()
         else {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": "invalid_request",
-                    "error_description": "unsupported_response_mode"
-                })),
-            )
-                .into_response());
+            return Err(invalid_request("unsupported_response_mode"));
         };
 
         AuthorizationRequest {
@@ -260,6 +268,7 @@ pub(super) struct HttpParRequest {
     client_assertion_type: Option<String>,
     #[serde(default)]
     pub(super) client_assertion: Option<FormSecret>,
+    #[serde(default)]
     redirect_uri: String,
     #[serde(default)]
     scope: String,
@@ -272,6 +281,7 @@ pub(super) struct HttpParRequest {
     code_challenge_method: Option<String>,
     nonce: Option<String>,
     request: Option<String>,
+    request_uri: Option<String>,
     response_mode: Option<String>,
     prompt: Option<String>,
     #[serde(default)]
@@ -381,14 +391,15 @@ async fn par_handler(
         Err(resp) => return resp,
     };
 
+    if body.request_uri.is_some() {
+        return invalid_request("request_uri cannot be pushed");
+    }
+
     let code_challenge_method = match body.code_challenge_method.as_deref() {
+        _ if body.request.is_some() => None,
         Some("S256") => Some(CodeChallengeMethod::S256),
         Some(m) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid_request", "error_description": format!("unsupported code_challenge_method: {m}")})),
-            )
-                .into_response();
+            return invalid_request(&format!("unsupported code_challenge_method: {m}"));
         }
         None => None,
     };

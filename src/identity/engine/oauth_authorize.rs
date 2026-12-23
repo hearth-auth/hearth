@@ -49,6 +49,45 @@ impl EmbeddedIdentityEngine {
             .map_err(|_| IdentityError::InvalidToken)
     }
 
+    fn refuse_pending_required_actions(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
+        let user = self
+            .get_user(realm_id, user_id)?
+            .ok_or(IdentityError::UserNotFound)?;
+        if user.required_actions().is_empty() {
+            return Ok(());
+        }
+        Err(IdentityError::RequiredActionsBlocking {
+            actions: user.required_actions().to_vec(),
+        })
+    }
+
+    fn requested_grant(
+        &self,
+        realm_id: &RealmId,
+        request: &AuthorizationRequest,
+        client: &OAuthClient,
+        resource: Option<&crate::core::Uri>,
+        org_id: Option<&crate::core::OrganizationId>,
+    ) -> Result<crate::rbac::ResolvedPermissions, IdentityError> {
+        self.grant_scopes(
+            realm_id,
+            &super::scope_grant::ScopeGrant {
+                user_id: Some(&request.user_id),
+                client: Some(client),
+                requested: &super::scope_grant::scope_list(Some(&request.scope)),
+                resource,
+                org_id,
+                mode: crate::rbac::ScopeMode::Request,
+                narrowed: false,
+                issuing: false,
+            },
+        )
+    }
+
     pub(super) fn run_authorization(
         &self,
         realm_id: &RealmId,
@@ -60,6 +99,9 @@ impl EmbeddedIdentityEngine {
         let bearer_session = bearer
             .map(|claims| Self::bearer_session_for(claims, request))
             .transpose()?;
+        if bearer_session.is_some() {
+            self.refuse_pending_required_actions(realm_id, &request.user_id)?;
+        }
 
         let jar_override = self.jar_authorization_request(realm_id, request)?;
         let request = jar_override.as_ref().unwrap_or(request);
@@ -84,19 +126,12 @@ impl EmbeddedIdentityEngine {
             .map(|r| self.resolve_authorization_resource(realm_id, r))
             .transpose()?;
 
-        let requested_scopes = super::scope_grant::scope_list(Some(&request.scope));
-        let granted = self.grant_scopes(
+        let granted = self.requested_grant(
             realm_id,
-            &super::scope_grant::ScopeGrant {
-                user_id: Some(&request.user_id),
-                client: Some(&client),
-                requested: &requested_scopes,
-                resource: resource.as_ref(),
-                org_id: org_id.as_ref(),
-                mode: crate::rbac::ScopeMode::Request,
-                narrowed: false,
-                issuing: false,
-            },
+            request,
+            &client,
+            resource.as_ref(),
+            org_id.as_ref(),
         )?;
 
         if let Some(claims) = bearer {
@@ -249,50 +284,40 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &AuthorizationRequest,
     ) -> Result<Option<AuthorizationRequest>, IdentityError> {
-        use crate::identity::oidc::CodeChallengeMethod as CCM;
-
         let Some(ref jar_jwt) = request.request else {
             return Ok(None);
         };
-        let jar = self.verify_jar(realm_id, &request.client_id, jar_jwt)?;
-
-        let ccm = jar.code_challenge_method.as_deref().and_then(|m| {
-            if m == "S256" {
-                Some(CCM::S256)
-            } else {
-                None
-            }
-        });
+        let signed = self
+            .verify_jar(realm_id, &request.client_id, jar_jwt)?
+            .into_request(request.client_id.clone())?;
+        let response_mode = Self::supported_response_mode(signed.response_mode.as_deref())?;
 
         Ok(Some(AuthorizationRequest {
-            organization: jar.organization.or_else(|| request.organization.clone()),
-            client_id: request.client_id.clone(),
-            redirect_uri: jar
-                .redirect_uri
-                .unwrap_or_else(|| request.redirect_uri.clone()),
-            scope: jar.scope.unwrap_or_else(|| request.scope.clone()),
-            state: jar.state.unwrap_or_else(|| request.state.clone()),
-            resource: jar.resource.or_else(|| request.resource.clone()),
-            response_type: jar
-                .response_type
-                .unwrap_or_else(|| request.response_type.clone()),
+            organization: signed.organization,
+            client_id: signed.client_id,
+            redirect_uri: signed.redirect_uri,
+            scope: signed.scope,
+            state: signed.state,
+            resource: signed.resource,
+            response_type: signed.response_type,
             user_id: request.user_id.clone(),
-            code_challenge: jar
-                .code_challenge
-                .or_else(|| request.code_challenge.clone()),
-            code_challenge_method: ccm.or_else(|| request.code_challenge_method.clone()),
-            nonce: jar.nonce.or_else(|| request.nonce.clone()),
+            code_challenge: signed.code_challenge,
+            code_challenge_method: signed.code_challenge_method,
+            nonce: signed.nonce,
             amr_values: request.amr_values.clone(),
-            response_mode: match jar.response_mode.as_deref() {
-                None => request.response_mode.clone(),
-                Some(mode) => Some(mode.parse::<ResponseMode>().map_err(|()| {
-                    IdentityError::InvalidInput {
-                        reason: "unsupported_response_mode".to_string(),
-                    }
-                })?),
-            },
+            response_mode,
             request: None,
         }))
+    }
+
+    fn supported_response_mode(mode: Option<&str>) -> Result<Option<ResponseMode>, IdentityError> {
+        mode.map(|mode| {
+            mode.parse::<ResponseMode>()
+                .map_err(|()| IdentityError::InvalidInput {
+                    reason: "unsupported_response_mode".to_string(),
+                })
+        })
+        .transpose()
     }
 
     fn authorization_client(
@@ -580,35 +605,8 @@ impl EmbeddedIdentityEngine {
                 ..request.clone()
             });
         };
-        let jar = self.verify_jar(realm_id, &request.client_id, jar_jwt)?;
-        let ccm = jar.code_challenge_method.as_deref().and_then(|m| {
-            if m == "S256" {
-                Some(CodeChallengeMethod::S256)
-            } else {
-                None
-            }
-        });
-        Ok(crate::identity::oidc::PushedAuthorizationRequest {
-            client_id: request.client_id.clone(),
-            redirect_uri: jar
-                .redirect_uri
-                .unwrap_or_else(|| request.redirect_uri.clone()),
-            scope: jar.scope.unwrap_or_else(|| request.scope.clone()),
-            state: jar.state.unwrap_or_else(|| request.state.clone()),
-            resource: jar.resource.or_else(|| request.resource.clone()),
-            response_type: jar
-                .response_type
-                .unwrap_or_else(|| request.response_type.clone()),
-            code_challenge: jar
-                .code_challenge
-                .or_else(|| request.code_challenge.clone()),
-            code_challenge_method: ccm.or_else(|| request.code_challenge_method.clone()),
-            nonce: jar.nonce.or_else(|| request.nonce.clone()),
-            response_mode: jar.response_mode.or_else(|| request.response_mode.clone()),
-            prompt: jar.prompt.or_else(|| request.prompt.clone()),
-            organization: jar.organization.or_else(|| request.organization.clone()),
-            request: None,
-        })
+        self.verify_jar(realm_id, &request.client_id, jar_jwt)?
+            .into_request(request.client_id.clone())
     }
 
     fn check_par_request(
@@ -641,12 +639,7 @@ impl EmbeddedIdentityEngine {
                 reason: "PKCE is required (code_challenge with S256 must be supplied)".to_string(),
             });
         }
-        if effective.code_challenge.is_some()
-            && !matches!(
-                effective.code_challenge_method,
-                Some(CodeChallengeMethod::S256)
-            )
-        {
+        if effective.code_challenge.is_some() != effective.code_challenge_method.is_some() {
             return Err(IdentityError::InvalidInput {
                 reason: "code_challenge requires code_challenge_method=S256".to_string(),
             });
