@@ -8,7 +8,7 @@ use crate::audit::keys;
 use crate::audit::types::{AuditEvent, CreateAuditEvent};
 use crate::cluster::InTime;
 use crate::core::{LockUnpoisoned, RealmId};
-use crate::storage::{Precondition, StorageError};
+use crate::storage::{Precondition, StorageError, WriteTrace};
 
 use super::append::{ForwardedEvent, Row, MAX_HEAD_CHANGES};
 use super::{lock_off_worker, ChainHead, EmbeddedAuditEngine};
@@ -158,10 +158,12 @@ impl EmbeddedAuditEngine {
         let waiting = self.wait_for_turn(request, conditions, rows, None);
         let answer = match tokio::task::block_in_place(|| waiting.blocking_recv()) {
             Ok(Message::Answered(answer)) => answer,
-            Ok(Message::YourTurn(turn)) => self.write_waiting(turn, &request.realm_id),
+            Ok(Message::YourTurn(turn)) => {
+                WriteTrace::default().during(|| self.write_waiting(turn, &request.realm_id))
+            }
             Err(_) => Answer::Failed(writer_stopped()),
         };
-        self.finish(answer, request, conditions, rows, None)
+        self.finish(seen_by_its_caller(answer), request, conditions, rows, None)
     }
 
     pub(super) async fn append_together_async(
@@ -368,6 +370,19 @@ impl EmbeddedAuditEngine {
             }
         }
         Ok(true)
+    }
+}
+
+fn seen_by_its_caller(answer: Answer) -> Answer {
+    match answer {
+        Answer::Written(event) => {
+            WriteTrace::note_write();
+            Answer::Written(event)
+        }
+        Answer::Failed(StorageError::ClusterUnavailable { cause, reason }) => {
+            Answer::Failed(WriteTrace::unavailable(cause, reason))
+        }
+        answer => answer,
     }
 }
 

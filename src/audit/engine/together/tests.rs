@@ -1,7 +1,9 @@
 use super::*;
 use crate::audit::{AuditAction, AuditEngine};
 use crate::core::{Clock, SystemClock};
-use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use crate::storage::{
+    ClusterUnavailableCause, EmbeddedStorageEngine, StorageConfig, StorageEngine,
+};
 
 fn engine() -> (tempfile::TempDir, Arc<EmbeddedAuditEngine>, RealmId) {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -284,4 +286,29 @@ fn a_full_entry_stays_below_the_limit_of_one_cluster_write() {
             "{many}: {stored} bytes for {counted} counted"
         );
     }
+}
+
+#[test]
+fn a_caller_whose_event_another_thread_wrote_remembers_the_write() {
+    let (_dir, engine, realm) = engine();
+    let write = claiming(&realm, "a", "first");
+    let mut answers = engine.write_together(&realm, &[write]);
+    let no_leader = || {
+        Answer::Failed(StorageError::ClusterUnavailable {
+            cause: ClusterUnavailableCause::NoLeader,
+            reason: "test".to_string(),
+        })
+    };
+    WriteTrace::default().during(|| {
+        assert!(matches!(
+            seen_by_its_caller(no_leader()),
+            Answer::Failed(StorageError::ClusterUnavailable { .. })
+        ));
+        let own = seen_by_its_caller(answers.remove(0));
+        assert!(matches!(own, Answer::Written(_)));
+        assert!(matches!(
+            seen_by_its_caller(no_leader()),
+            Answer::Failed(StorageError::ClusterWriteOutcomeUnknown { .. })
+        ));
+    });
 }
