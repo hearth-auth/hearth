@@ -249,8 +249,10 @@ fn small_and_slow() -> axum::Router {
     let events = || async {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         tokio::spawn(async move {
+            let mut clock = tokio::time::interval(IDLE_TIMEOUT + REQUEST_TIMEOUT * 2);
+            clock.tick().await;
             for _ in 0..3 {
-                tokio::time::sleep(IDLE_TIMEOUT + REQUEST_TIMEOUT * 2).await;
+                clock.tick().await;
                 let _ = tx.send(Ok::<_, std::io::Error>("event")).await;
             }
         });
@@ -287,9 +289,14 @@ async fn an_http2_connection_is_reused_after_a_pause_and_closed_after_a_longer_o
         let mut body = h2_get(&mut client, "/small").await;
         assert_eq!(body.data().await.expect("data").expect("data"), "small");
         assert!(body.data().await.is_none());
-        tokio::time::sleep(PAUSE).await;
+        poll::throughout(PAUSE, async || {
+            if connection.is_finished() {
+                return Err("closed in a short pause");
+            }
+            Ok(())
+        })
+        .await;
     }
-    assert!(!connection.is_finished(), "closed in a short pause");
     let ended = closed_between(Duration::ZERO, IDLE_TIMEOUT * 2, connection).await;
     ended.expect("join").expect("asked to go, not cut");
 }
@@ -349,12 +356,19 @@ async fn an_http1_connection_waits_longer_for_the_next_request_than_for_the_rest
             .expect("send");
         let read = sock.read(&mut buf).await.expect("answer");
         assert!(buf[..read].starts_with(b"HTTP/1.1 200"));
-        tokio::time::sleep(PAUSE).await;
+        poll::throughout(PAUSE, async || match sock.try_read(&mut [0]) {
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(()),
+            closed => Err(closed),
+        })
+        .await;
     }
-    sock.write_all(b"GET /small HTTP/1.1\r\n")
+
+    let mut unfinished = TcpStream::connect(addr).await.expect("connect");
+    unfinished
+        .write_all(b"GET /small HTTP/1.1\r\n")
         .await
         .expect("send");
-    let end = closed_between(HEAD_TIMEOUT / 2, HEAD_TIMEOUT * 2, sock.read(&mut buf)).await;
+    let end = closed_between(HEAD_TIMEOUT / 2, PAUSE, unfinished.read(&mut buf)).await;
     assert!(matches!(end, Ok(0) | Err(_)), "{end:?}");
 
     let mut idle = TcpStream::connect(addr).await.expect("connect");
