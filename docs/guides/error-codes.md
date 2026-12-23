@@ -76,6 +76,12 @@ header. See the
 | `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | A write may or may not have been applied (the connection to the leader was lost mid-call, or it committed but this node has not applied it yet). Re-read before retrying. |
 | `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN` | A membership change was proposed and its commit was not confirmed in time (the leader changed, or the call timed out). Read `GET /admin/cluster/members` before retrying. |
 
+### Disk Space
+
+| Code | Meaning |
+|------|---------|
+| `HEARTH_DISK_FULL` | The volume of the data directory is almost full, so the server stores no new data. Answers `503 Service Unavailable` with a `Retry-After` header. Nothing was written. Reads, sign-outs, revocations and deletions still work. See [Data disk almost full](./disaster-recovery.md#data-disk-almost-full). |
+
 ### Cluster Membership
 
 The `/admin/cluster/members` routes (cluster mode only, experimental) answer `409 Conflict` with

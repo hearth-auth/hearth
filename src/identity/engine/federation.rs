@@ -272,6 +272,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_realm_to_configure(realm_id)?;
         self.remove_idp_links(realm_id, idp_id)?;
         self.record_audit(
@@ -422,6 +423,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         let forward_key = keys::encode_federation_ext_fwd_key(user_id, idp_id);
         self.remove_sign_in_way(
             realm_id,

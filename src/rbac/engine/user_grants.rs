@@ -54,6 +54,7 @@ impl UserGrantEngine for EmbeddedRbacEngine {
         permission: &Permission,
         scope: &Scope,
     ) -> Result<(), RbacError> {
+        let _ending = crate::storage::ending_access();
         let primary = keys::encode_user_permission(realm_id, user_id, scope, permission.as_str());
         let reverse =
             keys::encode_user_permission_by_perm(realm_id, permission.as_str(), scope, user_id);
@@ -151,6 +152,7 @@ impl UserGrantEngine for EmbeddedRbacEngine {
         user_id: &UserId,
         role_name: &str,
     ) -> Result<(), RbacError> {
+        let _ending = crate::storage::ending_access();
         let key = keys::encode_org_extra_role(realm_id, org_id, user_id, role_name);
         self.store.delete(realm_id, &key)?;
         tracing::info!(

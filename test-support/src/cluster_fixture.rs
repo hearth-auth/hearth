@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use tempfile::TempDir;
 use uuid::Uuid;
 
 use crate::poll;
+use crate::small_disk::SmallDisk;
 
 pub fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(PathBuf, PathBuf)>) {
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA params");
@@ -64,6 +66,7 @@ pub struct Node {
     pub cluster: Arc<ClusterEngine>,
     pub storage: Arc<dyn StorageEngine>,
     pub faults: Arc<PeerFaults>,
+    pub free_space: Arc<AtomicU64>,
     pub server: tokio::task::JoinHandle<()>,
     stop_server: tokio::sync::oneshot::Sender<()>,
     cert: PathBuf,
@@ -110,9 +113,13 @@ async fn start_node(
         join_existing: false,
     };
     let faults = PeerFaults::new();
+    let free_space = Arc::new(AtomicU64::new(u64::MAX));
     let cluster = poll::eventually(Duration::from_secs(10), async || {
-        let inner = EmbeddedStorageEngine::open(storage_cfg.clone())
-            .map_err(|e| format!("node {id} did not open: {e}"))?;
+        let inner = EmbeddedStorageEngine::open_with_fs(
+            storage_cfg.clone(),
+            Arc::new(SmallDisk(Arc::clone(&free_space))),
+        )
+        .map_err(|e| format!("node {id} did not open: {e}"))?;
         ClusterEngine::build_clustered_with_peer_faults(
             Arc::new(inner),
             &cfg,
@@ -144,6 +151,7 @@ async fn start_node(
         cluster,
         storage,
         faults,
+        free_space,
         server,
         stop_server,
         cert,

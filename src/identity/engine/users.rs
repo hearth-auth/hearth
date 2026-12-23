@@ -39,6 +39,12 @@ impl NewUser<'_> {
     }
 }
 
+fn ending_access_with(status: Option<UserStatus>) -> Option<crate::storage::EndingAccess> {
+    status
+        .filter(|status| *status != UserStatus::Active)
+        .map(|_| crate::storage::ending_access())
+}
+
 impl EmbeddedIdentityEngine {
     pub(super) fn check_user_creation(
         &self,
@@ -274,6 +280,7 @@ impl EmbeddedIdentityEngine {
         request: &UpdateUserRequest,
         audit_ctx: Option<&AuditContext>,
     ) -> Result<User, IdentityError> {
+        let _ending = ending_access_with(request.status);
         let change = |user: &mut User| self.apply_user_update(realm_id, user, request);
         let link = || Ok(RowChange::default());
         self.update_user_and(realm_id, user_id, change, link, audit_ctx)
@@ -380,6 +387,7 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         audit_ctx: Option<&AuditContext>,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         if !self.remove_user(realm_id, user_id)? {
             let mut found_any = self.cascade_user_rows(realm_id, user_id)?;
             found_any |= self.delete_second_factors(realm_id, user_id)?;
@@ -805,6 +813,7 @@ impl UserEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         request: &UpdateScimUserRequest,
     ) -> Result<User, IdentityError> {
+        let _ending = ending_access_with(request.user.status);
         self.update_user_and(
             realm_id,
             user_id,

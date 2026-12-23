@@ -41,6 +41,7 @@ impl EmbeddedIdentityEngine {
         agent_id: &AgentId,
         audit_ctx: Option<&crate::audit::AuditContext>,
     ) -> Result<Agent, IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
         let mut agent = self
             .get_agent(realm_id, agent_id)?
@@ -370,6 +371,7 @@ impl AgentEngine for EmbeddedIdentityEngine {
         agent_id: &AgentId,
         caller: Option<&crate::core::UserId>,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
         let agent = self
             .get_agent(realm_id, agent_id)?
@@ -574,6 +576,7 @@ impl AgentEngine for EmbeddedIdentityEngine {
         agent_id: &AgentId,
         caller: Option<&crate::core::UserId>,
     ) -> Result<Agent, IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
         let mut agent = self
             .get_agent(realm_id, agent_id)?
@@ -731,6 +734,7 @@ impl AgentEngine for EmbeddedIdentityEngine {
         cred_id: &AgentCredentialId,
         caller: Option<&crate::core::UserId>,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
         let cred_key = keys::encode_agent_credential(agent_id, cred_id);
         let bytes = self

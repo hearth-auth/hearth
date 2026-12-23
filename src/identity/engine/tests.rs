@@ -38,6 +38,7 @@ mod act_chain_ceiling;
 mod approval_expiry;
 mod delegation_audit_required;
 mod delegation_revoke_race;
+mod disk_reserve;
 
 mod epoch_sync_debounce;
 mod join_window;

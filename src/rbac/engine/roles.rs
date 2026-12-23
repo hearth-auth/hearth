@@ -101,6 +101,7 @@ impl RoleEngine for EmbeddedRbacEngine {
         role_id: &RoleId,
         cascade: bool,
     ) -> Result<(), RbacError> {
+        let _ending = crate::storage::ending_access();
         self.remove_role(realm_id, role_id, cascade)
     }
 

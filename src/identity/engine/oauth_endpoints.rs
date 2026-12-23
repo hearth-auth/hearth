@@ -83,6 +83,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &crate::identity::oidc::TokenRevocationRequest,
     ) -> Result<bool, IdentityError> {
+        let _ending = crate::storage::ending_access();
         let Ok(claims) = self.verify_realm_issued_id_token(realm_id, &request.token) else {
             return Ok(false);
         };
@@ -583,6 +584,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<LogoutTargets, IdentityError> {
+        let _ending = crate::storage::ending_access();
         match self.revoke_session(realm_id, session_id) {
             Ok(()) | Err(IdentityError::SessionNotFound) => {}
             Err(e) => return Err(e),

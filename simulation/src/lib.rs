@@ -53,6 +53,7 @@ pub struct FaultConfig {
     pub kill_waits_for_marker: Arc<AtomicBool>,
     pub kill_at_marker: Arc<AtomicBool>,
     pub killed: Arc<AtomicBool>,
+    pub free_space: Arc<AtomicU64>,
 }
 
 impl Default for FaultConfig {
@@ -79,6 +80,7 @@ impl Default for FaultConfig {
             kill_waits_for_marker: Arc::new(AtomicBool::new(false)),
             kill_at_marker: Arc::new(AtomicBool::new(false)),
             killed: Arc::new(AtomicBool::new(false)),
+            free_space: Arc::new(AtomicU64::new(u64::MAX)),
         }
     }
 }
@@ -455,6 +457,13 @@ impl FsFile for FaultFsFile {
 }
 
 impl Fs for FaultFs {
+    fn disk_space(&self, _dir: &Path) -> io::Result<hearth::storage::DiskSpace> {
+        Ok(hearth::storage::DiskSpace {
+            available: self.config.free_space.load(Ordering::SeqCst),
+            total: u64::MAX,
+        })
+    }
+
     fn open_append(&self, path: &Path) -> io::Result<Box<dyn FsFile>> {
         self.config.tick(path)?;
         let real = hearth::storage::RealFs.open_append(path)?;
