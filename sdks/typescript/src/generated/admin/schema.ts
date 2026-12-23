@@ -1936,7 +1936,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The server has too little free space for the uploaded archive */
+            /** @description The server has too little free space for the uploaded archive, or for the records in its data directory. Nothing was restored */
             507: {
                 headers: {
                     [name: string]: unknown;
