@@ -7,11 +7,12 @@ use crate::identity::claims_config::{
     resolve_claims_for_target, ClaimEvaluationContext, ClaimTarget,
 };
 use crate::identity::error::IdentityError;
-use crate::identity::oidc::OAuthClient;
+use crate::identity::oidc::{ClientTrustLevel, OAuthClient};
 use crate::identity::prelude::*;
 use crate::identity::types::User;
 use crate::identity::validation;
 use crate::rbac::registry::{classify_scope_string, ScopeKind};
+use crate::rbac::tool_permissions::tools_for_outside_app;
 
 use super::EmbeddedIdentityEngine;
 
@@ -32,11 +33,15 @@ pub(crate) fn validate_claim_payload(
         ClaimTarget::UserInfo => "userinfo",
     };
 
-    if permissions.len() > MAX_PERMISSIONS {
+    let granted = permissions
+        .iter()
+        .filter(|p| !crate::rbac::tool_permissions::is_tool_deny(p))
+        .count();
+    if granted > MAX_PERMISSIONS {
         return Err(IdentityError::TokenTooLarge {
             limit: format!("{target_prefix}_permissions_per_token"),
             limit_value: MAX_PERMISSIONS,
-            actual: permissions.len(),
+            actual: granted,
         });
     }
     if roles.len() > MAX_ROLES {
@@ -127,7 +132,15 @@ impl EmbeddedIdentityEngine {
         let mut claims = resolve_claims_for_target(target, &overrides, &ctx);
         let roles = claims.texts("roles");
         let groups = claims.texts("groups");
-        let permissions = claims.texts("permissions");
+        let mut permissions = claims.texts("permissions");
+        if target == ClaimTarget::AccessToken
+            && client.trust_level() == ClientTrustLevel::ThirdParty
+        {
+            permissions = self
+                .tool_groups(realm_id)
+                .map(|groups| tools_for_outside_app(&resolved.permissions, &groups))
+                .unwrap_or_default();
+        }
         claims.remove("roles");
         claims.remove("groups");
         claims.retain(|name| !crate::rbac::registry::TIER1_CLAIMS.contains(&name));
@@ -143,7 +156,18 @@ impl EmbeddedIdentityEngine {
             .split_whitespace()
             .filter(|scope| !scope.is_empty())
             .collect();
-        if client.trust_level() == crate::identity::ClientTrustLevel::ThirdParty
+        if client.is_agent() {
+            if let Some(scope) = requested.iter().find(|scope| {
+                !client
+                    .declared_scopes()
+                    .iter()
+                    .any(|listed| listed == *scope)
+            }) {
+                return Err(IdentityError::InvalidScope {
+                    reason: format!("scope '{scope}' is not listed for this agent"),
+                });
+            }
+        } else if client.trust_level() == crate::identity::ClientTrustLevel::ThirdParty
             && requested.is_empty()
         {
             return Err(IdentityError::InvalidScope {

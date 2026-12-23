@@ -1,4 +1,4 @@
-use hearth_test_support::common;
+use hearth_test_support::common::{self, ListedExchange};
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -374,13 +374,15 @@ async fn decide_caps_a_delegated_token_at_its_delegated_permissions() {
             .expect("exchanging client")
             .client_id()
             .clone();
+    let app = common::issuing_app(f.h.identity(), &f.realm);
+    let app_token = f.token(Some(&app), &["openid", "profile"], None);
     let delegated =
         f.h.identity()
-            .rfc8693_token_exchange(
+            .listed_exchange(
                 &f.realm,
                 &Rfc8693Request {
                     client_id: exchanger,
-                    subject_token: f.session_token.clone(),
+                    subject_token: app_token.clone(),
                     subject_token_type: "urn:ietf:params:oauth:token-type:access_token".into(),
                     actor_token: None,
                     actor_token_type: None,
@@ -459,13 +461,15 @@ async fn decide_denies_a_delegation_beyond_the_actors_permissions() {
             .expect("actor token")
             .access_token()
             .to_string();
+    let app = common::issuing_app(f.h.identity(), &f.realm);
+    let app_token = f.token(Some(&app), &["openid", "profile"], None);
     let delegated =
         f.h.identity()
-            .rfc8693_token_exchange(
+            .listed_exchange(
                 &f.realm,
                 &Rfc8693Request {
                     client_id: actor,
-                    subject_token: f.session_token.clone(),
+                    subject_token: app_token.clone(),
                     subject_token_type: "urn:ietf:params:oauth:token-type:access_token".into(),
                     actor_token: Some(actor_token),
                     actor_token_type: Some("urn:ietf:params:oauth:token-type:jwt".into()),

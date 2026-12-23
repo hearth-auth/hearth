@@ -629,11 +629,6 @@ mod tests {
     }
 
     #[test]
-    fn approval_notifier_egress_refuses_redirect_to_internal() {
-        assert_redirect_refused("identity::approval_notifier");
-    }
-
-    #[test]
     fn admin_test_ping_egress_refuses_redirect_to_internal() {
         assert_redirect_refused("web::admin::webhooks::fire_test_ping");
     }

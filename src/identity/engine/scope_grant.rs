@@ -2,10 +2,12 @@ use crate::core::{OrganizationId, RealmId, Uri, UserId};
 use crate::identity::oidc::OAuthClient;
 use crate::identity::prelude::*;
 use crate::identity::tokens::{parse_issued_client_id, TokenClaims};
-use crate::identity::types::{AuthorizationScopes, ConsentKey, User};
+use crate::identity::types::{AuthorizationScopes, ConsentKey, ConsentState, User};
 use crate::identity::{ClientTrustLevel, IdentityError};
+use crate::rbac::tool_permissions::{remove_denied_tools, ToolGroupMap};
 use crate::rbac::{Permission, RbacError, ResolvedPermissions, ScopeMode, ScopeRequest};
 
+use super::oauth_endpoints::resolution_error;
 use super::EmbeddedIdentityEngine;
 
 pub(super) struct ScopeGrant<'a> {
@@ -25,6 +27,25 @@ pub(super) fn scope_list(scope: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+pub(super) fn parse_org_claim(org: &str) -> Option<OrganizationId> {
+    uuid::Uuid::parse_str(org.strip_prefix("org_").unwrap_or(org))
+        .ok()
+        .map(OrganizationId::new)
+}
+
+fn add_denies(
+    permissions: &mut Vec<Permission>,
+    others: Vec<Permission>,
+    tool_groups: &ToolGroupMap,
+) {
+    for deny in others.into_iter().filter(Permission::is_tool_deny) {
+        if !permissions.contains(&deny) {
+            permissions.push(deny);
+        }
+    }
+    remove_denied_tools(permissions, tool_groups);
+}
+
 impl EmbeddedIdentityEngine {
     pub(super) fn grant_scopes(
         &self,
@@ -36,6 +57,7 @@ impl EmbeddedIdentityEngine {
             .map_or((ClientTrustLevel::FirstParty, &[][..]), |c| {
                 (c.trust_level(), c.declared_scopes())
             });
+        let tool_groups = self.tool_groups(realm_id)?;
         let resolved = self
             .rbac
             .resolve_with_scopes(
@@ -49,6 +71,7 @@ impl EmbeddedIdentityEngine {
                     resource: grant.resource,
                     mode: grant.mode,
                     narrowed: grant.narrowed,
+                    tool_groups: &tool_groups,
                 },
             )
             .map_err(|e| match e {
@@ -92,6 +115,13 @@ impl EmbeddedIdentityEngine {
             })?;
         }
         Ok(resolved)
+    }
+
+    pub(super) fn tool_groups(&self, realm_id: &RealmId) -> Result<ToolGroupMap, IdentityError> {
+        Ok(self
+            .get_realm(realm_id)?
+            .map(|realm| realm.config().tool_groups.clone())
+            .unwrap_or_default())
     }
 }
 
@@ -234,14 +264,136 @@ impl EmbeddedIdentityEngine {
                 resource: resource.as_ref(),
                 org_id,
                 mode: ScopeMode::Reissue,
-                narrowed: self.grant_family_narrowed(realm_id, claims.fid.as_deref()),
+                narrowed: claims.act.is_some()
+                    || self.grant_family_narrowed(realm_id, claims.fid.as_deref()),
                 issuing: true,
             },
         ) {
-            Ok(resolved) => Ok(Some((user, client, resolved))),
+            Ok(mut resolved) => {
+                if org_id.is_none() {
+                    let left = claims.oid.as_deref().and_then(parse_org_claim);
+                    self.remove_what_denies_cover(
+                        realm_id,
+                        &user_id,
+                        left.as_ref(),
+                        &mut resolved,
+                    )?;
+                }
+                Ok(Some((user, client, resolved)))
+            }
             Err(IdentityError::InvalidGrant { .. }) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    pub(super) fn keep_what_was_agreed(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        user: &User,
+        app: &OAuthClient,
+        org_id: Option<&OrganizationId>,
+        resolved: &mut ResolvedPermissions,
+    ) -> Result<bool, IdentityError> {
+        if !app.has_consent_step() {
+            return Ok(true);
+        }
+        let key = ConsentKey {
+            user_id: user.id().clone(),
+            client_id: app.client_id().clone(),
+            org_id: org_id.cloned(),
+            resource: claims
+                .aud
+                .resource(&self.config.token.audience)
+                .and_then(|r| Uri::try_from(r.to_string()).ok()),
+        };
+        let Some(row) = self.find_consent(realm_id, app, &key)? else {
+            return Ok(false);
+        };
+        let agreed = &row.disclosure.permissions;
+        resolved
+            .permissions
+            .retain(|p| p.is_tool_deny() || agreed.iter().any(|a| a == p.as_str()));
+        Ok(true)
+    }
+
+    pub(super) fn scopes_at_target(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        org_id: Option<&OrganizationId>,
+    ) -> Result<String, IdentityError> {
+        let user_id = Self::parse_user_id_claim(claims).ok();
+        let client = match claims.client_id().and_then(parse_issued_client_id) {
+            Some(client_id) => self.get_client(realm_id, &client_id)?,
+            None => None,
+        };
+        let resource = claims
+            .aud
+            .resource(&self.config.token.audience)
+            .and_then(|r| Uri::try_from(r.to_string()).ok());
+        let mut kept = Vec::new();
+        for scope in scope_list(claims.scope.as_deref()) {
+            match self.grant_scopes(
+                realm_id,
+                &ScopeGrant {
+                    user_id: user_id.as_ref(),
+                    client: client.as_ref(),
+                    requested: std::slice::from_ref(&scope),
+                    resource: resource.as_ref(),
+                    org_id,
+                    mode: ScopeMode::Reissue,
+                    narrowed: true,
+                    issuing: false,
+                },
+            ) {
+                Ok(_) => kept.push(scope),
+                Err(IdentityError::InvalidGrant { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if kept.is_empty() {
+            return Err(IdentityError::EmptyScopeIntersection);
+        }
+        if let (Some(user_id), Some(client)) = (user_id, &client) {
+            let key = ConsentKey {
+                user_id,
+                client_id: client.client_id().clone(),
+                org_id: org_id.cloned(),
+                resource,
+            };
+            if self.consent_state(realm_id, client, &key, &kept)? == ConsentState::Missing {
+                return Err(IdentityError::TokenExchangeRejected {
+                    reason: "the user has not consented to these scopes at this target".to_string(),
+                    oauth_error: "invalid_grant",
+                });
+            }
+        }
+        Ok(kept.join(" "))
+    }
+
+    pub(super) fn remove_what_denies_cover(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        other_org: Option<&OrganizationId>,
+        resolved: &mut ResolvedPermissions,
+    ) -> Result<(), IdentityError> {
+        let denies = match other_org {
+            Some(org_id) => {
+                self.rbac
+                    .resolve_permissions(user_id, realm_id, Some(org_id), None)
+                    .map_err(resolution_error)?
+                    .permissions
+            }
+            None => Vec::new(),
+        };
+        add_denies(
+            &mut resolved.permissions,
+            denies,
+            &self.tool_groups(realm_id)?,
+        );
+        Ok(())
     }
 
     pub(super) fn permissions_within_token(
@@ -250,10 +402,7 @@ impl EmbeddedIdentityEngine {
         claims: &TokenClaims,
         permissions: &[Permission],
     ) -> Result<bool, IdentityError> {
-        let org_id = Self::parse_user_id_claim(claims).ok().and_then(|user_id| {
-            let org_id = claims.oid.as_deref().and_then(|oid| oid.parse().ok());
-            self.active_org_context(realm_id, &user_id, org_id)
-        });
+        let org_id = self.active_org_of_token(realm_id, claims);
         let held = self
             .token_grant(realm_id, claims, org_id.as_ref())?
             .map(|(_, _, resolved)| resolved.permissions)

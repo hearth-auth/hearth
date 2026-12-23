@@ -1,8 +1,12 @@
+mod logout;
+
 use serde::{Deserialize, Serialize};
 
 pub use crate::core::ClientTrustLevel;
 use crate::core::{ClientId, RealmId, Timestamp};
 use crate::identity::MfaSetting;
+pub(crate) use logout::LogoutTargets;
+pub use logout::{BackchannelTarget, FrontchannelTarget, RpLogoutRequest, RpLogoutResult};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IdTokenSigningAlg {
@@ -220,6 +224,8 @@ pub struct OAuthClient {
     frontchannel_logout_uri: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     post_logout_redirect_uris: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    token_exchange_clients: Vec<ClientId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     assertion_public_key: Option<String>,
     #[serde(default)]
@@ -238,6 +244,8 @@ pub struct OAuthClient {
     grant_types_enforced: bool,
     #[serde(default = "default_require_pkce")]
     require_pkce: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    agent: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     yaml_managed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -298,6 +306,7 @@ impl OAuthClient {
             backchannel_logout_uri: None,
             frontchannel_logout_uri: None,
             post_logout_redirect_uris: Vec::new(),
+            token_exchange_clients: Vec::new(),
             assertion_public_key: None,
             access_token_authorization: AccessTokenAuthorization::Embedded,
             jwks: None,
@@ -307,6 +316,7 @@ impl OAuthClient {
             mfa_required: MfaSetting::default(),
             grant_types_enforced: true,
             require_pkce: true,
+            agent: false,
             yaml_managed: false,
             metadata_document: None,
         }
@@ -338,6 +348,7 @@ impl OAuthClient {
             backchannel_logout_uri: None,
             frontchannel_logout_uri: None,
             post_logout_redirect_uris: Vec::new(),
+            token_exchange_clients: Vec::new(),
             assertion_public_key: None,
             access_token_authorization: AccessTokenAuthorization::Embedded,
             jwks: None,
@@ -347,6 +358,7 @@ impl OAuthClient {
             mfa_required: MfaSetting::default(),
             grant_types_enforced: true,
             require_pkce: true,
+            agent: false,
             yaml_managed: false,
             metadata_document: None,
         }
@@ -527,6 +539,14 @@ impl OAuthClient {
         self.post_logout_redirect_uris = uris;
     }
 
+    pub fn token_exchange_clients(&self) -> &[ClientId] {
+        &self.token_exchange_clients
+    }
+
+    pub(crate) fn set_token_exchange_clients(&mut self, clients: Vec<ClientId>) {
+        self.token_exchange_clients = clients;
+    }
+
     pub fn assertion_public_key(&self) -> Option<&str> {
         self.assertion_public_key.as_deref()
     }
@@ -618,6 +638,18 @@ impl OAuthClient {
         self.require_pkce = value;
     }
 
+    pub fn is_agent(&self) -> bool {
+        self.agent
+    }
+
+    pub(crate) fn set_agent(&mut self, agent: bool) {
+        self.agent = agent;
+    }
+
+    pub(crate) fn clear_client_secret(&mut self) {
+        self.client_secret_hash = None;
+    }
+
     pub fn is_yaml_managed(&self) -> bool {
         self.yaml_managed
     }
@@ -648,6 +680,7 @@ impl OAuthClient {
             backchannel_logout_uri => "backchannel_logout_uri",
             frontchannel_logout_uri => "frontchannel_logout_uri",
             post_logout_redirect_uris => "post_logout_redirect_uris",
+            token_exchange_clients => "token_exchange_clients",
             access_token_authorization => "access_token_authorization",
             jwks => "jwks",
             id_token_signed_response_alg => "id_token_signed_response_alg",
@@ -675,6 +708,7 @@ pub struct UpdateClientRequest {
     pub backchannel_logout_uri: Option<Option<String>>,
     pub frontchannel_logout_uri: Option<Option<String>>,
     pub post_logout_redirect_uris: Option<Vec<String>>,
+    pub token_exchange_clients: Option<Vec<ClientId>>,
     pub status: Option<ApplicationStatus>,
     pub assertion_public_key: Option<Option<String>>,
     pub access_token_authorization: Option<AccessTokenAuthorization>,
@@ -692,12 +726,6 @@ pub struct DeclaredClient {
     pub client_secret: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct BackchannelTarget {
-    pub uri: String,
-    pub logout_token: String,
-}
-
 pub(crate) const NO_CSRF_PROTECTION: &str = "state, nonce or code_challenge is required";
 
 pub(crate) fn has_csrf_protection(
@@ -709,49 +737,6 @@ pub(crate) fn has_csrf_protection(
         .into_iter()
         .flatten()
         .any(|value| !value.is_empty())
-}
-
-#[derive(Debug, Clone)]
-pub struct FrontchannelTarget {
-    pub issuer: String,
-    pub uri: String,
-    pub session_id: crate::core::SessionId,
-    pub client_id: crate::core::ClientId,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct LogoutTargets {
-    pub(crate) backchannel: Vec<BackchannelTarget>,
-    pub(crate) frontchannel: Vec<FrontchannelTarget>,
-    pub(crate) not_told: Vec<ClientId>,
-}
-
-impl LogoutTargets {
-    pub(crate) fn add(&mut self, other: Self) {
-        self.backchannel.extend(other.backchannel);
-        self.frontchannel.extend(other.frontchannel);
-        self.not_told.extend(other.not_told);
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct RpLogoutRequest {
-    pub id_token_hint: Option<String>,
-    pub session_id: Option<crate::core::SessionId>,
-    pub post_logout_redirect_uri: Option<String>,
-    pub client_id: Option<crate::core::ClientId>,
-    pub state: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct RpLogoutResult {
-    pub issuer: String,
-    pub user_id: crate::core::UserId,
-    pub session_id: crate::core::SessionId,
-    pub frontchannel_targets: Vec<FrontchannelTarget>,
-    pub clients_not_told: Vec<ClientId>,
-    pub post_logout_redirect_uri: Option<String>,
-    pub state: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

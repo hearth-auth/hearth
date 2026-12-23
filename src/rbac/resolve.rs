@@ -3,6 +3,7 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 use crate::core::ClientTrustLevel;
 use crate::core::{OrganizationId, RealmId, Uri, UserId};
 use crate::rbac::registry::{classify_scope_string, ScopeKind};
+use crate::rbac::tool_permissions::{remove_denied_tools, ToolGroupMap};
 
 use super::error::RbacError;
 #[cfg(test)]
@@ -157,11 +158,12 @@ pub(crate) fn enforce_token_caps(
     roles: &[String],
     groups: &[String],
 ) -> Result<(), RbacError> {
-    if permissions.len() > MAX_PERMISSIONS_PER_TOKEN {
+    let granted = permissions.iter().filter(|p| !p.is_tool_deny()).count();
+    if granted > MAX_PERMISSIONS_PER_TOKEN {
         return Err(RbacError::TokenSizeExceeded {
             limit: "permissions_per_token".to_string(),
             limit_value: MAX_PERMISSIONS_PER_TOKEN,
-            actual: permissions.len(),
+            actual: granted,
         });
     }
     if roles.len() > MAX_ROLES_PER_TOKEN {
@@ -196,7 +198,7 @@ pub(crate) fn resolve_permissions<R: Resolver + ?Sized>(
         ..
     } = resolver.resolve_full_cached(user_id, realm_id, org_id)?;
 
-    let permissions: Vec<Permission> = match requested_scope {
+    let mut permissions: Vec<Permission> = match requested_scope {
         Some(scope_str) => narrow_by_scope(
             resolver,
             realm_id,
@@ -205,6 +207,7 @@ pub(crate) fn resolve_permissions<R: Resolver + ?Sized>(
         )?,
         None => full_perms,
     };
+    remove_denied_tools(&mut permissions, &ToolGroupMap::default());
 
     enforce_token_caps(&permissions, &roles, &groups)?;
 
@@ -327,13 +330,15 @@ pub(crate) fn resolve_with_scopes<R: Resolver + ?Sized>(
             continue;
         };
         named_bearing = true;
-        if request.mode == ScopeMode::Request
-            && !request.declared.is_empty()
-            && !request.declared.contains(scope)
-        {
-            return Err(invalid_scope(format!(
-                "scope '{scope}' is not in the client's declared_scopes"
-            )));
+        if !request.declared.is_empty() && !request.declared.contains(scope) {
+            if request.mode == ScopeMode::Request {
+                return Err(invalid_scope(format!(
+                    "scope '{scope}' is not in the client's declared_scopes"
+                )));
+            }
+            if !first_party {
+                continue;
+            }
         }
         let grantable = full.is_none() || perms.iter().all(|p| effective.contains(p));
         if grantable {
@@ -360,7 +365,7 @@ pub(crate) fn resolve_with_scopes<R: Resolver + ?Sized>(
             ..ResolvedPermissions::default()
         });
     };
-    let permissions: Vec<Permission> = if named_bearing {
+    let mut permissions: Vec<Permission> = if named_bearing {
         full.permissions
             .into_iter()
             .filter(|p| admitted.contains(p) || p.is_tool_deny())
@@ -370,6 +375,7 @@ pub(crate) fn resolve_with_scopes<R: Resolver + ?Sized>(
     } else {
         Vec::new()
     };
+    remove_denied_tools(&mut permissions, request.tool_groups);
     Ok(ResolvedPermissions {
         roles: full.roles,
         groups: full.groups,

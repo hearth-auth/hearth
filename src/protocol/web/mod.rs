@@ -1,7 +1,9 @@
 pub mod account;
+pub mod account_approvals;
 pub mod account_consents;
 pub mod account_linked;
 pub mod admin;
+pub mod approval_view;
 pub mod auth;
 mod authorize_gate;
 pub mod confirm_link;

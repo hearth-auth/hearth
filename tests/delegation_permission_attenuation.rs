@@ -1,4 +1,4 @@
-use hearth_test_support::common;
+use hearth_test_support::common::{self, ListedExchange};
 use std::collections::BTreeMap;
 
 use hearth::core::RealmId;
@@ -75,7 +75,7 @@ fn make_subject_token_with_perms(
             session.id(),
             &TokenIssuanceContext {
                 amr: Vec::new(),
-                client_id: None,
+                client_id: Some(common::issuing_app(h.identity(), realm)),
                 granted_scopes,
                 oid: None,
                 resource: None,
@@ -184,7 +184,7 @@ async fn actor_with_no_permissions_yields_empty_delegated_permissions() {
 
     let resp = h
         .identity()
-        .rfc8693_token_exchange(&realm, &request)
+        .listed_exchange(&realm, &request)
         .expect("token exchange must succeed");
 
     let delegated = h
@@ -244,7 +244,7 @@ async fn no_actor_token_attenuates_to_client_permissions() {
 
     let resp = h
         .identity()
-        .rfc8693_token_exchange(&realm, &request)
+        .listed_exchange(&realm, &request)
         .expect("token exchange must succeed");
 
     let delegated = h

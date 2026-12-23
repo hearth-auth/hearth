@@ -666,6 +666,7 @@ declared in `hearth.yaml` answers `409` and does not change: edit the file inste
 | `backchannel_logout_uri` | Back-channel logout URI; `null` clears it. The client gets a signed logout token there each time one of its sessions ends: a sign-out, an administrator revoking it, or the user being disabled or deleted. When a sign-in ends, every app that the user opened from it is signed out and gets its token. Suspending a realm sends none |
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |
 | `post_logout_redirect_uris` | Replacement post-logout redirect list |
+| `token_exchange_clients` | Replacement list of the `client_id` values that may exchange a token of this client. Empty by default; the client itself may always do so. An agent is listed by its agent ID |
 | `require_consent` | Whether to show the OAuth consent screen |
 | `access_token_authorization` | `"EMBEDDED"`, `"INTROSPECTION"`, or `"DECISION"` (lower case works too). Any other value is refused with `422`. |
 | `trust_level` | `"first_party"` or `"third_party"`, or the proto names `"CLIENT_TRUST_LEVEL_FIRST_PARTY"` and `"CLIENT_TRUST_LEVEL_THIRD_PARTY"`. Any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
@@ -900,7 +901,7 @@ curl -s -X DELETE \
 | Status | Meaning |
 |--------|---------|
 | `204` | Realm permanently deleted |
-| `403` | Not your realm, or the target realm's cross-realm trust policy names the system realm without granting `hearth.admin` |
+| `403` | Not your realm, or the target realm's cross-realm trust policy names the system realm without granting `hearth.admin`, or has expired |
 | `404` | Realm not found |
 | `409` | Realm is not archived — remove it from `hearth.yaml` and restart first |
 

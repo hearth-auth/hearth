@@ -298,6 +298,159 @@ paths:
         "403":
           description: The user is not a member of the organization named by `org_id`
 
+  # ── Agents ───────────────────────────────────────────────────────────────
+  /v1/agents:
+    post:
+      summary: Create an agent and its login
+      operationId: createAgent
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/v1CreateAgentRequest'}
+                - type: object
+                  required: [display_name, owner_type, owner_id]
+                  properties:
+                    scopes:
+                      type: array
+                      items: {type: string}
+                      description: >-
+                        What the agent may ask for on its own; an empty list
+                        means none. The realm or a protected resource must
+                        declare each scope.
+                    jwks:
+                      type: object
+                      description: >-
+                        Public keys for `private_key_jwt`. The login then has
+                        no client secret.
+      responses:
+        "201":
+          description: The agent with its login
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/v1Agent'}
+                  - type: object
+                    properties:
+                      login: {$ref: '#/components/schemas/AgentLogin'}
+        "400":
+          description: A field is invalid, or a scope is not declared
+
+  /v1/agents/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    patch:
+      summary: Change an agent
+      description: >-
+        Leave out a field to keep it. `owner_type` and `owner_id` go together
+        and give the agent a new owner. Every agent answer carries
+        `not_served_reason` (`owner_disabled` or `owner_deleted`) while the
+        owner of the agent keeps it from being served.
+      operationId: updateAgent
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                display_name: {type: string}
+                description: {type: string}
+                capabilities: {type: array, items: {type: string}}
+                max_delegation_depth: {type: integer}
+                endpoint_url: {type: string}
+                owner_type: {type: string, enum: [user, organization]}
+                owner_id: {type: string, format: uuid}
+      responses:
+        "200":
+          description: The changed agent
+        "400":
+          description: A field is not valid, or only one of the two owner fields is present
+        "403":
+          description: The new owner is not active
+        "404":
+          description: The agent or the new owner does not exist
+
+  # ── Agent login ──────────────────────────────────────────────────────────
+  /v1/agents/{id}/login:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Read an agent's login
+      description: >-
+        `POST /v1/agents` creates the login with the agent. Its body also takes
+        `scopes` and `jwks`, and its answer carries `login`, with
+        `client_secret` unless the body has `jwks`.
+      operationId: getAgentLogin
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The client ID, the sign-in method and the listed scopes
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentLogin'}
+        "404":
+          description: The agent does not exist, or has no login
+    patch:
+      summary: Change the scopes or the public keys of an agent's login
+      description: >-
+        `scopes` lists what the agent may ask for on its own; an empty list
+        means none. `token_exchange_clients` lists the clients that may exchange
+        a delegated token of this agent. `jwks` switches the login to
+        `private_key_jwt` and ends its client secret.
+      operationId: updateAgentLogin
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scopes: {type: array, items: {type: string}}
+                token_exchange_clients: {type: array, items: {type: string, format: uuid}}
+                jwks: {type: object}
+      responses:
+        "200":
+          description: The changed login
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentLogin'}
+
+  /v1/agents/{id}/login/secret:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Issue a new client secret for an agent
+      description: >-
+        Ends the previous secret at once. Creates the login of an agent that
+        has none.
+      operationId: issueAgentSecret
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      responses:
+        "201":
+          description: The login with `client_secret`, which is shown only here
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentLogin'}
+        "403":
+          description: The agent is revoked, or its owner is not active
+
   # ── OAuth self-service ───────────────────────────────────────────────────
   /oauth/consents:
     get:
@@ -2286,6 +2439,17 @@ paths:
 
 components:
   schemas:
+    AgentLogin:
+      type: object
+      required: [client_id, authentication, scopes, token_exchange_clients]
+      properties:
+        client_id: {type: string}
+        authentication: {type: string, enum: [client_secret, private_key_jwt]}
+        scopes: {type: array, items: {type: string}}
+        token_exchange_clients: {type: array, items: {type: string, format: uuid}}
+        client_secret:
+          type: string
+          description: Only in the answer that creates the secret
     # User import: the serde form of ImportUsersBody in src/protocol/http/admin.rs.
     AdminImportUsersRequest:
       type: object

@@ -1,7 +1,7 @@
 pub(crate) use crate::core::encode_realm_id;
 use crate::core::{
-    AgentCredentialId, AgentId, ClientId, IdpId, InvitationId, OrganizationId, RealmId,
-    ResourceServerId, SessionId, UserId, WebhookId,
+    AgentId, ClientId, IdpId, InvitationId, OrganizationId, RealmId, ResourceServerId, SessionId,
+    UserId, WebhookId,
 };
 pub(crate) use crate::storage::prefix_scan_end as prefix_end;
 
@@ -1003,15 +1003,6 @@ pub(crate) fn agent_owner_scan_prefix(owner_tag: &str, owner_uuid: &str) -> Vec<
 
 const AGENT_CRED_PREFIX: &str = "agt:cred:";
 
-pub(crate) fn encode_agent_credential(agent_id: &AgentId, cred_id: &AgentCredentialId) -> Vec<u8> {
-    format!(
-        "{AGENT_CRED_PREFIX}{}:{}",
-        agent_id.as_uuid(),
-        cred_id.as_uuid()
-    )
-    .into_bytes()
-}
-
 pub(crate) fn agent_credential_scan_prefix(agent_id: &AgentId) -> Vec<u8> {
     format!("{AGENT_CRED_PREFIX}{}:", agent_id.as_uuid()).into_bytes()
 }
@@ -1361,10 +1352,6 @@ pub(crate) fn encode_capability_jti(jti: &str) -> Vec<u8> {
 }
 
 const APPROVAL_WEBHOOK_OUTBOX_PREFIX: &str = "appreq:outbox:";
-
-pub(crate) fn encode_approval_webhook_outbox(request_id: &str) -> Vec<u8> {
-    format!("{APPROVAL_WEBHOOK_OUTBOX_PREFIX}{request_id}").into_bytes()
-}
 
 pub(crate) fn approval_webhook_outbox_scan_prefix() -> Vec<u8> {
     APPROVAL_WEBHOOK_OUTBOX_PREFIX.as_bytes().to_vec()

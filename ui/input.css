@@ -186,10 +186,12 @@
   }
 
   /* Borders — divider at various opacities */
-  .border-divider-faint {
+  .border-divider-faint,
+  .divide-divider-faint > :not([hidden]) ~ :not([hidden]) {
     border-color: color-mix(in srgb, var(--ht-divider) 4%, transparent);
   }
-  .border-divider-subtle {
+  .border-divider-subtle,
+  .divide-divider-subtle > :not([hidden]) ~ :not([hidden]) {
     border-color: color-mix(in srgb, var(--ht-divider) 6%, transparent);
   }
   .border-divider {

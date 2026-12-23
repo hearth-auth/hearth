@@ -4469,98 +4469,14 @@
         }
       },
       "post": {
-        "operationId": "IdentityAdminService_CreateAgent",
+        "summary": "Create an agent and its login",
+        "operationId": "createAgent",
         "tags": [
-          "IdentityAdminService"
+          "Agents"
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/v1CreateAgentRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/v1Agent"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "An unexpected error response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/rpcStatus"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/agents/{agent_id}/credentials": {
-      "get": {
-        "operationId": "IdentityAdminService_ListAgentCredentials",
-        "tags": [
-          "IdentityAdminService"
-        ],
-        "parameters": [
+        "security": [
           {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/v1AgentCredentialPage"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "An unexpected error response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/rpcStatus"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/agents/{agent_id}/credentials/keys": {
-      "post": {
-        "operationId": "IdentityAdminService_CreateAgentApiKey",
-        "tags": [
-          "IdentityAdminService"
-        ],
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
+            "bearerAuth": []
           }
         ],
         "requestBody": {
@@ -4568,79 +4484,61 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/IdentityAdminServiceCreateAgentApiKeyBody"
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/v1CreateAgentRequest"
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "display_name",
+                      "owner_type",
+                      "owner_id"
+                    ],
+                    "properties": {
+                      "scopes": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "What the agent may ask for on its own; an empty list means none. The realm or a protected resource must declare each scope."
+                      },
+                      "jwks": {
+                        "type": "object",
+                        "description": "Public keys for `private_key_jwt`. The login then has no client secret."
+                      }
+                    }
+                  }
+                ]
               }
             }
           }
         },
         "responses": {
-          "200": {
-            "description": "A successful response.",
+          "201": {
+            "description": "The agent with its login",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/v1CreateAgentApiKeyResponse"
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/v1Agent"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "login": {
+                          "$ref": "#/components/schemas/AgentLogin"
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
           },
-          "default": {
-            "description": "An unexpected error response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/rpcStatus"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/agents/{agent_id}/credentials/{credential_id}": {
-      "delete": {
-        "operationId": "IdentityAdminService_RevokeAgentCredential",
-        "tags": [
-          "IdentityAdminService"
-        ],
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "credential_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/v1Empty"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "An unexpected error response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/rpcStatus"
-                }
-              }
-            }
+          "400": {
+            "description": "A field is invalid, or a scope is not declared"
           }
         }
       }
@@ -4723,18 +4621,15 @@
         }
       },
       "patch": {
-        "operationId": "IdentityAdminService_UpdateAgent",
+        "summary": "Change an agent",
+        "description": "Leave out a field to keep it. `owner_type` and `owner_id` go together and give the agent a new owner. Every agent answer carries `not_served_reason` (`owner_disabled` or `owner_deleted`) while the owner of the agent keeps it from being served.",
+        "operationId": "updateAgent",
         "tags": [
-          "IdentityAdminService"
+          "Agents"
         ],
-        "parameters": [
+        "security": [
           {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
+            "bearerAuth": []
           }
         ],
         "requestBody": {
@@ -4742,31 +4637,197 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/v1UpdateAgentRequest"
+                "type": "object",
+                "properties": {
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "capabilities": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "max_delegation_depth": {
+                    "type": "integer"
+                  },
+                  "endpoint_url": {
+                    "type": "string"
+                  },
+                  "owner_type": {
+                    "type": "string",
+                    "enum": [
+                      "user",
+                      "organization"
+                    ]
+                  },
+                  "owner_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "A successful response.",
+            "description": "The changed agent"
+          },
+          "400": {
+            "description": "A field is not valid, or only one of the two owner fields is present"
+          },
+          "403": {
+            "description": "The new owner is not active"
+          },
+          "404": {
+            "description": "The agent or the new owner does not exist"
+          }
+        }
+      },
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "/v1/agents/{id}/login": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read an agent's login",
+        "description": "`POST /v1/agents` creates the login with the agent. Its body also takes `scopes` and `jwks`, and its answer carries `login`, with `client_secret` unless the body has `jwks`.",
+        "operationId": "getAgentLogin",
+        "tags": [
+          "Agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The client ID, the sign-in method and the listed scopes",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/v1Agent"
+                  "$ref": "#/components/schemas/AgentLogin"
                 }
               }
             }
           },
-          "default": {
-            "description": "An unexpected error response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/rpcStatus"
+          "404": {
+            "description": "The agent does not exist, or has no login"
+          }
+        }
+      },
+      "patch": {
+        "summary": "Change the scopes or the public keys of an agent's login",
+        "description": "`scopes` lists what the agent may ask for on its own; an empty list means none. `token_exchange_clients` lists the clients that may exchange a delegated token of this agent. `jwks` switches the login to `private_key_jwt` and ends its client secret.",
+        "operationId": "updateAgentLogin",
+        "tags": [
+          "Agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "scopes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "token_exchange_clients": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "jwks": {
+                    "type": "object"
+                  }
                 }
               }
             }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The changed login",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentLogin"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/{id}/login/secret": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Issue a new client secret for an agent",
+        "description": "Ends the previous secret at once. Creates the login of an agent that has none.",
+        "operationId": "issueAgentSecret",
+        "tags": [
+          "Agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The login with `client_secret`, which is shown only here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentLogin"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The agent is revoked, or its owner is not active"
           }
         }
       }
@@ -5257,15 +5318,6 @@
   },
   "components": {
     "schemas": {
-      "IdentityAdminServiceCreateAgentApiKeyBody": {
-        "type": "object",
-        "properties": {
-          "label": {
-            "type": "string"
-          }
-        },
-        "description": "Request to issue an API key for an agent."
-      },
       "RbacAdminServiceAddGroupMemberBody": {
         "type": "object",
         "properties": {
@@ -5426,56 +5478,6 @@
           }
         },
         "description": "An autonomous agent registered within a realm."
-      },
-      "v1AgentCredential": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "agent_id": {
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/v1AgentCredentialKind"
-          },
-          "label": {
-            "type": "string"
-          },
-          "created_at": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "revoked_at": {
-            "type": "integer",
-            "format": "int64"
-          }
-        },
-        "description": "A stored agent credential record (no secret material)."
-      },
-      "v1AgentCredentialKind": {
-        "type": "string",
-        "enum": [
-          "AGENT_CREDENTIAL_KIND_UNSPECIFIED",
-          "AGENT_CREDENTIAL_KIND_API_KEY",
-          "AGENT_CREDENTIAL_KIND_ED25519_PUBLIC_KEY",
-          "AGENT_CREDENTIAL_KIND_MTLS_CERT"
-        ],
-        "default": "AGENT_CREDENTIAL_KIND_UNSPECIFIED",
-        "description": "Discriminates the type of credential stored for an agent."
-      },
-      "v1AgentCredentialPage": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "$ref": "#/components/schemas/v1AgentCredential"
-            }
-          }
-        },
-        "description": "A cursor-based page of agent credentials."
       },
       "v1AgentPage": {
         "type": "object",
@@ -5806,19 +5808,6 @@
             "format": "int64"
           }
         }
-      },
-      "v1CreateAgentApiKeyResponse": {
-        "type": "object",
-        "properties": {
-          "credential": {
-            "$ref": "#/components/schemas/v1AgentCredential"
-          },
-          "key": {
-            "type": "string",
-            "description": "The plaintext API key. Show to the user once and discard."
-          }
-        },
-        "description": "Response from creating an agent API key.\nThe `key` field is the raw plaintext key \u2014 shown exactly once."
       },
       "v1CreateAgentRequest": {
         "type": "object",
@@ -7176,6 +7165,44 @@
           }
         },
         "description": "Vote RPC response.\nPayload is CBOR-encoded openraft::VoteResponse<u64>."
+      },
+      "AgentLogin": {
+        "type": "object",
+        "required": [
+          "client_id",
+          "authentication",
+          "scopes",
+          "token_exchange_clients"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "authentication": {
+            "type": "string",
+            "enum": [
+              "client_secret",
+              "private_key_jwt"
+            ]
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "token_exchange_clients": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "client_secret": {
+            "type": "string",
+            "description": "Only in the answer that creates the secret"
+          }
+        }
       },
       "AdminImportUsersRequest": {
         "type": "object",

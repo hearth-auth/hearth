@@ -85,4 +85,10 @@ pub trait ClientEngine: Send + Sync {
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
     ) -> Result<(), IdentityError>;
+
+    fn remove_client_for_import(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+    ) -> Result<(), IdentityError>;
 }
