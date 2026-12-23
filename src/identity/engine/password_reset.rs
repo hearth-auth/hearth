@@ -1,5 +1,5 @@
 use crate::audit::AuditAction;
-use crate::core::{RealmId, Timestamp, UserId};
+use crate::core::{LockUnpoisoned, RealmId, Timestamp, UserId};
 use crate::identity::credentials::CleartextPassword;
 use crate::identity::error::IdentityError;
 use crate::identity::magic_link::{
@@ -84,10 +84,7 @@ impl EmbeddedIdentityEngine {
         email: &str,
     ) -> Result<(), IdentityError> {
         let key = Self::password_reset_tracker_key(realm_id, email);
-        let trackers = self
-            .password_reset_rate_trackers
-            .lock()
-            .expect("password reset tracker lock");
+        let trackers = self.password_reset_rate_trackers.lock_unpoisoned();
         if let Some(tracker) = trackers.get(&key) {
             if tracker.failed_count >= Self::PASSWORD_RESET_MAX_REQUESTS {
                 let now = self.clock.now().as_micros();
@@ -104,10 +101,7 @@ impl EmbeddedIdentityEngine {
         let key = Self::password_reset_tracker_key(realm_id, email);
         let now = self.clock.now().as_micros();
         let new_count = {
-            let mut trackers = self
-                .password_reset_rate_trackers
-                .lock()
-                .expect("password reset tracker lock");
+            let mut trackers = self.password_reset_rate_trackers.lock_unpoisoned();
             let tracker = trackers.entry(key).or_insert(AttemptTracker {
                 failed_count: 0,
                 last_failure_micros: now,
@@ -367,7 +361,7 @@ impl EmbeddedIdentityEngine {
         let key = keys::encode_password_reset_token(&token_hash);
 
         let lock = self.token_redemption_lock(&token_hash);
-        let _guard = lock.lock().expect("token_redemption_lock poisoned");
+        let _guard = lock.hold();
 
         let bytes = self
             .storage

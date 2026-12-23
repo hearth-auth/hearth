@@ -74,7 +74,8 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   while the node knows no leader, and with `"cluster": "no_quorum"` while it
   leads but no quorum has acknowledged it for over 3 s. A node restarted on
   its own last vote resumes as a leader with no quorum, so it reports
-  `no_quorum` until a quorum is back. It answers `503` with
+  `no_quorum` until a quorum is back. `"cluster": "raft_stopped"` means that the
+  node's Raft core has stopped: restart the node. It answers `503` with
   `"cluster": "not_in_contact"` when the node is out of contact (see
   [Reads on a node out of contact](#reads-on-a-node-out-of-contact)): a follower
   whose leader died reports it within `cluster.read_lag_threshold_ms`, before its

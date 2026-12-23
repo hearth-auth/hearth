@@ -247,7 +247,7 @@ impl EmbeddedIdentityEngine {
         code_key: &[u8],
     ) -> Result<StoredAuthorizationCode, IdentityError> {
         let lock = self.code_exchange_lock(code_hash);
-        let _guard = lock.lock().expect("code_exchange_lock poisoned");
+        let _guard = lock.hold();
 
         let code_bytes = self
             .storage

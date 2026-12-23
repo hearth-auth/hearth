@@ -39,14 +39,19 @@ pub async fn run_audit_pruner(
     let mut interval = tokio::time::interval_at(start, schedule.interval);
     loop {
         interval.tick().await;
-        let (audit, identity, storage) = (
+        let (audit, identity, storage, clock) = (
             Arc::clone(&audit),
             Arc::clone(&identity),
             Arc::clone(&storage),
+            Arc::clone(&clock),
         );
-        let now = clock.now();
         let run = tokio::task::spawn_blocking(move || {
-            prune_all_realms(audit.as_ref(), identity.as_ref(), storage.as_ref(), now)
+            prune_all_realms(
+                audit.as_ref(),
+                identity.as_ref(),
+                storage.as_ref(),
+                clock.now(),
+            )
         });
         if let Err(e) = run.await {
             warn!(error = %e, "audit prune: run failed");

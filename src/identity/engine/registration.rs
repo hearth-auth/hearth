@@ -1,5 +1,5 @@
 use crate::audit::{Actor, AuditAction, AuditContext};
-use crate::core::{RealmId, UserId};
+use crate::core::{LockUnpoisoned, RealmId, UserId};
 use crate::identity::credentials;
 use crate::identity::error::IdentityError;
 use crate::identity::magic_link;
@@ -34,10 +34,7 @@ impl EmbeddedIdentityEngine {
 
         let email_key = Self::registration_email_tracker_key(realm_id, email);
         {
-            let trackers = self
-                .registration_email_rate_trackers
-                .lock()
-                .expect("registration email tracker lock");
+            let trackers = self.registration_email_rate_trackers.lock_unpoisoned();
             if let Some(tracker) = trackers.get(&email_key) {
                 if tracker.failed_count >= Self::REGISTRATION_EMAIL_MAX_REQUESTS
                     && now - tracker.last_failure_micros < Self::REGISTRATION_RATE_WINDOW_MICROS
@@ -49,10 +46,7 @@ impl EmbeddedIdentityEngine {
 
         if let Some(ip) = client_ip {
             let ip_key = crate::core::rate_limit_key_str(ip);
-            let trackers = self
-                .registration_ip_rate_trackers
-                .lock()
-                .expect("registration ip tracker lock");
+            let trackers = self.registration_ip_rate_trackers.lock_unpoisoned();
             if let Some(tracker) = trackers.get(&ip_key) {
                 if tracker.failed_count >= Self::REGISTRATION_IP_MAX_REQUESTS
                     && now - tracker.last_failure_micros < Self::REGISTRATION_RATE_WINDOW_MICROS
@@ -75,10 +69,7 @@ impl EmbeddedIdentityEngine {
 
         let email_key = Self::registration_email_tracker_key(realm_id, email);
         let new_count = {
-            let mut trackers = self
-                .registration_email_rate_trackers
-                .lock()
-                .expect("registration email tracker lock");
+            let mut trackers = self.registration_email_rate_trackers.lock_unpoisoned();
             let tracker = trackers.entry(email_key).or_insert(AttemptTracker {
                 failed_count: 0,
                 last_failure_micros: now,
@@ -104,10 +95,7 @@ impl EmbeddedIdentityEngine {
 
         if let Some(ip) = client_ip {
             let ip_key = crate::core::rate_limit_key_str(ip);
-            let mut trackers = self
-                .registration_ip_rate_trackers
-                .lock()
-                .expect("registration ip tracker lock");
+            let mut trackers = self.registration_ip_rate_trackers.lock_unpoisoned();
             let tracker = trackers.entry(ip_key).or_insert(AttemptTracker {
                 failed_count: 0,
                 last_failure_micros: now,

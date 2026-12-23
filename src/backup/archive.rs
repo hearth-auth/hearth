@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -177,9 +178,7 @@ impl ArchiveSource {
         match self {
             Self::Path(path) => Ok(Box::new(std::fs::File::open(path)?)),
             Self::Pinned(file) => {
-                let mut guard = file
-                    .lock()
-                    .map_err(|_| std::io::Error::other("archive reader lock poisoned"))?;
+                let mut guard = file.lock_unpoisoned();
                 guard.seek(SeekFrom::Start(0))?;
                 Ok(Box::new(PinnedRead(guard)))
             }
