@@ -17,3 +17,9 @@
 /// `EpochCell`: the hot path's epoch-reclaimed atomic `Arc` (task 26.5).
 #[path = "../../src/core/epoch_cell.rs"]
 pub mod epoch_cell;
+
+/// The lock helpers that `epoch_cell` calls. The file holds no `unsafe`, so it is
+/// included here and not listed with `#[path]`, which marks the files under test.
+pub mod locks {
+    include!("../../src/core/locks.rs");
+}

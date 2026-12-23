@@ -180,6 +180,7 @@ pub enum ForwardedWriteOutcomeLabel {
     Committed,
     NotAppliedLocally,
     NotLeader,
+    TooLate,
     Unreachable,
     Busy,
     Rejected,
@@ -187,10 +188,11 @@ pub enum ForwardedWriteOutcomeLabel {
 }
 
 impl ForwardedWriteOutcomeLabel {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Committed,
         Self::NotAppliedLocally,
         Self::NotLeader,
+        Self::TooLate,
         Self::Unreachable,
         Self::Busy,
         Self::Rejected,
@@ -203,6 +205,7 @@ impl ForwardedWriteOutcomeLabel {
             Self::Committed => "committed",
             Self::NotAppliedLocally => "not_applied_locally",
             Self::NotLeader => "not_leader",
+            Self::TooLate => "too_late",
             Self::Unreachable => "unreachable",
             Self::Busy => "busy",
             Self::Rejected => "rejected",

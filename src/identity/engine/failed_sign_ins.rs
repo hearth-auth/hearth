@@ -1,4 +1,5 @@
-use std::sync::{Mutex, PoisonError};
+use crate::core::LockUnpoisoned;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
@@ -33,7 +34,7 @@ impl FailedSignInBudget {
 
     fn admit(&self, realm_id: &RealmId, now: i64) -> Option<u64> {
         let window_micros = i64::try_from(WINDOW.as_micros()).unwrap_or(i64::MAX);
-        let mut realms = self.realms.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut realms = self.realms.lock_unpoisoned();
         let (admitted, exhausted) =
             realms.upsert(realm_id.clone(), now, Window::default, |window| {
                 if now >= window.ends_at || window.ends_at - now > window_micros {
