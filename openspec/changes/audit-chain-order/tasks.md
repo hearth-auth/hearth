@@ -8,3 +8,4 @@
 
 - [x] 2.1 Remove events from the beginning of the sequence only, by age and by count
 - [x] 2.2 Name the two limits in `docs/guides/auditing.md`
+- [x] 2.3 A retention that reaches back before 1970 removes nothing, a retention of more than 36,500 days is refused, and one failing realm does not stop the others

@@ -178,7 +178,7 @@ realms:
 |---|---|
 | `90` | Default — keep events for 90 days |
 | `0` | Unlimited — never automatically prune |
-| `N` | Keep events for N days; prune older on next scheduled run |
+| `N` | Keep events for N days, at most `36500`; prune older on next scheduled run |
 
 ### Scheduled vs. manual pruning
 

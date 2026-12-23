@@ -1423,6 +1423,7 @@ fn a_time_before_1970_sorts_before_every_event() {
         ..AuditQuery::for_realm(realm_id.clone())
     };
     assert_eq!(engine.query(&until).expect("query").len(), 0);
+    clock.advance(-20_000_000);
     assert_eq!(engine.prune_before(&realm_id, long_ago).expect("prune"), 0);
     assert!(engine
         .verify_integrity(&realm_id, None, None)
