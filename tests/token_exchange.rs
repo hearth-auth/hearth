@@ -129,6 +129,7 @@ fn make_subject_token(
             user_id,
             session.id(),
             &TokenIssuanceContext {
+                amr: Vec::new(),
                 client_id: None,
                 granted_scopes,
                 oid: None,

@@ -125,7 +125,7 @@ async fn failed_dpop_binding_does_not_consume_the_proof_jti() {
 
     let resp = reqwest::Client::new()
         .post(format!("{base}/v1/tools/invoke"))
-        .header("Authorization", format!("Bearer {bound_token}"))
+        .header("Authorization", format!("DPoP {bound_token}"))
         .header("DPoP", proof)
         .header("X-Realm-ID", realm.as_uuid().to_string())
         .json(&serde_json::json!({"tool": "read_file", "action": "invoke"}))

@@ -184,11 +184,18 @@ async fn a_setting_of_the_administrator_is_refused_not_ignored() {
         json!({"consent_spans_orgs": true}),
         json!({"mfa_required": false}),
         json!({"cors_origins": ["https://app.example.com"]}),
+        json!({"trust_level": null}),
     ] {
         for (status, body) in f.register_at_both(setting.clone()).await {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{setting}: {body}");
             assert_eq!(
                 body["error"], "invalid_client_metadata",
+                "{setting}: {body}"
+            );
+            let name = setting.as_object().and_then(|s| s.keys().next());
+            assert_eq!(
+                body["error_description"].as_str().map(str::to_string),
+                name.map(|name| format!("{name} is set by an administrator")),
                 "{setting}: {body}"
             );
         }

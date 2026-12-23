@@ -95,11 +95,10 @@ pub(crate) fn proto_authorize_to_domain(
     };
 
     Ok(domain::AuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
-        client_id: ClientId::new(
-            uuid::Uuid::parse_str(&r.client_id)
-                .map_err(|_| "invalid client_id UUID".to_string())?,
-        ),
+        client_id: crate::identity::client_metadata::parse_client_id(&r.client_id)
+            .ok_or_else(|| "invalid client_id".to_string())?,
         redirect_uri: r.redirect_uri,
         scope: r.scope,
         state: r.state,
@@ -132,10 +131,8 @@ pub(crate) fn proto_token_exchange_to_domain(
     r: &pb::TokenExchangeRequest,
 ) -> Result<domain::TokenExchangeRequest, String> {
     Ok(domain::TokenExchangeRequest {
-        client_id: ClientId::new(
-            uuid::Uuid::parse_str(&r.client_id)
-                .map_err(|_| "invalid client_id UUID".to_string())?,
-        ),
+        client_id: crate::identity::client_metadata::parse_client_id(&r.client_id)
+            .ok_or_else(|| "invalid client_id".to_string())?,
         code: r.code.clone(),
         redirect_uri: r.redirect_uri.clone(),
         code_verifier: r.code_verifier.clone(),
@@ -144,18 +141,6 @@ pub(crate) fn proto_token_exchange_to_domain(
         client_assertion: None,
         resource: None,
     })
-}
-
-impl From<&domain::OidcTokenResponse> for pb::OidcTokenResponse {
-    fn from(r: &domain::OidcTokenResponse) -> Self {
-        Self {
-            access_token: r.access_token().to_string(),
-            id_token: r.id_token().to_string(),
-            token_type: r.token_type().to_string(),
-            expires_in: r.expires_in(),
-            refresh_token: r.refresh_token().to_string(),
-        }
-    }
 }
 
 pub(crate) fn proto_client_creds_to_domain(
@@ -179,17 +164,6 @@ pub(crate) fn proto_client_creds_to_domain(
     })
 }
 
-impl From<&domain::ClientCredentialsResponse> for pb::ClientCredentialsResponse {
-    fn from(r: &domain::ClientCredentialsResponse) -> Self {
-        Self {
-            access_token: r.access_token().to_string(),
-            token_type: r.token_type().to_string(),
-            expires_in: r.expires_in(),
-            scope: r.scope().map(String::from),
-        }
-    }
-}
-
 impl From<&domain::DeviceAuthorizationResponse> for pb::DeviceAuthorizationResponse {
     fn from(r: &domain::DeviceAuthorizationResponse) -> Self {
         Self {
@@ -198,17 +172,6 @@ impl From<&domain::DeviceAuthorizationResponse> for pb::DeviceAuthorizationRespo
             verification_uri: r.verification_uri.clone(),
             expires_in: r.expires_in,
             interval: r.interval,
-        }
-    }
-}
-
-impl From<&domain::UserInfoResponse> for pb::UserInfoResponse {
-    fn from(r: &domain::UserInfoResponse) -> Self {
-        Self {
-            sub: r.sub.clone(),
-            email: r.email.clone(),
-            email_verified: r.email_verified,
-            name: r.name.clone(),
         }
     }
 }
@@ -292,22 +255,5 @@ mod tests {
             domain::ClientTrustLevel::ThirdParty,
             "proto conversion must default to ThirdParty so consent is required"
         );
-    }
-
-    #[test]
-    fn token_response_conversion() {
-        let resp = domain::OidcTokenResponse::new(
-            "access".to_string(),
-            "id".to_string(),
-            "Bearer".to_string(),
-            900,
-            "refresh".to_string(),
-        );
-        let proto = pb::OidcTokenResponse::from(&resp);
-        assert_eq!(proto.access_token, "access");
-        assert_eq!(proto.id_token, "id");
-        assert_eq!(proto.token_type, "Bearer");
-        assert_eq!(proto.expires_in, 900);
-        assert_eq!(proto.refresh_token, "refresh");
     }
 }

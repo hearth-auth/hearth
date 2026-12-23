@@ -270,6 +270,7 @@ impl EmbeddedIdentityEngine {
         if !self.write_if(realm_id, &conditions, &rows, &[])? {
             return Ok(false);
         }
+        self.clear_attempts(realm_id, user_id);
 
         self.record_audit(
             realm_id,

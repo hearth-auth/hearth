@@ -15,6 +15,12 @@ pub trait OidcEndpointEngine: Send + Sync {
 
     fn oidc_discovery(&self) -> OidcDiscoveryDocument;
 
+    fn id_token_subject(
+        &self,
+        realm_id: &RealmId,
+        id_token: &str,
+    ) -> Result<crate::core::UserId, IdentityError>;
+
     fn initiate_logout(
         &self,
         realm_id: &RealmId,

@@ -112,6 +112,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         client_id: &ClientId,
+        dpop_jkt: Option<&str>,
     ) -> Result<(), IdentityError> {
         const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
         let client = self
@@ -134,6 +135,7 @@ impl EmbeddedIdentityEngine {
                 oauth_error: "unauthorized_client",
             });
         }
+        Self::require_dpop_for_bound_client(Some(&client), dpop_jkt)?;
         self.admit_agent_login(realm_id, &client)
     }
 
