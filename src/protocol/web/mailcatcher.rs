@@ -47,22 +47,8 @@ struct MailDetailTemplate {
     email: EmailDetailView,
 }
 
-fn extract_cookie(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| {
-            s.split(';').find_map(|part| {
-                let part = part.trim();
-                let (k, v) = part.split_once('=')?;
-                (k.trim() == name).then(|| v.trim().to_string())
-            })
-        })
-}
-
 fn is_authenticated(state: &MailcatcherState, headers: &axum::http::HeaderMap) -> bool {
-    extract_cookie(headers, COOKIE_NAME)
-        .as_deref()
+    super::auth::cookie_value_from_headers(headers, COOKIE_NAME)
         .is_some_and(|v| state.verify_cookie(v))
 }
 

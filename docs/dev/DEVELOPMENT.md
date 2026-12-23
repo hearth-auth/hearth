@@ -185,7 +185,7 @@ Releases are automatic. Do not tag by hand.
   `workflow_dispatch`. Merge a PR with a user token (that push starts main CI), let CI pass, then
   re-run the release.
 - The `v*` tag triggers `release.yml` (signed binaries, SBOM, provenance), `docker.yml` and
-  `helm.yml`. The SDK tags (`sdk-ts-v*`, `sdks/go/v*`, `sdk-python-v*`, `sdk-php-v*`) trigger
+  `helm.yml`. The SDK tags (`sdk-ts-v*`, `sdks/go/v*`, `sdk-python-v*`) trigger
   their publish workflows.
 - When the GitHub Release is published, the `Open the release PR` job of `release.yml` runs
   `scripts/release-pr.sh`. It opens the PR `chore(release): vX.Y.Z` from the branch
@@ -193,6 +193,9 @@ Releases are automatic. Do not tag by hand.
   entries of that release under `## [X.Y.Z] — date`, pins the README install docs, and sets the
   `Cargo.toml`, `Cargo.lock` and `Chart.yaml` versions. Its title cuts no release. A later release
   replaces an unmerged release PR.
+- If a build job of `release.yml` fails or gets no machine (macOS machines are scarce), the tag has
+  published packages but no downloads and no release PR. When the run has ended, restart its failed
+  jobs: `gh run rerun <run id> --failed`.
 - `release/next` starts from the current `main`. Only the entries that were under
   `## [Unreleased]` at the tag move (`scripts/changelog_cut.py`); an entry merged after the tag
   stays there. On each later `CHANGELOG.md` change on `main`, `release-pr-refresh.yml` runs

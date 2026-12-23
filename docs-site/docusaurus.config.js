@@ -178,7 +178,6 @@ const config = {
               { label: 'TypeScript', to: 'docs/sdks/typescript' },
               { label: 'Go', to: 'docs/sdks/go' },
               { label: 'Python', to: 'docs/sdks/python' },
-              { label: 'PHP', to: 'docs/sdks/php' },
             ],
           },
           {
@@ -197,7 +196,7 @@ const config = {
         // Use nightOwl for both modes — dark-only site, both slots needed by Docusaurus.
         theme: prismThemes.nightOwl,
         darkTheme: prismThemes.nightOwl,
-        additionalLanguages: ['rust', 'php', 'markup-templating', 'bash', 'toml', 'yaml', 'json', 'protobuf'],
+        additionalLanguages: ['rust', 'bash', 'toml', 'yaml', 'json', 'protobuf'],
       },
     }),
 };

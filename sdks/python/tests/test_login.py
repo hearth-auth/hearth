@@ -8,6 +8,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+import respx
 
 from hearth import HearthClient, LoginBeginResult
 from hearth.errors import ConfigurationError
@@ -106,9 +107,25 @@ class TestCompleteLogin:
         )
         assert result.access_token == "eyJ.access.token"
 
+    @respx.mock
+    def test_a_public_client_signs_in_without_a_secret(self):
+        client = make_client(client_secret=None)
+        route = respx.post(url__regex=r".*/token$").respond(
+            json={"access_token": "a", "token_type": "Bearer", "expires_in": 900}
+        )
+        client.complete_login("code", "verifier", "https://app.example.com/callback")
+        client.refresh_tokens("refresh", "test-client")
+        for call in route.calls:
+            assert b"client_id=test-client" in call.request.content
+            assert b"client_secret" not in call.request.content
+
     def test_raises_configuration_error_when_no_client_credentials(self):
         client = make_client(client_id=None, client_secret=None)
         with pytest.raises(ConfigurationError):
             client.complete_login(
                 "code", "verifier", "https://app.example.com/callback"
             )
+
+    def test_an_empty_verifier_is_refused(self):
+        with pytest.raises(ConfigurationError, match="code_verifier"):
+            make_client().complete_login("code", "", "https://app.example.com/callback")

@@ -112,7 +112,7 @@ All transports live in `src/identity/email/`.
 |-----|--------|----------|
 | TypeScript `@hearth-auth/sdk` (browser, Node.js server, Next.js) | ✅ Shipped | `sdks/typescript/` |
 | Go | ✅ Shipped | `sdks/go/` |
-| PHP | ✅ Shipped | `sdks/php/` |
+| PHP | ❌ Not supported | The source in `sdks/php/` gets no releases |
 | Python | ✅ Shipped | `sdks/python/` |
 | Node.js (`@hearth-auth/node`) | ❌ Removed in 3.0.0 | Merged into `@hearth-auth/sdk` (OpenSpec `scope-trim-trusted-core`) |
 | Kotlin, Rust | ❌ Removed in 3.0.0 | No longer supported (OpenSpec `scope-trim-trusted-core`) |

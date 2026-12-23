@@ -68,12 +68,13 @@ func (c *Client) StartWebAuthnAuthentication(
 // FinishWebAuthnAuthentication completes a WebAuthn passkey authentication ceremony.
 //
 // Send the assertion response from navigator.credentials.get() in req.
-// Returns a full TokenResponse (access + refresh tokens) on success.
+// The answer names the user. It carries no token and starts no session: for a
+// login that ends with tokens, send the user through BeginLogin.
 func (c *Client) FinishWebAuthnAuthentication(
 	ctx context.Context,
 	req WebAuthnAuthenticationCompleteRequest,
-) (*TokenResponse, error) {
-	var result TokenResponse
+) (*WebAuthnAuthenticationCompleteResponse, error) {
+	var result WebAuthnAuthenticationCompleteResponse
 	if err := c.postJSON(ctx, "/webauthn/auth/complete", "", req, &result); err != nil {
 		return nil, err
 	}

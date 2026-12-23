@@ -448,6 +448,7 @@ Older binaries cannot read WAL files written by newer binaries. To roll back:
      --input /backups/pre-upgrade-<timestamp>.hearth-backup \
      --config /etc/hearth/hearth.yaml \
      --data-dir /var/lib/hearth/data
+   chown -R hearth:hearth /var/lib/hearth/data   # the user that runs the service
    ```
 
 4. **Reinstall the previous binary.**
@@ -510,7 +511,10 @@ The check alone cannot tell a split from tampering. So for each realm:
    file outside the server ([Exporting events](./auditing.md#exporting-events)).
 2. Run the check again after the upgrade.
    - It was `true` and is now `false`: this upgrade did not cause it. Treat it as possible tampering.
-   - It was `false` before: compare the events with an earlier export, or with what your log system
+   - It was `false` and is now `true`: the server's clock may have been changed, which older versions
+     reported as a broken chain. The answer does not prove that this was the only reason, so compare
+     the events with an earlier export once.
+   - It was `false` before and still is: compare the events with an earlier export, or with what your log system
      received. A split leaves every event as it was. A missing or changed event that your retention
      settings do not explain is a sign of tampering.
 3. For a realm that stays `false`, keep regular exports outside the server and compare them, because
@@ -696,6 +700,7 @@ cluster must share one value anyway: run the restore and the new cluster with th
      --input system-realm.hearth-backup \
      --config /etc/hearth/hearth.yaml \
      --data-dir /var/lib/hearth/data-new
+   chown -R hearth:hearth /var/lib/hearth/data-new   # the user that runs the service
    test ! -e /var/lib/hearth/data-new/raft.db && echo "no raft.db: OK"
    ```
 

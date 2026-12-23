@@ -223,7 +223,7 @@ The link opens the realm's reset page, `/ui/realms/{realm}/reset-password`, unde
 | `502` | The email transport refused the message |
 | `503` | No email transport is configured |
 
-SDKs: `sendPasswordEmail` (TypeScript, PHP), `SendPasswordEmail` (Go), `send_password_email` (Python). The console's **Send reset email** and bulk **Send invite** actions send the same emails.
+SDKs: `sendPasswordEmail` (TypeScript), `SendPasswordEmail` (Go), `send_password_email` (Python). The console's **Send reset email** and bulk **Send invite** actions send the same emails.
 
 ---
 

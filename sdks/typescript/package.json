@@ -33,6 +33,9 @@
   "files": [
     "dist"
   ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "tsc",
     "test": "vitest run",
@@ -46,7 +49,7 @@
     "openapi-fetch": "^0.17.0"
   },
   "peerDependencies": {
-    "next": ">=14.0.0",
+    "next": ">=14.2.25 <15 || >=15.2.3",
     "react": ">=17.0.0 <20.0.0"
   },
   "peerDependenciesMeta": {

@@ -2,15 +2,11 @@
 package middleware
 
 import (
-	"context"
-	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 
 	"github.com/gin-gonic/gin"
-	"github.com/lestrrat-go/jwx/v2/jwk"
-	"github.com/lestrrat-go/jwx/v2/jwt"
+	"github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 )
 
 // KeyRawToken is the gin.Context key under which the raw Bearer token string
@@ -22,59 +18,20 @@ import (
 // validation on the admin side.
 const KeyRawToken = "raw_token"
 
-// JWKSValidator validates JWTs against a cached JWKS key set.
+// Auth returns a Gin middleware that validates the Authorization: Bearer token.
+// On success the raw token string is stored under KeyRawToken.
 //
-// Why JWKS instead of a shared secret? Hearth signs tokens with Ed25519
-// (asymmetric). The backend only needs the public key — it can verify signatures
-// without ever seeing the private key. JWKS is the standard way to publish those
-// public keys; fetching them from Hearth at startup means there is no out-of-band
-// key distribution step.
+// The SDK checks signature, issuer, audience and expiry locally. It caches the
+// realm's signing keys, fetches them again when a token names a new key (key
+// rotation), and limits how often it does so: junk tokens must not turn into
+// requests to Hearth.
 //
-// The key set is refreshed automatically on a key-miss (handles key rotation).
-type JWKSValidator struct {
-	// mu guards keySet during concurrent reads and during rotation replacement.
-	// Reads hold a read-lock so they don't block each other; rotation holds a
-	// write-lock only for the brief pointer swap.
-	mu      sync.RWMutex
-	keySet  jwk.Set
-	jwksURL string
-
-	// revoker, when set, adds revocation-aware validation after the local
-	// signature+expiry check. nil leaves the validator signature-only (the
-	// insufficient behavior HEA-2094 fixes — kept as an explicit opt-out so the
-	// contrast is visible in the demo).
-	revoker *RevocationChecker
-}
-
-// NewJWKSValidator fetches the JWKS from jwksURL and returns a ready validator.
-//
-// Fetching eagerly at startup ensures the server fails fast if Hearth is
-// unreachable, rather than accepting requests and returning 401 on every one.
-// Call this once at startup — subsequent key rotations are handled automatically.
-func NewJWKSValidator(ctx context.Context, jwksURL string) (*JWKSValidator, error) {
-	set, err := jwk.Fetch(ctx, jwksURL)
-	if err != nil {
-		return nil, fmt.Errorf("fetch JWKS from %s: %w", jwksURL, err)
-	}
-	return &JWKSValidator{keySet: set, jwksURL: jwksURL}, nil
-}
-
-// WithRevocationCheck enables revocation-aware validation: after the local
-// signature+expiry check passes, Auth() additionally confirms the token is
-// still active at Hearth via introspection (see RevocationChecker). Returns the
-// receiver for chaining. Passing nil leaves the validator signature-only.
-//
-// Signature validation alone cannot detect revocation — a logged-out or killed
-// session still carries a cryptographically valid token until it expires — so a
-// resource server that cares about revocation MUST layer this check on top.
-func (v *JWKSValidator) WithRevocationCheck(r *RevocationChecker) *JWKSValidator {
-	v.revoker = r
-	return v
-}
-
-// Auth returns a Gin middleware that validates the Authorization: Bearer token
-// against the JWKS. On success the raw token string is stored under KeyRawToken.
-func (v *JWKSValidator) Auth() gin.HandlerFunc {
+// A signature cannot express revocation: a session logged out or killed at
+// Hearth still carries a validly signed token until it expires. So revoker then
+// confirms the token is still active at Hearth (RFC 7662 introspection,
+// short-TTL cached). A resource server that cares about revocation MUST layer
+// this check on top. It fails closed: an introspection outage answers 503.
+func Auth(client *hearth.Client, revoker *RevocationChecker) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		raw, ok := extractBearer(c)
 		if !ok {
@@ -84,59 +41,32 @@ func (v *JWKSValidator) Auth() gin.HandlerFunc {
 			return
 		}
 
-		// Try the cached key set first (fast path, no I/O).
-		// On failure, re-fetch once from Hearth to handle key rotation — Hearth
-		// rotates its Ed25519 signing key periodically. Without this re-fetch, a
-		// deployment that rotates the key would force a backend restart to pick up
-		// the new JWKS. One re-fetch per rotation event is an acceptable trade-off
-		// vs. fetching on every request (which would add latency and DOS surface).
-		_, err := v.parse(raw)
-		if err != nil {
-			if refreshed, fetchErr := jwk.Fetch(c.Request.Context(), v.jwksURL); fetchErr == nil {
-				v.mu.Lock()
-				v.keySet = refreshed
-				v.mu.Unlock()
-				_, err = v.parse(raw)
+		if _, err := client.AuthenticateToken(c.Request.Context(), raw); err != nil {
+			// 401 for a bad token, 503 when the signing keys cannot be fetched.
+			// Do not echo the error: it can leak the expected token structure.
+			status, challenge := hearth.RefusalResponse(err)
+			if status == http.StatusUnauthorized {
+				c.Header("WWW-Authenticate", challenge)
 			}
-		}
-		if err != nil {
-			// Return a generic 401 — do not echo the parse error to the client,
-			// as error details can leak information about expected token structure.
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid token"})
+			c.AbortWithStatusJSON(status, gin.H{"error": "token not accepted"})
 			return
 		}
 
-		// Signature + expiry are valid, but a JWT cannot express revocation: a
-		// session logged out or killed at Hearth after this token was minted
-		// still carries a valid signature until it expires. When a revocation
-		// checker is configured, confirm the token is still active at Hearth
-		// (RFC 7662 introspection, short-TTL cached). Fail closed: an
-		// introspection outage rejects the request (503) rather than silently
-		// falling back to signature-only acceptance.
-		if v.revoker != nil {
-			active, rerr := v.revoker.IsActive(c.Request.Context(), raw)
-			if rerr != nil {
-				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
-					"error": "token validation temporarily unavailable",
-				})
-				return
-			}
-			if !active {
-				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "token revoked"})
-				return
-			}
+		active, err := revoker.IsActive(c.Request.Context(), raw)
+		if err != nil {
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+				"error": "token validation temporarily unavailable",
+			})
+			return
+		}
+		if !active {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "token revoked"})
+			return
 		}
 
 		c.Set(KeyRawToken, raw)
 		c.Next()
 	}
-}
-
-func (v *JWKSValidator) parse(raw string) (jwt.Token, error) {
-	v.mu.RLock()
-	ks := v.keySet
-	v.mu.RUnlock()
-	return jwt.Parse([]byte(raw), jwt.WithKeySet(ks))
 }
 
 func extractBearer(c *gin.Context) (string, bool) {
