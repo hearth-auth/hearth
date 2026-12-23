@@ -16,7 +16,7 @@ use crate::identity::types::{
 use super::EmbeddedIdentityEngine;
 
 impl EmbeddedIdentityEngine {
-    fn find_consent(
+    pub(super) fn find_consent(
         &self,
         realm_id: &RealmId,
         client: &OAuthClient,

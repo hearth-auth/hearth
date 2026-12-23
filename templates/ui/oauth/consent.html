@@ -53,6 +53,9 @@
               {% if s.already_granted %}
               <span class="ml-2 text-[11px] font-medium uppercase tracking-wider text-ht-content-muted">Previously granted</span>
               {% endif %}
+              {% for tool in s.tools %}
+              <span class="mt-1 block text-xs text-ht-content-muted">{{ tool }}</span>
+              {% endfor %}
             </label>
           </li>
           {% endfor %}

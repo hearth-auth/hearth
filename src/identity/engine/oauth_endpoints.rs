@@ -16,7 +16,7 @@ use crate::identity::tokens::{
 use crate::identity::validation;
 use crate::rbac::error::RbacError;
 use crate::rbac::tool_permissions::{
-    evaluate_tool_access, permissions_of_both, ToolAccessDecision,
+    allows, evaluate_tool_access, permissions_of_both, ToolAccessDecision,
 };
 
 use super::scope_grant::parse_org_claim;
@@ -457,11 +457,11 @@ impl EmbeddedIdentityEngine {
         else {
             return DENY;
         };
+        let Ok(groups) = self.tool_groups(realm_id) else {
+            return DENY;
+        };
         DecidePermissionResponse {
-            allowed: authority
-                .permissions
-                .iter()
-                .any(|p| p.as_str() == permission.as_str()),
+            allowed: allows(&authority.permissions, permission.as_str(), &groups),
         }
     }
 
@@ -845,6 +845,11 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
         else {
             return Ok(LiveTokenAuthority::default());
         };
+        if let Some(app) = &issued_to {
+            if !self.keep_what_was_agreed(realm_id, claims, &user, app, org_id, &mut resolved)? {
+                return Ok(LiveTokenAuthority::default());
+            }
+        }
         let sentinel = OAuthClient::new(
             ClientId::generate(),
             "session".to_string(),

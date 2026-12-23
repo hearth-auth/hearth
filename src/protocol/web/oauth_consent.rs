@@ -19,6 +19,9 @@ use crate::identity::{
     canonicalize_scopes, IdentityError, MfaProof, PendingAuthorizationRequest, ResponseMode,
     SignInMethod,
 };
+use crate::rbac::tool_permissions::{
+    parse_tool_permission, parse_toolgroup_permission, ToolPermissionKind,
+};
 
 use super::auth::{CookieSecret, UiSession};
 use super::authorize_gate::{
@@ -74,6 +77,7 @@ pub struct AuthorizeQuery {
 struct ConsentScopeRow {
     name: String,
     already_granted: bool,
+    tools: Vec<String>,
 }
 
 #[derive(Template)]
@@ -666,16 +670,27 @@ pub async fn consent_page(
         .ok()
         .flatten();
 
-    let scopes: Vec<ConsentScopeRow> = pending
+    let rows: Result<Vec<ConsentScopeRow>, _> = pending
         .requested_scopes
         .iter()
-        .map(|s| ConsentScopeRow {
-            name: s.clone(),
-            already_granted: existing
-                .as_ref()
-                .is_some_and(|r| r.granted_scopes.iter().any(|g| g == s)),
+        .map(|s| {
+            let named = state.rbac.scope_definitions(
+                &session.realm_id,
+                std::slice::from_ref(s),
+                key.resource.as_ref(),
+            )?;
+            Ok::<_, crate::rbac::RbacError>(ConsentScopeRow {
+                name: s.clone(),
+                already_granted: existing
+                    .as_ref()
+                    .is_some_and(|r| r.granted_scopes.iter().any(|g| g == s)),
+                tools: named.iter().filter_map(|p| tool_label(p)).collect(),
+            })
         })
         .collect();
+    let Ok(scopes) = rows else {
+        return handlers_common::server_error();
+    };
 
     let admin = super::handlers::is_admin(state.as_ref(), &session);
     let tmpl = ConsentTemplate {
@@ -703,6 +718,25 @@ pub async fn consent_page(
         axum::http::HeaderValue::from_static("frame-ancestors 'none'"),
     );
     resp
+}
+
+fn tool_label(permission: &str) -> Option<String> {
+    let (label, kind) = if let Some((tool, kind)) = parse_tool_permission(permission) {
+        (format!("Use the tool {tool}"), kind)
+    } else {
+        let (group, kind) = parse_toolgroup_permission(permission)?;
+        (
+            format!("Use every tool in the group {group}, also tools added later"),
+            kind,
+        )
+    };
+    match kind {
+        ToolPermissionKind::Invoke => Some(label),
+        ToolPermissionKind::InvokeWithApproval => {
+            Some(format!("{label}, each time after an approval"))
+        }
+        ToolPermissionKind::Deny => None,
+    }
 }
 
 struct ConsentSubmitForm {
@@ -1268,6 +1302,25 @@ fn audit_consent_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_group_is_shown_as_a_group() {
+        for (permission, shown) in [
+            ("tool.read_mail.invoke", Some("Use the tool read_mail")),
+            (
+                "tool.pay.invoke_with_approval",
+                Some("Use the tool pay, each time after an approval"),
+            ),
+            (
+                "toolgroup.mail.invoke",
+                Some("Use every tool in the group mail, also tools added later"),
+            ),
+            ("toolgroup.mail.deny", None),
+            ("docs.view", None),
+        ] {
+            assert_eq!(tool_label(permission).as_deref(), shown);
+        }
+    }
 
     #[test]
     fn ticket_cookie_detects_user_substitution() {
