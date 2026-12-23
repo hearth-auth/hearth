@@ -104,7 +104,16 @@ Work through this list for every upgrade, including patch releases.
 
   This build writes store format 7. It also reads store format 6, which releases 4.12.0 to
   4.18 wrote: the first start brings the data directory to format 7 and changes no record. An
-  older build refuses the directory after that, so take the backup above first. At startup
+  older build refuses the directory after that. **Take the backup above first: the only way back
+  is to restore it with the old build.** If the first start is interrupted, start again.
+
+  From then on Hearth notices a store file that is missing or was replaced
+  ([Missing or replaced store file](./disaster-recovery.md#missing-or-replaced-store-file)).
+  The first start itself cannot: format 6 keeps no list of its files. It takes the `*.sst` files
+  that are there as the complete store and logs their numbers. It stops at a file that it cannot
+  read and warns when `hearth.wal` is missing, but it does not notice an SST that was lost before
+  the upgrade, or an old one that was copied back. If the directory was ever copied or repaired
+  by hand, check the users and roles after the upgrade. At startup
   Hearth compares `FORMAT` with the versions it reads and refuses a data directory with a
   different version, before it reads a record:
 

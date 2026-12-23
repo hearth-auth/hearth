@@ -275,9 +275,23 @@ pub(super) fn manifest(
     fs: &Arc<dyn Fs>,
 ) -> Result<Manifest, StorageError> {
     if store_format == StoreFormat::Previous {
-        Manifest::write(data_dir, &**fs, &listing_of_format_6(data_dir, &**fs)?)?;
+        let listing = listing_of_format_6(data_dir, &**fs)?;
+        if listing.wal.is_none() && !listing.ssts.is_empty() {
+            tracing::warn!(
+                data_dir = %data_dir.display(),
+                "hearth.wal is missing or has no complete header: the writes since the last \
+                 flush are lost if it held any"
+            );
+        }
+        Manifest::write(data_dir, &**fs, &listing)?;
         format::write_format(data_dir, &**fs)?;
-        tracing::info!("data directory brought to the current store format");
+        tracing::warn!(
+            data_dir = %data_dir.display(),
+            ssts = ?listing.ssts.iter().map(|s| s.number).collect::<Vec<_>>(),
+            "data directory brought to the current store format with the SSTs it holds now; \
+             the old format keeps no list of files, so a file that was already missing or \
+             left over cannot be noticed"
+        );
     }
     Manifest::load(data_dir, Arc::clone(fs))
 }

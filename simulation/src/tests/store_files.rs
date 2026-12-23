@@ -314,6 +314,79 @@ fn assert_rows(engine: &EmbeddedStorageEngine, realm: &RealmId, done: &Workload,
     }
 }
 
+fn copy_of_the_format_6_store() -> tempfile::TempDir {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/store-format-6-many-files");
+    let dir = tempfile::tempdir().expect("tempdir");
+    for entry in std::fs::read_dir(source).expect("read fixture") {
+        let entry = entry.expect("entry");
+        std::fs::copy(entry.path(), dir.path().join(entry.file_name())).expect("copy");
+    }
+    dir
+}
+
+fn rows_of_the_format_6_store(engine: &EmbeddedStorageEngine) -> Vec<(Vec<u8>, Vec<u8>)> {
+    engine
+        .scan(&RealmId::new(uuid::Uuid::from_u128(7)), b"k", b"l")
+        .expect("scan")
+        .into_iter()
+        .map(|row| (row.key, row.value))
+        .collect()
+}
+
+#[test]
+fn a_kill_at_any_change_during_the_upgrade_leaves_a_store_that_starts() {
+    let intact = copy_of_the_format_6_store();
+    let expected = rows_of_the_format_6_store(&open(intact.path()));
+    assert!(!expected.is_empty());
+
+    let mut states = std::collections::BTreeSet::new();
+    for at in 0.. {
+        let dir = copy_of_the_format_6_store();
+        let fs = FaultFs::new();
+        let faults = fs.config.clone();
+        faults.kill_after_ops(at);
+        drop(EmbeddedStorageEngine::open_with_fs(
+            config(dir.path()),
+            Arc::new(fs),
+        ));
+        if !faults.killed() {
+            break;
+        }
+        states.insert((
+            dir.path().join("MANIFEST").exists(),
+            std::fs::read_to_string(dir.path().join("FORMAT")).expect("read FORMAT"),
+        ));
+        for start in 1..=2 {
+            assert_eq!(
+                rows_of_the_format_6_store(&open(dir.path())),
+                expected,
+                "kill at change {at}, start {start}"
+            );
+        }
+    }
+    let format = |n| format!("hearth-store-format {n}\n");
+    for state in [(false, format(6)), (true, format(6)), (true, format(7))] {
+        assert!(
+            states.contains(&state),
+            "no kill left {state:?}: {states:?}"
+        );
+    }
+}
+
+#[test]
+fn the_upgrade_stops_at_an_sst_that_it_cannot_read() {
+    let dir = copy_of_the_format_6_store();
+    let damaged = &ssts(dir.path())[0];
+    std::fs::write(damaged, b"HSST").expect("cut the file");
+    refusal(dir.path());
+    let format = std::fs::read_to_string(dir.path().join("FORMAT")).expect("read FORMAT");
+    assert_eq!(
+        format, "hearth-store-format 6\n",
+        "the upgrade must not be recorded"
+    );
+}
+
 #[test]
 fn a_kill_at_any_change_to_the_disk_keeps_every_acknowledged_write() {
     kill_at_every_change(&SyncMode::EveryWrite);
