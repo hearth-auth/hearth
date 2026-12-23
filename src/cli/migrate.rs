@@ -1,5 +1,11 @@
 use std::sync::Arc;
 
+use hearth::core::RealmId;
+use hearth::identity::migration::{
+    Auth0Bundle, Auth0Importer, KeycloakImporter, KeycloakRealmExport, MigrationError,
+};
+use hearth::identity::{IdentityEngine, MigrationReport};
+use hearth::rbac::RbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 use crate::cli::engines::build_engines;
@@ -12,49 +18,14 @@ pub(crate) fn run_migrate_keycloak(
     realm: Option<&str>,
     dry_run: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use hearth::core::RealmId;
-    use hearth::identity::migration::{ImportOptions, KeycloakImporter, KeycloakRealmExport};
-    use uuid::Uuid;
-
-    if let Some(dir) = data_dir {
-        refuse_cluster_node_store(dir, "hearth migrate keycloak", dry_run)?;
-    }
-    let bytes = std::fs::read(file)?;
-    let export: KeycloakRealmExport = KeycloakImporter::parse(&bytes)?;
-
-    let requested_realm = realm
-        .map(|s| -> Result<RealmId, Box<dyn std::error::Error>> {
-            let uuid = Uuid::parse_str(s).map_err(|e| format!("invalid --realm UUID: {e}"))?;
-            Ok(RealmId::new(uuid))
-        })
-        .transpose()?;
-
-    if dry_run {
-        let temp_dir = tempfile::tempdir()?;
-        let storage_config = StorageConfig::dev(temp_dir.path().to_path_buf());
-        let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
-        let (identity, rbac) =
-            build_engines(&(Arc::clone(&storage) as Arc<dyn StorageEngine>), true)?;
-        let importer = KeycloakImporter::new(identity, rbac);
-        let report =
-            importer.import_realm(&export, requested_realm, &ImportOptions { dry_run: true })?;
-        print_migration_report(&report);
-        return Ok(());
-    }
-
-    let data_dir = data_dir.ok_or(
-        "--data-dir is required for a real migration (use --dry-run to validate without writing)",
-    )?;
-    std::fs::create_dir_all(data_dir)?;
-    let storage_config = cli_storage_config(data_dir);
-    let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
-    let (identity, rbac) = build_engines(&(Arc::clone(&storage) as Arc<dyn StorageEngine>), false)?;
-    let importer = KeycloakImporter::new(identity, rbac);
-
-    let report =
-        importer.import_realm(&export, requested_realm, &ImportOptions { dry_run: false })?;
-    print_migration_report(&report);
-    Ok(())
+    let export: KeycloakRealmExport = KeycloakImporter::parse(&std::fs::read(file)?)?;
+    run_import(
+        "keycloak",
+        data_dir,
+        realm,
+        dry_run,
+        |identity, rbac, realm| KeycloakImporter::new(identity, rbac).import_realm(&export, realm),
+    )
 }
 
 pub(crate) fn run_migrate_auth0(
@@ -63,54 +34,55 @@ pub(crate) fn run_migrate_auth0(
     realm: Option<&str>,
     dry_run: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use hearth::core::RealmId;
-    use hearth::identity::migration::{Auth0Bundle, Auth0ImportOptions, Auth0Importer};
-    use uuid::Uuid;
+    let bundle: Auth0Bundle = Auth0Importer::parse(&std::fs::read(file)?)?;
+    run_import(
+        "auth0",
+        data_dir,
+        realm,
+        dry_run,
+        |identity, rbac, realm| Auth0Importer::new(identity, rbac).import_bundle(&bundle, realm),
+    )
+}
 
-    if let Some(dir) = data_dir {
-        refuse_cluster_node_store(dir, "hearth migrate auth0", dry_run)?;
-    }
-    let bytes = std::fs::read(file)?;
-    let bundle: Auth0Bundle = Auth0Importer::parse(&bytes)?;
-
+fn run_import(
+    source: &str,
+    data_dir: Option<&std::path::Path>,
+    realm: Option<&str>,
+    dry_run: bool,
+    import: impl FnOnce(
+        Arc<dyn IdentityEngine>,
+        Arc<dyn RbacEngine>,
+        Option<RealmId>,
+    ) -> Result<MigrationReport, MigrationError>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let requested_realm = realm
-        .map(|s| -> Result<RealmId, Box<dyn std::error::Error>> {
-            let uuid = Uuid::parse_str(s).map_err(|e| format!("invalid --realm UUID: {e}"))?;
-            Ok(RealmId::new(uuid))
-        })
-        .transpose()?;
+        .map(uuid::Uuid::parse_str)
+        .transpose()
+        .map_err(|e| format!("invalid --realm UUID: {e}"))?
+        .map(RealmId::new);
 
-    if dry_run {
-        let temp_dir = tempfile::tempdir()?;
-        let storage_config = StorageConfig::dev(temp_dir.path().to_path_buf());
-        let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
-        let (identity, rbac) =
-            build_engines(&(Arc::clone(&storage) as Arc<dyn StorageEngine>), true)?;
-        let importer = Auth0Importer::new(identity, rbac);
-        let report = importer.import_bundle(
-            &bundle,
-            requested_realm,
-            &Auth0ImportOptions { dry_run: true },
+    let scratch = dry_run.then(tempfile::tempdir).transpose()?;
+    let storage_config = if let Some(scratch) = &scratch {
+        StorageConfig::dev(scratch.path().to_path_buf())
+    } else {
+        let data_dir = data_dir.ok_or(
+            "--data-dir is required for a real migration (use --dry-run to validate without \
+             writing)",
         )?;
-        print_migration_report(&report);
-        return Ok(());
+        refuse_cluster_node_store(data_dir, &format!("hearth migrate {source}"), dry_run)?;
+        std::fs::create_dir_all(data_dir)?;
+        cli_storage_config(data_dir)
+    };
+    let storage: Arc<dyn StorageEngine> = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
+    let (identity, rbac) = build_engines(&storage, dry_run)?;
+
+    print_migration_report(&import(identity, rbac, requested_realm)?);
+    if dry_run {
+        tracing::info!(
+            "dry run: nothing was written; users and applications that are already in your data \
+             directory were not compared"
+        );
     }
-
-    let data_dir = data_dir.ok_or(
-        "--data-dir is required for a real migration (use --dry-run to validate without writing)",
-    )?;
-    std::fs::create_dir_all(data_dir)?;
-    let storage_config = cli_storage_config(data_dir);
-    let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
-    let (identity, rbac) = build_engines(&(Arc::clone(&storage) as Arc<dyn StorageEngine>), false)?;
-    let importer = Auth0Importer::new(identity, rbac);
-
-    let report = importer.import_bundle(
-        &bundle,
-        requested_realm,
-        &Auth0ImportOptions { dry_run: false },
-    )?;
-    print_migration_report(&report);
     Ok(())
 }
 
@@ -203,7 +175,7 @@ pub(crate) fn run_migrate_rotate_pepper(
     Ok(needs_rotation == 0)
 }
 
-fn print_migration_report(report: &hearth::identity::MigrationReport) {
+fn print_migration_report(report: &MigrationReport) {
     tracing::info!("Migration summary:");
     if let Some(tid) = &report.realm_id {
         tracing::info!("  realm:                {tid}");

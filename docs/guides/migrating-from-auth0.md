@@ -14,7 +14,7 @@ This guide walks you through moving an existing Auth0 tenant to Hearth. Because 
 |---|---|---|
 | **Tenant** | **Realm** | One Auth0 tenant maps to one Hearth realm. The tenant `name` becomes the realm name. |
 | **Application** (client) | **Application** (OAuth client) | `client_id`, `callbacks` (redirect URIs), and grant types map directly. |
-| **User** | **User** | Email, name, email-verified, and blocked status all import. |
+| **User** | **User** | Email, name, email-verified, and blocked status all import. A user with an unverified address verifies it at the first sign-in. |
 | **Role** | **Role** | Auth0 roles become Hearth RBAC roles with the same name. Assignments are preserved. |
 | **Organization** | **Organization** | Auth0 organizations import with their member lists and per-member role assignments. |
 | **Connection** (Google, SAML, social) | **Federation provider** (`realms.<name>.federation.providers`) | Google, GitHub, Microsoft (Entra ID), Apple, any OIDC provider, and SAML 2.0 IdPs. Providers are declared in `hearth.yaml`, not imported — see [How to Configure Federation](federation.md). AD/LDAP connections are not available. |
@@ -87,7 +87,7 @@ The printed report shows:
 - Organizations and member assignments
 - Roles created and assigned
 
-No data directory is needed for a dry run.
+A dry run does the whole import in a temporary directory and deletes it, so the report has the same notes as the real import. It does not need or look at your data directory.
 
 ---
 
@@ -109,7 +109,7 @@ hearth migrate auth0 \
 | `--realm <uuid>` | Force the realm to a specific UUID instead of the tenant's `id` field (or a fresh UUID). Useful for predictable realm IDs that your apps reference. |
 | `--dry-run` | Validate without writing. |
 
-The import is atomic at the WAL record level. If interrupted, re-running the import converges to a clean state.
+If the import is interrupted, a part of the users is in the store, and a second run is refused because the realm already exists. Import into a new, empty data directory: then delete that directory and run the import again. If the directory already holds other realms, stop Hearth and make a backup before the import, and restore the backup into an empty directory before you try again.
 
 ---
 
@@ -121,9 +121,15 @@ The Auth0 importer (`src/identity/migration/auth0.rs`) processes:
 - **Users** — email, given name, family name, nickname, email-verified flag, blocked (→ `UserStatus::Disabled`)
 - **Password credentials** — bcrypt hashes via `custom_password_hash` are passed through as PHC strings and verified natively. Unsupported algorithms are noted in the report; those users import without a credential.
 - **Auth0 user IDs** — when the `user_id` is a valid UUID (e.g. `550e8400-e29b-41d4-a716-446655440000`), it is preserved as the Hearth `UserId`. Non-UUID IDs (e.g. `auth0|abc123`, `google-oauth2|...`) generate a fresh UUID — record the mapping if you need to correlate.
-- **OAuth clients** — client ID, redirect URIs (`callbacks`), grant types, public/confidential designation
+- **OAuth clients** — client ID, redirect URIs (`callbacks`), grant types, public/confidential designation, trust level (`is_first_party`)
 - **Roles** — created in the Hearth RBAC engine; assignments to users are preserved
 - **Organizations** — created as Hearth Organizations; member lists and per-member roles are applied
+
+Three things to know before you switch traffic:
+
+- **The imported realm requires MFA**, like a realm in `hearth.yaml`. A user without a second factor sets one up at the first sign-in. Set `realms.<name>.auth.mfa_required: false` to opt out.
+- **A user with `email_verified: false` or no `email_verified`** must verify the address at the first sign-in. Set up [email delivery](configuration-reference.md) first.
+- **An application is first party only when the bundle says `"is_first_party": true`.** The report lists these applications: they show no consent page. Every other application is imported as third party: users see a consent page, and its tokens carry only the permissions of the scopes that it requests. A bundle from an older version of the bundler script does not have the field; create the bundle again, or change the trust level in the admin console or the admin API.
 
 ---
 

@@ -193,8 +193,8 @@ impl BackupUserLine {
                 required_actions: user.required_actions().to_vec(),
                 email_verified: user.email_verified(),
                 email_otp_enabled: user.email_otp_enabled(),
-                created_at: user.created_at(),
-                updated_at: user.updated_at(),
+                created_at: Some(user.created_at()),
+                updated_at: Some(user.updated_at()),
             }),
         })
     }

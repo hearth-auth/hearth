@@ -80,7 +80,7 @@ The report printed to stdout shows:
 - Realm roles found and created
 - Any credential algorithm mismatches (users that will be imported without a password credential)
 
-A dry run uses a temporary in-memory store and makes no changes to any data directory.
+A dry run does the whole import in a temporary directory and deletes it, so the report has the same notes as the real import. It does not look at your data directory: it cannot tell you that a realm with this name is already there. When the export has no `id`, the realm ID in the report is an example.
 
 ---
 
@@ -104,7 +104,9 @@ hearth migrate keycloak \
 | `--realm <uuid>` | Force the realm to a specific UUID instead of using the one from the export. Useful when you need a predictable realm ID to match pre-configured applications. |
 | `--dry-run` | Validate without writing (see Step 2). |
 
-The command prints the same migration report as the dry run, but this time all records are written to the WAL. The operation is atomic at the record level — if the process is interrupted mid-import, WAL replay on next startup discards any incomplete records and you can re-run the import.
+The command prints the same migration report as the dry run, but this time all records are written to the store.
+
+If the import is interrupted, a part of the users is in the store, and a second run is refused because the realm already exists. Import into a new, empty data directory: then delete that directory and run the import again. If the directory already holds other realms, stop Hearth and make a backup before the import, and restore the backup into an empty directory before you try again.
 
 ---
 
@@ -117,6 +119,16 @@ The Keycloak importer (`src/identity/migration/keycloak.rs`) processes:
 - **Password credentials** — PBKDF2-SHA256 and PBKDF2-SHA512 are preserved verbatim as PHC strings. Hearth verifies them natively without re-hashing. On the user's next successful login, Hearth transparently upgrades the credential to Argon2id.
 - **Realm roles** — created and assigned to the users who held them in Keycloak
 - **OAuth clients** — client ID, redirect URIs, grant types, and confidential/public designation
+- **Second factor** — an authenticator app (TOTP, SHA-1, 6 digits, 30 seconds, 20-byte secret) keeps working when the export contains its secret
+- **Required actions** — `VERIFY_EMAIL`, `UPDATE_PASSWORD` and `CONFIGURE_TOTP` (see [Required Actions](#required-actions))
+
+Three things to know before you switch traffic:
+
+- **The imported realm requires MFA**, like a realm in `hearth.yaml`. A user without a second factor sets one up at the first sign-in. Set `realms.<name>.auth.mfa_required: false` to opt out.
+- **A user whose e-mail address Keycloak does not mark as verified** (`emailVerified` is `false` or absent) must verify it at the first sign-in. Set up [email delivery](configuration-reference.md) first.
+- **Every client is imported as a third party application.** Its tokens carry only the permissions of the scopes that it requests, and users see a consent page unless the export says `"consentRequired": false`. The report lists the applications that have no consent page. After the import, set the trust level of your own applications to `first_party` in the admin console or the admin API.
+
+The command prints each user's required actions and credentials that it cannot carry over.
 
 ---
 
@@ -228,7 +240,7 @@ Cross-check at least a representative sample of role assignments against Keycloa
 
 ### Plan MFA re-enrollment
 
-TOTP secrets and WebAuthn credentials are not included in Keycloak's realm export. After migration, users with MFA enabled in Keycloak will need to re-enroll their authenticator in Hearth. Coordinate the re-enrollment window before switching traffic.
+An authenticator app keeps working when the export contains its secret and it uses the settings that Hearth supports (TOTP, SHA-1, 6 digits, 30 seconds, 20-byte secret). Hearth does not import WebAuthn credentials, passkeys, recovery codes or any other kind of second factor. The import names each user who has one, and a user left without a second factor sets up a new one at the first sign-in. Tell these users before you switch traffic.
 
 ---
 
@@ -291,7 +303,7 @@ The following Keycloak features do not migrate automatically. They require manua
 | **Identity provider connectors** (Google, OIDC, SAML) | Not imported | Declare each connector in `hearth.yaml` under `realms.<name>.federation.providers` — see [How to Configure Federation](federation.md). Users' existing links to an upstream IdP are not imported. With the default `link_existing_accounts: confirm` (see [Account-linking policy](federation.md#account-linking-policy)), linking asks for the migrated account's local password or passkey, so a user who only ever signed in through the IdP must reset their password before their first federated login. |
 | **LDAP / Active Directory user federation** | Not supported (LDAP removed in 3.0.0) | Import the directory's users, provision them over SCIM, or put an OIDC/SAML IdP in front of the directory and federate to it |
 | **Custom authentication flows / SPI** | Not applicable | Hearth uses a built-in auth policy engine; SPI extensions do not port |
-| **TOTP / WebAuthn credentials** | Not exported by Keycloak | Users must re-enroll after migration |
+| **WebAuthn credentials, recovery codes** | Not imported | Users set up a second factor at the first sign-in |
 | **Session tokens** | Not migrated | All users must log in again after switchover |
 | **Custom themes** | Not imported | Recreate using Hearth's [theming system](https://github.com/hearth-auth/hearth/blob/main/docs/dev/THEME.md) |
 | **Events / audit history** | Not imported | Hearth starts a fresh audit log on migration |
@@ -354,16 +366,14 @@ curl -X POST \
 
 **What Keycloak stores:** Required Actions (such as `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `CONFIGURE_TOTP`, `TERMS_AND_CONDITIONS`) are flags on a user record that force the user to complete a specific step at next login.
 
-**Why not imported:** Hearth does not currently implement the same Required Action model. There is no field on the imported user record for pending required actions, so migrated users arrive with no forced next-login step.
+The import carries over the actions that Hearth has. The user completes them at the first sign-in, before a session starts. The import names each user who has another action.
 
-**Workaround by action type:**
-
-| Keycloak Required Action | Post-migration step |
+| Keycloak Required Action | After the import |
 |---|---|
-| `VERIFY_EMAIL` | The `email_verified` flag is imported as-is. If it was `false`, Hearth marks the account unverified. Trigger re-verification: `POST /admin/realms/<realm-id>/users/<user-id>/send-verification-email` |
-| `UPDATE_PASSWORD` | Disable the account (`"status": "inactive"`) and issue a magic-link or admin-reset to force a password change before re-enabling. |
-| `CONFIGURE_TOTP` | TOTP credentials are not portable from Keycloak (see Out of scope). If MFA is required by the realm auth policy, Hearth prompts enrollment automatically at next login. |
-| `TERMS_AND_CONDITIONS` | No equivalent. Implement acceptance tracking in your application layer if required. |
+| `VERIFY_EMAIL` | The user verifies the address at the first sign-in. The same applies when `emailVerified` is `false` or absent. |
+| `UPDATE_PASSWORD` | The user sets a new password at the first sign-in. |
+| `CONFIGURE_TOTP` | The user sets up a second factor at the first sign-in, unless the import carried over a working authenticator app. |
+| `TERMS_AND_CONDITIONS` | Not imported. No equivalent. Implement acceptance tracking in your application layer if required. |
 
 ---
 
@@ -564,7 +574,7 @@ permissions. Map them manually in the admin UI:
 PBKDF2 credentials are imported and verified natively — they do not require a
 password reset. If login fails, check:
 - The user's account status (may be `inactive` if exported from Keycloak as disabled)
-- Whether TOTP was required in Keycloak (re-enrollment needed in Hearth)
+- Whether the user has a pending step: verify the address, set a password or set up a second factor
 
 **"Client secret rejected"**
 

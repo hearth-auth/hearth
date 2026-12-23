@@ -460,6 +460,7 @@ async fn serve_until_shutdown(
             shutdown_signal_rx.clone(),
             Arc::clone(&engines.identity),
             Arc::clone(&engines.rbac),
+            protocol.storage,
             Arc::clone(&engines.permission_registry),
             protocol.reload_config_path,
             dev,
@@ -496,6 +497,7 @@ async fn serve_until_shutdown(
 fn spawn_sighup_reloader(engines: &identity::Engines<'_>, protocol: &router::Protocol, dev: bool) {
     let engine = Arc::clone(&engines.identity);
     let rbac = Arc::clone(&engines.rbac);
+    let storage = Arc::clone(&protocol.storage);
     let cfg_path = protocol.reload_config_path.clone();
     let is_dev = dev;
     let notify = Arc::clone(&protocol.reload_notify);
@@ -513,11 +515,13 @@ fn spawn_sighup_reloader(engines: &identity::Engines<'_>, protocol: &router::Pro
                 }
             }
             let (engine, rbac) = (Arc::clone(&engine), Arc::clone(&rbac));
+            let storage = Arc::clone(&storage);
             let (cfg_path, registry) = (cfg_path.clone(), Arc::clone(&registry));
             let reload = tokio::task::spawn_blocking(move || {
                 run_config_reconciliation(
                     engine.as_ref(),
                     rbac.as_ref(),
+                    storage.as_ref(),
                     cfg_path.as_deref(),
                     is_dev,
                     &registry,

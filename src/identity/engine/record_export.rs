@@ -569,9 +569,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
                 return ControlFlow::Continue(());
             };
             let user_id = UserId::new(uuid);
-            let factor = self
-                .load_mfa_state(realm_id, &user_id)
-                .map(|state| state.map(|state| MfaFactorExport::Totp { user_id, state }));
+            let factor = self.export_totp_factor(realm_id, &user_id);
             match factor {
                 Ok(None) => ControlFlow::Continue(()),
                 Ok(Some(factor)) => {
@@ -617,6 +615,56 @@ impl RecordEngine for EmbeddedIdentityEngine {
             })
         })?;
         failure.map_or(Ok(()), Err)
+    }
+
+    fn export_totp_factor(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Option<crate::identity::MfaFactorExport>, IdentityError> {
+        let Some(mut state) = self.load_mfa_state(realm_id, user_id)? else {
+            return Ok(None);
+        };
+        for slot in &mut state.recovery_code_hashes {
+            if let Some(hash) = slot {
+                if self.recovery_code_is_claimed(realm_id, user_id, hash)? {
+                    *slot = None;
+                }
+            }
+        }
+        Ok(Some(crate::identity::MfaFactorExport::Totp {
+            user_id: user_id.clone(),
+            state,
+        }))
+    }
+
+    fn remove_moved_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
+        self.delete_user_impl(realm_id, user_id, None)
+    }
+
+    fn remove_unfinished_copy(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
+        let reservation = match self.get_user(realm_id, user_id)? {
+            Some(user) => {
+                let key = keys::encode_email_reserved(user.email());
+                let before = self.storage.get(realm_id, &key);
+                Some((key, before.map_err(Self::storage_err)?))
+            }
+            None => None,
+        };
+        match self.delete_user_impl(realm_id, user_id, None) {
+            Ok(()) | Err(IdentityError::UserNotFound) => {}
+            Err(e) => return Err(e),
+        }
+        match reservation {
+            Some((key, Some(before))) => self.storage.put(realm_id, &key, &before),
+            Some((key, None)) => self.storage.delete(realm_id, &key),
+            None => Ok(()),
+        }
+        .map_err(Self::storage_err)
     }
 
     fn import_mfa_factor(

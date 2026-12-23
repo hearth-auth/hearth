@@ -1891,12 +1891,12 @@ See `examples/large-scale-demo/` and `make seed-large` for a ready-to-run setup.
 
 ### `realms.<name>` — Migration Controls
 
-Three fields trigger one-shot realm data migrations during startup reconciliation. **Remove them from YAML after the migration completes** — the reconciler marks the flag consumed, and leaving them in has no effect on subsequent restarts, but keeping them prevents accidental re-migration after future config reloads.
+Three fields trigger one-shot realm data migrations during startup reconciliation. A node with a `cluster:` section does not run `migrate_from` or `copy_from` ([a move in a cluster](config-migration.md#a-move-in-a-cluster)), and a reload of a file with an unfinished one is refused. **Remove them from YAML after the migration completes** — the reconciler marks the flag consumed, and leaving them in has no effect on subsequent restarts, but keeping them prevents accidental re-migration after future config reloads.
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `migrate_from` | string | Slug of the source realm to migrate from. After migration, the source is **archived** (orphan-detection treats the slug as resolved). Use when decommissioning the source realm. |
-| `copy_from` | string | Like `migrate_from` but with copy semantics — the source realm is **left intact** after users are copied to the destination. Use when duplicating a realm for staging or A/B purposes. |
+| `copy_from` | string | Like `migrate_from` but with copy semantics — the source realm is **left intact** after users are copied to the destination. Use when duplicating a realm for staging or A/B purposes. Two realms cannot take their users from the same source. |
 | `migrate` | object | Fine-grained migration options. Only meaningful when `migrate_from` or `copy_from` is set. All fields have defaults and the block may be omitted entirely. |
 | `rotate_signing_key` | bool | `false` | Rotate this realm's Ed25519 signing key on the next boot. The outgoing key stays in JWKS for `token.signing_key_rotation_grace_period`, and the rotation is written to the realm's audit log. This flag is **not** cleared from the stored snapshot: it is left matching the YAML so the next boot sees `true → true`, which is not a transition and does not re-rotate. Remove the key from `hearth.yaml` once applied. For a *compromised* key use `POST /admin/realms/{id}/rotate-signing-key`, which revokes the old key instead of granting it a window. |
 
@@ -1904,19 +1904,15 @@ Three fields trigger one-shot realm data migrations during startup reconciliatio
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `users` | bool | `true` | Whether to copy user records and credentials. |
 | `orgs` | bool | `true` | Whether to copy organization memberships for migrated users. |
-| `applications` | bool | `false` | Whether to copy OAuth 2.0 application (client) registrations. |
-| `on_conflict` | string | `"error"` | Action when a user with the same email already exists in the destination realm: `"error"` (collect all conflicts and abort startup with a full list) or `"skip"` (leave conflicting users in the source realm and continue). |
+| `on_conflict` | string | `"error"` | Action when a user with the same email or user ID already exists in the destination realm: `"error"` (collect all conflicts and abort startup with a full list) or `"skip"` (leave conflicting users in the source realm and continue). |
 
 ```yaml
 realms:
   production:
     migrate_from: staging      # "staging" will be archived after migration
     migrate:
-      users: true
       orgs: true
-      applications: false
       on_conflict: skip        # skip conflicts rather than aborting
 ```
 
@@ -2191,9 +2187,7 @@ Every field's default value at a glance.
 | `realms.<name>.seeding` | `email_domain` | `"<realm-name>.demo"` |
 | `realms.<name>.seeding` | `display_name_prefix` | `"Demo User"` |
 | `realms.<name>.seeding` | `email_verified` | `true` |
-| `realms.<name>.migrate` | `users` | `true` |
 | `realms.<name>.migrate` | `orgs` | `true` |
-| `realms.<name>.migrate` | `applications` | `false` |
 | `realms.<name>.migrate` | `on_conflict` | `"error"` |
 | `security` | `dpop_nonce_secret` | `"auto"` (random per startup) |
 | `security` | `jwks_rps_limit` | `60` |

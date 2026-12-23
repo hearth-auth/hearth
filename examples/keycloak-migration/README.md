@@ -119,7 +119,7 @@ Do **not** use `--dev` in production.
 
 | Credential type | Outcome | Login after migration |
 |-----------------|---------|----------------------|
-| `pbkdf2-sha256` | Imported as PHC string; verified natively by Hearth | Password works immediately |
+| `pbkdf2-sha256` | Imported as PHC string; verified natively by Hearth | Password works immediately; the user sets up a second factor at the first sign-in |
 | `pbkdf2-sha512` | **Skipped** — not supported by Hearth's verifier | Must reset password |
 | `bcrypt` / other | **Skipped** | Must reset password |
 | *(none)* | User record imported, no credential stored | Must reset password |

@@ -19,9 +19,11 @@ pub use engine::EmbeddedRbacEngine;
 pub use error::RbacError;
 pub use registry::RegistryError;
 pub(crate) use resolve::enforce_token_caps;
-pub use seed::seed_permission_description;
 #[cfg(test)]
 pub(crate) use seed::SEED_PERMISSIONS;
+pub use seed::{
+    is_admin_permission, seed_permission_description, ADMIN_PERMISSIONS, SUPERUSER_PERMISSION,
+};
 pub use types::{
     AccessRemoval, AssignRoleRequest, AssignmentId, CreateGroupRequest, CreateRoleRequest,
     CycleKind, Group, GroupId, GroupMember, GroupMembership, GroupMembershipEdge, OrphanKind,
