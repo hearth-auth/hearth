@@ -387,11 +387,10 @@ impl EmbeddedIdentityEngine {
             client.remove_client_secret();
             return Ok(());
         };
-        let unchanged = client
-            .client_secret_hash()
-            .map(|hash| credentials::verify_client_secret(secret.as_bytes(), hash))
-            .transpose()?;
-        if unchanged != Some(true) {
+        let unchanged = client.client_secret_hash().is_some_and(|hash| {
+            credentials::verify_client_secret(secret.as_bytes(), hash).unwrap_or(false)
+        });
+        if !unchanged {
             client.set_client_secret_hash(credentials::hash_raw_secret(
                 secret.as_bytes(),
                 &self.config.credential,
@@ -509,6 +508,15 @@ impl EmbeddedIdentityEngine {
         }
         Self::check_require_pkce(client)?;
         Ok(())
+    }
+
+    pub(super) fn check_declared_settings(
+        client: &mut OAuthClient,
+        settings: &UpdateClientRequest,
+    ) -> Result<(), IdentityError> {
+        Self::apply_client_identity_update(client, settings)?;
+        Self::apply_client_logout_update(client, settings)?;
+        Self::apply_client_credential_update(client, settings)
     }
 
     pub(super) fn remove_client(
@@ -826,6 +834,34 @@ impl ClientEngine for EmbeddedIdentityEngine {
         declared: &DeclaredClient,
     ) -> Result<OAuthClient, IdentityError> {
         self.apply_client_update(realm_id, client_id, &declared.settings, Some(declared))
+    }
+
+    fn mark_client_declared(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+    ) -> Result<(), IdentityError> {
+        let mut client = self
+            .get_client(realm_id, client_id)?
+            .ok_or(IdentityError::ClientNotFound)?;
+        if client.is_yaml_managed() {
+            return Ok(());
+        }
+        client.set_yaml_managed(true);
+        let bytes = serde_json::to_vec(&client).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
+        self.storage
+            .put(realm_id, &keys::encode_oauth_client(client_id), &bytes)
+            .map_err(Self::storage_err)?;
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::ClientUpdated,
+            "client",
+            &client_id.as_uuid().to_string(),
+        )?;
+        Ok(())
     }
 
     fn delete_client(

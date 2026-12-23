@@ -715,7 +715,7 @@ Global security hardening options.
 | `allowed_hosts` | list of strings | the `oidc.issuer` host | Allowlist of `Host` header values the server will accept (A-40). Requests with a `Host` not in this list are rejected with `400 Bad Request`. The match ignores case and port on both sides, so `"auth.example.com"` admits `auth.example.com:8443`. When unset, the list is the host of `oidc.issuer` (required outside `--dev`); under `--dev` with no issuer, only loopback hosts are admitted. **A reverse proxy or load balancer that rewrites `Host` must set this list** to the hostnames it forwards. `/healthz` and `/readyz` skip the check so orchestrator probes addressed to a pod IP work; `/health` and `/metrics` do not skip it. **Applies to the browser surface too** — the admin console (`/ui/*`), the hosted login and recovery pages, and the SAML front channel — so list every hostname a browser uses to reach them, not just the API hostname. Under `--dev` a loopback `Host` (`localhost`, `127.0.0.1`, `[::1]`, any port) is always admitted so the dev console stays reachable. |
 | `allowed_return_to_origins` | list of strings | `[]` | Absolute origins permitted as `return_to` redirect targets (A-52). Relative paths (`/ui/…`) are always accepted. Absolute URLs are only accepted when their `scheme://host[:port]` matches an entry here. |
 | `jwks_rps_limit` | integer | `60` | Maximum JWKS / discovery requests per source IP per second (A-10). Applies to all unauthenticated key-discovery endpoints. Requests beyond this limit receive `429 Too Many Requests`. |
-| `reserved_slugs` | list of strings | 26-item built-in list | Slug names that may never be used as a realm or organization slug (case-insensitive). Setting this key **replaces** the built-in list entirely — include all names you still want reserved. The built-in default includes: `admin`, `api`, `support`, `www`, `mail`, `help`, `status`, `blog`, `app`, `auth`, `login`, `logout`, `signup`, `register`, `account`, `profile`, `settings`, `dashboard`, `billing`, `security`, `webhook`, `callback`, `oauth`, `oidc`, `saml`, `scim`. |
+| `reserved_slugs` | list of strings | 26-item built-in list | Slug names that may never be used as a realm or organization slug (case-insensitive). `hearth config validate` and the start refuse a realm of `hearth.yaml` with such a name. Setting this key **replaces** the built-in list entirely — include all names you still want reserved. The built-in default includes: `admin`, `api`, `support`, `www`, `mail`, `help`, `status`, `blog`, `app`, `auth`, `login`, `logout`, `signup`, `register`, `account`, `profile`, `settings`, `dashboard`, `billing`, `security`, `webhook`, `callback`, `oauth`, `oidc`, `saml`, `scim`. |
 | `slug_cooldown_days` | integer | `30` | Days a slug is held in reserve after its realm or organization is deleted, before it may be reused. |
 | `max_act_chain_depth` | integer | `3` | The deepest RFC 8693 `act` delegation chain a token may carry (A-38). Token validation refuses a token with a deeper chain (`invalid_token`), and token exchange refuses to build one (`invalid_grant`). An agent's `max_delegation_depth` must be from `1` to this value; if you lower it below a stored agent depth, the lower value applies. Range `1`–`32`; a value outside it fails config load. RFC 8693 sets no number. The upper bound of `32` is a token-size limit, not a policy: each link adds an `act` object to the token, and past about 32 links a delegated token can exceed common 8 KB request-header limits. Raise it only when your agents really delegate that deep. |
 | `key_encryption_key` | string | — | **Required in production** (see [Mandatory in Production](#mandatory-in-production)). 64-character lowercase hex string (32 bytes, `openssl rand -hex 32`) used to encrypt realm signing keys at rest. Prefer the `HEARTH_KEK` environment variable — either one satisfies the gate; setting neither is a hard startup error outside `--dev`. Without it, Ed25519 realm signing keys are stored in plaintext. |
@@ -1254,7 +1254,7 @@ realms:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `retention_days` | integer | `90` | The daily prune deletes audit events older than this. `0` keeps events for ever. `quotas.max_audit_rows` still applies. |
+| `retention_days` | integer | `90` | The daily prune deletes audit events older than this. `0` keeps events for ever. At most `36500` (100 years). `quotas.max_audit_rows` still applies. |
 
 ### `realms.<name>.security`
 
@@ -1473,7 +1473,8 @@ Reconciliation:
 - The admin API and the console refuse to change, delete or give a new secret to a declared application (`409`): change it in `hearth.yaml`
 - A suspended realm takes the settings of the file too
 - Removed slug, or the whole `applications:` block removed → client **archived**: it cannot sign anyone in, and its grants end. It is then an ordinary application that an admin can delete
-- If Hearth cannot apply the file, a single server does not start, and a reload logs an error
+- Hearth goes through all realms, also after one of them failed. If a part of the file could not be applied, the log names every such realm and part; a single server then does not start, and a reload logs an error
+- A realm that is stuck in its deletion, and a realm that was deleted less than `security.slug_cooldown_days` ago, are skipped with a line in the log; they do not stop the start
 
 ```yaml
 realms:

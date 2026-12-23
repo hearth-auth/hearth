@@ -47,3 +47,22 @@ An application without `trust_level` SHALL be third party, unless it says `requi
 #### Scenario: No trust level
 - **WHEN** `hearth.yaml` declares an application without `trust_level` and without `require_consent`
 - **THEN** the user approves the application on the consent screen
+
+#### Scenario: A declared application whose change is refused
+- **WHEN** Hearth refuses a change because it would remove the last credential of a declared application
+- **THEN** the application still counts as declared, and a change or deletion through the admin API answers `409`
+
+### Requirement: The state of one realm does not stop the server
+Hearth SHALL refuse everything that the file alone shows to be wrong before the first write. It SHALL then apply the file to every realm, also after one realm failed, and SHALL report every realm and part that failed in one message. A suspended realm SHALL take the whole file and stay suspended. A realm whose deletion did not finish, and a declared realm whose name is in the cooldown after its deletion, SHALL be skipped with a log entry and SHALL NOT stop the start.
+
+#### Scenario: A suspended realm
+- **WHEN** a realm is suspended and the file changes its applications, providers and protected resources
+- **THEN** the server starts, the realm has the new settings, and it is still suspended
+
+#### Scenario: A deleted realm that the file still declares
+- **WHEN** an admin deletes a realm that `hearth.yaml` declares, and the server starts within the cooldown
+- **THEN** the server starts, the realm does not exist, and the other realms have the settings of the file
+
+#### Scenario: Two realms fail
+- **WHEN** the file cannot be applied to two realms because of damaged records
+- **THEN** a single server stops with one message that names both, and the other realms have the settings of the file

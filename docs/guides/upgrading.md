@@ -527,6 +527,18 @@ application changes nowhere else. Before the upgrade:
 3. Write into the file what you set for such an application over the admin API or in the console,
    for example `redirect_uris`, `cors_origins`, `mfa_required` or the logout addresses. A key that is
    not in the file goes back to its default.
+4. If an application has a `grant_types` list without `refresh_token`, add it when the application
+   needs refresh tokens. Hearth now enforces the list.
+
+### Realm names and audit retention
+
+`hearth config validate` and the start now refuse:
+
+- a realm with a reserved name: a word of the admin URLs, such as `users` or `webhooks`, or an
+  entry of `security.reserved_slugs`, such as `login`. If you already have such a realm and the name is in
+  `security.reserved_slugs`, set that list without the name. For a word of the admin URLs, declare a
+  realm with another name and move the users with `migrate_from`.
+- `audit.retention_days` above `36500`. `0` keeps the events for ever.
 
 ## Cluster upgrades
 

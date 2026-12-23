@@ -345,7 +345,8 @@ curl -s -X POST http://127.0.0.1:8420/admin/applications \
 ```
 
 Store the secret when you receive it: no later read (`GET /admin/applications/{id}`, the list, the
-console) returns it. To replace a lost or leaked secret, regenerate it:
+console) returns it. To replace a lost or leaked secret, regenerate it. An application that
+`hearth.yaml` declares answers `409`: change its `client_secret` in the file.
 
 ```bash
 curl -s -X POST "http://127.0.0.1:8420/admin/applications/$CLIENT_ID/regenerate-secret" \

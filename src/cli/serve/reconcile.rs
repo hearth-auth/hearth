@@ -116,21 +116,17 @@ fn apply_config_diff(
         );
     }
 
-    let _consumed_rotations = match hearth::config::reconcile::apply_diff(
+    let changes = hearth::config::reconcile::apply_diff(
         &config_diffs,
         config,
         engines.identity.as_ref(),
         engines.rbac.as_ref(),
         engines.audit.as_ref(),
-    ) {
-        Ok(rotated) => rotated,
-        Err(e) => {
-            not_applied(config, &e)?;
-            Vec::new()
-        }
-    };
+    )
+    .err()
+    .map(|e| e.to_string());
 
-    match hearth::config::reconcile::reconcile_realms(
+    let realms = match hearth::config::reconcile::reconcile_realms(
         engines.identity.as_ref(),
         engines.rbac.as_ref(),
         config,
@@ -149,17 +145,28 @@ fn apply_config_diff(
                     "realm reconciliation complete"
                 );
             }
+            None
         }
-        Err(e) => not_applied(config, &e)?,
-    }
-    Ok(())
+        Err(e) => Some(e.to_string()),
+    };
+    not_applied(config, changes, realms)
 }
 
-fn not_applied(config: &Config, e: &hearth::identity::IdentityError) -> Result<(), String> {
+fn not_applied(
+    config: &Config,
+    changes: Option<String>,
+    realms: Option<String>,
+) -> Result<(), String> {
+    let e = match (changes, realms) {
+        (None, None) => return Ok(()),
+        (Some(e), None) | (None, Some(e)) => e,
+        (Some(changes), Some(realms)) if realms.contains(&changes) => realms,
+        (Some(changes), Some(realms)) => format!("{changes}; {realms}"),
+    };
     if config.cluster.is_none() {
         return Err(format!("hearth.yaml could not be applied: {e}"));
     }
-    error!(error = %e, "hearth.yaml could not be applied on this node");
+    error!(error = e, "hearth.yaml could not be applied on this node");
     Ok(())
 }
 
@@ -189,6 +196,18 @@ async fn require_default_realm(config: &Config, node: &NodeStorage, engines: &mu
             .await
         {
             Ok(Some(_)) => {}
+            Ok(None)
+                if config
+                    .realms
+                    .as_ref()
+                    .is_some_and(|realms| realms.contains_key(name)) =>
+            {
+                error!(
+                    realm_name = %name,
+                    "server.default_realm names a declared realm that does not exist yet; \
+                     nobody can sign in to it"
+                );
+            }
             Ok(None) => {
                 error!(
                     realm_name = %name,

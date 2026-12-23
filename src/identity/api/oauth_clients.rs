@@ -50,6 +50,12 @@ pub trait ClientEngine: Send + Sync {
         request: &UpdateClientRequest,
     ) -> Result<OAuthClient, IdentityError>;
 
+    fn mark_client_declared(
+        &self,
+        realm_id: &RealmId,
+        client_id: &ClientId,
+    ) -> Result<(), IdentityError>;
+
     fn update_client_from_config(
         &self,
         realm_id: &RealmId,

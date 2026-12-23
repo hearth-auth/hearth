@@ -136,9 +136,61 @@ impl<'a> DesiredApp<'a> {
     pub(super) fn client_id(&self) -> &ClientId {
         &self.client_id
     }
+
+    pub(super) fn declared_client(self) -> DeclaredClient {
+        let app_cfg = self.app_cfg;
+        let settings = UpdateClientRequest {
+            client_name: Some(app_cfg.name.clone()),
+            redirect_uris: Some(self.redirect_uris),
+            grant_types: self.grant_types,
+            require_consent: None,
+            client_logo_url: Some(self.cfg_logo),
+            dpop_bound_access_tokens: Some(self.cfg_dpop),
+            require_pkce: Some(self.cfg_require_pkce),
+            access_token_authorization: Some(self.cfg_mode),
+            jwks: Some(self.cfg_jwks),
+            post_logout_redirect_uris: Some(self.cfg_post_logout),
+            id_token_signed_response_alg: Some(self.cfg_id_token_alg),
+            slug: Some(
+                app_cfg
+                    .slug
+                    .clone()
+                    .unwrap_or_else(|| self.app_key.to_string()),
+            ),
+            trust_level: Some(self.trust_level),
+            declared_scopes: Some(app_cfg.declared_scopes.clone().unwrap_or_default()),
+            consent_spans_orgs: Some(app_cfg.consent_spans_orgs.unwrap_or(false)),
+            backchannel_logout_uri: Some(app_cfg.backchannel_logout_uri.clone()),
+            frontchannel_logout_uri: Some(app_cfg.frontchannel_logout_uri.clone()),
+            mfa_required: Some(app_cfg.mfa_required),
+            cors_origins: Some(app_cfg.cors_origins.clone().unwrap_or_default()),
+            status: Some(ApplicationStatus::Active),
+            assertion_public_key: None,
+        };
+        DeclaredClient {
+            settings,
+            client_secret: self.secret,
+        }
+    }
 }
 
-pub(super) fn update_existing_application(
+pub(super) fn apply_application(
+    engine: &dyn IdentityEngine,
+    realm_id: &RealmId,
+    realm_name: &str,
+    desired: DesiredApp<'_>,
+    report: &mut ReconcileReport,
+) -> Result<(), IdentityError> {
+    match engine.get_client(realm_id, desired.client_id())? {
+        Some(existing) => {
+            engine.mark_client_declared(realm_id, desired.client_id())?;
+            update_existing_application(engine, realm_id, realm_name, desired, &existing, report)
+        }
+        None => create_application(engine, realm_id, realm_name, desired, report),
+    }
+}
+
+fn update_existing_application(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
     realm_name: &str,
@@ -152,7 +204,7 @@ pub(super) fn update_existing_application(
     let app_key = desired.app_key;
     let client_id = desired.client_id.clone();
     let updated =
-        engine.update_client_from_config(realm_id, &client_id, &declared_client(desired))?;
+        engine.update_client_from_config(realm_id, &client_id, &desired.declared_client())?;
     let changed = updated.changed_keys(existing);
     if changed.is_empty() {
         return Ok(());
@@ -222,43 +274,7 @@ fn refuses_publicizing_change(
     false
 }
 
-fn declared_client(desired: DesiredApp<'_>) -> DeclaredClient {
-    let app_cfg = desired.app_cfg;
-    let settings = UpdateClientRequest {
-        client_name: Some(app_cfg.name.clone()),
-        redirect_uris: Some(desired.redirect_uris),
-        grant_types: desired.grant_types,
-        require_consent: None,
-        client_logo_url: Some(desired.cfg_logo),
-        dpop_bound_access_tokens: Some(desired.cfg_dpop),
-        require_pkce: Some(desired.cfg_require_pkce),
-        access_token_authorization: Some(desired.cfg_mode),
-        jwks: Some(desired.cfg_jwks),
-        post_logout_redirect_uris: Some(desired.cfg_post_logout),
-        id_token_signed_response_alg: Some(desired.cfg_id_token_alg),
-        slug: Some(
-            app_cfg
-                .slug
-                .clone()
-                .unwrap_or_else(|| desired.app_key.to_string()),
-        ),
-        trust_level: Some(desired.trust_level),
-        declared_scopes: Some(app_cfg.declared_scopes.clone().unwrap_or_default()),
-        consent_spans_orgs: Some(app_cfg.consent_spans_orgs.unwrap_or(false)),
-        backchannel_logout_uri: Some(app_cfg.backchannel_logout_uri.clone()),
-        frontchannel_logout_uri: Some(app_cfg.frontchannel_logout_uri.clone()),
-        mfa_required: Some(app_cfg.mfa_required),
-        cors_origins: Some(app_cfg.cors_origins.clone().unwrap_or_default()),
-        status: Some(ApplicationStatus::Active),
-        assertion_public_key: None,
-    };
-    DeclaredClient {
-        settings,
-        client_secret: desired.secret,
-    }
-}
-
-pub(super) fn create_application(
+fn create_application(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
     realm_name: &str,
