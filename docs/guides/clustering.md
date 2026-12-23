@@ -568,10 +568,12 @@ same on every node. Only the leader applies them:
 A restart works too: a leader applies its file when it starts, or when it becomes the leader, if the
 cluster never applied that file. It does not apply a file again that a later file replaced, so a node
 with an old file cannot put old settings back. **To go back to an earlier file**, put it on every
-node and run `hearth config reload` on the leader.
+node and run `hearth config reload` on the leader. A restart alone does not go back: every node then
+stays not ready until that reload.
 
 A node whose file differs from the applied one logs it and answers `/readyz` with `503` and
-`"cluster": "config_differs"`. It keeps serving requests, but a load balancer takes it out. When the
+`"cluster": "config_differs"`, and with the way out. So does `config_differs` in
+`GET /admin/cluster/status`. It keeps serving requests, but a load balancer takes it out. When the
 applied file is on its disk, it becomes ready by itself. During a rolling restart the nodes with the
 new file are therefore not ready until the leader has it. Go on without waiting for them. **If your rollout waits for each node to be
 ready** (a Kubernetes StatefulSet does), it stops at the first node: change the file on every node and

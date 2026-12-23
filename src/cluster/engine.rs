@@ -506,11 +506,12 @@ impl ClusterEngine {
                     Refusal::InstallingSnapshot => "installing_snapshot",
                 })
             })
-            .or_else(|| {
-                self.config_differs
-                    .load(std::sync::atomic::Ordering::Acquire)
-                    .then_some("config_differs")
-            })
+            .or_else(|| self.config_differs().then_some("config_differs"))
+    }
+
+    pub fn config_differs(&self) -> bool {
+        self.config_differs
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn set_config_differs(&self, differs: bool) -> bool {

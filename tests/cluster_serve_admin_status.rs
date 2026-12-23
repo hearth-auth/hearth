@@ -1694,3 +1694,62 @@ async fn a_file_that_the_leader_applies_without_a_majority_is_applied_completely
     }
     f.await_applied(nodes, &token).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_with_an_earlier_file_names_the_way_out_and_that_way_works() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    let declare_all = |realms: &str| configs.iter().for_each(|config| declare(config, realms));
+    declare_all("  acme: {}\n");
+    let (servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_applied(nodes, &token).await;
+    declare_all("  acme: {}\n  late: {}\n");
+    for server in &servers {
+        ask_for_a_reload(server);
+    }
+    f.await_realms(&nodes[0], &token, &["acme", "late"]).await;
+    f.await_applied(nodes, &token).await;
+
+    drop(servers);
+    declare_all("  acme: {}\n");
+    let _restarted: Vec<Server> = nodes
+        .iter()
+        .zip(&configs)
+        .map(|(node, config)| spawn_node(f.path(), node, config).0)
+        .collect();
+
+    let way_out = "put the same hearth.yaml on every node, then run `hearth config reload` on the \
+                   leader";
+    f.await_all(nodes, (503, way_out)).await;
+    let get = reqwest::Method::GET;
+    for node in nodes {
+        let url = node_url(node, "/admin/cluster/status");
+        let (_, status) = admin_json(&f.client, get.clone(), &url, &token, None).await;
+        assert!(
+            status["config_differs"].to_string().contains(way_out),
+            "{status}"
+        );
+        assert!(f.log_of(node.id).contains(way_out), "{}", f.log_of(node.id));
+    }
+
+    let leader = f.leader(nodes, &token).await;
+    let reload = hearth()
+        .args(["config", "reload", "--config"])
+        .arg(&configs[leader])
+        .output()
+        .expect("run hearth config reload");
+    assert!(reload.status.success(), "{reload:?}");
+    let said = String::from_utf8_lossy(&reload.stdout).into_owned();
+    assert!(
+        said.contains("a node that does not have this file yet is not ready"),
+        "{said}"
+    );
+    f.await_applied(nodes, &token).await;
+    let realms = f.realms(&nodes[leader], &token).await;
+    assert_eq!(realms[1], ("late".into(), "REALM_STATUS_SUSPENDED".into()));
+}

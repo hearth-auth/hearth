@@ -139,6 +139,7 @@ pub(crate) async fn admin_cluster_status(
             "peers": peers,
             "peers_drift": cluster.peers_drift(),
             "config_not_applied": state.config_status.not_applied(),
+            "config_differs": cluster.config_differs().then_some(crate::cluster::CONFIG_DIFFERS_WAY_OUT),
         })),
     )
         .into_response()
