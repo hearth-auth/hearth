@@ -309,6 +309,7 @@ fn rows(rig: &TestRig, realm: &RealmId) -> BTreeMap<String, Vec<u8>> {
             )
         })
         .filter(|(key, _)| !key.starts_with("audit:") && !key.starts_with("usr:srch:ob:"))
+        .filter(|(key, _)| !is_change_mark(key))
         .collect()
 }
 

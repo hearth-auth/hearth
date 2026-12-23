@@ -140,7 +140,14 @@ fn authorization_rows(rig: &TestRig, realm: &RealmId) -> Rows {
         .expect("scan")
         .into_iter()
         .map(|row| (String::from_utf8(row.key).expect("text key"), row.value))
+        .filter(|(key, _)| !is_change_mark(key))
         .collect()
+}
+
+fn is_change_mark(key: &str) -> bool {
+    ["rba:hierarchy:", "rba:role_use:", "rba:group_use:"]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
 }
 
 fn grant_in_an_organization(source: &TestRig, realm: &RealmId, user: &UserId) {
