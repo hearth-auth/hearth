@@ -430,6 +430,34 @@ The configuration file covers these categories:
 - **Observability**: log level, log format (human-readable or JSON), metrics endpoint
 - **Operational**: request queue depth, request timeout, connection limits, graceful shutdown timeout, backup schedule and destination
 
+### 11.4 Adding a Setting
+
+`hearth.yaml` is the only home of a setting. The console and the API show it; they do not store
+a second value for it. To add one:
+
+1. **Key.** Add the field to the block it belongs to, in `src/config/types/`: a realm setting to
+   `RealmYamlConfig` or one of its blocks, a login connector setting to `FederationProviderYaml`,
+   an application setting to `ApplicationYamlConfig`, a server-wide setting to its section of
+   `Config`. Every struct and enum that the file is read into carries `deny_unknown_fields`, also
+   when its type lives outside `src/config/`. In an internally tagged enum, write a variant
+   without fields as `Name {}`: serde ignores unknown keys beside a plain `Name`. A type that is
+   also stored (in `RealmConfig`, for example) does not carry `deny_unknown_fields`: an older
+   server could not read a record with a newer field. Read the file into a separate YAML type and
+   convert it, as `ClaimSourceYaml` does.
+2. **Check.** Refuse a value that Hearth cannot apply in `Config::validate_all`. Start-up, reload,
+   `hearth config validate` and the console's config editor all call it, so a check anywhere else
+   is a check that one of them misses. `validate_all` also converts each realm, so an error from
+   `to_realm_config` counts as a check, and it runs the checks of the reconciler
+   (`reconcile::check_realm`): add a reason to refuse an application, an organization, a connector
+   or a protected resource to the function that both use. A duration goes in the list in
+   `src/config/durations.rs`, which refuses zero, negative and unreadable values. Never discard a
+   value that does not parse (`.ok()`, `_ =>`).
+3. **Effect.** Carry a realm setting into `RealmConfig` in `realm_conversion.rs`; a connector or an
+   application is carried in `src/config/reconcile/`.
+4. **Proof and docs.** Add the key to `EVERY_REALM_SETTING` in `tests/config_settings_home.rs`
+   (realm settings), to `hearth.maximal.yaml` and to `docs/guides/configuration-reference.md`. The
+   tests in that file fail when a key is ignored, or is accepted and changes nothing.
+
 ---
 
 ## 12. Type and Data Model Conventions
@@ -601,7 +629,7 @@ The full read, write and revocation model is [CONSISTENCY.md](./CONSISTENCY.md).
   - A `Precondition` MUST NOT name a row that is written with `put_node_local`: that row differs between nodes, so each node would decide the entry differently.
   - After an error the outcome of a write is unknown, and the first attempt may have been applied. A caller that repeats it and gets `false` MUST look at the row before it reports a conflict: the row can hold its own write.
   - `increment_u64` and `put_if_absent` MAY be used on a row that conditional writes also use. A plain `put` MUST NOT be used on such a row, unless it writes a terminal state.
-  - The state machine stores a marker row for each applied conditional entry, in the same batch as its rows. A node that replays the entry after a crash finds the marker and repeats the answer instead of testing the conditions against the entry's own rows. Only the newest marker is kept, so this holds when each entry is fsynced; storage without fsync gives no such promise.
+  - The state machine stores a marker row for each applied conditional entry, in the same batch as its rows. A node that replays the entry after a crash finds the marker and repeats the answer instead of testing the conditions against the entry's own rows. The node remembers the newest marker of each realm in memory and deletes exactly that one, so an entry costs the same however many came before it; it looks for older markers only after a start or a snapshot install. The marker's key holds the log index: with one fixed key, replaying the write-ahead log could hide a newer index that a flush had saved. Only the newest marker is kept, so the promise holds when each entry is fsynced; storage without fsync gives no such promise.
   - A `StorageEngine` that wraps another one MUST forward `enqueue_write_batch_if`. The trait's default is a read and a write, for test doubles only.
 - Because reads are local and possibly stale, a single-use decision MUST NOT be a read followed by a write, even under a per-node lock: a redemption that read an artifact before another node spent it can write after leadership moves to its own node. The decision MUST be one conditional Raft command evaluated in the state machine's apply. PAR `request_uri`s, authorization codes, device codes, magic links, password-reset links, email-verification links, SAML and federation state bags, confirm-link and consent tickets, approval-request decisions, transaction tokens, email OTPs, TOTP steps, recovery codes, email-change confirmations, device approve/deny decisions and organization-invitation accept/revoke decisions are redeemed by claiming a `consumed:` marker with `put_if_absent` (`PutIfAbsent`), dated to the artifact's expiry plus the clock-skew grace and reclaimed by the cleanup sweep; a presented refresh token is claimed with the same kind of marker inside the `write_batch_if` that stores the rotated session and grant family; replay stores that already hold a dated marker (pending-MFA and required-action nonces, DPoP, JWT-bearer, JAR, actor and client-assertion `jti`s, OIDC nonces, SAML assertion IDs) record it with `put_if_absent` directly. The per-node lock remains only to keep same-node racers from each proposing a write. A guess budget (TOTP and recovery codes per user and window, email OTP per code) is a set of `consumed:guess:` slots, one claimed before each guess is checked, so every node draws from one budget; a count kept in a record the verifier rewrites is reset by any stale node. A state that a later full-row write could undo is recorded in a key that write never touches: grant-family revocation writes a write-once `oauth:family-revoked:{fid}` tombstone (and spends the family's current refresh token), and every family reader consults it, so a rotation that read the family before a revocation cannot write it back live.
 

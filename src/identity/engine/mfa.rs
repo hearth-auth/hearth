@@ -261,13 +261,14 @@ impl EmbeddedIdentityEngine {
         let dek = self.get_or_create_realm_mfa_dek(realm_id)?;
         let key = keys::encode_mfa_totp_key(user_id);
         let bytes = totp::serialize_mfa_state(state, &dek)?;
-        let condition = Precondition {
-            key: key.clone(),
-            expected: seen,
-        };
-        self.storage
-            .write_batch_if(realm_id, &[condition], &[(key, bytes)], &[])
-            .map_err(Self::storage_err)
+        let conditions = [
+            self.user_still_exists(realm_id, user_id)?,
+            Precondition {
+                key: key.clone(),
+                expected: seen,
+            },
+        ];
+        self.write_if(realm_id, &conditions, &[(key, bytes)], &[])
     }
 
     fn modify_mfa_state(
@@ -568,7 +569,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
             Some(s) if s.enabled => {
                 let key = keys::encode_mfa_totp_key(user_id);
                 self.end_access_with(realm_id, user_id, None, || {
-                    let state = self.row_as_read(realm_id, key.clone())?;
+                    let state = self.row_as_seen(realm_id, key.clone())?;
                     if state.expected.is_none() {
                         return Err(IdentityError::MfaNotEnabled);
                     }

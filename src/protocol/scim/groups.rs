@@ -689,6 +689,7 @@ pub async fn replace_group(
     }
 
     let req = UpdateOrganizationRequest {
+        only_from_status: None,
         name: Some(body.display_name.clone()),
         description: None,
         status: None,
@@ -796,6 +797,7 @@ pub async fn patch_group(
 
     if scim.display_name != existing.name() {
         let req = UpdateOrganizationRequest {
+            only_from_status: None,
             name: Some(scim.display_name.clone()),
             description: None,
             status: None,

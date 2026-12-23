@@ -25,8 +25,8 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
     ) -> Result<(Uuid, [Precondition; 2]), IdentityError> {
         let rows = [
-            self.row_as_read(realm_id, keys::encode_realm_access_generation())?,
-            self.row_as_read(realm_id, keys::encode_access_generation(user_id))?,
+            self.row_as_seen(realm_id, keys::encode_realm_access_generation())?,
+            self.row_as_seen(realm_id, keys::encode_access_generation(user_id))?,
         ];
         let [of_realm, of_user] = rows.each_ref().map(|row| {
             row.expected
@@ -38,18 +38,6 @@ impl EmbeddedIdentityEngine {
             Uuid::from_u128(of_realm.as_u128() ^ of_user.as_u128()),
             rows,
         ))
-    }
-
-    pub(super) fn row_as_read(
-        &self,
-        realm_id: &RealmId,
-        key: Vec<u8>,
-    ) -> Result<Precondition, IdentityError> {
-        let expected = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?;
-        Ok(Precondition { key, expected })
     }
 
     pub(super) fn end_access_with(
@@ -73,7 +61,7 @@ impl EmbeddedIdentityEngine {
         keep: Option<&SessionId>,
         mut change: RowChange,
     ) -> Result<Option<u32>, IdentityError> {
-        let latest = self.row_as_read(realm_id, keys::encode_latest_session(user_id))?;
+        let latest = self.row_as_seen(realm_id, keys::encode_latest_session(user_id))?;
         let mut sessions = self.live_sessions_of(realm_id, user_id, keep)?;
         let count = u32::try_from(sessions.len()).unwrap_or(u32::MAX);
         while sessions.len() > SESSIONS_PER_WRITE {
@@ -91,7 +79,7 @@ impl EmbeddedIdentityEngine {
         Self::stage_ended_sessions(&sessions, &mut change)?;
         change.conditions.push(latest);
 
-        let user = self.row_as_read(realm_id, keys::encode_user_id(user_id))?;
+        let user = self.row_as_seen(realm_id, keys::encode_user_id(user_id))?;
         if user.expected.is_some() {
             change.conditions.push(user);
             let ra_generation = self.ra_generation(realm_id, user_id)?.wrapping_add(1);
@@ -107,10 +95,7 @@ impl EmbeddedIdentityEngine {
             ]);
         }
 
-        let written = self
-            .storage
-            .write_batch_if(realm_id, &change.conditions, &change.puts, &change.deletes)
-            .map_err(Self::storage_err);
+        let written = self.write_if(realm_id, &change.conditions, &change.puts, &change.deletes);
         if !matches!(written, Ok(false)) {
             self.forget_cached_sessions(realm_id, &sessions);
         }

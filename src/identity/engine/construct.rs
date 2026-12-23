@@ -331,15 +331,12 @@ impl EmbeddedIdentityEngine {
             .map(crate::storage::kek::StorageKek::as_bytes);
         let key_stored = crate::identity::key_encryption::wrap_key(&key_plaintext, kek)?;
 
-        let created = self
-            .storage
-            .write_batch_if(
-                &sys_realm,
-                &[Precondition::absent(realm_key.clone())],
-                &[(realm_key, realm_bytes), (key_storage_key, key_stored)],
-                &[],
-            )
-            .map_err(Self::storage_err)?;
+        let created = self.write_if(
+            &sys_realm,
+            &[Precondition::absent(realm_key.clone())],
+            &[(realm_key, realm_bytes), (key_storage_key, key_stored)],
+            &[],
+        )?;
         if !created {
             return Ok(());
         }

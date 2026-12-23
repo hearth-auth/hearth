@@ -29,7 +29,7 @@ pub(super) fn validate_realm_auth_configs_all(
         if let Some(token) = &auth.token {
             validate_realm_token_ttls(name, token, issues);
         }
-        validate_realm_lockout_and_registration(name, auth, issues);
+        validate_realm_registration(name, auth, issues);
     }
 }
 
@@ -89,10 +89,6 @@ fn validate_realm_token_ttls(
 ) {
     if let Some(ttl) = &token.access_token_ttl {
         match parse_duration_to_micros(ttl) {
-            Err(_) => issues.push(ValidationIssue {
-                field: format!("realms.{name}.auth.token.access_token_ttl"),
-                reason: "invalid duration format".to_string(),
-            }),
             Ok(micros) if micros > ACCESS_TOKEN_TTL_MAX_MICROS => {
                 issues.push(ValidationIssue {
                     field: format!("realms.{name}.auth.token.access_token_ttl"),
@@ -105,15 +101,11 @@ fn validate_realm_token_ttls(
                     "access token TTL exceeds 15 minutes (HEA-SEC-27)"
                 );
             }
-            Ok(_) => {}
+            _ => {}
         }
     }
     if let Some(ttl) = &token.refresh_token_ttl {
         match parse_duration_to_micros(ttl) {
-            Err(_) => issues.push(ValidationIssue {
-                field: format!("realms.{name}.auth.token.refresh_token_ttl"),
-                reason: "invalid duration format".to_string(),
-            }),
             Ok(micros) if micros > REFRESH_TOKEN_TTL_MAX_MICROS => {
                 issues.push(ValidationIssue {
                     field: format!("realms.{name}.auth.token.refresh_token_ttl"),
@@ -126,39 +118,16 @@ fn validate_realm_token_ttls(
                     "refresh token TTL exceeds 24 hours (HEA-SEC-27)"
                 );
             }
-            Ok(_) => {}
-        }
-    }
-    if let Some(ttl) = &token.password_reset_token_ttl {
-        match parse_duration_to_micros(ttl) {
-            Err(_) => issues.push(ValidationIssue {
-                field: format!("realms.{name}.auth.token.password_reset_token_ttl"),
-                reason: "invalid duration format".to_string(),
-            }),
-            Ok(v) if v <= 0 => issues.push(ValidationIssue {
-                field: format!("realms.{name}.auth.token.password_reset_token_ttl"),
-                reason: "must be > 0".to_string(),
-            }),
-            Ok(_) => {}
+            _ => {}
         }
     }
 }
 
-fn validate_realm_lockout_and_registration(
+fn validate_realm_registration(
     name: &str,
     auth: &RealmAuthYaml,
     issues: &mut Vec<ValidationIssue>,
 ) {
-    if let Some(rl) = &auth.rate_limit {
-        if let Some(dur) = &rl.lockout_duration {
-            if parse_duration_to_micros(dur).is_err() {
-                issues.push(ValidationIssue {
-                    field: format!("realms.{name}.auth.rate_limit.lockout_duration"),
-                    reason: "invalid duration format".to_string(),
-                });
-            }
-        }
-    }
     if let Some(reg) = &auth.registration {
         if matches!(
             reg.mode,

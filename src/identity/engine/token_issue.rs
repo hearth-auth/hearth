@@ -253,6 +253,9 @@ impl TokenEngine for EmbeddedIdentityEngine {
         }
 
         self.check_token_apart_from_session(realm_id, &claims)?;
+        if self.token_is_revoked(realm_id, &claims) {
+            return Err(IdentityError::TokenRevoked);
+        }
         let now_secs = self.clock.now().as_micros() / 1_000_000;
 
         let session_id = claims

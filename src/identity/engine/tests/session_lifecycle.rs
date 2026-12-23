@@ -656,6 +656,7 @@ fn suspend_revokes_every_session_past_the_first_page() {
         .update_realm(
             &realm_id,
             &UpdateRealmRequest {
+                only_from_status: None,
                 status: Some(RealmStatus::Suspended),
                 name: None,
                 config: None,

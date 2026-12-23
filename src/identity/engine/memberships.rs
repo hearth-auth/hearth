@@ -62,18 +62,12 @@ impl EmbeddedIdentityEngine {
             ),
         ];
         loop {
-            let (_, user_row) = self
-                .load_user_row(realm_id, user_id)?
-                .ok_or(IdentityError::UserNotFound)?;
-            let member_row = self.row_as_read(realm_id, fwd_key.clone())?;
+            let user_row = self.user_still_exists(realm_id, user_id)?;
+            let member_row = self.row_as_seen(realm_id, fwd_key.clone())?;
             if member_row.expected.is_some() {
                 return Err(IdentityError::AlreadyMember);
             }
-            if self
-                .storage
-                .write_batch_if(realm_id, &[user_row, member_row], &rows, &[])
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(realm_id, &[user_row, member_row], &rows, &[])? {
                 break;
             }
         }

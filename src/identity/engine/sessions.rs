@@ -13,6 +13,7 @@ use crate::identity::types::{Session, SessionContext, SessionLimitPolicy, UserSt
 use crate::storage::{Precondition, StorageError};
 
 use super::access_cut::RowChange;
+use super::write_if::ATTEMPTS_ON_UNCHANGED_ROWS;
 use super::{advisory_lock, audit_metadata, EmbeddedIdentityEngine};
 
 pub(super) type SessionRows = Vec<(Vec<u8>, Vec<u8>)>;
@@ -573,6 +574,7 @@ impl EmbeddedIdentityEngine {
         context: &SessionContext,
         derived: bool,
     ) -> Result<Session, IdentityError> {
+        let mut attempts = 0;
         loop {
             let (generation, [realm_row, generation_row]) =
                 self.access_generation_rows(realm_id, user_id)?;
@@ -617,6 +619,12 @@ impl EmbeddedIdentityEngine {
             let session = self.new_session(realm_id, user_id, context);
             if self.persist_new_session(realm_id, user_id, context, &session, &conditions)? {
                 return Ok(session);
+            }
+            if self.still_hold(realm_id, &conditions)? {
+                attempts += 1;
+                if attempts == ATTEMPTS_ON_UNCHANGED_ROWS {
+                    return Err(Self::rows_differ_from_leader());
+                }
             }
         }
     }
@@ -997,7 +1005,10 @@ impl EmbeddedIdentityEngine {
                     );
                 }
                 let Some(handle) = enqueue(&session_kvs).map_err(Self::storage_err)? else {
-                    return Ok(false);
+                    let latest = self
+                        .row_as_seen(realm_id, keys::encode_latest_session(user_id))?
+                        .expected;
+                    return Ok(latest.as_deref() == Some(session_id.as_uuid().as_bytes()));
                 };
                 self.storage
                     .await_batch_durable(handle)
@@ -1091,25 +1102,14 @@ impl SessionEngine for EmbeddedIdentityEngine {
         let _row = row_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut refused: Option<Precondition> = None;
         loop {
             let (mut session, unchanged) = self.refreshable_session_locked(realm_id, session_id)?;
-            if refused.as_ref() == Some(&unchanged) {
-                return Err(Self::storage_err(StorageError::Io(std::io::Error::other(
-                    "the session row on this node differs from the leader's",
-                ))));
-            }
             session.refresh(self.clock.now(), self.config.session.ttl_micros);
             let rows = Self::slid_session_rows(&session)?;
-            if self
-                .storage
-                .write_batch_if(realm_id, std::slice::from_ref(&unchanged), &rows, &[])
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(realm_id, std::slice::from_ref(&unchanged), &rows, &[])? {
                 self.recache_session(realm_id, &session);
                 return Ok(session);
             }
-            refused = Some(unchanged);
         }
     }
 

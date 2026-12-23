@@ -81,11 +81,7 @@ impl EmbeddedIdentityEngine {
             let reservation = self.unreserved_email(realm_id, user.email())?;
             let deletes = [reservation.key.clone()];
             let conditions = [Precondition::absent(email_key.clone()), reservation];
-            if self
-                .storage
-                .write_batch_if(realm_id, &conditions, &puts, &deletes)
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(realm_id, &conditions, &puts, &deletes)? {
                 return Ok(());
             }
         }
@@ -135,9 +131,7 @@ impl EmbeddedIdentityEngine {
                 self.write_and_end_access(realm_id, user_id, None, write)?
                     .is_some()
             } else {
-                self.storage
-                    .write_batch_if(realm_id, &write.conditions, &write.puts, &write.deletes)
-                    .map_err(Self::storage_err)?
+                self.write_if(realm_id, &write.conditions, &write.puts, &write.deletes)?
             };
             if written {
                 return Ok(Some((before, user)));
@@ -175,11 +169,7 @@ impl EmbeddedIdentityEngine {
                     })?,
                 ));
             }
-            if self
-                .storage
-                .write_batch_if(realm_id, &[unchanged], &puts, &deletes)
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(realm_id, &[unchanged], &puts, &deletes)? {
                 self.cascade_user_rows(realm_id, user_id)?;
                 return Ok(true);
             }

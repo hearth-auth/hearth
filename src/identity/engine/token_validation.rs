@@ -166,14 +166,13 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::DPopJktBlocked);
         }
 
-        if self.is_audience_cut_off(realm_id, claims)
+        Ok(())
+    }
+
+    pub(super) fn token_is_revoked(&self, realm_id: &RealmId, claims: &TokenClaims) -> bool {
+        self.is_audience_cut_off(realm_id, claims)
             || self.is_token_jti_revoked(realm_id, claims)
             || self.is_client_cut_off(realm_id, claims)
-        {
-            return Err(IdentityError::InvalidToken);
-        }
-
-        Ok(())
     }
 
     pub(super) fn check_token_alive(
@@ -182,6 +181,9 @@ impl EmbeddedIdentityEngine {
         claims: &TokenClaims,
     ) -> Result<(), IdentityError> {
         self.check_token_apart_from_session(realm_id, claims)?;
+        if self.token_is_revoked(realm_id, claims) {
+            return Err(IdentityError::InvalidToken);
+        }
         let Some(session_id) = Self::parse_session_id_claim(claims)? else {
             return Ok(());
         };

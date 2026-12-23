@@ -258,6 +258,7 @@ pub(super) async fn admin_update_organization(
         }
     }
     let update = UpdateOrganizationRequest {
+        only_from_status: None,
         name: body.display_name,
         description: None,
         status,

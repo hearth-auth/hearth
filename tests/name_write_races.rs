@@ -383,3 +383,134 @@ fn two_sign_ins_at_once_stay_within_the_session_limit() {
         assert_eq!(live, 2, "{policy:?}");
     }
 }
+
+fn config_with_realm_one() -> hearth::config::Config {
+    hearth::config::Config::from_yaml_str_unchecked(
+        "realms: { one: {\n\
+           organizations: { team: { name: Team } },\n\
+           applications: { app: { name: App, redirect_uris: [\"https://app.example.com/cb\"] } }\n\
+         } }",
+    )
+    .unwrap()
+}
+
+fn start(storage: &Arc<HookedStorage>, engine: &EmbeddedIdentityEngine) {
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let rbac = hearth::rbac::EmbeddedRbacEngine::new(Arc::clone(storage) as _, clock);
+    hearth::config::reconcile::reconcile_realms(engine, &rbac, &config_with_realm_one()).unwrap();
+}
+
+#[test]
+fn a_node_that_starts_beside_another_applies_the_whole_configuration() {
+    for lost_race in ["realm:name:one", "org:slug:team", "oauth:client:"] {
+        let nodes = TwoNodes::new();
+        let storage = Arc::clone(&nodes.storage);
+        nodes.there_after_reading(lost_race, move |there| start(&storage, there));
+
+        start(&nodes.storage, &nodes.here);
+
+        nodes.storage.assert_hook_ran();
+        let realm = nodes.realm_named("one").unwrap();
+        let team = nodes.here.get_organization_by_slug(&realm, "team").unwrap();
+        assert_eq!(team.unwrap().status(), OrganizationStatus::Active);
+        let app = hearth::config::reconcile::deterministic_client_id("one", "app");
+        assert!(nodes.here.get_client(&realm, &app).unwrap().is_some());
+    }
+}
+
+#[test]
+fn a_start_does_not_undo_a_suspension_made_at_the_same_moment() {
+    let nodes = TwoNodes::new();
+    start(&nodes.storage, &nodes.here);
+    let realm = nodes.realm_named("one").unwrap();
+    let team = nodes
+        .here
+        .get_organization_by_slug(&realm, "team")
+        .unwrap()
+        .unwrap()
+        .id()
+        .clone();
+    let set_team = |status| UpdateOrganizationRequest {
+        status: Some(status),
+        ..UpdateOrganizationRequest::default()
+    };
+    nodes
+        .here
+        .update_organization(&realm, &team, &set_team(OrganizationStatus::Archived))
+        .unwrap();
+    let (realm_there, team_there) = (realm.clone(), team.clone());
+    let suspend_team = set_team(OrganizationStatus::Suspended);
+    nodes.there_before_writing("org:id:", move |there| {
+        there
+            .update_organization(&realm_there, &team_there, &suspend_team)
+            .unwrap();
+    });
+    start(&nodes.storage, &nodes.here);
+    nodes.storage.assert_hook_ran();
+    let stored = nodes.here.get_organization(&realm, &team).unwrap().unwrap();
+    assert_eq!(stored.status(), OrganizationStatus::Suspended);
+
+    nodes
+        .here
+        .update_realm(&realm, &status(RealmStatus::Archived))
+        .unwrap();
+    let id = realm.clone();
+    nodes.there_before_writing("realm:id:", move |there| {
+        there
+            .update_realm(&id, &status(RealmStatus::Suspended))
+            .unwrap();
+    });
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let rbac = hearth::rbac::EmbeddedRbacEngine::new(Arc::clone(&nodes.storage) as _, clock);
+    let _ =
+        hearth::config::reconcile::reconcile_realms(&nodes.here, &rbac, &config_with_realm_one());
+    nodes.storage.assert_hook_ran();
+    let stored = nodes.here.get_realm(&realm).unwrap().unwrap();
+    assert_eq!(stored.status(), RealmStatus::Suspended);
+}
+
+#[test]
+fn a_sign_in_whose_answer_was_lost_stores_one_session() {
+    let nodes = TwoNodes::new();
+    let realm = nodes
+        .here
+        .create_realm(&CreateRealmRequest {
+            name: "one".to_string(),
+            config: Some(RealmConfig {
+                max_concurrent_sessions: Some(5),
+                ..RealmConfig::default()
+            }),
+        })
+        .unwrap()
+        .id()
+        .clone();
+    let user = nodes
+        .here
+        .create_user(
+            &realm,
+            &CreateUserRequest {
+                email: "u@example.com".to_string(),
+                display_name: "U".to_string(),
+                ..CreateUserRequest::default()
+            },
+        )
+        .unwrap()
+        .id()
+        .clone();
+    nodes
+        .storage
+        .lose_answer_of_next_conditional_write("ses:latest:");
+
+    let session = nodes
+        .here
+        .create_session(&realm, &user, &SessionContext::default())
+        .unwrap();
+
+    let page = hearth::core::PageRequest::new(0, 10);
+    let stored = nodes
+        .here
+        .list_sessions_by_user(&realm, &user, &page)
+        .unwrap();
+    let ids: Vec<_> = stored.items.iter().map(|s| s.id().clone()).collect();
+    assert_eq!(ids, [session.id().clone()]);
+}

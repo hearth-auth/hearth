@@ -366,19 +366,6 @@ impl EmbeddedIdentityEngine {
             client.set_client_name(trimmed.to_string());
         }
         if let Some(uris) = &request.redirect_uris {
-            if uris.is_empty() {
-                return Err(IdentityError::InvalidInput {
-                    reason: "redirect_uris cannot be empty".to_string(),
-                });
-            }
-            for uri in uris {
-                if uri.trim().is_empty() {
-                    return Err(IdentityError::InvalidInput {
-                        reason: "redirect URIs must not be empty".to_string(),
-                    });
-                }
-                validation::validate_redirect_uri(uri)?;
-            }
             client.set_redirect_uris(uris.clone());
         }
         if let Some(grant_types) = &request.grant_types {
@@ -389,6 +376,9 @@ impl EmbeddedIdentityEngine {
             }
             refuse_password_grant(grant_types)?;
             client.set_grant_types(grant_types.clone());
+        }
+        if request.redirect_uris.is_some() || request.grant_types.is_some() {
+            check_registration_redirect_uris(client.grant_types(), client.redirect_uris())?;
         }
         if let Some(require) = request.require_consent {
             client.set_require_consent(require);

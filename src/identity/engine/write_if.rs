@@ -1,0 +1,75 @@
+use crate::core::{RealmId, UserId};
+use crate::identity::error::IdentityError;
+use crate::identity::keys;
+use crate::storage::{Precondition, StorageError};
+
+use super::EmbeddedIdentityEngine;
+
+pub(super) const ATTEMPTS_ON_UNCHANGED_ROWS: usize = 3;
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn write_if(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<bool, IdentityError> {
+        for _ in 0..ATTEMPTS_ON_UNCHANGED_ROWS {
+            if self
+                .storage
+                .write_batch_if(realm_id, conditions, puts, deletes)
+                .map_err(Self::storage_err)?
+            {
+                return Ok(true);
+            }
+            if !self.still_hold(realm_id, conditions)? {
+                return Ok(false);
+            }
+        }
+        Err(Self::rows_differ_from_leader())
+    }
+
+    pub(super) fn rows_differ_from_leader() -> IdentityError {
+        Self::storage_err(StorageError::Io(std::io::Error::other(
+            "the rows on this node differ from the leader's",
+        )))
+    }
+
+    pub(super) fn still_hold(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+    ) -> Result<bool, IdentityError> {
+        for condition in conditions {
+            if self.row_as_seen(realm_id, condition.key.clone())? != *condition {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) fn row_as_seen(
+        &self,
+        realm_id: &RealmId,
+        key: Vec<u8>,
+    ) -> Result<Precondition, IdentityError> {
+        let expected = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?;
+        Ok(Precondition { key, expected })
+    }
+
+    pub(super) fn user_still_exists(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Precondition, IdentityError> {
+        let user = self.row_as_seen(realm_id, keys::encode_user_id(user_id))?;
+        if user.expected.is_none() {
+            return Err(IdentityError::UserNotFound);
+        }
+        Ok(user)
+    }
+}

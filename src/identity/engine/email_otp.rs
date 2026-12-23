@@ -46,11 +46,7 @@ impl EmbeddedIdentityEngine {
                 key: resend_key.to_vec(),
                 expected: seen,
             };
-            if self
-                .storage
-                .write_batch_if(realm_id, &[condition], &[(resend_key.to_vec(), bytes)], &[])
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(realm_id, &[condition], &[(resend_key.to_vec(), bytes)], &[])? {
                 return Ok(());
             }
         }

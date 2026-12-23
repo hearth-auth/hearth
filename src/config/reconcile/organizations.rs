@@ -85,6 +85,7 @@ pub(super) fn update_existing_organization(
                     None
                 },
                 attributes: None,
+                only_from_status: was_archived.then_some(OrganizationStatus::Archived),
             },
         )?;
         if was_archived {
@@ -120,14 +121,14 @@ pub(super) fn create_organization(
     realm_name: &str,
     desired: DesiredOrg<'_>,
     report: &mut ReconcileReport,
-) -> Result<(), IdentityError> {
+) -> Result<Organization, IdentityError> {
     let DesiredOrg {
         slug,
         org_cfg,
         yaml_config,
         description,
     } = desired;
-    engine.create_organization(
+    let organization = engine.create_organization(
         realm_id,
         &CreateOrganizationRequest {
             name: org_cfg.name.clone(),
@@ -147,7 +148,7 @@ pub(super) fn create_organization(
         slug: slug.to_string(),
         action: OrgReconcileAction::Created,
     });
-    Ok(())
+    Ok(organization)
 }
 
 pub(super) fn archive_removed_organizations(
