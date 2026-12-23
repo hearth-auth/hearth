@@ -257,7 +257,8 @@ impl EmbeddedStorageEngine {
             config.dev_mode,
         )?);
 
-        let (system_realm, system_kek, system_kek_id) = open::system_kek(&key_registry)?;
+        let (system_realm, system_kek, system_kek_id) =
+            open::system_kek(&key_registry, &config, fs.as_ref())?;
 
         let manifest = Arc::new(Mutex::new(open::manifest(
             store_format,

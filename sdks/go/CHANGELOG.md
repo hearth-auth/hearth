@@ -72,6 +72,9 @@ All notable changes to `hearth-go` are documented here.
   server returns `405 Method Not Allowed` for `POST /admin/realms`, so this method
   never worked against a real server. Manage realms in `hearth.yaml` and restart
   Hearth to apply changes; read them with `GetRealm`/`ListRealms` (HEA-2171).
+- **The `generated/hearth/authz/v1` package** — generated from a `.proto` that was
+  removed, it was dead weight no SDK code imported and is no longer shipped. Nothing
+  in the supported surface referenced it.
 
 ### Fixed
 - **`CompleteLogin` refuses an empty code verifier** with `*ConfigurationError`, before any request.
