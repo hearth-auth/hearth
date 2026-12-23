@@ -81,8 +81,10 @@ All notable changes to `hearth-go` are documented here.
   `*ConfigurationError` from these calls (found with `errors.As`) instead of a silent
   `Allowed=false` or a wrapped fetch error. `CheckPermission` also raises a `*ConfigurationError`
   on a `400` from the decision endpoint. It still fails closed (`Allowed=false`, no error) on a
-  network error or a `5xx`. The `net/http` decision middleware answers `500` and logs the reason
-  once on such an error, rather than denying every user with `403`.
+  network error or a `5xx`. A misconfigured client now answers `5xx` from the middleware rather
+  than denying every user: the `net/http` decision and introspection paths answer `500` (logged
+  once), and `RefusalResponse` — shared by the `net/http`, gin and echo embedded middleware —
+  maps a `*ConfigurationError` to `503` instead of `401`.
 - **BREAKING: `CheckPermissionRequest.OrganizationID` is now `*string`.** A nil pointer omits
   the field, leaving the check unscoped; a non-nil pointer — even to `""` — is sent to the
   server, so an explicit empty organization now makes the decision fail closed, matching the

@@ -281,6 +281,28 @@ func TestCheckPermission_PostsUnderTheIssuer(t *testing.T) {
 	}
 }
 
+// Embedded mode is the default. A construction-time misconfiguration must answer
+// 5xx, not read as an invalid token (401). RefusalResponse mapping the
+// *ConfigurationError away flips this back to 401 and the test goes red.
+func TestMiddlewareEmbeddedConfigErrorIs5xx(t *testing.T) {
+	ti := newTestIssuer(t)
+	c := NewClient(ti.URL(), "11111111-1111-1111-1111-111111111111")
+	token := ti.sign(t, map[string]any{"sub": "user_1"})
+	rr := applyMiddleware(t, c, "docs.edit", MiddlewareConfig{ExpectedMode: ModeEmbedded}, token)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a misconfigured client in embedded mode must answer 5xx, got %d", rr.Code)
+	}
+}
+
+// RefusalResponse is shared by the net/http, gin and echo middleware, so this
+// guards the status for all three.
+func TestRefusalResponse_ConfigurationErrorIs5xx(t *testing.T) {
+	status, _ := RefusalResponse(&ConfigurationError{Field: "realmID", Message: "realm looks like a UUID"})
+	if status != http.StatusServiceUnavailable {
+		t.Fatalf("a *ConfigurationError must map to 503, got %d", status)
+	}
+}
+
 // ─── ModeIntrospection ───────────────────────────────────────────────────────
 
 func introspectResponse(active bool, mode string, permissions []string) IntrospectResponse {
