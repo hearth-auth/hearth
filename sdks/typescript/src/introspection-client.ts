@@ -76,7 +76,10 @@ export class IntrospectionClient {
     token: string,
     tokenTypeHint?: "access_token" | "refresh_token",
   ): Promise<IntrospectionResult> {
-    const credentials = btoa(`${this.clientId}:${this.clientSecret}`);
+    // RFC 6749 §2.3.1: both parts are form-encoded before Base64.
+    const credentials = btoa(
+      `${encodeURIComponent(this.clientId)}:${encodeURIComponent(this.clientSecret)}`,
+    );
     const body = new URLSearchParams({ token });
     if (tokenTypeHint) body.set("token_type_hint", tokenTypeHint);
 

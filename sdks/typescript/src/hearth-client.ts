@@ -480,13 +480,16 @@ export class HearthClient {
    * body fields — NEVER as URL query parameters. The token endpoint is discovered
    * from the OIDC discovery document.
    *
+   * @throws {@link ConfigurationError} when `clientId` or `clientSecret` is absent.
    * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
    */
   async clientCredentials(scope?: string): Promise<TokenResponse> {
+    if (!this.clientSecret) {
+      throw new ConfigurationError("clientSecret is required for clientCredentials");
+    }
     const params: Record<string, string> = {
       grant_type: "client_credentials",
-      client_id: this.clientId ?? "",
-      client_secret: this.clientSecret ?? "",
+      ...this.clientAuthParams("clientCredentials"),
     };
     if (scope !== undefined) params.scope = scope;
     return this.postForm<TokenResponse>(await this.endpoint("token_endpoint"), params);
@@ -498,11 +501,11 @@ export class HearthClient {
    * Returns the `device_code`, `user_code`, `verification_uri`, and polling `interval`.
    * Pass the returned `device_code` and `interval` to `pollDeviceToken()` to await approval.
    *
-   * @throws {@link ConfigurationError} when `device_authorization_endpoint` is absent.
+   * @throws {@link ConfigurationError} when `clientId` or `device_authorization_endpoint` is absent.
    * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
    */
   async startDeviceFlow(scope?: string): Promise<DeviceAuthorizationResponse> {
-    const params: Record<string, string> = { client_id: this.clientId ?? "" };
+    const params = this.clientAuthParams("startDeviceFlow");
     if (scope !== undefined) params.scope = scope;
     return this.postForm<DeviceAuthorizationResponse>(
       await this.endpoint("device_authorization_endpoint"),
@@ -523,6 +526,7 @@ export class HearthClient {
    * @throws {@link OAuthFlowError} — non-recoverable error from the server, or a network failure.
    */
   async pollDeviceToken(deviceCode: string, intervalSeconds: number): Promise<TokenResponse> {
+    const auth = this.clientAuthParams("pollDeviceToken");
     const tokenEndpoint = await this.endpoint("token_endpoint");
     let currentIntervalMs = intervalSeconds * 1000;
 
@@ -534,7 +538,7 @@ export class HearthClient {
         return await this.postForm<TokenResponse>(tokenEndpoint, {
           grant_type: "urn:ietf:params:oauth:grant-type:device_code",
           device_code: deviceCode,
-          client_id: this.clientId ?? "",
+          ...auth,
         });
       } catch (err) {
         if (!(err instanceof OAuthFlowError)) throw err;

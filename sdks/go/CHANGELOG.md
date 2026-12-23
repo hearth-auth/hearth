@@ -5,6 +5,9 @@ All notable changes to `hearth-go` are documented here.
 ## [Unreleased]
 
 ### Security
+- **Admin calls refuse an id that would change the route** — an empty id, `.` or `..` now
+  fails with `*ConfigurationError` before a request is sent. The HTTP library resolved it as a
+  path step, so the call could reach another object.
 - **A token without an `exp` claim is refused** with `*TokenInvalidError`.
 - **A DPoP-bound access token is refused** with `401` in every mode, and
   `VerifyToken` returns `*TokenInvalidError`. The SDK does not check DPoP proofs yet, so it accepted such
@@ -55,6 +58,10 @@ All notable changes to `hearth-go` are documented here.
   Hearth to apply changes; read them with `GetRealm`/`ListRealms` (HEA-2171).
 
 ### Fixed
+- **A confidential client can log in, refresh and use the device flow** — `CompleteLogin`,
+  `ExchangeCode`, `RefreshTokens`, `StartDeviceFlow` and `PollDeviceToken` send the secret from
+  `WithClientCredentials`. A request for another client ID does not carry it.
+  `PollDeviceToken` without a client ID returns `*ConfigurationError`.
 - **Calls no longer queue behind one slow fetch** — concurrent callers share one discovery
   or JWKS fetch, and a caller whose context ends returns at once.
 - **Every HTTP call times out** (#633): `NewClient` built an `http.Client` with no

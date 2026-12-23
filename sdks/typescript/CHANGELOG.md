@@ -18,6 +18,9 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   revoked session at once, use introspection or decision mode.
 
 ### Security
+- **Admin calls refuse an id that would change the route** — an empty id, `.` or `..` now
+  fails with `ConfigurationError` before a request is sent. The HTTP library resolved it as a
+  path step, so the call could reach another object.
 - **`hasRole()` and `hasPermission()` read only lists.** A string matched by a part of its text.
 - **A DPoP-bound access token is refused** with `401` in every mode, and
   `verifyToken` throws `TokenInvalidError`. The SDK does not check DPoP proofs yet, so it accepted such
@@ -92,6 +95,33 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   (HEA-2171).
 
 ### Fixed
+- **Browser logout ends the Hearth session** — `createHearthAuth` sends the browser to the
+  login and logout pages of the realm (`hearthUrl` plus `realmSlug`), whatever address its
+  `HearthApiClient` has. With the server root, logout answered `400` and ended nothing.
+- **A duplicated tab no longer signs the user out** — tabs that share a session take turns
+  to refresh, and share the new tokens and the logout, with `sessionStorage` and
+  `localStorage`. A copied tab that did not run while the other one refreshed drops its old
+  tokens and needs a new sign-in; the other tab stays signed in. To notice this, the SDK keeps
+  a SHA-256 of the newest refresh token in `localStorage`.
+- **`createHearthAuth` works where the browser blocks storage**, with `"memory"` or a custom
+  store. It threw at creation.
+- **`handleCallback` refuses a callback when no login is running.** It accepted one without `state`.
+- **`logout()` without an ID token returns to the application.** Hearth answered `400`.
+- **A scheduled refresh that fails is tried again**, first after 5 s, then with a growing
+  pause of up to 60 s. When Hearth refuses the refresh token (`invalid_grant`), the facade
+  drops every token and `isAuthenticated()` turns `false`.
+- **`HearthApiClient` and `AdminClient` requests end after 10 s** — new `httpTimeout`
+  option (the fourth argument of `AdminClient`). An error page that is not JSON is a
+  `HearthError` with a `null` body.
+- **Device sign-in works for a client with a secret** — `startDeviceFlow` and `pollDeviceToken`
+  send `clientSecret` when it is set. These two and `clientCredentials` throw
+  `ConfigurationError` when the client has no credentials, before any request.
+- **Introspection accepts every client secret** — the `IntrospectionClient` form-encodes the
+  client ID and secret (RFC 6749 §2.3.1). A secret with `+`, `%` or non-ASCII characters
+  got `401`.
+- **`updateClient` stores the trust level and authorization mode it is given** — the SDK
+  sends the words that the route reads. The proto names were stored as `third_party` and
+  `embedded`. Both spellings are accepted.
 - **JWKS fetch failures throw `JWKSFetchError`** (#635) — a refused connection or a timeout
   surfaced as the raw `fetch` error, a body that is not JSON as a `SyntaxError`, and a
   document without a `keys` array as a `jose` error. `JwksClient.verify()` and
