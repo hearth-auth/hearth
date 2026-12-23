@@ -1,14 +1,12 @@
 /**
- * Exploratory deep crawl — non-blocking.
+ * Exploratory deep crawl. Runs every night, and fails on a broken page.
  *
  * Extends the smoke crawl with:
  *   - Pagination link discovery (href containing `?page=`)
  *   - Form inventory per page (elements logged, not submitted)
  *   - Issues written to reports/deep-crawl-gaps.txt for artifact upload
  *
- * The test always passes structurally (expects at least one page visited).
- * The CI job uses `continue-on-error: true` so failures are visible but
- * do not block the gate. Review the artifact to address gaps.
+ * The pull request run does not include it: it takes minutes.
  */
 
 import * as fs from 'fs';
@@ -115,7 +113,15 @@ async function deepCrawl(
       // Count forms for coverage inventory
       const forms = await page.locator('form').count();
 
-      results.push({ url, status: 'pass', title, forms });
+      results.push(
+        failedResponses.length > 0
+          ? {
+              url,
+              status: 'fail',
+              error: failedResponses.map((r) => `${r.url()}: HTTP ${r.status()}`).join(', '),
+            }
+          : { url, status: 'pass', title, forms },
+      );
 
       // Collect standard navigation links (same-origin, no query strip)
       const navLinks = (await page.evaluate((base) => {
@@ -180,8 +186,9 @@ async function deepCrawl(
 
 test.describe('Exploratory deep crawl', () => {
   test(
-    'discovers all pages including pagination — non-blocking',
+    'discovers all pages including pagination, and each one works',
     async ({ browser }) => {
+      test.setTimeout(900_000);
       const seed = loadSeed();
       const context = await browser.newContext({
         storageState: path.join(AUTH_DIR, 'admin.json'),
@@ -228,18 +235,11 @@ test.describe('Exploratory deep crawl', () => {
           : failures.map((f) => `FAIL ${f.url}: ${f.error ?? 'unknown'}`).join('\n') + '\n',
       );
 
-      if (failures.length > 0) {
-        console.warn(
-          `[deep-crawl] ${failures.length} page(s) with issues (non-blocking — see deep-crawl-gaps.txt):`,
-          failures.map((f) => `${f.url}: ${f.error}`),
-        );
-      }
-
       console.info(
         `[deep-crawl] visited=${manifest.pagesVisited} failures=${manifest.failures} forms=${manifest.totalForms}`,
       );
 
-      // Structural check only — deep crawl is always non-blocking on content failures
+      expect(failures, `${failures.length} broken page(s)`).toEqual([]);
       expect(manifest.pagesVisited, 'Expected at least one page to be visited').toBeGreaterThan(0);
     },
   );

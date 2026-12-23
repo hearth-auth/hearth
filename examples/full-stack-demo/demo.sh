@@ -7,7 +7,7 @@
 #   3. Bootstraps the system realm and obtains an admin token.
 #   4. Resolves the "demo" realm ID configured in hearth.yaml.
 #   5. Writes .env files for frontend and backend.
-#   6. Installs frontend dependencies (npm install) if node_modules is absent.
+#   6. Installs the packages of the frontend and of the TypeScript SDK if absent.
 #   7. Starts the Go API backend on :8421.
 #   8. Starts the Vite dev server on :5173.
 #   9. Opens http://localhost:5173 — log in and explore.
@@ -31,7 +31,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 # Respect CARGO_TARGET_DIR if set (common for shared build caches).
 _cargo_target="${CARGO_TARGET_DIR:-$REPO_ROOT/target}"
-HEARTH_BIN="$_cargo_target/release/hearth"
+# Set HEARTH_BIN to use a binary that is already built.
+_prebuilt="${HEARTH_BIN:-}"
+HEARTH_BIN="${_prebuilt:-$_cargo_target/release/hearth}"
 CONFIG="$HERE/hearth.yaml"
 
 HEARTH_PORT="${HEARTH_PORT:-8420}"
@@ -95,8 +97,10 @@ CONFIG="$_cfg_tmp"
 
 # ── Build ─────────────────────────────────────────────────────────────────────
 
-echo "▸ building hearth (release)…"
-(cd "$REPO_ROOT" && cargo build --release --features dev-endpoints --bin hearth --quiet)
+if [[ -z "$_prebuilt" ]]; then
+  echo "▸ building hearth (release)…"
+  (cd "$REPO_ROOT" && cargo build --release --features dev-endpoints --bin hearth --quiet)
+fi
 if [[ ! -f "$HEARTH_BIN" ]]; then
   echo "✗ binary not found at $HEARTH_BIN" >&2
   echo "  CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-<unset, expected $REPO_ROOT/target>}" >&2
@@ -273,17 +277,23 @@ echo "  ✓ backend/.env"
 
 # ── Frontend dependencies ─────────────────────────────────────────────────────
 
-if [[ ! -d "$HERE/frontend/node_modules" ]]; then
-  echo "▸ installing frontend dependencies…"
-  (cd "$HERE/frontend" && npm ci --silent)
-  echo "  ✓ installed"
-fi
+# The frontend reads the SDK from its sources, so the SDK's packages must be there too.
+for _dir in "$HERE/frontend" "$REPO_ROOT/sdks/typescript"; do
+  if [[ ! -d "$_dir/node_modules" ]]; then
+    echo "▸ installing the packages of ${_dir#"$REPO_ROOT/"}…"
+    (cd "$_dir" && npm ci --silent)
+    echo "  ✓ installed"
+  fi
+done
 
 # ── Start Go backend ──────────────────────────────────────────────────────────
 
+echo "▸ building the Go backend…"
+(cd "$HERE/backend" && go build -o /dev/null .)
+echo "  ✓ build complete"
 echo "▸ starting Go backend on :${BACKEND_PORT}…"
 # shellcheck disable=SC1091  # .env sourced at runtime, not present at lint time
-(cd "$HERE/backend" && set -a && source .env && set +a && go run . >"$HERE/.backend.log" 2>&1) &
+(cd "$HERE/backend" && set -a && source .env && set +a && exec go run . >"$HERE/.backend.log" 2>&1) &
 BACKEND_PID=$!
 
 echo -n "  waiting for backend"

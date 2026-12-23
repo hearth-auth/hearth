@@ -6,13 +6,10 @@
  *   Backend :8421  (examples/full-stack-demo/backend)
  *   Vite    :5173  (examples/full-stack-demo/frontend — npm run dev)
  *
- * Invoked by the `reference-integration` nightly CI job and optionally
- * locally after running `examples/full-stack-demo/demo.sh`:
+ * Used by `scripts/sdk-smoke-local.sh`, and by hand after
+ * `examples/full-stack-demo/demo.sh`:
  *
  *   cd tests/ui && npx playwright test --config=playwright.integration.config.ts
- *
- * The tests are informational only (continue-on-error in CI). They MUST NOT
- * gate PRs — branch protection for main never lists this config's checks.
  *
  * Service coords and credentials come from env vars defined in
  * `integration/config.ts`; all have sensible defaults for a local demo.sh run.
