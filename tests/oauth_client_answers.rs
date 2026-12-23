@@ -1016,7 +1016,22 @@ async fn signing_out_in_the_browser_tells_the_clients() {
     let resp = browser
         .post_form("/ui/logout", &[("_csrf".to_string(), csrf)])
         .await;
-    assert!(resp.status().is_redirection(), "{}", resp.status());
+    let csp = resp.headers()[header::CONTENT_SECURITY_POLICY].clone();
+    assert!(csp.to_str().expect("text").contains("frame-src https:"));
+    assert_eq!(
+        resp.headers()["cross-origin-embedder-policy"],
+        "unsafe-none"
+    );
+    assert!(browser.cookie("hearth_ui_session").is_none(), "signed out");
+    let page = page(resp).await;
+    for name in ["a", "b"] {
+        let frame = format!("<iframe src=\"https://{name}.example.com/fcl?iss=");
+        assert!(page.contains(&frame), "{name}: {page}");
+    }
+    assert!(
+        page.contains("2;url=/ui/realms/"),
+        "on to the sign-in page: {page}"
+    );
     let uris: Vec<String> = rig.notified(2).await.into_iter().map(|(u, _)| u).collect();
     assert_eq!(
         uris,

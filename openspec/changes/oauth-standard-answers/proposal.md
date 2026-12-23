@@ -14,7 +14,8 @@ redirect addresses, and a logout notice each time a session ends.
   also when `id_token_hint` names another user. `prompt=none` with another value is refused.
 - Loopback IP redirect addresses match on any port. `[::1]` and `com.example.app:/path` can be registered.
 - `POST /end_session` reads a form body. Each session that ends sends its back-channel logout notices, once,
-  signed with the algorithm of the client's ID tokens.
+  signed with the algorithm of the client's ID tokens. A sign-out from the Hearth pages loads the
+  front-channel frames too.
 
 ## Capabilities
 

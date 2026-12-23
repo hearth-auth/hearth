@@ -657,6 +657,7 @@ pub(crate) fn has_csrf_protection(
 
 #[derive(Debug, Clone)]
 pub struct FrontchannelTarget {
+    pub issuer: String,
     pub uri: String,
     pub session_id: crate::core::SessionId,
     pub client_id: crate::core::ClientId,

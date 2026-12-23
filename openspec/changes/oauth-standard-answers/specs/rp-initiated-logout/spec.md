@@ -18,6 +18,13 @@ Each time a live session ends by revocation or by deletion of its user, Hearth S
 - **WHEN** a user signed in to clients A and B from one browser logs out at A
 - **THEN** A and B each receive a logout token with the `sid` of their own ID token
 
+### Requirement: A sign-out from the Hearth pages loads the logout frames
+When a user signs out in the Hearth UI and a client of that browser session has a `frontchannel_logout_uri`, the answer SHALL be a page with one hidden frame per client, and SHALL go on to the sign-in page after 2 seconds. Without such a client it SHALL redirect to the sign-in page at once.
+
+#### Scenario: A client with a front-channel address
+- **WHEN** a user who signed in to a client with a `frontchannel_logout_uri` signs out in the Hearth UI
+- **THEN** the page has a frame with that address, `iss` and `sid`
+
 ### Requirement: Logout tokens expire
 A logout token SHALL carry `exp`, 120 seconds after `iat`.
 

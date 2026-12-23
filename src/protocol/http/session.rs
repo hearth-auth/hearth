@@ -143,54 +143,13 @@ async fn end_session(
     };
 
     if !result.frontchannel_targets.is_empty() {
-        let issuer_enc =
-            form_urlencoded::byte_serialize(result.issuer.as_bytes()).collect::<String>();
-
-        let iframes: Vec<String> = result
-            .frontchannel_targets
-            .iter()
-            .map(|t| {
-                let sep = if t.uri.contains('?') { '&' } else { '?' };
-                format!(
-                    r#"<iframe src="{uri}{sep}iss={issuer}&sid={sid}" style="display:none;width:0;height:0;border:0"></iframe>"#,
-                    uri = html_escape(&t.uri),
-                    sep = sep,
-                    issuer = issuer_enc,
-                    sid = t.session_id,
-                )
-            })
-            .collect();
-
-        let redirect_meta = result
+        let next = result
             .post_logout_redirect_uri
-            .map(|uri| {
-                let escaped = html_escape(&with_state(uri, result.state));
-                format!(r#"<meta http-equiv="refresh" content="2;url={escaped}">"#)
-            })
-            .unwrap_or_default();
-
-        let html = format!(
-            r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Signing out…</title>
-{redirect_meta}
-</head>
-<body>
-{iframes}
-</body>
-</html>"#,
-            redirect_meta = redirect_meta,
-            iframes = iframes.join("\n"),
+            .map(|uri| with_state(uri, result.state));
+        return crate::protocol::web::signed_out_page::front_channel_page(
+            &result.frontchannel_targets,
+            next.as_deref(),
         );
-
-        return (
-            StatusCode::OK,
-            [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            html,
-        )
-            .into_response();
     }
 
     if !result.clients_not_told.is_empty() && result.post_logout_redirect_uri.is_none() {
@@ -234,12 +193,4 @@ fn end_session_redirect(uri: Option<String>, state: Option<String>) -> Response 
             .into_response(),
         Some(base_uri) => Redirect::to(&with_state(base_uri, state)).into_response(),
     }
-}
-
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#x27;")
 }

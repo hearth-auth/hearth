@@ -268,7 +268,8 @@ async fn frontchannel_logout_iss_and_sid_match_the_id_token() {
     let html =
         String::from_utf8(to_bytes(resp.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
     let src_start = html.find(FCL_URI).expect("the RP's front-channel iframe");
-    let src = &html[src_start..html[src_start..].find('"').unwrap() + src_start];
+    let src =
+        html[src_start..html[src_start..].find('"').unwrap() + src_start].replace("&amp;", "&");
     let params: std::collections::HashMap<String, String> =
         form_urlencoded::parse(src.split_once('?').unwrap().1.as_bytes())
             .into_owned()

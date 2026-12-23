@@ -792,6 +792,7 @@ impl EmbeddedIdentityEngine {
                     .filter(|u| validation::is_allowed_frontchannel_logout_uri(u))
                 {
                     targets.frontchannel.push(FrontchannelTarget {
+                        issuer: issuer.clone(),
                         uri: fcl_uri.to_string(),
                         session_id: session_id.clone(),
                         client_id: client_id.clone(),
