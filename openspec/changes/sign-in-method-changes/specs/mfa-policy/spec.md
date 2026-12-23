@@ -46,6 +46,11 @@ Where a second factor is required and the user holds no allowed passkey, removin
 - **WHEN** a user starts the replacement with a recovery code and closes the browser
 - **THEN** the next sign-in asks for the old app or another recovery code, and the password alone opens no set-up
 
+#### Scenario: Realm stops offering authenticator apps
+- **WHEN** a replacement waits, the realm changes to passkeys only, and the user signs in with a recovery code
+- **THEN** the set-up offers a passkey, not the waiting app
+- **AND** when the realm offers apps again, the browser that started the replacement can still finish it
+
 #### Scenario: New app confirmed
 - **WHEN** the user types a correct code of the new app
 - **THEN** codes of the old app and the old recovery codes are refused, and every older session is over

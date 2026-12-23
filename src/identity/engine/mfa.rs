@@ -570,6 +570,10 @@ impl MfaEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<Option<TotpEnrollment>, IdentityError> {
+        match self.require_mfa_method(realm_id, "totp") {
+            Err(IdentityError::MfaMethodNotAllowed { .. }) => return Ok(None),
+            other => other?,
+        }
         let Some(new) = self
             .load_mfa_state(realm_id, user_id)?
             .filter(|state| state.enabled)

@@ -1211,6 +1211,68 @@ async fn a_second_replacement_ends_the_first_one() {
 }
 
 #[tokio::test]
+async fn a_waiting_replacement_does_not_hide_the_passkey_set_up() {
+    let rig = rig(&["totp"], true).await;
+    rig.set_password();
+    let totp = rig.enrol_totp();
+    let (mut browser, _) = rig.signed_in(SignInMethod::Password, MfaProof::Proved);
+    remove_totp(&mut browser, totp.recovery_codes[0].clone()).await;
+    rig.set_realm(&["webauthn"], true);
+
+    let (mut browser, _) = rig.password_step().await;
+    let resp = rig.answer_code(&mut browser, &totp.recovery_codes[1]).await;
+    assert_eq!(location(&resp).as_deref(), Some(ENROL_MFA));
+    let page = body_text(browser.get(ENROL_MFA).await).await;
+    assert!(page.contains("data-ra-passkey"), "{page}");
+    assert!(!page.contains("break-all"), "no app is offered: {page}");
+}
+
+#[tokio::test]
+async fn a_replacement_goes_on_in_its_browser_when_the_realm_offers_apps_again() {
+    let rig = rig(&["totp"], true).await;
+    rig.set_password();
+    let totp = rig.enrol_totp();
+    let (mut browser, _) = rig.signed_in(SignInMethod::Password, MfaProof::Proved);
+    remove_totp(&mut browser, totp.recovery_codes[0].clone()).await;
+    let before = body_text(browser.get(ENROL_MFA).await).await;
+    rig.set_realm(&["webauthn"], true);
+    let withdrawn = body_text(browser.get(ENROL_MFA).await).await;
+    assert!(!withdrawn.contains("break-all"), "{withdrawn}");
+
+    rig.set_realm(&["totp"], true);
+    let again = body_text(browser.get(ENROL_MFA).await).await;
+    let secret = |page: &str| {
+        let at = page.find("break-all\">").expect("secret");
+        page[at..].split('<').next().map(str::to_string)
+    };
+    assert_eq!(secret(&before), secret(&again));
+    let done = rig.enrol_totp_with_code_of(&mut browser, 1).await;
+    assert_eq!(location(&done).as_deref(), Some("/ui/account"));
+    assert!(!takes_recovery_code(&rig, &totp.recovery_codes[1]));
+}
+
+#[tokio::test]
+async fn only_the_flow_that_started_a_replacement_shows_the_new_app() {
+    let rig = rig(&["totp"], true).await;
+    rig.set_password();
+    let totp = rig.enrol_totp();
+    let (mut browser, _) = rig.signed_in(SignInMethod::Password, MfaProof::Proved);
+    remove_totp(&mut browser, totp.recovery_codes[0].clone()).await;
+    let own = body_text(browser.get(ENROL_MFA).await).await;
+    assert!(own.contains("break-all"), "control: {own}");
+    rig.update_user(&UpdateUserRequest {
+        add_required_actions: vec![RequiredAction::EnrollMfa],
+        ..Default::default()
+    });
+
+    let (mut other, _) = rig.password_step().await;
+    let resp = rig.answer_code(&mut other, &totp.recovery_codes[1]).await;
+    assert_eq!(location(&resp).as_deref(), Some(ENROL_MFA));
+    let page = body_text(other.get(ENROL_MFA).await).await;
+    assert!(!page.contains("break-all"), "{page}");
+}
+
+#[tokio::test]
 async fn a_wrong_code_at_the_replacement_keeps_the_page_and_the_old_app() {
     let rig = rig(&["totp"], true).await;
     rig.set_password();
