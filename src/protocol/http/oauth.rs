@@ -44,7 +44,7 @@ use introspection::{oauth_decide_permission, token_introspection, token_revocati
 pub(super) use registration::{
     admin_client_error, admin_created_client_json, admin_registration_request,
 };
-use registration::{realm_register_client_dynamic, register_client, register_client_dynamic};
+use registration::{register_client, register_client_dynamic};
 use userinfo::{me_permissions, self_list_consents, self_revoke_consent, userinfo};
 
 async fn allow_any_origin(mut response: Response) -> Response {
@@ -56,8 +56,7 @@ async fn allow_any_origin(mut response: Response) -> Response {
 }
 
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
-    use axum::extract::DefaultBodyLimit;
-    use axum::routing::{get, post};
+    use axum::routing::get;
     let metadata = axum::Router::new()
         .route("/.well-known/openid-configuration", get(oidc_discovery))
         .route(
@@ -72,11 +71,6 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
         .merge(metadata)
         .merge(endpoints())
         .route("/authorize", get(authorize_browser_redirect))
-        .route(
-            "/register",
-            post(register_client_dynamic)
-                .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL)),
-        )
 }
 
 fn endpoints() -> axum::Router<Arc<AppState>> {
@@ -111,6 +105,11 @@ fn endpoints() -> axum::Router<Arc<AppState>> {
             "/device_authorization",
             post(device_authorization).options(preflight),
         )
+        .route(
+            "/register",
+            post(register_client_dynamic)
+                .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL)),
+        )
         .route("/userinfo", get(userinfo).post(userinfo))
         .route("/v1/me/permissions", get(me_permissions))
         .route(
@@ -133,8 +132,7 @@ pub(super) fn realm_routes(
     state: &Arc<AppState>,
     admin_routes: axum::Router<Arc<AppState>>,
 ) -> axum::Router<Arc<AppState>> {
-    use axum::extract::DefaultBodyLimit;
-    use axum::routing::{get, post};
+    use axum::routing::get;
     let metadata = axum::Router::new()
         .route(
             "/.well-known/openid-configuration",
@@ -152,11 +150,6 @@ pub(super) fn realm_routes(
         .merge(metadata)
         .merge(shared)
         .route("/authorize", get(authorize_browser_redirect))
-        .route(
-            "/register",
-            post(realm_register_client_dynamic)
-                .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL)),
-        )
 }
 
 #[derive(Deserialize)]

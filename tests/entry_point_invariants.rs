@@ -390,7 +390,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /clients register_client",
             "GET /.well-known/openid-configuration realm_oidc_discovery",
             "GET /.well-known/jwks.json realm_jwks",
-            "POST /register realm_register_client_dynamic",
         ],
     ),
     (
