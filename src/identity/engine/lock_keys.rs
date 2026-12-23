@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::core::{LockUnpoisoned, RealmId, SessionId, UserId};
+use crate::identity::error::IdentityError;
 
 use super::{advisory_lock, EmbeddedIdentityEngine};
 
@@ -17,6 +18,14 @@ impl EmbeddedIdentityEngine {
         token_hash: &str,
     ) -> advisory_lock::AdvisoryLock<'_> {
         advisory_lock::AdvisoryLock::acquire(&self.token_redemption_locks, token_hash)
+    }
+
+    pub(super) fn redeem_alone<'a>(
+        lock: &'a advisory_lock::AdvisoryLock<'_>,
+    ) -> Result<std::sync::MutexGuard<'a, ()>, IdentityError> {
+        lock.try_hold().ok_or(IdentityError::KdfOverloaded {
+            retry_after: std::time::Duration::from_secs(1),
+        })
     }
 
     pub(super) fn code_exchange_lock(&self, code_hash: &str) -> advisory_lock::AdvisoryLock<'_> {

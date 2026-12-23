@@ -11,7 +11,12 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 struct NoOpHibpTransport;
 impl HibpTransport for NoOpHibpTransport {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, HibpError> {
         Ok(String::new())
     }
 }

@@ -30,11 +30,8 @@ const MAX_FED_RESPONSE_BYTES: u64 = 1024 * 1024;
 const FED_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn federation_agent_config() -> ureq::config::Config {
-    ureq::config::Config::builder()
-        .timeout_connect(Some(FED_CONNECT_TIMEOUT))
-        .timeout_global(Some(FED_REQUEST_TIMEOUT))
+    crate::webhook::outbound::config(FED_CONNECT_TIMEOUT, FED_REQUEST_TIMEOUT)
         .https_only(true)
-        .max_redirects(crate::webhook::ssrf::MAX_WEBHOOK_REDIRECTS)
         .build()
 }
 
@@ -197,10 +194,9 @@ mod tests {
             socket.write_all(head.as_bytes()).expect("head");
             let _ = socket.write_all(&body);
         });
-        let agent = ureq::Agent::new_with_config(
-            ureq::config::Config::builder()
+        let agent = crate::webhook::outbound::agent_for_one_call(
+            crate::webhook::outbound::config(FED_REQUEST_TIMEOUT, FED_REQUEST_TIMEOUT)
                 .proxy(None)
-                .timeout_global(Some(FED_REQUEST_TIMEOUT))
                 .build(),
         );
         let request = FedHttpRequest {

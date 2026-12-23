@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::prelude::*;
 use super::RealmConfig;
 use super::{
-    email, federation, oidc, ra_token, types, AgentExport, AgentId, AuditContext,
+    email, federation, kdf_gate, oidc, ra_token, types, AgentExport, AgentId, AuditContext,
     AuthenticationOptions, AuthorizationRequest, AuthorizationResponse, AuthorizationScopes,
     BulkResult, CleartextPassword, ClientCredentialsRequest, ClientCredentialsResponse,
     ClientExtensionResults, ClientId, CodeChallengeMethod, CompleteAuthenticationParams,
@@ -74,7 +74,9 @@ async fn off_thread<T: Send + 'static>(
     acting: Option<AuditContext>,
     call: impl FnOnce() -> Result<T, IdentityError> + Send + 'static,
 ) -> Result<T, IdentityError> {
-    tokio::task::spawn_blocking(move || crate::audit::acting_as(acting, call))
+    let permit = kdf_gate::shared_permit();
+    let call = move || crate::audit::acting_as(acting, call);
+    tokio::task::spawn_blocking(move || kdf_gate::with_shared_permit(permit, call))
         .await
         .unwrap_or_else(|error| {
             tracing::error!(method, error = %error, "identity engine call panicked");
