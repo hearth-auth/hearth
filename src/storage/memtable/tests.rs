@@ -27,17 +27,19 @@ impl Memtable {
         merged.into_iter().collect()
     }
 
-    fn scan_realm(
-        map: &SkipMap<CompositeKey, MemtableValue>,
-        realm_id: &RealmId,
-    ) -> Vec<(Vec<u8>, MemtableValue)> {
+    fn scan_realm(map: &MemtableMap, realm_id: &RealmId) -> Vec<(Vec<u8>, MemtableValue)> {
         let start = CompositeKey {
             realm_id: realm_id.clone(),
             key: vec![],
         };
         entries_from(map, &start)
             .take_while(|entry| entry.key().realm_id == *realm_id)
-            .map(|entry| (entry.key().key.clone(), entry.value().clone()))
+            .map(|entry| {
+                (
+                    entry.key().key.clone(),
+                    MemtableValue::clone(&entry.value().load()),
+                )
+            })
             .collect()
     }
 
@@ -47,15 +49,26 @@ impl Memtable {
         let Some(parked) = flushing.as_ref() else {
             return active
                 .iter()
-                .map(|entry| (entry.key().clone(), entry.value().clone()))
+                .map(|entry| {
+                    (
+                        entry.key().clone(),
+                        MemtableValue::clone(&entry.value().load()),
+                    )
+                })
                 .collect();
         };
         let mut merged: BTreeMap<CompositeKey, MemtableValue> = BTreeMap::new();
         for entry in parked.iter() {
-            merged.insert(entry.key().clone(), entry.value().clone());
+            merged.insert(
+                entry.key().clone(),
+                MemtableValue::clone(&entry.value().load()),
+            );
         }
         for entry in active.iter() {
-            merged.insert(entry.key().clone(), entry.value().clone());
+            merged.insert(
+                entry.key().clone(),
+                MemtableValue::clone(&entry.value().load()),
+            );
         }
         merged.into_iter().collect()
     }
@@ -188,7 +201,7 @@ fn flush_streaming_snapshots_then_empties() {
     let flushed = mt
         .flush_streaming(|map| {
             for entry in map {
-                if let MemtableValue::Data(bytes) = entry.value() {
+                if let MemtableValue::Data(bytes) = &*entry.value().load() {
                     captured.push((entry.key().key().to_vec(), bytes.clone()));
                 }
             }
