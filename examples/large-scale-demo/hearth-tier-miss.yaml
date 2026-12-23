@@ -74,6 +74,7 @@ realms:
     applications:
       bulk-app:
         name: "Bulk Load App"
+        trust_level: first_party
         confidential: false           # public client; PKCE required
         redirect_uris:
           - "http://127.0.0.1:8420/callback"

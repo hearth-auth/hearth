@@ -538,6 +538,30 @@ Up to v4.18.7, nodes that started at the same moment could store a protected res
 a group of `hearth.yaml` twice. The newer release prevents this but does not remove existing
 copies: delete the extra one, then restart a node to apply the file again.
 
+### Applications in `hearth.yaml`
+
+Every key of an application in `hearth.yaml` is now applied on each start and reload, and the
+application changes nowhere else. Before the upgrade:
+
+1. An application without `trust_level` becomes third party: its users see a consent page, its
+   tokens carry only what the granted scopes allow, and each token request must name a scope. For
+   your own applications, add `trust_level: first_party`.
+2. If you generated a new secret for an application of the file, write that secret into
+   `client_secret`. The file's value replaces the stored one.
+3. Write into the file what you set for such an application over the admin API or in the console,
+   for example `redirect_uris`, `cors_origins`, `mfa_required` or the logout addresses. A key that is
+   not in the file goes back to its default.
+4. If an application has a `grant_types` list without `refresh_token`, add it when the application
+   needs refresh tokens. Hearth now enforces the list.
+
+### Realm names
+
+`hearth config validate` and the start now refuse a realm with a reserved name: a word of the admin
+URLs, such as `users` or `webhooks`, or an entry of `security.reserved_slugs`, such as `login`. If
+you already have such a realm and the name is in `security.reserved_slugs`, set that list without the
+name. For a word of the admin URLs, declare a realm with another name and move the users with
+`migrate_from`.
+
 ## Cluster upgrades
 
 Cluster mode is experimental. A release that changes the Raft log format or the peer transport
