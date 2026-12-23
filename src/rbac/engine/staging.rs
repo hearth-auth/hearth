@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use crate::core::{Clock, ImportOutcome, RealmId, UserId};
+use crate::core::{Clock, ImportOutcome, OrganizationId, RealmId, UserId};
 use crate::storage::StorageEngine;
 
 use crate::rbac::error::RbacError;
@@ -233,14 +233,17 @@ impl EmbeddedRbacEngine {
     }
 
     pub(super) fn org_role_key_holder(key: &[u8], role_name: &str) -> Option<UserId> {
+        let (_org, user, role) = Self::org_role_key_parts(key)?;
+        (role == role_name).then_some(user)
+    }
+
+    pub(super) fn org_role_key_parts(key: &[u8]) -> Option<(OrganizationId, UserId, &str)> {
         let text = std::str::from_utf8(key).ok()?;
         let rest = text.strip_prefix(keys::ORG_ROLE_PREFIX)?;
-        let mut parts = rest.splitn(4, ':');
-        let (_realm, _org, user, role) = (parts.next(), parts.next(), parts.next()?, parts.next()?);
-        if role != role_name {
-            return None;
-        }
-        uuid::Uuid::parse_str(user).ok().map(UserId::new)
+        let mut parts = rest.splitn(4, ':').skip(1);
+        let org = uuid::Uuid::parse_str(parts.next()?).ok()?;
+        let user = uuid::Uuid::parse_str(parts.next()?).ok()?;
+        Some((OrganizationId::new(org), UserId::new(user), parts.next()?))
     }
 
     pub(super) fn ser<T: serde::Serialize>(v: &T) -> Result<Vec<u8>, RbacError> {
