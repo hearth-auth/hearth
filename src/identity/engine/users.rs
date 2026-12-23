@@ -433,6 +433,16 @@ impl EmbeddedIdentityEngine {
                 doomed.push(key);
             }
         }
+        let delegations = keys::delegation_grant_user_prefix(&user_id.to_string());
+        for index in self
+            .storage
+            .scan(realm_id, &delegations, &keys::prefix_end(&delegations))
+            .map_err(Self::storage_err)?
+        {
+            let id = String::from_utf8_lossy(&index.key[delegations.len()..]);
+            doomed.push(keys::encode_delegation_grant(&id));
+            doomed.push(index.key);
+        }
         if doomed.is_empty() {
             return Ok(false);
         }

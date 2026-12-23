@@ -466,6 +466,34 @@ async fn revoking_a_delegation_revokes_onward_exchanges() {
 }
 
 #[tokio::test]
+async fn deleting_a_user_ends_what_was_delegated_in_the_users_name() {
+    let harness = common::TestHarness::in_process()
+        .await
+        .expect("test setup failed");
+    let identity = harness.identity();
+    let realm_id = make_realm(&harness);
+    let user_id = make_user(identity, &realm_id);
+    let subject = build_subject_jwt(identity, &user_id, &realm_id, "mcp:tools:invoke");
+    let first = exchange_onward(identity, &realm_id, subject);
+    let second = exchange_onward(identity, &realm_id, first.clone());
+
+    identity.delete_user(&realm_id, &user_id).expect("delete");
+
+    let refused = |token: &str| {
+        let answer = identity.validate_token(&realm_id, token);
+        matches!(
+            answer,
+            Err(IdentityError::TokenRevoked | IdentityError::InvalidToken)
+        ) && !introspects_active(identity, &realm_id, token)
+    };
+    assert_eq!([refused(&first), refused(&second)], [true, true]);
+    let left = harness.storage().scan(&realm_id, b"dgrant:", b"dgrant;");
+    let mut left = left.expect("scan");
+    left.retain(|row| !row.key.starts_with(b"dgrant:parent:"));
+    assert_eq!(left, Vec::new());
+}
+
+#[tokio::test]
 async fn revoke_other_users_delegation_is_not_found() {
     let harness = common::TestHarness::in_process()
         .await
