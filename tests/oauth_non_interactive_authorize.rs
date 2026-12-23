@@ -9,9 +9,11 @@ use hearth::core::{ClientId, RealmId, UserId};
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     AuthorizationRequest, ClientTrustLevel, CodeChallengeMethod, CreateRealmRequest,
-    CreateUserRequest, RegisterClientRequest, SessionContext, TokenExchangeRequest,
+    CreateUserRequest, RegisterClientRequest, Rfc8693Request, SessionContext, TokenExchangeRequest,
+    TokenIssuanceContext,
 };
 use hearth::protocol::http::{router, AppState};
+use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, Scope, Subject};
 use ring::rand::SystemRandom;
 use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use tower::ServiceExt as _;
@@ -161,6 +163,28 @@ impl Fixture {
         )))
     }
 
+    fn scoped_session_token(&self, scope: &str) -> String {
+        let session = self
+            .harness
+            .identity()
+            .create_session(&self.realm, &self.user, &SessionContext::default())
+            .expect("session");
+        self.harness
+            .identity()
+            .issue_tokens_with_context(
+                &self.realm,
+                &self.user,
+                session.id(),
+                &TokenIssuanceContext {
+                    granted_scopes: scope.split_whitespace().map(String::from).collect(),
+                    ..TokenIssuanceContext::default()
+                },
+            )
+            .expect("issue tokens")
+            .access_token()
+            .to_string()
+    }
+
     fn bound_token(&self, client: &ClientId, jkt: &str) -> String {
         self.client_token(client, Some(jkt))
     }
@@ -208,6 +232,49 @@ impl Fixture {
             .access_token()
             .to_string()
     }
+}
+
+fn delegated_token(
+    h: &common::TestHarness,
+    realm: &RealmId,
+    subject_token: &str,
+    scope: &str,
+) -> String {
+    let exchanger = h
+        .identity()
+        .register_client(
+            realm,
+            &RegisterClientRequest {
+                client_name: format!("exchanger-{}", uuid::Uuid::new_v4()),
+                redirect_uris: vec!["https://exchange.example.com/callback".into()],
+                client_secret: Some("exchanger-secret-0123456789".into()),
+                grant_types: vec!["urn:ietf:params:oauth:grant-type:token-exchange".into()],
+                declared_scopes: vec!["openid".into()],
+                ..RegisterClientRequest::default()
+            },
+        )
+        .expect("register exchange client")
+        .client_id()
+        .clone();
+    h.identity()
+        .rfc8693_token_exchange(
+            realm,
+            &Rfc8693Request {
+                client_id: exchanger,
+                subject_token: subject_token.to_string(),
+                subject_token_type: "urn:ietf:params:oauth:token-type:access_token".into(),
+                actor_token: None,
+                actor_token_type: None,
+                requested_token_type: None,
+                scope: Some(scope.to_string()),
+                resource: None,
+                audience: None,
+                dpop_jkt: None,
+                dpop_jti: None,
+            },
+        )
+        .expect("token exchange")
+        .access_token
 }
 
 fn authorize_body(client: &ClientId, scope: &str) -> String {
@@ -735,5 +802,123 @@ async fn json_authorize_refuses_a_pushed_request_with_an_unsupported_response_mo
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: body {body}");
         assert_eq!(body["error"], "invalid_request", "{uri}: body {body}");
         assert!(body.get("code").is_none(), "{uri}: no code; body {body}");
+    }
+}
+
+#[tokio::test]
+async fn json_authorize_refuses_a_delegated_token() {
+    let f = setup().await;
+    let client = f.register(ClientTrustLevel::FirstParty, false);
+    let own = f.client_token(&client, None);
+    let realm_uri = format!("/realms/{}/authorize", f.realm_name);
+
+    for uri in ["/authorize", realm_uri.as_str()] {
+        for subject in [&own, &f.scoped_session_token("openid profile")] {
+            let delegated = delegated_token(&f.harness, &f.realm, subject, "openid");
+            let (status, body) =
+                post_authorize(&f, uri, &delegated, authorize_body(&client, "openid"), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
+            assert_eq!(body["error_code"], "HEARTH_CLIENT_MISMATCH", "{uri}");
+            assert!(body.get("code").is_none(), "{uri}: no code may be issued");
+        }
+        let (status, body) = post_authorize(
+            &f,
+            uri,
+            &own,
+            authorize_body(&client, "openid profile"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "control: the client's own token on {uri}: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn json_authorize_never_grants_more_scope_than_the_bearer_has() {
+    let f = setup().await;
+    let client = f.register(ClientTrustLevel::FirstParty, false);
+    let narrow = f.scoped_session_token("openid");
+    for (scope, expected) in [
+        ("openid", StatusCode::OK),
+        ("openid profile", StatusCode::BAD_REQUEST),
+    ] {
+        let (status, body) = post_authorize(
+            &f,
+            "/authorize",
+            &narrow,
+            authorize_body(&client, scope),
+            None,
+        )
+        .await;
+        assert_eq!(status, expected, "scope {scope}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn json_authorize_keeps_a_permission_limited_bearer_limited() {
+    let f = setup().await;
+    let rbac = f.harness.rbac();
+    let role = rbac
+        .create_role(
+            &f.realm,
+            &CreateRoleRequest {
+                name: "docs-editor".into(),
+                permissions: vec![
+                    Permission::new("docs.view").expect("permission"),
+                    Permission::new("docs.edit").expect("permission"),
+                ],
+                ..Default::default()
+            },
+        )
+        .expect("role");
+    rbac.assign_role(
+        &f.realm,
+        &AssignRoleRequest {
+            subject: Subject::User(f.user.clone()),
+            role_id: role.id,
+            scope: Scope::Realm,
+            assigned_by: None,
+        },
+    )
+    .expect("assign");
+    let client = f
+        .harness
+        .identity()
+        .register_client(
+            &f.realm,
+            &RegisterClientRequest {
+                client_name: "docs".into(),
+                redirect_uris: vec![REDIRECT_URI.into()],
+                grant_types: vec!["authorization_code".into()],
+                require_consent: false,
+                trust_level: ClientTrustLevel::FirstParty,
+                ..Default::default()
+            },
+        )
+        .expect("register client")
+        .client_id()
+        .clone();
+    let limited = f.scoped_session_token("openid docs.view");
+
+    for (scope, expected) in [
+        ("openid docs.view", StatusCode::OK),
+        ("docs.view", StatusCode::OK),
+        ("openid", StatusCode::BAD_REQUEST),
+        ("", StatusCode::BAD_REQUEST),
+        ("openid docs.view docs.edit", StatusCode::BAD_REQUEST),
+    ] {
+        let (status, body) = post_authorize(
+            &f,
+            "/authorize",
+            &limited,
+            authorize_body(&client, scope),
+            None,
+        )
+        .await;
+        assert_eq!(status, expected, "scope '{scope}': {body}");
     }
 }
