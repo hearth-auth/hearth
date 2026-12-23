@@ -430,20 +430,26 @@ pub async fn enroll_mfa_submit(
     let code = form.code.trim();
     let identity = &state.identity;
     let (verify_result, change) = if replacing {
-        let confirmed = identity.confirm_totp_replacement(&realm, &user_id, code);
-        (confirmed.await, SignInChange::TotpReplaced)
+        let confirmed = identity
+            .confirm_totp_replacement(&realm, &user_id, claims.access_generation, code)
+            .await;
+        (confirmed, SignInChange::TotpReplaced)
     } else {
-        let verified = identity.verify_totp_enrollment(&realm, &user_id, code);
-        (verified.await, SignInChange::Totp)
+        let verified = identity
+            .verify_totp_enrollment(&realm, &user_id, code)
+            .await
+            .map(|()| claims.access_generation);
+        (verified, SignInChange::Totp)
     };
 
-    match verify_result {
+    let access_generation = match verify_result {
         Err(IdentityError::InvalidMfaCode) => {
             return wrong_code_page(&state, &headers, &realm, &user_id, &claims).await;
         }
         Err(IdentityError::MfaNotEnabled) => {
             return Redirect::to("/required-action/enroll-mfa").into_response();
         }
+        Err(IdentityError::InvalidToken) => return Redirect::to("/ui/login").into_response(),
         Err(e) => {
             tracing::warn!(error = %e, "enroll_mfa_submit: verify_totp_enrollment failed");
             return enroll_mfa_error_page(
@@ -453,12 +459,16 @@ pub async fn enroll_mfa_submit(
                 StatusCode::UNPROCESSABLE_ENTITY,
             );
         }
-        Ok(()) => {}
-    }
+        Ok(generation) => generation,
+    };
 
     record_totp_set_up(&state, &realm, &user_id, change).await;
     let mut claims = claims;
     claims.record_enrolled_factor();
+    claims.access_generation = access_generation;
+    if let Some(oidc) = claims.oidc_params.as_mut().filter(|_| replacing) {
+        oidc.browser_session_revoked = true;
+    }
     let secure = state.is_secure_request(&headers);
     advance_flow(
         &state,

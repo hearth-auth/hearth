@@ -688,6 +688,9 @@ is checked until the lockout ends. Every step-up surface answers a locked
 account this way: passkey enrolment and removal here and on the account page,
 and the console's step-up forms.
 
+Removing a passkey ends all sessions of the user, on every device, and the
+refresh tokens of their apps. The user signs in again.
+
 **Response `503 Service Unavailable`:** `{"error": "temporarily_unavailable"}`
 with a `Retry-After` header — the KDF admission gate shed the password
 verification. Retry; this is not a credential failure.

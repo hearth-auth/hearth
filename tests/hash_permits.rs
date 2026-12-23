@@ -354,15 +354,18 @@ async fn a_required_update_that_waits_makes_no_other_request_wait() {
         tokio::spawn(async move {
             let new = CleartextPassword::from_string("a brand new passphrase".to_string());
             let expires = Timestamp::from_micros(i64::MAX);
+            let generation = s.identity.access_generation(&s.realm, &s.user);
             let update = s.identity.complete_required_password_update(
                 &s.realm,
                 &s.user,
                 "one session",
                 expires,
+                generation.expect("access generation"),
                 password(),
                 new,
             );
-            s.gate.admitted(update).await.expect("admitted")
+            let updated = s.gate.admitted(update).await.expect("admitted");
+            updated.map(|_| ())
         })
     };
     let first = update();

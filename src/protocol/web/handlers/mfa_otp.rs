@@ -14,8 +14,8 @@ use crate::protocol::audit_log::signing_in;
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
 use super::super::auth::{
-    clear_mfa_pending_cookie, cookie_value_from_headers, issue_auth_cookies,
-    parse_mfa_pending_cookie, revoke_prior_session_cookie, IssuedCookies, MFA_PENDING_COOKIE,
+    clear_mfa_pending_cookie, cookie_value_from_headers, issue_auth_cookies, live_pending_sign_in,
+    revoke_prior_session_cookie, IssuedCookies, MFA_PENDING_COOKIE,
 };
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
@@ -139,8 +139,7 @@ pub async fn mfa_otp_challenge_form(
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
         return Redirect::to("/ui/login").into_response();
     };
-    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now())
-    else {
+    let Some(pending) = live_pending_sign_in(&state, raw) else {
         return Redirect::to("/ui/login").into_response();
     };
 
@@ -302,8 +301,7 @@ pub async fn mfa_otp_challenge_submit(
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
         return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
     };
-    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now())
-    else {
+    let Some(pending) = live_pending_sign_in(&state, raw) else {
         return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
     };
 
@@ -379,6 +377,7 @@ pub async fn mfa_otp_challenge_submit(
             sign_in: pending.first_factor.sign_in_method(),
             ..session_ctx.clone()
         },
+        pending.access_generation,
         pending.first_factor,
         &headers,
         now_ra,
@@ -512,7 +511,12 @@ async fn finish_otp_login(
 
     match state
         .identity
-        .create_session(&pending.realm_id, &pending.user_id, &session_ctx)
+        .start_session(
+            &pending.realm_id,
+            &pending.user_id,
+            pending.access_generation,
+            &session_ctx,
+        )
         .await
     {
         Ok(session) => {

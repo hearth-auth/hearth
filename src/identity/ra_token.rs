@@ -74,6 +74,8 @@ pub struct RaClaims {
     pub flow: String,
     #[serde(default)]
     pub generation: u64,
+    #[serde(default)]
+    pub access_generation: uuid::Uuid,
     pub iat: i64,
     pub exp: i64,
 }
@@ -119,6 +121,7 @@ pub fn generate(
     oidc_params: OidcParams,
     flow: String,
     generation: u64,
+    access_generation: uuid::Uuid,
     signing_key: &SigningKey,
     now: Timestamp,
 ) -> Result<String, IdentityError> {
@@ -137,6 +140,7 @@ pub fn generate(
         old_factor_proved: false,
         flow,
         generation,
+        access_generation,
         iat,
         exp,
     };
@@ -155,6 +159,7 @@ pub fn generate_browser(
     old_factor_proved: bool,
     flow: String,
     generation: u64,
+    access_generation: uuid::Uuid,
     signing_key: &SigningKey,
     now: Timestamp,
 ) -> Result<String, IdentityError> {
@@ -173,6 +178,7 @@ pub fn generate_browser(
         old_factor_proved,
         flow,
         generation,
+        access_generation,
         iat,
         exp,
     };
@@ -375,6 +381,7 @@ mod tests {
             test_oidc_params(),
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &key,
             now,
         )
@@ -404,6 +411,7 @@ mod tests {
             test_oidc_params(),
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &key,
             issue_time,
         )
@@ -430,6 +438,7 @@ mod tests {
             test_oidc_params(),
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &signing_key,
             now,
         )
@@ -452,6 +461,7 @@ mod tests {
             test_oidc_params(),
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &key,
             now,
         )
@@ -474,6 +484,7 @@ mod tests {
             test_oidc_params(),
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &key,
             now,
         )
@@ -533,6 +544,7 @@ mod tests {
             false,
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &key,
             now,
         )

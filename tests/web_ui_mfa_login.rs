@@ -453,6 +453,7 @@ async fn mfa_challenge_post_expired_cookie_shows_expired() {
         &rig.realm_id,
         &rig.user_id,
         None,
+        uuid::Uuid::nil(),
         false,
         issued,
     );

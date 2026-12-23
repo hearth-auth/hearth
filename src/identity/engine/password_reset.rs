@@ -144,6 +144,7 @@ impl EmbeddedIdentityEngine {
             created_at_micros: now,
             used: false,
             purpose,
+            access_generation: self.user_access_generation(realm_id, user_id)?,
             link_mark: self.link_mark(realm_id, user_id)?,
         };
         let stored_bytes =
@@ -176,6 +177,19 @@ impl EmbeddedIdentityEngine {
         }
     }
 
+    fn password_link_is_overtaken(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        stored: &StoredPasswordReset,
+    ) -> Result<bool, IdentityError> {
+        Ok(
+            stored.created_at_micros < self.password_reset_watermark(realm_id, user_id)?
+                || stored.access_generation != self.user_access_generation(realm_id, user_id)?
+                || self.link_mark(realm_id, user_id)? != stored.link_mark,
+        )
+    }
+
     pub(super) fn password_link_is_live(
         &self,
         realm_id: &RealmId,
@@ -188,9 +202,7 @@ impl EmbeddedIdentityEngine {
             return Ok(false);
         };
         let user_id = UserId::new(uuid);
-        if stored.created_at_micros < self.password_reset_watermark(realm_id, &user_id)?
-            || self.link_mark(realm_id, &user_id)? != stored.link_mark
-        {
+        if self.password_link_is_overtaken(realm_id, &user_id, stored)? {
             return Ok(false);
         }
         let Some(user) = self.get_user(realm_id, &user_id)? else {
@@ -324,9 +336,7 @@ impl EmbeddedIdentityEngine {
         stored: &StoredPasswordReset,
         key: &[u8],
     ) -> Result<Timestamp, IdentityError> {
-        if stored.created_at_micros < self.password_reset_watermark(realm_id, user_id)?
-            || self.link_mark(realm_id, user_id)? != stored.link_mark
-        {
+        if self.password_link_is_overtaken(realm_id, user_id, stored)? {
             return Err(IdentityError::PasswordResetTokenInvalid);
         }
 
@@ -386,7 +396,7 @@ impl EmbeddedIdentityEngine {
         let user_id = UserId::new(uuid);
         let mut claimed = false;
         loop {
-            let seen = self.password_rows(realm_id, &user_id)?;
+            let seen = self.password_rows(realm_id, &user_id, None)?;
             let expires_at = self.check_password_link_usable(realm_id, &user_id, &stored, &key)?;
             let history_depth = self.vet_new_password(realm_id, &user_id, new_password)?;
             if !claimed
@@ -399,7 +409,10 @@ impl EmbeddedIdentityEngine {
                 return Err(IdentityError::PasswordResetTokenInvalid);
             }
             claimed = true;
-            if self.store_vetted_password(realm_id, &user_id, new_password, history_depth, seen)? {
+            if self
+                .store_vetted_password(realm_id, &user_id, new_password, history_depth, seen)?
+                .is_some()
+            {
                 break;
             }
         }
@@ -412,32 +425,6 @@ impl EmbeddedIdentityEngine {
         self.storage
             .put(realm_id, &key, &updated_bytes)
             .map_err(Self::storage_err)?;
-
-        {
-            let mut offset = 0u64;
-            let batch = crate::core::MAX_PAGE_LIMIT;
-            loop {
-                let page = self.list_sessions_by_user(
-                    realm_id,
-                    &user_id,
-                    &crate::core::PageRequest::new(offset, batch),
-                )?;
-                let n = page.items.len() as u64;
-                for session in &page.items {
-                    if let Err(e) = self.revoke_session(realm_id, session.id()) {
-                        tracing::warn!(
-                            session_id = %session.id(),
-                            error = %e,
-                            "reset_password: failed to revoke session"
-                        );
-                    }
-                }
-                if n == 0 || offset + n >= page.total {
-                    break;
-                }
-                offset += n;
-            }
-        }
 
         self.record_audit(
             realm_id,
