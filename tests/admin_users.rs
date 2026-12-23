@@ -1707,3 +1707,43 @@ async fn create_user_does_not_wait_for_a_kdf_permit() {
         "a create must not be shed while a password hash holds the KDF permit"
     );
 }
+
+#[tokio::test]
+async fn an_administrator_unlocks_an_account_through_the_admin_api() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = admin_token(&h, &realm);
+    let request = CreateUserRequest {
+        email: "locked@example.com".to_owned(),
+        display_name: "Locked".to_owned(),
+        ..CreateUserRequest::default()
+    };
+    let user = h.identity().create_user(&realm, &request).expect("user");
+    let password = |text: &str| CleartextPassword::from_string(text.to_owned());
+    let right = "correct-horse-battery-staple-42";
+    let id = h.identity();
+    id.set_password(&realm, user.id(), &password(right))
+        .expect("password");
+    let sign_in = |text: &str| id.verify_password(&realm, user.id(), &password(text));
+    while sign_in("wrong-guess").is_ok() {}
+    assert!(sign_in(right).is_err(), "the account must be locked");
+
+    let app = build_app(&h);
+    for (body, unlocked) in [
+        (serde_json::json!({"display_name": "Renamed"}), false),
+        (serde_json::json!({"status": "USER_STATUS_ACTIVE"}), true),
+    ] {
+        let request = Request::builder()
+            .method("PATCH")
+            .uri(format!("/admin/users/{}", user.id().as_uuid()))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-Realm-ID", realm.as_uuid().to_string())
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        let answer = app.clone().oneshot(request).await.expect("answer");
+        assert_eq!(answer.status(), StatusCode::OK, "{body}");
+        assert_eq!(matches!(sign_in(right), Ok(true)), unlocked, "{body}");
+    }
+}

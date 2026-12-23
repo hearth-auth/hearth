@@ -162,6 +162,8 @@ impl IdentityError {
             Self::ApprovalRequestNotFound => Some("HEARTH_APPROVAL_REQUEST_NOT_FOUND"),
             Self::ApprovalRequestNotPending { .. } => Some("HEARTH_APPROVAL_REQUEST_NOT_PENDING"),
             Self::ApprovalRequestExpired => Some("HEARTH_APPROVAL_REQUEST_EXPIRED"),
+            Self::OperatorTurnTaken => Some("HEARTH_OPERATOR_CHANGE_CONFLICT"),
+            Self::NoLongerOperator => Some("HEARTH_NOT_AN_OPERATOR"),
             Self::AatScopeEscalation => Some("HEARTH_AAT_SCOPE_ESCALATION"),
             Self::AatChainBroken { .. } => Some("HEARTH_AAT_CHAIN_BROKEN"),
             Self::AatRevoked => Some("HEARTH_AAT_REVOKED"),

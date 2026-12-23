@@ -7,8 +7,8 @@ use crate::rbac::keys;
 use crate::rbac::prelude::*;
 use crate::rbac::resolve;
 use crate::rbac::types::{
-    AssignRoleRequest, AssignmentId, GroupId, Page, RoleAssignment, RoleId, RoleStatus,
-    RoleSubject, Subject,
+    AccessRemoval, AssignRoleRequest, AssignmentId, GroupId, Page, RoleAssignment, RoleId,
+    RoleStatus, RoleSubject, Subject,
 };
 
 impl AssignmentEngine for EmbeddedRbacEngine {
@@ -75,19 +75,8 @@ impl AssignmentEngine for EmbeddedRbacEngine {
         realm_id: &RealmId,
         assignment_id: &AssignmentId,
     ) -> Result<(), RbacError> {
-        let Some(a) = self.load_assignment(realm_id, assignment_id)? else {
-            return Err(RbacError::AssignmentNotFound);
-        };
-
-        let mut deletes = Self::assignment_keys(&a).to_vec();
-        for same in self.subject_assignments(realm_id, &a.subject)? {
-            if same.role_id == a.role_id && same.scope == a.scope {
-                deletes.extend(Self::assignment_keys(&same));
-            }
-        }
-        self.store.write_batch(realm_id, &[], &deletes)?;
-
-        Ok(())
+        let removal = AccessRemoval::Assignment(assignment_id.clone());
+        self.remove_access(realm_id, &removal, None)
     }
 
     fn get_assignment(

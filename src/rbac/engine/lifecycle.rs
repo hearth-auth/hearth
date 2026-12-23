@@ -154,7 +154,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                 continue;
             }
             if !yaml_names.contains(&role.name) {
-                self.modify_role(realm_id, &id, |role| {
+                self.modify_role(realm_id, &id, None, |role| {
                     role.status = RoleStatus::Archived;
                     role.updated_at = now;
                     Ok(())
@@ -345,7 +345,7 @@ impl EmbeddedRbacEngine {
         parent_roles: &[RoleId],
     ) -> Result<(), RbacError> {
         let now = self.clock.now();
-        let changed = self.modify_role(realm_id, role_id, |role| {
+        let changed = self.modify_role(realm_id, role_id, None, |role| {
             if !self.may_take_over(role, spec, permissions, parent_roles)? {
                 return Err(RbacError::RoleMadeByHand {
                     name: spec.name.clone(),

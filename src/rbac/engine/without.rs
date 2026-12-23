@@ -6,16 +6,17 @@ use crate::rbac::types::{
     UserPermissionGrant,
 };
 
+use super::roles::with_update;
 use super::EmbeddedRbacEngine;
 
 pub(super) struct Without<'a> {
     pub(super) engine: &'a EmbeddedRbacEngine,
-    pub(super) removal: &'a AccessRemoval,
+    pub(super) removal: Option<&'a AccessRemoval>,
 }
 
 impl Without<'_> {
     fn kept(&self, mut assignments: Vec<RoleAssignment>) -> Vec<RoleAssignment> {
-        if let AccessRemoval::Assignment(id) = self.removal {
+        if let Some(AccessRemoval::Assignment(id)) = self.removal {
             assignments.retain(|a| &a.id != id);
         }
         assignments
@@ -30,8 +31,10 @@ impl Resolver for Without<'_> {
     ) -> Result<Vec<GroupId>, RbacError> {
         let mut groups = self.engine.parent_groups_of(realm_id, member)?;
         match self.removal {
-            AccessRemoval::Group(gone) => groups.retain(|g| g != gone),
-            AccessRemoval::Member(group, who) if who == member => groups.retain(|g| g != group),
+            Some(AccessRemoval::Group(gone)) => groups.retain(|g| g != gone),
+            Some(AccessRemoval::Member(group, who)) if who == member => {
+                groups.retain(|g| g != group);
+            }
             _ => {}
         }
         Ok(groups)
@@ -56,11 +59,11 @@ impl Resolver for Without<'_> {
     fn get_role(&self, realm_id: &RealmId, role_id: &RoleId) -> Result<Option<Role>, RbacError> {
         let role = Resolver::get_role(self.engine, realm_id, role_id)?;
         Ok(match self.removal {
-            AccessRemoval::Role(gone) if gone == role_id => None,
-            AccessRemoval::RolePermissions(edited, kept) if edited == role_id => {
-                role.map(|role| Role {
-                    permissions: kept.clone(),
-                    ..role
+            Some(AccessRemoval::Role(gone)) if gone == role_id => None,
+            Some(AccessRemoval::RoleUpdate(edited, req)) if edited == role_id => {
+                role.map(|mut role| {
+                    with_update(&mut role, req);
+                    role
                 })
             }
             _ => role,
@@ -99,7 +102,7 @@ impl Resolver for Without<'_> {
         user_id: &UserId,
     ) -> Result<Vec<UserPermissionGrant>, RbacError> {
         let mut grants = self.engine.user_permissions(realm_id, user_id)?;
-        if let AccessRemoval::Permission(user, permission, scope) = self.removal {
+        if let Some(AccessRemoval::Permission(user, permission, scope)) = self.removal {
             if user == user_id {
                 grants.retain(|g| &g.permission != permission || &g.scope != scope);
             }

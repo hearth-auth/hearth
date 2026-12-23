@@ -1,4 +1,5 @@
 use crate::protocol::admin_auth::{is_own_operator_account, OWN_ADMIN};
+use crate::protocol::operator_turn::Operators;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -405,6 +406,20 @@ pub(super) async fn admin_get_user(
     }
 }
 
+fn operators<'a>(
+    state: &'a AppState,
+    auth: &'a super::super::AdminAuth,
+    audit: Option<&'a AuditContext>,
+) -> Operators<'a> {
+    Operators {
+        identity: &state.identity,
+        rbac: state.rbac.as_ref(),
+        realm_id: &auth.realm_id,
+        actor: Some(&auth.user_id),
+        audit,
+    }
+}
+
 fn own_account_refusal() -> Response {
     (
         StatusCode::CONFLICT,
@@ -480,9 +495,8 @@ pub(super) async fn admin_update_user(
         Vec::new()
     };
 
-    match state
-        .identity
-        .update_user_attributed(&auth.realm_id, &uid, &request, &audit_ctx)
+    match operators(&state, &auth, Some(&audit_ctx))
+        .update_user(&uid, &request)
         .await
     {
         Ok(user) => {
@@ -617,9 +631,8 @@ pub(super) async fn admin_delete_user(
         )),
     };
 
-    match state
-        .identity
-        .delete_user_attributed(&auth.realm_id, &uid, &audit_ctx)
+    match operators(&state, &auth, Some(&audit_ctx))
+        .delete_user(&uid)
         .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -746,11 +759,7 @@ async fn bulk_disable_users_response(
         }
     }
 
-    match state
-        .identity
-        .bulk_disable_users(&auth.realm_id, &user_ids)
-        .await
-    {
+    match operators(state, auth, None).disable_users(&user_ids).await {
         Ok(results) => {
             crate::protocol::audit_log::record(
                 state.audit.as_ref(),

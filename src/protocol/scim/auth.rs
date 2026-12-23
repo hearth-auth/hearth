@@ -32,6 +32,12 @@ pub struct ScimAuth {
     pub provisioning_token: bool,
 }
 
+impl ScimAuth {
+    pub(super) fn user(&self) -> Option<UserId> {
+        self.actor.parse().ok().map(UserId::new)
+    }
+}
+
 pub async fn authenticate(
     headers: &HeaderMap,
     state: &AppState,

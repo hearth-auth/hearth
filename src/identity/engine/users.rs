@@ -12,6 +12,7 @@ use crate::identity::types::{
     UpdateUserRequest, User, UserStatus,
 };
 use crate::identity::{keys, validation};
+use crate::rbac::OperatorTurn;
 
 use super::scim_ids::ScimSubject;
 use super::user_write::Row;
@@ -273,9 +274,10 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         request: &UpdateUserRequest,
         audit_ctx: Option<&AuditContext>,
+        turn: Option<&OperatorTurn>,
     ) -> Result<User, IdentityError> {
         let change = |user: &mut User| self.apply_user_update(realm_id, user, request);
-        let link = || Ok(LinkedRows::default());
+        let link = || self.rows_of_the_turn(realm_id, turn);
         self.update_user_and(realm_id, user_id, change, link, audit_ctx)
     }
 
@@ -768,7 +770,7 @@ impl UserEngine for EmbeddedIdentityEngine {
         request: &UpdateUserRequest,
     ) -> Result<User, IdentityError> {
         self.require_active_realm(realm_id)?;
-        self.update_user_impl(realm_id, user_id, request, None)
+        self.update_user_impl(realm_id, user_id, request, None, None)
     }
 
     fn sign_in_methods(
@@ -820,6 +822,7 @@ impl UserEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         request: &UpdateScimUserRequest,
+        turn: Option<&OperatorTurn>,
     ) -> Result<User, IdentityError> {
         self.update_user_and(
             realm_id,
@@ -833,7 +836,14 @@ impl UserEngine for EmbeddedIdentityEngine {
                 }
                 self.apply_user_update(realm_id, user, &request.user)
             },
-            || self.external_id_rows(realm_id, ScimSubject::User(user_id), &request.external_id),
+            || {
+                let subject = ScimSubject::User(user_id);
+                let mut rows = self.external_id_rows(realm_id, subject, &request.external_id)?;
+                let taken = self.rows_of_the_turn(realm_id, turn)?;
+                rows.conditions.extend(taken.conditions);
+                rows.puts.extend(taken.puts);
+                Ok(rows)
+            },
             None,
         )
     }
@@ -841,6 +851,45 @@ impl UserEngine for EmbeddedIdentityEngine {
     fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
         self.require_active_or_restoring_realm(realm_id)?;
         self.delete_user_impl(realm_id, user_id, None)
+    }
+
+    fn update_user_in_turn(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        request: &UpdateUserRequest,
+        audit_ctx: Option<&AuditContext>,
+        turn: Option<&OperatorTurn>,
+    ) -> Result<User, IdentityError> {
+        let user = self.update_user_impl(realm_id, user_id, request, audit_ctx, turn)?;
+        if audit_ctx.is_some() && request.status == Some(UserStatus::Active) {
+            self.clear_attempts(realm_id, user_id);
+            self.clear_mfa_attempts(realm_id, user_id);
+            self.release_mfa_guesses(realm_id, user_id);
+        }
+        Ok(user)
+    }
+
+    fn delete_user_in_turn(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        audit_ctx: Option<&AuditContext>,
+        turn: Option<&OperatorTurn>,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        if turn.is_some() {
+            self.modify_user_and(
+                realm_id,
+                user_id,
+                |user| {
+                    user.set_status(UserStatus::Disabled);
+                    Ok(())
+                },
+                |_, _| self.rows_of_the_turn(realm_id, turn),
+            )?;
+        }
+        self.delete_user_impl(realm_id, user_id, audit_ctx)
     }
 
     fn create_user_attributed(
@@ -879,13 +928,7 @@ impl UserEngine for EmbeddedIdentityEngine {
         audit_ctx: &AuditContext,
     ) -> Result<User, IdentityError> {
         self.require_active_realm(realm_id)?;
-        let user = self.update_user_impl(realm_id, user_id, request, Some(audit_ctx))?;
-        if request.status == Some(UserStatus::Active) {
-            self.clear_attempts(realm_id, user_id);
-            self.clear_mfa_attempts(realm_id, user_id);
-            self.release_mfa_guesses(realm_id, user_id);
-        }
-        Ok(user)
+        self.update_user_in_turn(realm_id, user_id, request, Some(audit_ctx), None)
     }
 
     fn delete_user_attributed(

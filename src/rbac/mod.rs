@@ -3,6 +3,7 @@ mod chain;
 mod engine;
 pub mod error;
 pub(crate) mod keys;
+mod operator_turn;
 pub mod prelude;
 pub mod registry;
 mod resolution_cache;
@@ -12,11 +13,12 @@ mod store;
 mod types;
 
 pub use api::{
-    AssignmentEngine, GroupEngine, LifecycleEngine, RbacRecordEngine, ReplicationEngine,
-    ResolutionEngine, RoleEngine, UserGrantEngine,
+    AssignmentEngine, GroupEngine, LifecycleEngine, RbacRecordEngine, RemovalEngine,
+    ReplicationEngine, ResolutionEngine, RoleEngine, UserGrantEngine,
 };
 pub use engine::EmbeddedRbacEngine;
 pub use error::RbacError;
+pub use operator_turn::OperatorTurn;
 pub use registry::RegistryError;
 pub(crate) use resolve::enforce_token_caps;
 pub(crate) use seed::is_seed_role;
@@ -39,6 +41,7 @@ pub trait RbacEngine:
     + GroupEngine
     + LifecycleEngine
     + RbacRecordEngine
+    + RemovalEngine
     + ReplicationEngine
     + ResolutionEngine
     + RoleEngine

@@ -302,6 +302,11 @@ pub enum IdentityError {
     #[error("approval request has expired")]
     ApprovalRequestExpired,
 
+    #[error("the administrators changed at the same moment; try again")]
+    OperatorTurnTaken,
+    #[error("the caller is no longer an administrator of this server; nothing was changed")]
+    NoLongerOperator,
+
     #[error("AAT derivation rejected: child scope exceeds parent")]
     AatScopeEscalation,
     #[error("AAT chain invalid: {reason}")]

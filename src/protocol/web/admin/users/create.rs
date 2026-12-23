@@ -233,7 +233,7 @@ async fn finish_user_create(
         .await;
 
     if is_system {
-        match set_user_admin(state, target.id(), user.id(), true) {
+        match set_user_admin(state, session, target.id(), user.id(), true) {
             Ok(()) => super::audit_role_event(
                 state,
                 session,
