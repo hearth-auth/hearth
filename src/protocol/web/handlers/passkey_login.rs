@@ -150,7 +150,7 @@ pub async fn passkey_login_complete_admin(
 
 pub(super) fn guard_ip_of(session_ctx: &SessionContext) -> Option<std::net::IpAddr> {
     session_ctx
-        .ip_address
+        .limit_address
         .as_deref()
         .and_then(|s| s.parse::<std::net::IpAddr>().ok())
 }

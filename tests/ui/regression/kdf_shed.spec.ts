@@ -8,9 +8,7 @@
  *
  * The mock returns a minimal HTML body that matches what
  * `kdf_shed_html_response` + `service_unavailable.html` would actually produce:
- * the `kdf-shed-retry-form` testid and the `kdf-shed-retry-button` testid are
- * rendered by the template and asserted here so that any refactor which
- * removes them will break this test.
+ * the `kdf-shed-retry-link` testid is rendered by the template.
  */
 
 import { test, expect } from '@playwright/test';
@@ -20,11 +18,7 @@ const BASE_URL = process.env.HEARTH_URL ?? 'http://127.0.0.1:8420';
 const KDF_SHED_BODY = `<!doctype html>
 <html><head><meta charset="utf-8"></head><body>
 <div>
-  <form method="post" action="/ui/login" data-testid="kdf-shed-retry-form">
-    <input type="hidden" name="_csrf" value="mock-csrf">
-    <input type="hidden" name="email" value="alice@example.com">
-    <button type="submit" data-testid="kdf-shed-retry-button">Try again</button>
-  </form>
+  <a href="/ui/login" data-testid="kdf-shed-retry-link">Try again</a>
 </div>
 </body></html>`;
 
@@ -43,7 +37,7 @@ const LOGIN_FORM_BODY = `<!doctype html>
 </body></html>`;
 
 test.describe('KDF shed — themed HTML 503 (HEA-1979)', () => {
-  test('login shed returns text/html with retry form', async ({ page }) => {
+  test('login shed returns text/html with a link back', async ({ page }) => {
     // Intercept the login POST and return a 503 with the same Content-Type and
     // data-testids that the real kdf_shed_html_response would produce.
     await page.route('**/ui/login', async (route) => {
@@ -72,12 +66,11 @@ test.describe('KDF shed — themed HTML 503 (HEA-1979)', () => {
     await page.fill('input[name="password"]', 'hunter2');
     await page.click('button[type="submit"]');
 
-    // The page must show the retry form — NOT raw text.
-    await expect(page.locator('[data-testid="kdf-shed-retry-form"]')).toBeVisible();
-    await expect(page.locator('[data-testid="kdf-shed-retry-button"]')).toBeVisible();
+    // The page must show the link back — NOT raw text.
+    await expect(page.locator('[data-testid="kdf-shed-retry-link"]')).toBeVisible();
   });
 
-  test('admin login shed returns text/html with retry form', async ({ page }) => {
+  test('admin login shed returns text/html with a link back', async ({ page }) => {
     await page.route('**/ui/admin/login', async (route) => {
       if (route.request().method() === 'POST') {
         await route.fulfill({
@@ -97,7 +90,6 @@ test.describe('KDF shed — themed HTML 503 (HEA-1979)', () => {
     await page.fill('input[name="password"]', 'hunter2');
     await page.click('button[type="submit"]');
 
-    await expect(page.locator('[data-testid="kdf-shed-retry-form"]')).toBeVisible();
-    await expect(page.locator('[data-testid="kdf-shed-retry-button"]')).toBeVisible();
+    await expect(page.locator('[data-testid="kdf-shed-retry-link"]')).toBeVisible();
   });
 });

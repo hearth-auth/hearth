@@ -77,8 +77,10 @@ pub(super) fn resolve_public_origin(issuer: Option<&str>, is_secure: bool, host:
 impl WebState {
     #[must_use]
     pub(crate) fn identity_for(&self, client: &SessionContext) -> IdentityFacade {
-        self.identity
-            .acting_as(signing_in(Actor::Anonymous, client.ip_address.as_deref()))
+        self.identity.acting_as(signing_in(
+            Actor::Anonymous,
+            client.limit_address.as_deref(),
+        ))
     }
 
     #[must_use]

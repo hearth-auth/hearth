@@ -79,7 +79,7 @@ impl EmbeddedIdentityEngine {
             Ok(Some(realm)) => {
                 let cfg = realm.config();
                 (
-                    cfg.email_otp_expiry_seconds.unwrap_or(OTP_EXPIRY_SECS),
+                    cfg.email_code_ttl_secs(),
                     cfg.email_otp_max_attempts.unwrap_or(OTP_MAX_ATTEMPTS),
                 )
             }
