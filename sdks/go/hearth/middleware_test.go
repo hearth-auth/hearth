@@ -462,7 +462,8 @@ func TestMiddlewareRequiredActionDoesNotCallNext(t *testing.T) {
 
 func TestCheckPermissionAllowed(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/oauth/authorize" || r.Method != "POST" {
+		// Hearth serves the decision at the realm path (a named realm) as well as root.
+		if (r.URL.Path != "/oauth/authorize" && r.URL.Path != "/realms/r1/oauth/authorize") || r.Method != "POST" {
 			http.NotFound(w, r)
 			return
 		}
@@ -497,6 +498,23 @@ func TestCheckPermissionNetworkErrorFailClosed(t *testing.T) {
 	}
 	if resp == nil || resp.Allowed {
 		t.Fatal("expected Allowed=false on network error")
+	}
+}
+
+func TestCheckPermissionBadRequestIsConfigError(t *testing.T) {
+	// A 400 means the request is malformed (e.g. a misconfigured realm), not a
+	// decision; it must raise, not be hidden as a fail-closed denial.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"X-Realm-ID must be a valid UUID"}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "r1")
+	resp, err := c.CheckPermission(t.Context(), "tok", CheckPermissionRequest{Permission: "x"})
+	var cfgErr *ConfigurationError
+	if !errors.As(err, &cfgErr) {
+		t.Fatalf("expected *ConfigurationError, got %T: %v (resp %+v)", err, err, resp)
 	}
 }
 

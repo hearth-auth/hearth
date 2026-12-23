@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -61,9 +62,17 @@ func newTestIssuer(t *testing.T) *testIssuer {
 		})
 	}
 	mux.HandleFunc("/.well-known/openid-configuration", discovery)
-	mux.HandleFunc("/realms/r1/.well-known/openid-configuration", discovery)
 	ti.mux = mux
-	ti.server = httptest.NewServer(mux)
+	// Hearth serves every OAuth endpoint at the host root and under the realm
+	// path; strip the realm prefix so a client that addresses the realm by its
+	// path reaches the same handlers.
+	ti.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/realms/r1/") {
+			r = r.Clone(r.Context())
+			r.URL.Path = strings.TrimPrefix(r.URL.Path, "/realms/r1")
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(ti.server.Close)
 	return ti
 }

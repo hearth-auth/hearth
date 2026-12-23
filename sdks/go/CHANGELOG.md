@@ -66,6 +66,12 @@ All notable changes to `hearth-go` are documented here.
   the server root; discovery, the expected `iss` and the realm-scoped paths are derived from
   whichever you set, so both configure every call. A realm argument that names a different realm
   than a `/realms/{name}` base URL is a `*ConfigurationError`, surfaced from the first call.
+  `Permissions` and `CheckPermission` reach the realm by its path (no `X-Realm-ID`) when the realm
+  name is known, so one client can both verify realm tokens and run live permissions and the
+  decision; only a bare realm UUID keeps the host-root path with the header.
+- **`CheckPermission` raises a `*ConfigurationError` on a `400`.** It still fails closed
+  (`Allowed=false`, no error) on a network error or a `5xx`, but a `400` — a malformed request,
+  e.g. a misconfigured realm — now returns an error instead of a silent denial.
 - **BREAKING: `CheckPermissionRequest.OrganizationID` is now `*string`.** A nil pointer omits
   the field, leaving the check unscoped; a non-nil pointer — even to `""` — is sent to the
   server, so an explicit empty organization now makes the decision fail closed, matching the

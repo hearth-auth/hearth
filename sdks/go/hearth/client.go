@@ -205,6 +205,17 @@ func isUUID(s string) bool {
 	return err == nil
 }
 
+// realmScopedBase picks the base URL for a realm-scoped root endpoint (live
+// permissions, the decision). When the realm name is known it sits in the
+// issuer path, which addresses the realm directly (setRealmHeader then sends no
+// X-Realm-ID); only a bare realm UUID keeps the root path plus the header.
+func (c *Client) realmScopedBase() string {
+	if c.realm != "" && isUUID(c.realm) {
+		return c.baseURL
+	}
+	return c.issuer
+}
+
 // Bootstrap calls POST /admin/bootstrap in dev mode.
 // It creates a realm, admin user, session, and admin role assignment. It gives
 // up after DefaultHTTPTimeout.
@@ -407,7 +418,7 @@ func (c *Client) InOrg(ctx context.Context, token, orgID string) bool {
 // GET /v1/me/permissions. Returns the claim set as the server resolves
 // it right now — not the possibly-stale set baked into the JWT.
 func (c *Client) Permissions(ctx context.Context, token string) (*MePermissionsResponse, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, "GET", c.baseURL+"/v1/me/permissions", nil)
+	httpReq, err := http.NewRequestWithContext(ctx, "GET", c.realmScopedBase()+"/v1/me/permissions", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -496,7 +507,7 @@ func (c *Client) CheckPermission(ctx context.Context, token string, req CheckPer
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.baseURL+"/oauth/authorize", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.realmScopedBase()+"/oauth/authorize", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -506,7 +517,16 @@ func (c *Client) CheckPermission(ctx context.Context, token string, req CheckPer
 
 	var result CheckPermissionResponse
 	if err := doRequest(c.http, httpReq, &result); err != nil {
-		// Fail-closed per spec: network errors deny.
+		// A 400 means the request is malformed (e.g. a misconfigured realm),
+		// not a decision; surfacing it as "not allowed" would hide a setup
+		// error. Any other error (network, 5xx) fails closed per spec.
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
+			return nil, &ConfigurationError{
+				Field:   "realmID",
+				Message: "the decision endpoint rejected the request (400): " + apiErr.Message,
+			}
+		}
 		return &CheckPermissionResponse{Allowed: false}, nil
 	}
 	return &result, nil
