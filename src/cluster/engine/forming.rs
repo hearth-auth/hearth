@@ -14,7 +14,7 @@ use crate::cluster::network::{NodeInfoClient, NodeInfoFailure};
 use crate::cluster::peer_identity::{FirstStart, PeerRefusal};
 use crate::cluster::types::{HearthNode, HearthRaftConfig, StoreDigest};
 use crate::cluster::ClusterConfig;
-use crate::core::{RealmId, NODE_LOCAL_KEY_PREFIX};
+use crate::core::NODE_LOCAL_KEY_PREFIX;
 use crate::storage::{StorageEngine, StorageError};
 
 const PEER_WAIT: Duration = Duration::from_millis(ELECTION_TIMEOUT_MAX_MS);
@@ -32,24 +32,44 @@ pub(super) struct HeldData {
 
 impl HeldData {
     pub(super) fn of(store: &dyn StorageEngine) -> Result<Self, StorageError> {
-        let mut hash = Sha256::new();
-        let mut empty = true;
-        for realm in store.list_realms()? {
-            empty = false;
-            hash.update(realm.as_uuid().as_bytes());
+        let started = std::time::Instant::now();
+        let realms = store.list_realms()?;
+        if !realms.is_empty() {
+            info!(
+                realms = realms.len(),
+                "no cluster yet: reading the whole store once, to compare it with the other nodes; \
+                 this node answers no request before that is done"
+            );
         }
-        store.visit_entries(&RealmId::system(), &[], &[0xFF; 256], &mut |key, value| {
-            if !key.starts_with(NODE_LOCAL_KEY_PREFIX) {
-                for part in [key, value] {
-                    hash.update(part.len().to_be_bytes());
-                    hash.update(part);
+        let mut hash = Sha256::new();
+        let mut rows = 0_u64;
+        for realm in realms {
+            let mut realm_rows = 0_u64;
+            store.visit_entries(&realm, &[], &[0xFF; 256], &mut |key, value| {
+                if !key.starts_with(NODE_LOCAL_KEY_PREFIX) {
+                    if realm_rows == 0 {
+                        hash.update(realm.as_uuid().as_bytes());
+                    }
+                    realm_rows += 1;
+                    for part in [key, value] {
+                        hash.update(part.len().to_be_bytes());
+                        hash.update(part);
+                    }
                 }
+                ControlFlow::Continue(())
+            })?;
+            if realm_rows > 0 {
+                hash.update(realm_rows.to_be_bytes());
             }
-            ControlFlow::Continue(())
-        })?;
+            rows += realm_rows;
+        }
+        if rows > 0 {
+            let elapsed_ms = started.elapsed().as_millis();
+            info!(rows, elapsed_ms, "no cluster yet: the store is read");
+        }
         Ok(Self {
             value: hash.finalize().into(),
-            empty,
+            empty: rows == 0,
         })
     }
 

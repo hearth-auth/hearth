@@ -79,14 +79,18 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
 * **A cluster forms only of nodes that hold the same data, or none.** A
   cluster copies only what is written after it formed. So the lowest-ID node
   first asks every peer what it holds, and initialises when all of them hold the
-  same realms and the same system realm as itself, or all are empty. Until then it logs every
+  same rows in every realm as itself, or all are empty. Only the counters of the
+  rate limits may differ. Until then it logs every
   peer that differs or does not answer, about every 30 seconds, and keeps
   asking. A node with data does so without a deadline and answers `/readyz`
   `503`; an empty one ends after the 120 s window. `POST /admin/cluster/bootstrap` answers `409` with the same reason.
-  Stop the nodes, copy the data directory that holds the data, without
-  `raft.db`, to every node and start them again. One limit: users and sessions
-  of the other realms are not compared, so take every copy from the same stopped
-  store.
+  Stop the nodes, copy the data directory that holds the data you want to keep,
+  without `raft.db`, to every node and start them again.
+  For this comparison a node with data reads its whole store at each start until
+  it belongs to a cluster. It logs `reading the whole store once` and
+  `the store is read` with the time it took, and answers no request in between.
+  The other nodes that hold data wait for it without a deadline. On a large
+  store, give a liveness probe enough time for it.
 * **A new node takes part in no cluster before it has asked its peers.** On its
   first start, a node asks every peer in `cluster.peers` whether it belongs to a
   cluster, also one without a cluster ID. Until all have answered no, it neither votes nor accepts a log entry,

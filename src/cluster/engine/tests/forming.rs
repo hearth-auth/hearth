@@ -25,7 +25,19 @@ fn free_ports() -> [u16; 2] {
     held.map(|listener| listener.local_addr().unwrap().port())
 }
 
-async fn start(ca: &TestCa, node_id: u64, ports: [u16; 2], rows: &[(&[u8], &[u8])]) -> Running {
+type Rows<'a> = &'a [(&'a [u8], &'a [u8])];
+
+async fn start(ca: &TestCa, node_id: u64, ports: [u16; 2], rows: Rows<'_>) -> Running {
+    start_with_users(ca, node_id, ports, rows, &[]).await
+}
+
+async fn start_with_users(
+    ca: &TestCa,
+    node_id: u64,
+    ports: [u16; 2],
+    rows: Rows<'_>,
+    users: Rows<'_>,
+) -> Running {
     let dir = tempdir().unwrap().keep();
     let leaf = ca.leaf_for_node(node_id);
     let (ca_path, cert, key) = (dir.join("ca"), dir.join("cert"), dir.join("key"));
@@ -37,6 +49,10 @@ async fn start(ca: &TestCa, node_id: u64, ports: [u16; 2], rows: &[(&[u8], &[u8]
     let store = Arc::new(EmbeddedStorageEngine::open(storage_cfg.clone()).unwrap());
     for (key, value) in rows {
         store.put(&RealmId::system(), key, value).unwrap();
+    }
+    for (key, value) in users {
+        let realm = RealmId::new(uuid::Uuid::from_u128(7));
+        store.put(&realm, key, value).unwrap();
     }
     let addresses = ports.map(|port| format!("127.0.0.1:{port}"));
     let peers = (1..).zip(&addresses).filter(|(id, _)| *id != node_id);
@@ -119,6 +135,43 @@ async fn a_node_with_data_forms_a_cluster_only_when_its_peer_holds_the_same() {
 
     let own_rate_limit: (&[u8], &[u8]) = (b"rl:ip-login:192.0.2.1", b"{}");
     let copied = start(&ca, 2, ports, &[SEED, own_rate_limit]).await;
+    poll::eventually(Duration::from_secs(20), async || {
+        match (first.engine.cluster_id(), copied.engine.cluster_id()) {
+            (Some(a), Some(b)) if a == b => Ok(()),
+            waiting => Err(format!("{waiting:?}")),
+        }
+    })
+    .await;
+    copied.stop().await;
+    first.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nodes_with_the_same_realms_and_another_user_form_no_cluster() {
+    const USER: (&[u8], &[u8]) = (b"usr:id:x", b"a user");
+    const CHANGED: (&[u8], &[u8]) = (b"usr:id:x", b"the user, changed later");
+    let ca = TestCa::new();
+    let ports = free_ports();
+    let first = start_with_users(&ca, 1, ports, &[SEED], &[USER]).await;
+    let older = start_with_users(&ca, 2, ports, &[SEED], &[CHANGED]).await;
+    poll::eventually(Duration::from_secs(10), async || {
+        let why = refusal(&first).await;
+        why.starts_with("it holds other data")
+            .then_some(())
+            .ok_or(why)
+    })
+    .await;
+    poll::throughout(Duration::from_secs(3), async || {
+        match (first.engine.cluster_id(), older.engine.cluster_id()) {
+            (None, None) => Ok(()),
+            formed => Err(format!("{formed:?}")),
+        }
+    })
+    .await;
+    older.stop().await;
+
+    let own_rate_limit: (&[u8], &[u8]) = (b"rl:ip-login:192.0.2.1", b"{}");
+    let copied = start_with_users(&ca, 2, ports, &[SEED], &[USER, own_rate_limit]).await;
     poll::eventually(Duration::from_secs(20), async || {
         match (first.engine.cluster_id(), copied.engine.cluster_id()) {
             (Some(a), Some(b)) if a == b => Ok(()),
