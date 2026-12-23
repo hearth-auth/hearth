@@ -32,7 +32,11 @@ from hearth.errors import ConfigurationError, JWKSFetchError, TokenInvalidError
 from hearth.fastapi import HearthFastAPIDep, VerifiedClaims
 from hearth.fastapi import require_permission as fastapi_permission
 from hearth.jwks import JwksCache
-from hearth.middleware import RequirePermissionMiddleware, WsgiPermissionMiddleware
+from hearth.middleware import (
+    RequirePermissionMiddleware,
+    WsgiPermissionMiddleware,
+    _Refused,
+)
 
 from .signing import _PUBLIC_KEY, TEST_KID, sign_jwt, unsigned_jwt
 
@@ -635,5 +639,41 @@ def test_a_time_limit_around_the_middleware_ends_the_check(backend):
             assert time.monotonic() - began < 2
         finally:
             guard.release.set()
+
+    anyio.run(main, backend=backend)
+
+
+@pytest.mark.parametrize("backend", ["asyncio", "trio"])
+def test_checks_that_nobody_waits_for_still_count(backend):
+    mw, guard = _slow_middleware()
+    refuse = _Refused(401, "junk")
+    began = []
+
+    def check(_token):
+        began.append(1)
+        guard.release.wait(5)
+        raise refuse
+
+    guard.check = check
+    status = []
+
+    async def send(message):
+        status.append(message.get("status"))
+
+    async def request(limit):
+        with anyio.move_on_after(limit):
+            await mw({"type": "http", "headers": []}, None, send)
+
+    async def main():
+        try:
+            for _ in range(3):
+                async with anyio.create_task_group() as tasks:
+                    for _ in range(50):
+                        tasks.start_soon(request, 0.2)
+            assert len(began) <= 40
+        finally:
+            guard.release.set()
+        await request(5)
+        assert status[0] == 401
 
     anyio.run(main, backend=backend)
