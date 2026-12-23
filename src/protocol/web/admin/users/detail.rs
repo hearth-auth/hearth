@@ -94,6 +94,12 @@ pub(super) fn user_detail_flash_message(flash: &str) -> String {
         "reset_send_failed" => "Password email could NOT be sent — check the email transport \
                                 configuration and the server log."
             .to_string(),
+        "sign_in_removed" => "Saved. The sign-in methods set before the address was verified are \
+                              removed: send a password email, or set a password under Edit."
+            .to_string(),
+        "sign_in_replaced" => "Saved. The sign-in methods set before the address was verified are \
+                               removed, and the new password is set."
+            .to_string(),
         "mfa_disabled" => "MFA has been disabled for this user.".to_string(),
         "session_revoked" => "Session revoked.".to_string(),
         "webauthn_revoked" => "WebAuthn credential revoked.".to_string(),
@@ -147,7 +153,7 @@ pub(super) fn effective_permission_names(
 ) -> Vec<String> {
     state
         .rbac
-        .resolve_permissions(uid, realm.id(), None, None)
+        .resolve_uncapped(uid, realm.id(), None)
         .map(|r| permission_names_after_denies(realm, r.permissions))
         .unwrap_or_default()
 }

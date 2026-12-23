@@ -14,7 +14,10 @@ use super::types::{
     UserPermissionGrant,
 };
 
+mod sources;
 mod walk;
+
+pub(crate) use sources::permission_sources;
 
 use walk::{applicable_assignments, drop_archived_permissions, expand_additional_roles, WalkState};
 

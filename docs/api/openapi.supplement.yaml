@@ -1341,7 +1341,8 @@ paths:
       description: >-
         Accepted only on the lowest node ID of cluster.peers, while the node is
         not initialised. Any other node, an initialised node and a node with
-        cluster.join_existing answer 409.
+        cluster.join_existing answer 409. So does a node that holds data while
+        a peer is not confirmed to hold the same data.
       operationId: adminClusterBootstrap
       tags: [Cluster]
       responses:
@@ -1381,7 +1382,7 @@ paths:
         "400":
           description: Body is not valid JSON or contains an unknown field
         "409":
-          description: This node is not the leader
+          description: This node is not the leader, or it is already stepping down
         "422":
           description: target_node_id was supplied; targeted leadership transfer is not supported
         "503":

@@ -561,7 +561,7 @@
     "/admin/cluster/bootstrap": {
       "post": {
         "summary": "Bootstrap the Raft cluster",
-        "description": "Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409.",
+        "description": "Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409. So does a node that holds data while a peer is not confirmed to hold the same data.",
         "operationId": "adminClusterBootstrap",
         "tags": [
           "Cluster"
@@ -1008,7 +1008,7 @@
             "description": "Body is not valid JSON or contains an unknown field"
           },
           "409": {
-            "description": "This node is not the leader"
+            "description": "This node is not the leader, or it is already stepping down"
           },
           "422": {
             "description": "target_node_id was supplied; targeted leadership transfer is not supported"
@@ -5968,6 +5968,11 @@
           "signing_key_check": {
             "$ref": "#/components/schemas/v1SigningKeyCheck",
             "description": "Whether the node could unwrap the system realm's global signing key\nwith its own key-encryption key."
+          },
+          "store_digest": {
+            "type": "string",
+            "format": "byte",
+            "description": "SHA-256 over the realm IDs in the node's store and the rows of its system\nrealm, without the node-local rate limits, taken when the node started.\nSet only while the node belongs to no cluster: the node that forms one\ncompares it with its own."
           }
         },
         "description": "GetNodeInfo RPC response: what the node says about itself."
