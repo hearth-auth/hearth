@@ -136,6 +136,28 @@ fn no_raw_hex_colours_in_ui_templates() {
     );
 }
 
+fn has_a_pattern_that_browsers_ignore(line: &str) -> bool {
+    line.split("pattern=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .any(|pattern| pattern.replace("\\-", "").contains("-]"))
+}
+
+#[test]
+fn form_patterns_are_valid_in_browsers() {
+    assert!(has_a_pattern_that_browsers_ignore(r#"pattern="[a-z_-]+""#));
+    assert!(!has_a_pattern_that_browsers_ignore(
+        r#"pattern="[a-z_\-]+""#
+    ));
+    let offenders = offending_lines(&["templates"], has_a_pattern_that_browsers_ignore);
+    assert!(
+        offenders.is_empty(),
+        "browsers read `pattern` with the `v` flag and ignore one with a bare `-` before `]`: \
+         write `\\-`; found at:\n{}",
+        offenders.join("\n")
+    );
+}
+
 #[test]
 fn every_template_is_used() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

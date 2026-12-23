@@ -934,13 +934,13 @@ ui-test-accessibility:
 	cd tests/ui && npx wait-on http://127.0.0.1:8420/health --timeout 30000
 	bash tests/ui/pw-run.sh test --project=accessibility
 
-## Run the exploratory deep crawl (non-blocking) against a running dev server.
+## Run the exploratory deep crawl against a running dev server.
 ## Discovers forms and pagination links; writes reports/deep-crawl-gaps.txt.
 ui-test-exploratory:
 	@command -v node >/dev/null 2>&1 || (echo "ERROR: node not found — install Node.js 20+" && exit 1)
 	cd tests/ui && npm install
 	cd tests/ui && npx wait-on http://127.0.0.1:8420/health --timeout 30000
-	bash tests/ui/pw-run.sh test --project=exploratory || true
+	bash tests/ui/pw-run.sh test --project=exploratory
 
 ## Run visual regression baselines against a running dev server.
 ## First run generates snapshots/; subsequent runs diff against them.
@@ -968,7 +968,10 @@ ui-test-cross-browser:
 	else \
 		cd tests/ui && npx playwright install chromium firefox webkit; \
 	fi
-	bash tests/ui/pw-run.sh test --project=smoke --project=flows --project=regression
+	@failed=0; for browser in chromium firefox webkit; do \
+		echo "── $$browser"; \
+		UI_BROWSER=$$browser bash tests/ui/pw-run.sh test --project=smoke --project=flows --project=regression || failed=1; \
+	done; exit $$failed
 
 # ── Scratch Retention ─────────────────────────────────
 

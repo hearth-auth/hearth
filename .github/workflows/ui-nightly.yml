@@ -10,10 +10,9 @@ name: UI Nightly
 # and run their suite against it. This is the immutable-artifact pattern
 # applied to CI: build once, promote through environments.
 #
-# All test legs are informational (continue-on-error: true). Failures
-# surface in the GitHub Actions summary and uploaded Playwright reports;
-# they do not block merges. Branch protection for these checks is owned
-# by HEA-684 (the post-merge required-checks rename), not by this PR.
+# A failed leg turns the run red. Nothing here blocks a merge: the workflow
+# has no pull_request trigger. Do not add continue-on-error: with it, the run
+# was green for months while every leg failed.
 
 on:
   schedule:
@@ -78,12 +77,15 @@ jobs:
     # Playwright release in tests/ui/package-lock.json supports Ubuntu 26.04.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    continue-on-error: true
 
     strategy:
       fail-fast: false
       matrix:
         browser: [chromium, firefox, webkit, https-tls-chromium]
+
+    env:
+      # playwright.config.ts reads it. Every other value means Chromium.
+      UI_BROWSER: ${{ matrix.browser }}
 
     steps:
       - name: Checkout
@@ -132,7 +134,7 @@ jobs:
 
       - name: Start Hearth dev server (HTTP)
         if: matrix.browser != 'https-tls-chromium'
-        run: HEARTH_DEV_DATA_DIR=./data/dev ./target/debug/hearth serve --dev &
+        run: HEARTH_DEV_DATA_DIR=./data/dev ./target/debug/hearth serve --dev --config tests/ui/hearth.yaml > hearth.log 2>&1 &
 
       - name: Wait for HTTP server to be ready
         if: matrix.browser != 'https-tls-chromium'
@@ -144,7 +146,7 @@ jobs:
           bash tests/ui/pw-run.sh test \
             --project=smoke \
             --project=flows \
-            --project=regression
+            --project=regression ${{ matrix.browser == 'chromium' && '--project=exploratory' || '' }}
 
       # ── HTTPS / TLS path ────────────────────────────────────────────────────
 
@@ -160,19 +162,22 @@ jobs:
       - name: Write TLS hearth config
         if: matrix.browser == 'https-tls-chromium'
         run: |
-          cat > hearth.yaml << 'EOF'
+          { cat tests/ui/hearth.yaml; cat << 'EOF'
           server:
-            bind: "127.0.0.1:8443"
-            tls:
-              cert_file: "tls-certs/cert.pem"
-              key_file: "tls-certs/key.pem"
+            bind_address: "127.0.0.1"
+            port: 8443
+            tls_cert_path: "tls-certs/cert.pem"
+            tls_key_path: "tls-certs/key.pem"
+          oidc:
+            issuer: "https://127.0.0.1:8443"
           EOF
+          } > hearth.yaml
 
       - name: Start Hearth dev server (HTTPS)
         if: matrix.browser == 'https-tls-chromium'
         run: |
           HEARTH_DEV_DATA_DIR=./data/dev ./target/debug/hearth serve --dev \
-            --config hearth.yaml &
+            --config hearth.yaml > hearth.log 2>&1 &
 
       - name: Wait for HTTPS server to be ready
         if: matrix.browser == 'https-tls-chromium'
@@ -191,12 +196,20 @@ jobs:
 
       # ── Reporting (all legs) ────────────────────────────────────────────────
 
+      - name: Show the server's log
+        if: failure()
+        run: |
+          grep -a "refusing connection" hearth.log | tail -n 20 || true
+          tail -n 200 hearth.log
+
       - name: Upload Playwright report (${{ matrix.browser }})
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ui-nightly-report-${{ matrix.browser }}
-          path: tests/ui/reports/html/
+          path: |
+            tests/ui/reports/html/
+            hearth.log
           retention-days: 7
 
       - name: Write job summary
@@ -212,12 +225,9 @@ jobs:
 
   # ── Reference integration — full-stack-demo (HEA-2058) ─────────────────────
   #
-  # Boots the full demo stack (Hearth + Go backend :8421 + Vite :5173) and runs
-  # the reference-integration Playwright suite from tests/ui/integration/.
-  #
-  # continue-on-error: true — a flaky browser test MUST NOT block a PR.
-  # This job is informational only; failures surface via the Playwright HTML
-  # report uploaded as an artifact for the nightly run.
+  # Starts the demo with its own demo.sh, as its README says, and runs the
+  # Playwright suite in tests/ui/integration/ against it. The start steps were
+  # copied into this file once and did not follow the script.
   reference-integration:
     name: Reference integration — full-stack-demo
     needs: build
@@ -226,7 +236,6 @@ jobs:
     # Playwright release in tests/ui/package-lock.json supports Ubuntu 26.04.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    continue-on-error: true
 
     steps:
       - name: Checkout
@@ -257,147 +266,20 @@ jobs:
           cache-dependency-path: |
             tests/ui/package-lock.json
             examples/full-stack-demo/frontend/package-lock.json
-
-      - name: Install frontend dependencies
-        working-directory: examples/full-stack-demo/frontend
-        run: npm ci
+            sdks/typescript/package-lock.json
 
       - name: Install integration test dependencies (reuse tests/ui)
         working-directory: tests/ui
         run: npm ci
 
-      - name: Install Playwright browser (chromium)
-        working-directory: tests/ui
-        run: npx playwright install chromium --with-deps
-
-      - name: Start Hearth dev server (demo config)
-        run: |
-          # HEARTH_MAILCATCHER_PASSWORD must be set before Hearth starts so the
-          # mailcatcher endpoint accepts it; flow 2 (self-registration) needs it.
-          HEARTH_MAILCATCHER_PASSWORD=integration-mailcatcher-pw \
-          ./target/debug/hearth serve --dev \
-            --config examples/full-stack-demo/hearth.yaml &
-          echo "HEARTH_PID=$!" >> "$GITHUB_ENV"
-
-      - name: Wait for Hearth to be ready
-        run: |
-          for i in $(seq 1 60); do
-            if curl -sf http://127.0.0.1:8420/health > /dev/null 2>&1; then
-              echo "Hearth ready after ${i}×0.5s"
-              break
-            fi
-            sleep 0.5
-          done
-          curl -sf http://127.0.0.1:8420/health || { echo "Hearth failed to start"; exit 1; }
-
-      - name: Bootstrap and resolve demo realm
-        run: |
-          # Bootstrap (first call on a fresh server): returns the dev-realm token
-          # plus a cross-realm SYSTEM-realm admin token (HEA-2087).
-          BOOT=$(curl -sf -X POST http://127.0.0.1:8420/admin/bootstrap)
-          ADMIN_TOKEN=$(echo "$BOOT" | jq -r '.access_token')
-          SYS_REALM_ID=$(echo "$BOOT" | jq -r '.realm_id')
-
-          # The nil-UUID system-realm token — the ONLY credential that passes the
-          # scoped_realm BOLA guard for cross-realm ops (e.g. flow 5 signing-key
-          # rotation). Export it so the suite's bootstrapAdmin() consumes it and
-          # never re-bootstraps (which would 401 on an already-bootstrapped box).
-          SYSTEM_ADMIN_TOKEN=$(echo "$BOOT" | jq -r '.system_access_token // empty')
-          SYSTEM_REALM_ID=$(echo "$BOOT" | jq -r '.system_realm_id // empty')
-          echo "HEARTH_ADMIN_TOKEN=${SYSTEM_ADMIN_TOKEN:-$ADMIN_TOKEN}" >> "$GITHUB_ENV"
-          echo "HEARTH_SYSTEM_REALM_ID=${SYSTEM_REALM_ID:-$SYS_REALM_ID}" >> "$GITHUB_ENV"
-
-          # Resolve demo realm UUID (created from config on startup)
-          DEMO_REALM_ID=$(
-            curl -sf \
-              -H "Authorization: Bearer $ADMIN_TOKEN" \
-              -H "X-Realm-ID: $SYS_REALM_ID" \
-              http://127.0.0.1:8420/admin/realms \
-            | jq -r '.items[] | select(.name == "demo") | .id'
-          )
-          echo "DEMO_REALM_ID=$DEMO_REALM_ID" >> "$GITHUB_ENV"
-
-      - name: Write frontend .env
-        run: |
-          # VITE_HEARTH_URL points to the Vite dev server, which proxies
-          # /realms, /admin, /health to Hearth on :8420 (see vite.config.ts).
-          # VITE_CLIENT_ID is the deterministic UUID seeded from hearth.yaml.
-          cat > examples/full-stack-demo/frontend/.env << EOF
-          VITE_HEARTH_URL=http://localhost:5173
-          VITE_REALM_SLUG=demo
-          VITE_REALM_ID=$DEMO_REALM_ID
-          VITE_CLIENT_ID=f7057d27-61fd-555e-b2af-ba8edd112237
-          VITE_API_URL=http://localhost:8421
-          EOF
-
-      - name: Build Go backend
-        working-directory: examples/full-stack-demo/backend
-        # Build ONLY the main package. `./...` matches handlers/, middleware/,
-        # store/ and integration/ too, and `go build -o <file>` refuses to write
-        # multiple packages to a single non-directory path — which failed this
-        # job on every run since it was added.
-        run: go build -o /tmp/demo-backend .
-
-      - name: Start Go backend
-        run: |
-          HEARTH_URL=http://127.0.0.1:8420 \
-          REALM_ID="$DEMO_REALM_ID" \
-          REALM_SLUG=demo \
-          PORT=8421 \
-          /tmp/demo-backend &
-          echo "BACKEND_PID=$!" >> "$GITHUB_ENV"
-
-      - name: Start Vite dev server
-        working-directory: examples/full-stack-demo/frontend
-        run: |
-          npm run dev -- --port 5173 --strictPort --host 127.0.0.1 &
-          echo "FRONTEND_PID=$!" >> "$GITHUB_ENV"
-
-      - name: Wait for backend and frontend to be ready
-        run: |
-          for svc in "backend:8421/health" "frontend:5173"; do
-            name="${svc%%:*}"
-            addr="${svc#*:}"
-            for i in $(seq 1 60); do
-              if curl -sf "http://127.0.0.1:${addr}" > /dev/null 2>&1; then
-                echo "$name ready after ${i}×0.5s"
-                break
-              fi
-              sleep 0.5
-            done
-            curl -sf "http://127.0.0.1:${addr}" || { echo "$name failed to start"; exit 1; }
-          done
-
-      - name: Run reference-integration suite
-        working-directory: tests/ui
+      - name: Start the demo and run the reference-integration suite
+        run: bash tests/ui/integration/run-integration.sh
         env:
-          # Coords — names match integration/config.ts (uses localhost, not 127.0.0.1,
-          # so the browser origin matches the registered redirect_uri).
-          HEARTH_URL: http://localhost:8420
-          DEMO_BACKEND_URL: http://localhost:8421
-          DEMO_FRONTEND_URL: http://localhost:5173
-          DEMO_REALM_SLUG: demo
-          DEMO_CLIENT_ID: f7057d27-61fd-555e-b2af-ba8edd112237
-          # Required for flow 2 (self-registration): authenticates the mailcatcher
-          # session so the test can read the verification email. Must match the
-          # password Hearth was started with above.
-          HEARTH_MAILCATCHER_PASSWORD: integration-mailcatcher-pw
-          # Cross-realm system-realm admin credential resolved above (HEA-2087).
-          # Consumed by bootstrapAdmin(); required for flow 5 signing-key rotation
-          # and avoids a 401 re-bootstrap against the already-bootstrapped server.
-          HEARTH_ADMIN_TOKEN: ${{ env.HEARTH_ADMIN_TOKEN }}
-          HEARTH_SYSTEM_REALM_ID: ${{ env.HEARTH_SYSTEM_REALM_ID }}
-        run: >
-          npx playwright test
-          --config=playwright.integration.config.ts
-          --project=integration
+          HEARTH_BIN: ${{ github.workspace }}/target/debug/hearth
 
-      - name: Stop demo services
-        if: always()
-        run: |
-          kill "$FRONTEND_PID" 2>/dev/null || true
-          kill "$BACKEND_PID"  2>/dev/null || true
-          kill "$HEARTH_PID"   2>/dev/null || true
+      - name: Show the logs of the demo
+        if: failure()
+        run: tail -n 100 tests/ui/integration/.demo-stack.log examples/full-stack-demo/.*.log
 
       - name: Upload Playwright report + traces
         if: always()
@@ -405,17 +287,6 @@ jobs:
         with:
           name: reference-integration-report
           path: |
-            tests/ui/reports/integration-html/
-            tests/ui/reports/integration-output/
+            tests/ui/reports/html/
+            tests/ui/reports/playwright-output/
           retention-days: 7
-
-      - name: Write job summary
-        if: always()
-        run: |
-          echo "## Reference Integration — full-stack-demo" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          if [ "${{ job.status }}" = "success" ]; then
-            echo "All integration tests passed." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "One or more tests failed — see **reference-integration-report** artifact for the Playwright HTML report." >> "$GITHUB_STEP_SUMMARY"
-          fi
