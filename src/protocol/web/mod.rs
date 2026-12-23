@@ -6,6 +6,7 @@ pub mod auth;
 mod authorize_gate;
 pub mod confirm_link;
 pub mod consent_delegations;
+mod consent_view;
 mod continue_page;
 #[cfg(feature = "dev-endpoints")]
 mod dev_console;

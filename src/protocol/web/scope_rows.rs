@@ -58,6 +58,12 @@ impl ScopeTexts {
             .to_string()
     }
 
+    pub(super) fn permission_name(&self, name: &str) -> Option<&str> {
+        let declared = &self.0.as_ref()?.config().permissions;
+        let permission = declared.iter().find(|p| p.name.as_str() == name)?;
+        Some(&permission.display_name)
+    }
+
     fn bundles(&self, resource: Option<&str>) -> &[ScopeBundle] {
         match resource {
             Some(resource) => self.resource(resource).map_or(&[], |r| &r.scopes),

@@ -74,6 +74,13 @@ pub struct ConsentGrant {
     pub via: ConsentSurface,
 }
 
+#[derive(Clone, Debug)]
+pub struct ConsentPreview {
+    pub scopes: Vec<(String, Vec<String>)>,
+    pub claims: Vec<String>,
+    pub held: Option<ConsentRecord>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConsentState {
     NotRequired,

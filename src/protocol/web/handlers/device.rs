@@ -9,15 +9,15 @@ use serde::Deserialize;
 
 use crate::abuse::device_approval::{DeviceApprovalDecision, DeviceApprovalGuard};
 use crate::core::{ClientId, RealmId};
-use crate::identity::{IdentityError, SessionContext};
+use crate::identity::{ConsentKey, IdentityError, SessionContext};
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
 use super::super::auth::UiSession;
+use super::super::consent_view::ConsentView;
 use super::super::templates::render;
 use super::super::WebState;
 use super::dashboard::is_admin;
 use super::register::captcha_client_ip;
-use crate::protocol::web::scope_rows::{ScopeRow, ScopeTexts};
 
 #[derive(Debug, Deserialize)]
 pub struct DeviceApproveParams {
@@ -38,14 +38,12 @@ pub struct DeviceApproveTemplate {
     pub logo_url: String,
     pub realm_theme_url: Option<String>,
     pub inline_theme_css: Option<String>,
-    pub pending: Option<DevicePendingView>,
+    pub pending: Option<(DevicePendingView, ConsentView)>,
 }
 
 pub struct DevicePendingView {
     pub client_name: String,
     pub client_logo_url: Option<String>,
-    pub resource_name: Option<String>,
-    pub scopes: Vec<ScopeRow>,
     pub user_code: String,
 }
 
@@ -262,6 +260,20 @@ pub(in crate::protocol::web) async fn finish_device_approval(
     }
 }
 
+fn asked_consent(
+    user_id: &crate::core::UserId,
+    pending: &crate::identity::oidc::PendingDeviceAuthorization,
+) -> (ConsentKey, Vec<String>) {
+    let scopes = pending.scope.as_deref().unwrap_or_default();
+    let key = ConsentKey {
+        user_id: user_id.clone(),
+        client_id: pending.client_id.clone(),
+        org_id: None,
+        resource: pending.resource.clone(),
+    };
+    (key, scopes.split_whitespace().map(str::to_string).collect())
+}
+
 async fn record_device_consent(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -288,20 +300,9 @@ async fn record_device_consent(
     if !client.has_consent_step() {
         return Ok(());
     }
-    let scopes: Vec<String> = pending
-        .scope
-        .as_deref()
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
+    let (key, scopes) = asked_consent(user_id, &pending);
     let grant = crate::identity::ConsentGrant {
-        key: crate::identity::ConsentKey {
-            user_id: user_id.clone(),
-            client_id: pending.client_id.clone(),
-            org_id: None,
-            resource: pending.resource.clone(),
-        },
+        key,
         scopes,
         via: crate::identity::ConsentSurface::Device,
     };
@@ -380,12 +381,11 @@ async fn confirm_device(
         Ok(None) => return Redirect::to("/ui/device?flash=invalid").into_response(),
         Err(e) => return device_lookup_failed(&e),
     };
-    let texts = match ScopeTexts::read(state, &session.realm_id).await {
-        Ok(texts) => texts,
+    let (key, scopes) = asked_consent(&session.user_id, &pending);
+    let consent = match ConsentView::load(state, &session.realm_id, &key, &scopes).await {
+        Ok(consent) => consent,
         Err(e) => return device_lookup_failed(&e),
     };
-    let requested = pending.scope.as_deref().unwrap_or_default();
-    let resource = pending.resource.as_ref().map(crate::core::Uri::as_str);
     render(&DeviceApproveTemplate {
         chrome: true,
         active: "",
@@ -398,13 +398,14 @@ async fn confirm_device(
         logo_url: state.logo_url.clone(),
         realm_theme_url: state.realm_theme_url(),
         inline_theme_css: state.inline_theme_css(),
-        pending: Some(DevicePendingView {
-            client_name: client.client_name().to_string(),
-            client_logo_url: client.client_logo_url().map(str::to_string),
-            resource_name: resource.map(|r| texts.resource_name(r)),
-            scopes: texts.rows(resource, requested.split_whitespace()),
-            user_code: code.to_string(),
-        }),
+        pending: Some((
+            DevicePendingView {
+                client_name: client.client_name().to_string(),
+                client_logo_url: client.client_logo_url().map(str::to_string),
+                user_code: code.to_string(),
+            },
+            consent,
+        )),
     })
 }
 
