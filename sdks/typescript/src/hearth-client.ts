@@ -14,8 +14,6 @@ import type {
   ExchangeCodeOptions,
   LoginBeginResult,
   MePermissionsResponse,
-  SvDeltaResponse,
-  SvSnapshotResponse,
   TokenResponse,
   UserInfoResponse,
 } from "./types.js";
@@ -49,8 +47,7 @@ export interface HearthClientConfig {
   clientSecret?: string;
   /**
    * Override JWKS cache TTL in milliseconds.
-   * Default: respect `Cache-Control: max-age` from the JWKS endpoint,
-   * falling back to 5 minutes.
+   * Default: 5 minutes. `Cache-Control` is not read.
    */
   jwksTtl?: number;
   /**
@@ -294,8 +291,8 @@ export class HearthClient {
       throw new ConfigurationError("realmId is required for authorize()");
     }
     const body: Record<string, string> = { permission };
-    if (opts?.organizationId) body["organization_id"] = opts.organizationId;
-    if (opts?.resource) body["resource"] = opts.resource;
+    if (opts?.organizationId !== undefined) body["organization_id"] = opts.organizationId;
+    if (opts?.resource !== undefined) body["resource"] = opts.resource;
 
     try {
       const resp = await fetch(`${this.issuerUrl}/oauth/authorize`, {
@@ -321,9 +318,9 @@ export class HearthClient {
    * `mode` field against `expectedMode` from config.
    *
    * Throws {@link AuthorizationModeMismatchError} when `expectedMode` is set
-   * and the answer for an active token echoes a different mode, or none. This catches misconfigured
-   * deployments where the resource server and the issuing client disagree on
-   * the permission delivery strategy.
+   * and the answer for an active token echoes a different mode, or none. Hearth echoes the mode that
+   * this client is registered with, so a mismatch means that the registration
+   * and `expectedMode` disagree.
    *
    * @param tokenTypeHint - Optional RFC 7662 `token_type_hint`.
    * @throws {@link ConfigurationError} when `clientId`/`clientSecret` are absent.
@@ -416,6 +413,7 @@ export class HearthClient {
    * @param code - The `code` query parameter from the callback URL.
    * @param codeVerifier - The verifier returned by {@link beginLogin}.
    * @param redirectUri - The same redirect URI passed to {@link beginLogin}.
+   * @throws {@link ConfigurationError} when `codeVerifier` is empty.
    * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
    */
   async completeLogin(
@@ -423,6 +421,9 @@ export class HearthClient {
     codeVerifier: string,
     redirectUri: string,
   ): Promise<TokenResponse> {
+    if (!codeVerifier) {
+      throw new ConfigurationError("codeVerifier is required for completeLogin()");
+    }
     return this.exchangeCode(code, redirectUri, { codeVerifier });
   }
 
@@ -482,13 +483,16 @@ export class HearthClient {
    * body fields — NEVER as URL query parameters. The token endpoint is discovered
    * from the OIDC discovery document.
    *
+   * @throws {@link ConfigurationError} when `clientId` or `clientSecret` is absent.
    * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
    */
   async clientCredentials(scope?: string): Promise<TokenResponse> {
+    if (!this.clientSecret) {
+      throw new ConfigurationError("clientSecret is required for clientCredentials");
+    }
     const params: Record<string, string> = {
       grant_type: "client_credentials",
-      client_id: this.clientId ?? "",
-      client_secret: this.clientSecret ?? "",
+      ...this.clientAuthParams("clientCredentials"),
     };
     if (scope !== undefined) params.scope = scope;
     return this.postForm<TokenResponse>(await this.endpoint("token_endpoint"), params);
@@ -500,11 +504,11 @@ export class HearthClient {
    * Returns the `device_code`, `user_code`, `verification_uri`, and polling `interval`.
    * Pass the returned `device_code` and `interval` to `pollDeviceToken()` to await approval.
    *
-   * @throws {@link ConfigurationError} when `device_authorization_endpoint` is absent.
+   * @throws {@link ConfigurationError} when `clientId` or `device_authorization_endpoint` is absent.
    * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
    */
   async startDeviceFlow(scope?: string): Promise<DeviceAuthorizationResponse> {
-    const params: Record<string, string> = { client_id: this.clientId ?? "" };
+    const params = this.clientAuthParams("startDeviceFlow");
     if (scope !== undefined) params.scope = scope;
     return this.postForm<DeviceAuthorizationResponse>(
       await this.endpoint("device_authorization_endpoint"),
@@ -525,6 +529,7 @@ export class HearthClient {
    * @throws {@link OAuthFlowError} — non-recoverable error from the server, or a network failure.
    */
   async pollDeviceToken(deviceCode: string, intervalSeconds: number): Promise<TokenResponse> {
+    const auth = this.clientAuthParams("pollDeviceToken");
     const tokenEndpoint = await this.endpoint("token_endpoint");
     let currentIntervalMs = intervalSeconds * 1000;
 
@@ -536,7 +541,7 @@ export class HearthClient {
         return await this.postForm<TokenResponse>(tokenEndpoint, {
           grant_type: "urn:ietf:params:oauth:grant-type:device_code",
           device_code: deviceCode,
-          client_id: this.clientId ?? "",
+          ...auth,
         });
       } catch (err) {
         if (!(err instanceof OAuthFlowError)) throw err;
@@ -595,7 +600,7 @@ export class HearthClient {
     return this.postForm<TokenResponse>(await this.endpoint("token_endpoint"), params);
   }
 
-  // ── UserInfo, live permissions and the session-version feed ─────────────
+  // ── UserInfo and live permissions ───────────────────────────────────────
 
   /**
    * Fetch the OIDC userinfo claims for an access token from the discovered
@@ -621,44 +626,6 @@ export class HearthClient {
     this.requireRealmId("mePermissions");
     const url = `${this.issuerUrl}/v1/me/permissions`;
     return this.getRequired<MePermissionsResponse>(url, accessToken);
-  }
-
-  /**
-   * Fetch the full session-version snapshot (RFC HEA-930): every
-   * `{sessionId → minSv}` pair in the realm. Use it to seed a cache, then
-   * follow {@link svDelta} from `current_seq`. {@link SessionVersionCache} does
-   * both for you.
-   *
-   * @param serviceToken - Token with the `hearth.sv_feed` scope.
-   * @throws {@link ConfigurationError} when `realmId` is absent.
-   * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
-   */
-  async svSnapshot(serviceToken: string): Promise<SvSnapshotResponse> {
-    this.requireRealmId("svSnapshot");
-    const url = `${this.issuerUrl}/oauth/session-versions/snapshot`;
-    return this.getRequired<SvSnapshotResponse>(url, serviceToken);
-  }
-
-  /**
-   * Fetch session-version changes with `seq > since` (RFC HEA-930).
-   *
-   * @param serviceToken - Token with the `hearth.sv_feed` scope.
-   * @param since - Return only events after this sequence number.
-   * @param limit - Maximum number of entries (server default when omitted).
-   * @returns The deltas, or `null` when there are none (HTTP 204).
-   * @throws {@link ConfigurationError} when `realmId` is absent.
-   * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
-   */
-  async svDelta(
-    serviceToken: string,
-    since: number,
-    limit?: number,
-  ): Promise<SvDeltaResponse | null> {
-    this.requireRealmId("svDelta");
-    const url = new URL(`${this.issuerUrl}/oauth/session-versions`);
-    url.searchParams.set("since", String(since));
-    if (limit !== undefined) url.searchParams.set("limit", String(limit));
-    return this.getWithBearer<SvDeltaResponse>(url.toString(), serviceToken);
   }
 
   // ── Private helpers ──────────────────────────────────────────────────────
@@ -711,19 +678,12 @@ export class HearthClient {
 
   /** GET with a bearer token, for endpoints that must return a body. */
   private async getRequired<T>(url: string, token: string): Promise<T> {
-    const result = await this.getWithBearer<T>(url, token);
-    if (result === null) {
-      throw new OAuthFlowError(204, "no_content", `${url} answered 204 No Content`);
-    }
-    return result;
-  }
-
-  /** GET with a bearer token; `null` on 204 No Content. */
-  private async getWithBearer<T>(url: string, token: string): Promise<T | null> {
     const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
     if (this.realmId) headers["X-Realm-ID"] = this.realmId;
     const resp = await this.send(url, { headers });
-    if (resp.status === 204) return null;
+    if (resp.status === 204) {
+      throw new OAuthFlowError(204, "no_content", `${url} answered 204 No Content`);
+    }
     if (!resp.ok) throw await oauthFlowError(resp);
     return resp.json() as Promise<T>;
   }

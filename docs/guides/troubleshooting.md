@@ -106,7 +106,7 @@ token:
 ```
 Then run this in the directory of `hearth.yaml` (or name the file with `--config`):
 ```bash
-hearth config reload
+hearth config reload --config /etc/hearth/hearth.yaml
 ```
 The command checks the file first. A file that does not pass sends no signal, and the command exits with an error. The signal has no answer, so look in the server's log for the result.
 

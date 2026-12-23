@@ -182,7 +182,7 @@ func TestFlows_UseDiscoveredRealmEndpoints(t *testing.T) {
 			},
 			method: http.MethodPost,
 			path:   "/realms/acme/device_authorization",
-			form:   url.Values{"client_id": {"svc"}, "scope": {"openid"}},
+			form:   url.Values{"client_id": {"svc"}, "client_secret": {"s3cret"}, "scope": {"openid"}},
 		},
 		{
 			name: "PollDeviceToken",
@@ -193,9 +193,10 @@ func TestFlows_UseDiscoveredRealmEndpoints(t *testing.T) {
 			method: http.MethodPost,
 			path:   "/realms/acme/token",
 			form: url.Values{
-				"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
-				"device_code": {"DEV123"},
-				"client_id":   {"svc"},
+				"grant_type":    {"urn:ietf:params:oauth:grant-type:device_code"},
+				"device_code":   {"DEV123"},
+				"client_id":     {"svc"},
+				"client_secret": {"s3cret"},
 			},
 		},
 		{
@@ -207,9 +208,10 @@ func TestFlows_UseDiscoveredRealmEndpoints(t *testing.T) {
 			method: http.MethodPost,
 			path:   "/realms/acme/token",
 			form: url.Values{
-				"grant_type": {"urn:hearth:grant-type:magic-link"},
-				"token":      {"magic-token"},
-				"client_id":  {"svc"},
+				"grant_type":    {"urn:hearth:grant-type:magic-link"},
+				"token":         {"magic-token"},
+				"client_id":     {"svc"},
+				"client_secret": {"s3cret"},
 			},
 		},
 		{
@@ -229,6 +231,7 @@ func TestFlows_UseDiscoveredRealmEndpoints(t *testing.T) {
 			form: url.Values{
 				"grant_type":    {"authorization_code"},
 				"client_id":     {"svc"},
+				"client_secret": {"s3cret"},
 				"code":          {"code-1"},
 				"redirect_uri":  {"https://app.example.com/callback"},
 				"code_verifier": {"verifier-1"},
@@ -245,6 +248,7 @@ func TestFlows_UseDiscoveredRealmEndpoints(t *testing.T) {
 			form: url.Values{
 				"grant_type":    {"refresh_token"},
 				"client_id":     {"svc"},
+				"client_secret": {"s3cret"},
 				"refresh_token": {"refresh-1"},
 			},
 		},
@@ -451,7 +455,7 @@ func TestVerifyToken_DiscoveryFailureDoesNotGuessJWKSPath(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			token := signJWT(t, priv, map[string]any{"alg": "EdDSA", "kid": kid}, validPayload(srv.URL))
+			token := signJWT(t, priv, map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": kid}, validPayload(srv.URL))
 			claims, err := NewClient(srv.URL, "r1").VerifyToken(t.Context(), token)
 			var discErr *DiscoveryError
 			if !errors.As(err, &discErr) {

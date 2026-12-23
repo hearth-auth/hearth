@@ -50,14 +50,7 @@ async fn deliver_password_email(
 ) -> Result<crate::identity::PasswordEmailKind, String> {
     use crate::protocol::password_email::{send_password_email, PasswordEmailError};
 
-    let base = state
-        .config
-        .as_ref()
-        .and_then(|c| c.onboarding.base_url.as_deref())
-        .map_or_else(
-            || state.fallback_base_url(),
-            |b| b.trim_end_matches('/').to_string(),
-        );
+    let base = state.public_base_url();
     send_password_email(
         &state.identity,
         state.email.as_deref(),

@@ -449,7 +449,38 @@ pub(crate) fn run_backup_restore(
     }
     report_system_realm_restore(system_report.as_ref(), dry_run);
     warn_unexported_families("This restore did NOT bring back");
+    #[cfg(unix)]
+    if let Some(warning) = restored_owner_warning(data_dir)? {
+        tracing::warn!("{warning}");
+    }
     Ok(had_errors)
+}
+
+#[cfg(unix)]
+fn restored_owner_warning(data_dir: &std::path::Path) -> std::io::Result<Option<String>> {
+    use std::os::unix::fs::MetadataExt;
+
+    let data_dir = data_dir.canonicalize()?;
+    let Some(parent) = data_dir.parent() else {
+        return Ok(None);
+    };
+    let mut owners = vec![std::fs::metadata(&data_dir)?.uid()];
+    for entry in std::fs::read_dir(&data_dir)? {
+        owners.push(entry?.metadata()?.uid());
+    }
+    let service = std::fs::metadata(parent)?.uid();
+    Ok(owner_warning(&data_dir, &owners, service))
+}
+
+#[cfg(unix)]
+fn owner_warning(data_dir: &std::path::Path, owners: &[u32], service: u32) -> Option<String> {
+    let owner = owners.iter().find(|owner| **owner != service)?;
+    Some(format!(
+        "files in '{0}' belong to user id {owner}, but the directory above it belongs to user id \
+         {service}. If Hearth runs as that user, it cannot open them: run \
+         `chown -R {service} '{0}'` before you start it.",
+        data_dir.display(),
+    ))
 }
 
 fn restore_dek_passphrase(

@@ -1,4 +1,4 @@
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
@@ -277,7 +277,7 @@ async fn a_revoke_on_the_leader_survives_a_refresh_under_way_on_a_follower() {
 }
 
 struct RowsAtClaim {
-    storage: Arc<dyn StorageEngine>,
+    storage: Weak<dyn StorageEngine>,
     session_key: Vec<u8>,
     session_row: OnceLock<Vec<u8>>,
 }
@@ -285,7 +285,8 @@ struct RowsAtClaim {
 impl ReplicatedWriteObserver for RowsAtClaim {
     fn on_replicated_put(&self, realm_id: &RealmId, key: &[u8], _value: &[u8]) {
         if key.starts_with(b"consumed:refresh:") {
-            let row = self.storage.get(realm_id, &self.session_key).unwrap();
+            let storage = self.storage.upgrade().unwrap();
+            let row = storage.get(realm_id, &self.session_key).unwrap();
             let _ = self.session_row.set(row.unwrap());
         }
     }
@@ -305,7 +306,7 @@ async fn a_refresh_spends_its_token_and_stores_the_new_one_in_one_log_entry() {
     let third = r.cluster.node(r.third_id);
     let session_key = format!("ses:id:{}", r.session.as_uuid()).into_bytes();
     let seen = Arc::new(RowsAtClaim {
-        storage: Arc::clone(&third.storage),
+        storage: Arc::downgrade(&third.storage),
         session_key: session_key.clone(),
         session_row: OnceLock::new(),
     });

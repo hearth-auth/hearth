@@ -211,6 +211,34 @@ run_case "a job that gates and then publishes passes" 0 "" \
 " \
     "OK: every publish job waits"
 
+# 10 — an identity right on the whole workflow reaches the jobs that install
+#      dependencies on pull requests.
+run_case "a workflow-wide id-token right is rejected" 1 "wf.yml" \
+"${TAG_TRIGGER}permissions:
+  contents: read
+  id-token: write
+jobs:
+${GATE_JOB}  publish:
+    needs: gate
+    steps:
+      - run: npm publish --provenance --access public
+" \
+    "gives every job 'id-token: write'"
+
+# 11 — the same right on the publish job alone passes.
+run_case "an id-token right on the publish job passes" 0 "wf.yml" \
+"${TAG_TRIGGER}permissions:
+  contents: read
+jobs:
+${GATE_JOB}  publish:
+    needs: gate
+    permissions:
+      id-token: write
+    steps:
+      - run: npm publish --provenance --access public
+" \
+    "OK: every publish job waits"
+
 echo ""
 if [[ "$failures" -ne 0 ]]; then
     echo "${failures} test case(s) failed."

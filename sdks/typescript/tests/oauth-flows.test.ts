@@ -367,3 +367,35 @@ describe("HearthClient.exchangeMagicLink()", () => {
     await expect(makeClient().exchangeMagicLink("expired")).rejects.toBeInstanceOf(OAuthFlowError);
   });
 });
+
+// ── Client credentials on every flow ───────────────────────────────────────
+
+describe("client credentials", () => {
+  const flows: Record<string, (client: HearthClient) => Promise<unknown>> = {
+    clientCredentials: (c) => c.clientCredentials(),
+    startDeviceFlow: (c) => c.startDeviceFlow(),
+    pollDeviceToken: (c) => c.pollDeviceToken("dc", 0),
+  };
+  const formOf = () => new URLSearchParams(String(vi.mocked(fetch).mock.lastCall?.[1]?.body));
+
+  it.each(Object.keys(flows))("%s sends the configured secret", async (name) => {
+    mockFetch({ body: DISCOVERY }, { body: TOKEN_RESPONSE });
+    await flows[name](makeClient());
+    expect(formOf().get("client_id")).toBe("client1");
+    expect(formOf().get("client_secret")).toBe("secret1");
+  });
+
+  it.each(["startDeviceFlow", "pollDeviceToken"])("%s works for a public client", async (name) => {
+    mockFetch({ body: DISCOVERY }, { body: TOKEN_RESPONSE });
+    await flows[name](new HearthClient({ issuerUrl: ISSUER, clientId: "cli" }));
+    expect(formOf().get("client_id")).toBe("cli");
+    expect(formOf().has("client_secret")).toBe(false);
+  });
+
+  it.each(Object.keys(flows))("%s without credentials is a setup error", async (name) => {
+    mockFetch({ body: DISCOVERY }, { body: TOKEN_RESPONSE });
+    await expect(flows[name](new HearthClient({ issuerUrl: ISSUER }))).rejects.toBeInstanceOf(
+      ConfigurationError,
+    );
+  });
+});
