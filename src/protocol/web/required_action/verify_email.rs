@@ -85,12 +85,7 @@ pub(super) async fn send_verification_link(
     {
         Ok(verify_token) => {
             if let Some(email_svc) = state.email.as_ref() {
-                let base = state
-                    .config
-                    .as_ref()
-                    .and_then(|c| c.onboarding.base_url.as_deref())
-                    .unwrap_or("http://localhost")
-                    .trim_end_matches('/');
+                let base = state.public_base_url();
                 let verify_url = format!(
                     "{base}/required-action/VERIFY_EMAIL/confirm?token={}",
                     percent_encode_string(&verify_token)

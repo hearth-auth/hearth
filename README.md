@@ -39,7 +39,7 @@ Download pre-built v4.18.7 artifacts from the [Releases page](https://github.com
 #   hearth-darwin-amd64 | hearth-darwin-arm64
 ARTIFACT=hearth-linux-amd64
 
-BASE=https://github.com/hearth-auth/hearth/releases/download/v3.5.13
+BASE=https://github.com/hearth-auth/hearth/releases/download/v4.18.7
 
 curl -LO "${BASE}/${ARTIFACT}"
 curl -LO "${BASE}/SHA256SUMS"
@@ -393,7 +393,7 @@ hearth migrate auth0 --file <bundle.json> [--data-dir <path>] [--realm <uuid>] [
 hearth migrate rotate-pepper --data-dir <path> [--summary-only]
 hearth config validate [<path>]            # defaults to ./hearth.yaml
 hearth config example [-o <path>]          # print an annotated hearth.yaml
-hearth config reload [--url <url>] [--pid-file <path>]   # hot reload: POST, or SIGHUP via PID file
+hearth config reload [--config <path>] [--pid-file <path>]   # hot reload: SIGHUP via the PID file
 hearth backup create  [-o <archive>] [--realm <name|uuid>] [--include-audit] [--encrypt] [--sign-key <key.pem>]
                       [--data-dir <path>] [--config <hearth.yaml>]
 hearth backup restore -i <archive> [--realm <slug>] [--mode skip|overwrite|merge] [--dry-run]

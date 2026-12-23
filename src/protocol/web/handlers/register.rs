@@ -19,7 +19,6 @@ use super::dashboard::append_cookie;
 use super::login::kdf_shed_html_response;
 use super::password_reset::MIN_BROWSER_PASSWORD_LENGTH;
 use super::realm_resolution::{resolve_pre_auth_realm, PreAuthRealm};
-use super::setup::derive_base_url;
 
 #[derive(Template)]
 #[template(path = "ui/register.html")]
@@ -533,7 +532,6 @@ async fn register_submit_impl(
         form.email.clone(),
         &response.verification_token,
         &action_prefix,
-        &headers,
     );
 
     Redirect::to(&sent_url).into_response()
@@ -545,7 +543,6 @@ pub(in crate::protocol::web) fn send_verification_email_off_path(
     recipient: String,
     token: &str,
     action_prefix: &str,
-    headers: &HeaderMap,
 ) {
     let Some(email_service) = state.email.clone() else {
         tracing::warn!(
@@ -553,14 +550,7 @@ pub(in crate::protocol::web) fn send_verification_email_off_path(
         );
         return;
     };
-    let base = derive_base_url(
-        state
-            .config
-            .as_ref()
-            .and_then(|c| c.onboarding.base_url.as_deref()),
-        &state.fallback_base_url(),
-        headers,
-    );
+    let base = state.public_base_url();
     let verify_url = format!("{base}{action_prefix}/verify-email?token={token}");
     let branding = realm.config().email_branding.clone();
     let stored_verification = realm.config().email_templates.get("verification").cloned();
