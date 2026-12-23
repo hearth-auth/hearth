@@ -84,8 +84,11 @@ func (ti *testIssuer) sign(t *testing.T, claims map[string]any) string {
 	if _, ok := body["iss"]; !ok {
 		body["iss"] = ti.server.URL
 	}
-	if _, ok := body["exp"]; !ok {
+	// A nil value drops exp.
+	if exp, ok := body["exp"]; !ok {
 		body["exp"] = time.Now().Add(time.Hour).Unix()
+	} else if exp == nil {
+		delete(body, "exp")
 	}
 	// The SDK checks aud against DefaultAudience; a nil value drops the claim.
 	if aud, ok := body["aud"]; !ok {
