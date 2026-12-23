@@ -481,11 +481,16 @@ async fn realm_mfa_binds_dpop_to_the_original_realm_address() {
          stops at the third-party-client check); got {status}: {json}"
     );
 
-    let (status, json) = post_register_begin(&f, "https://hearth.local/webauthn/register/begin").await;
+    let (status, json) =
+        post_register_begin(&f, "https://hearth.local/webauthn/register/begin").await;
     assert_eq!(
         status,
         StatusCode::UNAUTHORIZED,
         "a proof bound to the host root must be refused at the realm address; got {status}: {json}"
     );
-    assert_eq!(json["error"].as_str(), Some("invalid_dpop_proof"), "got {json}");
+    assert_eq!(
+        json["error"].as_str(),
+        Some("invalid_dpop_proof"),
+        "got {json}"
+    );
 }
