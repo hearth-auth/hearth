@@ -622,17 +622,7 @@ impl EmbeddedIdentityEngine {
                 }
             }
 
-            if let SignInMethod::FederatedBy(provider) = context.sign_in {
-                self.check_allowed_auth_method(realm_id, "federation")?;
-                let now = self.clock.now();
-                if provider.until().is_some_and(|until| until <= now) {
-                    return Err(IdentityError::FederationInvalidState);
-                }
-                let row = keys::encode_federation_ext_fwd_key(user_id, &provider.connector());
-                if self.row_as_seen(realm_id, row)?.expected.is_none() {
-                    return Err(IdentityError::FederationNotLinked);
-                }
-            }
+            self.check_provider_sign_in(realm_id, user_id, context)?;
 
             if matches!(admission, Admission::SignIn) {
                 if self.network_list_refuses(realm_id, context.ip_address.as_deref())? {
@@ -714,6 +704,27 @@ impl EmbeddedIdentityEngine {
                 }
             }
         }
+    }
+
+    fn check_provider_sign_in(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        context: &SessionContext,
+    ) -> Result<(), IdentityError> {
+        let SignInMethod::FederatedBy(provider) = context.sign_in else {
+            return Ok(());
+        };
+        self.check_allowed_auth_method(realm_id, "federation")?;
+        let now = self.clock.now();
+        if provider.until().is_some_and(|until| until <= now) {
+            return Err(IdentityError::FederationInvalidState);
+        }
+        let row = keys::encode_federation_ext_fwd_key(user_id, &provider.connector());
+        if self.row_as_seen(realm_id, row)?.expected.is_none() {
+            return Err(IdentityError::FederationNotLinked);
+        }
+        Ok(())
     }
 
     fn app_session_origin(
