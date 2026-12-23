@@ -7,7 +7,9 @@ use axum::http::{Method, Request, StatusCode};
 use hearth::core::RealmId;
 use hearth::identity::{CreateUserRequest, SessionContext};
 use hearth::protocol::http::{router, AppState};
-use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, Role, Scope, Subject};
+use hearth::rbac::{
+    AssignRoleRequest, CreateGroupRequest, CreateRoleRequest, Permission, Role, Scope, Subject,
+};
 use tower::ServiceExt as _;
 
 fn create_role(h: &common::TestHarness, realm: &RealmId, name: &str, perms: &[&str]) -> Role {
@@ -245,4 +247,58 @@ async fn full_admin_is_not_bound_by_the_ceiling() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn sub_admin_adds_members_only_to_groups_that_confer_what_it_holds() {
+    let e = env().await;
+    let stronger = create_role(&e.h, &e.realm, "billing-admin", &["billing.admin"]);
+    let member =
+        e.h.identity()
+            .create_user(
+                &e.realm,
+                &CreateUserRequest {
+                    email: "member@example.com".into(),
+                    display_name: "Member".into(),
+                    ..CreateUserRequest::default()
+                },
+            )
+            .unwrap();
+    for (slug, role, expected) in [
+        ("readers", &e.own_role, StatusCode::CREATED),
+        ("billing", &stronger, StatusCode::FORBIDDEN),
+    ] {
+        let group =
+            e.h.rbac()
+                .create_group(
+                    &e.realm,
+                    &CreateGroupRequest {
+                        name: slug.into(),
+                        slug: slug.into(),
+                        description: None,
+                    },
+                )
+                .unwrap();
+        e.h.rbac()
+            .assign_role(
+                &e.realm,
+                &AssignRoleRequest {
+                    subject: Subject::Group(group.id.clone()),
+                    role_id: role.id.clone(),
+                    scope: Scope::Realm,
+                    assigned_by: None,
+                },
+            )
+            .unwrap();
+        let status = send(
+            &e.h,
+            Method::POST,
+            &format!("/admin/groups/{}/members", group.id.as_uuid()),
+            &e.token,
+            &e.realm,
+            serde_json::json!({"type": "user", "id": member.id().as_uuid().to_string()}),
+        )
+        .await;
+        assert_eq!(status, expected, "adding a member to {slug}");
+    }
 }
