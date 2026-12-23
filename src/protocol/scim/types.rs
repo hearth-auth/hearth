@@ -1,4 +1,5 @@
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub const USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
 
@@ -66,7 +67,7 @@ pub struct ScimUser {
     pub name: Option<ScimName>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub emails: Vec<ScimEmail>,
-    #[serde(default = "default_active")]
+    #[serde(default = "default_active", deserialize_with = "boolean_or_text")]
     pub active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<Meta>,
@@ -78,6 +79,22 @@ fn default_user_schemas() -> Vec<String> {
 
 const fn default_active() -> bool {
     true
+}
+
+pub fn boolean_or_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum BooleanOrText {
+        Boolean(bool),
+        Text(String),
+    }
+
+    match BooleanOrText::deserialize(deserializer) {
+        Ok(BooleanOrText::Boolean(value)) => Ok(value),
+        Ok(BooleanOrText::Text(text)) if text.eq_ignore_ascii_case("true") => Ok(true),
+        Ok(BooleanOrText::Text(text)) if text.eq_ignore_ascii_case("false") => Ok(false),
+        _ => Err(D::Error::custom("active must be boolean")),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

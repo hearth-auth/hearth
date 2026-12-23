@@ -145,7 +145,7 @@ curl -X PATCH "$SCIM_BASE/Users/<id>" \
   }'
 ```
 
-Setting `active: false` disables the Hearth account. The user cannot log in until re-enabled.
+Setting `active: false` disables the Hearth account and ends the user's sessions and refresh tokens. The user cannot log in until re-enabled. Hearth also reads `active` sent as the text `"True"` or `"False"`, in any letter case.
 
 A single PATCH request may contain at most **1,000 operations**. Requests with more than 1,000 entries in the `Operations` array are rejected with `413 Content Too Large` before any operation is applied.
 
