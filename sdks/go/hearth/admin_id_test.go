@@ -30,7 +30,7 @@ func TestAdminRefusesIDsThatChangeTheRoute(t *testing.T) {
 		var ids []int
 		for j := 1; j < m.Type().NumIn(); j++ {
 			// AddMemberRole sends the role name in the body.
-			if m.Type().In(j).Kind() == reflect.String && !(name == "AddMemberRole" && j == 3) {
+			if m.Type().In(j).Kind() == reflect.String && (name != "AddMemberRole" || j != 3) {
 				ids = append(ids, j)
 			}
 		}
