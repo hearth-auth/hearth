@@ -1024,3 +1024,22 @@ fn clear_and_drop_remove_only_that_memtables_share() {
     drop(a);
     assert_eq!(SizeGauges::since(base), SizeGauges::active(0, 0));
 }
+
+#[test]
+fn a_read_finds_a_row_while_failed_flushes_put_it_back() {
+    let mt = Memtable::new(MemtableConfig::default());
+    let realm = RealmId::generate();
+    mt.put(&realm, b"row", b"v").expect("put");
+
+    std::thread::scope(|scope| {
+        let flusher = scope.spawn(|| {
+            for _ in 0..200_000 {
+                mt.flush_streaming(|_| Err(StorageError::HotTierFull))
+                    .expect_err("the flush fails");
+            }
+        });
+        while !flusher.is_finished() {
+            assert!(mt.get_entry(&realm, b"row").is_some(), "the row is stored");
+        }
+    });
+}

@@ -300,19 +300,15 @@ impl Memtable {
             realm_id: realm_id.clone(),
             key: key.to_vec(),
         };
-        if let Some(v) = self
-            .data
-            .load()
+        // INVARIANT: both maps are loaded before the first lookup. A failed flush puts the
+        // parked rows back into the active map and then clears the parked one, so a lookup
+        // between the two loads could miss a row in both.
+        let active = self.data.load();
+        let parked = self.flushing.load();
+        active
             .get(&composite)
+            .or_else(|| parked.as_ref()?.get(&composite))
             .map(|e| MemtableValue::clone(&e.value().load()))
-        {
-            return Some(v);
-        }
-        self.flushing.load().as_ref().and_then(|parked| {
-            parked
-                .get(&composite)
-                .map(|e| MemtableValue::clone(&e.value().load()))
-        })
     }
 
     pub(crate) fn should_flush(&self) -> bool {
@@ -417,12 +413,11 @@ impl Memtable {
 
     pub(crate) fn list_realm_ids(&self) -> BTreeSet<RealmId> {
         let mut realms = BTreeSet::new();
-        let active = self.data.load_full();
-        for entry in active.iter() {
+        let maps = self.maps();
+        for entry in maps.active.iter() {
             realms.insert(entry.key().realm_id().clone());
         }
-        let flushing = self.flushing.load_full();
-        if let Some(parked) = flushing.as_ref() {
+        if let Some(parked) = maps.parked.as_ref() {
             for entry in parked.iter() {
                 realms.insert(entry.key().realm_id().clone());
             }
