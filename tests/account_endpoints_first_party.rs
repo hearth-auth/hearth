@@ -3,7 +3,7 @@ use hearth_test_support::common;
 
 use hearth_test_support::webauthn_helper;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
@@ -11,6 +11,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId, UserId};
 use hearth::identity::claims_config::{ClaimMapping, ClaimProfile, ClaimSource};
+use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
 use hearth::identity::{
     CleartextPassword, ClientTrustLevel, CreateRealmRequest, CreateUserRequest, DcrPolicy,
     MfaProof, RealmConfig, RegisterClientRequest, RegistrationOptions, Rfc8693Request,
@@ -31,6 +32,39 @@ struct Fixture {
     first_party: String,
     third_party_client: ClientId,
     third_party: String,
+    mail: Arc<Mailbox>,
+}
+
+#[derive(Default)]
+struct Mailbox(Mutex<Vec<String>>);
+
+impl EmailSender for Mailbox {
+    fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
+        self.0
+            .lock()
+            .expect("mailbox")
+            .push(message.text_body.clone());
+        Ok(())
+    }
+}
+
+impl Mailbox {
+    async fn wait_for(&self, needle: &str) {
+        let arrived = async {
+            while !self
+                .0
+                .lock()
+                .expect("mailbox")
+                .iter()
+                .any(|m| m.contains(needle))
+            {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), arrived)
+            .await
+            .unwrap_or_else(|_| panic!("no mail says {needle:?}"));
+    }
 }
 
 async fn setup() -> Fixture {
@@ -116,6 +150,7 @@ async fn setup() -> Fixture {
         first_party: String::new(),
         third_party_client,
         third_party: String::new(),
+        mail: Arc::default(),
     };
     f.first_party = f.token(None);
     f.third_party = f.token(Some(&f.third_party_client.clone()));
@@ -180,12 +215,24 @@ impl Fixture {
         token: &str,
         body: Option<serde_json::Value>,
     ) -> (StatusCode, serde_json::Value) {
-        let app = router(Arc::new(AppState::new(
-            self.h.identity_arc(),
-            self.h.rbac_arc(),
-            self.h.audit_arc(),
-            self.h.clock_arc(),
-        )));
+        let email = EmailService::new(
+            Arc::clone(&self.mail) as _,
+            "Hearth".to_string(),
+            None,
+            EmailBranding::default(),
+            String::new(),
+            None,
+        )
+        .expect("email service");
+        let app = router(Arc::new(
+            AppState::new(
+                self.h.identity_arc(),
+                self.h.rbac_arc(),
+                self.h.audit_arc(),
+                self.h.clock_arc(),
+            )
+            .with_email(Some(Arc::new(email))),
+        ));
         let mut req = Request::builder()
             .method(method)
             .uri(uri)
@@ -454,6 +501,7 @@ async fn passkey_removal_requires_a_step_up() {
         "a sign-in that just proved the passkey removes it; body {body}"
     );
     assert_eq!(f.passkey_count(), 0);
+    f.mail.wait_for("A passkey was removed from").await;
 }
 
 #[tokio::test]

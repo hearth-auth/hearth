@@ -86,22 +86,22 @@ impl ClusterEngine {
         node_id: u64,
         addr: String,
     ) -> Result<MembershipChange, ClusterError> {
-        self.change_membership(MembershipRequest::Add { node_id, addr }, None)
+        self.change_membership(MembershipRequest::Add { node_id, addr }, None, || true)
             .await
     }
 
     pub async fn promote(&self, node_id: u64) -> Result<MembershipChange, ClusterError> {
-        self.change_membership(MembershipRequest::Promote { node_id }, None)
+        self.change_membership(MembershipRequest::Promote { node_id }, None, || true)
             .await
     }
 
     pub async fn remove(&self, node_id: u64) -> Result<MembershipChange, ClusterError> {
-        self.change_membership(MembershipRequest::Remove { node_id }, None)
+        self.change_membership(MembershipRequest::Remove { node_id }, None, || true)
             .await
     }
 
     pub async fn replace(&self, dead: u64, new: u64) -> Result<MembershipChange, ClusterError> {
-        self.change_membership(MembershipRequest::Replace { dead, new }, None)
+        self.change_membership(MembershipRequest::Replace { dead, new }, None, || true)
             .await
     }
 
@@ -109,6 +109,7 @@ impl ClusterEngine {
         &self,
         request: MembershipRequest,
         caller: Option<String>,
+        in_time: impl Fn() -> bool + Send,
     ) -> Result<MembershipChange, ClusterError> {
         let (Some(raft), Some(ops)) = (self.raft.as_ref(), self.membership.as_ref()) else {
             return Err(ClusterError::Raft(
@@ -146,6 +147,13 @@ impl ClusterEngine {
         let deadline = Instant::now() + self.write_timeout;
         if matches!(plan, Plan::AddLearner { .. }) {
             purge_before_add(raft, deadline).await?;
+        }
+        if !in_time() {
+            warn!(
+                ?request,
+                "membership change: the forwarded call came too late; nothing was proposed"
+            );
+            return Err(ClusterError::MembershipRefused(Refusal::Unavailable));
         }
         info!(?request, ?plan, "membership change: proposing");
 

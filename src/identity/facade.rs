@@ -28,6 +28,8 @@ use super::{
     Webhook, WebhookId,
 };
 
+#[macro_use]
+mod calls;
 mod carried;
 use carried::Carried;
 
@@ -80,115 +82,6 @@ async fn off_thread<T: Send + 'static>(
                 reason: format!("identity engine call {method} did not finish: {error}"),
             })
         })
-}
-
-macro_rules! identity_facade {
-    (
-        hot_path {
-            $(
-                $(#[$hot_meta:meta])*
-                fn $hot:ident($($hot_arg:ident: $hot_ty:ty),* $(,)?) -> $hot_ret:ty;
-            )*
-        }
-        blocking {
-            $(
-                $(#[$meta:meta])*
-                fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> Result<$ok:ty, IdentityError>;
-            )*
-        }
-        infallible {
-            $(
-                $(#[$plain_meta:meta])*
-                fn $plain:ident($($plain_arg:ident: $plain_ty:ty),* $(,)?) -> $plain_ret:ty;
-            )*
-        }
-        own_error {
-            $(
-                $(#[$own_meta:meta])*
-                fn $own:ident($($own_arg:ident: $own_ty:ty),* $(,)?) -> Result<$own_ok:ty, $own_err:ty>;
-            )*
-        }
-        effect_only {
-            $(
-                $(#[$effect_meta:meta])*
-                fn $effect:ident($($effect_arg:ident: $effect_ty:ty),* $(,)?);
-            )*
-        }
-    ) => {
-        impl IdentityFacade {
-            $(
-                $(#[$hot_meta])*
-                pub fn $hot(&self, $($hot_arg: $hot_ty),*) -> $hot_ret {
-                    self.engine.$hot($($hot_arg),*)
-                }
-            )*
-
-            $(
-                $(#[$meta])*
-                pub async fn $name(&self, $($arg: $ty),*) -> Result<$ok, IdentityError> {
-                    let engine = Arc::clone(&self.engine);
-                    $(let $arg = <$ty as Carried>::own($arg);)*
-                    off_thread(stringify!($name), self.acting.clone(), move || {
-                        engine.$name($(<$ty as Carried>::lend(&$arg)),*)
-                    })
-                    .await
-                }
-            )*
-
-            $(
-                $(#[$plain_meta])*
-                pub async fn $plain(
-                    &self,
-                    $($plain_arg: $plain_ty),*
-                ) -> Result<$plain_ret, IdentityError> {
-                    let engine = Arc::clone(&self.engine);
-                    $(let $plain_arg = <$plain_ty as Carried>::own($plain_arg);)*
-                    off_thread(stringify!($plain), self.acting.clone(), move || {
-                        Ok(engine.$plain($(<$plain_ty as Carried>::lend(&$plain_arg)),*))
-                    })
-                    .await
-                }
-            )*
-        }
-
-        impl IdentityFacade {
-            $(
-                $(#[$own_meta])*
-                pub async fn $own(&self, $($own_arg: $own_ty),*) -> Result<$own_ok, $own_err> {
-                    let engine = Arc::clone(&self.engine);
-                    $(let $own_arg = <$own_ty as Carried>::own($own_arg);)*
-                    off_thread(stringify!($own), self.acting.clone(), move || {
-                        Ok(engine.$own($(<$own_ty as Carried>::lend(&$own_arg)),*))
-                    })
-                    .await
-                    .unwrap_or_else(|unfinished| Err(<$own_err>::from(unfinished)))
-                }
-            )*
-
-            $(
-                $(#[$effect_meta])*
-                pub async fn $effect(&self, $($effect_arg: $effect_ty),*) {
-                    let engine = Arc::clone(&self.engine);
-                    $(let $effect_arg = <$effect_ty as Carried>::own($effect_arg);)*
-                    off_thread(stringify!($effect), self.acting.clone(), move || {
-                        engine.$effect($(<$effect_ty as Carried>::lend(&$effect_arg)),*);
-                        Ok(())
-                    })
-                    .await
-                    .unwrap_or_default();
-                }
-            )*
-        }
-
-        #[cfg(test)]
-        const FACADE_METHODS: &[&str] = &[
-            $(stringify!($hot),)*
-            $(stringify!($name),)*
-            $(stringify!($plain),)*
-            $(stringify!($own),)*
-            $(stringify!($effect),)*
-        ];
-    };
 }
 
 identity_facade! {
@@ -267,7 +160,7 @@ identity_facade! {
         fn provision_federated_user(
             realm_id: &RealmId,
             request: &CreateUserRequest,
-            idp_id: &crate::core::IdpId,
+            identity: &federation::ExternalIdentity,
             address: federation::FederatedAddress,
         ) -> Result<User, IdentityError>;
         fn create_admin_user(request: &CreateUserRequest) -> Result<User, IdentityError>;
@@ -280,6 +173,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<Vec<&'static str>, IdentityError>;
+        fn awaits_first_proof(realm_id: &RealmId, user: &User) -> Result<bool, IdentityError>;
         fn unproven_sign_in_methods(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -552,6 +446,19 @@ identity_facade! {
             user_id: &UserId,
             code: &str,
         ) -> Result<(), IdentityError>;
+        fn start_totp_replacement(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<(), IdentityError>;
+        fn pending_totp_replacement(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<Option<TotpEnrollment>, IdentityError>;
+        fn confirm_totp_replacement(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            code: &str,
+        ) -> Result<(), IdentityError>;
         fn verify_totp(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -573,7 +480,7 @@ identity_facade! {
             user_id: &UserId,
             code: &str,
         ) -> Result<(), IdentityError>;
-        fn check_second_factor_budget(
+        fn claim_second_factor_guess(
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<(), IdentityError>;
@@ -975,6 +882,7 @@ identity_facade! {
         ) -> Result<Option<federation::IdpConfig>, IdentityError>;
         fn list_idps(realm_id: &RealmId) -> Result<Vec<federation::IdpConfig>, IdentityError>;
         fn delete_idp(realm_id: &RealmId, idp_id: &crate::core::IdpId) -> Result<(), IdentityError>;
+        fn is_administrator(realm_id: &RealmId, user_id: &UserId) -> Result<bool, IdentityError>;
         fn put_federation_state(bag: &federation::StateBag) -> Result<(), IdentityError>;
         fn take_federation_state(
             realm_id: &RealmId,
@@ -995,6 +903,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
             idp_id: &crate::core::IdpId,
+            issuer: &str,
             external_sub: &str,
         ) -> Result<(), IdentityError>;
         fn unlink_external_identity(
