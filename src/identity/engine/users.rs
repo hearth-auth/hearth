@@ -307,7 +307,6 @@ impl EmbeddedIdentityEngine {
         self.end_sessions_of_changed_address(realm_id, user_id)?;
 
         if status_disabled {
-            self.cut_off_owned_agents(realm_id, &AgentOwner::User(user_id.clone()))?;
             let _revoked = self
                 .revoke_all_user_sessions(realm_id, user_id, None)
                 .map_err(|e| {
@@ -319,6 +318,7 @@ impl EmbeddedIdentityEngine {
                     );
                     e
                 })?;
+            self.cut_off_owned_agents(realm_id, &AgentOwner::User(user_id.clone()))?;
         }
 
         Ok(user)

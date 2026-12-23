@@ -559,7 +559,14 @@ impl EmbeddedIdentityEngine {
         self.storage
             .delete(realm_id, &key)
             .map_err(Self::storage_err)?;
+        self.remove_rows_of_deleted_client(realm_id, client_id)
+    }
 
+    pub(super) fn remove_rows_of_deleted_client(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+    ) -> Result<(), IdentityError> {
         let consent_prefix = keys::oauth_consent_scan_prefix();
         let consent_end = keys::prefix_end(&consent_prefix);
         let consent_entries = self

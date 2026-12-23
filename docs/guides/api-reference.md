@@ -208,9 +208,14 @@ owning organization is suspended:
   with `error_code: agent_owner_inactive`;
 - nobody can create an agent for that owner, or issue a new client secret for the agent (`403`);
 - its tokens, and the tokens users delegated to it, introspect `active: false` and are refused at
-  `/userinfo`;
+  `/userinfo` and `/v1/me/permissions`;
 - the agent answers carry `not_served_reason: owner_disabled` (`owner_deleted` when the owner is
   gone). The `status` of the agent does not change, and it is served again when the owner is active.
+
+An agent whose owner is enabled again less than 60 seconds after it was disabled answers
+`503 temporarily_unavailable` with a `Retry-After` header first. This is not a fault: it is the same
+wait as for [a suspended agent that is active again](#grant_typeclient_credentials-and-other-endpoint-authenticated-grant-types), because the clocks of
+two nodes can differ. The tokens from before stay refused.
 
 A service that checks the signature of a token itself, without introspection, accepts the token
 until it expires. Use introspection, or a short token lifetime, where that matters.

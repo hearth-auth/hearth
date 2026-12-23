@@ -1598,3 +1598,20 @@ async fn an_owner_who_waits_for_verification_counts_as_active() {
     let (status, body) = f.sign_in(&login, Some("docs:read")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+#[tokio::test]
+async fn a_token_without_a_cut_off_is_refused_when_the_owner_is_gone() {
+    let f = fixture().await;
+    let owner = user(&f.h, &f.realm);
+    let fields = json!({"scopes": ["docs:read"], "owner_id": owner.as_uuid().to_string()});
+    let login = f.agent_with(fields).await;
+    let (_, body) = f.exchange(&login, &f.subject_token()).await;
+    let delegated = access(&body);
+    let path = "/v1/me/permissions";
+    let (status, body) = f.call(Method::GET, path, delegated, None).await;
+    assert_eq!(status, StatusCode::OK, "control: {body}");
+    let row = format!("usr:id:{}", owner.as_uuid());
+    f.h.storage().delete(&f.realm, row.as_bytes()).unwrap();
+    let (status, body) = f.call(Method::GET, path, delegated, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+}

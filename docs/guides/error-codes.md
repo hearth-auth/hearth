@@ -129,7 +129,7 @@ whose target state already holds is not refused: it answers success.
 
 | Code | Meaning |
 |------|---------|
-| `agent_not_ready` | The agent was reactivated less than 60 seconds after its suspension and cannot get a token yet. Returned as `503 temporarily_unavailable` with `Retry-After`; send the request again after that many seconds. |
+| `agent_not_ready` | The agent was reactivated, or its owner enabled again, less than 60 seconds after the stop, and it cannot get a token yet. Returned as `503 temporarily_unavailable` with `Retry-After`; send the request again after that many seconds. |
 
 ### Input Validation
 
