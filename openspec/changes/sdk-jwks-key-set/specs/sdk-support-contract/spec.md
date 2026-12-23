@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: JWKS cache rules
-Every SDK SHALL cache the realm's JWKS keys. On a token whose `kid` is not cached, the SDK SHALL re-fetch the JWKS once. When the `kid` is still absent, the token is bad, and the SDK SHALL throw `TokenInvalidError`. A token whose header has no `kid` is bad too. The SDK SHALL use `JWKSFetchError` for a JWKS endpoint that is unreachable, or that answers with an error status or an invalid document, and never for an unknown `kid`. The cache lifetime differs per SDK:
+Every SDK SHALL cache the realm's JWKS keys. On a token whose `kid` is not cached, the SDK SHALL re-fetch the JWKS once. When the `kid` is still absent, the token is bad, and the SDK SHALL throw `TokenInvalidError`. When the Go, Python or TypeScript SDK verifies a token's signature, a token whose header has no `kid` is bad too; in introspection and decision mode Hearth judges the signature. The SDK SHALL use `JWKSFetchError` for a JWKS endpoint that is unreachable, or that answers with an error status or an invalid document, and never for an unknown `kid`. The cache lifetime differs per SDK:
 
 | SDK | Keys absent from the latest fetch | Cache lifetime |
 |---|---|---|
@@ -18,8 +18,8 @@ Every SDK SHALL cache the realm's JWKS keys. On a token whose `kid` is not cache
 - **THEN** a token signed with that key fails with `TokenInvalidError`, without a restart of the process
 
 #### Scenario: Token without a kid
-- **WHEN** a token's header has no `kid`
-- **THEN** the Go or Python SDK throws `TokenInvalidError`
+- **WHEN** the Go, Python or TypeScript SDK verifies a token whose header has no `kid`, and the JWKS holds one key
+- **THEN** the SDK throws `TokenInvalidError`
 
 #### Scenario: Unknown kid after one re-fetch
 - **WHEN** a token's header `kid` is replaced with a `kid` that the JWKS does not publish

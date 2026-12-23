@@ -16,15 +16,11 @@ All notable changes to `hearth-go` are documented here.
   names no `kid` is refused.
 - **`RequirePermission` checks the audience in every mode** — `ModeIntrospection` and
   `ModeDecision` now also refuse a token whose `aud` does not contain the client's audience
-  (`WithAudience`). An introspection answer without a `mode` is denied.
+  (`WithAudience`, default `hearth`). **Breaking:** when `token.audience` in `hearth.yaml` is
+  not `hearth`, or your clients name a `resource`, set `WithAudience` to that value. An
+  introspection answer without a `mode` is denied.
 - **gin: a custom `WithOnUnauthorized` handler no longer has to call `Abort`** — the
   middleware stops the handler chain itself.
-
-### Added
-- `Client.AuthenticateToken`, `RefusalResponse` and `ErrNoToken`: the token check that the
-  `net/http`, gin and echo middleware share. `JwksCache.GetKeyContext` takes a context.
-- `ClaimsFromContext` works in every mode. In `ModeIntrospection` the claims hold the live
-  roles, permissions and groups.
 - **Access-token audience is always checked** — `VerifyToken`, and the `HasPermission`,
   `HasRole`, `InGroup` and `InOrg` helpers that call it, require `aud` to contain the
   expected audience (RFC 9068 §4). New option `WithAudience("https://api.example.com")`
@@ -32,6 +28,12 @@ All notable changes to `hearth-go` are documented here.
   no resource). The optional per-call `audience` argument of `VerifyToken` overrides the
   client's. The client ID is not used as the audience; an empty `WithAudience` value
   keeps the default.
+
+### Added
+- `Client.AuthenticateToken`, `RefusalResponse` and `ErrNoToken`: the token check that the
+  `net/http`, gin and echo middleware share. `JwksCache.GetKeyContext` takes a context.
+- `ClaimsFromContext` works in every mode. In `ModeIntrospection` the claims hold the live
+  roles, permissions and groups.
 
 ### Changed
 - **`503`, not `401` or `403`, when Hearth's keys cannot be fetched** — the `net/http` (in

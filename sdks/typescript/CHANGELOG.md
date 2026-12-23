@@ -28,7 +28,9 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   `withHearthAuth`, `hearthEdgeMiddleware` and `getHearthClaims` give the same answer for the
   same token and mode. `getHearthClaims` now follows the client's `expectedMode` and takes
   guards as a third argument. `requirePermission` checks the token's audience in every
-  mode.
+  mode. **BREAKING:** when `token.audience` in `hearth.yaml` is not `hearth`, or your clients
+  name a `resource`, set the client's `audience` to that value.
+- **A token whose header names no `kid` is refused**, as in the other SDKs.
 - **`hearthFastifyHook` ends a refused request itself** — the route handler does not run after
   a refusal, whatever `onSend` hooks the app has.
 - **BREAKING: roles follow the mode** — `requiredRole` reads the live roles in introspection

@@ -5,7 +5,7 @@
 ## What Changes
 
 - In the Go and Python SDKs each JWKS fetch replaces the whole key set, as in the TypeScript SDK.
-- A token whose header names no `kid` is refused.
+- The Go, Python and TypeScript SDKs refuse a token whose header names no `kid` when they verify its signature.
 - In Go, concurrent callers share one discovery or JWKS fetch, and a caller stops waiting when its context ends.
 
 ## Capabilities
@@ -18,5 +18,5 @@ None.
 
 ## Impact
 
-- **Code:** the key caches of the Go and Python SDKs.
+- **Code:** the key caches of the Go and Python SDKs, and the `kid` check of the TypeScript SDK.
 - **Merge order:** the active change `fix-spec-drift-defects` modifies the same requirement. The text here holds its scenario too, so either change can be archived first.
