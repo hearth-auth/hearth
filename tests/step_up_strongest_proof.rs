@@ -1527,6 +1527,7 @@ impl Rig {
             first_name: String::new(),
             last_name: String::new(),
             picture_url: None,
+            session_until: None,
         };
         let ticket = ConfirmLinkTicket::issue(
             self.realm.clone(),
