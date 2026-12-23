@@ -216,6 +216,30 @@ impl Fixture {
         )
     }
 
+    fn waiting_totp(&self) -> String {
+        self.engine
+            .pending_totp_replacement(&self.realm, &self.user)
+            .unwrap()
+            .expect("a replacement waits")
+            .secret_base32
+    }
+
+    fn generation(&self) -> uuid::Uuid {
+        self.engine
+            .access_generation(&self.realm, &self.user)
+            .unwrap()
+    }
+
+    fn confirm_replacement(
+        &self,
+        proved_under: uuid::Uuid,
+        secret: &str,
+    ) -> Result<uuid::Uuid, IdentityError> {
+        let code = totp_code(secret, NOW_SECS + 30);
+        self.engine
+            .confirm_totp_replacement(&self.realm, &self.user, proved_under, &code)
+    }
+
     fn enable_totp(&self) -> (String, Vec<String>) {
         let enrollment = self.engine.enroll_totp(&self.realm, &self.user).unwrap();
         self.engine
@@ -586,6 +610,66 @@ fn a_passkey_rename_and_a_sign_in_at_once_keep_both_changes() {
         f.passkey_sign_in(Some(&f.user), &f.user, &key, 5).is_err(),
         "the signature counter of the first sign-in was kept"
     );
+}
+
+#[test]
+fn a_replacement_started_during_a_confirmation_is_kept() {
+    let f = Fixture::new();
+    f.enable_totp();
+    f.engine.start_totp_replacement(&f.realm, &f.user).unwrap();
+    let first = f.waiting_totp();
+    f.before_next_write("mfa:totp:", |engine, realm, user| {
+        engine.start_totp_replacement(realm, user).unwrap();
+    });
+
+    let answer = f.confirm_replacement(f.generation(), &first);
+    f.storage.assert_hook_ran();
+    assert!(
+        matches!(answer, Err(IdentityError::MfaNotEnabled)),
+        "{answer:?}"
+    );
+    assert_ne!(f.waiting_totp(), first, "the newer replacement goes on");
+}
+
+#[test]
+fn a_replaced_authenticator_ends_every_session_but_not_the_sign_in_that_replaced_it() {
+    let f = Fixture::new();
+    f.enable_totp();
+    f.engine.start_totp_replacement(&f.realm, &f.user).unwrap();
+    let new = f.waiting_totp();
+    let proved = SessionContext {
+        mfa_proof: MfaProof::Proved,
+        ..SessionContext::default()
+    };
+    let session = f.engine.create_session(&f.realm, &f.user, &proved).unwrap();
+    let before = f.generation();
+
+    let after = f.confirm_replacement(before, &new).unwrap();
+
+    assert_ne!(after, before);
+    assert_eq!(after, f.generation(), "the running sign-in goes on");
+    let open = f.engine.get_session(&f.realm, session.id()).unwrap();
+    assert!(open.is_none(), "the older session is over");
+}
+
+#[test]
+fn a_cut_off_during_the_confirmation_refuses_the_new_authenticator() {
+    let f = Fixture::new();
+    f.enable_totp();
+    f.engine.start_totp_replacement(&f.realm, &f.user).unwrap();
+    let new = f.waiting_totp();
+    f.before_next_write("mfa:totp:", |engine, realm, user| {
+        engine.revoke_all_user_sessions(realm, user, None).unwrap();
+    });
+
+    let answer = f.confirm_replacement(f.generation(), &new);
+
+    f.storage.assert_hook_ran();
+    assert!(
+        matches!(answer, Err(IdentityError::InvalidToken)),
+        "{answer:?}"
+    );
+    assert_eq!(f.waiting_totp(), new, "the old app stays");
 }
 
 #[test]

@@ -425,7 +425,7 @@ async fn verify_otp_attempt(
 ) -> Result<(), Response> {
     if state
         .identity
-        .check_second_factor_budget(&pending.realm_id, &pending.user_id)
+        .claim_second_factor_guess(&pending.realm_id, &pending.user_id)
         .await
         .is_err()
     {

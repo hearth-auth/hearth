@@ -388,6 +388,15 @@ pub async fn admin_user_disable_mfa(
         .await
     {
         Ok(()) => {
+            crate::protocol::sign_in_change_mail::notify_sign_in_change(
+                &state.identity,
+                state.email.as_ref(),
+                &state.audit,
+                target.id(),
+                &uid,
+                crate::identity::email::SignInChange::TotpRemoved,
+            )
+            .await;
             tracing::info!(user_id = %uid, admin = %crate::identity::email::mask_email_address(&session.user_email), "admin disabled MFA");
         }
         Err(e) => {
@@ -542,6 +551,15 @@ pub async fn admin_user_revoke_webauthn(
         .await
     {
         Ok(()) => {
+            crate::protocol::sign_in_change_mail::notify_sign_in_change(
+                &state.identity,
+                state.email.as_ref(),
+                &state.audit,
+                target.id(),
+                &uid,
+                crate::identity::email::SignInChange::PasskeyRemoved,
+            )
+            .await;
             tracing::info!(user_id = %uid, admin = %crate::identity::email::mask_email_address(&session.user_email), "admin revoked WebAuthn credential");
         }
         Err(e) => {

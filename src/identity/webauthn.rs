@@ -17,6 +17,8 @@ const CHALLENGE_SIZE: usize = 32;
 
 const CHALLENGE_EXPIRY_MICROS: i64 = 5 * 60 * 1_000_000;
 
+const MAX_PENDING_CHALLENGES: usize = 100_000;
+
 const COSE_ALG_ES256: i64 = -7;
 
 const COSE_ALG_EDDSA: i64 = -8;
@@ -252,7 +254,30 @@ pub(crate) struct WebAuthnChallengeStore {
 #[derive(Default)]
 struct PendingChallenges {
     by_key: HashMap<String, PendingWebAuthnChallenge>,
-    by_age: VecDeque<(i64, String)>,
+    by_age: HashMap<RealmId, VecDeque<(i64, String)>>,
+    waiting: usize,
+}
+
+impl PendingChallenges {
+    fn pop_oldest(&mut self, realm: &RealmId) -> Option<(i64, String)> {
+        let queue = self.by_age.get_mut(realm)?;
+        let oldest = queue.pop_front()?;
+        if queue.is_empty() {
+            self.by_age.remove(realm);
+        }
+        self.waiting -= 1;
+        Some(oldest)
+    }
+
+    fn drop_oldest_of_the_busiest_realm(&mut self) {
+        let busiest = self.by_age.iter().max_by_key(|(_, queue)| queue.len());
+        let Some(realm) = busiest.map(|(realm, _)| realm.clone()) else {
+            return;
+        };
+        if let Some((_, oldest)) = self.pop_oldest(&realm) {
+            self.by_key.remove(&oldest);
+        }
+    }
 }
 
 impl fmt::Debug for WebAuthnChallengeStore {
@@ -273,10 +298,17 @@ impl WebAuthnChallengeStore {
 
     pub(crate) fn insert(&self, challenge: PendingWebAuthnChallenge) -> String {
         let key = URL_SAFE_NO_PAD.encode(&challenge.challenge);
-        let mut pending = self.challenges.lock_unpoisoned();
+        let mut guard = self.challenges.lock_unpoisoned();
+        let pending = &mut *guard;
+        if pending.waiting >= MAX_PENDING_CHALLENGES {
+            pending.drop_oldest_of_the_busiest_realm();
+        }
         pending
             .by_age
+            .entry(challenge.realm_id.clone())
+            .or_default()
             .push_back((challenge.created_at, key.clone()));
+        pending.waiting += 1;
         pending.by_key.insert(key.clone(), challenge);
         key
     }
@@ -304,20 +336,24 @@ impl WebAuthnChallengeStore {
     pub(crate) fn cleanup_expired(&self, now_micros: i64) {
         let mut guard = self.challenges.lock_unpoisoned();
         let pending = &mut *guard;
-        while let Some(&(created_at, _)) = pending.by_age.front() {
-            #[cfg(test)]
-            self.examined
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if now_micros - created_at < CHALLENGE_EXPIRY_MICROS {
-                break;
-            }
-            if let Some((_, key)) = pending.by_age.pop_front() {
-                if pending
-                    .by_key
-                    .get(&key)
-                    .is_some_and(|p| p.created_at == created_at)
-                {
-                    pending.by_key.remove(&key);
+        let realms: Vec<RealmId> = pending.by_age.keys().cloned().collect();
+        for realm in realms {
+            while let Some(&(created_at, _)) = pending.by_age.get(&realm).and_then(VecDeque::front)
+            {
+                #[cfg(test)]
+                self.examined
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if now_micros - created_at < CHALLENGE_EXPIRY_MICROS {
+                    break;
+                }
+                if let Some((_, key)) = pending.pop_oldest(&realm) {
+                    if pending
+                        .by_key
+                        .get(&key)
+                        .is_some_and(|p| p.created_at == created_at)
+                    {
+                        pending.by_key.remove(&key);
+                    }
                 }
             }
         }

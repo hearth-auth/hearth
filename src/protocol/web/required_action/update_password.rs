@@ -110,6 +110,15 @@ pub(super) async fn record_password_updated(
         );
     }
 
+    crate::protocol::sign_in_change_mail::notify_sign_in_change(
+        &state.identity,
+        state.email.as_ref(),
+        &state.audit,
+        realm,
+        user_id,
+        crate::identity::email::SignInChange::Password,
+    )
+    .await;
     if let Err(e) = state.audit.append(&CreateAuditEvent {
         realm_id: realm.clone(),
         actor: user_id.as_uuid().to_string(),

@@ -37,6 +37,26 @@ pub trait MfaEngine: Send + Sync {
         code: &str,
     ) -> Result<(), IdentityError>;
 
+    fn start_totp_replacement(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError>;
+
+    fn pending_totp_replacement(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Option<TotpEnrollment>, IdentityError>;
+
+    fn confirm_totp_replacement(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        access_generation: uuid::Uuid,
+        code: &str,
+    ) -> Result<uuid::Uuid, IdentityError>;
+
     fn verify_totp(
         &self,
         realm_id: &RealmId,
@@ -68,7 +88,7 @@ pub trait MfaEngine: Send + Sync {
         code: &str,
     ) -> Result<(), IdentityError>;
 
-    fn check_second_factor_budget(
+    fn claim_second_factor_guess(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,

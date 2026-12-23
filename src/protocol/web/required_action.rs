@@ -823,6 +823,9 @@ pub async fn verify_email_page(
         Ok(user_id) => user_id,
         Err(response) => return response,
     };
+    if let Some(next) = unless_pending(&claims, RequiredAction::VerifyEmail) {
+        return next;
+    }
     let secure = state.is_secure_request(&headers);
 
     let Ok(Some(user)) = state.identity.get_user(&realm, &user_id) else {
@@ -851,6 +854,11 @@ pub async fn verify_email_confirm(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
+    if let Ok((_, claims, _)) = validated_ra_session_at(&state, &headers, state.clock.now()).await {
+        if let Some(next) = unless_pending(&claims, RequiredAction::VerifyEmail) {
+            return next;
+        }
+    }
     let Some(token) = super::link_token::read(&headers) else {
         return render_verify_email_expired(&state);
     };
@@ -884,6 +892,9 @@ pub async fn verify_email_confirm_submit(
         Ok(user_id) => user_id,
         Err(response) => return response,
     };
+    if let Some(next) = unless_pending(&claims, RequiredAction::VerifyEmail) {
+        return next;
+    }
     let secure = state.is_secure_request(&headers);
 
     let Some(verify_token) =
@@ -1072,8 +1083,12 @@ pub async fn update_password_page(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
-    if read_ra_cookie(&headers).is_none() {
-        return handlers_common::bad_request("No active required-action session");
+    let claims = match validated_ra_session(&state, &headers).await {
+        Ok((_, claims)) => claims,
+        Err(response) => return response,
+    };
+    if let Some(next) = unless_pending(&claims, RequiredAction::UpdatePassword) {
+        return next;
     }
     render_update_password_form(&state, None, ra_form_token(&state, &headers))
 }
@@ -1098,6 +1113,9 @@ pub async fn update_password_submit(
         Ok(user_id) => user_id,
         Err(response) => return response,
     };
+    if let Some(next) = unless_pending(&claims, RequiredAction::UpdatePassword) {
+        return next;
+    }
     let csrf_echo = ra_form_token(&state, &headers);
 
     if *form.new_password != *form.confirm_password {
@@ -1217,6 +1235,19 @@ fn ra_claims_user_id(claims: &ra_token::RaClaims) -> Result<UserId, Response> {
         return Err(handlers_common::server_error());
     };
     Ok(UserId::new(user_uuid))
+}
+
+fn unless_pending(claims: &ra_token::RaClaims, action: RequiredAction) -> Option<Response> {
+    if claims.pending_actions.contains(&action) {
+        return None;
+    }
+    let next = claims.pending_actions.iter().min_by_key(|a| a.priority());
+    Some(next.map_or_else(
+        || handlers_common::bad_request("No active required-action session"),
+        |next| {
+            Redirect::to(&format!("/required-action/{}", next.as_path_segment())).into_response()
+        },
+    ))
 }
 
 const RA_FORM_PURPOSE: &str = "hearth-ra-form";
