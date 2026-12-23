@@ -264,9 +264,4 @@ export const zitadel = {
       failed: (b.errors || []).filter((e) => e.type === 'human_user').length,
     };
   },
-
-  // The api application's secret and the service account's are generated
-  // when the realm is made (instance.py).
-  regenerateSecret: null,
-  newSecret: null,
 };
