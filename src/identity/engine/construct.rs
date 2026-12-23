@@ -131,9 +131,6 @@ impl EmbeddedIdentityEngine {
             org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
-            approval_client: Arc::new(
-                crate::identity::approval_notifier::ApprovalWebhookClient::new(),
-            ),
             session_cache: Arc::clone(&caches.sessions),
             session_cache_gen: Arc::clone(&caches.session_gen),
             token_claims_cache: Arc::clone(&caches.claims),
@@ -223,9 +220,6 @@ impl EmbeddedIdentityEngine {
             org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
-            approval_client: Arc::new(
-                crate::identity::approval_notifier::ApprovalWebhookClient::new(),
-            ),
             session_cache: Arc::clone(&caches.sessions),
             session_cache_gen: Arc::clone(&caches.session_gen),
             token_claims_cache: Arc::clone(&caches.claims),
@@ -259,17 +253,6 @@ impl EmbeddedIdentityEngine {
         transport: std::sync::Arc<dyn crate::identity::hibp::HibpTransport>,
     ) -> Self {
         self.hibp = Arc::new(crate::identity::hibp::HibpClient::with_transport(transport));
-        self
-    }
-
-    #[must_use]
-    pub fn with_approval_transport(
-        mut self,
-        transport: std::sync::Arc<dyn crate::identity::approval_notifier::ApprovalWebhookTransport>,
-    ) -> Self {
-        self.approval_client = Arc::new(
-            crate::identity::approval_notifier::ApprovalWebhookClient::with_transport(transport),
-        );
         self
     }
 

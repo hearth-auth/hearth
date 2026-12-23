@@ -1,4 +1,4 @@
-use hearth_test_support::common;
+use hearth_test_support::{approvals, common};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -750,6 +750,8 @@ async fn every_path_that_serves_an_agent_counts() {
             )
         };
         let first = aat().unwrap().aat;
+        let permission = "tool.t.invoke_with_approval";
+        let user = approvals::user_with(id, f.h.rbac(), &f.realm, permission);
         let request = || -> Result<(), IdentityError> {
             match path {
                 "aat" => aat().map(drop),
@@ -766,19 +768,16 @@ async fn every_path_that_serves_an_agent_counts() {
                     )
                     .map(drop),
                 "validate" => id.validate_aat(&f.realm, &first, None).map(drop),
-                "approval" => id
-                    .create_approval_request(
-                        &f.realm,
-                        &CreateApprovalRequestInput {
-                            agent_id: agent.clone(),
-                            tool: "t".into(),
-                            action: "a".into(),
-                            context: json!(null),
-                            delegation_chain: vec![],
-                            expires_in_secs: None,
-                        },
-                    )
-                    .map(drop),
+                "approval" => {
+                    let input = CreateApprovalRequestInput {
+                        call: approvals::call("t"),
+                        context: None,
+                        expires_in_secs: None,
+                    };
+                    let claims = approvals::delegated_claims(&f.realm, &user, &agent, permission);
+                    id.create_approval_request(&f.realm, &claims, &input)
+                        .map(drop)
+                }
                 "transaction" => transaction(&agent, &other).map(drop),
                 _ => {
                     let token = transaction(&other, &agent)?.token;

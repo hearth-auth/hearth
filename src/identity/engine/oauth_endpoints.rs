@@ -312,7 +312,7 @@ impl EmbeddedIdentityEngine {
         Ok(true)
     }
 
-    fn introspected_token_is_live(
+    pub(super) fn introspected_token_is_live(
         &self,
         realm_id: &RealmId,
         claims: &TokenClaims,

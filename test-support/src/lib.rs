@@ -1,4 +1,5 @@
 pub mod abuse_rig;
+pub mod approvals;
 pub mod browser;
 pub mod cluster_fixture;
 pub mod common;

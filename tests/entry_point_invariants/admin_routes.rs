@@ -27,6 +27,14 @@ const OPEN_TO_SEVERAL_AREAS: [&str; 5] = [
     "GET /scim/v2/Schemas",
 ];
 
+const ALSO_FOR_THE_USER_OF_AN_AGENT: [&str; 5] = [
+    "GET /v1/approval-requests",
+    "POST /v1/approval-requests",
+    "GET /v1/approval-requests/{id}",
+    "POST /v1/approval-requests/{id}/approve",
+    "POST /v1/approval-requests/{id}/deny",
+];
+
 const ADMIN_BODIES: [(&str, &str); 31] = [
     (
         "POST /clients",
@@ -89,10 +97,7 @@ const ADMIN_BODIES: [(&str, &str); 31] = [
         "POST /v1/agents/{id}/credentials/keys",
         r#"{"label":"key"}"#,
     ),
-    (
-        "POST /v1/approval-requests",
-        r#"{"agent_id":"agt_00000000-0000-0000-0000-0000000000ff","tool":"mail"}"#,
-    ),
+    ("POST /v1/approval-requests", r#"{"tool":"mail"}"#),
     (
         "POST /admin/applications",
         r#"{"client_name":"App","redirect_uris":["https://app.example.com/cb"],"grant_types":["authorization_code"]}"#,
@@ -289,12 +294,17 @@ async fn every_admin_and_scim_route_refuses_a_request_that_would_work() {
         let body = ADMIN_BODIES.iter().find(|(route, _)| *route == template);
         let body = body.map_or("{}", |(_, body)| body);
         let mut refusals = Vec::new();
-        for caller in &refused {
+        let for_users = ALSO_FOR_THE_USER_OF_AN_AGENT.contains(&&*template);
+        let refused = if for_users { &refused[..2] } else { &refused };
+        for caller in refused {
             let (status, text) = rig.send(&method, &uri, body, caller).await;
             if ![401, 403].contains(&status) {
                 wrong.push(format!("{template}: {} gets {status}", caller.name));
             }
             refusals.push(text);
+        }
+        if for_users {
+            continue;
         }
         let past_the_check = |(status, text): &Answer| match status {
             401 => !refusals.contains(text),

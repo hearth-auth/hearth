@@ -6,13 +6,14 @@ use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{AgentId, Clock, FakeClock, RealmId, Timestamp};
 use hearth::identity::prelude::*;
 use hearth::identity::{
-    AgentOwner, ApprovalRequestStatus, CreateAgentRequest, CreateApprovalRequestInput,
-    CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
-    IdentityConfig,
+    AgentOwner, ApprovalRequestStatus, CreateAgentRequest, CreateRealmRequest, CreateUserRequest,
+    CredentialConfig, EmbeddedIdentityEngine, IdentityConfig,
 };
+use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth_test_support::approvals::{ask, some_admin};
 
-fn open_engine(dir: &std::path::Path) -> (Arc<EmbeddedStorageEngine>, EmbeddedIdentityEngine) {
+fn open_engine(dir: &std::path::Path) -> (Arc<dyn RbacEngine>, EmbeddedIdentityEngine) {
     let config = StorageConfig::dev(dir.to_path_buf());
     let storage = Arc::new(EmbeddedStorageEngine::open(config).expect("open storage"));
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000_000)));
@@ -24,14 +25,19 @@ fn open_engine(dir: &std::path::Path) -> (Arc<EmbeddedStorageEngine>, EmbeddedId
         Arc::clone(&storage) as Arc<dyn StorageEngine>,
         Arc::clone(&clock) as Arc<dyn Clock>,
     )) as Arc<dyn AuditEngine>;
-    let engine = EmbeddedIdentityEngine::new(
+    let rbac: Arc<dyn RbacEngine> = Arc::new(EmbeddedRbacEngine::new(
         Arc::clone(&storage) as Arc<dyn StorageEngine>,
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    ));
+    let engine = EmbeddedIdentityEngine::with_rbac(
+        storage as Arc<dyn StorageEngine>,
         clock as Arc<dyn Clock>,
         identity_config,
+        Arc::clone(&rbac),
         audit,
     )
     .expect("engine init");
-    (storage, engine)
+    (rbac, engine)
 }
 
 fn make_realm_and_agent(engine: &EmbeddedIdentityEngine) -> (RealmId, AgentId) {
@@ -77,17 +83,6 @@ fn make_realm_and_agent(engine: &EmbeddedIdentityEngine) -> (RealmId, AgentId) {
     (realm, agent)
 }
 
-fn make_request(agent_id: AgentId) -> CreateApprovalRequestInput {
-    CreateApprovalRequestInput {
-        agent_id,
-        tool: "delete_file".to_string(),
-        action: "invoke".to_string(),
-        context: serde_json::json!({"file": "/tmp/test.log"}),
-        delegation_chain: vec![],
-        expires_in_secs: Some(3600),
-    }
-}
-
 #[test]
 fn simulation_approval_cas_create_crash_discards_partial_record() {
     let seed = 60u64;
@@ -97,14 +92,12 @@ fn simulation_approval_cas_create_crash_discards_partial_record() {
     let realm_id;
 
     {
-        let (_storage, engine) = open_engine(dir.path());
+        let (rbac, engine) = open_engine(dir.path());
         let (realm, agent) = make_realm_and_agent(&engine);
         realm_id = realm;
 
         for _ in 0..2 {
-            let created = engine
-                .create_approval_request(&realm_id, &make_request(agent.clone()))
-                .expect("create approval request");
+            let created = ask(&engine, rbac.as_ref(), &realm_id, &agent, "delete_file");
             request_ids.push(created.request_id);
         }
     }
@@ -121,10 +114,10 @@ fn simulation_approval_cas_create_crash_discards_partial_record() {
     }
 
     {
-        let (_storage, engine) = open_engine(dir.path());
+        let (_rbac, engine) = open_engine(dir.path());
 
         let page = engine
-            .list_approval_requests(&realm_id, None, None, 100)
+            .list_approval_requests(&realm_id, None, None, None, 100)
             .expect("list after crash");
         assert_eq!(
             page.items.len(),
@@ -144,7 +137,13 @@ fn simulation_approval_cas_create_crash_discards_partial_record() {
         }
 
         let pending_page = engine
-            .list_approval_requests(&realm_id, Some(ApprovalRequestStatus::Pending), None, 100)
+            .list_approval_requests(
+                &realm_id,
+                None,
+                Some(ApprovalRequestStatus::Pending),
+                None,
+                100,
+            )
             .expect("list pending after crash");
         assert_eq!(
             pending_page.items.len(),
@@ -163,13 +162,11 @@ fn simulation_approval_cas_transition_crash_leaves_recoverable_state() {
     let request_id;
 
     {
-        let (_storage, engine) = open_engine(dir.path());
+        let (rbac, engine) = open_engine(dir.path());
         let (realm, agent) = make_realm_and_agent(&engine);
         realm_id = realm;
 
-        let created = engine
-            .create_approval_request(&realm_id, &make_request(agent))
-            .expect("create approval request");
+        let created = ask(&engine, rbac.as_ref(), &realm_id, &agent, "delete_file");
         request_id = created.request_id;
     }
 
@@ -183,7 +180,7 @@ fn simulation_approval_cas_transition_crash_leaves_recoverable_state() {
     }
 
     {
-        let (_storage, engine) = open_engine(dir.path());
+        let (_rbac, engine) = open_engine(dir.path());
 
         let req = engine
             .get_approval_request(&realm_id, &request_id)
@@ -195,7 +192,13 @@ fn simulation_approval_cas_transition_crash_leaves_recoverable_state() {
         );
 
         let pending_page = engine
-            .list_approval_requests(&realm_id, Some(ApprovalRequestStatus::Pending), None, 100)
+            .list_approval_requests(
+                &realm_id,
+                None,
+                Some(ApprovalRequestStatus::Pending),
+                None,
+                100,
+            )
             .expect("list pending after partial approve");
         assert_eq!(
             pending_page.items.len(),
@@ -204,7 +207,7 @@ fn simulation_approval_cas_transition_crash_leaves_recoverable_state() {
         );
 
         let response = engine
-            .approve_approval_request(&realm_id, &request_id, None)
+            .approve_approval_request(&realm_id, &request_id, &some_admin(), None)
             .expect("second approve must succeed after crash (idempotent recovery)");
         assert_eq!(
             response.status,
@@ -212,7 +215,7 @@ fn simulation_approval_cas_transition_crash_leaves_recoverable_state() {
             "approve must transition to Approved on idempotent recovery (seed={seed})"
         );
         assert!(
-            response.capability_token.is_some(),
+            response.capability_expires_at.is_some(),
             "approved request must yield a capability token on recovery (seed={seed})"
         );
 
@@ -228,86 +231,17 @@ fn simulation_approval_cas_transition_crash_leaves_recoverable_state() {
 }
 
 #[test]
-fn simulation_approval_webhook_outbox_survives_crash_before_delivery() {
-    let seed = 62u64;
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let realm_id;
-    let request_id;
-
-    {
-        let (_storage, engine) = open_engine(dir.path());
-        let (realm, agent) = make_realm_and_agent(&engine);
-        realm_id = realm;
-
-        let created = engine
-            .create_approval_request(&realm_id, &make_request(agent))
-            .expect("create approval request");
-        request_id = created.request_id;
-    }
-
-    {
-        let wal_path = dir.path().join("hearth.wal");
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&wal_path)
-            .expect("open wal for corruption");
-        file.write_all(&4096u32.to_le_bytes())
-            .expect("write orphan length header");
-        file.sync_all().expect("sync");
-    }
-
-    {
-        let (storage, engine) = open_engine(dir.path());
-
-        let req = engine
-            .get_approval_request(&realm_id, &request_id)
-            .expect("get request after crash");
-        assert_eq!(
-            req.status,
-            ApprovalRequestStatus::Pending,
-            "request must survive crash-before-delivery reopen (seed={seed})"
-        );
-
-        let outbox_prefix = b"appreq:outbox:".to_vec();
-        let outbox_end = {
-            let mut end = outbox_prefix.clone();
-            *end.last_mut().expect("non-empty") += 1;
-            end
-        };
-
-        let outbox_entries = storage
-            .scan(&realm_id, &outbox_prefix, &outbox_end)
-            .expect("scan outbox");
-        assert_eq!(
-            outbox_entries.len(),
-            1,
-            "outbox entry must survive crash-before-delivery — written atomically with the create batch (seed={seed})"
-        );
-
-        let outbox_key_str = String::from_utf8_lossy(&outbox_entries[0].key);
-        assert!(
-            outbox_key_str.ends_with(&request_id),
-            "outbox entry must be for the created request (seed={seed}); got key={outbox_key_str}"
-        );
-    }
-}
-
-#[test]
 fn simulation_approval_cas_concurrent_approve_deny_exactly_one_wins() {
     let seed = 63u64;
 
     let dir = tempfile::tempdir().expect("tempdir");
 
-    let (storage, engine) = open_engine(dir.path());
+    let (rbac, engine) = open_engine(dir.path());
     let (realm_id, agent_id) = make_realm_and_agent(&engine);
 
-    let created = engine
-        .create_approval_request(&realm_id, &make_request(agent_id))
-        .expect("create approval request");
+    let created = ask(&engine, rbac.as_ref(), &realm_id, &agent_id, "delete_file");
     let request_id = created.request_id;
 
-    drop(storage);
     let engine = Arc::new(engine);
 
     let rid_approve = request_id.clone();
@@ -319,13 +253,14 @@ fn simulation_approval_cas_concurrent_approve_deny_exactly_one_wins() {
     let engine_deny = Arc::clone(&engine);
 
     let handle_approve = thread::spawn(move || {
-        engine_approve.approve_approval_request(&realm_approve, &rid_approve, None)
+        engine_approve.approve_approval_request(&realm_approve, &rid_approve, &some_admin(), None)
     });
 
     let handle_deny = thread::spawn(move || {
         engine_deny.deny_approval_request(
             &realm_deny,
             &rid_deny,
+            &some_admin(),
             Some("concurrent test".to_string()),
         )
     });
@@ -334,8 +269,8 @@ fn simulation_approval_cas_concurrent_approve_deny_exactly_one_wins() {
     let result_deny = handle_deny.join().expect("deny thread panicked");
 
     let (winner_status, loser_err) = match (&result_approve, &result_deny) {
-        (Ok(r), Err(e)) => (r.status.clone(), e),
-        (Err(e), Ok(r)) => (r.status.clone(), e),
+        (Ok(r), Err(e)) => (r.status, e),
+        (Err(e), Ok(r)) => (r.status, e),
         (Ok(_), Ok(_)) => panic!(
             "both approve and deny succeeded on the same Pending request — CAS violated (seed={seed})"
         ),

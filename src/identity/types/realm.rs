@@ -195,8 +195,6 @@ pub struct RealmConfig {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub tool_groups: HashMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approval_webhook: Option<ApprovalWebhookConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_retention_days: Option<u32>,
 }
 
@@ -205,28 +203,6 @@ impl RealmConfig {
         self.email_otp_expiry_seconds
             .unwrap_or(crate::identity::otp::OTP_EXPIRY_SECS)
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApprovalWebhookConfig {
-    pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secret: Option<String>,
-    #[serde(default = "default_approval_webhook_timeout_ms")]
-    pub timeout_ms: u64,
-}
-
-impl ApprovalWebhookConfig {
-    pub fn validate(&self) -> Result<(), String> {
-        if !self.url.starts_with("https://") {
-            return Err("approval_webhook.url must use the https:// scheme".to_string());
-        }
-        Ok(())
-    }
-}
-
-fn default_approval_webhook_timeout_ms() -> u64 {
-    5_000
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -431,6 +407,18 @@ pub struct UpdateRealmRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_realm_stored_with_the_old_approval_webhook_still_reads() {
+        let stored = serde_json::to_string(&RealmConfig::default()).unwrap();
+        let old = stored.replacen(
+            '{',
+            r#"{"approval_webhook":{"url":"https://a.example.com","timeout_ms":5000},"#,
+            1,
+        );
+        let read: RealmConfig = serde_json::from_str(&old).unwrap();
+        assert_eq!(read, RealmConfig::default());
+    }
 
     #[test]
     fn breach_check_config_debug_redacts_the_api_key() {

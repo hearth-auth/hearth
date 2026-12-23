@@ -1153,7 +1153,7 @@ Staged capability gate for agent authentication. Features are enabled per-capabi
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `capabilities.identity` | bool | `false` | **Phase A.** Agent identity surface: `POST/GET/PATCH/DELETE /v1/agents`, the login of an agent (`/v1/agents/{id}/login`, `/v1/agents/{id}/login/secret`), and `GET /.well-known/agent.json`. While it is `false`, no agent can sign in: the token endpoint answers `invalid_client`, the refusal is in the audit log, and a start with agents in the store logs one warning with their number. Tokens already issued to agents run until they expire. |
-| `capabilities.approval` | bool | `false` | **Phase B+C.** Approval request lifecycle and tool-level permissions. Adds `POST/GET /v1/approval-requests`, `POST /v1/approval-requests/{id}/approve`, `POST /v1/approval-requests/{id}/deny`, and `POST /v1/tools/invoke`. Requires `identity: true`. |
+| `capabilities.approval` | bool | `false` | **Phase B+C.** Approval request lifecycle and tool-level permissions. Adds `POST/GET /v1/approval-requests`, `POST /v1/approval-requests/{id}/approve`, `POST /v1/approval-requests/{id}/deny`, `POST /v1/tools/invoke`, and the page **Account → Approvals** where a user decides. Requires `identity: true`. |
 | `capabilities.advanced` | bool | `false` | **Phase D.** Attenuating Authorization Tokens (AATs), transaction tokens, and cross-realm trust policies. Adds `/v1/aats`, `/v1/transaction-tokens`, `/v1/cross-realm-policies`. Requires `identity: true`. |
 
 All three capabilities default to `false` and all routes in each group return 404 (not 401) when the capability is disabled, preventing route fingerprinting (HEA-1138).

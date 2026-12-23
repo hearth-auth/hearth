@@ -1,759 +1,825 @@
-use hearth_test_support::common;
-
-use std::sync::Arc;
-
-use common::TestHarness;
-use hearth::core::AgentId;
+use hearth::audit::{AuditAction, AuditQuery};
+use hearth::core::{AgentId, RealmId, UserId};
 use hearth::identity::{
-    AgentOwner, ApprovalRequestStatus, CreateAgentRequest, CreateApprovalRequestInput,
-    CreateRealmRequest, CreateUserRequest, IdentityError,
+    ApprovalDecider, ApprovalRequestStatus, ClientTrustLevel, CreateOrganizationRequest,
+    CreateUserRequest, IdentityError, SessionContext, TokenIssuanceContext, ToolCall,
+    UpdateClientRequest, UpdateUserRequest, UserStatus,
 };
+use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, RoleId, Scope, Subject};
+use hearth::webhook::{dispatcher, CreateWebhookRequest, DeliveryQuery};
+use hearth_test_support::{approvals, common};
+use reqwest::{Method, StatusCode};
+use serde_json::{json, Value};
 
-fn make_realm(h: &TestHarness) -> hearth::core::RealmId {
-    h.identity()
-        .create_realm(&CreateRealmRequest {
-            name: format!("appr-test-{}", uuid::Uuid::new_v4()),
-            config: None,
-        })
-        .expect("create realm")
-        .id()
-        .clone()
+const EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
+const ACCESS: &str = "urn:ietf:params:oauth:token-type:access_token";
+const REQUESTS: &str = "/v1/approval-requests";
+
+struct Agent {
+    id: AgentId,
+    client_id: String,
+    secret: String,
 }
 
-fn make_agent(h: &TestHarness, realm_id: &hearth::core::RealmId) -> AgentId {
-    let owner = h
+struct Person {
+    id: UserId,
+    token: String,
+}
+
+struct Fixture {
+    h: common::TestHarness,
+    realm: RealmId,
+    realm_name: String,
+    http: reqwest::Client,
+    admin: Person,
+    user: Person,
+    user_role: RoleId,
+    agent: Agent,
+}
+
+fn person(h: &common::TestHarness, realm: &RealmId, permissions: &[&str]) -> (Person, RoleId) {
+    let role = add_role(h, realm, permissions);
+    (person_with_role(h, realm, role.clone(), permissions), role)
+}
+
+fn person_with_role(
+    h: &common::TestHarness,
+    realm: &RealmId,
+    role: RoleId,
+    scopes: &[&str],
+) -> Person {
+    let id = h
         .identity()
         .create_user(
-            realm_id,
+            realm,
             &CreateUserRequest {
-                email: format!("agent-owner-{}@example.com", uuid::Uuid::new_v4()),
-                display_name: "Agent Owner".to_string(),
-                ..Default::default()
+                email: format!("{}@example.com", uuid::Uuid::new_v4()),
+                display_name: "User".into(),
+                ..CreateUserRequest::default()
             },
         )
-        .expect("create owner user");
-
-    h.identity()
-        .create_agent(
-            realm_id,
-            &CreateAgentRequest {
-                display_name: "test-agent".to_string(),
-                description: None,
-                owner: AgentOwner::User(owner.id().clone()),
-                capabilities: vec![],
-                max_delegation_depth: 3,
-                endpoint_url: None,
-            },
-            None,
-        )
-        .expect("create agent")
+        .unwrap()
         .id()
-        .clone()
-}
-
-#[tokio::test]
-async fn create_approval_request_returns_pending() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-
-    let req = CreateApprovalRequestInput {
-        agent_id,
-        tool: "delete_file".to_string(),
-        action: "invoke".to_string(),
-        context: serde_json::json!({"reason": "user requested file deletion"}),
-        delegation_chain: vec![],
-        expires_in_secs: None,
-    };
-
-    let result = h
+        .clone();
+    assign(h, realm, &id, role);
+    let session = h
         .identity()
-        .create_approval_request(&realm_id, &req)
-        .expect("create_approval_request should succeed");
-
-    assert_eq!(result.status, ApprovalRequestStatus::Pending);
-    assert_eq!(result.tool, "delete_file");
-    assert_eq!(result.action, "invoke");
-    assert_ne!(result.request_id, "");
-}
-
-#[tokio::test]
-async fn get_approval_request_returns_created_request() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-
-    let req = CreateApprovalRequestInput {
-        agent_id,
-        tool: "send_email".to_string(),
-        action: "invoke".to_string(),
-        context: serde_json::json!({}),
-        delegation_chain: vec![],
-        expires_in_secs: Some(3600),
-    };
-
-    let created = h
+        .create_session(realm, &id, &SessionContext::default())
+        .unwrap();
+    let token = h
         .identity()
-        .create_approval_request(&realm_id, &req)
-        .expect("create");
-    let fetched = h
-        .identity()
-        .get_approval_request(&realm_id, &created.request_id)
-        .expect("get");
-
-    assert_eq!(fetched.request_id, created.request_id);
-    assert_eq!(fetched.status, ApprovalRequestStatus::Pending);
-}
-
-#[tokio::test]
-async fn approve_request_issues_capability_token() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-
-    let req = CreateApprovalRequestInput {
-        agent_id,
-        tool: "delete_file".to_string(),
-        action: "invoke".to_string(),
-        context: serde_json::json!({}),
-        delegation_chain: vec![],
-        expires_in_secs: None,
-    };
-    let created = h
-        .identity()
-        .create_approval_request(&realm_id, &req)
-        .expect("create");
-
-    let response = h
-        .identity()
-        .approve_approval_request(&realm_id, &created.request_id, None)
-        .expect("approve");
-
-    assert_eq!(response.status, ApprovalRequestStatus::Approved);
-    let cap = response
-        .capability_token
-        .expect("capability token should be present");
-    assert_ne!(cap.token, "");
-    assert!(cap.expires_in_secs <= 300);
-    assert!(cap.expires_in_secs > 0);
-}
-
-#[tokio::test]
-async fn capability_token_ttl_capped_at_1h() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-
-    let req = CreateApprovalRequestInput {
-        agent_id,
-        tool: "dangerous_op".to_string(),
-        action: "invoke".to_string(),
-        context: serde_json::json!({}),
-        delegation_chain: vec![],
-        expires_in_secs: None,
-    };
-    let created = h
-        .identity()
-        .create_approval_request(&realm_id, &req)
-        .expect("create");
-
-    let response = h
-        .identity()
-        .approve_approval_request(&realm_id, &created.request_id, Some(7200))
-        .expect("approve with long TTL");
-
-    let cap = response.capability_token.expect("capability token");
-    assert!(
-        cap.expires_in_secs <= 3600,
-        "capability TTL must be capped at 1h (3600s), got {}",
-        cap.expires_in_secs
-    );
-}
-
-#[tokio::test]
-async fn deny_request_transitions_to_denied() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-
-    let req = CreateApprovalRequestInput {
-        agent_id,
-        tool: "delete_file".to_string(),
-        action: "invoke".to_string(),
-        context: serde_json::json!({}),
-        delegation_chain: vec![],
-        expires_in_secs: None,
-    };
-    let created = h
-        .identity()
-        .create_approval_request(&realm_id, &req)
-        .expect("create");
-
-    let response = h
-        .identity()
-        .deny_approval_request(
-            &realm_id,
-            &created.request_id,
-            Some("policy violation".to_string()),
+        .issue_tokens_with_context(
+            realm,
+            &id,
+            session.id(),
+            &TokenIssuanceContext {
+                granted_scopes: scopes.iter().map(ToString::to_string).collect(),
+                client_id: Some(common::issuing_app(h.identity(), realm)),
+                ..TokenIssuanceContext::default()
+            },
         )
-        .expect("deny");
-
-    assert_eq!(response.status, ApprovalRequestStatus::Denied);
-    assert!(response.capability_token.is_none());
+        .unwrap()
+        .access_token()
+        .to_string();
+    Person { id, token }
 }
 
-#[tokio::test]
-async fn cannot_approve_already_approved_request() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
+fn add_role(h: &common::TestHarness, realm: &RealmId, permissions: &[&str]) -> RoleId {
+    h.rbac()
+        .create_role(
+            realm,
+            &CreateRoleRequest {
+                name: format!("role-{}", uuid::Uuid::new_v4()),
+                permissions: permissions
+                    .iter()
+                    .map(|p| Permission::new(*p).unwrap())
+                    .collect(),
+                ..CreateRoleRequest::default()
+            },
+        )
+        .unwrap()
+        .id
+}
 
-    let req = CreateApprovalRequestInput {
-        agent_id,
-        tool: "send_email".to_string(),
-        action: "invoke".to_string(),
-        context: serde_json::json!({}),
-        delegation_chain: vec![],
-        expires_in_secs: None,
+fn assign(h: &common::TestHarness, realm: &RealmId, user: &UserId, role_id: RoleId) {
+    h.rbac()
+        .assign_role(
+            realm,
+            &AssignRoleRequest {
+                subject: Subject::User(user.clone()),
+                role_id,
+                scope: Scope::Realm,
+                assigned_by: None,
+            },
+        )
+        .unwrap();
+}
+
+async fn fixture() -> Fixture {
+    let h = common::TestHarness::server_with_agent_auth().await.unwrap();
+    let realm = h.create_realm();
+    let realm_name = h
+        .identity()
+        .get_realm(&realm)
+        .unwrap()
+        .unwrap()
+        .name()
+        .to_string();
+    h.rbac().seed_realm(&realm).unwrap();
+    let agent_admin = h
+        .rbac()
+        .get_role_by_name(&realm, "hearth.agents.admin")
+        .unwrap()
+        .unwrap();
+    let admin = person_with_role(&h, &realm, agent_admin.id, &["hearth.agents.admin"]);
+    let (user, user_role) = person(
+        &h,
+        &realm,
+        &[
+            "tool.mail.invoke_with_approval",
+            "tool.post.invoke_with_approval",
+            "tool.read.invoke",
+        ],
+    );
+    let mut f = Fixture {
+        h,
+        realm,
+        realm_name,
+        http: reqwest::Client::new(),
+        admin,
+        user,
+        user_role,
+        agent: Agent {
+            id: AgentId::generate(),
+            client_id: String::new(),
+            secret: String::new(),
+        },
     };
-    let created = h
-        .identity()
-        .create_approval_request(&realm_id, &req)
-        .expect("create");
-    h.identity()
-        .approve_approval_request(&realm_id, &created.request_id, None)
-        .expect("first approve");
-
-    let result = h
-        .identity()
-        .approve_approval_request(&realm_id, &created.request_id, None);
-    assert!(
-        matches!(result, Err(IdentityError::ApprovalRequestNotPending { .. })),
-        "re-approving must return ApprovalRequestNotPending"
-    );
+    f.agent = f.new_agent().await;
+    f
 }
 
-#[tokio::test]
-async fn cannot_deny_already_denied_request() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-
-    let req = CreateApprovalRequestInput {
-        agent_id,
-        tool: "send_email".to_string(),
-        action: "invoke".to_string(),
-        context: serde_json::json!({}),
-        delegation_chain: vec![],
-        expires_in_secs: None,
-    };
-    let created = h
-        .identity()
-        .create_approval_request(&realm_id, &req)
-        .expect("create");
-    h.identity()
-        .deny_approval_request(&realm_id, &created.request_id, None)
-        .expect("first deny");
-
-    let result = h
-        .identity()
-        .deny_approval_request(&realm_id, &created.request_id, None);
-    assert!(
-        matches!(result, Err(IdentityError::ApprovalRequestNotPending { .. })),
-        "re-denying must return ApprovalRequestNotPending"
-    );
-}
-
-#[tokio::test]
-async fn cannot_approve_denied_request() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-
-    let req = CreateApprovalRequestInput {
-        agent_id,
-        tool: "delete_file".to_string(),
-        action: "invoke".to_string(),
-        context: serde_json::json!({}),
-        delegation_chain: vec![],
-        expires_in_secs: None,
-    };
-    let created = h
-        .identity()
-        .create_approval_request(&realm_id, &req)
-        .expect("create");
-    h.identity()
-        .deny_approval_request(&realm_id, &created.request_id, None)
-        .expect("deny");
-
-    let result = h
-        .identity()
-        .approve_approval_request(&realm_id, &created.request_id, None);
-    assert!(
-        matches!(result, Err(IdentityError::ApprovalRequestNotPending { .. })),
-        "approving a denied request must return ApprovalRequestNotPending"
-    );
-}
-
-#[tokio::test]
-async fn get_nonexistent_request_returns_error() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-
-    let result = h
-        .identity()
-        .get_approval_request(&realm_id, "nonexistent-request-id");
-    assert!(
-        matches!(result, Err(IdentityError::ApprovalRequestNotFound)),
-        "non-existent approval request must return ApprovalRequestNotFound"
-    );
-}
-
-#[tokio::test]
-async fn list_approval_requests_returns_pending() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-
-    for tool in ["send_email", "delete_file", "search_db"] {
-        let req = CreateApprovalRequestInput {
-            agent_id: agent_id.clone(),
-            tool: tool.to_string(),
-            action: "invoke".to_string(),
-            context: serde_json::json!({}),
-            delegation_chain: vec![],
-            expires_in_secs: None,
-        };
-        h.identity()
-            .create_approval_request(&realm_id, &req)
-            .expect("create");
+impl Fixture {
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        token: &str,
+        capability: Option<&str>,
+        body: Option<String>,
+    ) -> (StatusCode, Value) {
+        let mut request = self
+            .http
+            .request(method, format!("{}{path}", self.h.base_url().unwrap()))
+            .bearer_auth(token)
+            .header("X-Realm-ID", self.realm.as_uuid().to_string());
+        if let Some(capability) = capability {
+            request = request.header("X-Capability-Token", capability);
+        }
+        if let Some(body) = body {
+            request = request
+                .header("Content-Type", "application/json")
+                .body(body);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or_default())
     }
 
-    let list = h
-        .identity()
-        .list_approval_requests(&realm_id, Some(ApprovalRequestStatus::Pending), None, 10)
-        .expect("list");
-
-    assert_eq!(list.items.len(), 3);
-    assert!(list
-        .items
-        .iter()
-        .all(|r| r.status == ApprovalRequestStatus::Pending));
-}
-
-#[tokio::test]
-async fn missing_capability_token_returns_tool_approval_required() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-
-    let req = CreateApprovalRequestInput {
-        agent_id,
-        tool: "delete_file".to_string(),
-        action: "invoke".to_string(),
-        context: serde_json::json!({}),
-        delegation_chain: vec![],
-        expires_in_secs: None,
-    };
-    h.identity()
-        .create_approval_request(&realm_id, &req)
-        .expect("create");
-
-    let result = h.identity().validate_capability_token(
-        &realm_id,
-        "not-a-real-token",
-        "delete_file",
-        "invoke",
-        "test-caller",
-    );
-    assert!(
-        matches!(
-            result,
-            Err(IdentityError::ToolApprovalRequired { ref tool }) if tool == "delete_file"
-        ),
-        "missing/invalid token must return ToolApprovalRequired, got: {result:?}"
-    );
-}
-
-#[tokio::test]
-async fn capability_token_single_use_enforcement() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-    let agent_sub = agent_id.as_uuid().to_string();
-
-    let req = CreateApprovalRequestInput {
-        agent_id,
-        tool: "send_email".to_string(),
-        action: "invoke".to_string(),
-        context: serde_json::json!({}),
-        delegation_chain: vec![],
-        expires_in_secs: None,
-    };
-    let created = h
-        .identity()
-        .create_approval_request(&realm_id, &req)
-        .expect("create");
-    let response = h
-        .identity()
-        .approve_approval_request(&realm_id, &created.request_id, None)
-        .expect("approve");
-    let cap = response.capability_token.expect("capability token present");
-
-    let first = h.identity().validate_capability_token(
-        &realm_id,
-        &cap.token,
-        "send_email",
-        "invoke",
-        &agent_sub,
-    );
-    assert!(
-        first.is_ok(),
-        "first use of valid capability token must succeed, got: {first:?}"
-    );
-
-    let second = h.identity().validate_capability_token(
-        &realm_id,
-        &cap.token,
-        "send_email",
-        "invoke",
-        &agent_sub,
-    );
-    assert!(
-        matches!(
-            second,
-            Err(IdentityError::ToolApprovalRequired { ref tool }) if tool == "send_email"
-        ),
-        "replayed capability token must return ToolApprovalRequired, got: {second:?}"
-    );
-}
-
-#[tokio::test]
-async fn failed_caller_binding_does_not_consume_capability_jti() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-    let agent_sub = agent_id.as_uuid().to_string();
-
-    let req = CreateApprovalRequestInput {
-        agent_id,
-        tool: "send_email".to_string(),
-        action: "invoke".to_string(),
-        context: serde_json::json!({}),
-        delegation_chain: vec![],
-        expires_in_secs: None,
-    };
-    let created = h
-        .identity()
-        .create_approval_request(&realm_id, &req)
-        .expect("create");
-    let response = h
-        .identity()
-        .approve_approval_request(&realm_id, &created.request_id, None)
-        .expect("approve");
-    let cap = response.capability_token.expect("capability token present");
-
-    let wrong_caller = uuid::Uuid::new_v4().to_string();
-    let griefing_attempt = h.identity().validate_capability_token(
-        &realm_id,
-        &cap.token,
-        "send_email",
-        "invoke",
-        &wrong_caller,
-    );
-    assert!(
-        matches!(
-            griefing_attempt,
-            Err(IdentityError::ToolApprovalRequired { ref tool }) if tool == "send_email"
-        ),
-        "wrong caller must be rejected by caller binding, got: {griefing_attempt:?}"
-    );
-
-    let legitimate = h.identity().validate_capability_token(
-        &realm_id,
-        &cap.token,
-        "send_email",
-        "invoke",
-        &agent_sub,
-    );
-    assert!(
-        legitimate.is_ok(),
-        "legitimate caller's use must succeed after a failed caller-binding attempt \
-         (JTI must not be spent on failure), got: {legitimate:?}"
-    );
-}
-
-#[tokio::test]
-async fn concurrent_approve_issues_exactly_one_token() {
-    let h = Arc::new(TestHarness::in_process().await.expect("harness init"));
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-
-    let req = CreateApprovalRequestInput {
-        agent_id,
-        tool: "concurrent_op".to_string(),
-        action: "invoke".to_string(),
-        context: serde_json::json!({}),
-        delegation_chain: vec![],
-        expires_in_secs: None,
-    };
-    let created = h
-        .identity()
-        .create_approval_request(&realm_id, &req)
-        .expect("create");
-    let request_id = created.request_id.clone();
-
-    let handles: Vec<_> = (0..10)
-        .map(|_| {
-            let identity = h.identity_arc();
-            let realm_id = realm_id.clone();
-            let request_id = request_id.clone();
-            tokio::task::spawn_blocking(move || {
-                identity.approve_approval_request(&realm_id, &request_id, None)
-            })
-        })
-        .collect();
-
-    let mut successes = 0u32;
-    let mut not_pending = 0u32;
-    for handle in handles {
-        match handle.await.expect("task did not panic") {
-            Ok(_) => successes += 1,
-            Err(IdentityError::ApprovalRequestNotPending { .. }) => not_pending += 1,
-            Err(e) => panic!("unexpected error from concurrent approve: {e:?}"),
+    async fn new_agent(&self) -> Agent {
+        let body = json!({
+            "display_name": "Mail helper",
+            "owner_type": "user",
+            "owner_id": self.admin.id.as_uuid().to_string(),
+        });
+        let (status, body) = self
+            .send(
+                Method::POST,
+                "/v1/agents",
+                &self.admin.token,
+                None,
+                Some(body.to_string()),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        Agent {
+            id: body["id"].as_str().unwrap().parse().unwrap(),
+            client_id: body["login"]["client_id"].as_str().unwrap().into(),
+            secret: body["login"]["client_secret"].as_str().unwrap().into(),
         }
     }
 
-    assert_eq!(successes, 1, "exactly one concurrent approve must succeed");
-    assert_eq!(
-        not_pending, 9,
-        "the remaining 9 must return ApprovalRequestNotPending"
-    );
-}
-
-#[tokio::test]
-async fn capability_token_tool_mismatch_rejected() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-    let agent_sub = agent_id.as_uuid().to_string();
-
-    let req = CreateApprovalRequestInput {
-        agent_id,
-        tool: "send_email".to_string(),
-        action: "invoke".to_string(),
-        context: serde_json::json!({}),
-        delegation_chain: vec![],
-        expires_in_secs: None,
-    };
-    let created = h
-        .identity()
-        .create_approval_request(&realm_id, &req)
-        .expect("create");
-    let response = h
-        .identity()
-        .approve_approval_request(&realm_id, &created.request_id, None)
-        .expect("approve");
-    let cap = response.capability_token.expect("capability token");
-
-    let result = h.identity().validate_capability_token(
-        &realm_id,
-        &cap.token,
-        "delete_file",
-        "invoke",
-        &agent_sub,
-    );
-    assert!(
-        matches!(result, Err(IdentityError::ToolApprovalRequired { .. })),
-        "token for send_email must not authorize delete_file: {result:?}"
-    );
-}
-
-#[tokio::test]
-async fn approve_rejected_when_agent_revoked_after_request() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-
-    let created = h
-        .identity()
-        .create_approval_request(
-            &realm_id,
-            &CreateApprovalRequestInput {
-                agent_id: agent_id.clone(),
-                tool: "delete_file".to_string(),
-                action: "invoke".to_string(),
-                context: serde_json::Value::Null,
-                delegation_chain: vec![],
-                expires_in_secs: Some(600),
-            },
-        )
-        .expect("create approval request");
-
-    h.identity()
-        .revoke_agent(&realm_id, &agent_id, None)
-        .expect("revoke agent");
-
-    let err = h
-        .identity()
-        .approve_approval_request(&realm_id, &created.request_id, None)
-        .expect_err("approving a revoked agent's request must fail");
-    assert!(
-        matches!(err, IdentityError::AgentRevoked),
-        "expected AgentRevoked, got {err:?}"
-    );
-
-    let after = h
-        .identity()
-        .get_approval_request(&realm_id, &created.request_id)
-        .expect("reload request");
-    assert_eq!(
-        after.status,
-        ApprovalRequestStatus::Pending,
-        "a refused approval must leave the request Pending"
-    );
-}
-
-#[tokio::test]
-async fn approve_rejected_when_agent_suspended() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-
-    let created = h
-        .identity()
-        .create_approval_request(
-            &realm_id,
-            &CreateApprovalRequestInput {
-                agent_id: agent_id.clone(),
-                tool: "send_email".to_string(),
-                action: "invoke".to_string(),
-                context: serde_json::Value::Null,
-                delegation_chain: vec![],
-                expires_in_secs: Some(600),
-            },
-        )
-        .expect("create approval request");
-
-    h.identity()
-        .suspend_agent(&realm_id, &agent_id, None)
-        .expect("suspend agent");
-
-    let err = h
-        .identity()
-        .approve_approval_request(&realm_id, &created.request_id, None)
-        .expect_err("approving a suspended agent's request must fail");
-    assert!(
-        matches!(err, IdentityError::AgentRevoked),
-        "expected AgentRevoked for suspended agent, got {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn create_approval_request_rejected_for_revoked_agent() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-
-    h.identity()
-        .revoke_agent(&realm_id, &agent_id, None)
-        .expect("revoke agent");
-
-    let err = h
-        .identity()
-        .create_approval_request(
-            &realm_id,
-            &CreateApprovalRequestInput {
-                agent_id,
-                tool: "delete_file".to_string(),
-                action: "invoke".to_string(),
-                context: serde_json::Value::Null,
-                delegation_chain: vec![],
-                expires_in_secs: Some(600),
-            },
-        )
-        .expect_err("a revoked agent must not queue approval requests");
-    assert!(
-        matches!(err, IdentityError::AgentRevoked),
-        "expected AgentRevoked, got {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn create_approval_request_rejected_for_unknown_agent() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-
-    let err = h
-        .identity()
-        .create_approval_request(
-            &realm_id,
-            &CreateApprovalRequestInput {
-                agent_id: AgentId::generate(),
-                tool: "delete_file".to_string(),
-                action: "invoke".to_string(),
-                context: serde_json::Value::Null,
-                delegation_chain: vec![],
-                expires_in_secs: Some(600),
-            },
-        )
-        .expect_err("an unknown agent must not queue approval requests");
-    assert!(
-        matches!(err, IdentityError::AgentNotFound),
-        "expected AgentNotFound, got {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_revoked_agents_capability_token_stops_working() {
-    let h = TestHarness::in_process().await.expect("harness init");
-    let realm_id = make_realm(&h);
-    let agent_id = make_agent(&h, &realm_id);
-    let agent_sub = agent_id.as_uuid().to_string();
-
-    let mut tokens = Vec::new();
-    for _ in 0..2 {
-        let created = h
-            .identity()
-            .create_approval_request(
-                &realm_id,
-                &CreateApprovalRequestInput {
-                    agent_id: agent_id.clone(),
-                    tool: "send_email".to_string(),
-                    action: "invoke".to_string(),
-                    context: serde_json::json!({}),
-                    delegation_chain: vec![],
-                    expires_in_secs: None,
-                },
-            )
-            .expect("create approval request");
-        let response = h
-            .identity()
-            .approve_approval_request(&realm_id, &created.request_id, None)
-            .expect("approve");
-        tokens.push(response.capability_token.expect("capability token").token);
+    async fn token(&self, agent: &Agent, form: &[(&str, &str)]) -> String {
+        let mut form = form.to_vec();
+        form.extend([
+            ("client_id", agent.client_id.as_str()),
+            ("client_secret", agent.secret.as_str()),
+        ]);
+        let url = format!(
+            "{}/realms/{}/token",
+            self.h.base_url().unwrap(),
+            self.realm_name
+        );
+        let response = self.http.post(url).form(&form).send().await.unwrap();
+        let body: Value = response.json().await.unwrap();
+        body["access_token"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{body}"))
+            .to_string()
     }
 
-    assert!(
-        h.identity()
-            .validate_capability_token(&realm_id, &tokens[0], "send_email", "invoke", &agent_sub)
-            .is_ok(),
-        "precondition: an active agent's capability token must be honoured"
-    );
+    async fn own_token(&self, agent: &Agent) -> String {
+        self.token(agent, &[("grant_type", "client_credentials")])
+            .await
+    }
 
-    h.identity()
-        .revoke_agent(&realm_id, &agent_id, None)
-        .expect("revoke agent");
+    async fn delegated(&self, agent: &Agent, user: &Person) -> String {
+        let exchanger = agent.client_id.parse().unwrap();
+        common::list_exchanger(self.h.identity(), &self.realm, &user.token, &exchanger);
+        self.token(
+            agent,
+            &[
+                ("grant_type", EXCHANGE),
+                ("subject_token", user.token.as_str()),
+                ("subject_token_type", ACCESS),
+            ],
+        )
+        .await
+    }
 
-    let after = h.identity().validate_capability_token(
-        &realm_id,
-        &tokens[1],
-        "send_email",
-        "invoke",
-        &agent_sub,
+    async fn ask(&self, token: &str, body: &str) -> (StatusCode, Value) {
+        self.send(Method::POST, REQUESTS, token, None, Some(body.into()))
+            .await
+    }
+
+    async fn asked(&self, token: &str, body: &str) -> String {
+        let (status, body) = self.ask(token, body).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["request_id"].as_str().unwrap().to_string()
+    }
+
+    async fn decide(&self, token: &str, id: &str, decision: &str) -> (StatusCode, Value) {
+        let path = format!("{REQUESTS}/{id}/{decision}");
+        self.send(Method::POST, &path, token, None, None).await
+    }
+
+    async fn read(&self, token: &str, id: &str) -> (StatusCode, Value) {
+        let path = format!("{REQUESTS}/{id}");
+        self.send(Method::GET, &path, token, None, None).await
+    }
+
+    async fn approved(&self, body: &str) -> (String, String) {
+        let delegated = self.delegated(&self.agent, &self.user).await;
+        let id = self.asked(&delegated, body).await;
+        let (status, answer) = self.decide(&self.user.token, &id, "approve").await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let (_, answer) = self.read(&self.own_token(&self.agent).await, &id).await;
+        let capability = answer["capability_token"]["token"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{answer}"))
+            .to_string();
+        (delegated, capability)
+    }
+
+    async fn invoke(&self, token: &str, capability: &str, body: &str) -> StatusCode {
+        self.send(
+            Method::POST,
+            "/v1/tools/invoke",
+            token,
+            Some(capability),
+            Some(body.into()),
+        )
+        .await
+        .0
+    }
+}
+
+const MAIL: &str = r#"{"tool":"mail","parameters":{"to":"a@example.com","count":1}}"#;
+
+#[tokio::test]
+async fn the_user_approves_and_the_call_works_once() {
+    let f = fixture().await;
+    let delegated = f.delegated(&f.agent, &f.user).await;
+    let invoke = |capability: Option<String>| {
+        let (f, delegated) = (&f, &delegated);
+        async move {
+            f.send(
+                Method::POST,
+                "/v1/tools/invoke",
+                delegated,
+                capability.as_deref(),
+                Some(MAIL.into()),
+            )
+            .await
+        }
+    };
+    let (status, body) = invoke(None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, asked) = f.ask(&delegated, MAIL).await;
+    assert_eq!(status, StatusCode::CREATED, "{asked}");
+    assert_eq!(asked["status"], "pending");
+    assert_eq!(asked["user_id"], f.user.id.to_string());
+    assert_eq!(asked["agent_id"], f.agent.id.to_string());
+    assert_eq!(
+        asked["parameters"],
+        json!({"to": "a@example.com", "count": 1})
+    );
+    assert_eq!(asked["delegation_chain"][0], f.user.id.to_string());
+    let life =
+        asked["expires_at_secs"].as_i64().unwrap() - asked["requested_at_secs"].as_i64().unwrap();
+    assert_eq!(life, 3600);
+    let id = asked["request_id"].as_str().unwrap();
+
+    let own = f.own_token(&f.agent).await;
+    let (_, before) = f.read(&own, id).await;
+    assert!(before.get("capability_token").is_none(), "{before}");
+    let (status, approved) = f.decide(&f.user.token, id, "approve").await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(approved["status"], "approved");
+    assert_eq!(approved["decided_by"], f.user.id.to_string());
+    assert!(approved.get("capability_token").is_none(), "{approved}");
+    let (_, seen) = f.read(&f.user.token, id).await;
+    assert!(seen.get("capability_token").is_none(), "{seen}");
+
+    let (_, first) = f.read(&own, id).await;
+    let (_, second) = f.read(&own, id).await;
+    let token = |body: &Value| {
+        let expires = body["capability_token"]["expires_in_secs"]
+            .as_i64()
+            .unwrap();
+        assert!((1..=300).contains(&expires), "{expires}");
+        body["capability_token"]["token"].as_str().map(String::from)
+    };
+    let (status, body) = invoke(token(&first)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["agent_id"], f.agent.id.to_string());
+    for spent in [&first, &second] {
+        let (status, body) = invoke(token(spent)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "a second call: {body}");
+    }
+
+    let agent = f.agent.id.as_uuid().to_string();
+    for (action, actor) in [
+        (AuditAction::ApprovalRequested, agent.clone()),
+        (
+            AuditAction::ApprovalGranted,
+            f.user.id.as_uuid().to_string(),
+        ),
+        (AuditAction::AgentToolInvocation, agent),
+    ] {
+        let events =
+            f.h.audit()
+                .query(&AuditQuery {
+                    action: Some(action.clone()),
+                    ..AuditQuery::for_realm(f.realm.clone())
+                })
+                .unwrap();
+        assert_eq!(events.len(), 1, "{action:?}");
+        assert_eq!(events[0].actor, actor, "{action:?}");
+        let metadata = events[0].metadata.as_ref().unwrap();
+        assert_eq!(metadata.get("tool").and_then(Value::as_str), Some("mail"));
+        assert_eq!(
+            metadata.get("agent_id").and_then(Value::as_str),
+            Some(f.agent.id.to_string().as_str())
+        );
+    }
+}
+
+#[tokio::test]
+async fn calls_at_the_same_moment_use_an_approval_once() {
+    let f = fixture().await;
+    let (delegated, capability) = f.approved(MAIL).await;
+    let mut calls = tokio::task::JoinSet::new();
+    for _ in 0..16 {
+        let call = f
+            .http
+            .post(format!("{}/v1/tools/invoke", f.h.base_url().unwrap()))
+            .bearer_auth(&delegated)
+            .header("X-Realm-ID", f.realm.as_uuid().to_string())
+            .header("X-Capability-Token", &capability)
+            .header("Content-Type", "application/json")
+            .body(MAIL);
+        calls.spawn(async move { call.send().await.unwrap().status() });
+    }
+    let answers = calls.join_all().await;
+    let served = answers.iter().filter(|s| **s == StatusCode::OK).count();
+    assert_eq!(served, 1, "{answers:?}");
+}
+
+#[tokio::test]
+async fn an_approval_covers_exactly_its_parameters() {
+    let f = fixture().await;
+    let (delegated, capability) = f.approved(MAIL).await;
+    for other in [
+        r#"{"tool":"mail"}"#,
+        r#"{"tool":"mail","parameters":{"to":"b@example.com","count":1}}"#,
+        r#"{"tool":"mail","parameters":{"to":"a@example.com"}}"#,
+        r#"{"tool":"mail","parameters":{"to":"a@example.com","count":"1"}}"#,
+        r#"{"tool":"mail","parameters":{"to":"a@example.com","count":1,"cc":null}}"#,
+        r#"{"tool":"mail","action":"send","parameters":{"to":"a@example.com","count":1}}"#,
+        r#"{"tool":"post","parameters":{"to":"a@example.com","count":1}}"#,
+    ] {
+        let status = f.invoke(&delegated, &capability, other).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{other}");
+    }
+    let twice = r#"{"tool":"mail","parameters":{"to":"b","to":"a@example.com","count":1}}"#;
+    let status = f.invoke(&delegated, &capability, twice).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = f.ask(&delegated, twice).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let same = r#"{"parameters":{"count":1.0,"to":"a@example.com"},"tool":"mail"}"#;
+    let status = f.invoke(&delegated, &capability, same).await;
+    assert_eq!(status, StatusCode::OK, "no refusal spent the approval");
+}
+
+#[tokio::test]
+async fn only_the_agent_that_asked_can_use_the_approval() {
+    let f = fixture().await;
+    let (delegated, capability) = f.approved(MAIL).await;
+    let (other_user, _) = person(&f.h, &f.realm, &["tool.mail.invoke_with_approval"]);
+    let other_agent = f.new_agent().await;
+    for (who, token) in [
+        ("another agent", f.delegated(&other_agent, &f.user).await),
+        ("another user", f.delegated(&f.agent, &other_user).await),
+        ("the user", f.user.token.clone()),
+    ] {
+        let status = f.invoke(&token, &capability, MAIL).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{who}");
+    }
+    let not_a_capability = f.own_token(&f.agent).await;
+    for bad in ["not.a.jwt", &delegated, &not_a_capability] {
+        let status = f.invoke(&delegated, bad, MAIL).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    let id = f.asked(&delegated, MAIL).await;
+    let (status, _) = f.read(&f.own_token(&other_agent).await, &id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        f.invoke(&delegated, &capability, MAIL).await,
+        StatusCode::OK,
+        "no refusal spent the approval"
+    );
+}
+
+#[tokio::test]
+async fn only_an_agent_with_a_delegated_token_asks() {
+    let f = fixture().await;
+    for (who, token) in [
+        ("an administrator", f.admin.token.clone()),
+        ("a user", f.user.token.clone()),
+        ("the agent on its own", f.own_token(&f.agent).await),
+    ] {
+        let (status, body) = f.ask(&token, MAIL).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{who}: {body}");
+    }
+    let delegated = f.delegated(&f.agent, &f.user).await;
+    let long = format!(r#"{{"tool":"mail","context":"{}"}}"#, "x".repeat(2049));
+    for (body, expected) in [
+        (r#"{"tool":"read"}"#, StatusCode::BAD_REQUEST),
+        (r#"{"tool":"unknown"}"#, StatusCode::FORBIDDEN),
+        (r#"{"tool":"mail","action":""}"#, StatusCode::BAD_REQUEST),
+        (long.as_str(), StatusCode::BAD_REQUEST),
+        (
+            r#"{"tool":"mail","user_id":"x"}"#,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            r#"{"tool":"mail","agent_id":"x"}"#,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let (status, answer) = f.ask(&delegated, body).await;
+        assert_eq!(status, expected, "{body}: {answer}");
+    }
+    let (_, listed) = f
+        .send(Method::GET, REQUESTS, &f.admin.token, None, None)
+        .await;
+    assert_eq!(
+        listed["items"],
+        json!([]),
+        "a refused request is not stored"
+    );
+}
+
+#[tokio::test]
+async fn the_user_or_an_agent_administrator_decides() {
+    let f = fixture().await;
+    let (stranger, _) = person(&f.h, &f.realm, &["tool.mail.invoke_with_approval"]);
+    let delegated = f.delegated(&f.agent, &f.user).await;
+    let of_admin = f.delegated(&f.agent, &f.admin).await;
+    let own = f.own_token(&f.agent).await;
+    let id = f.asked(&delegated, MAIL).await;
+
+    for decision in ["approve", "deny"] {
+        for (who, token, expected) in [
+            ("a stranger", &stranger.token, StatusCode::NOT_FOUND),
+            ("the agent", &own, StatusCode::FORBIDDEN),
+            ("a delegated token", &delegated, StatusCode::FORBIDDEN),
+            (
+                "a delegated administrator",
+                &of_admin,
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            let (status, body) = f.decide(token, &id, decision).await;
+            assert_eq!(status, expected, "{who} {decision}: {body}");
+        }
+    }
+    assert_eq!(f.read(&stranger.token, &id).await.0, StatusCode::NOT_FOUND);
+    let list = |token: String| {
+        let f = &f;
+        async move {
+            let path = format!("{REQUESTS}?status=pending");
+            let (status, body) = f.send(Method::GET, &path, &token, None, None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body["items"].as_array().unwrap().len()
+        }
+    };
+    assert_eq!(list(stranger.token.clone()).await, 0);
+    assert_eq!(list(f.user.token.clone()).await, 1);
+    assert_eq!(list(f.admin.token.clone()).await, 1);
+
+    let (status, body) = f.decide(&f.admin.token, &id, "approve").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["decided_by"], f.admin.id.to_string());
+    for decision in ["approve", "deny"] {
+        let (status, body) = f.decide(&f.user.token, &id, decision).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{decision}: {body}");
+    }
+
+    let id = f.asked(&delegated, MAIL).await;
+    let (status, body) = f.decide(&f.user.token, &id, "deny").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "denied");
+    let (_, body) = f.read(&own, &id).await;
+    assert!(body.get("capability_token").is_none(), "{body}");
+    assert_eq!(
+        f.decide(&f.user.token, &id, "approve").await.0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn the_call_checks_the_user_the_delegation_and_the_agent_again() {
+    for change in [
+        "role removed",
+        "deny added",
+        "user disabled",
+        "delegation revoked",
+        "agent suspended",
+    ] {
+        let f = fixture().await;
+        let (delegated, capability) = f.approved(MAIL).await;
+        let id = f.h.identity();
+        match change {
+            "role removed" => {
+                let assignment =
+                    f.h.rbac()
+                        .list_user_assignments(&f.realm, &f.user.id)
+                        .unwrap()
+                        .into_iter()
+                        .find(|a| a.role_id == f.user_role)
+                        .unwrap();
+                f.h.rbac().unassign_role(&f.realm, &assignment.id).unwrap();
+            }
+            "deny added" => {
+                let deny = add_role(&f.h, &f.realm, &["tool.mail.deny"]);
+                assign(&f.h, &f.realm, &f.user.id, deny);
+            }
+            "user disabled" => {
+                let update = UpdateUserRequest {
+                    status: Some(UserStatus::Disabled),
+                    ..UpdateUserRequest::default()
+                };
+                id.update_user(&f.realm, &f.user.id, &update).unwrap();
+            }
+            "delegation revoked" => {
+                let sub = f.user.id.to_string();
+                for grant in id.list_delegation_grants(&f.realm, &sub).unwrap() {
+                    id.revoke_delegation_grant(&f.realm, &grant.delegation_id, &sub)
+                        .unwrap();
+                }
+            }
+            _ => {
+                id.suspend_agent(&f.realm, &f.agent.id, None).unwrap();
+            }
+        }
+        let claims = hearth::identity::tokens::decode_claims_unverified(&delegated).unwrap();
+        let call: ToolCall = {
+            let mut call = approvals::call("mail");
+            call.parameters = serde_json::from_str(r#"{"to":"a@example.com","count":1}"#).unwrap();
+            call
+        };
+        let direct = id.authorize_approved_call(&f.realm, &claims, &capability, &call);
+        assert!(
+            matches!(
+                direct,
+                Err(IdentityError::ToolAccessDenied { .. }
+                    | IdentityError::ToolApprovalRequired { .. }
+                    | IdentityError::AgentRevoked
+                    | IdentityError::InvalidToken)
+            ),
+            "{change}: {direct:?}"
+        );
+        let status = f.invoke(&delegated, &capability, MAIL).await;
+        assert!(
+            matches!(status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED),
+            "{change}: {status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_life_of_a_capability_token_is_limited() {
+    let f = fixture().await;
+    let id = f.h.identity();
+    for (asked, longest) in [(None, 300), (Some(7200), 3600), (Some(20), 20)] {
+        let request = approvals::ask(id, f.h.rbac(), &f.realm, &f.agent.id, "mail");
+        id.approve_approval_request(
+            &f.realm,
+            &request.request_id,
+            &approvals::some_admin(),
+            asked,
+        )
+        .unwrap();
+        let (_, token) = id
+            .get_approval_request_of_agent(&f.realm, &f.agent.id, &request.request_id)
+            .unwrap();
+        let life = token.unwrap().expires_in_secs;
+        assert!((longest - 5..=longest).contains(&life), "{asked:?}: {life}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_is_not_active_gets_no_approval() {
+    let f = fixture().await;
+    let id = f.h.identity();
+    let request = approvals::ask(id, f.h.rbac(), &f.realm, &f.agent.id, "mail");
+    id.suspend_agent(&f.realm, &f.agent.id, None).unwrap();
+    let refused = id.approve_approval_request(
+        &f.realm,
+        &request.request_id,
+        &approvals::some_admin(),
+        None,
     );
     assert!(
-        matches!(after, Err(IdentityError::ToolApprovalRequired { ref tool }) if tool == "send_email"),
-        "a revoked agent's unspent capability token must be refused; got: {after:?}"
+        matches!(refused, Err(IdentityError::AgentRevoked)),
+        "{refused:?}"
+    );
+    let still = id
+        .get_approval_request(&f.realm, &request.request_id)
+        .unwrap();
+    assert_eq!(still.status, ApprovalRequestStatus::Pending);
+}
+
+#[tokio::test]
+async fn concurrent_decisions_have_one_winner() {
+    let f = fixture().await;
+    let request = approvals::ask(f.h.identity(), f.h.rbac(), &f.realm, &f.agent.id, "mail");
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let (id, realm) = (f.h.identity_arc(), f.realm.clone());
+            let request_id = request.request_id.clone();
+            std::thread::spawn(move || {
+                let admin = ApprovalDecider::AgentAdmin(UserId::generate());
+                id.approve_approval_request(&realm, &request_id, &admin, None)
+                    .is_ok()
+            })
+        })
+        .collect();
+    let won = threads
+        .into_iter()
+        .map(|t| t.join().unwrap())
+        .filter(|won| *won)
+        .count();
+    assert_eq!(won, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_webhook_is_told_about_a_new_request() {
+    let f = fixture().await;
+    let webhooks = f.h.webhooks_arc();
+    let webhook = webhooks
+        .create(&CreateWebhookRequest {
+            realm_id: f.realm.clone(),
+            url: "https://127.0.0.1:9/hook".into(),
+            secret: "a-secret-of-enough-length".into(),
+            enabled: true,
+            event_filters: vec![AuditAction::ApprovalRequested],
+        })
+        .unwrap();
+    let (sender, receiver) = dispatcher::audit_event_channel();
+    let (_stop, stopped) = tokio::sync::watch::channel(());
+    let clock = f.h.clock_arc();
+    tokio::spawn(dispatcher::run_dispatcher(
+        webhooks.clone(),
+        clock,
+        receiver,
+        stopped,
+    ));
+    let delegated = f.delegated(&f.agent, &f.user).await;
+    f.asked(&delegated, MAIL).await;
+    let query = AuditQuery::for_realm(f.realm.clone());
+    let events = f.h.audit().query(&query).unwrap();
+    let asked = |e: &&hearth::audit::AuditEvent| e.action == AuditAction::ApprovalRequested;
+    let expected = events.iter().find(asked).unwrap().id.clone();
+    for event in events {
+        sender.send(event).unwrap();
+    }
+    let query = DeliveryQuery {
+        realm_id: f.realm.clone(),
+        webhook_id: Some(webhook.id),
+        limit: None,
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deliveries = loop {
+        let deliveries = webhooks.list_deliveries(&query).unwrap();
+        if !deliveries.is_empty() {
+            break deliveries;
+        }
+        assert!(std::time::Instant::now() < deadline, "no delivery");
+        tokio::task::yield_now().await;
+    };
+    assert!(deliveries.iter().all(|d| d.event_id == expected));
+}
+
+#[tokio::test]
+async fn an_administrator_of_one_organization_decides_nothing_for_others() {
+    let f = fixture().await;
+    let id = f.h.identity();
+    let org = id
+        .create_organization(
+            &f.realm,
+            &CreateOrganizationRequest {
+                name: "Org".into(),
+                slug: "org".into(),
+                ..CreateOrganizationRequest::default()
+            },
+        )
+        .unwrap()
+        .id()
+        .clone();
+    let (person, _) = person(&f.h, &f.realm, &["tool.read.invoke"]);
+    let role = f.h.rbac().get_role_by_name(&f.realm, "hearth.agents.admin");
+    let role_id = role.unwrap().unwrap().id;
+    let request = AssignRoleRequest {
+        subject: Subject::User(person.id.clone()),
+        role_id,
+        scope: Scope::Org {
+            org_id: org.clone(),
+        },
+        assigned_by: None,
+    };
+    f.h.rbac().assign_role(&f.realm, &request).unwrap();
+    let session = id
+        .create_session(&f.realm, &person.id, &SessionContext::default())
+        .unwrap();
+    let context = TokenIssuanceContext {
+        client_id: Some(common::issuing_app(id, &f.realm)),
+        oid: Some(org.to_string()),
+        ..TokenIssuanceContext::default()
+    };
+    let token = id
+        .issue_tokens_with_context(&f.realm, &person.id, session.id(), &context)
+        .unwrap()
+        .access_token()
+        .to_string();
+    let claims = hearth::identity::tokens::decode_claims_unverified(&token).unwrap();
+    assert!(claims
+        .permissions
+        .iter()
+        .any(|p| p == "hearth.agents.admin"));
+
+    let delegated = f.delegated(&f.agent, &f.user).await;
+    let request = f.asked(&delegated, MAIL).await;
+    assert_eq!(f.read(&token, &request).await.0, StatusCode::NOT_FOUND);
+    for decision in ["approve", "deny"] {
+        let (status, body) = f.decide(&token, &request, decision).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{decision}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn an_outside_app_does_not_decide_for_the_user() {
+    let f = fixture().await;
+    let delegated = f.delegated(&f.agent, &f.user).await;
+    let request = f.asked(&delegated, MAIL).await;
+    let id = f.h.identity();
+    let claims = hearth::identity::tokens::decode_claims_unverified(&f.user.token).unwrap();
+    let outside = UpdateClientRequest {
+        trust_level: Some(ClientTrustLevel::ThirdParty),
+        ..UpdateClientRequest::default()
+    };
+    let app = claims.client_id().unwrap().parse().unwrap();
+    id.update_client(&f.realm, &app, &outside).unwrap();
+    for decision in ["approve", "deny"] {
+        let (status, body) = f.decide(&f.user.token, &request, decision).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{decision}: {body}");
+    }
+    assert_eq!(
+        f.read(&f.user.token, &request).await.0,
+        StatusCode::FORBIDDEN
     );
 }

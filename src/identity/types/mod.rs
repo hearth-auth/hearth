@@ -1,4 +1,5 @@
 pub mod approval;
+pub mod call_parameters;
 pub mod credential;
 pub mod org;
 pub mod realm;
@@ -12,6 +13,7 @@ pub mod user;
 mod tests;
 
 pub use approval::*;
+pub use call_parameters::{CallParameters, ParameterValue};
 pub use credential::*;
 pub use org::*;
 pub use realm::*;

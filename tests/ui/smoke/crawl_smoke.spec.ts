@@ -115,6 +115,7 @@ test.describe('User portal crawler smoke', () => {
     const entryPoints: string[] = [
       `${BASE_URL}/ui/realms/${seed.realmName}/`,
       `${BASE_URL}/ui/account/consents`,
+      `${BASE_URL}/ui/account/approvals`,
       `${BASE_URL}/ui/account/applications`,
       `${BASE_URL}/ui/device`,
     ];

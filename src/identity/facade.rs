@@ -1345,34 +1345,42 @@ identity_facade! {
         ) -> Result<(), IdentityError>;
         fn create_approval_request(
             realm_id: &RealmId,
+            claims: &crate::identity::tokens::TokenClaims,
             request: &types::CreateApprovalRequestInput,
         ) -> Result<types::ApprovalRequest, IdentityError>;
         fn get_approval_request(
             realm_id: &RealmId,
             request_id: &str,
         ) -> Result<types::ApprovalRequest, IdentityError>;
+        fn get_approval_request_of_agent(
+            realm_id: &RealmId,
+            agent_id: &crate::core::AgentId,
+            request_id: &str,
+        ) -> Result<(types::ApprovalRequest, Option<types::CapabilityTokenInfo>), IdentityError>;
         fn approve_approval_request(
             realm_id: &RealmId,
             request_id: &str,
+            decider: &types::ApprovalDecider,
             capability_ttl_secs: Option<i64>,
-        ) -> Result<types::ApprovalRequestResponse, IdentityError>;
+        ) -> Result<types::ApprovalRequest, IdentityError>;
         fn deny_approval_request(
             realm_id: &RealmId,
             request_id: &str,
+            decider: &types::ApprovalDecider,
             reason: Option<String>,
-        ) -> Result<types::ApprovalRequestResponse, IdentityError>;
+        ) -> Result<types::ApprovalRequest, IdentityError>;
         fn list_approval_requests(
             realm_id: &RealmId,
+            user_id: Option<&crate::core::UserId>,
             status_filter: Option<types::ApprovalRequestStatus>,
             cursor: Option<&str>,
             limit: usize,
         ) -> Result<types::Page<types::ApprovalRequest>, IdentityError>;
-        fn validate_capability_token(
+        fn authorize_approved_call(
             realm_id: &RealmId,
-            token: &str,
-            tool_name: &str,
-            action: &str,
-            caller_sub: &str,
+            claims: &crate::identity::tokens::TokenClaims,
+            capability_token: &str,
+            call: &types::ToolCall,
         ) -> Result<crate::core::AgentId, IdentityError>;
         fn issue_aat(
             realm_id: &RealmId,
@@ -1440,7 +1448,6 @@ identity_facade! {
             realm_id: &RealmId,
             org_id: Option<OrganizationId>,
         ) -> Option<OrganizationId>;
-        fn flush_approval_webhook_outbox(realm_id: &RealmId) -> (u64, u64);
         fn is_storage_healthy() -> bool;
         fn is_write_fenced() -> bool;
     }

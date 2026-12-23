@@ -569,28 +569,6 @@ pub struct DelegationGrantEntry {
     pub expires_at: Timestamp,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ApprovalRequestStatus {
-    Pending,
-    Approved,
-    Denied,
-    Expired,
-}
-
-#[derive(Clone, Debug)]
-pub struct CapabilityTokenInfo {
-    pub token: String,
-    pub expires_in_secs: i64,
-}
-
-#[derive(Clone, Debug)]
-pub struct ApprovalRequestResponse {
-    pub request_id: String,
-    pub status: ApprovalRequestStatus,
-    pub capability_token: Option<CapabilityTokenInfo>,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct AatToolPermission {
     pub tool: String,

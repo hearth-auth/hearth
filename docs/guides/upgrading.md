@@ -582,6 +582,25 @@ not used.
   application, the user must have agreed to these scopes for that resource.
 - An `actor_token` without a `scope` allows nothing. Ask for the scope when you get that token.
 
+### Approvals of tool calls
+
+These changes concern you if you use `agent_auth.capabilities.approval`.
+
+- The agent asks. `POST /v1/approval-requests` needs the token that the agent got for the user in a
+  token exchange, and takes the user and the delegation chain from it. The body has `tool`,
+  `parameters`, and optionally `action`, `context` and `expires_in_secs`; another field answers `422`.
+  An administrator can no longer create a request.
+- An approval covers one call with exactly the parameters of the request. Send the same `parameters`
+  to `POST /v1/tools/invoke`.
+- The answer to an approval no longer holds the capability token. The agent reads its request with its
+  own token (`GET /v1/approval-requests/{id}`) and finds the token there.
+- The user that the agent acts for can decide, on `/ui/account/approvals` or through the API. Agent
+  administrators still can.
+- Requests that are pending during the upgrade have no user and no parameters. They show as expired;
+  the agent asks again.
+- The internal approval webhook is gone. No setting could switch it on. To be told about a new
+  request, subscribe a webhook to the event `approval_requested`.
+
 ### Realm names
 
 `hearth config validate` and the start now refuse a realm with a reserved name: a word of the admin

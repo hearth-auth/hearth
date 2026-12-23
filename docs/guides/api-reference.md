@@ -199,6 +199,33 @@ These routes are absent from the default `openapi.json` when the capabilities ar
 Enable the relevant capability in `agent_auth.capabilities` (see [docs/guides/configuration-reference.md](configuration-reference.md#agent_auth))
 before importing the spec into a client that requires them.
 
+### Approving a tool call
+
+A user or a role that holds `tool.<name>.invoke_with_approval` (or the `toolgroup.` form) may use the
+tool only after a person approves each call.
+
+1. The agent gets a delegated token by token exchange and sends `POST /v1/approval-requests` with it:
+
+   ```json
+   {"tool": "delete_email", "action": "invoke", "parameters": {"id": 42}, "context": "Clean-up you asked for"}
+   ```
+
+   `action` is `invoke` unless given. `expires_in_secs` is at most 3600, the default. Hearth takes the
+   agent and the user from the token; a body that names them is refused.
+2. The user decides under **Account → Approvals**, or with `POST /v1/approval-requests/{id}/approve` or
+   `/deny` and an own token. A holder of `hearth.agents.admin` can decide every request. A delegated
+   token and an agent's own token cannot decide.
+3. The agent reads `GET /v1/approval-requests/{id}` with its own token (`client_credentials`). After the
+   approval the answer carries `capability_token`, valid for `capability_ttl_secs` after the decision
+   (300 by default, at most 3600).
+4. The agent sends `POST /v1/tools/invoke` with the delegated token, the capability token in
+   `X-Capability-Token`, and the same `tool`, `action` and `parameters`.
+
+One approval covers one call with exactly these parameters. Hearth compares them by value: the order of
+keys does not matter, and `1` equals `1.0`. It refuses duplicate keys, numbers beyond ±(2^53 − 1), more
+than 16 levels, and more than 16 KiB. The call is refused when the user no longer may use the tool, or
+when the agent was suspended after the approval.
+
 ### The owner of an agent
 
 Hearth serves an agent only while its owner is active. While the owning user is disabled, or the

@@ -7,6 +7,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::audit::{AuditAction, CreateAuditEvent};
+use crate::identity::{CallParameters, TokenClaims, ToolCall};
 use crate::rbac::tool_permissions::ToolAccessDecision;
 
 use super::{auth::extract_realm_id, identity_error_to_response, AppState};
@@ -22,6 +23,8 @@ struct InvokeToolBody {
     tool: String,
     #[serde(default = "default_action")]
     action: String,
+    #[serde(default)]
+    parameters: CallParameters,
 }
 
 fn default_action() -> String {
@@ -133,7 +136,7 @@ async fn invoke_tool(
             (status, Json(refusal)).into_response()
         }
         ToolAccessDecision::RequireApproval => {
-            check_capability_token(&state, &realm_id, &headers, &body, &claims.sub).await
+            check_capability_token(&state, &realm_id, &headers, body, &claims).await
         }
     }
 }
@@ -233,8 +236,8 @@ async fn check_capability_token(
     state: &Arc<AppState>,
     realm_id: &crate::core::RealmId,
     headers: &HeaderMap,
-    body: &InvokeToolBody,
-    caller_sub: &str,
+    body: InvokeToolBody,
+    claims: &TokenClaims,
 ) -> axum::response::Response {
     let Some(cap_token) = headers
         .get("x-capability-token")
@@ -247,14 +250,14 @@ async fn check_capability_token(
         .into_response();
     };
 
-    let tool = body.tool.clone();
-    let action = body.action.clone();
-    let sub = caller_sub.to_string();
-    let identity = Arc::clone(state);
-    let realm_id_c = realm_id.clone();
-    let result = identity
+    let call = ToolCall {
+        tool: body.tool,
+        action: body.action,
+        parameters: body.parameters,
+    };
+    let result = state
         .identity
-        .validate_capability_token(&realm_id_c, &cap_token, &tool, &action, &sub)
+        .authorize_approved_call(realm_id, claims, &cap_token, &call)
         .await;
 
     match result {

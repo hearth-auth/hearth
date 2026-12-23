@@ -1,12 +1,15 @@
 use super::*;
-use crate::identity::{ApprovalRequest, ApprovalRequestStatus, IdentityError};
+use crate::identity::{ApprovalDecider, ApprovalRequest, ApprovalRequestStatus, IdentityError};
+use crate::protocol::web::approval_view::{
+    detail, status_badge_class, status_label, visible, ApprovalDetail,
+};
 
 pub struct ApprovalRow {
     pub request_id: String,
     pub agent_id: String,
     pub tool: String,
     pub action: String,
-    pub context_preview: String,
+    pub user_id: Option<String>,
     pub delegation_depth: usize,
     pub status: &'static str,
     pub status_badge_class: &'static str,
@@ -16,27 +19,6 @@ pub struct ApprovalRow {
     pub expires_display: String,
     pub expires_iso: String,
     pub is_pending: bool,
-}
-
-pub struct ApprovalDetail {
-    pub request_id: String,
-    pub agent_id: String,
-    pub tool: String,
-    pub action: String,
-    pub context_json: String,
-    pub delegation_chain: Vec<String>,
-    pub status: &'static str,
-    pub status_badge_class: &'static str,
-    pub requested_display: String,
-    pub requested_iso: String,
-    pub requested_ago: String,
-    pub expires_display: String,
-    pub expires_iso: String,
-    pub is_pending: bool,
-    pub resolved_display: Option<String>,
-    pub resolved_iso: Option<String>,
-    pub resolved_ago: Option<String>,
-    pub denial_reason: Option<String>,
 }
 
 #[derive(Template)]
@@ -98,76 +80,22 @@ pub struct DenyForm {
     pub reason: Option<String>,
 }
 
-fn status_label(s: &ApprovalRequestStatus) -> &'static str {
-    match s {
-        ApprovalRequestStatus::Pending => "pending",
-        ApprovalRequestStatus::Approved => "approved",
-        ApprovalRequestStatus::Denied => "denied",
-        ApprovalRequestStatus::Expired => "expired",
-    }
-}
-
-fn status_badge_class(s: &ApprovalRequestStatus) -> &'static str {
-    match s {
-        ApprovalRequestStatus::Pending => "bg-warning/[0.12] text-warning-fg",
-        ApprovalRequestStatus::Approved => "bg-success/[0.12] text-success-fg",
-        ApprovalRequestStatus::Denied => "bg-danger/[0.12] text-danger-fg",
-        ApprovalRequestStatus::Expired => "ring-1 ring-divider-subtle text-ht-content-muted",
-    }
-}
-
-fn context_preview(ctx: &serde_json::Value) -> String {
-    let s = ctx.to_string();
-    if s.chars().count() > 80 {
-        format!("{}…", s.chars().take(80).collect::<String>())
-    } else {
-        s
-    }
-}
-
-fn context_pretty(ctx: &serde_json::Value) -> String {
-    serde_json::to_string_pretty(ctx).unwrap_or_else(|_| ctx.to_string())
-}
-
 fn to_row(req: &ApprovalRequest, now: crate::core::Timestamp) -> ApprovalRow {
     ApprovalRow {
         request_id: req.request_id.clone(),
         agent_id: req.agent_id.to_string(),
-        tool: req.tool.clone(),
-        action: req.action.clone(),
-        context_preview: context_preview(&req.context),
+        tool: visible(&req.tool),
+        action: visible(&req.action),
+        user_id: req.user_id.as_ref().map(ToString::to_string),
         delegation_depth: req.delegation_chain.len(),
-        status: status_label(&req.status),
-        status_badge_class: status_badge_class(&req.status),
+        status: status_label(req.status),
+        status_badge_class: status_badge_class(req.status),
         requested_display: format_ts(req.requested_at),
         requested_iso: super::super::format_ts_iso(req.requested_at),
         requested_ago: format_ts_relative(req.requested_at, now),
         expires_display: format_ts(req.expires_at),
         expires_iso: super::super::format_ts_iso(req.expires_at),
         is_pending: matches!(req.status, ApprovalRequestStatus::Pending),
-    }
-}
-
-fn to_detail(req: &ApprovalRequest, now: crate::core::Timestamp) -> ApprovalDetail {
-    ApprovalDetail {
-        request_id: req.request_id.clone(),
-        agent_id: req.agent_id.to_string(),
-        tool: req.tool.clone(),
-        action: req.action.clone(),
-        context_json: context_pretty(&req.context),
-        delegation_chain: req.delegation_chain.clone(),
-        status: status_label(&req.status),
-        status_badge_class: status_badge_class(&req.status),
-        requested_display: format_ts(req.requested_at),
-        requested_iso: super::super::format_ts_iso(req.requested_at),
-        requested_ago: format_ts_relative(req.requested_at, now),
-        expires_display: format_ts(req.expires_at),
-        expires_iso: super::super::format_ts_iso(req.expires_at),
-        is_pending: matches!(req.status, ApprovalRequestStatus::Pending),
-        resolved_display: req.resolved_at.map(format_ts),
-        resolved_iso: req.resolved_at.map(super::super::format_ts_iso),
-        resolved_ago: req.resolved_at.map(|ts| format_ts_relative(ts, now)),
-        denial_reason: req.denial_reason.clone(),
     }
 }
 
@@ -207,7 +135,7 @@ pub async fn admin_approvals_queue(
     let now = state.clock.now();
     let (rows, next_cursor) = match state
         .identity
-        .list_approval_requests(&realm_id, status_filter, cursor.as_deref(), 25)
+        .list_approval_requests(&realm_id, None, status_filter, cursor.as_deref(), 25)
         .await
     {
         Ok(page) => {
@@ -260,9 +188,15 @@ pub async fn admin_approval_detail(
         }
     };
 
+    let agent = identity
+        .get_agent(&realm_id, &req.agent_id)
+        .await
+        .ok()
+        .flatten();
+
     render(&ApprovalDetailTemplate {
         realm_name,
-        req: to_detail(&req, now),
+        req: detail(&req, agent.as_ref(), now),
         flash: None,
         chrome: true,
         active: "approvals",
@@ -289,6 +223,7 @@ pub async fn admin_approval_approve(
     }
 
     let realm_id = target.id().clone();
+    let decider = ApprovalDecider::AgentAdmin(session.user_id.clone());
     let ttl: Option<i64> = form
         .capability_ttl_secs
         .as_deref()
@@ -297,7 +232,7 @@ pub async fn admin_approval_approve(
 
     let identity = state.identity_as(&session);
     match identity
-        .approve_approval_request(&realm_id, &request_id, ttl)
+        .approve_approval_request(&realm_id, &request_id, &decider, ttl)
         .await
     {
         Ok(_) => Redirect::to(&format!(
@@ -324,11 +259,12 @@ pub async fn admin_approval_deny(
     }
 
     let realm_id = target.id().clone();
+    let decider = ApprovalDecider::AgentAdmin(session.user_id.clone());
     let reason = form.reason.filter(|r| !r.trim().is_empty());
 
     let identity = state.identity_as(&session);
     match identity
-        .deny_approval_request(&realm_id, &request_id, reason)
+        .deny_approval_request(&realm_id, &request_id, &decider, reason)
         .await
     {
         Ok(_) => Redirect::to(&format!(

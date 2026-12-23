@@ -76,7 +76,6 @@ pub struct EmbeddedIdentityEngine {
     pub(super) org_write_lock: Mutex<()>,
     pub(super) search_merge_lock: Mutex<std::collections::HashMap<RealmId, Vec<u8>>>,
     pub(super) hibp: Arc<crate::identity::hibp::HibpClient>,
-    pub(super) approval_client: Arc<crate::identity::approval_notifier::ApprovalWebhookClient>,
     pub(super) session_cache: Arc<control::SessionCache>,
     pub(super) session_cache_gen: Arc<AtomicU64>,
     pub(super) token_claims_cache: Arc<control::ClaimsCache>,

@@ -10,13 +10,16 @@ use hearth::identity::{
     IssueAatRequest, ListAgentsQuery, SessionContext, UpdateAgentRequest, UpdateUserRequest,
     UserStatus,
 };
+use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth_test_support::approvals;
 use hearth_test_support::hooked_storage::HookedStorage;
 
 struct Fixture {
     storage: Arc<HookedStorage>,
     engine: Arc<EmbeddedIdentityEngine>,
     clock: Arc<FakeClock>,
+    rbac: EmbeddedRbacEngine,
     realm: RealmId,
     _dir: tempfile::TempDir,
 }
@@ -38,7 +41,11 @@ fn fixture() -> Fixture {
         ..IdentityConfig::default()
     };
     let audit = Arc::new(audit) as Arc<dyn AuditEngine>;
-    let engine = EmbeddedIdentityEngine::new(shared, time, config, audit).unwrap();
+    let rbac = || EmbeddedRbacEngine::new(Arc::clone(&shared), Arc::clone(&time));
+    let for_identity = Arc::new(rbac()) as Arc<dyn RbacEngine>;
+    let rbac = rbac();
+    let engine =
+        EmbeddedIdentityEngine::with_rbac(shared, time, config, for_identity, audit).unwrap();
     let realm = engine
         .create_realm(&CreateRealmRequest {
             name: "owners".into(),
@@ -51,6 +58,7 @@ fn fixture() -> Fixture {
         storage,
         engine: Arc::new(engine),
         clock,
+        rbac,
         realm,
         _dir: dir,
     }
@@ -213,16 +221,16 @@ fn an_agent_of_a_disabled_owner_gets_nothing_after_the_cut_off_either() {
     let owner = f.user();
     let agent = f.agent(AgentOwner::User(owner.clone()));
     let other = f.agent(AgentOwner::User(f.user()));
+    let permission = "tool.mail.invoke_with_approval";
+    let person = approvals::user_with(&*f.engine, &f.rbac, &f.realm, permission);
     let ask = || {
         let input = CreateApprovalRequestInput {
-            agent_id: agent.clone(),
-            tool: "mail".into(),
-            action: "invoke".into(),
-            context: serde_json::json!(null),
-            delegation_chain: vec![],
+            call: approvals::call("mail"),
+            context: None,
             expires_in_secs: None,
         };
-        f.engine.create_approval_request(&f.realm, &input)
+        let claims = approvals::delegated_claims(&f.realm, &person, &agent, permission);
+        f.engine.create_approval_request(&f.realm, &claims, &input)
     };
     let transaction = |from: &AgentId, to: &AgentId| {
         let request = CreateTransactionTokenRequest {

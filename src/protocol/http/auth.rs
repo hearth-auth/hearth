@@ -204,7 +204,7 @@ fn export_rate_limit_response() -> (StatusCode, Json<serde_json::Value>) {
     )
 }
 
-fn check_admin_rate_limit(
+pub(super) fn check_admin_rate_limit(
     state: &AppState,
     user_id: &UserId,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
