@@ -20,6 +20,10 @@ fn find(store: &dyn StorageEngine) -> Result<Option<RealmId>, StorageError> {
     let listed = user_index::index_prefix(UserSortField::Created, SortDir::Asc);
     for row in store.scan(&keys::system_realm_id(), &prefix, &end)? {
         let Ok(realm) = serde_json::from_slice::<Realm>(&row.value) else {
+            tracing::warn!(
+                key = %row.key.escape_ascii(),
+                "a realm record cannot be read; the user lists of this realm were not checked"
+            );
             continue;
         };
         if realm.status() != RealmStatus::DeletingInProgress

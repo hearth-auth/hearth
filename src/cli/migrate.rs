@@ -6,11 +6,12 @@ use hearth::identity::migration::{
 };
 use hearth::identity::{IdentityEngine, MigrationReport};
 use hearth::rbac::RbacEngine;
-use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth::storage::{StorageConfig, StorageEngine};
 
 use crate::cli::engines::build_engines;
 use crate::cli::engines::cli_storage_config;
 use crate::cli::engines::refuse_cluster_node_store;
+use crate::cli::store::open_store;
 
 pub(crate) fn run_migrate_keycloak(
     file: &std::path::Path,
@@ -69,7 +70,7 @@ fn run_import(
         std::fs::create_dir_all(data_dir)?;
         cli_storage_config(data_dir)
     };
-    let storage: Arc<dyn StorageEngine> = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
+    let storage: Arc<dyn StorageEngine> = Arc::new(open_store(storage_config)?);
     let (identity, rbac) = build_engines(&storage, dry_run)?;
 
     print_migration_report(&import(identity, rbac, requested_realm)?);
@@ -91,7 +92,7 @@ pub(crate) fn run_migrate_rotate_pepper(
     use hearth::storage::StorageEngine as _;
 
     let storage_config = cli_storage_config(data_dir);
-    let storage = EmbeddedStorageEngine::open(storage_config)?;
+    let storage = open_store(storage_config)?;
 
     let sys_realm = hearth::core::RealmId::new(uuid::Uuid::nil());
     let realm_prefix = b"realm:";

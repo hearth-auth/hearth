@@ -6,7 +6,7 @@ use hearth::audit::AuditEngine;
 use hearth::config::Config;
 use hearth::identity::IdentityEngine;
 use hearth::rbac::RbacEngine;
-use hearth::storage::{EmbeddedStorageEngine, StorageEngine};
+use hearth::storage::StorageEngine;
 
 use crate::cli::args::OrphansAction;
 use crate::cli::args::RbacAction;
@@ -15,6 +15,7 @@ use crate::cli::engines::cli_storage_config;
 use crate::cli::engines::refuse_cluster_node_store;
 use crate::cli::engines::AllEngines;
 use crate::cli::keys::resolve_cli_kek;
+use crate::cli::store::open_store;
 
 pub(crate) fn run_rbac_command(action: RbacAction) {
     match action {
@@ -109,8 +110,7 @@ fn open_orphan_engines(
     data_dir: &std::path::Path,
 ) -> Result<AllEngines, Box<dyn std::error::Error>> {
     std::fs::create_dir_all(data_dir)?;
-    let storage = Arc::new(EmbeddedStorageEngine::open(cli_storage_config(data_dir))?)
-        as Arc<dyn StorageEngine>;
+    let storage = Arc::new(open_store(cli_storage_config(data_dir))?) as Arc<dyn StorageEngine>;
     build_all_engines(&storage, resolve_cli_kek(None)?)
 }
 

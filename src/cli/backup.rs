@@ -14,6 +14,7 @@ use crate::cli::engines::cli_webhook_engine;
 use crate::cli::engines::refuse_cluster_node_store;
 use crate::cli::keys::resolve_cli_kek;
 use crate::cli::restore_marker;
+use crate::cli::store::open_store;
 
 pub(crate) fn run_backup_create(
     output: Option<&std::path::Path>,
@@ -39,7 +40,7 @@ pub(crate) fn run_backup_create(
         .into());
     }
     let storage_config = cli_storage_config(data_dir);
-    let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
+    let storage = Arc::new(open_store(storage_config)?);
     let (identity, audit, rbac) = build_all_engines(
         &(Arc::clone(&storage) as Arc<dyn StorageEngine>),
         resolve_cli_kek(config_path)?,
@@ -517,7 +518,7 @@ pub(crate) fn run_backup_restore(
         restore_marker::begin(data_dir, &slugs)?;
     }
     let storage_config = cli_storage_config(data_dir);
-    let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
+    let storage = Arc::new(open_store(storage_config)?);
     let compaction = hearth::storage::CompactionWorker::start(Arc::clone(&storage))?;
     let (identity, audit, rbac) = restore_engines(&storage, config_path)?;
 
