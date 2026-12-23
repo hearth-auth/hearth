@@ -2,9 +2,10 @@ package hearth
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 
-	"github.com/hearth-auth/hearth/sdks/go/v4/generated/admin"
+	"github.com/hearth-auth/hearth/sdks/go/v5/generated/admin"
 )
 
 // AdminClient provides access to the Hearth admin API.
@@ -43,12 +44,20 @@ type UpdateOrganizationRequest = admin.AdminUpdateOrganizationRequest
 // UpdateOrganizationStatus is the status an UpdateOrganizationRequest may set.
 type UpdateOrganizationStatus = admin.AdminUpdateOrganizationRequestStatus
 
-// api returns the generated client, authenticated for this AdminClient.
-func (a *AdminClient) api() *admin.Client {
+// api returns the generated client, authenticated for this AdminClient. ids are
+// the values the call puts in its path: the generated client resolves "." and
+// ".." as path steps, which would send the call to another route, so a call
+// with such an id fails with *ConfigurationError before it is sent.
+func (a *AdminClient) api(ids ...string) *admin.Client {
 	// NewClient fails only on an invalid option; both options here are fixed.
 	c, _ := admin.NewClient(a.baseURL,
 		admin.WithHTTPClient(a.http),
 		admin.WithRequestEditorFn(func(_ context.Context, req *http.Request) error {
+			for _, id := range ids {
+				if id == "" || id == "." || id == ".." {
+					return &ConfigurationError{Field: "id", Message: fmt.Sprintf("%q cannot be used in a URL path", id)}
+				}
+			}
 			req.Header.Set("X-Realm-ID", a.realmID)
 			req.Header.Set("Authorization", "Bearer "+a.accessToken)
 			return nil
@@ -93,7 +102,7 @@ func (a *AdminClient) CreateUser(ctx context.Context, req CreateUserRequest) (*U
 
 // GetUser retrieves a user by ID via the admin API.
 func (a *AdminClient) GetUser(ctx context.Context, userID string) (*User, error) {
-	resp, err := a.api().IdentityAdminServiceGetUser(ctx, userID)
+	resp, err := a.api(userID).IdentityAdminServiceGetUser(ctx, userID)
 	return decodeMapped(resp, err, userFrom)
 }
 
@@ -108,13 +117,13 @@ func (a *AdminClient) UpdateUser(ctx context.Context, userID string, req UpdateU
 		}
 		body.Status = &status
 	}
-	resp, err := a.api().IdentityAdminServiceUpdateUser(ctx, userID, body)
+	resp, err := a.api(userID).IdentityAdminServiceUpdateUser(ctx, userID, body)
 	return decodeMapped(resp, err, userFrom)
 }
 
 // DeleteUser deletes a user via the admin API.
 func (a *AdminClient) DeleteUser(ctx context.Context, userID string) error {
-	resp, err := a.api().IdentityAdminServiceDeleteUser(ctx, userID)
+	resp, err := a.api(userID).IdentityAdminServiceDeleteUser(ctx, userID)
 	return decodeResponse(resp, err, nil)
 }
 
@@ -133,7 +142,7 @@ const (
 // no password, the reset email for a user with one. It returns the kind the
 // server sent, PasswordEmailSetup or PasswordEmailReset.
 func (a *AdminClient) SendPasswordEmail(ctx context.Context, userID string) (string, error) {
-	resp, err := a.api().IdentityAdminServiceSendPasswordEmail(ctx, userID)
+	resp, err := a.api(userID).IdentityAdminServiceSendPasswordEmail(ctx, userID)
 	kind, err := decodeMapped(resp, err, func(r admin.V1SendPasswordEmailResponse) string {
 		return string(deref(r.Kind))
 	})
@@ -170,7 +179,7 @@ func (a *AdminClient) ListRealms(ctx context.Context, opts ListOptions) (*PageRe
 // GetRealm retrieves a realm by ID via the admin API.
 func (a *AdminClient) GetRealm(ctx context.Context, realmID string) (*Realm, error) {
 	var result Realm
-	resp, err := a.api().IdentityAdminServiceGetRealm(ctx, realmID)
+	resp, err := a.api(realmID).IdentityAdminServiceGetRealm(ctx, realmID)
 	if err := decodeResponse(resp, err, &result); err != nil {
 		return nil, err
 	}
@@ -184,7 +193,7 @@ func (a *AdminClient) GetRealm(ctx context.Context, realmID string) (*Realm, err
 
 // DeleteRealm deletes a realm via the admin API.
 func (a *AdminClient) DeleteRealm(ctx context.Context, realmID string) error {
-	resp, err := a.api().IdentityAdminServiceDeleteRealm(ctx, realmID)
+	resp, err := a.api(realmID).IdentityAdminServiceDeleteRealm(ctx, realmID)
 	return decodeResponse(resp, err, nil)
 }
 
@@ -202,13 +211,13 @@ func (a *AdminClient) CreateClient(ctx context.Context, req CreateClientRequest)
 
 // GetClient retrieves an OAuth client by ID via the admin API.
 func (a *AdminClient) GetClient(ctx context.Context, clientID string) (*OAuthClient, error) {
-	resp, err := a.api().ApplicationAdminServiceGetApplication(ctx, clientID)
+	resp, err := a.api(clientID).ApplicationAdminServiceGetApplication(ctx, clientID)
 	return decodeMapped(resp, err, clientFrom)
 }
 
 // UpdateClient updates an OAuth client via the admin API.
 func (a *AdminClient) UpdateClient(ctx context.Context, clientID string, req UpdateClientRequest) (*OAuthClient, error) {
-	resp, err := a.api().ApplicationAdminServiceUpdateApplication(ctx, clientID, admin.V1UpdateClientRequest{
+	resp, err := a.api(clientID).ApplicationAdminServiceUpdateApplication(ctx, clientID, admin.V1UpdateClientRequest{
 		ClientName:   req.ClientName,
 		RedirectUris: optSlice(req.RedirectURIs),
 	})
@@ -220,13 +229,13 @@ func (a *AdminClient) UpdateClient(ctx context.Context, clientID string, req Upd
 // carries the new secret in ClientSecret, once; the old secret stops working
 // immediately.
 func (a *AdminClient) RegenerateClientSecret(ctx context.Context, clientID string) (*OAuthClient, error) {
-	resp, err := a.api().ApplicationAdminServiceRegenerateApplicationSecret(ctx, clientID)
+	resp, err := a.api(clientID).ApplicationAdminServiceRegenerateApplicationSecret(ctx, clientID)
 	return decodeMapped(resp, err, clientFrom)
 }
 
 // DeleteClient deletes an OAuth client via the admin API.
 func (a *AdminClient) DeleteClient(ctx context.Context, clientID string) error {
-	resp, err := a.api().ApplicationAdminServiceDeleteApplication(ctx, clientID)
+	resp, err := a.api(clientID).ApplicationAdminServiceDeleteApplication(ctx, clientID)
 	return decodeResponse(resp, err, nil)
 }
 
@@ -259,7 +268,7 @@ func (a *AdminClient) CreateRole(ctx context.Context, req CreateRoleRequest) (*R
 
 // GetRole retrieves a role by ID via the admin API.
 func (a *AdminClient) GetRole(ctx context.Context, roleID string) (*Role, error) {
-	resp, err := a.api().AdminGetRole(ctx, roleID)
+	resp, err := a.api(roleID).AdminGetRole(ctx, roleID)
 	return decodeMapped(resp, err, roleFrom)
 }
 
@@ -269,7 +278,7 @@ func (a *AdminClient) UpdateRole(ctx context.Context, roleID string, req UpdateR
 	if err != nil {
 		return nil, err
 	}
-	resp, err := a.api().AdminUpdateRole(ctx, roleID, admin.AdminUpdateRoleRequest{
+	resp, err := a.api(roleID).AdminUpdateRole(ctx, roleID, admin.AdminUpdateRoleRequest{
 		Name:        req.Name,
 		Description: req.Description,
 		Permissions: optSlice(req.Permissions),
@@ -280,7 +289,7 @@ func (a *AdminClient) UpdateRole(ctx context.Context, roleID string, req UpdateR
 
 // DeleteRole deletes a role via the admin API.
 func (a *AdminClient) DeleteRole(ctx context.Context, roleID string) error {
-	resp, err := a.api().AdminDeleteRole(ctx, roleID, nil)
+	resp, err := a.api(roleID).AdminDeleteRole(ctx, roleID, nil)
 	return decodeResponse(resp, err, nil)
 }
 
@@ -307,13 +316,13 @@ func (a *AdminClient) CreateGroup(ctx context.Context, req CreateGroupRequest) (
 
 // GetGroup retrieves a group by ID via the admin API.
 func (a *AdminClient) GetGroup(ctx context.Context, groupID string) (*Group, error) {
-	resp, err := a.api().AdminGetGroup(ctx, groupID)
+	resp, err := a.api(groupID).AdminGetGroup(ctx, groupID)
 	return decodeMapped(resp, err, groupFrom)
 }
 
 // UpdateGroup updates a group via the admin API.
 func (a *AdminClient) UpdateGroup(ctx context.Context, groupID string, req UpdateGroupRequest) (*Group, error) {
-	resp, err := a.api().AdminUpdateGroup(ctx, groupID, admin.AdminUpdateGroupRequest{
+	resp, err := a.api(groupID).AdminUpdateGroup(ctx, groupID, admin.AdminUpdateGroupRequest{
 		Name:        req.Name,
 		Slug:        req.Slug,
 		Description: req.Description,
@@ -323,7 +332,7 @@ func (a *AdminClient) UpdateGroup(ctx context.Context, groupID string, req Updat
 
 // DeleteGroup deletes a group via the admin API.
 func (a *AdminClient) DeleteGroup(ctx context.Context, groupID string) error {
-	resp, err := a.api().AdminDeleteGroup(ctx, groupID)
+	resp, err := a.api(groupID).AdminDeleteGroup(ctx, groupID)
 	return decodeResponse(resp, err, nil)
 }
 
@@ -364,7 +373,7 @@ func (a *AdminClient) CreateOrganization(ctx context.Context, req CreateOrganiza
 // GetOrganization retrieves an organization by ID.
 func (a *AdminClient) GetOrganization(ctx context.Context, orgID string) (*Organization, error) {
 	var result Organization
-	resp, err := a.api().AdminGetOrganization(ctx, orgID)
+	resp, err := a.api(orgID).AdminGetOrganization(ctx, orgID)
 	if err := decodeResponse(resp, err, &result); err != nil {
 		return nil, err
 	}
@@ -374,7 +383,7 @@ func (a *AdminClient) GetOrganization(ctx context.Context, orgID string) (*Organ
 // UpdateOrganization changes the fields set in req; the slug is immutable.
 func (a *AdminClient) UpdateOrganization(ctx context.Context, orgID string, req UpdateOrganizationRequest) (*Organization, error) {
 	var result Organization
-	resp, err := a.api().AdminUpdateOrganization(ctx, orgID, req)
+	resp, err := a.api(orgID).AdminUpdateOrganization(ctx, orgID, req)
 	if err := decodeResponse(resp, err, &result); err != nil {
 		return nil, err
 	}
@@ -384,7 +393,7 @@ func (a *AdminClient) UpdateOrganization(ctx context.Context, orgID string, req 
 // DeleteOrganization deletes an organization. The server refuses it when a
 // member holds admin authority the caller lacks.
 func (a *AdminClient) DeleteOrganization(ctx context.Context, orgID string) error {
-	resp, err := a.api().AdminDeleteOrganization(ctx, orgID)
+	resp, err := a.api(orgID).AdminDeleteOrganization(ctx, orgID)
 	return decodeResponse(resp, err, nil)
 }
 
@@ -392,7 +401,7 @@ func (a *AdminClient) DeleteOrganization(ctx context.Context, orgID string) erro
 // organization, by role name.
 func (a *AdminClient) ListMemberRoles(ctx context.Context, orgID, userID string) ([]string, error) {
 	var result admin.AdminRoleNameList
-	resp, err := a.api().AdminListAdditionalRoles(ctx, orgID, userID)
+	resp, err := a.api(orgID, userID).AdminListAdditionalRoles(ctx, orgID, userID)
 	if err := decodeResponse(resp, err, &result); err != nil {
 		return nil, err
 	}
@@ -402,13 +411,13 @@ func (a *AdminClient) ListMemberRoles(ctx context.Context, orgID, userID string)
 // AddMemberRole gives an organization member an extra org role. The user
 // must already be a member (409 otherwise).
 func (a *AdminClient) AddMemberRole(ctx context.Context, orgID, userID, roleName string) error {
-	resp, err := a.api().AdminAddAdditionalRole(ctx, orgID, userID,
+	resp, err := a.api(orgID, userID).AdminAddAdditionalRole(ctx, orgID, userID,
 		admin.AdminAddAdditionalRoleRequest{RoleName: roleName})
 	return decodeResponse(resp, err, nil)
 }
 
 // RemoveMemberRole removes an extra org role from an organization member.
 func (a *AdminClient) RemoveMemberRole(ctx context.Context, orgID, userID, roleName string) error {
-	resp, err := a.api().AdminRemoveAdditionalRole(ctx, orgID, userID, roleName)
+	resp, err := a.api(orgID, userID, roleName).AdminRemoveAdditionalRole(ctx, orgID, userID, roleName)
 	return decodeResponse(resp, err, nil)
 }

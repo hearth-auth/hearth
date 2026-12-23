@@ -3,7 +3,7 @@ use hearth_test_support::common;
 use hearth::audit::{AuditAction, AuditEngine, AuditRetentionConfig, CreateAuditEvent};
 use hearth::core::{Clock, SystemClock};
 use hearth::core::{RealmId, Timestamp};
-use hearth::identity::audit_prune::{prune_realm_audit, realm_retention};
+use hearth::identity::audit_prune::{prune_all_realms, prune_realm_audit, realm_retention};
 use hearth::identity::{CreateRealmRequest, Realm, RealmConfig, RealmQuotaConfig};
 use hearth::storage::{ScanEntry, StorageEngine, StorageError};
 
@@ -225,4 +225,43 @@ async fn a24_the_disk_sample_streams_the_realm() {
         .usage_bytes
         .expect("the sample must measure the realm without a whole-realm value scan");
     assert!(usage > 0, "a realm with 5 events uses some bytes");
+}
+
+#[tokio::test]
+async fn a_realm_whose_prune_fails_does_not_stop_the_prune_of_the_others() {
+    let h = common::TestHarness::in_process().await.expect("setup");
+    let old_only = RealmConfig {
+        audit_retention_days: Some(1),
+        ..RealmConfig::default()
+    };
+    let realms: Vec<Realm> = (0..3)
+        .map(|i| {
+            let request = CreateRealmRequest {
+                name: format!("prune-{i}-{}", uuid::Uuid::new_v4()),
+                config: Some(old_only.clone()),
+            };
+            let realm = h.identity().create_realm(&request).expect("realm");
+            fill_to(h.audit(), realm.id(), 5);
+            realm
+        })
+        .collect();
+    let in_two_days = SystemClock.now().add_micros(2 * 86_400 * 1_000_000);
+
+    for broken in &realms {
+        for realm in &realms {
+            fill_to(h.audit(), realm.id(), 5);
+        }
+        h.storage()
+            .put(broken.id(), b"audit:evt:?", b"")
+            .expect("an unreadable row");
+        prune_all_realms(h.audit(), h.identity(), h.storage(), in_two_days);
+        for realm in &realms {
+            let left = h.audit().count_events(realm.id()).expect("count");
+            let expected = if realm.id() == broken.id() { 6 } else { 0 };
+            assert_eq!(left, expected, "{}", realm.name());
+        }
+        h.storage()
+            .delete(broken.id(), b"audit:evt:?")
+            .expect("repair");
+    }
 }

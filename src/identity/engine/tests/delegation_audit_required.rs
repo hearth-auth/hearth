@@ -52,10 +52,9 @@ impl AuditEngine for FailsDelegationAudit {
     fn import_event_stream(
         &self,
         realm_id: &RealmId,
-        plan: &crate::audit::AuditImportPlan,
         events: &mut dyn Iterator<Item = crate::audit::AuditEvent>,
     ) -> Result<crate::audit::AuditImportOutcome, AuditError> {
-        self.inner.import_event_stream(realm_id, plan, events)
+        self.inner.import_event_stream(realm_id, events)
     }
 
     fn query(

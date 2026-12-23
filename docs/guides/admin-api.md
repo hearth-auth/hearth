@@ -243,7 +243,7 @@ The link opens the realm's reset page, `/ui/realms/{realm}/reset-password`, unde
 | `502` | The email transport refused the message |
 | `503` | No email transport is configured |
 
-SDKs: `sendPasswordEmail` (TypeScript, PHP), `SendPasswordEmail` (Go), `send_password_email` (Python). The console's **Send reset email** and bulk **Send invite** actions send the same emails.
+SDKs: `sendPasswordEmail` (TypeScript), `SendPasswordEmail` (Go), `send_password_email` (Python). The console's **Send reset email** and bulk **Send invite** actions send the same emails.
 
 ---
 
@@ -625,7 +625,8 @@ Returns a single client by UUID.
 
 `PATCH /admin/applications/{id}`
 
-Updates a client. All fields are optional; omitted fields are unchanged.
+Updates a client. All fields are optional; omitted fields are unchanged. An application that is
+declared in `hearth.yaml` answers `409` and does not change: edit the file instead.
 `PUT` on this path returns **405 Method Not Allowed** (audit 2026-08-28 §4.12#19).
 
 | Field | Description |
@@ -637,7 +638,7 @@ Updates a client. All fields are optional; omitted fields are unchanged.
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |
 | `post_logout_redirect_uris` | Replacement post-logout redirect list |
 | `require_consent` | Whether to show the OAuth consent screen |
-| `access_token_authorization` | `"EMBEDDED"`, `"INTROSPECTION"`, or `"DECISION"` (lower case works too). Any other value is refused with `422`. Refused with `409` for an application declared in `hearth.yaml` when the value differs from its current mode: set it in `hearth.yaml` instead. |
+| `access_token_authorization` | `"EMBEDDED"`, `"INTROSPECTION"`, or `"DECISION"` (lower case works too). Any other value is refused with `422`. |
 | `trust_level` | `"first_party"` or `"third_party"`, or the proto names `"CLIENT_TRUST_LEVEL_FIRST_PARTY"` and `"CLIENT_TRUST_LEVEL_THIRD_PARTY"`. Any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
 
 ```bash

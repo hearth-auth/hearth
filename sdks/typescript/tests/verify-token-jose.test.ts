@@ -61,7 +61,7 @@ function mockFetch(): void {
 
 function sign(claims: Record<string, unknown> = {}, kid = KID): Promise<string> {
   return new SignJWT({ sub: "user123", aud: "hearth", ...claims })
-    .setProtectedHeader({ alg: "EdDSA", kid })
+    .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid })
     .setIssuedAt()
     .setIssuer(ISSUER)
     .setExpirationTime("1h")
@@ -114,7 +114,7 @@ describe("verifyToken() through jose — capability scenarios", () => {
 
   it("refuses a token with no exp claim", async () => {
     const token = await new SignJWT({ sub: "user123", aud: "hearth" })
-      .setProtectedHeader({ alg: "EdDSA", kid: KID })
+      .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
       .setIssuedAt()
       .setIssuer(ISSUER)
       .sign(privateKey);
@@ -122,6 +122,35 @@ describe("verifyToken() through jose — capability scenarios", () => {
     await expect(new HearthClient({ issuerUrl: ISSUER }).verifyToken(token)).rejects.toBeInstanceOf(
       TokenInvalidError,
     );
+  });
+
+  it.each([
+    ["at+jwt", true],
+    ["application/at+jwt", true],
+    ["AT+JWT", true],
+    ["rt+jwt", false],
+    ["JWT", false],
+    ["aat+jwt", false],
+    ["", false],
+    [undefined, false],
+    [["at+jwt"], false],
+  ])("a token with the header typ %j is accepted: %s", async (typ, accepted) => {
+    const token = await new SignJWT({ sub: "user123", aud: "hearth" })
+      .setProtectedHeader({ alg: "EdDSA", kid: KID, typ: typ as string })
+      .setIssuedAt()
+      .setIssuer(ISSUER)
+      .setExpirationTime("1h")
+      .sign(privateKey);
+    mockFetch();
+    const result = new HearthClient({ issuerUrl: ISSUER }).verifyToken(token);
+    if (accepted) {
+      expect((await result).subject()).toBe("user123");
+    } else {
+      const err = await result.catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(TokenInvalidError);
+      expect((err as Error).message).toContain(`typ is ${JSON.stringify(typ)}, not "at+jwt"`);
+      expect((err as Error).message).toContain("before v5.0.0");
+    }
   });
 });
 
@@ -138,7 +167,7 @@ describe("jose error → SDK error taxonomy", () => {
 
   it("reports the configured issuer as expected when only the client config pins it", async () => {
     const token = await new SignJWT({ sub: "user123", aud: "hearth" })
-      .setProtectedHeader({ alg: "EdDSA", kid: KID })
+      .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
       .setIssuedAt()
       .setIssuer("https://wrong.issuer.com")
       .setExpirationTime("1h")
@@ -166,7 +195,7 @@ describe("jose error → SDK error taxonomy", () => {
 function signExpired(secondsAgo: number): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({ sub: "user123", aud: "hearth" })
-    .setProtectedHeader({ alg: "EdDSA", kid: KID })
+    .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
     .setIssuedAt(now - 3600)
     .setIssuer(ISSUER)
     .setExpirationTime(now - secondsAgo)
@@ -226,7 +255,7 @@ describe("audience check (on by default, RFC 9068 §4)", () => {
 
   it("rejects a token with no aud claim under the default audience", async () => {
     const token = await new SignJWT({ sub: "user123" })
-      .setProtectedHeader({ alg: "EdDSA", kid: KID })
+      .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
       .setIssuedAt()
       .setIssuer(ISSUER)
       .setExpirationTime("1h")
@@ -275,7 +304,7 @@ describe("iat in the future", () => {
   it("throws TokenNotYetValidError for a token whose iat is 60 s in the future", async () => {
     const now = Math.floor(Date.now() / 1000);
     const token = await new SignJWT({ sub: "user123", aud: "hearth" })
-      .setProtectedHeader({ alg: "EdDSA", kid: KID })
+      .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
       .setIssuedAt(now + 60)
       .setIssuer(ISSUER)
       .setExpirationTime(now + 3600)
@@ -291,7 +320,7 @@ describe("iat in the future", () => {
   it("accepts an iat within the clock skew", async () => {
     const now = Math.floor(Date.now() / 1000);
     const token = await new SignJWT({ sub: "user123", aud: "hearth" })
-      .setProtectedHeader({ alg: "EdDSA", kid: KID })
+      .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
       .setIssuedAt(now + 3)
       .setIssuer(ISSUER)
       .setExpirationTime(now + 3600)
@@ -305,7 +334,7 @@ describe("iat in the future", () => {
 it("refuses a token whose header names no kid, also when the JWKS holds one key", async () => {
   mockFetch();
   const token = await new SignJWT({ sub: "user123", aud: "hearth" })
-    .setProtectedHeader({ alg: "EdDSA" })
+    .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt" })
     .setIssuedAt()
     .setIssuer(ISSUER)
     .setExpirationTime("1h")

@@ -18,13 +18,6 @@ When several nodes apply `hearth.yaml` at the same moment, a node that finds a d
 - **WHEN** two nodes start at the same moment with a realm that does not exist yet
 - **THEN** both apply the whole file and every declared object exists once
 
-### Requirement: An inactive realm does not stop the configuration
-When a declared realm is suspended, the start SHALL apply its settings, permissions, roles, scopes and groups, leave out the rest of its declaration, name the realm in a warning, and continue with the other realms.
-
-#### Scenario: One of several realms is suspended
-- **WHEN** a node starts with a file that declares a suspended realm and other realms
-- **THEN** the other realms are applied in full, the suspended realm stays suspended, and a warning names it
-
 ### Requirement: A realm name has one owner
 Creating, importing or renaming a realm SHALL be refused as a duplicate when another realm has the name, also when both requests arrive at the same moment on different nodes. Deleting a realm SHALL free its name only if the name belongs to that realm.
 
