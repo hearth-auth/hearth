@@ -1,4 +1,5 @@
 use crate::core::{Timestamp, WebhookDeliveryId, WebhookId};
+pub(crate) use crate::storage::prefix_scan_end as prefix_end;
 
 const SUB_PREFIX: &str = "wh:sub:";
 const DLV_PREFIX: &str = "wh:dlv:";
@@ -35,14 +36,6 @@ pub(crate) fn dlv_scan_prefix_for_webhook(webhook_id: &WebhookId) -> Vec<u8> {
 
 pub(crate) fn dlv_scan_prefix() -> Vec<u8> {
     DLV_PREFIX.as_bytes().to_vec()
-}
-
-pub(crate) fn prefix_end(prefix: &[u8]) -> Vec<u8> {
-    let mut end = prefix.to_vec();
-    if let Some(last) = end.last_mut() {
-        *last = last.saturating_add(1);
-    }
-    end
 }
 
 #[cfg(test)]

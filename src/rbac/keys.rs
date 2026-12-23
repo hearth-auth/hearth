@@ -1,4 +1,5 @@
 use crate::core::{OrganizationId, RealmId, UserId};
+pub(crate) use crate::storage::prefix_scan_end as prefix_end;
 
 use super::types::{AssignmentId, GroupId, GroupMember, RoleId, Scope};
 
@@ -259,14 +260,6 @@ pub(crate) fn org_extra_role_scan_prefix(
         user_id.as_uuid()
     )
     .into_bytes()
-}
-
-pub(crate) fn prefix_end(prefix: &[u8]) -> Vec<u8> {
-    let mut end = prefix.to_vec();
-    if let Some(last) = end.last_mut() {
-        *last = last.saturating_add(1);
-    }
-    end
 }
 
 #[cfg(test)]

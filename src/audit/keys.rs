@@ -1,4 +1,5 @@
 use crate::core::{AuditEventId, Timestamp};
+pub(crate) use crate::storage::prefix_scan_end as prefix_end;
 
 const EVENT_PREFIX: &str = "audit:evt:";
 
@@ -101,14 +102,6 @@ pub(crate) fn chain_anchor_key(realm_id: &crate::core::RealmId) -> Vec<u8> {
 
 pub(crate) fn chain_head_key() -> Vec<u8> {
     AUDIT_CHAIN_HEAD_KEY.as_bytes().to_vec()
-}
-
-pub(crate) fn prefix_end(prefix: &[u8]) -> Vec<u8> {
-    let mut end = prefix.to_vec();
-    if let Some(last) = end.last_mut() {
-        *last = last.saturating_add(1);
-    }
-    end
 }
 
 #[cfg(test)]
