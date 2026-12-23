@@ -692,7 +692,12 @@ async fn forgot_password_send_is_off_the_request_path() {
 struct CountedLookups(AtomicUsize);
 
 impl HibpTransport for CountedLookups {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, HibpError> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(String::new())
     }

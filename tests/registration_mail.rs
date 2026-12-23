@@ -27,7 +27,12 @@ const PAGE: &str = "/ui/realms/acme/verify-email";
 struct NoLookups;
 
 impl HibpTransport for NoLookups {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, HibpError> {
         Ok(String::new())
     }
 }
