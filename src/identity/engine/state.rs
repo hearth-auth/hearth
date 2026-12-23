@@ -196,16 +196,11 @@ impl EmbeddedIdentityEngine {
             self.mfa_dek_cache.lock_unpoisoned().remove(realm_id);
         } else if key == keys::dpop_nonce_secret_key() {
             self.dpop_nonce_cache.lock_unpoisoned().remove(realm_id);
-        } else if keys::is_system_realm(realm_id)
-            && key.starts_with(&keys::realm_saml_key_scan_prefix())
-        {
-            self.realm_saml_keys.lock_unpoisoned().clear();
         }
     }
 
     fn forget_all_secrets(&self) {
         self.mfa_dek_cache.lock_unpoisoned().clear();
         self.dpop_nonce_cache.lock_unpoisoned().clear();
-        self.realm_saml_keys.lock_unpoisoned().clear();
     }
 }
