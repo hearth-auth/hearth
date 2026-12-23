@@ -141,7 +141,7 @@ DEMO_PID=$!
 
 echo -n "  waiting for stack to be ready"
 ready=""
-for _ in $(seq 1 600); do          # up to ~120s (release build + boot)
+for _ in $(seq 1 1500); do         # up to ~300s (first Go build, package installs, boot)
   if ! kill -0 "$DEMO_PID" 2>/dev/null; then
     echo; echo "✗ demo stack exited early — see $DEMO_LOG" >&2
     tail -20 "$DEMO_LOG" >&2 || true
