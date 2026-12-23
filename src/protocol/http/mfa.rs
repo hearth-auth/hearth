@@ -359,8 +359,24 @@ async fn webauthn_register_complete(
     }
 }
 
+async fn refuse_denied_network(
+    state: &AppState,
+    realm_id: &crate::core::RealmId,
+    headers: &HeaderMap,
+    peer: std::net::SocketAddr,
+) -> Result<(), Response> {
+    let address =
+        crate::protocol::client_info::readable_client_ip(headers, peer, &state.trusted_proxies);
+    state
+        .identity
+        .check_realm_network_policy(realm_id, address.as_deref())
+        .await
+        .map_err(|e| identity_error_to_response(&e).into_response())
+}
+
 async fn webauthn_auth_begin(
     State(state): State<Arc<AppState>>,
+    PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
     Json(body): Json<WbaBeginReq>,
 ) -> impl IntoResponse {
@@ -368,6 +384,9 @@ async fn webauthn_auth_begin(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
+    if let Err(refusal) = refuse_denied_network(&state, &realm_id, &headers, peer_addr).await {
+        return refusal;
+    }
     let user_id: Option<UserId> = match body.user_id.as_deref().map(uuid::Uuid::parse_str) {
         Some(Ok(u)) => Some(UserId::new(u)),
         Some(Err(_)) => {
@@ -441,6 +460,9 @@ async fn webauthn_auth_complete(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
+    if let Err(refusal) = refuse_denied_network(&state, &realm_id, &headers, peer_addr).await {
+        return refusal;
+    }
     let guard_ip = crate::protocol::client_info::extract_client_ip(
         &headers,
         peer_addr,
@@ -740,6 +762,9 @@ async fn magic_link_request(
         Ok(id) => id,
         Err(e) => return e,
     };
+    if let Err(refusal) = refuse_denied_network(&state, &realm_id, &headers, peer_addr).await {
+        return refusal;
+    }
 
     let client_ip = crate::protocol::client_info::extract_client_ip(
         &headers,

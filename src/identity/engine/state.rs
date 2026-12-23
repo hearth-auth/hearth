@@ -25,6 +25,7 @@ pub struct EmbeddedIdentityEngine {
     pub(super) dummy_hashes: Mutex<std::collections::HashMap<RealmId, String>>,
     pub(super) orphan_audit: orphan_audit::OrphanAuditLimiter,
     pub(super) failed_sign_ins: failed_sign_ins::FailedSignInBudget,
+    pub(super) network_refusals: failed_sign_ins::FailedSignInBudget,
     pub(super) scim_page_memo: scim_paging::PositionMemo,
     pub(super) signing_key: Arc<SigningKey>,
     pub(super) realm_signing_keys: Arc<ShardedEpochMap<RealmId, Arc<SigningKey>>>,
