@@ -23,17 +23,17 @@ pub enum CanonicalUserField {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "source", rename_all = "snake_case")]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClaimSource {
-    RolesFromAssignments,
-    GroupsFromMemberships,
-    EffectivePermissions,
-    OrgContext,
+    RolesFromAssignments {},
+    GroupsFromMemberships {},
+    EffectivePermissions {},
+    OrgContext {},
     CanonicalUserField { field: CanonicalUserField },
     UserAttribute { attribute: String },
     RoleSubset { prefix: String },
     Constant { value: ClaimValue },
-    Omit,
+    Omit {},
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -75,7 +75,7 @@ mod tests {
         let mapping: ClaimMapping =
             serde_json::from_str(r#"{"claim":"tier","source":{"source":"omit"}}"#)
                 .expect("minimal mapping parses");
-        assert_eq!(mapping.source, ClaimSource::Omit);
+        assert_eq!(mapping.source, ClaimSource::Omit {});
         assert!(mapping.include_in_access_token);
         assert!(mapping.include_in_id_token);
         assert!(!mapping.include_in_userinfo);

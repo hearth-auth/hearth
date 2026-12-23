@@ -65,14 +65,16 @@ impl ClaimMapping {
 
     pub fn evaluate(&self, ctx: &ClaimEvaluationContext<'_>) -> Option<ClaimValue> {
         match &self.source {
-            ClaimSource::RolesFromAssignments => Some(ClaimValue::texts(ctx.roles.iter().cloned())),
-            ClaimSource::GroupsFromMemberships => {
+            ClaimSource::RolesFromAssignments {} => {
+                Some(ClaimValue::texts(ctx.roles.iter().cloned()))
+            }
+            ClaimSource::GroupsFromMemberships {} => {
                 Some(ClaimValue::texts(ctx.groups.iter().cloned()))
             }
-            ClaimSource::EffectivePermissions => {
+            ClaimSource::EffectivePermissions {} => {
                 Some(ClaimValue::texts(ctx.permissions.iter().cloned()))
             }
-            ClaimSource::OrgContext => ctx.oid.map(ClaimValue::text),
+            ClaimSource::OrgContext {} => ctx.oid.map(ClaimValue::text),
             ClaimSource::CanonicalUserField { field } => canonical_field_value(ctx.user, field),
             ClaimSource::UserAttribute { attribute } => ctx
                 .user
@@ -87,7 +89,7 @@ impl ClaimMapping {
                     .cloned(),
             )),
             ClaimSource::Constant { value } => Some(value.clone()),
-            ClaimSource::Omit => None,
+            ClaimSource::Omit {} => None,
         }
     }
 }
@@ -120,9 +122,9 @@ fn canonical_field_value(user: &User, field: &CanonicalUserField) -> Option<Clai
 
 pub fn default_claim_profile() -> Vec<ClaimMapping> {
     vec![
-        first_party_claim("roles", ClaimSource::RolesFromAssignments, true),
-        first_party_claim("groups", ClaimSource::GroupsFromMemberships, true),
-        first_party_claim("permissions", ClaimSource::EffectivePermissions, false),
+        first_party_claim("roles", ClaimSource::RolesFromAssignments {}, true),
+        first_party_claim("groups", ClaimSource::GroupsFromMemberships {}, true),
+        first_party_claim("permissions", ClaimSource::EffectivePermissions {}, false),
         oidc_user_claim("email", CanonicalUserField::Email, "email"),
         oidc_user_claim("name", CanonicalUserField::DisplayName, "profile"),
         oidc_user_claim("given_name", CanonicalUserField::FirstName, "profile"),

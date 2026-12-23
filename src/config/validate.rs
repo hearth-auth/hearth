@@ -254,6 +254,7 @@ impl Config {
         validate_realm_federation_keys_all(self.realms.as_ref(), &mut issues);
         validate_realm_protected_resources_all(self.realms.as_ref(), self.dev_mode, &mut issues);
         validate_realm_introspection_clients_all(self.realms.as_ref(), &mut issues);
+        validate_realms_convert_all(self, &mut issues);
 
         if !self.dev_mode
             && self.email.transport == EmailTransport::Log
@@ -820,6 +821,18 @@ fn validate_realm_protected_resources_all(
                     ),
                 });
             }
+        }
+    }
+}
+
+fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue>) {
+    for (name, realm) in config.realms.iter().flatten() {
+        let converted = realm.to_realm_config(name, &config.auth, config.email.branding.as_ref());
+        for error in converted.err().into_iter().flatten() {
+            issues.push(ValidationIssue {
+                field: format!("realms.{name}"),
+                reason: error.to_string(),
+            });
         }
     }
 }
