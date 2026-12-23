@@ -74,6 +74,7 @@ fn make_subject_token_with_perms(
             user.id(),
             session.id(),
             &TokenIssuanceContext {
+                amr: Vec::new(),
                 client_id: None,
                 granted_scopes,
                 oid: None,

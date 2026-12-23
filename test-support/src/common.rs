@@ -91,16 +91,24 @@ impl TestHarness {
     pub async fn in_process_with_storage(
         configure: impl FnOnce(&mut StorageConfig),
     ) -> Result<Self, TestHarnessError> {
-        Self::in_process_with(configure, Arc::new(SystemClock)).await
+        Self::in_process_with(configure, |_| {}, Arc::new(SystemClock)).await
     }
 
     pub async fn in_process_with_clock(clock: Arc<dyn Clock>) -> Result<Self, TestHarnessError> {
-        Self::in_process_with(|_| {}, clock).await
+        Self::in_process_with(|_| {}, |_| {}, clock).await
+    }
+
+    pub async fn in_process_with_identity(
+        configure: impl FnOnce(&mut IdentityConfig),
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, TestHarnessError> {
+        Self::in_process_with(|_| {}, configure, clock).await
     }
 
     #[allow(clippy::unused_async)]
     async fn in_process_with(
         configure: impl FnOnce(&mut StorageConfig),
+        configure_identity: impl FnOnce(&mut IdentityConfig),
         clock: Arc<dyn Clock>,
     ) -> Result<Self, TestHarnessError> {
         let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
@@ -112,10 +120,11 @@ impl TestHarness {
             Arc::clone(&engine) as Arc<dyn StorageEngine>,
             Arc::clone(&clock),
         ));
-        let identity_config = IdentityConfig {
+        let mut identity_config = IdentityConfig {
             credential: CredentialConfig::fast_for_testing(),
             ..IdentityConfig::default()
         };
+        configure_identity(&mut identity_config);
         let audit_engine = Arc::new(EmbeddedAuditEngine::new(
             Arc::clone(&engine) as Arc<dyn StorageEngine>,
             Arc::clone(&clock),

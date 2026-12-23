@@ -193,7 +193,7 @@ async fn a_push_is_refused_when_its_request_object_lacks_what_it_needs() {
     for missing in [
         json!({"redirect_uri": null}),
         json!({"response_type": null}),
-        json!({"state": null}),
+        json!({"state": null, "code_challenge": null}),
         json!({"code_challenge": null}),
         json!({"code_challenge_method": null}),
         json!({"code_challenge_method": "plain"}),

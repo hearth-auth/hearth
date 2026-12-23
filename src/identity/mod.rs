@@ -7,6 +7,7 @@ pub mod backchannel_logout;
 pub mod claims_config;
 pub(crate) mod cleanup;
 pub mod client_auth;
+pub mod client_metadata;
 pub(crate) mod credentials;
 pub mod dpop;
 pub mod email;

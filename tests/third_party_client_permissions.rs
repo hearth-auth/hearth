@@ -145,6 +145,7 @@ fn code_grant(
         .authorize(
             realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.clone(),
                 redirect_uri: REDIRECT_URI.into(),

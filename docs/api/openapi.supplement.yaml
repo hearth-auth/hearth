@@ -57,6 +57,30 @@ x-hearth-schema-patches:
     properties:
       token_endpoint_auth_method:
         enum: [client_secret_basic, client_secret_post, private_key_jwt, none]
+  v1AuthorizationRequest:
+    set:
+      dpop_jkt:
+        type: string
+        description: >-
+          SHA-256 thumbprint of the DPoP key that must redeem the code
+          (RFC 9449 §10)
+  v1IntrospectionResponse:
+    set:
+      aud:
+        description: >-
+          The audience: a string, or a list of strings when the token names more
+          than one
+        oneOf:
+          - {type: string}
+          - {type: array, items: {type: string}}
+      cnf:
+        type: object
+        description: >-
+          Only for a DPoP-bound token: the key that the caller must prove
+          (RFC 9449 §6.2)
+        required: [jkt]
+        properties:
+          jkt: {type: string, description: SHA-256 thumbprint of the key}
 
 paths:
   # ── Health / liveness ────────────────────────────────────────────────────
@@ -119,6 +143,51 @@ paths:
       responses:
         "200":
           description: OpenID Connect discovery metadata (RFC 8414)
+
+  /.well-known/oauth-authorization-server/realms/{realm}:
+    get:
+      summary: Authorization server metadata of a realm (RFC 8414)
+      operationId: realmAuthorizationServerMetadata
+      tags: [OIDC]
+      parameters:
+        - name: realm
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: JSON metadata document
+
+  /.well-known/openid-configuration/realms/{realm}:
+    get:
+      summary: OIDC discovery of a realm at its RFC 8414 address
+      operationId: realmOidcDiscoveryWellKnown
+      tags: [OIDC]
+      parameters:
+        - name: realm
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: JSON metadata document
+
+  /.well-known/oauth-protected-resource/realms/{realm}:
+    get:
+      summary: Protected resource metadata of a realm (RFC 9728)
+      operationId: realmProtectedResourceMetadata
+      tags: [OIDC]
+      parameters:
+        - name: realm
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: JSON metadata document
 
   /jwks:
     get:
@@ -298,6 +367,9 @@ paths:
         is then issued in that organization context, and its tokens carry
         `oid`. A user who is not an active member is refused at `/authorize`
         with `access_denied`.
+
+        `dpop_jkt`, or a `DPoP` proof header on this request, ties the code to
+        that key (RFC 9449 §10): only a proof from the key redeems it.
       operationId: pushedAuthorizationRequest
       tags: [OAuth]
       requestBody:
@@ -321,8 +393,8 @@ paths:
             authentication (carries `WWW-Authenticate: Basic`)
         "429":
           description: >-
-            The client's `security.rate_limiting.token_per_minute` budget
-            (keyed on the claimed `client_id`, else the client IP) is spent;
+            The `security.rate_limiting.token_per_minute` budget of the
+            source address, or of the confidential client, is spent;
             retry after `Retry-After` seconds
         "503":
           description: >-
@@ -343,6 +415,21 @@ paths:
       summary: End-session / logout endpoint (OIDC RP-Initiated Logout)
       operationId: endSessionPost
       tags: [OIDC]
+      requestBody:
+        required: false
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                id_token_hint:
+                  type: string
+                post_logout_redirect_uri:
+                  type: string
+                client_id:
+                  type: string
+                state:
+                  type: string
       responses:
         "302":
           description: Redirect to post-logout URI
@@ -1097,7 +1184,8 @@ paths:
       description: >-
         Accepted only on the lowest node ID of cluster.peers, while the node is
         not initialised. Any other node, an initialised node and a node with
-        cluster.join_existing answer 409.
+        cluster.join_existing answer 409. So does a node that holds data while
+        a peer is not confirmed to hold the same data.
       operationId: adminClusterBootstrap
       tags: [Cluster]
       responses:
@@ -1137,7 +1225,7 @@ paths:
         "400":
           description: Body is not valid JSON or contains an unknown field
         "409":
-          description: This node is not the leader
+          description: This node is not the leader, or it is already stepping down
         "422":
           description: target_node_id was supplied; targeted leadership transfer is not supported
         "503":
