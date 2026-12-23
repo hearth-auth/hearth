@@ -62,7 +62,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         row: &[u8],
-        also: &[Vec<u8>],
+        also: impl Fn(&[u8]) -> Result<Vec<Vec<u8>>, IdentityError>,
         missing: impl Fn() -> IdentityError,
     ) -> Result<(), IdentityError> {
         loop {
@@ -71,6 +71,8 @@ impl EmbeddedIdentityEngine {
                 .get(realm_id, row)
                 .map_err(Self::storage_err)?
                 .ok_or_else(&missing)?;
+            let mut deletes = also(&seen)?;
+            deletes.push(row.to_vec());
             let ways = self.sign_in_ways(realm_id, user_id)?;
             let mut conditions = vec![Precondition::unchanged(row.to_vec(), seen)];
             if ways.iter().any(|way| way.key == row) {
@@ -80,8 +82,6 @@ impl EmbeddedIdentityEngine {
                     .ok_or(IdentityError::LastSignInMethod)?;
                 conditions.push(Precondition::unchanged(other.key, other.value));
             }
-            let mut deletes = vec![row.to_vec()];
-            deletes.extend_from_slice(also);
             if self
                 .storage
                 .write_batch_if(realm_id, &conditions, &[], &deletes)

@@ -1,5 +1,8 @@
 use super::*;
 
+use crate::cluster::test_fs::eventually;
+use crate::cluster::ReplicatedWriteObserver;
+
 use crate::cluster::peer_identity::test_pki::TestCa;
 
 async fn clustered_node(dir: &std::path::Path, node_id: u64, peers: &[u64]) -> ClusterEngine {
@@ -269,6 +272,13 @@ async fn a_joining_node_never_initialises_a_cluster() {
         Some("no_leader"),
         "a voter that cannot reach a quorum is not a learner"
     );
+
+    designated.shutdown().await;
+    assert_eq!(
+        designated.not_ready_reason(),
+        Some("raft_stopped"),
+        "the last report of a stopped Raft core says nothing about the node now"
+    );
 }
 
 async fn accepted_heartbeat(
@@ -300,6 +310,7 @@ async fn accepted_heartbeat(
         payload: wire::encode(&heartbeat).expect("encode"),
         leader_quorum_ack_age_ms: Some(1),
         follower_stamp_echo: echo,
+        leader_stamp: None,
     };
     let answer = handler
         .serve_append_entries(&md, Some(&certs), request)
@@ -383,6 +394,7 @@ async fn a_pristine_node_adopts_a_cluster_id_only_from_an_append_entries_raft_ac
             payload: wire::encode(&req).unwrap(),
             leader_quorum_ack_age_ms: Some(1),
             follower_stamp_echo: None,
+            leader_stamp: None,
         }
     };
 
@@ -390,6 +402,7 @@ async fn a_pristine_node_adopts_a_cluster_id_only_from_an_append_entries_raft_ac
         payload: b"not an AppendEntries".to_vec(),
         leader_quorum_ack_age_ms: Some(1),
         follower_stamp_echo: None,
+        leader_stamp: None,
     };
     let undecodable = handler
         .serve_append_entries(&md, Some(&certs), garbage)
@@ -421,4 +434,55 @@ async fn a_pristine_node_adopts_a_cluster_id_only_from_an_append_entries_raft_ac
     assert!(accepted.is_success(), "{accepted:?}");
     assert_eq!(engine.cluster_id(), Some(A));
     assert_eq!(persisted_cluster_id(&engine), Some(A));
+}
+
+struct PanicsOnPut;
+
+impl ReplicatedWriteObserver for PanicsOnPut {
+    fn on_replicated_put(&self, _realm: &RealmId, _key: &[u8], _value: &[u8]) {
+        panic!("the observer panics");
+    }
+
+    fn on_replicated_delete(&self, _realm: &RealmId, _key: &[u8]) {}
+
+    fn on_replicated_reset(
+        &self,
+        _storage: &dyn StorageEngine,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        Ok(())
+    }
+
+    fn on_leadership_acquired(&self) {}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_while_a_write_is_applied_is_reported_at_once() {
+    let dir = tempdir().unwrap();
+    let node = Arc::new(clustered_node(dir.path(), 1, &[]).await);
+    let members = node.initial_members().unwrap().clone();
+    node.initialize_cluster(members).await.unwrap();
+    assert!(eventually(|| node.not_ready_reason().is_none()).await);
+    let observer: Arc<dyn ReplicatedWriteObserver> = Arc::new(PanicsOnPut);
+    node.set_replicated_write_observer(&observer);
+
+    let writer = Arc::clone(&node);
+    let write = tokio::spawn(async move { writer.put(&make_realm(), b"k", b"v").await });
+    let reported = eventually(|| node.not_ready_reason() == Some("raft_stopped"));
+    let at_once = std::time::Duration::from_secs(2);
+    assert_eq!(tokio::time::timeout(at_once, reported).await, Ok(true));
+    write.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_while_the_raft_log_is_written_is_reported_at_once() {
+    let dir = tempdir().unwrap();
+    let node = clustered_node(dir.path(), 1, &[]).await;
+    let members = node.initial_members().unwrap().clone();
+    node.initialize_cluster(members).await.unwrap();
+    assert!(eventually(|| node.not_ready_reason().is_none()).await);
+
+    let identity = node.cluster_identity.as_ref().unwrap();
+    identity.panic_under_the_log_lock();
+
+    assert_eq!(node.not_ready_reason(), Some("raft_stopped"));
 }

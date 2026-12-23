@@ -311,6 +311,7 @@ fn token_exchange_rejects_revoked_agent_in_act_chain() {
             subject.id(),
             session.id(),
             &TokenIssuanceContext {
+                amr: Vec::new(),
                 client_id: None,
                 granted_scopes: granted,
                 oid: None,
@@ -435,6 +436,7 @@ fn decide_denies_a_delegated_token_after_its_delegation_is_revoked() {
             user.id(),
             session.id(),
             &TokenIssuanceContext {
+                amr: Vec::new(),
                 client_id: None,
                 granted_scopes: BTreeSet::from(["mcp:tools:invoke".to_string()]),
                 oid: None,

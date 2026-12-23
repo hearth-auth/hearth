@@ -366,6 +366,7 @@ fn refresh_token_rotation_issues_new_pair() {
         .authorize(
             &realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -453,6 +454,7 @@ fn refresh_token_rejects_forged_legacy_payload_without_fid() {
         .authorize(
             &realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -573,6 +575,7 @@ fn revoke_refresh_token_invalidates_family() {
         .authorize(
             &realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -652,7 +655,7 @@ fn introspect_active_token() {
 
     assert!(response.active, "valid token should be active");
     assert_eq!(response.sub.as_deref(), Some(&*user.id().to_string()));
-    assert_eq!(response.token_type.as_deref(), Some("access"));
+    assert_eq!(response.token_type.as_deref(), Some("Bearer"));
     assert!(response.exp.is_some());
     assert!(response.iat.is_some());
 }
@@ -756,6 +759,7 @@ fn adversarial_refresh_token_theft_detection() {
         .authorize(
             &realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/cb".to_string(),
@@ -996,6 +1000,7 @@ mod oauth_proptests {
                 grant_openid_consent(&engine, &realm_id, user.id(), client.client_id());
 
                 let auth = engine.authorize(&realm_id, &AuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     client_id: client.client_id().clone(),
                     redirect_uri: "https://app.example.com/cb".to_string(),
@@ -1135,6 +1140,7 @@ mod oauth_proptests {
             grant_openid_consent(&engine, &realm_id, user.id(), client.client_id());
 
             let auth = engine.authorize(&realm_id, &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/cb".to_string(),
@@ -1516,6 +1522,7 @@ fn pending_authorization_ticket_is_single_use() {
     let (_dir, engine, clock, realm, user, client) = setup_consent_env();
     let now = clock.now();
     let pending = PendingAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),
         user_id: user.clone(),
@@ -1551,6 +1558,7 @@ fn pending_authorization_ticket_expires() {
     let (_dir, engine, clock, realm, user, client) = setup_consent_env();
     let now = clock.now();
     let pending = PendingAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),
         user_id: user,
@@ -1669,6 +1677,7 @@ fn concurrent_refresh_of_one_token_yields_exactly_one_success() {
             .authorize(
                 &realm_id,
                 &AuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     client_id: client.client_id().clone(),
                     redirect_uri: "https://app.example.com/callback".to_string(),
@@ -1768,6 +1777,7 @@ fn deleting_a_client_revokes_its_outstanding_refresh_tokens() {
         .authorize(
             &realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/cb".to_string(),

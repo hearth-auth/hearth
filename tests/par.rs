@@ -84,6 +84,7 @@ fn register_public_client(env: &TestEnv) -> hearth::identity::OAuthClient {
 
 fn par_request_with_pkce(client_id: hearth::core::ClientId) -> PushedAuthorizationRequest {
     PushedAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id,
         redirect_uri: REDIRECT_URI.to_string(),
@@ -98,6 +99,7 @@ fn par_request_with_pkce(client_id: hearth::core::ClientId) -> PushedAuthorizati
         response_mode: None,
         prompt: None,
         max_age: None,
+        id_token_hint: None,
     }
 }
 
@@ -132,6 +134,7 @@ fn public_client_without_pkce_rejected() {
     let client = register_public_client(&env);
 
     let req = PushedAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id: client.client_id().clone(),
         redirect_uri: REDIRECT_URI.to_string(),
@@ -146,6 +149,7 @@ fn public_client_without_pkce_rejected() {
         response_mode: None,
         prompt: None,
         max_age: None,
+        id_token_hint: None,
     };
 
     assert!(
@@ -163,6 +167,7 @@ fn non_code_response_type_rejected() {
     let client = register_public_client(&env);
 
     let req = PushedAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id: client.client_id().clone(),
         redirect_uri: REDIRECT_URI.to_string(),
@@ -177,6 +182,7 @@ fn non_code_response_type_rejected() {
         response_mode: None,
         prompt: None,
         max_age: None,
+        id_token_hint: None,
     };
 
     assert!(

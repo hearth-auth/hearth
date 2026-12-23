@@ -681,13 +681,11 @@ fn sweep_expired_prunes_all_five_rate_tracker_maps() {
                 last_failure_micros: t0,
             },
         );
-    engine.ip_login_rate_trackers.lock().expect("lock").insert(
-        "k".to_string(),
-        AttemptTracker {
-            failed_count: 1,
-            last_failure_micros: t0,
-        },
-    );
+    engine
+        .ip_login_rate_trackers
+        .lock()
+        .expect("lock")
+        .insert("k".to_string(), RecentFailures(vec![t0]));
 
     clock.advance(3 * 60 * 60 * 1_000_000);
 

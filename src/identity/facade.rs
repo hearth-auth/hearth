@@ -266,7 +266,7 @@ identity_facade! {
         fn provision_federated_user(
             realm_id: &RealmId,
             request: &CreateUserRequest,
-            idp_id: &crate::core::IdpId,
+            identity: &federation::ExternalIdentity,
             address: federation::FederatedAddress,
         ) -> Result<User, IdentityError>;
         fn create_admin_user(request: &CreateUserRequest) -> Result<User, IdentityError>;
@@ -279,6 +279,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<Vec<&'static str>, IdentityError>;
+        fn awaits_first_proof(realm_id: &RealmId, user: &User) -> Result<bool, IdentityError>;
         fn unproven_sign_in_methods(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -348,6 +349,10 @@ identity_facade! {
             user_id: &UserId,
             context: &SessionContext,
         ) -> Result<Session, IdentityError>;
+        fn sign_out(
+            realm_id: &RealmId,
+            session_id: &SessionId,
+        ) -> Result<Vec<oidc::FrontchannelTarget>, IdentityError>;
         fn revoke_session(realm_id: &RealmId, session_id: &SessionId) -> Result<(), IdentityError>;
         fn refresh_session(
             realm_id: &RealmId,
@@ -402,7 +407,14 @@ identity_facade! {
             dpop_jkt: Option<&str>,
             bind_ctx: Option<&RefreshBindContext>,
             resource: Option<&str>,
+            scope: Option<&str>,
         ) -> Result<TokenPair, IdentityError>;
+        fn client_of_metadata_document(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            url: &str,
+            http: &Arc<dyn federation::FederationHttpTransport>,
+        ) -> Result<OAuthClient, IdentityError>;
         fn register_client(
             realm_id: &RealmId,
             request: &RegisterClientRequest,
@@ -435,6 +447,7 @@ identity_facade! {
             realm_id: &RealmId,
             request: &TokenExchangeRequest,
         ) -> Result<OidcTokenResponse, IdentityError>;
+        fn id_token_subject(realm_id: &RealmId, id_token: &str) -> Result<UserId, IdentityError>;
         fn initiate_logout(
             realm_id: &RealmId,
             request: &oidc::RpLogoutRequest,
@@ -962,6 +975,7 @@ identity_facade! {
         ) -> Result<Option<federation::IdpConfig>, IdentityError>;
         fn list_idps(realm_id: &RealmId) -> Result<Vec<federation::IdpConfig>, IdentityError>;
         fn delete_idp(realm_id: &RealmId, idp_id: &crate::core::IdpId) -> Result<(), IdentityError>;
+        fn is_administrator(realm_id: &RealmId, user_id: &UserId) -> Result<bool, IdentityError>;
         fn put_federation_state(bag: &federation::StateBag) -> Result<(), IdentityError>;
         fn take_federation_state(
             realm_id: &RealmId,
@@ -982,6 +996,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
             idp_id: &crate::core::IdpId,
+            issuer: &str,
             external_sub: &str,
         ) -> Result<(), IdentityError>;
         fn unlink_external_identity(

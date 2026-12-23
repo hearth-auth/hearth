@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64};
 use std::sync::{Arc, Mutex};
 
 use crate::audit::AuditEngine;
-use crate::core::{Clock, EpochCell, RealmId};
+use crate::core::{Clock, EpochCell, LockUnpoisoned, RealmId};
 use crate::identity::keys;
 use crate::identity::tokens::{self, SigningKey};
 use crate::identity::types::RealmStatus;
@@ -12,7 +12,7 @@ use crate::storage::StorageEngine;
 
 use super::{
     advisory_lock, control, failed_sign_ins, id_token_keys, orphan_audit, scim_paging,
-    AttemptTracker, IdentityConfig, RetiringSigningKey, ShardedEpochMap,
+    AttemptTracker, IdentityConfig, RecentFailures, RetiringSigningKey, ShardedEpochMap,
 };
 
 pub struct EmbeddedIdentityEngine {
@@ -57,7 +57,7 @@ pub struct EmbeddedIdentityEngine {
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) registration_ip_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    pub(super) ip_login_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
+    pub(super) ip_login_rate_trackers: Mutex<HashMap<String, RecentFailures>>,
     pub(super) webauthn_challenges: WebAuthnChallengeStore,
     // INVARIANT: inner (per-user) guard held only across the sync count-check + create window; no .await in scope.
     pub(super) session_limit_locks: advisory_lock::AdvisoryLockMap,
@@ -190,31 +190,19 @@ impl Drop for EmbeddedIdentityEngine {
 impl EmbeddedIdentityEngine {
     fn forget_replaced_secret(&self, realm_id: &RealmId, key: &[u8]) {
         if key == keys::mfa_dek_key() {
-            if let Ok(mut secrets) = self.mfa_dek_cache.lock() {
-                secrets.remove(realm_id);
-            }
+            self.mfa_dek_cache.lock_unpoisoned().remove(realm_id);
         } else if key == keys::dpop_nonce_secret_key() {
-            if let Ok(mut secrets) = self.dpop_nonce_cache.lock() {
-                secrets.remove(realm_id);
-            }
+            self.dpop_nonce_cache.lock_unpoisoned().remove(realm_id);
         } else if keys::is_system_realm(realm_id)
             && key.starts_with(&keys::realm_saml_key_scan_prefix())
         {
-            if let Ok(mut signing_keys) = self.realm_saml_keys.lock() {
-                signing_keys.clear();
-            }
+            self.realm_saml_keys.lock_unpoisoned().clear();
         }
     }
 
     fn forget_all_secrets(&self) {
-        if let Ok(mut secrets) = self.mfa_dek_cache.lock() {
-            secrets.clear();
-        }
-        if let Ok(mut secrets) = self.dpop_nonce_cache.lock() {
-            secrets.clear();
-        }
-        if let Ok(mut signing_keys) = self.realm_saml_keys.lock() {
-            signing_keys.clear();
-        }
+        self.mfa_dek_cache.lock_unpoisoned().clear();
+        self.dpop_nonce_cache.lock_unpoisoned().clear();
+        self.realm_saml_keys.lock_unpoisoned().clear();
     }
 }

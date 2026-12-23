@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
 use crate::audit::{Actor, AuditAction, AuditContext};
-use crate::core::{AgentId, IdpId, RealmId, SessionId, UserId};
+use crate::core::{AgentId, RealmId, SessionId, UserId};
 use crate::identity::credentials::{self, CleartextPassword};
 use crate::identity::error::IdentityError;
-use crate::identity::federation::FederatedAddress;
+use crate::identity::federation::{ExternalIdentity, FederatedAddress};
 use crate::identity::prelude::*;
 use crate::identity::types::{
     AgentOwner, BulkResult, CreateScimUserRequest, CreateUserRequest, DemoSeedOutcome,
@@ -24,6 +24,7 @@ pub(super) struct NewUser<'a> {
     pub(super) reuse_reserved_email: bool,
     pub(super) external_id: ExternalIdChange,
     pub(super) password: Option<&'a CleartextPassword>,
+    pub(super) link: Option<&'a ExternalIdentity>,
 }
 
 impl NewUser<'_> {
@@ -34,6 +35,7 @@ impl NewUser<'_> {
             reuse_reserved_email: false,
             external_id: ExternalIdChange::Keep,
             password: None,
+            link: None,
         }
     }
 }
@@ -130,6 +132,13 @@ impl EmbeddedIdentityEngine {
             let subject = ScimSubject::User(&user_id);
             let mut rows = self.external_id_rows(realm_id, subject, &new.external_id)?;
             rows.puts.extend(password.clone());
+            if let Some(ext) = new.link {
+                let link =
+                    self.link_write(realm_id, &user, &ext.idp_id, &ext.issuer, &ext.external_sub)?;
+                rows.conditions.extend(link.conditions);
+                rows.puts.extend(link.puts);
+                rows.deletes.extend(link.deletes);
+            }
             Ok(rows)
         })?;
 
@@ -515,6 +524,9 @@ impl EmbeddedIdentityEngine {
                         keys::encode_live_session(&session_id),
                     ];
                     if let Some(session) = self.load_session_raw(realm_id, &session_id)? {
+                        if session.is_valid(self.clock.now()) {
+                            self.tell_clients_of_logout(realm_id, &session_id, user_id);
+                        }
                         doomed.extend(keys::session_created_keys(
                             &session_id,
                             session.created_at(),
@@ -690,12 +702,12 @@ impl UserEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         request: &CreateUserRequest,
-        idp_id: &IdpId,
+        identity: &ExternalIdentity,
         address: FederatedAddress,
     ) -> Result<User, IdentityError> {
         self.check_user_creation(realm_id, "provision_federated_user")?;
         let connector = self
-            .get_idp(realm_id, idp_id)?
+            .get_idp(realm_id, &identity.idp_id)?
             .ok_or(IdentityError::FederationUnknownConnector)?;
         if !connector.allow_new_users {
             self.require_jit_registration_allowed(realm_id, &request.email)?;
@@ -708,9 +720,12 @@ impl UserEngine for EmbeddedIdentityEngine {
         };
         let new = NewUser {
             email_verified: address == FederatedAddress::Verified,
+            link: Some(identity),
             ..NewUser::with_status(status)
         };
-        self.create_user_record(realm_id, request, &new, None)
+        let user = self.create_user_record(realm_id, request, &new, None)?;
+        self.record_link_made(realm_id, &identity.idp_id)?;
+        Ok(user)
     }
 
     fn create_admin_user(&self, request: &CreateUserRequest) -> Result<User, IdentityError> {
@@ -785,6 +800,10 @@ impl UserEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
     ) -> Result<Vec<&'static str>, IdentityError> {
         self.sign_in_kinds(realm_id, user_id)
+    }
+
+    fn awaits_first_proof(&self, realm_id: &RealmId, user: &User) -> Result<bool, IdentityError> {
+        self.is_unproven(realm_id, user)
     }
 
     fn unproven_sign_in_methods(
@@ -883,7 +902,13 @@ impl UserEngine for EmbeddedIdentityEngine {
         audit_ctx: &AuditContext,
     ) -> Result<User, IdentityError> {
         self.require_active_realm(realm_id)?;
-        self.update_user_impl(realm_id, user_id, request, Some(audit_ctx))
+        let user = self.update_user_impl(realm_id, user_id, request, Some(audit_ctx))?;
+        if request.status == Some(UserStatus::Active) {
+            self.clear_attempts(realm_id, user_id);
+            self.clear_mfa_attempts(realm_id, user_id);
+            self.release_mfa_guesses(realm_id, user_id);
+        }
+        Ok(user)
     }
 
     fn delete_user_attributed(

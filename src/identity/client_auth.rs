@@ -1,7 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
-use crate::core::{ClientId, RealmId};
+use crate::core::{ClientId, LockUnpoisoned, RealmId};
 use crate::identity::oidc::{ClientCredentialsRequest, ClientCredentialsResponse};
 use crate::identity::prelude::*;
 use crate::identity::{IdentityError, IdentityFacade, KdfGateError};
@@ -147,7 +147,7 @@ static SECRET_MEMORY: LazyLock<SecretMemory> = LazyLock::new(|| {
 
 impl SecretMemory {
     fn clients(&self) -> MutexGuard<'_, HashMap<(RealmId, ClientId), Remembered>> {
-        self.clients.lock().unwrap_or_else(PoisonError::into_inner)
+        self.clients.lock_unpoisoned()
     }
 
     fn mac(&self, secret: &[u8]) -> [u8; 32] {

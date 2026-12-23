@@ -1,5 +1,7 @@
+use std::io::Read;
 use std::sync::Mutex;
 
+use crate::core::LockUnpoisoned;
 use crate::identity::IdentityError;
 
 #[derive(Debug, Clone)]
@@ -24,6 +26,7 @@ pub trait FederationHttpTransport: Send + Sync {
 pub struct UreqFederationTransport;
 
 const FED_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const MAX_FED_RESPONSE_BYTES: u64 = 1024 * 1024;
 const FED_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn federation_agent_config() -> ureq::config::Config {
@@ -44,52 +47,69 @@ impl FederationHttpTransport for UreqFederationTransport {
             }
         })?;
 
-        let agent = crate::webhook::ssrf::ssrf_agent(federation_agent_config());
-
-        let response = match request.method {
-            "GET" => {
-                let mut req = agent.get(&request.url);
-                for (name, value) in &request.headers {
-                    req = req.header(name.as_str(), value.as_str());
-                }
-                req.call()
-                    .map_err(|e| IdentityError::FederationUpstreamError {
-                        provider: "transport".to_string(),
-                        reason: format!("HTTP request failed: {e}"),
-                    })?
-            }
-            "POST" => {
-                let mut req = agent.post(&request.url);
-                for (name, value) in &request.headers {
-                    req = req.header(name.as_str(), value.as_str());
-                }
-                if let Some(ct) = &request.content_type {
-                    req = req.header("Content-Type", ct.as_str());
-                }
-                req.send(&request.body)
-                    .map_err(|e| IdentityError::FederationUpstreamError {
-                        provider: "transport".to_string(),
-                        reason: format!("HTTP request failed: {e}"),
-                    })?
-            }
-            other => {
-                return Err(IdentityError::FederationUpstreamError {
-                    provider: "transport".to_string(),
-                    reason: format!("unsupported HTTP method: {other}"),
-                });
-            }
-        };
-
-        let status: u16 = response.status().into();
-        let body = response.into_body().read_to_string().map_err(|e| {
-            IdentityError::FederationUpstreamError {
-                provider: "transport".to_string(),
-                reason: format!("failed to read response body: {e}"),
-            }
-        })?;
-
-        Ok(FedHttpResponse { status, body })
+        send_with(
+            &crate::webhook::ssrf::ssrf_agent(federation_agent_config()),
+            request,
+        )
     }
+}
+
+fn send_with(
+    agent: &ureq::Agent,
+    request: &FedHttpRequest,
+) -> Result<FedHttpResponse, IdentityError> {
+    let response = match request.method {
+        "GET" => {
+            let mut req = agent.get(&request.url);
+            for (name, value) in &request.headers {
+                req = req.header(name.as_str(), value.as_str());
+            }
+            req.call()
+                .map_err(|e| IdentityError::FederationUpstreamError {
+                    provider: "transport".to_string(),
+                    reason: format!("HTTP request failed: {e}"),
+                })?
+        }
+        "POST" => {
+            let mut req = agent.post(&request.url);
+            for (name, value) in &request.headers {
+                req = req.header(name.as_str(), value.as_str());
+            }
+            if let Some(ct) = &request.content_type {
+                req = req.header("Content-Type", ct.as_str());
+            }
+            req.send(&request.body)
+                .map_err(|e| IdentityError::FederationUpstreamError {
+                    provider: "transport".to_string(),
+                    reason: format!("HTTP request failed: {e}"),
+                })?
+        }
+        other => {
+            return Err(IdentityError::FederationUpstreamError {
+                provider: "transport".to_string(),
+                reason: format!("unsupported HTTP method: {other}"),
+            });
+        }
+    };
+
+    let status: u16 = response.status().into();
+    let refused = |reason: String| IdentityError::FederationUpstreamError {
+        provider: "transport".to_string(),
+        reason,
+    };
+    let mut body = Vec::new();
+    response
+        .into_body()
+        .into_reader()
+        .take(MAX_FED_RESPONSE_BYTES + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| refused(format!("failed to read response body: {e}")))?;
+    if body.len() as u64 > MAX_FED_RESPONSE_BYTES {
+        return Err(refused("the response is larger than 1 MiB".to_string()));
+    }
+    let body = String::from_utf8_lossy(&body).into_owned();
+
+    Ok(FedHttpResponse { status, body })
 }
 
 #[derive(Debug, Clone)]
@@ -120,7 +140,7 @@ impl StubFederationTransport {
         status: u16,
         body: impl Into<String>,
     ) {
-        self.stubs.lock().expect("lock").push(StubResponse {
+        self.stubs.lock_unpoisoned().push(StubResponse {
             method,
             url: url.into(),
             status,
@@ -129,7 +149,7 @@ impl StubFederationTransport {
     }
 
     pub fn recorded(&self) -> Vec<FedHttpRequest> {
-        self.recorded.lock().expect("lock").clone()
+        self.recorded.lock_unpoisoned().clone()
     }
 }
 
@@ -141,9 +161,9 @@ impl Default for StubFederationTransport {
 
 impl FederationHttpTransport for StubFederationTransport {
     fn send(&self, request: &FedHttpRequest) -> Result<FedHttpResponse, IdentityError> {
-        self.recorded.lock().expect("lock").push(request.clone());
-        let stubs = self.stubs.lock().expect("lock");
-        for s in stubs.iter() {
+        self.recorded.lock_unpoisoned().push(request.clone());
+        let stubs = self.stubs.lock_unpoisoned();
+        for s in stubs.iter().rev() {
             if s.method == request.method && s.url == request.url {
                 return Ok(FedHttpResponse {
                     status: s.status,
@@ -164,6 +184,44 @@ impl FederationHttpTransport for StubFederationTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn answer_from_a_local_server(body: Vec<u8>) -> Result<usize, String> {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/", listener.local_addr().expect("address"));
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept");
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request).expect("request");
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+            socket.write_all(head.as_bytes()).expect("head");
+            let _ = socket.write_all(&body);
+        });
+        let agent = ureq::Agent::new_with_config(
+            ureq::config::Config::builder()
+                .proxy(None)
+                .timeout_global(Some(FED_REQUEST_TIMEOUT))
+                .build(),
+        );
+        let request = FedHttpRequest {
+            method: "GET",
+            url,
+            headers: vec![],
+            body: vec![],
+            content_type: None,
+        };
+        let answer = send_with(&agent, &request);
+        server.join().expect("server");
+        answer.map(|r| r.body.len()).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn an_answer_over_the_limit_is_refused() {
+        let limit = usize::try_from(MAX_FED_RESPONSE_BYTES).expect("limit");
+        assert_eq!(answer_from_a_local_server(vec![b'x'; limit]), Ok(limit));
+        let refusal = answer_from_a_local_server(vec![b'x'; limit + 1]).expect_err("too large");
+        assert!(refusal.contains("larger than 1 MiB"), "{refusal}");
+    }
 
     #[test]
     fn stub_records_requests_and_returns_matching_response() {

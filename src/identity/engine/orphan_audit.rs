@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -23,10 +24,7 @@ impl OrphanAuditLimiter {
     }
 
     fn admit(&self, realm_id: &RealmId, orphan: &OrphanRef, now: Timestamp) -> bool {
-        let mut last = self
-            .last_written
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut last = self.last_written.lock_unpoisoned();
         let key = (realm_id.clone(), orphan.clone());
         let fresh = |at: &Timestamp| now.as_micros() - at.as_micros() < ORPHAN_AUDIT_WINDOW_MICROS;
         if last.get(&key).is_some_and(fresh) {

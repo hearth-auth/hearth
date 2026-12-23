@@ -139,6 +139,7 @@ impl Env {
             .push_authorization_request(
                 &self.realm,
                 &PushedAuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     client_id: self.client.clone(),
                     redirect_uri: REDIRECT_URI.into(),
@@ -153,6 +154,7 @@ impl Env {
                     response_mode: None,
                     prompt: None,
                     max_age: None,
+                    id_token_hint: None,
                 },
             )
             .map(|_| ())

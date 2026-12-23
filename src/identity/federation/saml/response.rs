@@ -443,11 +443,18 @@ pub struct ValidateParams<'a> {
     pub clock_skew_secs: i64,
 }
 
+impl SamlResponse {
+    #[must_use]
+    pub fn is_success(&self) -> bool {
+        self.status_code.ends_with("status:Success")
+    }
+}
+
 pub fn extract_and_validate_assertion(
     resp: &SamlResponse,
     p: &ValidateParams<'_>,
 ) -> Result<Assertion, IdentityError> {
-    if !resp.status_code.ends_with("status:Success") {
+    if !resp.is_success() {
         return Err(IdentityError::Saml(SamlError::InvalidAuthnRequest {
             reason: format!("non-success status: {}", resp.status_code),
         }));

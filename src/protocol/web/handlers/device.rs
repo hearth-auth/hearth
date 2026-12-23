@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::abuse::device_approval::{DeviceApprovalDecision, DeviceApprovalGuard};
 use crate::core::{ClientId, RealmId};
-use crate::identity::{IdentityError, SessionContext, SignedIn};
+use crate::identity::{IdentityError, SessionContext};
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
 use super::super::templates::render;
@@ -95,6 +95,33 @@ pub async fn device_approve_form(
         inline_theme_css: state.inline_theme_css(),
         pending: None,
     })
+}
+
+pub async fn device_approve_form_scoped(
+    state: State<Arc<WebState>>,
+    session: Result<super::auth::UiSession, Response>,
+    axum::extract::Path(realm_name): axum::extract::Path<String>,
+    params: Query<DeviceApproveParams>,
+) -> Response {
+    let realm = match state.identity.get_realm_by_name(&realm_name).await {
+        Ok(Some(realm)) => realm,
+        Ok(None) => return super::handlers_common::not_found("Realm not found"),
+        Err(e) => return super::handlers_common::lookup_failed(&e),
+    };
+    match session {
+        Ok(session) if &session.realm_id == realm.id() => {
+            device_approve_form(state, session, params).await
+        }
+        Err(to_sign_in) => to_sign_in,
+        Ok(_) => {
+            let page = format!("/ui/realms/{realm_name}/device");
+            let to = form_urlencoded::Serializer::new(String::new())
+                .append_pair("return_to", &page)
+                .finish();
+            let login = super::auth::login_url_for_realm(Some(&realm_name));
+            Redirect::to(&format!("{login}?{to}")).into_response()
+        }
+    }
 }
 
 pub async fn device_approve_submit(
@@ -183,32 +210,28 @@ pub async fn device_approve_submit(
     {
         return ra_response;
     }
-    finish_device_approval(
-        &state,
-        &session.realm_id,
-        &session.user_id,
-        &code,
-        session.signed_in(),
-        session.client_ip.as_deref(),
-    )
-    .await
+    finish_device_approval(&state, &session, &code).await
 }
 
 pub(in crate::protocol::web) async fn finish_device_approval(
     state: &Arc<WebState>,
-    realm: &RealmId,
-    user_id: &crate::core::UserId,
+    session: &crate::protocol::web::auth::UiSession,
     code: &str,
-    signed_in: SignedIn,
-    client_ip: Option<&str>,
 ) -> Response {
+    let (realm, user_id) = (&session.realm_id, &session.user_id);
     let guard_key = format!("{}:{}", realm.as_uuid(), user_id.as_uuid());
     if let Err(resp) = record_device_consent(state, realm, user_id, code).await {
         return resp;
     }
     match state
         .identity
-        .approve_device_from_session(realm, code, user_id, signed_in, client_ip)
+        .approve_device_from_session(
+            realm,
+            code,
+            user_id,
+            session.signed_in(),
+            session.client_ip.as_deref(),
+        )
         .await
     {
         Ok(()) => {

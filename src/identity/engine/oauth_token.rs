@@ -32,6 +32,18 @@ struct CodeGrantClaims {
     id_custom: CustomClaims,
 }
 
+pub(super) fn insert_auth_time(
+    claims: &mut CustomClaims,
+    auth_time: Option<crate::core::Timestamp>,
+) {
+    if let Some(at) = auth_time {
+        claims.insert(
+            "auth_time",
+            ClaimValue::number(at.as_micros().div_euclid(1_000_000)),
+        );
+    }
+}
+
 impl EmbeddedIdentityEngine {
     #[tracing::instrument(
         level = "info",
@@ -62,7 +74,6 @@ impl EmbeddedIdentityEngine {
 
         let grant = self.code_grant_claims(
             realm_id,
-            request,
             &stored_code,
             &user,
             &client,
@@ -87,7 +98,7 @@ impl EmbeddedIdentityEngine {
 
         let family_id = uuid::Uuid::new_v4().to_string();
         let iat = now.as_micros() / 1_000_000;
-        let (access_ttl_secs, refresh_ttl_secs) = self.effective_token_ttl_secs(realm_id);
+        let (access_ttl_secs, refresh_ttl_secs) = self.token_ttl_within(realm_id, &session, now);
 
         let scope_narrowed = grant.scope_narrowed;
         let (access_claims, refresh_claims, id_token_claims) = self.code_grant_token_claims(
@@ -181,6 +192,11 @@ impl EmbeddedIdentityEngine {
         }
 
         Self::require_dpop_for_bound_client(Some(&client), request.dpop_jkt.as_deref())?;
+        if stored_code.dpop_jkt.is_some() && stored_code.dpop_jkt != request.dpop_jkt {
+            return Err(IdentityError::InvalidGrant {
+                reason: "the authorization code is bound to another DPoP key".to_string(),
+            });
+        }
         Ok((user, client))
     }
 
@@ -231,7 +247,7 @@ impl EmbeddedIdentityEngine {
         code_key: &[u8],
     ) -> Result<StoredAuthorizationCode, IdentityError> {
         let lock = self.code_exchange_lock(code_hash);
-        let _guard = lock.lock().expect("code_exchange_lock poisoned");
+        let _guard = lock.hold();
 
         let code_bytes = self
             .storage
@@ -353,7 +369,6 @@ impl EmbeddedIdentityEngine {
     fn code_grant_claims(
         &self,
         realm_id: &RealmId,
-        request: &TokenExchangeRequest,
         stored_code: &StoredAuthorizationCode,
         user: &User,
         client: &OAuthClient,
@@ -411,14 +426,9 @@ impl EmbeddedIdentityEngine {
             ClaimTarget::IdToken,
         );
         validate_claim_payload(ClaimTarget::IdToken, &id_roles, &id_groups, &id_permissions)?;
-        if let Some(auth_time) = stored_code.auth_time {
-            id_custom.insert(
-                "auth_time",
-                ClaimValue::number(auth_time.as_micros().div_euclid(1_000_000)),
-            );
-        }
+        insert_auth_time(&mut id_custom, stored_code.auth_time);
 
-        TokenClaims::insert_client_id(&mut access_custom, &request.client_id);
+        TokenClaims::insert_client_id(&mut access_custom, client.issued_client_id());
 
         Ok(CodeGrantClaims {
             scope_value,
@@ -511,10 +521,13 @@ impl EmbeddedIdentityEngine {
             cnf,
             custom: access_claims.custom.clone(),
         };
+        let issued = access_claims
+            .client_id()
+            .map_or_else(|| issued_client_id(&request.client_id), str::to_string);
         let id_token_claims = TokenClaims {
             sub: stored_code.user_id.to_string(),
             iss: self.realm_issuer_url(realm_id),
-            aud: Audience::single(issued_client_id(&request.client_id)),
+            aud: Audience::single(issued.clone()),
             exp: iat + access_ttl_secs,
             iat,
             nbf: None,
@@ -526,7 +539,7 @@ impl EmbeddedIdentityEngine {
             fid: None,
             scope,
             nonce: stored_code.nonce.clone(),
-            azp: Some(issued_client_id(&request.client_id)),
+            azp: Some(issued),
             roles: grant.id_roles,
             groups: grant.id_groups,
             org_groups: Vec::new(),
@@ -568,6 +581,7 @@ impl EmbeddedIdentityEngine {
             amr_values: stored_code.amr_values.clone(),
             bound_jkt: request.dpop_jkt.clone(),
             scope_narrowed,
+            granted_scope: Some(stored_code.scope.clone()),
         };
         let family_bytes =
             serde_json::to_vec(&family).map_err(|e| IdentityError::Serialization {
@@ -943,7 +957,7 @@ impl EmbeddedIdentityEngine {
         dpop_jkt: Option<&str>,
     ) -> TokenClaims {
         let mut custom = CustomClaims::new();
-        TokenClaims::insert_client_id(&mut custom, client_id);
+        TokenClaims::insert_client_id(&mut custom, issued_client_id(client_id));
         TokenClaims {
             sub: crate::core::TokenSubject::Client(client_id.clone()).to_string(),
             iss: self.realm_issuer_url(realm_id),

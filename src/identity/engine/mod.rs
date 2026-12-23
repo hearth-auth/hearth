@@ -12,6 +12,7 @@ mod audit_metadata;
 mod audit_record;
 mod bulk_import;
 pub(crate) mod client_jwks;
+mod client_metadata;
 mod config;
 mod consent;
 mod construct;
@@ -96,7 +97,7 @@ use prompt_none::{StoredPromptNoneTracker, PROMPT_NONE_MAX_PROBES, PROMPT_NONE_W
 use rate_limit::{
     failure_count_is_forgotten, forget_failure_counts, parse_blob, prune_rate_tracker,
     remaining_lockout, AttemptTracker, PasswordResetWatermark, RateTrackerBlob,
-    RateTrackerLastFailure,
+    RateTrackerLastFailure, RecentFailures,
 };
 use realms::StoredSlugReservation;
 use retired_keys::KeyFamily;

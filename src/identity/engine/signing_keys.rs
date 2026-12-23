@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
-use crate::core::{ImportOutcome, RealmId, Timestamp, UserId};
+use crate::core::{ImportOutcome, LockUnpoisoned, RealmId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
@@ -467,7 +467,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         grace_period_secs: u64,
     ) -> Result<(), IdentityError> {
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
         while !self.try_rotate_realm_signing_key(realm_id, grace_period_secs)? {}
         Ok(())
     }
@@ -498,7 +498,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
         let archived = SigningKey::from_pkcs8(pkcs8)?;
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
         loop {
             if let Some(outcome) = self.try_import_system_realm_key(&archived, overwrite)? {
                 return Ok(outcome);

@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -84,11 +85,15 @@ impl TokenEngine for EmbeddedIdentityEngine {
 
         let scope_str: String = resolved.granted_scopes.join(" ");
         if let Some(ref cid) = ctx.client_id {
-            crate::identity::tokens::TokenClaims::insert_client_id(&mut custom, cid);
+            let issued = resolved_client.as_ref().map_or_else(
+                || crate::identity::tokens::issued_client_id(cid),
+                OAuthClient::issued_client_id,
+            );
+            crate::identity::tokens::TokenClaims::insert_client_id(&mut custom, issued);
         }
 
         self.audit_token_issued(realm_id, user_id, session_id, &session)?;
-        let (access_ttl_secs, refresh_ttl_secs) = self.effective_token_ttl_secs(realm_id);
+        let (access_ttl_secs, refresh_ttl_secs) = self.token_ttl_within(realm_id, &session, now);
         let effective_token_cfg = TokenConfig {
             access_token_ttl_secs: access_ttl_secs,
             refresh_token_ttl_secs: refresh_ttl_secs,
@@ -104,6 +109,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
         let realm_signing_key = self.get_signing_key_or_default(realm_id);
         let family_id = uuid::Uuid::new_v4().to_string();
         let pair = realm_signing_key.issue_token_pair(&IssueTokenRequest {
+            amr: ctx.amr.clone(),
             sub: &user_id.to_string(),
             sid: &session_id.to_string(),
             tid: &realm_id.to_string(),
@@ -135,6 +141,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
             now,
             effective_token_cfg.refresh_token_ttl_secs,
             resolved.scope_narrowed,
+            Some(resolved.granted_scopes.join(" ")),
         )?;
 
         Ok(pair)
@@ -188,7 +195,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
         dpop_jkt: Option<&str>,
         bind_ctx: Option<&RefreshBindContext>,
     ) -> Result<TokenPair, IdentityError> {
-        self.refresh_tokens_for_resource(realm_id, refresh_token, dpop_jkt, bind_ctx, None)
+        self.refresh_tokens_for_resource(realm_id, refresh_token, dpop_jkt, bind_ctx, None, None)
     }
 
     fn refresh_tokens_for_resource(
@@ -198,6 +205,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
         dpop_jkt: Option<&str>,
         bind_ctx: Option<&RefreshBindContext>,
         resource: Option<&str>,
+        scope: Option<&str>,
     ) -> Result<TokenPair, IdentityError> {
         self.require_serving_reads()?;
 
@@ -260,6 +268,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
                 dpop_jkt,
                 bind_ctx,
                 resource,
+                scope,
             )
             .map_err(|e| match e {
                 IdentityError::SessionNotFound => IdentityError::InvalidGrant {
@@ -289,7 +298,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
 
         let jti_key = keys::encode_dpop_jti(jti);
         let lock = self.jwt_bearer_jti_lock(realm_id);
-        let _guard = lock.lock().expect("jti lock poisoned");
+        let _guard = lock.hold();
 
         let expires_at = now_secs.saturating_add(DPOP_MAX_AGE_SECS);
         if self
@@ -305,10 +314,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
 
     fn get_realm_dpop_nonce_secret(&self, realm_id: &RealmId) -> Result<[u8; 32], IdentityError> {
         {
-            let cache = self
-                .dpop_nonce_cache
-                .lock()
-                .expect("dpop_nonce_cache poisoned");
+            let cache = self.dpop_nonce_cache.lock_unpoisoned();
             if let Some(secret) = cache.get(realm_id) {
                 return Ok(*secret);
             }
@@ -330,10 +336,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
             kek,
         )?;
 
-        let mut cache = self
-            .dpop_nonce_cache
-            .lock()
-            .expect("dpop_nonce_cache poisoned");
+        let mut cache = self.dpop_nonce_cache.lock_unpoisoned();
         cache.insert(realm_id.clone(), secret);
         Ok(secret)
     }
@@ -348,7 +351,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    fn issuance_scopes(
+    pub(super) fn issuance_scopes(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -459,6 +462,7 @@ impl EmbeddedIdentityEngine {
         now: crate::core::Timestamp,
         refresh_ttl_secs: i64,
         scope_narrowed: bool,
+        granted_scope: Option<String>,
     ) -> Result<(), IdentityError> {
         let family = crate::identity::oidc::StoredGrantFamily {
             family_id: family_id.to_string(),
@@ -472,9 +476,10 @@ impl EmbeddedIdentityEngine {
             ),
             client_id: ctx.client_id.clone(),
             resources: ctx.resource.iter().cloned().collect(),
-            amr_values: Vec::new(),
+            amr_values: ctx.amr.clone(),
             bound_jkt: ctx.dpop_jkt.clone(),
             scope_narrowed,
+            granted_scope,
         };
         let family_bytes =
             serde_json::to_vec(&family).map_err(|e| IdentityError::Serialization {

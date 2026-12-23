@@ -570,12 +570,13 @@ fn validate_argon2_ceilings(
 #[must_use]
 pub fn deferred_server_warnings(server: &ServerConfig) -> Vec<String> {
     let mut warnings = Vec::new();
-    if server.trusted_proxies.is_empty() && is_public_listener(&server.bind_address) {
+    if server.trusted_proxies.is_empty() {
         warnings.push(format!(
-            "server.trusted_proxies is empty on a public listener ({}) — all requests will use \
-             the direct socket IP for per-IP rate limiting and audit records. \
-             If Hearth is behind a reverse proxy, set server.trusted_proxies to the \
-             proxy IP(s) so the real client IP is read from X-Forwarded-For.",
+            "server.trusted_proxies is empty (listener {}): Hearth uses the address of the direct \
+             connection for rate limits and audit records. Behind a reverse proxy that is one \
+             address for everybody, so a stranger's requests can make Hearth answer every app of \
+             a realm with 429. If a proxy stands in front of Hearth, set server.trusted_proxies \
+             to its IP(s) so that the client address is read from X-Forwarded-For.",
             server.bind_address
         ));
     }
@@ -659,7 +660,11 @@ fn validate_cidr_policies(
     }
 }
 
-fn validate_cluster_all(cluster: Option<&ClusterConfig>, issues: &mut Vec<ValidationIssue>) {
+fn validate_cluster_all(
+    cluster: Option<&ClusterConfig>,
+    request_timeout_secs: u64,
+    issues: &mut Vec<ValidationIssue>,
+) {
     let Some(cluster) = cluster else {
         return;
     };
@@ -673,6 +678,17 @@ fn validate_cluster_all(cluster: Option<&ClusterConfig>, issues: &mut Vec<Valida
                      run a cluster anyway, read docs/guides/clustering.md and set \
                      `cluster.experimental_opt_in: true`"
                 .to_string(),
+        });
+    }
+    let min_request_timeout_secs = cluster.min_request_timeout_secs();
+    if request_timeout_secs < min_request_timeout_secs {
+        issues.push(ValidationIssue {
+            field: "operational.request_timeout_secs".to_string(),
+            reason: format!(
+                "must be at least {min_request_timeout_secs} with this `cluster:` section: a \
+                 request must outlast the write it makes, so its limit has to be more than \
+                 3 s longer than cluster.write_timeout_ms"
+            ),
         });
     }
     if let Some(threshold) = cluster.read_lag_threshold_ms {
@@ -953,6 +969,14 @@ fn validate_realm_federation_keys_all(
         };
         for (idp, provider) in &federation.providers {
             let base = format!("realms.{realm}.federation.providers.{idp}");
+            if matches!(idp.as_str(), "" | "." | "..") {
+                issues.push(ValidationIssue {
+                    field: base.clone(),
+                    reason: "a provider key is part of the callback address, so it cannot be \
+                             empty, `.` or `..`"
+                        .to_string(),
+                });
+            }
             let present = |v: &Option<String>| v.clone().filter(|p| !p.trim().is_empty());
             match provider.kind.as_str() {
                 "saml" => match present(&provider.idp_certificate_pem) {
