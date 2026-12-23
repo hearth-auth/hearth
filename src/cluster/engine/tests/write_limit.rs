@@ -262,3 +262,40 @@ fn a_wait_for_a_queued_write_is_not_refused_at_the_limit() {
     assert_eq!(adapter.writes_in_flight.load(Ordering::SeqCst), 0);
     assert_eq!(adapter.get(&realm, b"queued").unwrap(), Some(b"v".to_vec()));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn writes_in_flight_do_not_close_the_read_gate_of_the_leader() {
+    use crate::cluster::test_fs::eventually;
+
+    let dir = tempdir().unwrap();
+    let engine = Arc::new(super::bootstrap::clustered_node(dir.path(), 1, &[]).await);
+    let members = engine.initial_members().cloned().unwrap();
+    engine.initialize_cluster(members).await.unwrap();
+    assert!(eventually(|| engine.reads_ok()).await, "a leader serves");
+
+    let parked_writes = ParkedWrites::install(&engine.inner);
+    let realm = RealmId::generate();
+    let writers: Vec<_> = (0..600u16)
+        .map(|i| {
+            let (engine, realm) = (Arc::clone(&engine), realm.clone());
+            tokio::spawn(async move { engine.put(&realm, &i.to_be_bytes(), b"v").await })
+        })
+        .collect();
+    let unapplied = || compute_lag_ms(&engine.raft.as_ref().unwrap().metrics().borrow());
+    assert!(eventually(|| unapplied() >= 900).await, "the writes wait");
+    let closed = eventually(|| !engine.reads_ok());
+    let closed = tokio::time::timeout(Duration::from_secs(1), closed).await;
+    assert!(
+        !closed.unwrap_or(false),
+        "reads refused: {} ms",
+        unapplied()
+    );
+
+    drop(parked_writes);
+    for writer in writers {
+        writer
+            .await
+            .unwrap()
+            .expect("a write that waited completes");
+    }
+}

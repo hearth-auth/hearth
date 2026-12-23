@@ -80,7 +80,7 @@ pub enum ClusterError {
     )]
     ForwardOutcomeUnknown { leader_addr: String, reason: String },
 
-    #[error("the leader at {leader_addr} is at its forwarded-write limit; retry shortly")]
+    #[error("the leader at {leader_addr} is at its write limit; retry shortly")]
     LeaderBusy { leader_addr: String },
 
     #[error("the leader at {leader_addr} refused the forwarded write: {reason}")]
@@ -141,6 +141,7 @@ pub enum ClusterError {
 struct Forwarding {
     client: LeaderForwarder,
     permits: tokio::sync::Semaphore,
+    proposals: tokio::sync::Semaphore,
 }
 
 pub const MAX_CONCURRENT_FORWARDED_WRITES: usize = 256;
@@ -355,6 +356,7 @@ impl ClusterEngine {
         let forwarding = Forwarding {
             client: network_factory.leader_forwarder(),
             permits: tokio::sync::Semaphore::new(MAX_CONCURRENT_FORWARDED_WRITES),
+            proposals: tokio::sync::Semaphore::new(lag_monitor::writes_below_the_gate(threshold)),
         };
 
         let raft = new_raft(config.node_id, network_factory, log_store, state_machine).await?;

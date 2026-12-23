@@ -116,8 +116,17 @@ impl ClusterEngine {
         raft: &openraft::Raft<HearthRaftConfig>,
         cmd: RaftCommand,
     ) -> Result<ClientWriteResponse<HearthRaftConfig>, LocalProposal> {
-        let Ok(outcome) = tokio::time::timeout(self.write_timeout, raft.client_write(cmd)).await
-        else {
+        let deadline = tokio::time::Instant::now() + self.write_timeout;
+        let slot = self.forwarding.as_ref().map(|f| f.proposals.acquire());
+        let _slot = match slot {
+            Some(slot) => Some(tokio::time::timeout_at(deadline, slot).await.map_err(|_| {
+                LocalProposal::Failed(ClusterError::LeaderBusy {
+                    leader_addr: self.current_leader_addr(),
+                })
+            })?),
+            None => None,
+        };
+        let Ok(outcome) = tokio::time::timeout_at(deadline, raft.client_write(cmd)).await else {
             let timeout_ms = u64::try_from(self.write_timeout.as_millis()).unwrap_or(u64::MAX);
             let leader_addr = self.current_leader_addr();
             warn!(
@@ -357,6 +366,9 @@ impl ClusterEngine {
             Err(LocalProposal::NotLeader(leader_id)) => ForwardedWriteOutcome::NotLeader {
                 leader_id: leader_id.filter(|l| Some(*l) != self.self_node_id),
             },
+            Err(LocalProposal::Failed(ClusterError::LeaderBusy { .. })) => {
+                ForwardedWriteOutcome::Busy
+            }
             Err(LocalProposal::Failed(e)) => ForwardedWriteOutcome::Unknown {
                 reason: e.to_string(),
             },

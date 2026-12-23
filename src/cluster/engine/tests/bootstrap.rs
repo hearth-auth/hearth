@@ -2,7 +2,11 @@ use super::*;
 
 use crate::cluster::peer_identity::test_pki::TestCa;
 
-async fn clustered_node(dir: &std::path::Path, node_id: u64, peers: &[u64]) -> ClusterEngine {
+pub(super) async fn clustered_node(
+    dir: &std::path::Path,
+    node_id: u64,
+    peers: &[u64],
+) -> ClusterEngine {
     clustered_node_of(&TestCa::new(), dir, node_id, peers).await
 }
 
