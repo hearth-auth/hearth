@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -557,13 +558,13 @@ impl EmbeddedIdentityEngine {
             self.check_held_second_factors(realm_id, user_id, context)?;
         }
 
-        self.enforce_session_limit(realm_id, user_id)?;
-
-        let session = self.new_session(realm_id, user_id, context);
-
-        self.persist_new_session(realm_id, user_id, context, &session)?;
-
-        Ok(session)
+        loop {
+            let admission = self.enforce_session_limit(realm_id, user_id)?;
+            let session = self.new_session(realm_id, user_id, context);
+            if self.persist_new_session(realm_id, user_id, context, &session, admission.as_ref())? {
+                return Ok(session);
+            }
+        }
     }
 
     fn check_session_mfa_policy(
@@ -625,7 +626,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<Option<Precondition>, IdentityError> {
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(limit) = realm.config().max_concurrent_sessions {
                 let policy = realm.config().session_over_limit_policy.clone();
@@ -637,6 +638,11 @@ impl EmbeddedIdentityEngine {
                     .lock()
                     .expect("session_limit_locks user lock poisoned");
 
+                let latest_key = keys::encode_latest_session(user_id);
+                let latest = self
+                    .storage
+                    .get(realm_id, &latest_key)
+                    .map_err(Self::storage_err)?;
                 let now = self.clock.now();
                 let page = self.list_sessions_by_user(
                     realm_id,
@@ -711,9 +717,13 @@ impl EmbeddedIdentityEngine {
                         return Err(IdentityError::SessionLimitExceeded { limit, active });
                     }
                 }
+                return Ok(Some(Precondition {
+                    key: latest_key,
+                    expected: latest,
+                }));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     fn new_session(
@@ -756,7 +766,8 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         context: &SessionContext,
         session: &Session,
-    ) -> Result<(), IdentityError> {
+        admission: Option<&Precondition>,
+    ) -> Result<bool, IdentityError> {
         let session_id = session.id();
         let session_bytes = Self::serialize_session(session)?;
         let id_key = keys::encode_session_id(session.id());
@@ -767,6 +778,12 @@ impl EmbeddedIdentityEngine {
             (user_session_key, Vec::new()),
         ];
         session_kvs.extend(Self::session_created_index_puts(session));
+        if let Some(admission) = admission {
+            session_kvs.push((
+                admission.key.clone(),
+                session_id.as_uuid().as_bytes().to_vec(),
+            ));
+        }
 
         let session_audit_ctx = AuditContext {
             actor: Actor::User(user_id.clone()),
@@ -784,59 +801,75 @@ impl EmbeddedIdentityEngine {
             metadata: session_audit_ctx.metadata.clone(),
         };
 
-        let storage_for_enqueue = Arc::clone(&self.storage);
-        let realm_id_for_enqueue = realm_id.clone();
+        let enqueue = |rows: &[(Vec<u8>, Vec<u8>)]| match admission {
+            Some(admission) => self.storage.enqueue_write_batch_if(
+                realm_id,
+                std::slice::from_ref(admission),
+                rows,
+                &[],
+            ),
+            None => self.storage.enqueue_batch(realm_id, rows).map(Some),
+        };
+        let admitted = Cell::new(true);
         let merged = self.audit.with_pending_append(
             &audit_request,
-            Box::new(move |audit_kvs| {
-                let mut combined = session_kvs;
+            Box::new(|audit_kvs| {
+                let mut combined = session_kvs.clone();
                 combined.extend_from_slice(audit_kvs);
-                storage_for_enqueue.enqueue_batch(&realm_id_for_enqueue, &combined)
+                enqueue(&combined)?.ok_or_else(|| {
+                    admitted.set(false);
+                    StorageError::Io(std::io::Error::other(
+                        "another session of this user was stored first",
+                    ))
+                })
             }),
         );
 
         match merged {
             Ok(pending) => {
-                let dur = self.storage.await_batch_durable(pending.handle);
-                if dur.is_err() {
+                let durable = self.storage.await_batch_durable(pending.handle);
+                if durable.is_err() {
                     (pending.on_failure)();
                 } else {
                     (pending.on_success)();
-                    if session.is_valid(self.clock.now()) {
-                        self.session_cache_insert(realm_id, session);
-                    } else {
-                        self.session_cache_invalidate(realm_id, session.id());
-                    }
                 }
-                dur.map_err(Self::storage_err)?;
+                durable.map_err(Self::storage_err)?;
             }
-            Err(crate::audit::AuditError::MergedAppendNotSupported) => {
-                let user_session_key = keys::encode_user_session(user_id, session_id);
-                let mut index = vec![(user_session_key, Vec::new())];
-                index.extend(Self::session_created_index_puts(session));
-                self.persist_session_with(realm_id, session, index)?;
-                self.record_audit(
-                    realm_id,
-                    Some(&session_audit_ctx),
-                    AuditAction::SessionCreated,
-                    "session",
-                    &session_id.as_uuid().to_string(),
-                )?;
-            }
+            Err(_) if !admitted.get() => return Ok(false),
             Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "audit pre-enqueue failed for SessionCreated (LogOnly); \
-                     falling back to session-only write"
-                );
-                let user_session_key = keys::encode_user_session(user_id, session_id);
-                let mut index = vec![(user_session_key, Vec::new())];
-                index.extend(Self::session_created_index_puts(session));
-                self.persist_session_with(realm_id, session, index)?;
-                let _ = self.audit.append(&audit_request);
+                let supported = !matches!(e, crate::audit::AuditError::MergedAppendNotSupported);
+                if supported {
+                    tracing::warn!(
+                        error = %e,
+                        "audit pre-enqueue failed for SessionCreated (LogOnly); \
+                         falling back to session-only write"
+                    );
+                }
+                let Some(handle) = enqueue(&session_kvs).map_err(Self::storage_err)? else {
+                    return Ok(false);
+                };
+                self.storage
+                    .await_batch_durable(handle)
+                    .map_err(Self::storage_err)?;
+                if supported {
+                    let _ = self.audit.append(&audit_request);
+                } else {
+                    self.record_audit(
+                        realm_id,
+                        Some(&session_audit_ctx),
+                        AuditAction::SessionCreated,
+                        "session",
+                        &session_id.as_uuid().to_string(),
+                    )?;
+                }
             }
         }
-        Ok(())
+        if session.is_valid(self.clock.now()) {
+            self.session_cache_insert(realm_id, session);
+        } else {
+            self.session_cache_invalidate(realm_id, session.id());
+        }
+        Ok(true)
     }
 }
 

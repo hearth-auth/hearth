@@ -380,6 +380,7 @@ impl EmbeddedIdentityEngine {
             keys::encode_credential_history_key(user_id),
             keys::encode_password_reset_watermark(user_id),
             keys::encode_address_change_sessions(user_id),
+            keys::encode_latest_session(user_id),
         ] {
             if self
                 .storage
