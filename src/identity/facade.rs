@@ -1370,6 +1370,7 @@ identity_facade! {
         fn dummy_verify_password(password: CleartextPassword);
         fn dummy_verify_password_for_realm(realm_id: &RealmId, password: CleartextPassword);
         fn record_ip_login_attempt(realm_id: &RealmId, ip: &str);
+        fn record_failed_sign_in(realm_id: &RealmId, method: &str, reason: &str);
         fn record_second_factor_failure(realm_id: &RealmId, user_id: &UserId);
         fn clear_second_factor_failures(realm_id: &RealmId, user_id: &UserId);
     }

@@ -678,6 +678,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
 
     fn record_second_factor_failure(&self, realm_id: &RealmId, user_id: &UserId) {
         self.record_mfa_failed_attempt(realm_id, user_id);
+        self.emit_mfa_failed_audit(realm_id, user_id, "email_code");
     }
 
     fn clear_second_factor_failures(&self, realm_id: &RealmId, user_id: &UserId) {
@@ -761,6 +762,9 @@ impl MfaEngine for EmbeddedIdentityEngine {
         params: CompleteAuthenticationParams<'_>,
     ) -> Result<WebAuthnAuthResult, IdentityError> {
         self.verify_webauthn_assertion(realm_id, &params)
+            .inspect_err(|_| {
+                self.audit_failed_sign_in(realm_id, None, "passkey", "rejected", None);
+            })
     }
 
     fn list_webauthn_credentials(

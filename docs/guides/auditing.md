@@ -26,6 +26,14 @@ Every significant identity operation emits an audit event:
 
 Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (user ID or "system"), `resource_type`, `resource_id`, and an optional `metadata` object.
 
+### Failed sign-ins
+
+A refused sign-in writes `login_failed` with the client's address in `metadata.ip`. `metadata.method` is `password`, `passkey` or `email_link`; for a second factor, `metadata.factor` names it instead (`totp`, `recovery_code`, `email_code`). A name that matches no account is recorded as `unknown_account`, never as typed.
+
+To keep an attack from filling the disk, a realm records at most 600 failed sign-ins of these kinds in 10 minutes, known and unknown accounts together. Further ones are counted, and the next recorded event holds their number in `metadata.not_recorded`. `login_locked` and wrong second-factor codes are always recorded.
+
+`session_created` holds the method in `metadata.method` and, when one was used, the second factor in `metadata.second_factor`.
+
 ---
 
 ## Viewing events

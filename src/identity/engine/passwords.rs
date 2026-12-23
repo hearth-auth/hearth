@@ -484,6 +484,10 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         self.enforce_ip_login_limit(realm_id, ip)
     }
 
+    fn record_failed_sign_in(&self, realm_id: &RealmId, method: &str, reason: &str) {
+        self.audit_failed_sign_in(realm_id, None, method, reason, None);
+    }
+
     fn record_ip_login_attempt(&self, realm_id: &RealmId, ip: &str) {
         self.track_ip_login_failure(realm_id, ip);
     }
