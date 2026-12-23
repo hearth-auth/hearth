@@ -21,12 +21,10 @@ pub(super) async fn bulk_deactivate_users(
         remove_required_actions: Vec::new(),
         email_otp_enabled: None,
     };
+    let identity = state.identity_as(session);
+    let operators = state.operators(&identity, realm_id, session);
     for uid in user_ids {
-        if let Err(e) = state
-            .identity_as(session)
-            .update_user(realm_id, uid, &req)
-            .await
-        {
+        if let Err(e) = operators.update_user(uid, &req).await {
             tracing::warn!(error = %e, user_id = %uid.as_uuid(), "bulk deactivate failed");
         }
     }

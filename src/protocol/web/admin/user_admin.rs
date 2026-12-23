@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use super::WebState;
 use crate::core::RealmId;
-use crate::rbac::PermissionSource;
+use crate::protocol::operator_turn::NotRemoved;
+use crate::rbac::{PermissionSource, RbacError};
 
 pub(super) fn check_user_admin(
     state: &Arc<WebState>,
@@ -58,6 +59,7 @@ pub(super) fn check_admin_ends_with_the_role(
 
 pub(super) fn set_user_admin(
     state: &Arc<WebState>,
+    session: &super::auth::UiSession,
     realm_id: &RealmId,
     user_id: &crate::core::UserId,
     grant: bool,
@@ -81,7 +83,13 @@ pub(super) fn set_user_admin(
         let assignments = state.rbac.list_user_assignments(realm_id, user_id)?;
         for a in assignments {
             if a.role_id == role.id {
-                state.rbac.unassign_role(realm_id, &a.id)?;
+                state
+                    .operators(&state.identity, realm_id, session)
+                    .remove(&crate::rbac::AccessRemoval::Assignment(a.id))
+                    .map_err(|refused| match refused {
+                        NotRemoved::OwnRights => RbacError::OperatorTurnTaken,
+                        NotRemoved::Failed(e) => e,
+                    })?;
             }
         }
     }

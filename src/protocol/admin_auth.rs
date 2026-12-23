@@ -879,16 +879,14 @@ fn inheriting(
 pub(crate) const OWN_ADMIN: &str = "This would take away your own access as an administrator of \
      this server. Another administrator with hearth.admin has to do this.";
 
-pub(crate) fn takes_own_admin(
+pub(crate) fn holds_admin_without(
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
-    actor: &UserId,
-    removal: &crate::rbac::AccessRemoval,
-) -> bool {
-    crate::identity::keys::is_system_realm(realm_id)
-        && !rbac
-            .resolve_without(actor, realm_id, removal)
-            .is_ok_and(|held| gives_admin(&held))
+    user: &UserId,
+    removal: Option<&crate::rbac::AccessRemoval>,
+) -> Result<bool, crate::rbac::RbacError> {
+    let held = rbac.resolve_without(user, realm_id, removal)?;
+    Ok(gives_admin(&held))
 }
 
 pub(crate) fn holds_admin(

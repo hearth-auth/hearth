@@ -73,9 +73,9 @@ holders of a changed role over a token limit, the log says how many users get no
 delete or disable their own account, and cannot take away their own `hearth.admin`, for example by
 deleting the group it comes from. `PATCH`/`DELETE /admin/users/{id}` and the `disable` operation of
 `POST /admin/users/bulk` answer `409 own_account`, SCIM answers `409`; the console shows the reason.
-Let another operator make the change. This is one check before the change. Two operators who remove
-each other at the same moment can both succeed, and so can one operator who sends two removals of
-their own rights at the same moment. Keep at least two operators.
+Let another operator make the change. When two operators remove each other at the same moment, one of
+them stays and the other request gets `403`; in a cluster this holds once every node runs a version
+that has it. Keep at least two operators, so that one can help when the other loses their access.
 
 The limits on the size of a token (100 permissions, 50 roles, 50 groups) do not close the console to an
 operator, but an operator over one of them gets no access token. An operator in more than 1,000 groups

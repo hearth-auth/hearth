@@ -68,7 +68,7 @@ pub use identity_providers::*;
 pub use migrations::*;
 pub use onboarding::*;
 pub use orgs::*;
-use own_admin::{own_admin_refusal, refuse_own_admin_loss};
+use own_admin::{own_admin_refusal, remove_access, unless_own_rights};
 pub use pagination::{
     AdminPageParams, PaginationView, PrevNextPager, DEFAULT_PER_PAGE, PAGE_SIZES,
 };
