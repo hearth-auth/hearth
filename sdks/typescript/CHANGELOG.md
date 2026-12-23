@@ -88,6 +88,12 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   (HEA-2171).
 
 ### Fixed
+- **Device sign-in works for a client with a secret** — `startDeviceFlow` and `pollDeviceToken`
+  send `clientSecret` when it is set. These two and `clientCredentials` throw
+  `ConfigurationError` when the client has no credentials, before any request.
+- **Introspection accepts every client secret** — the `IntrospectionClient` form-encodes the
+  client ID and secret (RFC 6749 §2.3.1). A secret with `+`, `%` or non-ASCII characters
+  got `401`.
 - **`updateClient` stores the trust level and authorization mode it is given** — the SDK
   sends the words that the route reads. The proto names were stored as `third_party` and
   `embedded`. Both spellings are accepted.

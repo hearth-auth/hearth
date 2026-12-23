@@ -27,7 +27,6 @@ func (c *Client) ClientCredentials(ctx context.Context, scope ...string) (*Token
 	body := url.Values{}
 	body.Set("grant_type", "client_credentials")
 	body.Set("client_id", c.clientID)
-	body.Set("client_secret", c.clientSecret)
 	if len(scope) > 0 && scope[0] != "" {
 		body.Set("scope", scope[0])
 	}
@@ -78,6 +77,10 @@ type deviceOAuthError struct {
 // Returns (nil, *TokenExpiredError) when the device code has expired (expired_token).
 // Returns (nil, *APIError) for any other error response.
 func (c *Client) PollDeviceToken(ctx context.Context, deviceCode string) (*TokenResponse, error) {
+	if c.clientID == "" {
+		return nil, &ConfigurationError{Field: "client_id", Message: "required for device flow polling"}
+	}
+
 	body := url.Values{}
 	body.Set("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
 	body.Set("device_code", deviceCode)
@@ -194,9 +197,13 @@ func (c *Client) postTokenRequest(ctx context.Context, endpoint string, body url
 }
 
 // newFormRequest builds a form-encoded POST to the endpoint that discovery
-// advertises under endpoint. X-Realm-ID goes only to a global endpoint (see
+// advertises under endpoint. A request for the configured client carries its
+// secret, when it has one (RFC 6749 §2.3.1). X-Realm-ID goes only to a global endpoint (see
 // setRealmHeader).
 func (c *Client) newFormRequest(ctx context.Context, endpoint string, body url.Values) (*http.Request, error) {
+	if c.clientSecret != "" && body.Get("client_id") == c.clientID {
+		body.Set("client_secret", c.clientSecret)
+	}
 	target, err := c.discoveredEndpoint(ctx, endpoint)
 	if err != nil {
 		return nil, err

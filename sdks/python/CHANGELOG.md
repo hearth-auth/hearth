@@ -28,6 +28,11 @@ All notable changes to `hearth-python` are documented here.
 - `client_id` and `client_secret` for introspection default to the `HearthClient`'s own.
 
 ### Fixed
+- **Passkey registration works** — `webauthn_register_begin` and
+  `webauthn_register_complete` send the user's access token: the new `access_token` argument,
+  or the client's own. Without one they raise `ConfigurationError`.
+- **Device sign-in works for a client with a secret** — `start_device_flow` sends
+  `client_secret` when it is set.
 - **`update_client` stores the trust level and authorization mode it is given** — the SDK
   sends the words that the route reads. The proto names were stored as `third_party` and
   `embedded`. `UpdateClientRequest` gains

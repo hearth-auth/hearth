@@ -493,6 +493,12 @@ class HearthClient:
     # WebAuthn
     # ------------------------------------------------------------------
 
+    def _user_token_header(self, access_token: str | None) -> dict[str, str]:
+        token = access_token or self._token
+        if not token:
+            raise ConfigurationError("access_token is required to register a passkey")
+        return {"Authorization": f"Bearer {token}"}
+
     def webauthn_register_begin(
         self,
         rp_id: str = "",
@@ -501,8 +507,11 @@ class HearthClient:
         password: str | None = None,
         totp_code: str | None = None,
         assertion: dict[str, Any] | None = None,
+        access_token: str | None = None,
     ) -> dict:
-        """Start a WebAuthn registration ceremony.
+        """Start a WebAuthn registration ceremony for the user of the token.
+
+        ``access_token`` defaults to the client's own.
 
         Supply exactly one step-up proof: ``password``, ``totp_code``, or
         ``assertion`` (an assertion from an already-enrolled passkey, with
@@ -519,7 +528,11 @@ class HearthClient:
             body["totp_code"] = totp_code
         if assertion is not None:
             body["assertion"] = assertion
-        resp = self._http.post(f"{self._base}/webauthn/register/begin", json=body)
+        resp = self._http.post(
+            f"{self._base}/webauthn/register/begin",
+            json=body,
+            headers=self._user_token_header(access_token),
+        )
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return resp.json()
@@ -530,15 +543,25 @@ class HearthClient:
         attestation_object: str,
         origin: str,
         discoverable: bool = False,
+        *,
+        access_token: str | None = None,
     ) -> dict:
-        """Complete a WebAuthn registration ceremony."""
+        """Complete a WebAuthn registration ceremony.
+
+        ``access_token`` is the token that began it; it defaults to the
+        client's own.
+        """
         body = {
             "client_data_json": client_data_json,
             "attestation_object": attestation_object,
             "origin": origin,
             "discoverable": discoverable,
         }
-        resp = self._http.post(f"{self._base}/webauthn/register/complete", json=body)
+        resp = self._http.post(
+            f"{self._base}/webauthn/register/complete",
+            json=body,
+            headers=self._user_token_header(access_token),
+        )
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return resp.json()
@@ -735,6 +758,8 @@ class HearthClient:
             )
 
         body: dict[str, str] = {"client_id": self._client_id}
+        if self._client_secret:
+            body["client_secret"] = self._client_secret
         if scope is not None:
             body["scope"] = scope
 
