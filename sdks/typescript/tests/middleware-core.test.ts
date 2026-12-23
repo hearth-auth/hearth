@@ -92,9 +92,10 @@ describe("requiredRole follows the mode", () => {
     [{ requiredRole: "" }, "requiredRole is empty"],
     [{ requiredScope: "" }, "requiredScope is empty"],
     [{ requiredPermission: "" }, "requiredPermission is empty"],
+    [{ requiredRole: undefined }, "requiredRole is empty"],
     [{ required: false, requiredRole: "editor" }, "required: false"],
     [{ required: false, requiredPermission: "docs.write" }, "required: false"],
-  ])("a guard that would not hold is refused at setup: %j", (guards, message) => {
+  ])("a guard that would not hold is refused at setup: %o", (guards, message) => {
     const opts = { client: makeClient(), ...guards };
     for (const setUp of [hearthMiddleware, hearthFastifyHook, hearthEdgeMiddleware]) {
       expect(() => setUp(opts)).toThrow(ConfigurationError);

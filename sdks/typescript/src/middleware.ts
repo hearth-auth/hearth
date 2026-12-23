@@ -200,7 +200,7 @@ export function assertMiddlewareOptions(opts: HearthMiddlewareOptions): void {
   const mode = resolveMode(opts);
   const { client } = opts;
   for (const guard of ["requiredScope", "requiredRole", "requiredPermission"] as const) {
-    if (opts[guard] === "") throw new ConfigurationError(`${guard} is empty`);
+    if (guard in opts && !opts[guard]) throw new ConfigurationError(`${guard} is empty`);
     if (opts[guard] && opts.required === false) {
       throw new ConfigurationError(
         `required: false lets a request without a token pass, so it cannot go with ${guard}`,

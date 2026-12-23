@@ -35,7 +35,7 @@ from pydantic import BaseModel
 
 from .claims import Claims
 from .errors import HearthSdkError
-from .middleware import _Guard, _Refused
+from .middleware import _Guard, _named, _Refused
 
 try:
     from starlette.requests import Request
@@ -217,7 +217,7 @@ def require_permission(
     gating_dep = HearthFastAPIDep(
         client=dep._client,
         mode=dep._mode,
-        permission=permission,
+        permission=_named(permission),
         audience=dep._audience,
     )
     return Annotated[VerifiedClaims, Depends(gating_dep)]

@@ -11,6 +11,9 @@ All notable changes to `hearth-python` are documented here.
   `request.hearth_token` stays `None` until `@require_permission` has checked the token.
   Without a client or with an unknown `HEARTH_MODE`, the middleware raises
   `ConfigurationError` at startup.
+- **Breaking: an empty permission is refused at setup** — `None` or `""` for the ASGI and WSGI
+  middleware or `require_permission()` raises `ConfigurationError`. Before, `None` (an unset
+  environment variable) turned the permission check off.
 - **Breaking: an unknown `mode` raises `ConfigurationError`** in every adapter.
 - **Breaking: a decision-mode `HearthFastAPIDep` needs a permission**, its own or one from
   `require_permission()`.
