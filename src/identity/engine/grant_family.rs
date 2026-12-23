@@ -356,7 +356,7 @@ impl EmbeddedIdentityEngine {
         let new_access_claims = TokenClaims {
             sub: user_id.to_string(),
             iss: self.realm_issuer_url(realm_id),
-            aud: aud.clone(),
+            aud: Audience::for_access(&self.config.token.audience, family.resources.first()),
             exp: iat + access_ttl_secs,
             iat,
             sid: session_id.to_string(),

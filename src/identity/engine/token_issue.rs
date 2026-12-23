@@ -154,119 +154,22 @@ impl TokenEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         token: &str,
     ) -> Result<Arc<TokenClaims>, IdentityError> {
-        let _span = tracing::enabled!(tracing::Level::DEBUG).then(|| {
-            tracing::debug_span!(
-                "hearth.auth.token_validate",
-                "hearth.realm_id" = %realm_id,
-            )
-            .entered()
-        });
-
-        self.require_serving_reads()?;
-
-        self.sync_epochs_debounced(realm_id);
-
-        let claims: Arc<TokenClaims> = {
-            let maybe_key = Self::token_cache_hash(token);
-            let cached = maybe_key.and_then(|k| self.token_claims_cache.get(&k));
-            if let Some(arc) = cached {
-                arc
-            } else {
-                let gen_at_verify = self.token_claims_cache_generation();
-                let (c, via_retiring_key) =
-                    self.verify_token_signature_for_realm_detailed(realm_id, token)?;
-                let arc = Arc::new(c);
-                if let (Some(k), false) = (maybe_key, via_retiring_key) {
-                    self.token_claims_cache_insert(k, &Arc::clone(&arc), gen_at_verify);
-                }
-                arc
-            }
-        };
-
-        if claims.token_type != "access" {
-            return Err(IdentityError::InvalidToken);
-        }
-
-        if let Some(act) = &claims.act {
-            let ceiling = usize::from(self.config.max_act_chain_depth);
-            if act.depth_up_to(ceiling) > ceiling {
-                return Err(IdentityError::InvalidToken);
-            }
-        }
-
-        let now = self.clock.now();
-        let now_secs = now.as_micros() / 1_000_000;
-        if now_secs >= claims.exp {
-            return Err(IdentityError::TokenExpired);
-        }
-        if claims.iat > now_secs + CLOCK_SKEW_SECS {
-            return Err(IdentityError::InvalidToken);
-        }
-        if claims.iat > claims.exp {
-            return Err(IdentityError::InvalidToken);
-        }
-        if let Some(nbf) = claims.nbf {
-            if now_secs < nbf - CLOCK_SKEW_SECS {
-                return Err(IdentityError::InvalidToken);
-            }
-        }
-
-        if claims.tid.parse::<RealmId>().ok().as_ref() != Some(realm_id) {
-            return Err(IdentityError::InvalidToken);
-        }
-
-        {
-            let status_cache = self.realm_status_cache.load();
-            if let Some(&status) = status_cache.get(realm_id) {
-                if status != RealmStatus::Active {
-                    return Err(IdentityError::RealmSuspended);
-                }
-            }
-        }
-
+        let claims = self.validated_access_claims(realm_id, token)?;
         if !claims.aud.contains(&self.config.token.audience) {
             return Err(IdentityError::InvalidToken);
         }
+        Ok(claims)
+    }
 
-        let oidc_base = self.config.oidc.issuer.as_str();
-        let issuer_ok = claims.iss == self.config.token.issuer
-            || claims
-                .iss
-                .strip_prefix(oidc_base)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with("/realms/"));
-        if !issuer_ok {
+    fn validate_resource_token(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<Arc<TokenClaims>, IdentityError> {
+        let claims = self.validated_access_claims(realm_id, token)?;
+        if !self.is_for_hearth_or_a_resource(realm_id, &claims.aud)? {
             return Err(IdentityError::InvalidToken);
         }
-
-        if let Some(ref cnf) = claims.cnf {
-            if self.blocked_dpop_jkt_cache.contains_key(cnf.jkt.as_str()) {
-                return Err(IdentityError::DPopJktBlocked);
-            }
-        }
-
-        if self.is_audience_cut_off(realm_id, &claims) {
-            return Err(IdentityError::InvalidToken);
-        }
-
-        let session_id = Self::parse_session_id_claim(&claims)?;
-        let Some(sid) = session_id else {
-            self.verify_client_credentials_token(realm_id, &claims)?;
-            return Ok(claims);
-        };
-
-        if self.is_token_jti_revoked(realm_id, &claims) {
-            return Err(IdentityError::InvalidToken);
-        }
-
-        let session = self
-            .get_session_arc(realm_id, &sid)?
-            .ok_or(IdentityError::InvalidToken)?;
-
-        let user_id = Self::parse_user_id_claim(&claims)?;
-        if session.user_id() != &user_id {
-            return Err(IdentityError::InvalidToken);
-        }
-
         Ok(claims)
     }
 
@@ -598,5 +501,124 @@ impl EmbeddedIdentityEngine {
             .put(realm_id, &sfam_key, &[])
             .map_err(Self::storage_err)?;
         Ok(())
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    fn validated_access_claims(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<Arc<TokenClaims>, IdentityError> {
+        let _span = tracing::enabled!(tracing::Level::DEBUG).then(|| {
+            tracing::debug_span!(
+                "hearth.auth.token_validate",
+                "hearth.realm_id" = %realm_id,
+            )
+            .entered()
+        });
+
+        self.require_serving_reads()?;
+
+        self.sync_epochs_debounced(realm_id);
+
+        let claims: Arc<TokenClaims> = {
+            let maybe_key = Self::token_cache_hash(token);
+            let cached = maybe_key.and_then(|k| self.token_claims_cache.get(&k));
+            if let Some(arc) = cached {
+                arc
+            } else {
+                let gen_at_verify = self.token_claims_cache_generation();
+                let (c, via_retiring_key) =
+                    self.verify_token_signature_for_realm_detailed(realm_id, token)?;
+                let arc = Arc::new(c);
+                if let (Some(k), false) = (maybe_key, via_retiring_key) {
+                    self.token_claims_cache_insert(k, &Arc::clone(&arc), gen_at_verify);
+                }
+                arc
+            }
+        };
+
+        if claims.token_type != "access" {
+            return Err(IdentityError::InvalidToken);
+        }
+
+        if let Some(act) = &claims.act {
+            let ceiling = usize::from(self.config.max_act_chain_depth);
+            if act.depth_up_to(ceiling) > ceiling {
+                return Err(IdentityError::InvalidToken);
+            }
+        }
+
+        let now = self.clock.now();
+        let now_secs = now.as_micros() / 1_000_000;
+        if now_secs >= claims.exp {
+            return Err(IdentityError::TokenExpired);
+        }
+        if claims.iat > now_secs + CLOCK_SKEW_SECS {
+            return Err(IdentityError::InvalidToken);
+        }
+        if claims.iat > claims.exp {
+            return Err(IdentityError::InvalidToken);
+        }
+        if let Some(nbf) = claims.nbf {
+            if now_secs < nbf - CLOCK_SKEW_SECS {
+                return Err(IdentityError::InvalidToken);
+            }
+        }
+
+        if claims.tid.parse::<RealmId>().ok().as_ref() != Some(realm_id) {
+            return Err(IdentityError::InvalidToken);
+        }
+
+        {
+            let status_cache = self.realm_status_cache.load();
+            if let Some(&status) = status_cache.get(realm_id) {
+                if status != RealmStatus::Active {
+                    return Err(IdentityError::RealmSuspended);
+                }
+            }
+        }
+
+        let oidc_base = self.config.oidc.issuer.as_str();
+        let issuer_ok = claims.iss == self.config.token.issuer
+            || claims
+                .iss
+                .strip_prefix(oidc_base)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with("/realms/"));
+        if !issuer_ok {
+            return Err(IdentityError::InvalidToken);
+        }
+
+        if let Some(ref cnf) = claims.cnf {
+            if self.blocked_dpop_jkt_cache.contains_key(cnf.jkt.as_str()) {
+                return Err(IdentityError::DPopJktBlocked);
+            }
+        }
+
+        if self.is_audience_cut_off(realm_id, &claims) {
+            return Err(IdentityError::InvalidToken);
+        }
+
+        let session_id = Self::parse_session_id_claim(&claims)?;
+        let Some(sid) = session_id else {
+            self.verify_client_credentials_token(realm_id, &claims)?;
+            return Ok(claims);
+        };
+
+        if self.is_token_jti_revoked(realm_id, &claims) {
+            return Err(IdentityError::InvalidToken);
+        }
+
+        let session = self
+            .get_session_arc(realm_id, &sid)?
+            .ok_or(IdentityError::InvalidToken)?;
+
+        let user_id = Self::parse_user_id_claim(&claims)?;
+        if session.user_id() != &user_id {
+            return Err(IdentityError::InvalidToken);
+        }
+
+        Ok(claims)
     }
 }

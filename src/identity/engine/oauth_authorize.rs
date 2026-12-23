@@ -217,7 +217,7 @@ impl EmbeddedIdentityEngine {
         granted: &crate::rbac::ResolvedPermissions,
         resource: Option<&Uri>,
     ) -> Result<(), IdentityError> {
-        let bound_to = claims.aud.resource();
+        let bound_to = claims.aud.resource(&self.config.token.audience);
         if bound_to.is_some() && bound_to != resource.map(Uri::as_str) {
             return Err(IdentityError::InvalidTarget {
                 reason: "the bearer token is limited to another resource".to_string(),

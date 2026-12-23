@@ -369,6 +369,8 @@ struct HttpDeviceAuthorizationBody {
     client_id: String,
     #[serde(default)]
     scope: Option<String>,
+    #[serde(default)]
+    resource: Option<String>,
     #[serde(default, alias = "clientSecret")]
     client_secret: Option<FormSecret>,
     #[serde(default)]

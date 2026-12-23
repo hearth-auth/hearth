@@ -212,6 +212,7 @@ impl EmbeddedIdentityEngine {
                     .map(|s| s.split_whitespace().map(str::to_string).collect())
                     .unwrap_or_default(),
                 dpop_jkt: dpop_jkt.map(str::to_string),
+                resource: stored.resource.clone(),
                 ..Default::default()
             },
         )?;
@@ -289,6 +290,11 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         }
 
         Self::validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
+        let resource = request
+            .resource
+            .as_deref()
+            .map(|r| self.resolve_authorization_resource(realm_id, r))
+            .transpose()?;
         let requested_scopes = super::scope_grant::scope_list(request.scope.as_deref());
         self.grant_scopes(
             realm_id,
@@ -296,7 +302,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
                 user_id: None,
                 client: Some(&client),
                 requested: &requested_scopes,
-                resource: None,
+                resource: resource.as_ref(),
                 org_id: None,
                 mode: crate::rbac::ScopeMode::Request,
                 narrowed: false,
@@ -336,6 +342,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             interval,
             last_polled_at: None,
             mfa_proof: crate::identity::MfaProof::None,
+            resource,
         };
         let stored_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -372,6 +379,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
                 |(_, stored)| crate::identity::oidc::PendingDeviceAuthorization {
                     client_id: stored.client_id,
                     scope: stored.scope,
+                    resource: stored.resource,
                 },
             ))
     }
@@ -430,6 +438,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         device_code: &str,
         client_id: &ClientId,
         dpop_jkt: Option<&str>,
+        resource: Option<&str>,
     ) -> Result<OidcTokenResponse, IdentityError> {
         use crate::identity::oidc::DeviceCodeStatus;
 
@@ -463,6 +472,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         if now >= stored.expires_at {
             return Err(IdentityError::DeviceCodeExpired);
         }
+        self.require_grant_resource(realm_id, resource, stored.resource.as_ref())?;
 
         if let Some(last_polled) = stored.last_polled_at {
             let elapsed_secs = (now.as_micros() - last_polled.as_micros()) / 1_000_000;

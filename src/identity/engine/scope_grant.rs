@@ -223,7 +223,7 @@ impl EmbeddedIdentityEngine {
         };
         let resource = claims
             .aud
-            .resource()
+            .resource(&self.config.token.audience)
             .and_then(|r| Uri::try_from(r.to_string()).ok());
         match self.grant_scopes(
             realm_id,

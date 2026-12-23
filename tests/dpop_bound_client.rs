@@ -367,6 +367,7 @@ async fn jwt_bearer_without_a_proof_is_refused_and_the_assertion_stays_usable() 
         assertion: assertion.clone(),
         scope: Some("read".to_string()),
         dpop_jkt: dpop_jkt.map(str::to_string),
+        resource: None,
     };
 
     let err = env
@@ -413,6 +414,7 @@ async fn device_code_without_a_proof_is_refused_and_the_code_stays_redeemable() 
             &DeviceAuthorizationRequest {
                 client_id: client.clone(),
                 scope: Some("openid".to_string()),
+                resource: None,
             },
         )
         .expect("device authorize");
@@ -424,14 +426,14 @@ async fn device_code_without_a_proof_is_refused_and_the_code_stays_redeemable() 
     let err = env
         .h
         .identity()
-        .poll_device_token(&env.realm, &started.device_code, &client, None)
+        .poll_device_token(&env.realm, &started.device_code, &client, None, None)
         .expect_err("a flagged client must not get unbound device tokens");
     assert_invalid_dpop_proof(&err, "device_code");
 
     let resp = env
         .h
         .identity()
-        .poll_device_token(&env.realm, &started.device_code, &client, Some(JKT))
+        .poll_device_token(&env.realm, &started.device_code, &client, Some(JKT), None)
         .expect("the same code redeems with a proof");
     assert_eq!(resp.token_type(), "DPoP");
     assert_bound(&env.h, &env.realm, resp.access_token(), "device_code");

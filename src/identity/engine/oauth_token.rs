@@ -454,7 +454,7 @@ impl EmbeddedIdentityEngine {
         let access_claims = TokenClaims {
             sub: stored_code.user_id.to_string(),
             iss: self.realm_issuer_url(realm_id),
-            aud: aud.clone(),
+            aud: Audience::for_access(&self.config.token.audience, resource_uri),
             exp: iat + access_ttl_secs,
             iat,
             nbf: None,
@@ -744,10 +744,7 @@ impl EmbeddedIdentityEngine {
         let access_claims = self.client_access_claims(
             realm_id,
             &request.client_id,
-            cc_resource.as_ref().map_or_else(
-                || Audience::single(self.config.token.audience.clone()),
-                |r| Audience::with_resource(self.config.token.audience.clone(), r),
-            ),
+            Audience::for_access(&self.config.token.audience, cc_resource.as_ref()),
             iat,
             scope.clone(),
             Vec::new(),
@@ -813,6 +810,11 @@ impl EmbeddedIdentityEngine {
             }
         })?;
 
+        let resource = request
+            .resource
+            .as_deref()
+            .map(|r| self.resolve_authorization_resource(realm_id, r))
+            .transpose()?;
         self.check_and_consume_jwt_bearer_jti(realm_id, jti, assertion_claims.exp)?;
 
         Self::validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
@@ -823,7 +825,7 @@ impl EmbeddedIdentityEngine {
                 user_id: None,
                 client: Some(&client),
                 requested: &requested_scopes,
-                resource: None,
+                resource: resource.as_ref(),
                 org_id: None,
                 mode: crate::rbac::ScopeMode::Request,
                 narrowed: false,
@@ -840,7 +842,7 @@ impl EmbeddedIdentityEngine {
         let access_claims = self.client_access_claims(
             realm_id,
             &request.client_id,
-            Audience::single(self.config.token.audience.clone()),
+            Audience::for_access(&self.config.token.audience, resource.as_ref()),
             iat,
             scope.clone(),
             vec!["jwtbearer".to_string()],

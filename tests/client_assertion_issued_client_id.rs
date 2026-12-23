@@ -250,6 +250,7 @@ async fn jwt_bearer_grant_accepts_only_the_client_id_as_issued() {
                 assertion,
                 scope: None,
                 dpop_jkt: None,
+                resource: None,
             },
         )
     };

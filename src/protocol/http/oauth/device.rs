@@ -61,6 +61,7 @@ pub(super) async fn device_authorization(
     let request = crate::identity::DeviceAuthorizationRequest {
         client_id,
         scope: body.scope,
+        resource: body.resource,
     };
 
     match state.identity.device_authorize(&realm_id, &request).await {
@@ -123,6 +124,10 @@ pub(super) async fn realm_device_authorization(
         client_id,
         scope: body
             .get("scope")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        resource: body
+            .get("resource")
             .and_then(|v| v.as_str())
             .map(str::to_string),
     };

@@ -193,6 +193,10 @@ identity_facade! {
         ) -> Result<std::sync::Arc<TokenClaims>, IdentityError>;
     }
     blocking {
+        fn validate_resource_token(
+            realm_id: &RealmId,
+            token: &str,
+        ) -> Result<std::sync::Arc<TokenClaims>, IdentityError>;
         fn create_realm(request: &CreateRealmRequest) -> Result<Realm, IdentityError>;
         fn get_realm(realm_id: &RealmId) -> Result<Option<Realm>, IdentityError>;
         fn get_realm_by_name(name: &str) -> Result<Option<Realm>, IdentityError>;
@@ -444,6 +448,7 @@ identity_facade! {
             device_code: &str,
             client_id: &crate::core::ClientId,
             dpop_jkt: Option<&str>,
+            resource: Option<&str>,
         ) -> Result<OidcTokenResponse, IdentityError>;
         fn push_authorization_request(
             realm_id: &RealmId,

@@ -1127,6 +1127,7 @@ async fn device_approval(fx: &Fx, v: Option<Violation>) -> bool {
                 &DeviceAuthorizationRequest {
                     client_id: fx.app_id().clone(),
                     scope: Some("openid".to_string()),
+                    resource: None,
                 },
             )
             .expect("device authorize");
@@ -1199,6 +1200,7 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                     &DeviceAuthorizationRequest {
                         client_id: fx.app_id().clone(),
                         scope: Some("openid".to_string()),
+                        resource: None,
                     },
                 )
                 .expect("device authorize");

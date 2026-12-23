@@ -1085,17 +1085,42 @@ pub(crate) async fn validate_user_token_with_dpop(
     htm: &str,
     htu: &str,
 ) -> Result<std::sync::Arc<crate::identity::TokenClaims>, (StatusCode, Json<serde_json::Value>)> {
-    let claims = state
+    let validated = state.identity.validate_token(realm_id, token);
+    bound_claims(validated, headers, state, realm_id, token, htm, htu).await
+}
+
+pub(crate) async fn validate_resource_token_with_dpop(
+    headers: &HeaderMap,
+    state: &AppState,
+    realm_id: &RealmId,
+    token: &str,
+    htm: &str,
+    htu: &str,
+) -> Result<std::sync::Arc<crate::identity::TokenClaims>, (StatusCode, Json<serde_json::Value>)> {
+    let validated = state
         .identity
-        .validate_token(realm_id, token)
-        .map_err(|e| {
-            credential_unavailable_response(&e).unwrap_or_else(|| {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    Json(serde_json::json!({"error": "invalid_token"})),
-                )
-            })
-        })?;
+        .validate_resource_token(realm_id, token)
+        .await;
+    bound_claims(validated, headers, state, realm_id, token, htm, htu).await
+}
+
+async fn bound_claims(
+    validated: Result<std::sync::Arc<crate::identity::TokenClaims>, crate::identity::IdentityError>,
+    headers: &HeaderMap,
+    state: &AppState,
+    realm_id: &RealmId,
+    token: &str,
+    htm: &str,
+    htu: &str,
+) -> Result<std::sync::Arc<crate::identity::TokenClaims>, (StatusCode, Json<serde_json::Value>)> {
+    let claims = validated.map_err(|e| {
+        credential_unavailable_response(&e).unwrap_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({"error": "invalid_token"})),
+            )
+        })
+    })?;
 
     if let Some(ref cnf) = claims.cnf {
         let proof = headers.get("dpop").and_then(|v| v.to_str().ok());
@@ -1104,6 +1129,7 @@ pub(crate) async fn validate_user_token_with_dpop(
 
     Ok(claims)
 }
+
 pub(crate) fn extract_bearer_token(
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
