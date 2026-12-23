@@ -84,7 +84,9 @@ All notable changes to `hearth-go` are documented here.
   network error or a `5xx`. A misconfigured client now answers `5xx` from the middleware rather
   than denying every user: the `net/http` decision and introspection paths answer `500` (logged
   once), and `RefusalResponse` — shared by the `net/http`, gin and echo embedded middleware —
-  maps a `*ConfigurationError` to `503` instead of `401`.
+  maps a `*ConfigurationError` to `503` instead of `401`. The gin and echo middleware log that
+  misconfiguration once per instance, as `net/http` does, so a misconfigured-client `503` is
+  distinguishable in the log from a Hearth-unreachable `503`.
 - **BREAKING: `CheckPermissionRequest.OrganizationID` is now `*string`.** A nil pointer omits
   the field, leaving the check unscoped; a non-nil pointer — even to `""` — is sent to the
   server, so an explicit empty organization now makes the decision fail closed, matching the
