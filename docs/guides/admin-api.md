@@ -332,7 +332,9 @@ An entry that fails gets an error in `results` and no user. The other entries co
 
 `GET /admin/users/export`
 
-Downloads all users as NDJSON (`Content-Disposition: attachment`). Accepts the same filter parameters as list users.
+Returns the users of the realm in one answer: a JSON object with `count` and `users`, or one user per line with `?format=ndjson`.
+
+It takes the filters `email`, `username`, `status` and `attr` of [list users](#list-users), combined with AND. Any other parameter, `search` included, gets `400`: an export never drops a filter silently.
 
 ---
 

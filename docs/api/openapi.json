@@ -2268,9 +2268,61 @@
         "tags": [
           "Admin"
         ],
+        "parameters": [
+          {
+            "name": "format",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ndjson"
+              ]
+            },
+            "description": "`ndjson` for one user per line; JSON without it"
+          },
+          {
+            "name": "email",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Exact email match"
+          },
+          {
+            "name": "username",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Part of the display name"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "disabled",
+                "pending_verification"
+              ]
+            }
+          },
+          {
+            "name": "attr",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "An attribute as `key:value`"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Exported users"
+            "description": "Exported users that match all filters"
+          },
+          "400": {
+            "description": "A filter is malformed, or a parameter is not known"
           }
         }
       }
