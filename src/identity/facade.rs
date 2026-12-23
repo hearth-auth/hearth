@@ -265,7 +265,8 @@ identity_facade! {
         fn provision_federated_user(
             realm_id: &RealmId,
             request: &CreateUserRequest,
-            email_verified: bool,
+            idp_id: &crate::core::IdpId,
+            address: federation::FederatedAddress,
         ) -> Result<User, IdentityError>;
         fn create_admin_user(request: &CreateUserRequest) -> Result<User, IdentityError>;
         fn update_user(
@@ -665,6 +666,16 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<String, IdentityError>;
+        fn issue_provider_verification_token(
+            realm_id: &RealmId,
+            user: &User,
+            identity: &crate::identity::federation::ExternalIdentity,
+        ) -> Result<String, IdentityError>;
+        fn admit_provider_mail(
+            realm_id: &RealmId,
+            email: &str,
+            vouched: bool,
+        ) -> Result<(), IdentityError>;
         fn verify_email_token(realm_id: &RealmId, token: &str) -> Result<UserId, IdentityError>;
         fn verify_email_token_from(
             realm_id: &RealmId,
