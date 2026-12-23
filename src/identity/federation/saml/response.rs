@@ -28,6 +28,7 @@ pub struct Assertion {
     pub not_on_or_after: Option<Timestamp>,
     pub audience_restrictions: Vec<Vec<String>>,
     pub attributes: BTreeMap<String, Vec<String>>,
+    pub repeated_attributes: BTreeSet<String>,
     pub in_response_to: Option<String>,
     pub session_index: Option<String>,
     pub destination: Option<String>,
@@ -121,18 +122,25 @@ pub fn build_response_xml(b: &ResponseBuilder<'_>) -> String {
 
 pub fn parse_response(xml: &[u8]) -> Result<SamlResponse, IdentityError> {
     let mut parser = ResponseParser::default();
-    walk_outside_signatures(xml, |step| match step {
-        XmlStep::Open { element, .. } => parser.open(element),
-        XmlStep::Text { text, .. } => {
-            parser.text(text);
-            Ok(())
-        }
-        XmlStep::Close { .. } => {
-            parser.close();
-            Ok(())
-        }
-    })?;
+    parser.read(xml)?;
     parser.finish()
+}
+
+pub fn with_signed_assertion(
+    mut envelope: SamlResponse,
+    signed_assertion: &[u8],
+) -> Result<SamlResponse, IdentityError> {
+    if envelope.assertions.len() != 1 {
+        return Err(parse_err("Response must hold exactly one assertion"));
+    }
+    let mut parser = ResponseParser {
+        in_response_to: envelope.in_response_to.clone(),
+        destination: envelope.destination.clone(),
+        ..ResponseParser::default()
+    };
+    parser.read(signed_assertion)?;
+    envelope.assertions = parser.assertions;
+    Ok(envelope)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +169,7 @@ impl Node {
         let is = |namespace: &str, local: &str| e.is(namespace, local);
         match parent {
             None if is(ns::SAMLP, "Response") => Node::Response,
+            None if is(ns::SAML, "Assertion") => Node::Assertion,
             Some(Node::Response) if is(ns::SAMLP, "Status") => Node::Status,
             Some(Node::Response) if is(ns::SAML, "Issuer") => Node::ResponseIssuer,
             Some(Node::Response) if is(ns::SAML, "Assertion") => Node::Assertion,
@@ -236,6 +245,20 @@ struct ResponseParser {
 }
 
 impl ResponseParser {
+    fn read(&mut self, xml: &[u8]) -> Result<(), IdentityError> {
+        walk_outside_signatures(xml, |step| match step {
+            XmlStep::Open { element, .. } => self.open(element),
+            XmlStep::Text { text, .. } => {
+                self.text(text);
+                Ok(())
+            }
+            XmlStep::Close { .. } => {
+                self.close();
+                Ok(())
+            }
+        })
+    }
+
     fn open(&mut self, e: ElementRef<'_>) -> Result<(), IdentityError> {
         let node = Node::classify(self.stack.last().copied(), e);
         if node.captures_text() {
@@ -270,6 +293,7 @@ impl ResponseParser {
                         not_on_or_after: None,
                         audience_restrictions: Vec::new(),
                         attributes: BTreeMap::new(),
+                        repeated_attributes: BTreeSet::new(),
                         in_response_to: self.in_response_to.clone(),
                         session_index: None,
                         destination: self.destination.clone(),
@@ -335,7 +359,7 @@ impl ResponseParser {
                 self.attr_values.clear();
                 if let Some(ref name) = self.attr_name {
                     if !cur.attribute_names.insert(name.clone()) {
-                        return Err(parse_err("duplicate <saml:Attribute> Name in Assertion"));
+                        cur.assertion.repeated_attributes.insert(name.clone());
                     }
                 }
             }
@@ -379,7 +403,11 @@ impl ResponseParser {
                 let values = std::mem::take(&mut self.attr_values);
                 if let Some(name) = self.attr_name.take() {
                     if !values.is_empty() {
-                        c.assertion.attributes.insert(name, values);
+                        c.assertion
+                            .attributes
+                            .entry(name)
+                            .or_default()
+                            .extend(values);
                     }
                 }
             }
@@ -936,16 +964,6 @@ mod tests {
                 "second Conditions",
                 r#"<saml:Conditions NotOnOrAfter="2099-01-01T00:00:00Z"></saml:Conditions>"#,
             ),
-            (
-                "same-name Attribute in a second statement",
-                concat!(
-                    r#"<saml:AttributeStatement><saml:Attribute Name="mail">"#,
-                    "<saml:AttributeValue>a@example.com</saml:AttributeValue></saml:Attribute>",
-                    r#"</saml:AttributeStatement><saml:AttributeStatement><saml:Attribute Name="mail">"#,
-                    "<saml:AttributeValue>b@example.com</saml:AttributeValue></saml:Attribute>",
-                    "</saml:AttributeStatement>",
-                ),
-            ),
         ];
         for (case, extra) in cases {
             let xml = response_with_assertion_tail(extra);
@@ -957,6 +975,21 @@ mod tests {
                 "{case}: wrong error: {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn parse_collects_and_marks_a_repeated_attribute() {
+        let xml = response_with_assertion_tail(concat!(
+            r#"<saml:AttributeStatement><saml:Attribute Name="mail">"#,
+            "<saml:AttributeValue>a@example.com</saml:AttributeValue></saml:Attribute>",
+            r#"</saml:AttributeStatement><saml:AttributeStatement><saml:Attribute Name="mail">"#,
+            "<saml:AttributeValue>b@example.com</saml:AttributeValue></saml:Attribute>",
+            "</saml:AttributeStatement>",
+        ));
+        let parsed = parse_response(xml.as_bytes()).expect("parse");
+        let a = &parsed.assertions[0];
+        assert_eq!(a.attributes["mail"], ["a@example.com", "b@example.com"]);
+        assert!(a.repeated_attributes.contains("mail"));
     }
 
     #[test]

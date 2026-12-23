@@ -146,3 +146,59 @@ vulnerabilities:
     paths:
       - "docs-site/package-lock.json"
     statement: "css-what 6.2.2 in Docusaurus build tooling; selectors come from the repo; fix only in 8.1.0, which no dependent accepts yet."
+
+  # Two batches of docs-site build tooling. The owner approved these exceptions
+  # on 2026-12-23. They end by themselves on 2027-02-01: check then whether a
+  # fix can be taken. The scan writes SARIF, which reports every severity, so
+  # the MEDIUM ones need an entry too.
+  #
+  # CVE-2026-133245 (GHSA-wp8c-jm64-5g84): parse5 7.3.0 uses too much CPU on a
+  # badly paired low surrogate. Fixed only in 8.1.1; the newest cheerio (1.2.0)
+  # requires ^7.3.0. Revisit when cheerio accepts parse5 >= 8.1.1.
+  #
+  # CVE-2026-145164 (GHSA-67qx-9g9r-35qr) and CVE-2026-145165
+  # (GHSA-42h4-gpjh-8xhf): domutils 2.8.0 and 3.2.2 use too much memory on a
+  # nested feed and too much CPU on many nodes. CVE-2026-145158
+  # (GHSA-pvqx-4ghw-x6gp), CVE-2026-145166 (GHSA-5pwf-qwq7-cwxj),
+  # CVE-2026-145167 (GHSA-f3vc-4w2g-4762) and CVE-2026-145168
+  # (GHSA-qx47-vpjg-465w), MEDIUM: too much CPU or stack on a deeply nested
+  # document. All six are fixed only in 4.1.0; the newest cheerio requires
+  # ^3.2.2. Revisit when cheerio accepts domutils >= 4.1.0.
+  #
+  # Each parses only this repository's own pages, and the site ships as static
+  # HTML. Same assessment as the osv-scanner.toml entries.
+  - id: CVE-2026-133245
+    paths:
+      - "docs-site/package-lock.json"
+    statement: "parse5 7.3.0 via cheerio and hast-util-raw in Docusaurus build tooling; parses only repo pages; fix only in 8.1.1, which cheerio does not accept yet."
+    expired_at: 2027-02-01
+  - id: CVE-2026-145164
+    paths:
+      - "docs-site/package-lock.json"
+    statement: "domutils via cheerio and htmlparser2 in Docusaurus build tooling; reads no outside feed; fix only in 4.1.0, which cheerio does not accept yet."
+    expired_at: 2027-02-01
+  - id: CVE-2026-145165
+    paths:
+      - "docs-site/package-lock.json"
+    statement: "domutils via cheerio and css-select in Docusaurus build tooling; reads only repo pages; fix only in 4.1.0, which cheerio does not accept yet."
+    expired_at: 2027-02-01
+  - id: CVE-2026-145158
+    paths:
+      - "docs-site/package-lock.json"
+    statement: "domutils via cheerio in Docusaurus build tooling; reads only repo pages; fix only in 4.1.0, which cheerio does not accept yet."
+    expired_at: 2027-02-01
+  - id: CVE-2026-145166
+    paths:
+      - "docs-site/package-lock.json"
+    statement: "domutils via cheerio in Docusaurus build tooling; reads only repo pages; fix only in 4.1.0, which cheerio does not accept yet."
+    expired_at: 2027-02-01
+  - id: CVE-2026-145167
+    paths:
+      - "docs-site/package-lock.json"
+    statement: "domutils via cheerio in Docusaurus build tooling; reads only repo pages; fix only in 4.1.0, which cheerio does not accept yet."
+    expired_at: 2027-02-01
+  - id: CVE-2026-145168
+    paths:
+      - "docs-site/package-lock.json"
+    statement: "domutils via cheerio in Docusaurus build tooling; reads only repo pages; fix only in 4.1.0, which cheerio does not accept yet."
+    expired_at: 2027-02-01

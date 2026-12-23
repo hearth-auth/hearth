@@ -1203,7 +1203,6 @@ dependencies = [
  "password-hash",
  "pbjson",
  "pbjson-build",
- "pbjson-types",
  "pbkdf2",
  "postcard",
  "prometheus",
@@ -2123,21 +2122,6 @@ dependencies = [
  "itertools",
  "prost",
  "prost-types",
-]
-
-[[package]]
-name = "pbjson-types"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a14e2757d877c0f607a82ce1b8560e224370f159d66c5d52eb55ea187ef0350e"
-dependencies = [
- "bytes",
- "chrono",
- "pbjson",
- "pbjson-build",
- "prost",
- "prost-build",
- "serde",
 ]
 
 [[package]]
