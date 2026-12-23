@@ -381,6 +381,18 @@ pub struct IssuedCookies {
     pub csrf_cookie: String,
 }
 
+impl IssuedCookies {
+    pub(super) fn append_to(&self, response: &mut Response, secure: bool) {
+        for cookie in [
+            &self.session_cookie,
+            &self.csrf_cookie,
+            &crate::identity::ra_token::clear_ra_session_cookie(secure),
+        ] {
+            super::handlers::append_cookie(response, cookie);
+        }
+    }
+}
+
 fn compute_mac(secret: &CookieSecret, session_id: &SessionId, realm_id: &RealmId) -> String {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes())
         .expect("HMAC-SHA256 accepts any 32-byte key");

@@ -18,9 +18,7 @@ use crate::identity::{
 use crate::protocol::audit_log::signing_in;
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
-use super::super::auth::{
-    issue_auth_cookies, issue_mfa_pending_cookie, sanitize_return_to, IssuedCookies,
-};
+use super::super::auth::{issue_auth_cookies, issue_mfa_pending_cookie, sanitize_return_to};
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
 use super::dashboard::append_cookie;
@@ -969,17 +967,14 @@ async fn start_login_session(
         .await
     {
         Ok(session) => {
-            let IssuedCookies {
-                session_cookie,
-                csrf_cookie,
-            } = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
+            let cookies =
+                issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
 
             state.set_current_realm(realm.id().clone());
 
             let location = render_ctx.return_to.as_deref().unwrap_or("/ui");
             let mut response = Redirect::to(location).into_response();
-            append_cookie(&mut response, &session_cookie);
-            append_cookie(&mut response, &csrf_cookie);
+            cookies.append_to(&mut response, secure);
             append_cookie(
                 &mut response,
                 &super::auth::last_realm_cookie(

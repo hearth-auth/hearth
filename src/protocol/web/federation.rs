@@ -774,14 +774,10 @@ pub(super) async fn complete_login(
             };
         }
     };
-    let auth::IssuedCookies {
-        session_cookie,
-        csrf_cookie,
-    } = auth::issue_auth_cookies(&state.cookie_secret, realm_id, session.id(), secure);
+    let cookies = auth::issue_auth_cookies(&state.cookie_secret, realm_id, session.id(), secure);
     state.set_current_realm(realm_id.clone());
     let mut response = Redirect::to(return_to).into_response();
-    super::handlers::append_cookie(&mut response, &session_cookie);
-    super::handlers::append_cookie(&mut response, &csrf_cookie);
+    cookies.append_to(&mut response, secure);
     super::handlers::append_cookie(&mut response, &clear_bind);
     response
 }
