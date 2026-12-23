@@ -6,6 +6,7 @@ use crate::rbac::types::{
     UserPermissionGrant,
 };
 
+use super::roles::with_update;
 use super::EmbeddedRbacEngine;
 
 pub(super) struct Without<'a> {
@@ -59,10 +60,10 @@ impl Resolver for Without<'_> {
         let role = Resolver::get_role(self.engine, realm_id, role_id)?;
         Ok(match self.removal {
             Some(AccessRemoval::Role(gone)) if gone == role_id => None,
-            Some(AccessRemoval::RolePermissions(edited, kept)) if edited == role_id => {
-                role.map(|role| Role {
-                    permissions: kept.clone(),
-                    ..role
+            Some(AccessRemoval::RoleUpdate(edited, req)) if edited == role_id => {
+                role.map(|mut role| {
+                    with_update(&mut role, req);
+                    role
                 })
             }
             _ => role,

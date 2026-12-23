@@ -32,13 +32,9 @@ impl RemovalEngine for EmbeddedRbacEngine {
             AccessRemoval::Member(group, member) => Self::member_rows(group, member).to_vec(),
             AccessRemoval::Group(id) => return self.remove_group(realm_id, id, turn),
             AccessRemoval::Role(id) => return self.remove_role(realm_id, id, true, turn),
-            AccessRemoval::RolePermissions(id, permissions) => {
-                let req = UpdateRoleRequest {
-                    permissions: Some(permissions.clone()),
-                    ..UpdateRoleRequest::default()
-                };
+            AccessRemoval::RoleUpdate(id, req) => {
                 return self
-                    .update_role_in_turn(realm_id, id, &req, turn)
+                    .update_role_in_turn(realm_id, id, req, turn)
                     .map(|_| ());
             }
         };

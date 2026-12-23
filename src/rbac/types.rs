@@ -358,7 +358,7 @@ pub enum AccessRemoval {
     Member(GroupId, GroupMember),
     Group(GroupId),
     Role(RoleId),
-    RolePermissions(RoleId, Vec<Permission>),
+    RoleUpdate(RoleId, UpdateRoleRequest),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

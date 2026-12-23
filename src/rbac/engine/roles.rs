@@ -108,29 +108,33 @@ impl EmbeddedRbacEngine {
         self.modify_role(realm_id, role_id, turn, |role| {
             Self::refuse_yaml_managed_role(role)?;
             let before = role.clone();
-            if let Some(name) = &req.name {
-                role.name.clone_from(name);
-            }
-            if let Some(description) = &req.description {
-                role.description.clone_from(description);
-            }
-            if let Some(permissions) = &req.permissions {
-                role.permissions.clone_from(permissions);
-            }
-            if let Some(parents) = &req.parent_roles {
-                role.parent_roles = distinct(parents);
-            }
-            if let Some(scope_kind) = req.scope_kind {
-                role.scope_kind = scope_kind;
-            }
-            if let Some(status) = req.status {
-                role.status = status;
-            }
+            with_update(role, req);
             if *role != before {
                 role.yaml_managed = false;
             }
             role.updated_at = now;
             Ok(())
         })
+    }
+}
+
+pub(super) fn with_update(role: &mut Role, req: &UpdateRoleRequest) {
+    if let Some(name) = &req.name {
+        role.name.clone_from(name);
+    }
+    if let Some(description) = &req.description {
+        role.description.clone_from(description);
+    }
+    if let Some(permissions) = &req.permissions {
+        role.permissions.clone_from(permissions);
+    }
+    if let Some(parents) = &req.parent_roles {
+        role.parent_roles = distinct(parents);
+    }
+    if let Some(scope_kind) = req.scope_kind {
+        role.scope_kind = scope_kind;
+    }
+    if let Some(status) = req.status {
+        role.status = status;
     }
 }

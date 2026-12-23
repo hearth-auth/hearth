@@ -37,8 +37,7 @@ impl Operators<'_> {
         role_id: &RoleId,
         req: &UpdateRoleRequest,
     ) -> Result<Role, NotRemoved> {
-        let kept = req.permissions.clone().unwrap_or_default();
-        let removal = AccessRemoval::RolePermissions(role_id.clone(), kept);
+        let removal = AccessRemoval::RoleUpdate(role_id.clone(), req.clone());
         self.in_turn(&removal, |turn| {
             self.rbac
                 .update_role_in_turn(self.realm_id, role_id, req, turn)

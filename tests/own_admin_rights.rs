@@ -14,9 +14,9 @@ use hearth::protocol::http::AppState;
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::prelude::*;
 use hearth::rbac::{
-    AssignRoleRequest, AssignmentId, CreateGroupRequest, CreateRoleRequest, EmbeddedRbacEngine,
-    GroupId, GroupMember, Permission, RbacEngine, RbacError, RoleId, Scope, Subject,
-    UserPermissionGrant,
+    AccessRemoval, AssignRoleRequest, AssignmentId, CreateGroupRequest, CreateRoleRequest,
+    EmbeddedRbacEngine, GroupId, GroupMember, Permission, RbacEngine, RbacError, RoleId,
+    RoleStatus, Scope, Subject, UpdateRoleRequest, UserPermissionGrant,
 };
 use hearth::storage::StorageEngine;
 use hearth_test_support::common;
@@ -923,5 +923,61 @@ async fn removals_that_do_not_touch_each_other_all_succeed() {
     ] {
         let account = there.h.identity().get_user(&there.system, user);
         assert_eq!(account.expect("read").is_some(), stays);
+    }
+}
+
+#[tokio::test]
+async fn the_check_before_a_role_change_sees_the_role_as_it_will_be_written() {
+    let admin = Permission::new("hearth.admin").expect("name");
+    let unchanged = UpdateRoleRequest::default;
+    let changes = [
+        (
+            "a new text",
+            UpdateRoleRequest {
+                description: Some(Some("text".into())),
+                ..unchanged()
+            },
+            true,
+        ),
+        (
+            "no parent",
+            UpdateRoleRequest {
+                parent_roles: Some(Vec::new()),
+                ..unchanged()
+            },
+            false,
+        ),
+        (
+            "archived",
+            UpdateRoleRequest {
+                status: Some(RoleStatus::Archived),
+                ..unchanged()
+            },
+            false,
+        ),
+    ];
+    for (what, change, stays_admin) in changes {
+        let f = Fixture::new().await;
+        let user = f.operator("operator");
+        let rbac = f.h.rbac();
+        let role = CreateRoleRequest {
+            name: "child".into(),
+            parent_roles: vec![f.realm_admin(&f.system)],
+            ..CreateRoleRequest::default()
+        };
+        let role = rbac.create_role(&f.system, &role).expect("role").id;
+        f.assign(&f.system, Subject::User(user.clone()), &role);
+        assert!(f.is_admin(&f.system, &user), "{what}: before");
+
+        let update = AccessRemoval::RoleUpdate(role.clone(), change.clone());
+        let seen = rbac.resolve_without(&user, &f.system, Some(&update));
+        let seen = seen.expect("resolve").permissions.contains(&admin);
+        rbac.update_role(&f.system, &role, &change).expect("update");
+        assert_eq!(seen, stays_admin, "{what}: the check");
+        assert_eq!(
+            f.is_admin(&f.system, &user),
+            stays_admin,
+            "{what}: the store"
+        );
     }
 }
