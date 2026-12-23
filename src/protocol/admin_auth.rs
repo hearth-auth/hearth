@@ -967,9 +967,7 @@ pub(crate) fn realm_wide_permissions(
     let Ok(user) = subject.parse::<uuid::Uuid>() else {
         return Ok(Vec::new());
     };
-    let realm_wide = rbac
-        .resolve_permissions(&UserId::new(user), realm_id, None, None)?
-        .permissions;
+    let realm_wide = rbac.realm_wide_permissions(realm_id, &UserId::new(user))?;
     Ok(claims
         .permissions
         .iter()

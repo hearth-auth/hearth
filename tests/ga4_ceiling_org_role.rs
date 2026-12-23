@@ -1574,3 +1574,32 @@ async fn an_admin_role_cannot_be_assigned_for_one_organization() {
             .expect("assignments");
     assert_eq!(roles.len(), 1, "only org.member was assigned");
 }
+
+#[tokio::test]
+async fn an_admin_with_more_permissions_than_a_token_holds_keeps_the_admin_api() {
+    let f = Fixture::new().await;
+    let org = f.org("acme");
+    let member = f.user("clients-admin");
+    f.join(&org, &member);
+    f.assign(&member, &f.role_id("hearth.clients.admin"));
+    let token = f.org_tokens(&org, &member).access_token().to_string();
+
+    let many = CreateRoleRequest {
+        name: "many".into(),
+        permissions: (0..101)
+            .map(|n| Permission::new(format!("docs.p{n}")).expect("permission"))
+            .collect(),
+        ..CreateRoleRequest::default()
+    };
+    let many = f.h.rbac().create_role(&f.realm, &many).expect("role").id;
+    f.assign(&member, &many);
+
+    assert_eq!(
+        f.rest("GET", "/admin/applications", &token, None).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        f.rest("GET", "/admin/users", &token, None).await,
+        StatusCode::FORBIDDEN
+    );
+}

@@ -4,7 +4,7 @@ No admin route is limited to one organization: `GET /admin/users` lists every us
 
 ## What Changes
 
-- **Admin routes count realm-wide permissions only.** A token issued for an organization can carry permissions held only there. The admin API, SCIM with an admin token, dynamic client registration and the session-version feed ignore those.
+- **Admin routes count realm-wide permissions only.** A token issued for an organization can carry permissions held only there. The admin API, SCIM with an admin token, dynamic client registration and the session-version feed ignore those, whatever their name.
 - **BREAKING: an admin role is assigned for the realm.** Assigning a role that grants a `hearth.*` permission for one organization is refused with `400`, in the REST API and the console. That includes adding it as an extra organization role.
 - Existing organization-scoped assignments stay stored. They open no admin route.
 - The rule that protects a user who outranks a sub-admin is unchanged: it still counts organization-scoped admin permissions.

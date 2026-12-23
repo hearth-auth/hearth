@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Admin permissions work in the whole realm
-A permission in the `hearth.*` namespace SHALL authorize a request only when the caller holds it in the whole realm. Hearth SHALL ignore a `hearth.*` permission that the caller holds only in one organization, even when the token was issued for that organization. This SHALL apply to the admin API, to SCIM requests with an admin token, to dynamic client registration with an admin token, and to the session-version feed.
+A permission in the `hearth.*` namespace SHALL authorize a request only when the caller holds it in the whole realm. Hearth SHALL ignore a `hearth.*` permission that the caller holds only in one organization, even when the token was issued for that organization. The same SHALL hold for every other permission the caller holds only in one organization: it does not count on these routes, for example when the caller hands out a role. The limit on how many permissions a token carries SHALL NOT refuse an admin request. This SHALL apply to the admin API, to SCIM requests with an admin token, to dynamic client registration with an admin token, and to the session-version feed.
 
 Hearth SHALL refuse to assign a role whose transitive permissions include a `hearth.*` permission for one organization: to a user, to a group, or as an extra organization role. The REST API SHALL answer `400` with `invalid_request`, and no assignment SHALL be stored.
 
