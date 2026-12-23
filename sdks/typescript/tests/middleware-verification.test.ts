@@ -72,7 +72,7 @@ async function signWith(
   issuer = ISSUER,
 ): Promise<string> {
   return new SignJWT({ sub: "user123", aud: "hearth", ...claims })
-    .setProtectedHeader({ alg: "EdDSA", kid: KID })
+    .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
     .setIssuedAt()
     .setIssuer(issuer)
     .setExpirationTime("1h")
@@ -186,7 +186,7 @@ describe("JwksClient.verify — issuer and audience pinning (25.3)", () => {
     });
 
     const forOtherApp = await new SignJWT({ sub: "user123", aud: "client-b" })
-      .setProtectedHeader({ alg: "EdDSA", kid: KID })
+      .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
       .setIssuedAt()
       .setIssuer(ISSUER)
       .setExpirationTime("1h")
@@ -194,7 +194,7 @@ describe("JwksClient.verify — issuer and audience pinning (25.3)", () => {
     await expect(jc.verify(forOtherApp)).rejects.toThrow();
 
     const forUs = await new SignJWT({ sub: "user123", aud: "client-a" })
-      .setProtectedHeader({ alg: "EdDSA", kid: KID })
+      .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
       .setIssuedAt()
       .setIssuer(ISSUER)
       .setExpirationTime("1h")

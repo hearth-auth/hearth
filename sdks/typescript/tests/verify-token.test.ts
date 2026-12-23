@@ -28,7 +28,7 @@ async function signToken(
   expiresIn = "1h",
 ): Promise<string> {
   return new SignJWT({ sub: "user123", aud: "hearth", ...claims })
-    .setProtectedHeader({ alg: "EdDSA", kid: KID })
+    .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
     .setIssuedAt()
     .setIssuer(ISSUER)
     .setExpirationTime(expiresIn)
@@ -103,7 +103,7 @@ describe("HearthClient.verifyToken() — EdDSA / Ed25519", () => {
   it("throws TokenExpiredError for a token with exp in the past", async () => {
     // Set exp to 1970 by overriding iat/exp manually
     const expiredToken = await new SignJWT({ sub: "user123", aud: "hearth" })
-      .setProtectedHeader({ alg: "EdDSA", kid: KID })
+      .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
       .setIssuedAt(0)
       .setIssuer(ISSUER)
       .setExpirationTime(1) // 1 second after epoch
@@ -132,7 +132,7 @@ describe("HearthClient.verifyToken() — EdDSA / Ed25519", () => {
 
   it("throws TokenIssuerError when issuer does not match", async () => {
     const wrongIssuerToken = await new SignJWT({ sub: "user123", aud: "hearth" })
-      .setProtectedHeader({ alg: "EdDSA", kid: KID })
+      .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
       .setIssuedAt()
       .setIssuer("https://wrong.issuer.com")
       .setExpirationTime("1h")

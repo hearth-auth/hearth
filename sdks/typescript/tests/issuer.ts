@@ -32,7 +32,7 @@ export async function makeIssuer(issuer = ISSUER): Promise<TestIssuer> {
     issuer,
     sign(claims = {}) {
       return new SignJWT({ aud: "hearth", ...claims })
-        .setProtectedHeader({ alg: "EdDSA", kid: KID })
+        .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
         .setIssuedAt()
         .setIssuer(issuer)
         .setExpirationTime("1h")

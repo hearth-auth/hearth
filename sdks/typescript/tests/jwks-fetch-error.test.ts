@@ -26,7 +26,7 @@ async function closedPort(): Promise<number> {
 async function token(): Promise<string> {
   const { privateKey } = await generateKeyPair("EdDSA", { crv: "Ed25519" });
   return new SignJWT({ sub: "u1", aud: "hearth" })
-    .setProtectedHeader({ alg: "EdDSA", kid: "k1" })
+    .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: "k1" })
     .setIssuer(ISSUER)
     .setIssuedAt()
     .setExpirationTime("1h")

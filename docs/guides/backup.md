@@ -923,7 +923,10 @@ hearth backup restore \
   --config /etc/hearth/hearth.yaml \
   --data-dir /var/lib/hearth/data
 
-# 4. Start the server
+# 4. Give the files to the user that runs the service (`hearth` in the systemd install)
+chown -R hearth:hearth /var/lib/hearth/data
+
+# 5. Start the server as that user
 hearth serve -c /etc/hearth/hearth.yaml
 ```
 

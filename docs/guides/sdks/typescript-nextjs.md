@@ -25,7 +25,7 @@ npm install @hearth-auth/sdk
 # or: yarn add @hearth-auth/sdk  |  pnpm add @hearth-auth/sdk
 ```
 
-Next.js 14 or later is an optional peer dependency, needed only for these entry points.
+Next.js (14.2.25 or later in the 14 line, or 15.2.3 and later) is an optional peer dependency, needed only for these entry points.
 
 ## Which entry point to use
 
