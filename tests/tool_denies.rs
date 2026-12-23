@@ -230,20 +230,20 @@ impl Fixture {
     }
 
     fn token(&self) -> String {
-        self.token_for(TokenIssuanceContext {
+        self.token_for(&TokenIssuanceContext {
             granted_scopes: BTreeSet::from(["tools".to_string()]),
             oid: Some(self.org.to_string()),
             ..TokenIssuanceContext::default()
         })
     }
 
-    fn token_for(&self, context: TokenIssuanceContext) -> String {
+    fn token_for(&self, context: &TokenIssuanceContext) -> String {
         let identity = self.h.identity();
         let session = identity
             .create_session(&self.realm, &self.user, &SessionContext::default())
             .unwrap();
         identity
-            .issue_tokens_with_context(&self.realm, &self.user, session.id(), &context)
+            .issue_tokens_with_context(&self.realm, &self.user, session.id(), context)
             .unwrap()
             .access_token()
             .to_string()
@@ -441,7 +441,7 @@ async fn a_deny_added_later_reaches_the_places_that_answer_live() {
 #[tokio::test]
 async fn a_tool_call_needs_the_permission_in_the_token_and_now() {
     let f = fixture().await;
-    let old = f.token_for(TokenIssuanceContext::default());
+    let old = f.token_for(&TokenIssuanceContext::default());
     let fax = f.role(&["tool.fax.invoke"], &[]);
     f.assign(Subject::User(f.user.clone()), fax, Scope::Realm);
     assert!(!f.calls(&old, "fax").await, "not in the token");
@@ -467,7 +467,7 @@ async fn the_admin_view_of_a_user_applies_denies() {
         let path = format!("/admin/users/{}/effective-permissions", f.user.as_uuid());
         f.assign(Subject::User(f.user.clone()), admin, Scope::Realm);
         let permissions = f
-            .permissions_at(&f.token_for(TokenIssuanceContext::default()), &path)
+            .permissions_at(&f.token_for(&TokenIssuanceContext::default()), &path)
             .await;
         assert!(!permissions.iter().any(|p| p == MAIL), "{permissions:?}");
         assert!(permissions.iter().any(|p| p == deny), "{permissions:?}");
