@@ -28,12 +28,6 @@ The check cannot find that a complete older state of a realm's log was put back 
 ### Requirement: Retention removes the beginning of the chain only
 Retention by age and by count SHALL remove events from the lowest number on, without a gap, so that the events left stay checkable. Retention by age SHALL stop at the first event that is neither old enough nor dated in the future. An event dated in the future SHALL be removed only together with a later recorded event that is old enough.
 
-A retention that reaches back before 1970 SHALL remove no event. The configuration check SHALL refuse a retention of more than 36,500 days. A realm whose retention fails SHALL NOT keep the retention of other realms from running.
-
-#### Scenario: The retention is longer than the time since 1970
-- **WHEN** a realm keeps its audit events for 36,500 days
-- **THEN** retention removes none of them
-
 #### Scenario: An event is dated too early
 - **WHEN** an event is old enough by its time and an earlier recorded event is not
 - **THEN** the event stays until the earlier one is removed
@@ -42,3 +36,14 @@ A retention that reaches back before 1970 SHALL remove no event. The configurati
 - **WHEN** the clock was wrong by a year for one event and later events have the right time
 - **THEN** the event is removed together with the next recorded event that is old enough
 - **AND** it does not keep later events from being removed
+
+### Requirement: A very long retention removes nothing
+A retention that reaches back before 1970 SHALL remove no event. The configuration check SHALL refuse a retention of more than 36,500 days. A realm whose retention fails SHALL NOT keep the retention of other realms from running.
+
+#### Scenario: The retention is longer than the time since 1970
+- **WHEN** a realm keeps its audit events for 36,500 days
+- **THEN** retention removes none of them
+
+#### Scenario: The retention is too long
+- **WHEN** `hearth.yaml` sets a retention of 36,501 days
+- **THEN** the configuration check refuses it and names the setting and the value
