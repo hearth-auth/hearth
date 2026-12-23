@@ -171,6 +171,35 @@ impl CutOff {
         }
         classes
     }
+
+    async fn assert_only_a_later_change_arrives(&self, refused: &UserId, control: &UserId) {
+        poll::eventually(Duration::from_secs(20), async || {
+            call("disable the user", &self.identity, &self.realm, control).await
+        })
+        .await;
+        for node in &self.cluster.nodes {
+            let storage = Arc::new(HookedStorage::new(Arc::clone(&node.storage)));
+            let identity = facade_over(node, &storage);
+            let status = |user| {
+                let user = identity.get_user(&self.realm, user)?;
+                Ok::<_, IdentityError>(user.map(|user| user.status()))
+            };
+            poll::eventually(Duration::from_secs(20), async || match status(control) {
+                Ok(Some(UserStatus::Disabled)) => Ok(()),
+                other => Err(format!(
+                    "the later change is not on node {}: {other:?}",
+                    node.id
+                )),
+            })
+            .await;
+            assert_eq!(
+                status(refused).expect("read"),
+                Some(UserStatus::Active),
+                "node {} has the change that was answered \"nothing was written\"",
+                node.id
+            );
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -202,12 +231,17 @@ async fn a_call_that_wrote_nothing_is_unavailable_and_one_that_is_done_succeeds(
         "only the audit event is missing"
     );
     let user = new_user(&test.identity, &test.realm, "last@example.com").await;
+    let control = new_user(&test.identity, &test.realm, "control@example.com").await;
     cut_off_after_the_next_write(&test.cluster, test.cluster.leader(), &test.storage);
     test.storage
         .put(&test.realm, b"row", b"v")
         .expect("the write that cuts the node off");
     let answer = call("disable the user", &test.identity, &test.realm, &user).await;
     assert_eq!(class(&answer), Some(RetryClass::Unavailable), "{answer:?}");
+
+    test.cluster.heal();
+    test.assert_only_a_later_change_arrives(&user, &control)
+        .await;
     test.cluster.shutdown();
 }
 
