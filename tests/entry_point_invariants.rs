@@ -240,6 +240,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /realms/{id} admin_get_realm",
             "PATCH /realms/{id} admin_update_realm",
             "DELETE /realms/{id} admin_delete_realm",
+            "POST /realms/{id}/replace-saml-key admin_replace_saml_key",
             "POST /realms/{id}/rotate-signing-key admin_rotate_realm_signing_key",
             "POST /realms/{id}/suspend admin_suspend_realm",
             "POST /realms/{id}/unsuspend admin_unsuspend_realm",

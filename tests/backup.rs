@@ -2090,6 +2090,10 @@ async fn restore_carries_a_usable_saml_signing_key() {
         .get_or_create_saml_signing_key(&realm, "hearth-test-sp")
         .expect("create saml key");
     let source_cert = source_key.cert_der().to_vec();
+    let waiting_cert = src
+        .identity()
+        .replace_saml_signing_key(&realm, hearth::identity::SamlKeyStep::Publish)
+        .expect("a new key waits");
 
     let tmp = export_realm_to_file(&src, &realm, &ExportOptions::default());
     let slug = realm_slug(&src, &realm);
@@ -2108,6 +2112,11 @@ async fn restore_carries_a_usable_saml_signing_key() {
         "the restored SAML key must be the ORIGINAL one, re-sealed under the destination's KEK — \
          a freshly generated key hands every upstream IdP a certificate it does not trust"
     );
+    let switched = dst
+        .identity()
+        .replace_saml_signing_key(&restored_realm, hearth::identity::SamlKeyStep::Switch)
+        .expect("the waiting key came along");
+    assert_eq!(switched, waiting_cert);
 }
 
 #[tokio::test]

@@ -205,6 +205,7 @@ whose target state already holds is not refused: it answers success.
 | `HEARTH_SAML_INVALID` | SAML message is invalid (parse, signature, replay, audience, or destination check). |
 | `HEARTH_SAML_METADATA_FETCH_FAILED` | Fetching SAML IdP metadata failed. |
 | `HEARTH_SAML_ENTITY_NOT_FOUND` | SAML entity (SP or IdP) is not registered for this realm. |
+| `HEARTH_SAML_KEY_STEP` | The step does not fit the state of the realm's SAML signing key: there is no key yet, no new key waits, or one waits already. |
 
 ### SCIM
 

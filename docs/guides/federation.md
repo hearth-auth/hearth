@@ -389,10 +389,42 @@ The sign-in finishes only in the browser that opened this address. Hearth checks
 | `sso_url` | Yes | IdP Single Sign-On Service URL (HTTP-Redirect binding) |
 | `slo_url` | No | IdP Single Logout Service URL |
 | `idp_certificate_pem` | Yes | IdP signing certificate, PEM-encoded (inline). During an IdP key rollover, paste the outgoing and the incoming certificate one after the other: an assertion signed by either is accepted. Remove the old one once the IdP has switched. Every certificate is parsed when the configuration is loaded or reloaded: an unusable one refuses startup (and `hearth config validate` names the realm and connector) instead of failing the first login. |
-| `sign_authn_requests` | No | Sign outbound AuthnRequests with RSA-SHA256 (default: false). The certificate is in Hearth's SP metadata, which then says `AuthnRequestsSigned="true"`. Import it at the IdP before you require signed requests there. The certificate is valid for ten years and stays the same across restarts and upgrades. Hearth has no command to replace it. |
+| `sign_authn_requests` | No | Sign outbound AuthnRequests with RSA-SHA256 (default: false). The certificate is in Hearth's SP metadata, which then says `AuthnRequestsSigned="true"`. Import it at the IdP before you require signed requests there. The certificate is valid for ten years and stays the same across restarts and upgrades. To replace it, see [Replace the signing key](#replace-the-signing-key). |
 | `portal_sign_in` | No | Let users start from the IdP's portal, such as an Okta or Google Workspace tile (default: false). See [Sign-in from the company portal](#sign-in-from-the-company-portal). |
 | `want_assertions_signed` | No | Reject assertions not individually signed (default: false; **strongly recommended `true` in production**) |
 | `attribute_map` | No | Maps Hearth field names (`email`, `display_name`, `first_name`, `last_name`, `external_sub`) to SAML attribute names; the value `NameID` takes the assertion's subject `NameID` instead of an attribute. If the IdP sends a transient `NameID`, which changes at each sign-in, map `external_sub` to an attribute that stays the same: Hearth refuses the sign-in otherwise |
+
+### Replace the signing key
+
+One RSA key of the realm signs the requests to every SAML provider that has
+`sign_authn_requests: true`. A provider checks them with the certificate you gave it, so the new
+certificate must be there before Hearth signs with the new key. Do it in this order:
+
+1. Make the new key. Hearth goes on signing with the old one, and the SP metadata has both
+   certificates:
+
+   ```bash
+   curl -X POST -H "Authorization: Bearer $TOKEN" \
+     -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000" \
+     "https://auth.example.com/admin/realms/$REALM_ID/replace-saml-key?step=publish"
+   ```
+
+2. At every provider, import the SP metadata again, or add the second certificate. Keep the first.
+3. Call the same address with `?step=switch`. Hearth signs with the new key, and the old one and its
+   certificate are gone.
+4. At every provider, remove the old certificate.
+
+**If the key was stolen,** use `?step=now`. It makes a new key, signs with it and removes the old
+one in one step, also when a new key was waiting. Then replace the certificate at every provider at
+once: until you do, the provider refuses Hearth's signed requests, and it still trusts the stolen
+key.
+
+The caller is an administrator of the system realm with `hearth.realm.admin`, as for suspending a
+realm: a realm's own administrator gets `403`. The answer has the SHA-256 fingerprint of the new
+certificate, so that you can compare it at the provider, and the audit log has a `realm_updated`
+event with `replace_saml_key` for every step. A step that does not fit, such as `switch` without a
+waiting key, is refused with `409` and changes nothing. In a cluster, every node uses the same key.
+Upgrade every node before you use this: an older one keeps the old key until it restarts.
 
 > **`want_assertions_signed` is enforced.** When set to `true`, the ACS rejects any inbound
 > assertion that is not individually signed. A Response-level signature alone is not

@@ -147,6 +147,7 @@ carried_by_value!(
     Vec<RequiredAction>,
     VerificationOrigin,
     crate::identity::federation::FederatedAddress,
+    crate::identity::SamlKeyStep,
     crate::identity::search::SessionStatusFilter,
     crate::identity::search::SortDir,
     crate::identity::search::UserSortField,
