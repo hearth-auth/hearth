@@ -21,10 +21,10 @@ import (
 // failed discovery, or a document without jwks_uri, is a *DiscoveryError.
 func (c *Client) getJwksCache(ctx context.Context) (*JwksCache, error) {
 	c.jwksMu.Lock()
-	defer c.jwksMu.Unlock()
-
-	if c.jwksCache != nil {
-		return c.jwksCache, nil
+	cache := c.jwksCache
+	c.jwksMu.Unlock()
+	if cache != nil {
+		return cache, nil
 	}
 
 	jwksURL := c.jwksURLOverride
@@ -36,6 +36,12 @@ func (c *Client) getJwksCache(ctx context.Context) (*JwksCache, error) {
 		}
 	}
 
+	// Another caller may have created the cache during the discovery.
+	c.jwksMu.Lock()
+	defer c.jwksMu.Unlock()
+	if c.jwksCache != nil {
+		return c.jwksCache, nil
+	}
 	c.jwksCache = NewJwksCache(jwksURL, c.http, c.jwksTTL)
 	return c.jwksCache, nil
 }
@@ -86,44 +92,60 @@ func (c *Client) discoveryURL() string {
 }
 
 // getDiscovery fetches the OIDC discovery document once and caches it for the
-// lifetime of the client. A failed fetch is not cached, so the next call
+// lifetime of the client. Concurrent callers share one fetch, and a caller
+// whose ctx ends stops waiting. A failed fetch is not cached, so the next call
 // retries.
 func (c *Client) getDiscovery(ctx context.Context) (*oidcDiscovery, error) {
-	c.discMu.Lock()
-	defer c.discMu.Unlock()
-
-	if c.discDoc != nil {
-		return c.discDoc, nil
+	cached := func() *oidcDiscovery {
+		c.discMu.Lock()
+		defer c.discMu.Unlock()
+		return c.discDoc
 	}
+	if doc := cached(); doc != nil {
+		return doc, nil
+	}
+	if err := c.discFetch.do(ctx, c.fetchDiscovery); err != nil {
+		var discErr *DiscoveryError
+		if !errors.As(err, &discErr) {
+			err = &DiscoveryError{URL: c.discoveryURL(), Cause: err}
+		}
+		return nil, err
+	}
+	return cached(), nil
+}
 
+// fetchDiscovery fetches the discovery document and stores it.
+func (c *Client) fetchDiscovery(ctx context.Context) error {
 	discURL := c.discoveryURL()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, discURL, nil)
 	if err != nil {
-		return nil, &DiscoveryError{URL: discURL, Cause: err}
+		return &DiscoveryError{URL: discURL, Cause: err}
 	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, &DiscoveryError{URL: discURL, Cause: err}
+		return &DiscoveryError{URL: discURL, Cause: err}
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, &DiscoveryError{URL: discURL, Cause: fmt.Errorf("HTTP %d", resp.StatusCode)}
+		return &DiscoveryError{URL: discURL, Cause: fmt.Errorf("HTTP %d", resp.StatusCode)}
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, &DiscoveryError{URL: discURL, Cause: err}
+		return &DiscoveryError{URL: discURL, Cause: err}
 	}
 
 	var doc oidcDiscovery
 	if err := json.Unmarshal(body, &doc); err != nil {
-		return nil, &DiscoveryError{URL: discURL, Cause: err}
+		return &DiscoveryError{URL: discURL, Cause: err}
 	}
 
+	c.discMu.Lock()
+	defer c.discMu.Unlock()
 	c.discDoc = &doc
-	return &doc, nil
+	return nil
 }
 
 // VerifyToken verifies a JWT using JWKS-based Ed25519/EdDSA local signature
@@ -153,16 +175,20 @@ func (c *Client) VerifyToken(ctx context.Context, token string, audience ...stri
 	}
 
 	// 2. Look up the signing key by kid from the JWKS cache.
+	kid := jws.Headers[0].KeyID
+	if kid == "" {
+		return nil, &TokenInvalidError{Reason: "the header names no signing key (kid)"}
+	}
 	cache, err := c.getJwksCache(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	pubKey, err := cache.GetKey(jws.Headers[0].KeyID)
+	pubKey, err := cache.GetKeyContext(ctx, kid)
 	if errors.Is(err, errKidNotFound) {
 		// openspec/specs/sdk-support-contract/spec.md: the JWKS endpoint answered; the token names a key it
 		// does not publish. That is a bad token, not a fetch failure.
-		return nil, &TokenInvalidError{Reason: "unknown signing key: kid=" + jws.Headers[0].KeyID}
+		return nil, &TokenInvalidError{Reason: "unknown signing key: kid=" + kid}
 	}
 	if err != nil {
 		return nil, err
@@ -185,10 +211,7 @@ func (c *Client) VerifyToken(ctx context.Context, token string, audience ...stri
 	// openspec/specs/sdk-support-contract/spec.md step 3: compare with the CONFIGURED issuer (the client's
 	// base URL), never with what discovery reports.
 	issuer := strings.TrimRight(c.baseURL, "/")
-	wantAud := c.audience
-	if wantAud == "" {
-		wantAud = DefaultAudience
-	}
+	wantAud := c.expectedAudience()
 	if len(audience) > 0 && audience[0] != "" {
 		wantAud = audience[0]
 	}
@@ -210,6 +233,14 @@ func (c *Client) VerifyToken(ctx context.Context, token string, audience ...stri
 	default:
 		return nil, &TokenInvalidError{Reason: "invalid registered claims: " + err.Error()}
 	}
+}
+
+// expectedAudience is the client's audience, or DefaultAudience.
+func (c *Client) expectedAudience() string {
+	if c.audience == "" {
+		return DefaultAudience
+	}
+	return c.audience
 }
 
 // errKidNotFound marks a JWKS lookup whose kid is absent after the re-fetch.
