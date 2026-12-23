@@ -108,6 +108,8 @@ pub struct IdpConfig {
     #[serde(default)]
     pub trust_asserted_email: bool,
     #[serde(default)]
+    pub allow_new_users: bool,
+    #[serde(default)]
     pub apple: Option<AppleConfig>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -117,6 +119,13 @@ impl IdpConfig {
     pub fn default_leeway_seconds() -> u32 {
         60
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FederatedAddress {
+    Verified,
+    Unverified,
+    Placeholder,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -158,6 +167,11 @@ pub struct ConfirmLinkTicket {
 impl ExternalIdentity {
     pub fn is_linkable_by_email(&self) -> bool {
         self.email_verified && !self.email.is_empty()
+    }
+
+    #[must_use]
+    pub fn vouches_for(&self, email: &str) -> bool {
+        self.is_linkable_by_email() && self.email.eq_ignore_ascii_case(email)
     }
 }
 
@@ -287,6 +301,7 @@ mod tests {
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            allow_new_users: false,
             apple: None,
             created_at: Timestamp::from_micros(1),
             updated_at: Timestamp::from_micros(2),

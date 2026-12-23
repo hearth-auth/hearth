@@ -67,6 +67,8 @@ const EMAIL_CHANGE_TOKEN_PREFIX: &str = "email:change:";
 const PASSWORD_RESET_PREFIX: &str = "rst:token:";
 
 const PASSWORD_RESET_WATERMARK_PREFIX: &str = "rst:wm:";
+const LINKS_ENDED_PREFIX: &str = "usr:links_ended:";
+const SIGN_IN_REMOVAL_PREFIX: &str = "usr:sign_in_removal:";
 
 const ORG_ID_PREFIX: &str = "org:id:";
 
@@ -572,6 +574,14 @@ pub(crate) fn encode_password_reset_watermark(user_id: &UserId) -> Vec<u8> {
         user_id.as_uuid().as_hyphenated()
     )
     .into_bytes()
+}
+
+pub(crate) fn encode_links_ended(user_id: &UserId) -> Vec<u8> {
+    format!("{LINKS_ENDED_PREFIX}{}", user_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn encode_sign_in_removal(user_id: &UserId) -> Vec<u8> {
+    format!("{SIGN_IN_REMOVAL_PREFIX}{}", user_id.as_uuid()).into_bytes()
 }
 
 pub(crate) fn encode_revoked_jti(jti: &str) -> Vec<u8> {
