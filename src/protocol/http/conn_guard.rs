@@ -3,14 +3,18 @@ use std::future::Future;
 use std::io;
 use std::net::IpAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use axum::extract::MatchedPath;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Sleep;
 
 use crate::core::TrustedProxies;
+
+const LARGE_ANSWER_FACTOR: u32 = 10;
 
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
@@ -84,22 +88,63 @@ impl Drop for PerIpGuard {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct LastAnswer {
+    route: Mutex<Option<MatchedPath>>,
+    bytes_sent: AtomicUsize,
+    slow_reader: AtomicBool,
+}
+
+impl LastAnswer {
+    pub(super) fn begin(&self, route: Option<MatchedPath>) {
+        *self.route.lock().unwrap_or_else(PoisonError::into_inner) = route;
+        self.bytes_sent.store(0, Ordering::Relaxed);
+    }
+
+    pub(super) fn allow_slow_reader(&self) {
+        self.slow_reader.store(true, Ordering::Relaxed);
+    }
+
+    fn log_cut(&self, limit: Duration) {
+        let route = self.route.lock().unwrap_or_else(PoisonError::into_inner);
+        tracing::warn!(
+            route = route.as_ref().map_or("unknown", MatchedPath::as_str),
+            bytes_sent = self.bytes_sent.load(Ordering::Relaxed),
+            limit_secs = limit.as_secs(),
+            "connection closed: the client took no response bytes"
+        );
+    }
+}
+
 pub(crate) struct ClientDeadlines<IO> {
     io: IO,
     deadline: Option<Pin<Box<Sleep>>>,
     matched: usize,
     write_budget: Duration,
     write_deadline: Option<Pin<Box<Sleep>>>,
+    answer: Arc<LastAnswer>,
 }
 
 impl<IO> ClientDeadlines<IO> {
-    pub(crate) fn new(io: IO, first_bytes: Duration, write_budget: Duration) -> Self {
+    pub(crate) fn new(
+        io: IO,
+        first_bytes: Duration,
+        write_budget: Duration,
+        answer: Arc<LastAnswer>,
+    ) -> Self {
         Self {
             io,
             deadline: Some(Box::pin(tokio::time::sleep(first_bytes))),
             matched: 0,
             write_budget,
             write_deadline: None,
+            answer,
+        }
+    }
+
+    fn count(&self, written: &Poll<io::Result<usize>>) {
+        if let Poll::Ready(Ok(bytes)) = written {
+            self.answer.bytes_sent.fetch_add(*bytes, Ordering::Relaxed);
         }
     }
 
@@ -112,14 +157,19 @@ impl<IO> ClientDeadlines<IO> {
             self.write_deadline = None;
             return written;
         }
-        let budget = self.write_budget;
+        let budget = if self.answer.slow_reader.load(Ordering::Relaxed) {
+            self.write_budget * LARGE_ANSWER_FACTOR
+        } else {
+            self.write_budget
+        };
         let deadline = self
             .write_deadline
             .get_or_insert_with(|| Box::pin(tokio::time::sleep(budget)));
         if deadline.as_mut().poll(cx).is_ready() {
+            self.answer.log_cut(budget);
             return Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "client took no response bytes within operational.request_timeout_secs",
+                "the client took no response bytes",
             )));
         }
         Poll::Pending
@@ -185,6 +235,7 @@ impl<IO: AsyncWrite + Unpin> AsyncWrite for ClientDeadlines<IO> {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         let written = Pin::new(&mut this.io).poll_write(cx, buf);
+        this.count(&written);
         this.limit_write(cx, written)
     }
 
@@ -195,6 +246,7 @@ impl<IO: AsyncWrite + Unpin> AsyncWrite for ClientDeadlines<IO> {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         let written = Pin::new(&mut this.io).poll_write_vectored(cx, bufs);
+        this.count(&written);
         this.limit_write(cx, written)
     }
 
@@ -334,8 +386,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_silent_peer_times_out() {
         let (client, server) = tokio::io::duplex(64);
-        let mut guarded =
-            ClientDeadlines::new(server, Duration::from_secs(5), Duration::from_secs(5));
+        let mut guarded = ClientDeadlines::new(
+            server,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Arc::default(),
+        );
         let mut buf = [0_u8; 8];
         let err = guarded
             .read(&mut buf)
@@ -348,8 +404,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_stalled_http2_preface_times_out() {
         let (mut client, server) = tokio::io::duplex(64);
-        let mut guarded =
-            ClientDeadlines::new(server, Duration::from_secs(5), Duration::from_secs(5));
+        let mut guarded = ClientDeadlines::new(
+            server,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Arc::default(),
+        );
         client.write_all(&H2_PREFACE[..10]).await.expect("write");
         let mut buf = [0_u8; 64];
         let n = guarded.read(&mut buf).await.expect("first bytes");
@@ -364,8 +424,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn http1_bytes_disarm_the_deadline() {
         let (mut client, server) = tokio::io::duplex(64);
-        let mut guarded =
-            ClientDeadlines::new(server, Duration::from_secs(5), Duration::from_secs(5));
+        let mut guarded = ClientDeadlines::new(
+            server,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Arc::default(),
+        );
         client
             .write_all(b"GET / HTTP/1.1\r\n")
             .await
@@ -383,8 +447,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_complete_http2_preface_disarms_the_deadline() {
         let (mut client, server) = tokio::io::duplex(64);
-        let mut guarded =
-            ClientDeadlines::new(server, Duration::from_secs(5), Duration::from_secs(5));
+        let mut guarded = ClientDeadlines::new(
+            server,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Arc::default(),
+        );
         client.write_all(H2_PREFACE).await.expect("write");
         let mut buf = [0_u8; 64];
         let mut got = 0;
@@ -402,7 +470,7 @@ mod tests {
     async fn a_peer_that_reads_slowly_is_kept_and_one_that_stops_is_not() {
         let budget = Duration::from_secs(5);
         let (mut client, server) = tokio::io::duplex(8);
-        let mut guarded = ClientDeadlines::new(server, budget, budget);
+        let mut guarded = ClientDeadlines::new(server, budget, budget, Arc::default());
         client.write_all(b"GET /").await.expect("write");
         let mut buf = [0_u8; 64];
         let n = guarded.read(&mut buf).await.expect("first bytes");

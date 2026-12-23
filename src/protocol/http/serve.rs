@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 use tracing::info;
 use tracing::{debug, error, warn};
 
-use super::conn_guard::ClientDeadlines;
+use super::conn_guard::{ClientDeadlines, LastAnswer};
 use super::limits::{
     apply_request_timeout, connection_gate, per_ip_limiter, server_limits, ConnectionGate,
     ServerLimits,
@@ -250,13 +250,18 @@ async fn serve_connection<IO>(
 ) where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let answer = Arc::new(LastAnswer::default());
     let io = hyper_util::rt::TokioIo::new(ClientDeadlines::new(
         io,
         limits.header_read_timeout,
         limits.request_timeout,
+        Arc::clone(&answer),
     ));
     let service = hyper_util::service::TowerToHyperService::new(tower::Layer::layer(
-        &axum::Extension(ConnectInfo::<SocketAddr>(peer_addr)),
+        &(
+            axum::Extension(ConnectInfo::<SocketAddr>(peer_addr)),
+            axum::Extension(answer),
+        ),
         app,
     ));
 

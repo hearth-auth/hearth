@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Router;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::conn_guard::PerIpLimiter;
+use super::conn_guard::{LastAnswer, PerIpLimiter};
 
 const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
 
@@ -24,6 +24,8 @@ const DEFAULT_TLS_HANDSHAKE_TIMEOUT_SECS: u64 = 10;
 const DEFAULT_MAX_CONNECTIONS_PER_IP: u32 = 64;
 
 const DEFAULT_HTTP2_KEEPALIVE_INTERVAL_SECS: u64 = 30;
+
+const LARGE_ANSWER_BYTES: u64 = 1024 * 1024;
 
 const TIMEOUT_EXEMPT_PREFIXES: &[&str] = &["/admin/backup"];
 
@@ -145,23 +147,32 @@ pub(crate) fn apply_request_timeout(app: Router) -> Router {
     app.layer(axum::middleware::from_fn(
         move |req: Request, next: Next| async move {
             let path = req.uri().path().to_owned();
-            if TIMEOUT_EXEMPT_PREFIXES
-                .iter()
-                .any(|prefix| path.starts_with(prefix))
-            {
-                return next.run(req).await;
+            let answer = req.extensions().get::<Arc<LastAnswer>>().cloned();
+            if let Some(answer) = &answer {
+                answer.begin(req.extensions().get().cloned());
             }
-            match tokio::time::timeout(timeout, next.run(req)).await {
-                Ok(response) => response,
-                Err(_elapsed) => {
-                    tracing::warn!(
-                        path = %path,
-                        timeout_secs = timeout.as_secs(),
-                        "request exceeded operational.request_timeout_secs"
-                    );
-                    timeout_response()
+            let exempt = TIMEOUT_EXEMPT_PREFIXES
+                .iter()
+                .any(|prefix| path.starts_with(prefix));
+            let response = if exempt {
+                next.run(req).await
+            } else if let Ok(response) = tokio::time::timeout(timeout, next.run(req)).await {
+                response
+            } else {
+                tracing::warn!(
+                    path = %path,
+                    timeout_secs = timeout.as_secs(),
+                    "request exceeded operational.request_timeout_secs"
+                );
+                timeout_response()
+            };
+            if let Some(answer) = answer.filter(|_| response.status().is_success()) {
+                let size = axum::body::HttpBody::size_hint(response.body());
+                if size.upper().is_none_or(|bytes| bytes > LARGE_ANSWER_BYTES) {
+                    answer.allow_slow_reader();
                 }
             }
+            response
         },
     ))
 }

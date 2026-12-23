@@ -419,7 +419,7 @@ Operational limits and timeouts.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `request_timeout_secs` | integer | `30` | Maximum time in seconds for a single HTTP request. Also closes a connection whose client takes no response bytes for this long. `/admin/backup` and `/admin/backup/restore` have no total limit, because an archive can take longer, but a JSON body sent to them must arrive within this time. |
+| `request_timeout_secs` | integer | `30` | Maximum time in seconds for a single HTTP request. Also closes a connection whose client takes no response bytes for this long, and logs a warning with the route and the bytes sent. For a successful response above 1 MiB (backups, exports) that limit is ten times as long. With the default, a client that reads 35 KB/s or more gets every small response whole, and one that reads 10 KB/s or more gets a large one. `/admin/backup` and `/admin/backup/restore` have no total limit, because an archive can take longer, but a JSON body sent to them must arrive within this time. |
 | `shutdown_timeout_secs` | integer | `10` | Drain deadline in seconds after a shutdown signal (SIGINT or SIGTERM). Every listener — HTTP(S), the HTTP→HTTPS redirect and the Raft peer server — stops accepting and starts draining at the signal, and all of them share this one deadline, so the whole drain takes at most this long. **Must be less than `terminationGracePeriodSeconds`** in Kubernetes; the Helm chart default is 60 s, leaving a 30 s buffer above the recommended production value of 30 s. |
 | `max_connections` | integer | `1024` | Maximum concurrent connections served per listener (the HTTP(S) listener and the redirect listener each have their own allowance). |
 | `queue_depth` | integer | `4096` | Connections allowed to wait for one of the `max_connections` slots; past that, new connections are closed immediately. |
@@ -428,7 +428,7 @@ Operational limits and timeouts.
 | `tls_handshake_timeout_secs` | integer | `10` | Seconds a client has to complete the TLS handshake on the HTTPS listener. Must be greater than 0. |
 | `http2_keepalive_interval_secs` | integer | `30` | Seconds between HTTP/2 keep-alive `PING`s (HTTP(S) listener); a peer that does not acknowledge within 20 s is disconnected. `0` disables pings. |
 
-Together, `max_connections_per_ip`, `header_read_timeout_secs`, `tls_handshake_timeout_secs` and `request_timeout_secs` stop one client from holding every connection slot with requests that it never finishes or responses that it never reads.
+Together, `max_connections_per_ip`, `header_read_timeout_secs`, `tls_handshake_timeout_secs` and `request_timeout_secs` stop one client from holding every connection slot with requests that it never finishes or responses that it never reads. One case has no time limit of its own: an HTTP/2 client that answers `PING`s but gives a stream no window. It can hold at most `security.http2.max_concurrent_streams` responses on each of its `max_connections_per_ip` connections.
 
 #### `operational.user_create`
 
@@ -977,7 +977,7 @@ security:
 
 #### `security.request_shaper`
 
-Global per-client and per-realm one-second sliding-window request limiter (A-2), applied to the HTTP(S) listener. It is **on by default**: when the section is absent the defaults below apply. Set a field to `0` to turn that dimension off (for example when an upstream proxy already rate-limits). A shed request answers `429` with `{"limiter":"shaper"}`. Browser static assets (`/ui/static/*`, the favicons) are not counted.
+Global per-client and per-realm one-second sliding-window request limiter (A-2), applied to the HTTP(S) listener. It is **on by default**: when the section is absent the defaults below apply. Set a field to `0` to turn that dimension off (for example when an upstream proxy already rate-limits). A shed request answers `429` with `{"limiter":"shaper"}`. Browser static assets (`/ui/static/*`, the favicons) and the probes `/healthz` and `/readyz` are not counted.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
