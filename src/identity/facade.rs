@@ -815,6 +815,12 @@ identity_facade! {
             user_id: &UserId,
             role: OrganizationRole,
         ) -> Result<OrganizationMembership, IdentityError>;
+        fn grant_organization_role(
+            realm_id: &RealmId,
+            org_id: &OrganizationId,
+            user_id: &UserId,
+            role_name: &str,
+        ) -> Result<bool, IdentityError>;
         fn remove_member(
             realm_id: &RealmId,
             org_id: &OrganizationId,
