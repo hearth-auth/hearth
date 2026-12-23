@@ -25,15 +25,30 @@ Every significant identity operation emits an audit event:
 | Webhooks | webhook created, updated, deleted |
 | Settings | reload of the configuration requested from the console (`config_updated`: `reload_requested`) |
 
-Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (user ID or "system"; for a change made in the admin console, the admin's user ID, with the affected user in `metadata.subject`), `resource_type`, `resource_id`, and an optional `metadata` object.
+Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (user ID, "system", or "anonymous" for a caller who has not signed in; for a change made in the admin console, the admin's user ID, with the affected user in `metadata.subject`), `resource_type`, `resource_id`, and an optional `metadata` object.
 
 ### Failed sign-ins
 
-A refused sign-in writes `login_failed` with the client's address in `metadata.ip`. `metadata.method` is `password`, `passkey` or `email_link`; for the second step, `metadata.stage` is `mfa` and `metadata.factor` names the factor instead (`totp`, `recovery_code`, `email_code`, `passkey`). A name that matches no account is recorded as `unknown_account`, never as typed. If `metadata.account` is `claimed`, the refused passkey or link named this account, but nobody proved to be its owner. A fault of the server itself, such as a storage error, is not recorded as a failed sign-in.
+A refused sign-in writes `login_failed` with the client's address in `metadata.ip`. `metadata.method` is `password`, `passkey`, `email_link` or `federation` (a return from an outside provider that was refused; `metadata.reason` says why); for the second step, `metadata.stage` is `mfa` and `metadata.factor` names the factor instead (`totp`, `recovery_code`, `email_code`, `passkey`). A name that matches no account is recorded as `unknown_account`, never as typed. If `metadata.account` is `claimed`, the refused passkey or link named this account, but nobody proved to be its owner. A fault of the server itself, such as a storage error, is not recorded as a failed sign-in.
+
+A refused SAML answer writes `saml_login_failed` instead, with the address and a `metadata.reason`:
+
+| `reason` | Meaning |
+|---|---|
+| `browser` | The sign-in did not begin in this browser, and the answer is no portal entry that a connector allows |
+| `portal_repeated` | The provider answered a sign-in request with another portal message |
+| `relay_state` | The `RelayState` is unknown, used or expired |
+| `parse` | The answer cannot be read |
+| `unknown_idp` | The connector is gone |
+| `status` | The provider reports that the sign-in failed |
+| `signature`, `expired`, `replay`, `audience`, `issuer`, `destination`, `algorithm` | The answer failed this check |
+| `link` | The provider's account could not be linked to a user |
+| `realm_suspended` | The realm is suspended |
+| `session` | No session could be made, for example because the account is disabled |
 
 An address that the realm's network list refuses writes `login_failed` with `metadata.reason` `network_policy`: on every page and API that checks the list, when a live session ends because of it, and when a refresh is refused. The event names the user only when a session or a finished sign-in proves it, and `metadata.session` names the session that ended. These events have a limit of their own, also 600 in 10 minutes per realm and server, so they never push out a real failed sign-in.
 
-To keep an attack from filling the disk, a realm records at most 600 failed sign-ins of these kinds in 10 minutes, known and unknown accounts together. Further ones are counted, and the next recorded event holds their number in `metadata.not_recorded`. `login_locked` and wrong second-factor codes are always recorded. The limit counts per server, so a cluster of three can record up to three times as many.
+To keep an attack from filling the disk, a realm records at most 600 failed sign-ins of these kinds in 10 minutes, known and unknown accounts and `saml_login_failed` together. Begun sign-ins with a provider (`federation_login_started`, `saml_login_initiated`) have their own limit of the same size. Further ones are counted, and the next recorded event holds their number in `metadata.not_recorded`. `login_locked` and wrong second-factor codes are always recorded. The limit counts per server, so a cluster of three can record up to three times as many.
 
 `session_created` holds the method in `metadata.method` and, when one was used, the second factor in `metadata.second_factor`.
 
@@ -76,7 +91,7 @@ Returns a JSON object:
 
 | Parameter | Description |
 |---|---|
-| `actor` | Filter by actor (user UUID or "system") |
+| `actor` | Filter by actor (user UUID, "system" or "anonymous") |
 | `action` | Filter by action name (e.g., `user_created`) |
 | `start_date` | Start of date range, `YYYY-MM-DD` (inclusive) |
 | `end_date` | End of date range, `YYYY-MM-DD` (inclusive) |

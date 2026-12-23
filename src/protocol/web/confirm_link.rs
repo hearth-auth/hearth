@@ -18,7 +18,7 @@ use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 use super::auth;
 use super::federation::{
     audit_federation_completed, audit_federation_linked, complete_login, cookie_secret_32,
-    link_error_code, login_error, may_mail,
+    inactive_realm, link_error_code, login_error, may_mail, recorded, refused_by,
 };
 use super::handlers_common;
 use super::realm_resolver;
@@ -287,7 +287,15 @@ pub async fn confirm_link_submit_scoped(
     headers: HeaderMap,
     Form(form): Form<ConfirmLinkForm>,
 ) -> Response {
-    confirm_link_submit_impl(state, Some(realm_name), headers, peer_addr, form).await
+    let answer = confirm_link_submit_impl(
+        Arc::clone(&state),
+        Some(realm_name),
+        &headers,
+        peer_addr,
+        form,
+    )
+    .await;
+    recorded(&state, &headers, peer_addr, answer).await
 }
 
 pub async fn confirm_link_submit(
@@ -296,7 +304,9 @@ pub async fn confirm_link_submit(
     headers: HeaderMap,
     Form(form): Form<ConfirmLinkForm>,
 ) -> Response {
-    confirm_link_submit_impl(state, None, headers, peer_addr, form).await
+    let answer =
+        confirm_link_submit_impl(Arc::clone(&state), None, &headers, peer_addr, form).await;
+    recorded(&state, &headers, peer_addr, answer).await
 }
 
 fn confirm_link_path(realm_name: Option<&str>) -> String {
@@ -426,22 +436,22 @@ pub(super) async fn link_waiting_for(
 async fn confirm_link_submit_impl(
     state: Arc<WebState>,
     realm_name: Option<String>,
-    headers: HeaderMap,
+    headers: &HeaderMap,
     peer_addr: SocketAddr,
     form: ConfirmLinkForm,
 ) -> Response {
-    match auth::csrf_cookie_value_from_headers(&headers) {
+    match auth::csrf_cookie_value_from_headers(headers) {
         Some(cookie) if auth::csrf_token_eq(cookie, form.csrf.as_str()) => {}
         _ => return auth::csrf_failure_response(),
     }
 
     let login_url = login_page(realm_name.as_deref());
     let Some((realm_id, realm, ticket_rec)) =
-        offered_ticket(&state, realm_name.as_deref(), &headers, &form.ticket).await
+        offered_ticket(&state, realm_name.as_deref(), headers, &form.ticket).await
     else {
         return Redirect::to(&login_url).into_response();
     };
-    let client_ip = readable_client_ip(&headers, peer_addr, &state.trusted_proxies);
+    let client_ip = readable_client_ip(headers, peer_addr, &state.trusted_proxies);
     if state
         .identity
         .check_realm_network_policy(&realm_id, client_ip.as_deref())
@@ -450,10 +460,13 @@ async fn confirm_link_submit_impl(
     {
         return login_error(&realm, "fed_link_failed", None);
     }
-    if form.password.is_empty() && !signed_in_since(&state, &headers, &ticket_rec) {
+    if let Some(answer) = inactive_realm(&state, &realm_id, &realm).await {
+        return answer;
+    }
+    if form.password.is_empty() && !signed_in_since(&state, headers, &ticket_rec) {
         let mailed = match required_proof(&state, &ticket_rec).await {
             Ok(AccountProof::Password) => false,
-            Ok(AccountProof::MailedLink { token, .. }) => holds_mailed_link(&headers, &token),
+            Ok(AccountProof::MailedLink { token, .. }) => holds_mailed_link(headers, &token),
             Err(e) => {
                 tracing::warn!(error = %e, "federation: could not read the account to link");
                 return handlers_common::server_error();
@@ -466,7 +479,7 @@ async fn confirm_link_submit_impl(
     }
     let taken = crate::identity::gate()
         .admitted(take_confirmed_ticket(
-            &state, &headers, &realm_id, &realm, &form,
+            &state, headers, &realm_id, &realm, &form,
         ))
         .await;
     let (ticket_rec, signed_in) = match taken {
@@ -493,7 +506,8 @@ async fn confirm_link_submit_impl(
         .await
     {
         tracing::warn!(error = %e, "link_external_identity failed");
-        return login_error(&realm, link_error_code(&e), None);
+        let answer = login_error(&realm, link_error_code(&e), None);
+        return refused_by(&e, &realm_id, "link", answer);
     }
     audit_federation_linked(
         &state,
@@ -502,23 +516,19 @@ async fn confirm_link_submit_impl(
         &ticket_rec.user_id,
         "confirm",
     );
-    audit_federation_completed(
-        &state,
-        &realm_id,
-        &ticket_rec.identity.idp_id,
-        &ticket_rec.user_id,
-        true,
-    );
+    let link = (&ticket_rec.identity.idp_id, true);
     if signed_in {
+        audit_federation_completed(&state, &realm_id, link.0, &ticket_rec.user_id, link.1);
         return super::link_token::mark_spent(Redirect::to(&ticket_rec.return_to).into_response());
     }
     super::link_token::mark_spent(
         complete_login(
             &state,
-            &headers,
+            headers,
             peer_addr,
             &realm_id,
             &ticket_rec.user_id,
+            link,
             &ticket_rec.return_to,
         )
         .await,

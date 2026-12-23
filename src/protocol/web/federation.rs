@@ -137,7 +137,7 @@ async fn begin_impl(
     let now = state.clock.now();
     match service.begin(&realm_id, &q.idp, &return_to, now) {
         Ok((url, state_token)) => {
-            audit_federation_started(&state, &realm_id, &q.idp);
+            audit_federation_started(&state, &realm_id, &q.idp).await;
             let secure = state.is_secure_request(headers);
             let same_site = if uses_form_post_callback(&state, &realm_id, &q.idp).await {
                 SAME_SITE_CROSS_SITE_POST
@@ -199,9 +199,9 @@ pub async fn callback_scoped(
             }
             Err(Unresolved::Storage(e)) => return handlers_common::lookup_failed(&e),
         };
-    callback_impl(
-        state,
-        headers,
+    let answer = callback_impl(
+        Arc::clone(&state),
+        &headers,
         peer_addr,
         realm_id,
         &realm_name,
@@ -212,7 +212,8 @@ pub async fn callback_scoped(
         q.iss,
         None,
     )
-    .await
+    .await;
+    recorded(&state, &headers, peer_addr, answer).await
 }
 
 pub async fn callback_scoped_post(
@@ -231,9 +232,9 @@ pub async fn callback_scoped_post(
             }
             Err(Unresolved::Storage(e)) => return handlers_common::lookup_failed(&e),
         };
-    callback_impl(
-        state,
-        headers,
+    let answer = callback_impl(
+        Arc::clone(&state),
+        &headers,
         peer_addr,
         realm_id,
         &realm_name,
@@ -244,12 +245,13 @@ pub async fn callback_scoped_post(
         f.iss,
         f.user,
     )
-    .await
+    .await;
+    recorded(&state, &headers, peer_addr, answer).await
 }
 
 async fn callback_impl(
     state: Arc<WebState>,
-    headers: HeaderMap,
+    headers: &HeaderMap,
     peer_addr: SocketAddr,
     realm_id: RealmId,
     realm_name: &str,
@@ -260,7 +262,7 @@ async fn callback_impl(
     iss: Option<String>,
     user_json: Option<String>,
 ) -> Response {
-    let begun_here = began_in_this_browser(&state, &headers, &state_token);
+    let begun_here = began_in_this_browser(&state, headers, &state_token);
     if error.is_some() {
         let begun = if begun_here {
             state
@@ -272,17 +274,23 @@ async fn callback_impl(
             None
         };
         let return_to = begun.as_ref().map(|bag| bag.return_to.as_str());
-        return login_error(realm_name, "federation_denied", return_to);
+        let answer = login_error(realm_name, "federation_denied", return_to);
+        return refused(&realm_id, "denied", answer);
     }
 
-    let secure = state.is_secure_request(&headers);
+    let secure = state.is_secure_request(headers);
 
     if !begun_here {
         tracing::warn!("federation callback: missing or invalid state-binding cookie (A-48)");
-        return login_error(realm_name, "federation_failed", None);
+        let answer = login_error(realm_name, "federation_failed", None);
+        return refused(&realm_id, "browser", answer);
     }
     let Some(code) = code else {
-        return handlers_common::bad_request("Missing code");
+        return refused(
+            &realm_id,
+            "parse",
+            handlers_common::bad_request("Missing code"),
+        );
     };
     let service = build_service(&state, realm_name);
     let link_mode = match state.identity.get_realm(&realm_id).await {
@@ -309,13 +317,14 @@ async fn callback_impl(
         Ok(v) => v,
         Err(e) => {
             tracing::warn!(error = %e, "federation callback failed");
-            return login_error(realm_name, link_error_code(&e), None);
+            let answer = login_error(realm_name, link_error_code(&e), None);
+            return refused_by(&e, &realm_id, "rejected", answer);
         }
     };
 
     complete_federation_outcome(
         &state,
-        &headers,
+        headers,
         peer_addr,
         &realm_id,
         realm_name,
@@ -325,6 +334,71 @@ async fn callback_impl(
         secure,
     )
     .await
+}
+
+#[derive(Clone)]
+pub(super) struct RefusedSignIn {
+    realm_id: RealmId,
+    pub(super) reason: &'static str,
+}
+
+fn refused(realm_id: &RealmId, reason: &'static str, mut answer: Response) -> Response {
+    answer.extensions_mut().insert(RefusedSignIn {
+        realm_id: realm_id.clone(),
+        reason,
+    });
+    answer
+}
+
+pub(super) fn refused_by(
+    error: &IdentityError,
+    realm_id: &RealmId,
+    reason: &'static str,
+    answer: Response,
+) -> Response {
+    if error.is_refusal() {
+        refused(realm_id, reason, answer)
+    } else {
+        answer
+    }
+}
+
+pub(super) fn refusal(answer: &Response) -> Option<&RefusedSignIn> {
+    answer.extensions().get()
+}
+
+pub(super) async fn recorded(
+    state: &WebState,
+    headers: &HeaderMap,
+    peer_addr: SocketAddr,
+    answer: Response,
+) -> Response {
+    if let Some(RefusedSignIn { realm_id, reason }) = refusal(&answer).cloned() {
+        let context = build_session_context(headers, peer_addr, &state.trusted_proxies);
+        state
+            .identity_for(&context)
+            .record_failed_sign_in(&realm_id, "federation", reason)
+            .await;
+    }
+    answer
+}
+
+pub(super) async fn inactive_realm(
+    state: &WebState,
+    realm_id: &RealmId,
+    realm_name: &str,
+) -> Option<Response> {
+    match state.identity.get_realm(realm_id).await {
+        Ok(Some(realm)) if realm.status() == RealmStatus::Active => None,
+        Ok(Some(_)) => {
+            let answer = login_error(realm_name, "federation_account_blocked", None);
+            Some(refused(realm_id, "realm_suspended", answer))
+        }
+        _ => {
+            tracing::warn!("federation: realm lookup failed after the upstream login");
+            Some(handlers_common::server_error())
+        }
+    }
 }
 
 pub(super) fn login_error(realm_name: &str, code: &str, return_to: Option<&str>) -> Response {
@@ -366,6 +440,9 @@ pub(super) async fn complete_federation_outcome(
     {
         tracing::warn!(error = %e, "federation: refused by the realm's network policy");
         return login_error(realm_name, "fed_link_failed", None);
+    }
+    if let Some(answer) = inactive_realm(state, realm_id, realm_name).await {
+        return answer;
     }
     match outcome {
         FederationOutcome::ExistingUser(user_id, identity) => {
@@ -422,8 +499,11 @@ async fn sign_in_linked_user(
         .await;
     }
     let first_time = just_linked.is_some();
-    audit_federation_completed(state, realm_id, &identity.idp_id, user_id, first_time);
-    complete_login(state, headers, peer_addr, realm_id, user_id, return_to).await
+    let link = (&identity.idp_id, first_time);
+    complete_login(
+        state, headers, peer_addr, realm_id, user_id, link, return_to,
+    )
+    .await
 }
 
 async fn provision_jit_user_and_login(
@@ -477,14 +557,16 @@ async fn provision_jit_user_and_login(
             let user_id = match linked {
                 Ok(Some(user_id)) => user_id,
                 Ok(None) => {
-                    return refused_first_sign_in(
+                    let answer = refused_first_sign_in(
                         state, headers, realm_id, realm_name, identity, return_to, &e,
                     )
-                    .await
+                    .await;
+                    return refused_by(&e, realm_id, "link", answer);
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "federation: no link to sign in with");
-                    return login_error(realm_name, link_error_code(&e), Some(return_to));
+                    let answer = login_error(realm_name, link_error_code(&e), Some(return_to));
+                    return refused_by(&e, realm_id, "link", answer);
                 }
             };
             return sign_in_linked_user(
@@ -502,13 +584,13 @@ async fn provision_jit_user_and_login(
         )
         .await;
     }
-    audit_federation_completed(state, realm_id, &identity.idp_id, new_user.id(), true);
     complete_login(
         state,
         headers,
         peer_addr,
         realm_id,
         new_user.id(),
+        (&identity.idp_id, true),
         return_to,
     )
     .await
@@ -622,6 +704,23 @@ pub(super) async fn complete_login(
     peer_addr: SocketAddr,
     realm_id: &RealmId,
     user_id: &UserId,
+    (idp_id, linked_this_request): (&IdpId, bool),
+    return_to: &str,
+) -> Response {
+    let answer =
+        sign_in_or_next_step(state, headers, peer_addr, realm_id, user_id, return_to).await;
+    if answer.status().is_redirection() && refusal(&answer).is_none() {
+        audit_federation_completed(state, realm_id, idp_id, user_id, linked_this_request);
+    }
+    answer
+}
+
+async fn sign_in_or_next_step(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    peer_addr: SocketAddr,
+    realm_id: &RealmId,
+    user_id: &UserId,
     return_to: &str,
 ) -> Response {
     let secure = state.is_secure_request(headers);
@@ -639,7 +738,8 @@ pub(super) async fn complete_login(
         return handlers_common::server_error();
     };
     if user.status() == UserStatus::Disabled || realm.status() != RealmStatus::Active {
-        return login_error(realm.name(), "federation_account_blocked", None);
+        let answer = login_error(realm.name(), "federation_account_blocked", None);
+        return refused(realm_id, "session", answer);
     }
 
     let first = auth::FirstFactor::Federated;
@@ -702,7 +802,10 @@ pub(super) async fn complete_login(
             tracing::warn!(error = %e, "create_session after federation failed");
             return match e {
                 IdentityError::Storage { .. } => handlers_common::server_error(),
-                refusal => login_error(realm.name(), link_error_code(&refusal), None),
+                e => {
+                    let answer = login_error(realm.name(), link_error_code(&e), None);
+                    refused_by(&e, realm_id, "session", answer)
+                }
             };
         }
     };
@@ -834,18 +937,18 @@ fn synthetic_federation_email(idp_id: &IdpId) -> String {
     format!("{}@fed.{}.local", uuid::Uuid::new_v4(), idp_id.as_uuid())
 }
 
-fn audit_federation_started(state: &Arc<WebState>, realm: &RealmId, idp_name: &str) {
-    crate::protocol::audit_log::record(
-        state.audit.as_ref(),
-        &CreateAuditEvent {
+async fn audit_federation_started(state: &WebState, realm: &RealmId, idp_name: &str) {
+    state
+        .identity
+        .record_provider_sign_in(&CreateAuditEvent {
             realm_id: realm.clone(),
             actor: "anonymous".to_string(),
             action: AuditAction::FederationLoginStarted,
             resource_type: "federation_idp".to_string(),
             resource_id: idp_name.to_string(),
             metadata: None,
-        },
-    );
+        })
+        .await;
 }
 
 pub(super) fn audit_federation_completed(

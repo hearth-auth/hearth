@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::audit::{acting_as, Actor, AuditContext, AuditEvent, AuditQuery};
+use crate::audit::{acting_as, Actor, AuditContext, AuditEvent, AuditQuery, CreateAuditEvent};
 use crate::core::CidrPolicy;
 use crate::identity::engine::failed_sign_ins::RECORDED_PER_WINDOW;
 use crate::identity::webauthn::CompleteAuthenticationParams;
@@ -303,4 +303,36 @@ fn a_fault_of_the_server_is_not_recorded_as_a_failed_sign_in() {
         "{error:?}"
     );
     assert_eq!(events(&audit, &realm, AuditAction::LoginFailed), []);
+}
+
+#[test]
+fn begun_provider_sign_ins_are_counted_apart_from_failed_ones() {
+    let (_dir, engine, clock, audit) = setup_engine_with_audit();
+    let realm = create_test_realm(&engine);
+    let event = |action| CreateAuditEvent {
+        realm_id: realm.clone(),
+        actor: "anonymous".to_string(),
+        action,
+        resource_type: "saml".to_string(),
+        resource_id: String::new(),
+        metadata: None,
+    };
+    for _ in 0..RECORDED_PER_WINDOW + 2 {
+        engine.record_provider_sign_in(&event(AuditAction::SamlLoginInitiated));
+    }
+    engine.record_provider_sign_in(&event(AuditAction::FederationLoginStarted));
+    assert!(
+        events(&audit, &realm, AuditAction::FederationLoginStarted).is_empty(),
+        "every kind of provider shares the limit"
+    );
+    engine.record_provider_sign_in(&event(AuditAction::SamlLoginFailed));
+    assert_eq!(
+        events(&audit, &realm, AuditAction::SamlLoginFailed).len(),
+        1
+    );
+
+    clock.advance(601 * 1_000_000);
+    engine.record_provider_sign_in(&event(AuditAction::FederationLoginStarted));
+    let next = last(&audit, &realm, AuditAction::FederationLoginStarted);
+    assert_eq!(next["not_recorded"], 3);
 }

@@ -3328,3 +3328,147 @@ fn an_overloaded_confirm_link_can_be_tried_again() {
     assert_eq!(again.status(), StatusCode::OK);
     assert!(body_text(again).contains(&ticket));
 }
+
+fn audited(rig: &Rig, action: hearth::audit::AuditAction) -> Vec<hearth::audit::AuditEvent> {
+    let query = AuditQuery {
+        action: Some(action),
+        limit: None,
+        ..AuditQuery::for_realm(rig.realm_id.clone())
+    };
+    rig.audit.query(&query).expect("audit query")
+}
+
+fn one_refusal(rig: &Rig, case: &str, reason: &str) {
+    let events = audited(rig, hearth::audit::AuditAction::LoginFailed);
+    assert_eq!(events.len(), 1, "{case}: one event, got {events:?}");
+    let details = events[0].metadata.as_ref().expect("details");
+    assert_eq!(details["method"], "federation", "{case}");
+    assert_eq!(details["reason"], reason, "{case}");
+    assert!(details["ip"].is_string(), "{case}: no address in {details}");
+}
+
+#[test]
+fn a_refused_return_from_a_provider_is_recorded_as_a_failed_sign_in() {
+    let bound = fed_bind_cookie("s");
+    let cases = [
+        (
+            "cancelled",
+            "state=s&error=access_denied",
+            bound.as_str(),
+            "denied",
+        ),
+        ("another browser", "state=s&code=c", "", "browser"),
+        ("no code", "state=s", bound.as_str(), "parse"),
+        (
+            "unknown state",
+            "state=s&code=c",
+            bound.as_str(),
+            "rejected",
+        ),
+    ];
+    for (case, query, cookie, reason) in cases {
+        let rig = build_rig(Arc::new(StubFederationTransport::new()));
+        let uri = format!("/ui/realms/demo/federation/callback/upstream?{query}");
+        get(&rig, &uri, cookie);
+        one_refusal(&rig, case, reason);
+    }
+}
+
+#[test]
+fn a_linked_user_is_refused_on_the_login_page_when_the_realm_or_the_account_is_off() {
+    use hearth::audit::{Actor, AuditAction, AuditContext};
+    use hearth::identity::{UpdateUserRequest, UserStatus};
+    for (case, reason) in [("realm", "realm_suspended"), ("account", "session")] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        let user = local_user(&rig, "alice@example.com");
+        rig.identity
+            .link_external_identity(
+                &rig.realm_id,
+                &user,
+                &rig.idp_id,
+                "https://idp.example",
+                "sub-off",
+            )
+            .expect("link");
+        if case == "realm" {
+            let admin = AuditContext {
+                actor: Actor::Anonymous,
+                metadata: None,
+            };
+            rig.identity
+                .set_realm_suspended(&rig.realm_id, true, &admin)
+                .expect("suspend");
+        } else {
+            let off = UpdateUserRequest {
+                status: Some(UserStatus::Disabled),
+                ..UpdateUserRequest::default()
+            };
+            rig.identity
+                .update_user(&rig.realm_id, &user, &off)
+                .expect("disable");
+        }
+        seed_state(&rig, "s", "nonce");
+        let resp = answer(&rig, &stub, "s", "sub-off", "alice@example.com");
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{case}");
+        assert_eq!(
+            location(&resp),
+            "/ui/realms/demo/login?error=federation_account_blocked",
+            "{case}"
+        );
+        one_refusal(&rig, case, reason);
+        assert!(
+            audited(&rig, AuditAction::FederationLoginCompleted).is_empty(),
+            "{case}: no completed sign-in"
+        );
+    }
+}
+
+#[test]
+fn a_waiting_link_is_refused_when_the_realm_is_suspended_meanwhile() {
+    use hearth::audit::{Actor, AuditAction, AuditContext};
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    let (uri, cookie, csrf, ticket) = confirm_page_context(&rig, &stub);
+    let admin = AuditContext {
+        actor: Actor::Anonymous,
+        metadata: None,
+    };
+    rig.identity
+        .set_realm_suspended(&rig.realm_id, true, &admin)
+        .expect("suspend");
+
+    let form = format!("ticket={ticket}&password=a-first-long-password&_csrf={csrf}");
+    let request = Request::builder()
+        .method("POST")
+        .header("cookie", cookie)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .uri(&uri)
+        .body(Body::from(form))
+        .unwrap();
+    let resp = send(&rig.app, request);
+
+    assert_eq!(
+        location(&resp),
+        "/ui/realms/demo/login?error=federation_account_blocked"
+    );
+    one_refusal(&rig, "waiting link", "realm_suspended");
+    let linked = rig
+        .identity
+        .find_user_by_external_identity(&rig.realm_id, &rig.idp_id, "ext-scoped-1")
+        .expect("link lookup");
+    assert_eq!(linked, None, "no link in a suspended realm");
+    let sessions = audited(&rig, AuditAction::SessionCreated);
+    assert_eq!(sessions.len(), 0, "no session: {sessions:?}");
+}
+
+#[test]
+fn a_flood_of_begun_provider_sign_ins_is_limited() {
+    let rig = build_rig(Arc::new(StubFederationTransport::new()));
+    for _ in 0..603 {
+        let resp = get(&rig, "/ui/realms/demo/federation/begin?idp=upstream", "");
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    }
+    let begun = audited(&rig, hearth::audit::AuditAction::FederationLoginStarted);
+    assert_eq!(begun.len(), 600);
+}
