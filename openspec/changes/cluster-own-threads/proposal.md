@@ -7,6 +7,7 @@ Raft shared its threads with the requests. Every write that waits for the cluste
 - Raft and the peer server run on a Tokio runtime of their own.
 - A request that waits for the audit chain leaves the worker threads.
 - A fixed number of identity calls and of write requests to the admin API and the hosted pages run at once. A further number waits without a thread. Requests above that get `503` with `Retry-After`.
+- The leader has fewer writes in flight than close its own read gate.
 
 ## Capabilities
 

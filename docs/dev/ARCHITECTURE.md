@@ -67,7 +67,7 @@ All layers expose `async fn` interfaces. This provides a uniform API and ensures
 
 - Blocking operations (file I/O, cryptographic hashing, DNS) MUST be offloaded to `tokio::task::spawn_blocking` or a dedicated blocking thread pool. They MUST NOT execute on Tokio worker threads.
 - Raft and the peer server run on a Tokio runtime of their own (`src/cluster/runtime.rs`). A write that waits for Raft holds a thread of the main runtime, so Raft MUST NOT depend on a free thread there.
-- A thread that waits for the audit chain lock MUST leave the worker threads (`lock_off_worker` in `src/audit/engine.rs`). Requests that can wait for a write MUST be limited: `MAX_IDENTITY_CALLS`, `MAX_WRITE_REQUESTS`.
+- A thread that waits for the audit chain lock MUST leave the worker threads (`lock_off_worker` in `src/audit/engine.rs`). Requests that can wait for a write MUST be limited: `MAX_IDENTITY_CALLS`, `MAX_WRITE_REQUESTS`. The leader keeps the writes in flight below the number that closes its read gate (`writes_below_the_gate`).
 - Long-running CPU-bound work MUST use `spawn_blocking` or `tokio::task::yield_now()` to avoid starving other tasks.
 - Hot path functions (see [Section 3](#3-hot-path-rules)) are `async fn` but MUST NOT yield — they complete synchronously within an async context, performing no `.await` on I/O operations.
 

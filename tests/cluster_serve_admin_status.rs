@@ -1375,7 +1375,9 @@ async fn a_burst_of_requests_does_not_stop_a_node() {
         .iter()
         .map(|n| write_config(f.path(), n, nodes))
         .collect();
-    configs.iter().for_each(|c| without_rate_limits(c));
+    for c in &configs {
+        without_rate_limits(c);
+    }
     let (realm, admin) = seed_realm_admin(&f.seed);
     let token = mint_token(&f.seed, &configs[0]);
     let logs = || f.logs();

@@ -157,10 +157,7 @@ impl PeerFaults {
     }
 
     pub async fn deliver_held_forwards(&self, peer: u64) -> usize {
-        let held = match self.state.lock() {
-            Ok(mut s) => s.held_forwards.remove(&peer),
-            Err(_) => None,
-        };
+        let held = self.state.lock_unpoisoned().held_forwards.remove(&peer);
         let Some(HeldForwards { wire, calls }) = held else {
             return 0;
         };
@@ -173,9 +170,8 @@ impl PeerFaults {
     }
 
     fn holds_forwards(&self, peer: u64) -> bool {
-        self.state
-            .lock()
-            .is_ok_and(|s| s.held_forwards.contains_key(&peer))
+        let s = self.state.lock_unpoisoned();
+        s.held_forwards.contains_key(&peer)
     }
 
     fn hold(&self, peer: u64, call: impl Future<Output = ()> + Send + 'static) {
@@ -199,10 +195,8 @@ impl PeerFaults {
 
     #[must_use]
     pub fn dropped(&self, peer: u64) -> u64 {
-        match self.state.lock() {
-            Ok(s) => s.dropped.get(&peer).copied().unwrap_or(0),
-            Err(_) => 0,
-        }
+        let s = self.state.lock_unpoisoned();
+        s.dropped.get(&peer).copied().unwrap_or(0)
     }
 
     pub fn delay(&self, peer: u64, delay: Duration) {

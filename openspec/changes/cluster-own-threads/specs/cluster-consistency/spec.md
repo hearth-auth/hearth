@@ -12,3 +12,14 @@ A cluster node SHALL go on taking part in Raft, and SHALL go on answering `/read
 #### Scenario: A request body that arrives slowly
 - **WHEN** a client sends a write request and then its body slowly
 - **THEN** the request takes no place among the running ones until its body, or the first 1 MiB of it, has arrived
+
+### Requirement: Writes in flight do not close the read gate
+The leader SHALL have fewer writes in flight than the number that closes its read gate. A further write SHALL wait for a place, and one that gets none within `cluster.write_timeout_ms` SHALL be answered as not written. The leader SHALL check the deadline of a forwarded write after this wait.
+
+#### Scenario: More writes than the gate allows
+- **WHEN** 600 writes reach a healthy leader at the same moment
+- **THEN** its read gate stays open and every write completes
+
+#### Scenario: A forwarded write waits past its deadline
+- **WHEN** a forwarded write gets its place after its deadline
+- **THEN** the leader does not write it

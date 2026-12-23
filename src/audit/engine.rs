@@ -132,9 +132,6 @@ pub struct EmbeddedAuditEngine {
 fn lock_off_worker(
     lock: &Mutex<Option<ChainHead>>,
 ) -> std::sync::MutexGuard<'_, Option<ChainHead>> {
-    if let Ok(guard) = lock.try_lock() {
-        return guard;
-    }
     let wait = || lock.lock_or_reset(|cached| *cached = None);
     match tokio::runtime::Handle::try_current() {
         Ok(runtime) if runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {

@@ -59,7 +59,7 @@ test-group = 'three-node-cluster'
 # test replaces a node with the `hearth cluster members` CLI. They get 240 s
 # (60 s x 4).
 [[profile.default.overrides]]
-filter = 'binary(cluster_serve_admin_status) & test(/joining_node|reports_drift|cli_replaces/)'
+filter = 'binary(cluster_serve_admin_status) & test(/joining_node|reports_drift|cli_replaces|burst_of_requests/)'
 slow-timeout = { period = "60s", terminate-after = 4 }
 
 # The peer message-size tests write several MiB and, for the snapshot case,

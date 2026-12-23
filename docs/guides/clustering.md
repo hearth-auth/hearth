@@ -219,8 +219,16 @@ Unavailable`** with a `Retry-After` header (2 s) and one of two stable codes
 
 | `error_code` | When | What to do |
 |---|---|---|
-| `HEARTH_CLUSTER_UNAVAILABLE` | No leader reachable within the bound, the leader at its forwarding limit, or this node's reads fenced by replication lag. Nothing was written. | Retry after `Retry-After`. |
+| `HEARTH_CLUSTER_UNAVAILABLE` | No leader reachable within the bound, a limit of writes at once is reached, or this node's reads fenced by replication lag. Nothing was written. | Retry after `Retry-After`. |
 | `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | The leader died or the connection dropped mid-call, a commit wait expired, or the write committed but this node has not applied it yet. If the write does take effect, it does so before any write you send after this answer. | Re-read, then retry only if the write is absent. |
+
+**Many writes at once.** Each node runs at most 256 write requests to `/admin/` and `/ui/` and 512
+identity calls at the same time, and 1,024 more of each wait. The leader has at most 200 writes in
+flight (more with a `cluster.read_lag_threshold_ms` above the default), and the others wait for a
+place. A request that finds no place in the queue, or gets none within `cluster.write_timeout_ms`,
+answers `503`: nothing was written, so retry. `/readyz`, `/healthz`, metrics and token checks do not
+wait in these queues. A sign-out or a revocation does: it waits for the writes before it, like every
+other write.
 
 A request that takes longer than `operational.request_timeout_secs` (default 30 s) answers `504`
 with `request timed out`. Treat that as an unknown outcome too: re-read before you retry. The
