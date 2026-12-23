@@ -2350,3 +2350,128 @@ async fn admin_sessions_list_pages_newest_first_with_a_cursor() {
         "the All list shows its total"
     );
 }
+
+async fn user_page(
+    rig: &TestRig,
+    user: &hearth::core::UserId,
+    form: Option<&str>,
+) -> (StatusCode, String, String) {
+    let cookie = admin_cookie(rig, "csrf-edit");
+    let request = Request::builder()
+        .method(if form.is_some() { "POST" } else { "GET" })
+        .uri(format!(
+            "/ui/admin/realms/acme/users/{}/edit",
+            user.as_uuid()
+        ))
+        .header(header::COOKIE, cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(
+            form.map(|f| format!("{f}&_csrf=csrf-edit"))
+                .unwrap_or_default(),
+        ))
+        .expect("request");
+    let response = rig.app.clone().oneshot(request).await.expect("response");
+    let status = response.status();
+    let location = response
+        .headers()
+        .get(header::LOCATION)
+        .map(|v| v.to_str().expect("text").to_string())
+        .unwrap_or_default();
+    let body = to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body");
+    (
+        status,
+        location,
+        String::from_utf8(body.to_vec()).expect("utf-8"),
+    )
+}
+
+fn registered_user(rig: &TestRig, email: &str) -> hearth::core::UserId {
+    rig.identity
+        .update_realm(
+            &rig.realm_id,
+            &hearth::identity::UpdateRealmRequest {
+                config: Some(hearth::identity::RealmConfig {
+                    registration_policy: Some(hearth::identity::RegistrationPolicy::Open),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("open registration");
+    rig.identity
+        .register_user(
+            &rig.realm_id,
+            &hearth::identity::RegisterUserRequest {
+                email: email.to_string(),
+                display_name: "Registrant".to_string(),
+                first_name: String::new(),
+                last_name: String::new(),
+                password: CleartextPassword::from_string("a-long-chosen-password-1".to_string()),
+                invitation_token: None,
+                client_ip: None,
+            },
+        )
+        .expect("register")
+        .user_id
+}
+
+#[tokio::test]
+async fn admin_edit_says_before_and_after_that_a_new_status_removes_unverified_sign_in_methods() {
+    let rig = build_rig();
+    let user = registered_user(&rig, "reg@acme.test");
+    let notice = "id=\"unproven-sign-in\"";
+    let (_, _, page) = user_page(&rig, &user, None).await;
+    assert!(page.contains(notice), "the notice comes before the click");
+
+    let activate = "email=reg%40acme.test&display_name=Registrant&status=Active";
+    let (status, location, _) = user_page(&rig, &user, Some(activate)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(location.ends_with("?flash=sign_in_removed"), "{location}");
+    assert!(!rig
+        .identity
+        .has_password_credential(&rig.realm_id, &user)
+        .expect("look up password"));
+
+    let (_, _, page) = user_page(&rig, &user, None).await;
+    assert!(!page.contains(notice));
+    assert!(
+        page.contains("name=\"password\""),
+        "a user without a password can be given one without a mail"
+    );
+}
+
+#[tokio::test]
+async fn admin_edit_sets_a_password_for_a_user_who_has_none_and_replaces_nobody_elses() {
+    let rig = build_rig();
+    let user = registered_user(&rig, "reg@acme.test");
+    let password = "password=set-by-an-administrator-1";
+    let form = "email=reg%40acme.test&display_name=Registrant";
+
+    let waiting = format!("{form}&status=PendingVerification&{password}");
+    let (status, _, page) = user_page(&rig, &user, Some(&waiting)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("Choose another status"), "{page}");
+
+    let activate = format!("{form}&status=Active&{password}");
+    let (status, location, _) = user_page(&rig, &user, Some(&activate)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(location.ends_with("?flash=sign_in_replaced"), "{location}");
+    let set = CleartextPassword::from_string("set-by-an-administrator-1".to_string());
+    assert!(rig
+        .identity
+        .verify_password(&rig.realm_id, &user, &set)
+        .expect("verify"));
+
+    let bob =
+        "email=bob%40acme.test&display_name=Bob&status=Active&password=another-long-password-1";
+    let (status, _, page) = user_page(&rig, &rig.non_admin_user_id, Some(bob)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("already has a password"), "{page}");
+    let old = CleartextPassword::from_string("correct-horse-battery-staple".to_string());
+    assert!(rig
+        .identity
+        .verify_password(&rig.realm_id, &rig.non_admin_user_id, &old)
+        .expect("verify"));
+}

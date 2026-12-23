@@ -71,6 +71,7 @@ const EMAIL_CHANGE_TOKEN_PREFIX: &str = "email:change:";
 const PASSWORD_RESET_PREFIX: &str = "rst:token:";
 
 const PASSWORD_RESET_WATERMARK_PREFIX: &str = "rst:wm:";
+const LEFT_WAITING_PREFIX: &str = "usr:lw:";
 
 const ORG_ID_PREFIX: &str = "org:id:";
 
@@ -569,6 +570,10 @@ pub(crate) fn encode_password_reset_watermark(user_id: &UserId) -> Vec<u8> {
         user_id.as_uuid().as_hyphenated()
     )
     .into_bytes()
+}
+
+pub(crate) fn encode_left_waiting(user_id: &UserId) -> Vec<u8> {
+    format!("{LEFT_WAITING_PREFIX}{}", user_id.as_uuid().as_hyphenated()).into_bytes()
 }
 
 pub(crate) fn encode_revoked_jti(jti: &str) -> Vec<u8> {

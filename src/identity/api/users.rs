@@ -37,6 +37,12 @@ pub trait UserEngine: Send + Sync {
         request: &UpdateUserRequest,
     ) -> Result<User, IdentityError>;
 
+    fn unproven_sign_in_methods(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Vec<&'static str>, IdentityError>;
+
     fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
 
     fn create_user_attributed(

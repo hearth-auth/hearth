@@ -175,7 +175,9 @@ impl EmbeddedIdentityEngine {
             return Ok(false);
         };
         let user_id = UserId::new(uuid);
-        if stored.created_at_micros < self.password_reset_watermark(realm_id, &user_id)? {
+        if stored.created_at_micros < self.password_reset_watermark(realm_id, &user_id)?
+            || self.link_ended(realm_id, &user_id, stored.created_at_micros)?
+        {
             return Ok(false);
         }
         let Some(user) = self.get_user(realm_id, &user_id)? else {
@@ -305,7 +307,9 @@ impl EmbeddedIdentityEngine {
                 reason: format!("invalid stored user_id: {e}"),
             })?;
         let user_id = UserId::new(uuid);
-        if stored.created_at_micros < self.password_reset_watermark(realm_id, &user_id)? {
+        if stored.created_at_micros < self.password_reset_watermark(realm_id, &user_id)?
+            || self.link_ended(realm_id, &user_id, stored.created_at_micros)?
+        {
             return Err(IdentityError::PasswordResetTokenInvalid);
         }
 

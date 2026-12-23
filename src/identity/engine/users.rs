@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use crate::audit::{AuditAction, AuditContext};
@@ -273,16 +274,18 @@ impl EmbeddedIdentityEngine {
     ) -> Result<User, IdentityError> {
         self.require_active_realm(realm_id)?;
 
+        let removed_methods = RefCell::new(None);
         let (before, user) = self
-            .modify_user(realm_id, user_id, |user| {
-                let unproven =
-                    user.status() == UserStatus::PendingVerification && !user.email_verified();
-                self.apply_user_update(realm_id, user, request)?;
-                if unproven && user.status() != UserStatus::PendingVerification {
-                    self.drop_unproven_sign_in_methods(realm_id, user_id)?;
-                }
-                Ok(())
-            })?
+            .modify_user_and(
+                realm_id,
+                user_id,
+                |user| self.apply_user_update(realm_id, user, request),
+                |before, after| {
+                    let (rows, removed) = self.waiting_change_rows(realm_id, before, after)?;
+                    removed_methods.replace(removed);
+                    Ok(rows)
+                },
+            )?
             .ok_or(IdentityError::UserNotFound)?;
         let email_changed = user.email() != before.email();
         let status_disabled = request.status == Some(UserStatus::Disabled);
@@ -294,6 +297,10 @@ impl EmbeddedIdentityEngine {
             "user",
             &user_id.as_uuid().to_string(),
         )?;
+
+        if let Some(removed) = removed_methods.into_inner() {
+            self.record_removed_sign_in(realm_id, user_id, &removed, audit_ctx)?;
+        }
 
         if email_changed {
             if let Err(e) = self.revoke_all_user_sessions(realm_id, user_id, None) {
@@ -320,21 +327,6 @@ impl EmbeddedIdentityEngine {
         }
 
         Ok(user)
-    }
-
-    fn drop_unproven_sign_in_methods(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<(), IdentityError> {
-        self.drop_federated_links(realm_id, user_id, "status_set_before_email_verified")?;
-        if self.cascade_user_credentials(realm_id, user_id)? {
-            tracing::info!(
-                user_id = %user_id.as_uuid(),
-                "sign-in methods removed: the status changed before the address was verified"
-            );
-        }
-        Ok(())
     }
 
     fn apply_user_update(
@@ -451,6 +443,7 @@ impl EmbeddedIdentityEngine {
         for key in [
             keys::encode_credential_history_key(user_id),
             keys::encode_password_reset_watermark(user_id),
+            keys::encode_left_waiting(user_id),
         ] {
             if self
                 .storage
@@ -773,6 +766,21 @@ impl UserEngine for EmbeddedIdentityEngine {
     ) -> Result<User, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.update_user_impl(realm_id, user_id, request, None)
+    }
+
+    fn unproven_sign_in_methods(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Vec<&'static str>, IdentityError> {
+        let user = self
+            .get_user(realm_id, user_id)?
+            .ok_or(IdentityError::UserNotFound)?;
+        Ok(if self.is_unproven(realm_id, &user)? {
+            self.collect_sign_in(realm_id, user_id)?.kinds
+        } else {
+            Vec::new()
+        })
     }
 
     fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {

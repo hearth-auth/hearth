@@ -27,25 +27,36 @@ impl EmbeddedIdentityEngine {
                     &keys::encode_federation_ext_fwd_key(user_id, &idp_id),
                 )
                 .map_err(Self::storage_err)?;
-            let ctx = AuditContext {
-                actor: Actor::System,
-                metadata: Some(AuditMetadata::of(&audit_metadata::UserReason {
-                    user_id: user_id.as_uuid().to_string(),
-                    reason,
-                })),
-            };
-            self.record_audit(
-                realm_id,
-                Some(&ctx),
-                AuditAction::FederationAccountUnlinked,
-                "federation",
-                &idp_id.as_uuid().to_string(),
-            )?;
-            tracing::info!(
-                reason,
-                "federated link removed from an account that was waiting"
-            );
+            self.record_federated_unlink(realm_id, user_id, &idp_id, reason)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn record_federated_unlink(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        idp_id: &crate::core::IdpId,
+        reason: &'static str,
+    ) -> Result<(), IdentityError> {
+        let ctx = AuditContext {
+            actor: Actor::System,
+            metadata: Some(AuditMetadata::of(&audit_metadata::UserReason {
+                user_id: user_id.as_uuid().to_string(),
+                reason,
+            })),
+        };
+        self.record_audit(
+            realm_id,
+            Some(&ctx),
+            AuditAction::FederationAccountUnlinked,
+            "federation",
+            &idp_id.as_uuid().to_string(),
+        )?;
+        tracing::info!(
+            reason,
+            "federated link removed from an account that was waiting"
+        );
         Ok(())
     }
 }

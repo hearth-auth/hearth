@@ -1,7 +1,9 @@
 ## ADDED Requirements
 
 ### Requirement: A waiting account keeps no sign-in method when somebody else activates it
-When a user update over SCIM, the admin API or the console changes the status of a `PendingVerification` account whose address is not verified, Hearth SHALL remove the account's password, password history, TOTP secret, recovery codes, passkeys and external provider links before it stores the new status. This SHALL hold for a change to `Active` and to `Disabled`. An account that is not `PendingVerification`, or whose address is verified, SHALL keep its sign-in methods. Self-registration SHALL store the account and its password in one write.
+When a user update over SCIM, the admin API or the console changes the status of a `PendingVerification` account whose address is not verified and that never left that status before, Hearth SHALL remove the account's password, password history, TOTP secret, recovery codes, passkeys and external provider links in the same write as the new status. This SHALL hold for a change to `Active` and to `Disabled`. Hearth SHALL end the account's sessions before that write, and a verification, magic or password link issued before it SHALL no longer work. An account that is not `PendingVerification`, whose address is verified, or that an administrator set back to `PendingVerification` SHALL keep its sign-in methods. Self-registration SHALL store the account and its password in one write.
+
+Hearth SHALL record which kinds of methods were removed in the audit log, never a value. The admin API SHALL name them in the response header `Hearth-Removed-Sign-In-Methods`. The console SHALL say it on the edit page before the change and on the user's page after it, and SHALL let an administrator set a password for a user who has none.
 
 #### Scenario: The directory activates a self-registered account
 - **WHEN** somebody registers an address, does not verify it, and a SCIM client then sends `active: true` for that account
@@ -14,3 +16,15 @@ When a user update over SCIM, the admin API or the console changes the status of
 #### Scenario: An account that never waited
 - **WHEN** an active user is disabled and enabled again
 - **THEN** the user's password still signs in
+
+#### Scenario: Set back to waiting by an administrator
+- **WHEN** an administrator sets an active user to `PendingVerification` and then to `Active`
+- **THEN** the user's password still signs in, and links mailed before no longer work
+
+#### Scenario: An imported account
+- **WHEN** a user is imported as `PendingVerification` with a password hash, and an administrator then activates it
+- **THEN** the imported password no longer signs in, because its source never verified the address
+
+#### Scenario: A realm without email
+- **WHEN** an administrator activates a waiting account on the console's edit page and enters a new password there
+- **THEN** the new password signs in, and the one chosen at registration does not

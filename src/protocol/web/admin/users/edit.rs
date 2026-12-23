@@ -1,4 +1,5 @@
 use super::*;
+use crate::audit::{Actor, AuditContext};
 
 #[derive(Template)]
 #[template(path = "ui/admin/users/edit.html")]
@@ -11,6 +12,7 @@ struct UserEditTemplate {
     form_first_name: String,
     form_last_name: String,
     form_status: String,
+    sign_in: SignInHint,
     is_user_admin: bool,
     org_memberships: Vec<UserOrgView>,
     form_attributes: Vec<(String, String)>,
@@ -26,6 +28,45 @@ struct UserEditTemplate {
     logo_url: String,
     realm_theme_url: Option<String>,
     inline_theme_css: Option<String>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SignInHint {
+    unproven: bool,
+    may_set_password: bool,
+}
+
+async fn sign_in_hint(
+    state: &Arc<WebState>,
+    realm_id: &RealmId,
+    uid: &crate::core::UserId,
+) -> Result<SignInHint, IdentityError> {
+    let unproven = !state
+        .identity
+        .unproven_sign_in_methods(realm_id, uid)
+        .await?
+        .is_empty();
+    let has_password = state
+        .identity
+        .has_password_credential(realm_id, uid)
+        .await?;
+    Ok(SignInHint {
+        unproven,
+        may_set_password: unproven || !has_password,
+    })
+}
+
+async fn sign_in_hint_or_none(
+    state: &Arc<WebState>,
+    realm_id: &RealmId,
+    uid: &crate::core::UserId,
+) -> SignInHint {
+    sign_in_hint(state, realm_id, uid)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "looking up the user's sign-in methods failed");
+            SignInHint::default()
+        })
 }
 
 pub struct UserOrgView {
@@ -74,7 +115,9 @@ pub async fn admin_user_edit_form(
                     (def, val)
                 })
                 .collect();
+            let sign_in = sign_in_hint_or_none(&state, target.id(), &uid).await;
             render(&UserEditTemplate {
+                sign_in,
                 form_email: user.email().to_string(),
                 form_display_name: user.display_name().to_string(),
                 form_first_name: user.first_name().to_string(),
@@ -121,6 +164,8 @@ pub struct EditUserForm {
     #[serde(default)]
     pub status: String,
     #[serde(default)]
+    pub password: FormSecret,
+    #[serde(default)]
     pub admin: Option<String>,
     #[serde(
         default,
@@ -153,6 +198,7 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for EditUserForm {
             first_name: super::handlers_common::form_scalar(&p, "first_name"),
             last_name: super::handlers_common::form_scalar(&p, "last_name"),
             status: super::handlers_common::form_scalar(&p, "status"),
+            password: FormSecret::new(super::handlers_common::form_scalar(&p, "password")),
             admin: if admin_val.is_empty() {
                 None
             } else {
@@ -200,67 +246,129 @@ pub async fn admin_user_edit_submit(
         email_otp_enabled: None,
     };
 
-    match state.identity.update_user(target.id(), &uid, &req).await {
-        Ok(_updated) => {
-            let want_admin = form.admin.is_some();
-            let has_admin = check_user_admin(&state, target.id(), &uid);
-            if want_admin != has_admin {
-                match set_user_admin(&state, target.id(), &uid, want_admin) {
-                    Ok(()) => {
-                        audit_role_event(
-                            &state,
-                            &session,
-                            target.id(),
-                            &uid,
-                            want_admin,
-                            "hearth",
-                            "admin",
-                            "admin",
-                        );
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, user_id = %uid, want_admin, "admin role toggle failed");
-                    }
-                }
-            }
-            audit_user_event(&state, &session, &target.0, &uid, "update");
-            Redirect::to(&format!(
-                "/ui/admin/realms/{}/users/{}",
-                target.0.name(),
-                uid.as_uuid()
-            ))
-            .into_response()
+    let sign_in = match sign_in_hint(&state, target.id(), &uid).await {
+        Ok(hint) => hint,
+        Err(IdentityError::UserNotFound) => {
+            return super::handlers_common::not_found("User not found")
         }
-        Err(IdentityError::DuplicateEmail | IdentityError::EmailReserved) => {
-            render_edit_error(
+        Err(e) => {
+            tracing::warn!(error = %e, "looking up the user's sign-in methods failed");
+            return super::handlers_common::server_error();
+        }
+    };
+    let still_waits = status.is_none_or(|s| s == UserStatus::PendingVerification);
+    if let Some(refusal) = password_refusal(&form.password, sign_in, still_waits) {
+        return render_edit_error(&state, &session, &target.0, &uid, refusal, &form).await;
+    }
+    let by_admin = AuditContext {
+        actor: Actor::User(session.user_id.clone()),
+        metadata: None,
+    };
+
+    match state
+        .identity
+        .update_user_attributed(target.id(), &uid, &req, &by_admin)
+        .await
+    {
+        Ok(_updated) => {
+            finish_user_edit(
                 &state,
                 &session,
                 &target.0,
                 &uid,
-                "A user with that email already exists.",
                 &form,
+                sign_in,
+                still_waits,
             )
             .await
-        }
-        Err(IdentityError::InvalidInput { reason }) => {
-            render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await
-        }
-        Err(IdentityError::InvalidAttribute { reason }) => {
-            render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await
         }
         Err(IdentityError::UserNotFound) => super::handlers_common::not_found("User not found"),
         Err(e) => {
-            tracing::warn!(error = %e, "update_user failed");
-            render_edit_error(
-                &state,
-                &session,
-                &target.0,
-                &uid,
-                "Unable to update user right now.",
-                &form,
-            )
-            .await
+            let msg = edit_error_message(e);
+            render_edit_error(&state, &session, &target.0, &uid, &msg, &form).await
         }
+    }
+}
+
+async fn finish_user_edit(
+    state: &Arc<WebState>,
+    session: &super::auth::UiSession,
+    realm: &Realm,
+    uid: &crate::core::UserId,
+    form: &EditUserForm,
+    sign_in: SignInHint,
+    still_waits: bool,
+) -> Response {
+    let want_admin = form.admin.is_some();
+    let has_admin = check_user_admin(state, realm.id(), uid);
+    if want_admin != has_admin {
+        match set_user_admin(state, realm.id(), uid, want_admin) {
+            Ok(()) => {
+                audit_role_event(
+                    state,
+                    session,
+                    realm.id(),
+                    uid,
+                    want_admin,
+                    "hearth",
+                    "admin",
+                    "admin",
+                );
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, user_id = %uid, want_admin, "admin role toggle failed");
+            }
+        }
+    }
+    audit_user_event(state, session, realm, uid, "update");
+    if !form.password.is_empty() {
+        let password = CleartextPassword::new(form.password.as_bytes().to_vec());
+        if let Err(e) = state.identity.set_password(realm.id(), uid, password).await {
+            let msg = format!("The changes are saved, but the password is not set: {e}");
+            return render_edit_error(state, session, realm, uid, &msg, form).await;
+        }
+    }
+    let flash = match (sign_in.unproven && !still_waits, form.password.is_empty()) {
+        (true, true) => "?flash=sign_in_removed",
+        (true, false) => "?flash=sign_in_replaced",
+        _ => "",
+    };
+    Redirect::to(&format!(
+        "/ui/admin/realms/{}/users/{}{flash}",
+        realm.name(),
+        uid.as_uuid()
+    ))
+    .into_response()
+}
+
+fn edit_error_message(error: IdentityError) -> String {
+    match error {
+        IdentityError::DuplicateEmail | IdentityError::EmailReserved => {
+            "A user with that email already exists.".to_string()
+        }
+        IdentityError::InvalidInput { reason } | IdentityError::InvalidAttribute { reason } => {
+            reason
+        }
+        e => {
+            tracing::warn!(error = %e, "update_user failed");
+            "Unable to update user right now.".to_string()
+        }
+    }
+}
+
+fn password_refusal(
+    password: &FormSecret,
+    sign_in: SignInHint,
+    still_waits: bool,
+) -> Option<&'static str> {
+    if password.is_empty() {
+        None
+    } else if !sign_in.may_set_password {
+        Some("This user already has a password. Send a password reset instead.")
+    } else if sign_in.unproven && still_waits {
+        Some("Choose another status to set a password for this user.")
+    } else {
+        None
     }
 }
 
@@ -346,7 +454,9 @@ async fn render_edit_error(
                     (def, val)
                 })
                 .collect();
+            let sign_in = sign_in_hint_or_none(state, target.id(), uid).await;
             render(&UserEditTemplate {
+                sign_in,
                 user: user.clone(),
                 realm_name: target.name().to_string(),
                 error: Some(msg.to_string()),

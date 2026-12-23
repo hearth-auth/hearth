@@ -145,13 +145,14 @@ curl -X PATCH "$SCIM_BASE/Users/<id>" \
   }'
 ```
 
-Setting `active: false` disables the Hearth account. The user cannot log in until re-enabled.
+Setting `active: false` disables the Hearth account and ends the user's sessions and refresh tokens. The user cannot log in until re-enabled. Hearth also reads `active` sent as the text `"True"` or `"False"`, in any letter case.
 
 If the user registered themselves and never verified the address, the first change of `active`
-also removes the password, second factors, passkeys and provider links set until then: the
-directory vouches for the person, not for whoever chose that password. The person signs in through
-an external provider, or sets a password with "forgot password". Users that SCIM created, and
-users with a verified address, keep their sign-in methods.
+also removes the password, second factors, passkeys and provider links set until then, and ends open
+sessions and mailed links: the directory vouches for the person, not for whoever chose that
+password. The person signs in through an external provider, or sets a password with "forgot
+password". Without an email transport, an administrator sets a password on the user's edit page.
+Users that SCIM created, and users with a verified address, keep their sign-in methods.
 
 A single PATCH request may contain at most **1,000 operations**. Requests with more than 1,000 entries in the `Operations` array are rejected with `413 Content Too Large` before any operation is applied.
 

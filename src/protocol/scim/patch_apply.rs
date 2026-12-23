@@ -1,5 +1,5 @@
 use crate::protocol::scim::error::ScimError;
-use crate::protocol::scim::types::{PatchOp, ScimEmail, ScimName, ScimUser};
+use crate::protocol::scim::types::{boolean_or_text, PatchOp, ScimEmail, ScimName, ScimUser};
 
 pub fn apply_user_patch(u: &mut ScimUser, ops: &[PatchOp]) -> Result<(), ScimError> {
     for op in ops {
@@ -53,8 +53,7 @@ fn set_user_attr(
     match path.to_ascii_lowercase().as_str() {
         "active" => {
             u.active = value
-                .as_ref()
-                .and_then(serde_json::Value::as_bool)
+                .and_then(|v| boolean_or_text(v).ok())
                 .ok_or_else(|| ScimError::invalid_value("active must be boolean"))?;
         }
         "displayname" => match value {

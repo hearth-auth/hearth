@@ -2,3 +2,5 @@
 - [x] 1.2 Remove the sign-in methods in the shared user update.
 - [x] 1.3 Store a registration and its password in one write.
 - [x] 1.4 Describe it in the SCIM guide and the admin API guide.
+- [x] 1.5 One write for the status, the removed methods and the end of earlier links; `tests/waiting_account.rs`.
+- [x] 1.6 Audit event, admin API header, console notice and password field; `tests/web_ui_admin.rs`.

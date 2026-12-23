@@ -157,7 +157,11 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
                 uuid::Uuid::parse_str(user_id_str).map_err(|e| IdentityError::Serialization {
                     reason: format!("invalid stored user_id: {e}"),
                 })?;
-            Ok(UserId::new(uuid))
+            let user_id = UserId::new(uuid);
+            if self.link_ended(realm_id, &user_id, stored.created_at_micros)? {
+                return Err(IdentityError::MagicLinkTokenInvalid);
+            }
+            Ok(user_id)
         } else {
             self.require_jit_registration_allowed(realm_id, &stored.email)?;
             let request = crate::identity::types::CreateUserRequest {
@@ -284,6 +288,9 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
                 reason: format!("invalid stored user_id: {e}"),
             })?;
         let user_id = UserId::new(uuid);
+        if self.link_ended(realm_id, &user_id, stored.created_at_micros)? {
+            return Err(IdentityError::VerificationTokenInvalid);
+        }
 
         if !self.claim_single_use(
             realm_id,

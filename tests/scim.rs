@@ -297,6 +297,123 @@ async fn users_patch_active_flips_to_disabled() {
     assert_eq!(body["active"], false);
 }
 
+async fn deactivated_by(method: &str, body: Value) {
+    let rig = build_rig();
+    let (realm, token) = setup_admin(&rig);
+    let user = rig
+        .identity
+        .create_user(
+            &realm,
+            &CreateUserRequest {
+                email: "leaver@example.com".to_string(),
+                display_name: "Leaver".to_string(),
+                first_name: "Lea".to_string(),
+                last_name: "Ver".to_string(),
+                attributes: BTreeMap::new(),
+            },
+        )
+        .expect("create user");
+    let session = rig
+        .identity
+        .create_session(&realm, user.id(), &SessionContext::default())
+        .expect("session");
+    let tokens = rig
+        .identity
+        .issue_tokens(&realm, user.id(), session.id())
+        .expect("tokens");
+    let tokens = rig
+        .identity
+        .refresh_tokens(&realm, tokens.refresh_token(), None, None)
+        .expect("refresh works while the user is active");
+
+    let path = format!("/scim/v2/Users/{}", user.id().as_uuid());
+    let request = scim_request(method, &path, &realm, &token)
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let (status, answer) = send(&rig.app, request).await;
+
+    assert_eq!(status, StatusCode::OK, "{method} {body}: {answer}");
+    assert_eq!(answer["active"], false, "{method} {body}");
+    let stored = rig
+        .identity
+        .get_user(&realm, user.id())
+        .expect("read user")
+        .expect("user exists");
+    assert_eq!(stored.status(), UserStatus::Disabled);
+    assert!(
+        rig.identity
+            .get_session(&realm, session.id())
+            .expect("read session")
+            .is_none(),
+        "the session must end with the account"
+    );
+    rig.identity
+        .refresh_tokens(&realm, tokens.refresh_token(), None, None)
+        .expect_err("the refresh token must end with the account");
+}
+
+#[tokio::test]
+async fn a_patch_with_active_as_text_disables_the_user_and_ends_the_session() {
+    for text in ["False", "false"] {
+        deactivated_by(
+            "PATCH",
+            json!({
+                "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+                "Operations": [{"op": "Replace", "path": "active", "value": text}]
+            }),
+        )
+        .await;
+    }
+    deactivated_by(
+        "PATCH",
+        json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "Replace", "value": {"active": "False"}}]
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn active_as_any_other_text_is_refused_and_changes_nothing() {
+    let rig = build_rig();
+    let (realm, token) = setup_admin(&rig);
+    let post = scim_request("POST", "/scim/v2/Users", &realm, &token)
+        .body(Body::from(
+            json!({"userName": "stay@example.com", "displayName": "Stay"}).to_string(),
+        ))
+        .unwrap();
+    let (_, created) = send(&rig.app, post).await;
+    let user_url = format!("/scim/v2/Users/{}", created["id"].as_str().unwrap());
+
+    for value in [json!("no"), json!(""), json!(0), json!(null)] {
+        let patch = scim_request("PATCH", &user_url, &realm, &token)
+            .body(Body::from(
+                json!({"Operations": [{"op": "replace", "path": "active", "value": value}]})
+                    .to_string(),
+            ))
+            .unwrap();
+        let (status, answer) = send(&rig.app, patch).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+        assert_eq!(answer["scimType"], "invalidValue", "{value}");
+    }
+
+    let get = scim_request("GET", &user_url, &realm, &token)
+        .body(Body::empty())
+        .unwrap();
+    let (_, answer) = send(&rig.app, get).await;
+    assert_eq!(answer["active"], true);
+}
+
+#[tokio::test]
+async fn a_put_with_active_as_text_disables_the_user_and_ends_the_session() {
+    deactivated_by(
+        "PUT",
+        json!({"userName": "leaver@example.com", "active": "False"}),
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn users_delete_cascades_and_returns_204() {
     let rig = build_rig();
@@ -757,10 +874,10 @@ async fn send_scim(rig: &Rig, method: &str, realm: &RealmId, token: &str, id: &s
     assert_eq!(status, StatusCode::OK, "{method} {body}: {answer}");
 }
 
-fn set_active(active: bool) -> Value {
+fn set_active(active: impl Into<Value>) -> Value {
     json!({
         "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
-        "Operations": [{"op": "replace", "path": "active", "value": active}]
+        "Operations": [{"op": "replace", "path": "active", "value": active.into()}]
     })
 }
 
@@ -770,10 +887,14 @@ async fn a_waiting_account_that_the_directory_activates_loses_the_password_set_b
     let put = json!({"userName": email, "name": {"givenName": "New", "familyName": "Hire"}});
     let mut put_active = put.clone();
     put_active["active"] = json!(true);
+    let mut put_active_text = put.clone();
+    put_active_text["active"] = json!("True");
     let cases = [
         vec![("PUT", put)],
         vec![("PUT", put_active)],
+        vec![("PUT", put_active_text)],
         vec![("PATCH", set_active(true))],
+        vec![("PATCH", set_active("True"))],
         vec![("PATCH", set_active(false)), ("PATCH", set_active(true))],
     ];
     for requests in cases {
@@ -822,6 +943,34 @@ async fn a_waiting_account_that_the_directory_activates_loses_the_password_set_b
 }
 
 #[tokio::test]
+async fn a_directory_that_creates_an_address_that_waits_changes_nothing() {
+    let rig = build_rig();
+    let (realm, token) = setup_admin(&rig);
+    let email = "new@corp.example";
+    let user = waiting_account(&rig, &realm, email);
+    for active in [json!(true), json!("True")] {
+        let post = scim_request("POST", "/scim/v2/Users", &realm, &token)
+            .body(Body::from(
+                json!({
+                    "userName": email,
+                    "name": {"givenName": "New", "familyName": "Hire"},
+                    "active": active,
+                })
+                .to_string(),
+            ))
+            .expect("request");
+        let (status, _) = send(&rig.app, post).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    let account = rig
+        .identity
+        .get_user(&realm, &user)
+        .expect("look up user")
+        .expect("user exists");
+    assert_eq!(account.status(), UserStatus::PendingVerification);
+}
+
+#[tokio::test]
 async fn an_account_that_never_waited_keeps_its_password_when_switched_off_and_on() {
     let rig = build_rig();
     let (realm, token) = setup_admin(&rig);
@@ -835,32 +984,4 @@ async fn an_account_that_never_waited_keeps_its_password_when_switched_off_and_o
     send_scim(&rig, "PATCH", &realm, &token, &id, &set_active(true)).await;
 
     assert!(password_opens(&rig, &realm, &user));
-}
-
-#[test]
-fn a_waiting_account_that_an_administrator_activates_loses_the_password_set_before() {
-    let rig = build_rig();
-    let (realm, _) = setup_admin(&rig);
-    let user = waiting_account(&rig, &realm, "new@corp.example");
-
-    let rename = hearth::identity::UpdateUserRequest {
-        display_name: Some("Renamed".to_string()),
-        ..Default::default()
-    };
-    rig.identity
-        .update_user(&realm, &user, &rename)
-        .expect("rename");
-    assert!(
-        password_opens(&rig, &realm, &user),
-        "an update that leaves the account waiting changes no sign-in method"
-    );
-
-    let activate = hearth::identity::UpdateUserRequest {
-        status: Some(UserStatus::Active),
-        ..Default::default()
-    };
-    rig.identity
-        .update_user(&realm, &user, &activate)
-        .expect("activate");
-    assert!(!password_opens(&rig, &realm, &user));
 }

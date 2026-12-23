@@ -255,6 +255,10 @@ identity_facade! {
             user_id: &UserId,
             request: &UpdateUserRequest,
         ) -> Result<User, IdentityError>;
+        fn unproven_sign_in_methods(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<Vec<&'static str>, IdentityError>;
         fn delete_user(realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
         fn create_user_attributed(
             realm_id: &RealmId,
