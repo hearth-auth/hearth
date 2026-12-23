@@ -51,9 +51,10 @@ fn cut_off_after_the_next_write(cluster: &ThreeNodes, node: &Node, storage: &Hoo
             faults.isolate(peer);
             peer_faults.isolate(id);
         }
-        while reads.serves_reads().is_ok() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        poll::blocking::eventually(Duration::from_secs(20), || match reads.serves_reads() {
+            Err(_) => Ok(()),
+            Ok(()) => Err("the node still serves reads"),
+        });
     });
 }
 
