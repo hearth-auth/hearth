@@ -30,6 +30,8 @@ All notable changes to `hearth-go` are documented here.
   roles, permissions and groups.
 
 ### Changed
+- **BREAKING: the module path is `github.com/hearth-auth/hearth/sdks/go/v5`** — change `/v4`
+  to `/v5` in `go.mod` and in every import. Go needs the major version in the path.
 - **`503`, not `401` or `403`, when Hearth's keys cannot be fetched** — the `net/http` (in
   `ModeEmbedded`), gin and echo middleware answer `503 Service Unavailable` without `WWW-Authenticate`, because
   the token was not checked.

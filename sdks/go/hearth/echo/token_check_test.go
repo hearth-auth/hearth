@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	hearth "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+	hearth "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 )
 
 func TestRefusalStatusAndChallenge(t *testing.T) {
