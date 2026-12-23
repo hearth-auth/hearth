@@ -17,6 +17,7 @@ impl AssignmentEngine for EmbeddedRbacEngine {
         realm_id: &RealmId,
         req: &AssignRoleRequest,
     ) -> Result<RoleAssignment, RbacError> {
+        let guard = self.lock_writes();
         match self.load_role(realm_id, &req.role_id)? {
             None => return Err(RbacError::RoleNotFound),
             Some(role) if role.status != RoleStatus::Active => {
@@ -31,11 +32,6 @@ impl AssignmentEngine for EmbeddedRbacEngine {
         }
 
         let assignment = {
-            let _guard = self
-                .assign_write_lock
-                .lock()
-                .expect("assign write lock poisoned");
-
             let existing = self
                 .subject_assignments(realm_id, &req.subject)?
                 .into_iter()
@@ -74,6 +70,7 @@ impl AssignmentEngine for EmbeddedRbacEngine {
 
             assignment
         };
+        drop(guard);
 
         match &assignment.subject {
             Subject::User(uid) => self.bump_sv_for_user(realm_id, uid),

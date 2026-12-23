@@ -195,10 +195,7 @@ impl GroupEngine for EmbeddedRbacEngine {
         group_id: &GroupId,
         member: &GroupMember,
     ) -> Result<GroupMembership, RbacError> {
-        let _guard = self
-            .assign_write_lock
-            .lock()
-            .expect("assign write lock poisoned");
+        let guard = self.lock_writes();
         if self.load_group(realm_id, group_id)?.is_none() {
             return Err(RbacError::GroupNotFound);
         }
@@ -230,6 +227,8 @@ impl GroupEngine for EmbeddedRbacEngine {
                 ),
             ],
         )?;
+
+        drop(guard);
 
         match member {
             GroupMember::User(uid) => self.bump_sv_for_user(realm_id, uid),

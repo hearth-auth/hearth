@@ -154,6 +154,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
 
     fn reconcile_roles(&self, realm_id: &RealmId, specs: &[RoleSpec]) -> Result<(), RbacError> {
         let now = self.clock.now();
+        let _guard = self.lock_writes();
 
         for spec in specs {
             Self::validate_role_name(&spec.name)?;

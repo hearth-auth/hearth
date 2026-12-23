@@ -175,6 +175,7 @@ impl RbacRecordEngine for EmbeddedRbacEngine {
         role: &Role,
         overwrite: bool,
     ) -> Result<ImportOutcome, RbacError> {
+        let _guard = self.lock_writes();
         let role_key = keys::encode_role(&role.id);
         let exists = self.store.get(realm_id, &role_key)?.is_some();
         if exists && !overwrite {
