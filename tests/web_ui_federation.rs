@@ -463,6 +463,35 @@ fn callback_auto_links_existing_user_on_verified_email() {
 }
 
 #[test]
+fn callback_reads_the_state_cookie_from_any_cookie_field() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    seed_state(&rig, "state-h2", "nonce-h2");
+    stub_successful_oidc_callback(
+        &stub,
+        "code-h2",
+        "nonce-h2",
+        "ext-h2",
+        "h2@example.com",
+        true,
+    );
+
+    let resp = send(
+        &rig.app,
+        Request::builder()
+            .header("cookie", "hearth_ui_csrf=from-the-login-page")
+            .header("cookie", fed_bind_cookie("state-h2"))
+            .uri("/ui/realms/demo/federation/callback/upstream?state=state-h2&code=code-h2")
+            .body(Body::empty())
+            .unwrap(),
+    );
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/ui/account"
+    );
+}
+
+#[test]
 fn callback_revokes_the_prior_session_and_issues_a_new_one() {
     use hearth::protocol::web::auth::{issue_auth_cookies, SESSION_COOKIE};
 
