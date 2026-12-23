@@ -49,11 +49,11 @@ After the upstream IdP completes authentication it redirects back to the Hearth 
 
 | Redirect URI to register at the IdP |
 |---|
-| `https://auth.example.com/ui/realms/<realm>/federation/callback` |
+| `https://auth.example.com/ui/realms/<realm>/federation/callback/<name>` |
 
 Substitute `auth.example.com` with your `onboarding.base_url` (falling back to the
-server's own bind address when that is unset) and `<realm>` with the realm the
-connector is declared under.
+server's own bind address when that is unset), `<realm>` with the realm the
+connector is declared under, and `<name>` with its provider key.
 
 > **The callback URI is always realm-scoped**, including on single-realm
 > deployments. Hearth sends exactly this string as `redirect_uri`, and upstream
@@ -61,9 +61,10 @@ connector is declared under.
 > Provider page — `/ui/admin/realms/<realm>/identity-providers/<id>` — prints
 > the exact value to paste, built from the same code that transmits it.
 >
-> Before Hearth 1.7 the unscoped `…/ui/federation/callback` was transmitted
-> instead. If you registered that URI, re-register the realm-scoped one when you
-> upgrade or federated logins will fail with `redirect_uri_mismatch`.
+> **Each provider has its own callback URI.** `<name>` is the provider key. An answer that
+> arrives at the address of another provider is refused, so one provider cannot pass on a code
+> that was issued by another. If you registered the address without the provider key, register
+> the new one when you upgrade, or federated logins fail with `redirect_uri_mismatch`.
 
 ---
 
@@ -77,7 +78,7 @@ connector is declared under.
 2. Click **Create Credentials → OAuth client ID**.
 3. Application type: **Web application**.
 4. Under **Authorized redirect URIs**, add:
-   - `https://auth.example.com/ui/realms/<realm>/federation/callback`
+   - `https://auth.example.com/ui/realms/<realm>/federation/callback/google`
 5. Copy the **Client ID** and **Client secret**.
 
 ### Step 2 — Add to hearth.yaml
@@ -123,7 +124,7 @@ curl -s https://auth.example.com/ui/federation/begin?idp=google
 
 1. Open **GitHub → Settings → Developer settings → OAuth Apps → New OAuth App**.
 2. Set **Authorization callback URL** to:
-   - `https://auth.example.com/ui/realms/<realm>/federation/callback`
+   - `https://auth.example.com/ui/realms/<realm>/federation/callback/github`
 3. Copy the **Client ID** and generate a **Client secret**.
 
 ### Step 2 — Add to hearth.yaml
@@ -166,7 +167,7 @@ kill -HUP $(pidof hearth)
 
 1. Open **Azure Portal → Microsoft Entra ID → App registrations → New registration**.
 2. Under **Redirect URIs**, add:
-   - `https://auth.example.com/ui/realms/<realm>/federation/callback`
+   - `https://auth.example.com/ui/realms/<realm>/federation/callback/azure`
 3. Under **Certificates & secrets**, create a new **Client secret**. Copy its value.
 4. Copy the **Application (client) ID** and the **Directory (tenant) ID**.
 
@@ -183,6 +184,7 @@ realms:
       providers:
         azure:
           type: microsoft
+          allow_new_users: true    # staff get an account at their first sign-in
           display_name: "Microsoft (Contoso)"
           # Always pin to your tenant to prevent cross-tenant token acceptance.
           issuer: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/v2.0"
@@ -217,7 +219,7 @@ See [Custom claim mappings](#custom-claim-mappings) for more detail.
 1. Open **Apple Developer Portal → Certificates, Identifiers & Profiles → Identifiers**.
 2. Create a new **Services ID** (type: Services).
 3. Under the Services ID, enable **Sign in with Apple** and add the redirect URI:
-   - `https://auth.example.com/ui/realms/<realm>/federation/callback`
+   - `https://auth.example.com/ui/realms/<realm>/federation/callback/apple`
 4. Note your **Services ID** (this is `client_id`).
 
 ### Step 2 — Download the Sign in with Apple key
@@ -274,7 +276,7 @@ built-in presets.
 
 In your IdP's admin console, create an OAuth client / application with:
 - **Grant type:** Authorization Code with PKCE
-- **Redirect URI:** `https://auth.example.com/ui/realms/<realm>/federation/callback`
+- **Redirect URI:** `https://auth.example.com/ui/realms/<realm>/federation/callback/<name>`
 
 Collect: **Client ID**, **Client secret**, and the four well-known URLs (issuer, authorization
 endpoint, token endpoint, JWKS URI). Most OIDC providers publish these at
@@ -294,6 +296,7 @@ realms:
         okta:
           type: oidc
           display_name: "Okta"
+          allow_new_users: true    # staff get an account at their first sign-in
           issuer:                 "https://your-domain.okta.com"
           authorization_endpoint: "https://your-domain.okta.com/oauth2/v1/authorize"
           token_endpoint:         "https://your-domain.okta.com/oauth2/v1/token"
@@ -372,6 +375,7 @@ realms:
         corp-saml:
           type: saml
           display_name: "Corporate SSO"
+          allow_new_users: true    # staff get an account at their first sign-in
           entity_id: "https://idp.corp.example/saml2"      # IdP entity ID
           sso_url:   "https://idp.corp.example/saml2/sso"  # IdP SSO URL (HTTP-Redirect)
           # Paste the IdP signing certificate PEM inline.
@@ -379,7 +383,7 @@ realms:
             -----BEGIN CERTIFICATE-----
             MIICmzCCAYMCBgF...
             -----END CERTIFICATE-----
-          sign_authn_requests: true    # recommended; requires IdP to trust Hearth's SP cert
+          sign_authn_requests: true    # give the IdP Hearth's certificate from the SP metadata
           want_assertions_signed: true # reject unsigned assertions
           # Map SAML attributes to Hearth user fields.
           attribute_map:
@@ -391,6 +395,9 @@ SAML login is initiated at:
 ```
 https://auth.example.com/ui/realms/<realm>/federation/saml/begin?idp=corp-saml
 ```
+
+The sign-in finishes only in the browser that opened this address. Hearth checks that with a
+`Secure` cookie, so SAML sign-in needs HTTPS (or `localhost` in development).
 
 > **`attribute_map` vs `claim_mappings`:** for `type: saml` use `attribute_map` (maps Hearth
 > field names to SAML attribute URIs). The `claim_mappings` field is only meaningful for OIDC
@@ -404,7 +411,8 @@ https://auth.example.com/ui/realms/<realm>/federation/saml/begin?idp=corp-saml
 | `sso_url` | Yes | IdP Single Sign-On Service URL (HTTP-Redirect binding) |
 | `slo_url` | No | IdP Single Logout Service URL |
 | `idp_certificate_pem` | Yes | IdP signing certificate, PEM-encoded (inline). During an IdP key rollover, paste the outgoing and the incoming certificate one after the other: an assertion signed by either is accepted. Remove the old one once the IdP has switched. Every certificate is parsed when the configuration is loaded or reloaded: an unusable one refuses startup (and `hearth config validate` names the realm and connector) instead of failing the first login. |
-| `sign_authn_requests` | No | Sign outbound AuthnRequests (default: false) |
+| `sign_authn_requests` | No | Sign outbound AuthnRequests with RSA-SHA256 (default: false). The certificate is in Hearth's SP metadata, which then says `AuthnRequestsSigned="true"`. Import it at the IdP before you require signed requests there. The certificate is valid for ten years and stays the same across restarts and upgrades. Hearth has no command to replace it. |
+| `portal_sign_in` | No | Let users start from the IdP's portal, such as an Okta or Google Workspace tile (default: false). See [Sign-in from the company portal](#sign-in-from-the-company-portal). |
 | `want_assertions_signed` | No | Reject assertions not individually signed (default: false; **strongly recommended `true` in production**) |
 | `attribute_map` | No | Maps Hearth field names (`email`, `display_name`, `first_name`, `last_name`, `external_sub`) to SAML attribute names; the value `NameID` takes the assertion's subject `NameID` instead of an attribute |
 
@@ -412,6 +420,21 @@ https://auth.example.com/ui/realms/<realm>/federation/saml/begin?idp=corp-saml
 > assertion that is not individually signed. A Response-level signature alone is not
 > sufficient when `want_assertions_signed: true` — the assertion element itself must carry
 > a valid signature from the configured IdP certificate.
+
+### Sign-in from the company portal
+
+With `portal_sign_in: true`, a tile in the IdP's portal opens Hearth. Register the ACS URL at the
+IdP as usual; the tile needs no other address.
+
+Hearth never accepts the message that the portal posts. It reads the issuer to pick the
+connector, throws the message away, and starts a normal sign-in at that IdP. The user is already
+signed in there, so this usually ends without a question, on the account page.
+
+- The `RelayState` of the tile is ignored.
+- Exactly one connector of the realm with `portal_sign_in: true` may have that `entity_id`.
+- If the IdP answers with another portal message in place of an answer to Hearth's request,
+  Hearth refuses it with `400`, so that the browser does not go round in circles. The user can
+  try again after one minute.
 
 ### SAML built-in security behaviors
 
@@ -433,6 +456,47 @@ operator-focused summary of all SAML enforcement behaviors.
 
 ---
 
+## Who may join through a provider
+
+A person's first sign-in through a provider creates their Hearth account only if the realm lets
+them join. By default it does not: registration is closed, so the sign-in is refused with a page
+that says to ask an administrator. Choose one:
+
+- **The provider knows your users** (your company's Okta, Entra ID or Keycloak): set
+  `allow_new_users: true` on that provider. Everybody it signs in gets an account, whatever
+  `auth.registration` says.
+- **Anybody can have an account at the provider** (Google, GitHub, Apple): leave
+  `allow_new_users` out, and let [`auth.registration`](configuration-reference.md#realmsnameauthregistration)
+  decide. With `open`, everybody may join. With `domain_restricted`, only addresses in
+  `allowed_domains` may; a sign-in that brings no usable address is refused. With `invite_only`
+  or `disabled`, nobody joins this way.
+
+```yaml
+realms:
+  default:
+    federation:
+      providers:
+        okta:
+          type: oidc
+          allow_new_users: true    # staff get an account at their first sign-in
+          # …
+        google:
+          type: google             # existing users only, while registration is closed
+          # …
+```
+
+A user whose account is already linked to the provider signs in either way.
+
+When Hearth starts or reloads, it logs a warning that names the providers which sign in existing
+users only, because registration is closed and `allow_new_users` is not set.
+
+The page of a refused sign-in does not say whether an account exists. The reason, and the setting
+that would change it, are in the server's log (`federation: first sign-in refused`). A frequent
+one: the person has an account, but the provider did not say that the address is verified, so
+Hearth cannot offer to connect the two.
+
+---
+
 ## Account-linking policy
 
 `link_existing_accounts` controls what happens when a federated identity asserts an email
@@ -447,9 +511,21 @@ realms:
 
 | Value | Behavior | When to use |
 |---|---|---|
-| `disabled` | Never link — always JIT-provision a new account, even if the email matches | Strict isolation; users get separate accounts per IdP |
-| `confirm` | Prompt the user to authenticate with their local password or passkey before linking **(default; Keycloak-equivalent safety posture)** | Any public-facing realm |
+| `disabled` | Never link — a new account, even if a verified email matches | Strict isolation; users get separate accounts per IdP |
+| `confirm` | Ask for the local password before linking. An account without a password or passkey, for example that of an invited person, gets a link by email instead **(default; Keycloak-equivalent safety posture)** | Any public-facing realm |
 | `auto` | Silently link on verified email match — no re-auth step | Single high-trust IdP where the IdP verifies email (Google, Microsoft) — **account-takeover risk otherwise** |
+
+**An account without a password or passkey confirms by email.** Hearth sends a link to the
+account's own address. It works once, for 10 minutes, and only in the browser where the person
+started to sign in: the link alone connects nothing, and neither does that browser without it.
+
+Sign-ins through a provider send one address at most three mails an hour, counted together with
+registration. The page stays the same when no further mail is sent; the server log says so.
+
+**An unverified address never opens or connects an account that exists.** When the provider does
+not say that the address is verified, and an account already has that address, or had it until it
+was deleted less than 90 days ago, Hearth creates nothing and shows the same "check your email"
+page as for a new account.
 
 **A new account on an address the upstream did not verify waits for that address.** When a
 federated login provisions a user just in time, the upstream's email is taken as verified only
@@ -582,6 +658,7 @@ need to be specified unless you want to override a default.
 |---|---|---|---|
 | `type` | string | — | **Required.** One of: `google`, `microsoft`, `apple`, `github`, `oidc`, `saml` |
 | `display_name` | string | optional | Button label shown on the login page |
+| `allow_new_users` | bool | — | Whether somebody without an account here gets one at their first sign-in, whatever `auth.registration` says (default: false). See [Who may join through a provider](#who-may-join-through-a-provider) |
 | `client_id` | string | required | OAuth client ID registered at the upstream IdP |
 | `client_secret` | string | required | OAuth client secret (use env var: `"${MY_SECRET}"`) |
 | `issuer` | string | preset-inferred | OIDC issuer URL. Required for `type: oidc`. Use on `microsoft` to pin a tenant. |
@@ -596,5 +673,7 @@ need to be specified unless you want to override a default.
 | `slo_url` | string | — | **SAML only.** IdP Single Logout URL (optional) |
 | `idp_certificate_pem` | string | — | **SAML only.** IdP signing certificate, PEM inline; several concatenated certificates during a key rollover. Parsed at load and reload — an unusable certificate refuses startup |
 | `sign_authn_requests` | bool | — | **SAML only.** Sign outbound AuthnRequests (default: false) |
+| `portal_sign_in` | bool | — | **SAML only.** Let users start from the IdP's portal (default: false) |
 | `want_assertions_signed` | bool | — | **SAML only.** Reject unsigned assertions (default: false) |
+| `trust_asserted_email` | bool | — | **SAML only.** Treat the asserted address as verified (default: false) |
 | `attribute_map` | map | — | **SAML only.** Maps Hearth field names to SAML attribute URIs |

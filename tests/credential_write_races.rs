@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
+use hearth::audit::{AuditAction, AuditEngine, AuditQuery, EmbeddedAuditEngine};
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
 use hearth::identity::prelude::*;
 use hearth::identity::{
@@ -634,25 +634,40 @@ fn a_reset_link_is_refused_when_the_password_was_changed_meanwhile() {
     assert!(f.accepts(MEANWHILE));
 }
 
+type Request = fn(&Fixture) -> Result<(), IdentityError>;
+
+const SECRET_WRITERS: [(&str, Request); 4] = [
+    ("cred:user:", |f| {
+        f.engine
+            .change_password(&f.realm, &f.user, &password(OLD), &password(NEW))
+    }),
+    ("cred:user:", |f| {
+        f.engine.set_password(&f.realm, &f.user, &password(NEW))
+    }),
+    ("mfa:totp:", |f| {
+        f.engine.enroll_totp(&f.realm, &f.user).map(|_| ())
+    }),
+    ("webauthn:", |f| {
+        f.enroll_passkey(&f.user, &TestAuthenticator::new(RP_ID))
+    }),
+];
+
+impl Fixture {
+    fn assert_no_secret_is_stored(&self, case: &str) {
+        for prefix in ["cred:", "mfa:totp:", "webauthn:"] {
+            let end = [prefix.as_bytes(), &[0xff]].concat();
+            let left = self
+                .storage
+                .scan(&self.realm, prefix.as_bytes(), &end)
+                .unwrap();
+            assert_eq!(left.len(), 0, "{prefix} after {case}");
+        }
+    }
+}
+
 #[test]
 fn a_user_deleted_meanwhile_leaves_no_secret_behind() {
-    type Request = fn(&Fixture) -> Result<(), IdentityError>;
-    let requests: [(&str, Request); 4] = [
-        ("cred:user:", |f| {
-            f.engine
-                .change_password(&f.realm, &f.user, &password(OLD), &password(NEW))
-        }),
-        ("cred:user:", |f| {
-            f.engine.set_password(&f.realm, &f.user, &password(NEW))
-        }),
-        ("mfa:totp:", |f| {
-            f.engine.enroll_totp(&f.realm, &f.user).map(|_| ())
-        }),
-        ("webauthn:", |f| {
-            f.enroll_passkey(&f.user, &TestAuthenticator::new(RP_ID))
-        }),
-    ];
-    for (secret, request) in requests {
+    for (secret, request) in SECRET_WRITERS {
         let f = Fixture::new();
         assert!(f.accepts(OLD));
         f.before_next_write(secret, |engine, realm, user| {
@@ -669,16 +684,50 @@ fn a_user_deleted_meanwhile_leaves_no_secret_behind() {
             ),
             "{secret}"
         );
-        for prefix in ["cred:", "mfa:totp:", "webauthn:"] {
-            let left = f
-                .storage
-                .scan(
-                    &f.realm,
-                    prefix.as_bytes(),
-                    &[prefix.as_bytes(), &[0xff]].concat(),
-                )
-                .unwrap();
-            assert_eq!(left.len(), 0, "{prefix} after {secret}");
-        }
+        f.assert_no_secret_is_stored(secret);
     }
+}
+
+#[test]
+fn a_secret_stored_during_a_deletion_is_deleted_too() {
+    for (secret, request) in SECRET_WRITERS.into_iter().skip(1) {
+        let f = Arc::new(Fixture::new());
+        assert!(f.accepts(OLD));
+        let during = Arc::clone(&f);
+        f.storage
+            .after_next_read("usr:email:", move || request(&during).unwrap());
+
+        f.engine.delete_user(&f.realm, &f.user).unwrap();
+
+        f.storage.assert_hook_ran();
+        f.assert_no_secret_is_stored(secret);
+    }
+}
+
+#[test]
+fn a_refused_password_change_is_not_recorded_as_a_change() {
+    let f = Fixture::new();
+    let clock = Arc::clone(&f.clock) as Arc<dyn Clock>;
+    let audit = EmbeddedAuditEngine::new(Arc::clone(&f.storage) as _, clock);
+    let changes = || {
+        let events = audit
+            .query(&AuditQuery::for_realm(f.realm.clone()))
+            .unwrap();
+        events
+            .iter()
+            .filter(|event| event.action == AuditAction::CredentialChanged)
+            .count()
+    };
+    let before = changes();
+
+    let refused = f
+        .engine
+        .change_password(&f.realm, &f.user, &password(OLD), &password("short"));
+
+    assert!(matches!(refused, Err(IdentityError::InvalidInput { .. })));
+    assert_eq!(changes(), before);
+    f.engine
+        .change_password(&f.realm, &f.user, &password(OLD), &password(NEW))
+        .unwrap();
+    assert_eq!(changes(), before + 1, "the test sees a recorded change");
 }

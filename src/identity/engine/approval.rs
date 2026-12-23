@@ -426,17 +426,15 @@ impl DelegationEngine for EmbeddedIdentityEngine {
             .collect();
 
         if let Some(c) = cursor {
-            if let Some(pos) = request_ids.iter().position(|id| id == c) {
-                request_ids = request_ids.into_iter().skip(pos + 1).collect();
-            }
+            request_ids.retain(|id| id.as_str() > c);
         }
-
-        let has_more = request_ids.len() > limit;
-        request_ids.truncate(limit);
 
         let now = self.clock.now();
         let mut items = Vec::new();
         for rid in &request_ids {
+            if items.len() > limit {
+                break;
+            }
             let pk = keys::encode_approval_request_id(rid);
             let Some(bytes) = self.storage.get(realm_id, &pk).map_err(Self::storage_err)? else {
                 continue;
@@ -456,8 +454,9 @@ impl DelegationEngine for EmbeddedIdentityEngine {
             items.push(record);
         }
 
-        let next_cursor = if has_more {
-            items.last().map(|r| r.request_id.clone())
+        let next_cursor = if items.len() > limit {
+            items.truncate(limit);
+            items.last().map(|r: &ApprovalRequest| r.request_id.clone())
         } else {
             None
         };

@@ -7,6 +7,7 @@ use crate::layers;
 const ALLOWS: &str = "structure/allows.baseline";
 const CEILINGS: [&str; 2] = [crate::sizes::BASELINE, crate::mod_files::BASELINE];
 const SLEEPS: &str = "structure/test-sleeps.baseline";
+const ADMIN_CHECK: &str = "structure/admin-check.baseline";
 const OWNERS: [&str; 2] = [crate::SPAWN_OWNERS, crate::JSON_OWNERS];
 const ENFORCED: [&str; 2] = [crate::ENFORCED_PATHS, crate::JSON_PATHS];
 const MANIFESTS: [&str; 5] = [
@@ -40,6 +41,10 @@ pub fn check(base: &dyn Tree, head: &dyn Tree) -> Result<Vec<String>, String> {
     }
     let (old, new) = pair(SLEEPS)?;
     problems.extend(added(SLEEPS, &sleeps(&old), &sleeps(&new)));
+    let (old, new) = pair(ADMIN_CHECK)?;
+    if !old.is_empty() {
+        problems.extend(added(ADMIN_CHECK, &line_set(&old), &line_set(&new)));
+    }
     for file in OWNERS {
         let (old, new) = pair(file)?;
         problems.extend(uncovered(&new, &old).map(|line| format!("{file}: {line} is new")));
@@ -78,6 +83,10 @@ pub fn check(base: &dyn Tree, head: &dyn Tree) -> Result<Vec<String>, String> {
 
 fn lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines().map(str::trim).filter(|line| !line.is_empty())
+}
+
+fn line_set(text: &str) -> BTreeSet<String> {
+    lines(text).map(str::to_owned).collect()
 }
 
 fn lint_totals(text: &str) -> BTreeMap<String, usize> {

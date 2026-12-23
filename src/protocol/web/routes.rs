@@ -54,7 +54,7 @@ fn ui_routes(shared: &Arc<WebState>) -> WebRouter {
     let routes = admin_sign_in_and_home_routes(routes, shared);
     let routes = account_security_routes(routes);
     let routes = account_grant_routes(routes);
-    let routes = federation_and_oauth_routes(routes);
+    let routes = federation_and_oauth_routes(routes, shared);
     let routes = admin_onboarding_and_operator_routes(routes);
     let routes = admin_user_routes(routes);
     let routes = admin_realm_and_rbac_routes(routes);
@@ -393,30 +393,30 @@ fn account_grant_routes(routes: WebRouter) -> WebRouter {
         )
 }
 
-fn federation_and_oauth_routes(routes: WebRouter) -> WebRouter {
+fn federation_and_oauth_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {
+    let link = axum::middleware::from_fn_with_state(Arc::clone(shared), link_token::stash);
     let cont = axum::middleware::from_fn(continue_page::end_form_navigation);
     routes
         .route("/federation/begin", axum::routing::get(federation::begin))
         .route(
-            "/federation/callback",
-            axum::routing::get(federation::callback).post(federation::callback_post),
-        )
-        .route(
             "/federation/confirm-link",
-            axum::routing::get(federation::confirm_link_page).post(federation::confirm_link_submit),
+            axum::routing::get(federation::confirm_link_page)
+                .post(federation::confirm_link_submit)
+                .layer(link.clone()),
         )
         .route(
             "/realms/{realm}/federation/begin",
             axum::routing::get(federation::begin_scoped),
         )
         .route(
-            "/realms/{realm}/federation/callback",
+            "/realms/{realm}/federation/callback/{idp}",
             axum::routing::get(federation::callback_scoped).post(federation::callback_scoped_post),
         )
         .route(
             "/realms/{realm}/federation/confirm-link",
             axum::routing::get(federation::confirm_link_page_scoped)
-                .post(federation::confirm_link_submit_scoped),
+                .post(federation::confirm_link_submit_scoped)
+                .layer(link),
         )
         .route(
             "/realms/{realm}/federation/saml/metadata",
@@ -453,10 +453,6 @@ fn admin_onboarding_and_operator_routes(routes: WebRouter) -> WebRouter {
         .route(
             "/admin/onboarding",
             axum::routing::get(admin::admin_onboarding_get),
-        )
-        .route(
-            "/admin/onboarding/realm",
-            axum::routing::post(admin::admin_onboarding_realm_post),
         )
         .route(
             "/admin/onboarding/app",
@@ -891,20 +887,12 @@ fn admin_settings_routes(routes: WebRouter) -> WebRouter {
             axum::routing::post(admin::admin_config_editor_preview),
         )
         .route(
-            "/admin/settings/editor/apply",
-            axum::routing::post(admin::admin_config_editor_apply),
-        )
-        .route(
             "/admin/settings/editor/visual/preview",
             axum::routing::post(admin::admin_config_editor_visual_preview),
         )
         .route(
             "/admin/settings/editor/visual/validate",
             axum::routing::post(admin::admin_config_editor_visual_validate),
-        )
-        .route(
-            "/admin/settings/editor/visual/apply",
-            axum::routing::post(admin::admin_config_editor_visual_apply),
         )
         .route(
             "/admin/settings/editor/visual/export",

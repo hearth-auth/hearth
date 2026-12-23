@@ -314,15 +314,4 @@ pub enum IdentityError {
     CrossRealmPolicyConflict,
     #[error("capability `{capability}` is not permitted by the cross-realm trust policy")]
     CrossRealmCapabilityNotAllowed { capability: String },
-
-    #[error("SPIFFE ID invalid: {reason}")]
-    SpiffeIdInvalid { reason: String },
-    #[error("SPIFFE identity mapping not found")]
-    SpiffeMappingNotFound,
-    #[error("a SPIFFE mapping already exists for this agent")]
-    SpiffeMappingConflict,
-    #[error("SPIFFE X.509 certificate invalid: {reason}")]
-    SpiffeCertInvalid { reason: String },
-    #[error("SPIFFE X.509 certificate has expired")]
-    SpiffeCertExpired,
 }

@@ -260,7 +260,7 @@ fn assign_role_by_slug(
         scope: crate::rbac::Scope::Realm,
         assigned_by: None,
     };
-    if let Err(e) = state.rbac.assign_role(realm_id, &req) {
+    if let Err(e) = crate::protocol::admin_auth::assign_role(state.rbac.as_ref(), realm_id, &req) {
         tracing::warn!(error = %e, role_slug = %role_slug, "import assign_role failed");
     }
 }

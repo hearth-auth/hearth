@@ -22,6 +22,10 @@ Federation providers are configured per-realm under `realms.<name>.federation.pr
 provider entry is keyed by the operator-assigned name that appears in the login URL as
 `?idp=<name>`.
 
+A first sign-in creates an account only if the realm's `auth.registration` admits the person, or
+the provider sets `allow_new_users: true`. Registration is closed by default. See
+[Who may join through a provider](../federation.md#who-may-join-through-a-provider).
+
 ---
 
 ## Example 13 — Google Sign In
@@ -44,7 +48,7 @@ realms:
 ```
 
 - Register your OAuth app at [https://console.cloud.google.com](https://console.cloud.google.com) and set the redirect URI to
-  `https://auth.example.com/v1/federation/callback`.
+  `https://auth.example.com/ui/realms/<realm>/federation/callback/google`.
 - `link_existing_accounts: confirm` (the default) requires the user to authenticate with their
   existing password before Hearth links the Google identity to their account.
 
@@ -94,6 +98,7 @@ realms:
       providers:
         azure:
           type: microsoft
+          allow_new_users: true    # staff get an account at their first sign-in
           display_name: "Microsoft (Contoso)"
           # Pin to your tenant to prevent cross-tenant token acceptance.
           # Replace {tenant-id} with your Azure AD tenant GUID or domain.
@@ -131,7 +136,7 @@ realms:
 
 - All three `apple_*` fields are required. Hearth signs the short-lived client secret that Apple
   expects with your private key, so `client_secret` is not needed.
-- Register the redirect URI `https://auth.example.com/v1/federation/callback` in your Apple
+- Register the redirect URI `https://auth.example.com/ui/realms/<realm>/federation/callback/apple` in your Apple
   Services ID configuration.
 
 ---
@@ -152,6 +157,7 @@ realms:
       providers:
         okta:
           type: oidc
+          allow_new_users: true    # staff get an account at their first sign-in
           display_name: "Okta"
           # All four endpoint fields are required for type: oidc.
           issuer:                  "https://your-domain.okta.com"

@@ -71,8 +71,15 @@ impl SamlSpService {
         let resp = match verify_signed_element_with_any(xml, "Assertion", certs) {
             Ok(signed) => with_signed_assertion(parse_response(xml)?, &signed.canonical)?,
             Err(error) if idp.want_assertions_signed => return Err(error),
-            Err(_) => {
-                parse_response(&verify_signed_element_with_any(xml, "Response", certs)?.canonical)?
+            Err(assertion_error) => {
+                let signed =
+                    verify_signed_element_with_any(xml, "Response", certs).map_err(|error| {
+                        match error {
+                            IdentityError::Saml(SamlError::Signature) => assertion_error,
+                            other => other,
+                        }
+                    })?;
+                parse_response(&signed.canonical)?
             }
         };
         let assertion = extract_and_validate_assertion(

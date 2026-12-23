@@ -104,8 +104,11 @@ fn build_fed_rig(stub: Arc<StubFederationTransport>) -> FedRig {
             client_secret: FederationSecret::new("demo-secret".to_string()),
             claim_mappings: BTreeMap::new(),
             leeway_seconds: IdpConfig::default_leeway_seconds(),
+            sign_authn_requests: false,
+            portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            allow_new_users: true,
             apple: None,
             created_at: Timestamp::from_micros(0),
             updated_at: Timestamp::from_micros(0),
@@ -275,7 +278,7 @@ fn callback(rig: &FedRig, state: &str) -> axum::http::Response<Body> {
         Request::builder()
             .header("cookie", format!("hearth_fed_bind={mac}"))
             .uri(format!(
-                "/ui/realms/demo/federation/callback?state={state}&code=code-{state}"
+                "/ui/realms/demo/federation/callback/upstream?state={state}&code=code-{state}"
             ))
             .body(Body::empty())
             .unwrap(),

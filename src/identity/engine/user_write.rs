@@ -212,7 +212,7 @@ impl EmbeddedIdentityEngine {
                 ));
             }
             if self.write_if(realm_id, &[unchanged], &puts, &deletes)? {
-                self.cascade_user_sessions_and_memberships(realm_id, user_id)?;
+                self.cascade_user_rows(realm_id, user_id)?;
                 return Ok(true);
             }
         }

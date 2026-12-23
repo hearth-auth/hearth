@@ -172,11 +172,6 @@ impl IdentityError {
             Self::CrossRealmCapabilityNotAllowed { .. } => {
                 Some("HEARTH_CROSS_REALM_CAPABILITY_NOT_ALLOWED")
             }
-            Self::SpiffeIdInvalid { .. } => Some("HEARTH_SPIFFE_ID_INVALID"),
-            Self::SpiffeMappingNotFound => Some("HEARTH_SPIFFE_MAPPING_NOT_FOUND"),
-            Self::SpiffeMappingConflict => Some("HEARTH_SPIFFE_MAPPING_CONFLICT"),
-            Self::SpiffeCertInvalid { .. } => Some("HEARTH_SPIFFE_CERT_INVALID"),
-            Self::SpiffeCertExpired => Some("HEARTH_SPIFFE_CERT_EXPIRED"),
 
             Self::Storage(e) => match crate::storage::StorageError::retry_class_of(&**e) {
                 Some(crate::storage::RetryClass::Unavailable) => Some("HEARTH_CLUSTER_UNAVAILABLE"),

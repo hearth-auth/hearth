@@ -42,7 +42,7 @@ pub use password_reset::{
     reset_password_form_scoped, reset_password_submit, reset_password_submit_scoped,
     ForgotPasswordForm, ResetPasswordFormData,
 };
-pub(super) use register::send_verification_email_off_path;
+pub(super) use register::{email_base_url, send_verification_email_off_path};
 pub use register::{
     register_form, register_form_scoped, register_sent, register_sent_scoped, register_submit,
     register_submit_scoped, RegisterForm,

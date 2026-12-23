@@ -251,11 +251,6 @@ const UNGATED_ADMIN_ROUTES: &[(&str, &str, &str)] = &[
         "/v1/transaction-tokens/consume",
         r#"{"token":"not-a-real-token"}"#,
     ),
-    (
-        "GET",
-        "/v1/spiffe-mappings/agt_00000000-0000-0000-0000-0000000000a3",
-        "",
-    ),
     ("GET", "/v1/cross-realm-policies", ""),
     ("GET", "/v1/cross-realm-policies/no-such-policy", ""),
     (
@@ -391,5 +386,153 @@ async fn cluster_admin_routes_require_hearth_admin_not_just_a_system_realm_ident
             "{method} {uri} must still refuse a tenant-realm admin (HEA-763 \
              realm boundary, unchanged)"
         );
+    }
+}
+
+const MISSING_ID: &str = "00000000-0000-0000-0000-0000000000ff";
+
+fn role_routes() -> Vec<(&'static str, String, bool)> {
+    vec![
+        ("GET", "/admin/roles".to_string(), false),
+        ("POST", "/admin/roles".to_string(), true),
+        ("GET", format!("/admin/roles/{MISSING_ID}"), false),
+        ("PATCH", format!("/admin/roles/{MISSING_ID}"), true),
+        ("DELETE", format!("/admin/roles/{MISSING_ID}"), true),
+        ("GET", format!("/admin/users/{MISSING_ID}/roles"), false),
+        ("POST", format!("/admin/users/{MISSING_ID}/roles"), true),
+        ("DELETE", format!("/admin/assignments/{MISSING_ID}"), true),
+    ]
+}
+
+fn realm_mail_routes(realm: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("GET", format!("/admin/realms/{realm}/branding")),
+        ("PATCH", format!("/admin/realms/{realm}/branding")),
+        ("GET", format!("/admin/realms/{realm}/email-templates")),
+        (
+            "GET",
+            format!("/admin/realms/{realm}/email-templates/welcome"),
+        ),
+        (
+            "PUT",
+            format!("/admin/realms/{realm}/email-templates/welcome"),
+        ),
+        (
+            "DELETE",
+            format!("/admin/realms/{realm}/email-templates/welcome"),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn the_admin_check_answers_before_the_request_body_is_parsed() {
+    let f = admin_surface_fixture().await;
+    let mut routes: Vec<(&str, String)> = role_routes()
+        .into_iter()
+        .map(|(method, uri, _)| (method, uri))
+        .collect();
+    routes.extend(realm_mail_routes(&f.realm_id));
+
+    for (method, uri) in &routes {
+        for (token, expected) in [
+            ("not-a-token", StatusCode::UNAUTHORIZED),
+            (f.narrow_token.as_str(), StatusCode::FORBIDDEN),
+        ] {
+            let status =
+                admin_request_status(&f.state, method, uri, token, &f.realm_id, "{not json").await;
+            assert_eq!(status, expected, "{method} {uri}");
+        }
+        let status =
+            admin_request_status(&f.state, method, uri, &f.admin_token, &f.realm_id, "{}").await;
+        assert!(
+            status != StatusCode::UNAUTHORIZED && status != StatusCode::FORBIDDEN,
+            "{method} {uri} must admit the realm's administrator, got {status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn role_writes_are_refused_in_the_system_realm_and_reads_are_not() {
+    let f = admin_surface_fixture().await;
+    for (method, uri, writes) in role_routes() {
+        let status = admin_request_status(
+            &f.state,
+            method,
+            &uri,
+            &f.system_admin_token,
+            &f.system_realm_id,
+            "{}",
+        )
+        .await;
+        assert_eq!(
+            status == StatusCode::FORBIDDEN,
+            writes,
+            "{method} {uri} answered {status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_tenant_admin_reaches_the_mail_settings_of_its_own_realm_only() {
+    let f = admin_surface_fixture().await;
+    for (method, uri) in realm_mail_routes(MISSING_ID) {
+        let status =
+            admin_request_status(&f.state, method, &uri, &f.admin_token, &f.realm_id, "{}").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+    for (method, uri) in realm_mail_routes("not-a-realm") {
+        let status =
+            admin_request_status(&f.state, method, &uri, &f.admin_token, &f.realm_id, "{}").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn a_grant_is_judged_in_the_realm_it_is_made_in() {
+    use crate::protocol::role_ceiling::Grant;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = test_state_dev_full(dir.path());
+    let (own, other) = (
+        crate::core::RealmId::generate(),
+        crate::core::RealmId::generate(),
+    );
+    for realm in [&own, &other] {
+        state.rbac.seed_realm(realm).expect("seed");
+    }
+    let role_in = |realm: &crate::core::RealmId, name: &str| {
+        let role = state.rbac.get_role_by_name(realm, name);
+        role.expect("lookup").expect("seed role").id
+    };
+    let group = state
+        .rbac
+        .create_group(
+            &other,
+            &crate::rbac::CreateGroupRequest {
+                name: "Staff".into(),
+                slug: "staff".into(),
+                description: None,
+            },
+        )
+        .expect("group")
+        .id;
+    let caller = AdminAuth {
+        realm_id: own.clone(),
+        user_id: crate::core::UserId::generate(),
+        permissions: vec!["hearth.clients.admin".into()],
+    };
+    let held = role_in(&other, "hearth.clients.admin");
+    let stronger = role_in(&other, "hearth.users.admin");
+
+    for (realm, grant, expected) in [
+        (&other, Grant::Role(&held), None),
+        (&other, Grant::Role(&stronger), Some(StatusCode::FORBIDDEN)),
+        (&other, Grant::Group(&group), None),
+        (&own, Grant::Role(&held), Some(StatusCode::NOT_FOUND)),
+        (&own, Grant::Role(&stronger), Some(StatusCode::NOT_FOUND)),
+        (&own, Grant::Group(&group), Some(StatusCode::NOT_FOUND)),
+    ] {
+        let refused = caller.may_grant(&state, realm, [grant]).err();
+        assert_eq!(refused.map(|r| r.status()), expected, "{grant:?}");
     }
 }

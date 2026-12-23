@@ -1,5 +1,6 @@
 use crate::audit::AuditContext;
-use crate::core::{PageRequest, PagedResult, RealmId, UserId};
+use crate::core::{IdpId, PageRequest, PagedResult, RealmId, UserId};
+use crate::identity::federation::FederatedAddress;
 use crate::identity::{
     BulkResult, CleartextPassword, CreateScimUserRequest, CreateUserRequest, DemoSeedOutcome,
     DemoSeedSpec, IdentityError, UpdateScimUserRequest, UpdateUserRequest, User,
@@ -16,7 +17,8 @@ pub trait UserEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         request: &CreateUserRequest,
-        email_verified: bool,
+        idp_id: &IdpId,
+        address: FederatedAddress,
     ) -> Result<User, IdentityError>;
 
     fn create_admin_user(&self, request: &CreateUserRequest) -> Result<User, IdentityError>;

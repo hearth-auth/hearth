@@ -88,6 +88,7 @@ failure — but **without** a deterministic scheduler.
 - Production code stays unchanged; faults are injected through `FaultFs`, an implementation of Hearth's `Fs` trait
 - **Fault injection**: disk I/O failures and per-op latency jitter (`FaultFs::latency_seed`, a splitmix64 perturbation)
 - Crashes are simulated by dropping/aborting an engine mid-operation and reopening from the on-disk WAL + SSTs
+- **Power loss** (`FaultFs::with_power_loss`): the simulated disk keeps only what was synced. File contents count from `sync_all`/`sync_data`, and new, renamed or removed names count from `sync_dir`. `tests/power_loss.rs` cuts the power at every change to the disk of a workload with flushes and compactions, and checks every acknowledged write after the restart
 
 > **No deterministic replay.** Concurrency interleavings are nondeterministic across runs.
 > Where a test declares a fixed `seed` constant, that value is a **static diagnostic label**
@@ -131,6 +132,7 @@ simulation/
 └── src/
     ├── lib.rs            # FaultFs + oracle traits
     └── tests/
+        ├── power_loss.rs # Power loss at every change to the disk
         ├── wal_crash.rs  # WAL crash-recovery scenarios
         └── ...
 ```

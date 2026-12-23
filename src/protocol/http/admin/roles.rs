@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -9,15 +9,16 @@ use serde::Deserialize;
 use crate::audit::CreateAuditEvent;
 use crate::core::UserId;
 use crate::rbac::{
-    AssignRoleRequest, CreateRoleRequest, GroupId, Permission, RbacError, RoleId, Scope, Subject,
+    AssignRoleRequest, CreateRoleRequest, Permission, RbacError, RoleId, Scope, Subject,
     UpdateRoleRequest,
 };
 
 use super::super::{
-    ceiling_refusal, extract_admin_auth, identity_error_to_response, rbac_error_to_response,
-    require_admin_permission, AdminAuth, AppState,
+    ceiling_refusal, identity_error_to_response, rbac_error_to_response, AdminAuth, AppState,
 };
-use super::common::{reject_system_realm_write, require_user_in_realm, PaginationParams};
+use super::common::{require_user_in_realm, PaginationParams};
+use super::gate::{Admin, CallerTenantRealm, RealmAdmin};
+use crate::protocol::role_ceiling::Grant;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,37 +93,14 @@ pub(super) fn parse_user_id_path(
         })
 }
 
-fn require_role_definition_ceiling(
-    state: &AppState,
-    auth: &AdminAuth,
-    permissions: &[Permission],
-    parent_roles: &[RoleId],
-) -> Result<(), axum::response::Response> {
-    match crate::protocol::role_ceiling::role_definition_ceiling_violation(
-        state.rbac.as_ref(),
-        &auth.realm_id,
-        &auth.permissions,
-        permissions,
-        parent_roles,
-    ) {
-        Ok(None) => Ok(()),
-        Ok(Some(missing)) => {
-            tracing::warn!(
-                realm_id = %auth.realm_id,
-                missing_permission = %missing,
-                "role definition blocked: grantor does not hold the permission being granted"
-            );
-            Err((
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({
-                    "error": "forbidden",
-                    "error_description": "role grants permissions the caller does not hold"
-                })),
-            )
-                .into_response())
-        }
-        Err(e) => Err(rbac_error_to_response(&e).into_response()),
-    }
+fn definition_grants<'a>(
+    permissions: &'a [Permission],
+    parent_roles: &'a [RoleId],
+) -> impl Iterator<Item = Grant<'a>> {
+    permissions
+        .iter()
+        .map(Grant::Permission)
+        .chain(parent_roles.iter().map(Grant::Role))
 }
 
 fn permissions_from_strings(raw: Vec<String>) -> Result<Vec<Permission>, RbacError> {
@@ -132,17 +110,10 @@ fn permissions_from_strings(raw: Vec<String>) -> Result<Vec<Permission>, RbacErr
 }
 
 pub(super) async fn admin_list_roles(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(pagination): Query<PaginationParams>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
     match state.rbac.list_roles(
         &auth.realm_id,
         pagination.cursor.as_deref(),
@@ -161,20 +132,10 @@ pub(super) async fn admin_list_roles(
 }
 
 pub(super) async fn admin_create_role(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<CreateRoleBody>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    if let Err(e) = reject_system_realm_write(&auth) {
-        return e;
-    }
     let permissions = match permissions_from_strings(body.permissions) {
         Ok(p) => p,
         Err(e) => return rbac_error_to_response(&e).into_response(),
@@ -188,8 +149,12 @@ pub(super) async fn admin_create_role(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    if let Err(resp) = require_role_definition_ceiling(&state, &auth, &permissions, &parent_roles) {
-        return resp;
+    if let Err(refusal) = auth.may_grant(
+        &state,
+        &auth.realm_id,
+        definition_grants(&permissions, &parent_roles),
+    ) {
+        return refusal;
     }
     match state.rbac.create_role(
         &auth.realm_id,
@@ -207,17 +172,10 @@ pub(super) async fn admin_create_role(
 }
 
 pub(super) async fn admin_get_role(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
     let role_id = match parse_role_id(&id) {
         Ok(r) => r,
         Err(e) => return e.into_response(),
@@ -234,21 +192,11 @@ pub(super) async fn admin_get_role(
 }
 
 pub(super) async fn admin_update_role(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<UpdateRoleBody>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    if let Err(e) = reject_system_realm_write(&auth) {
-        return e;
-    }
     let role_id = match parse_role_id(&id) {
         Ok(r) => r,
         Err(e) => return e.into_response(),
@@ -271,13 +219,12 @@ pub(super) async fn admin_update_role(
         }
         None => None,
     };
-    if let Err(resp) = require_role_definition_ceiling(
-        &state,
-        &auth,
+    let grants = definition_grants(
         permissions.as_deref().unwrap_or_default(),
         parent_roles.as_deref().unwrap_or_default(),
-    ) {
-        return resp;
+    );
+    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, grants) {
+        return refusal;
     }
     let update = UpdateRoleRequest {
         name: body.name,
@@ -312,21 +259,11 @@ pub(super) struct DeleteRoleParams {
 }
 
 pub(super) async fn admin_delete_role(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Query(params): Query<DeleteRoleParams>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    if let Err(e) = reject_system_realm_write(&auth) {
-        return e;
-    }
     let role_id = match parse_role_id(&id) {
         Ok(r) => r,
         Err(e) => return e.into_response(),
@@ -353,17 +290,10 @@ pub(super) async fn admin_delete_role(
 }
 
 pub(super) async fn admin_list_user_assignments(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
     let user_id = match parse_user_id_path(&id) {
         Ok(u) => u,
         Err(e) => return e.into_response(),
@@ -378,21 +308,11 @@ pub(super) async fn admin_list_user_assignments(
 }
 
 pub(super) async fn admin_assign_role(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<AssignRoleBody>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    if let Err(e) = reject_system_realm_write(&auth) {
-        return e;
-    }
     let user_id = match parse_user_id_path(&id) {
         Ok(u) => u,
         Err(e) => return e.into_response(),
@@ -401,14 +321,15 @@ pub(super) async fn admin_assign_role(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    if let Some(refusal) = role_permission_ceiling_refusal(&state, &auth, &role_id) {
+    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [Grant::Role(&role_id)]) {
         return refusal;
     }
     let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
         Ok(s) => s,
         Err(e) => return e,
     };
-    match state.rbac.assign_role(
+    match crate::protocol::admin_auth::assign_role(
+        state.rbac.as_ref(),
         &auth.realm_id,
         &AssignRoleRequest {
             subject: Subject::User(user_id),
@@ -487,81 +408,6 @@ pub(super) fn audit_role_change(
     }
 }
 
-pub(super) fn role_permission_ceiling_refusal(
-    state: &AppState,
-    auth: &AdminAuth,
-    role_id: &RoleId,
-) -> Option<Response> {
-    if !auth.permissions.iter().any(|p| p == "hearth.admin") {
-        let role_perms = match state.rbac.resolve_role_permissions(&auth.realm_id, role_id) {
-            Ok(perms) => perms,
-            Err(e) => return Some(rbac_error_to_response(&e).into_response()),
-        };
-        let assigner_perms: std::collections::HashSet<&str> =
-            auth.permissions.iter().map(String::as_str).collect();
-        if let Some(p) = role_perms
-            .iter()
-            .find(|p| !assigner_perms.contains(p.as_str()))
-        {
-            tracing::warn!(
-                assigner = %auth.user_id,
-                realm_id = %auth.realm_id,
-                missing_permission = %p,
-                "role assignment blocked: role contains permission assigner does not hold"
-            );
-            return Some(
-                (
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({
-                        "error": "forbidden",
-                        "error_description": "role contains permissions the assigner does not hold"
-                    })),
-                )
-                    .into_response(),
-            );
-        }
-    }
-    None
-}
-
-pub(super) fn group_grant_ceiling_refusal(
-    state: &AppState,
-    auth: &AdminAuth,
-    group_id: &GroupId,
-) -> Option<Response> {
-    if auth.permissions.iter().any(|p| p == "hearth.admin") {
-        return None;
-    }
-    let conferred = match state
-        .rbac
-        .group_conferred_permissions(&auth.realm_id, group_id)
-    {
-        Ok(perms) => perms,
-        Err(e) => return Some(rbac_error_to_response(&e).into_response()),
-    };
-    let held: std::collections::HashSet<&str> =
-        auth.permissions.iter().map(String::as_str).collect();
-    if let Some(p) = conferred.iter().find(|p| !held.contains(p.as_str())) {
-        tracing::warn!(
-            assigner = %auth.user_id,
-            realm_id = %auth.realm_id,
-            missing_permission = %p,
-            "group member add blocked: group confers a permission the assigner does not hold"
-        );
-        return Some(
-            (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({
-                    "error": "forbidden",
-                    "error_description": "group confers permissions the assigner does not hold"
-                })),
-            )
-                .into_response(),
-        );
-    }
-    None
-}
-
 pub(super) async fn resolve_org_scope(
     state: &AppState,
     auth: &AdminAuth,
@@ -598,20 +444,10 @@ pub(super) async fn resolve_org_scope(
 }
 
 pub(super) async fn admin_unassign_role(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    if let Err(e) = reject_system_realm_write(&auth) {
-        return e;
-    }
     let aid = match parse_assignment_id(&id) {
         Ok(a) => a,
         Err(e) => return e.into_response(),

@@ -4,7 +4,9 @@ use std::sync::Arc;
 use hearth::cluster::types::RaftCommand;
 use hearth::cluster::{HearthRaftConfig, HearthStateMachine};
 use hearth::core::RealmId;
-use hearth::storage::{EmbeddedStorageEngine, Precondition, StorageConfig, StorageEngine};
+use hearth::storage::{
+    EmbeddedStorageEngine, Precondition, StorageConfig, StorageEngine, StorageError,
+};
 use openraft::storage::RaftStateMachine;
 use openraft::{CommittedLeaderId, Entry, EntryPayload, LogId};
 
@@ -127,7 +129,10 @@ async fn a_conditional_batch_is_answered_alike_after_a_failed_log_write_and_a_fl
             machine.apply([entry(&realm, 10)]).await.is_err(),
             "the armed log write fails"
         );
-        engine.flush_memtable().expect("flush");
+        assert!(
+            matches!(engine.flush_memtable(), Err(StorageError::Io(_))),
+            "rows of a failed write never reach a store file"
+        );
     }
     assert_eq!(
         restart_and_replay(dir.path(), &realm, LAST).await,
