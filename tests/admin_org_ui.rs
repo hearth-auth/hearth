@@ -14,6 +14,7 @@ use hearth::identity::{
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth_test_support::browser::opened_field;
 use tower::ServiceExt;
 
 const COOKIE_SECRET_BYTES: [u8; 32] = [42u8; 32];
@@ -437,7 +438,13 @@ async fn edit_org_accepts_empty_max_members() {
     let rig = build_rig();
     let csrf = "csrf-edit-empty";
     let cookie = admin_cookie(&rig, csrf);
-    let body = format!("name=Customer+One&description=&status=Active&max_members=&_csrf={csrf}");
+    let edit = format!(
+        "/ui/admin/realms/acme/organizations/{}/edit",
+        rig.org_id.as_uuid()
+    );
+    let opened = opened_field(&rig.app, &cookie, &edit).await;
+    let body =
+        format!("name=Customer+One&description=&status=Active&max_members=&_csrf={csrf}{opened}");
 
     let response = rig
         .app
@@ -445,10 +452,7 @@ async fn edit_org_accepts_empty_max_members() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!(
-                    "/ui/admin/realms/acme/organizations/{}/edit",
-                    rig.org_id.as_uuid()
-                ))
+                .uri(edit)
                 .header(header::COOKIE, cookie)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from(body))
@@ -519,6 +523,7 @@ async fn org_pages_show_the_stored_mfa_setting() {
         "Only when the realm requires it"
     );
     assert!(!mfa_checkbox(&org_page(&rig, &cookie, &edit).await).contains("checked"));
+    let opened = opened_field(&rig.app, &cookie, &edit).await;
 
     let response = rig
         .app
@@ -530,7 +535,7 @@ async fn org_pages_show_the_stored_mfa_setting() {
                 .header(header::COOKIE, &cookie)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from(format!(
-                    "name=Customer+One&description=&status=Active&max_members=&mfa_required=1&_csrf={csrf}"
+                    "name=Customer+One&description=&status=Active&max_members=&mfa_required=1&_csrf={csrf}{opened}"
                 )))
                 .expect("build request"),
         )
@@ -564,6 +569,7 @@ async fn the_console_refuses_mfa_that_no_allowed_method_can_meet() {
         .expect("update realm");
     let orgs = "/ui/admin/realms/acme/organizations";
     let edit = format!("{orgs}/{}/edit", rig.org_id.as_uuid());
+    let opened = opened_field(&rig.app, &cookie, &edit).await;
     for path in [format!("{orgs}/new"), edit] {
         let response = rig
             .app
@@ -576,7 +582,7 @@ async fn the_console_refuses_mfa_that_no_allowed_method_can_meet() {
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(Body::from(format!(
                         "name=Typed+Name&slug=typed-name&description=&status=Active\
-                         &max_members=7&mfa_required=1&_csrf={csrf}"
+                         &max_members=7&mfa_required=1&_csrf={csrf}{opened}"
                     )))
                     .expect("build request"),
             )

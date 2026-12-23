@@ -17,6 +17,7 @@ use hearth::identity::{
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth_test_support::browser::opened_field;
 use tower::ServiceExt;
 
 fn null_email_service() -> Arc<EmailService> {
@@ -1192,15 +1193,18 @@ async fn admin_edit_user_succeeds() {
     let cookie = admin_cookie(&rig, csrf);
 
     let uid = rig.non_admin_user_id.as_uuid();
-    let form =
-        format!("email=bob-new%40acme.test&display_name=Robert&status=Disabled&_csrf={csrf}");
+    let edit = format!("/ui/admin/realms/acme/users/{uid}/edit");
+    let opened = opened_field(&rig.app, &cookie, &edit).await;
+    let form = format!(
+        "email=bob-new%40acme.test&display_name=Robert&status=Disabled&_csrf={csrf}{opened}"
+    );
     let response = rig
         .app
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/ui/admin/realms/acme/users/{uid}/edit"))
+                .uri(edit)
                 .header(header::COOKIE, cookie)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from(form))
@@ -1599,14 +1603,18 @@ async fn console_request(
     form: Option<&str>,
 ) -> (StatusCode, String, String) {
     let csrf = "csrf-id-token-alg";
-    let builder = Request::builder()
-        .uri(uri)
-        .header(header::COOKIE, admin_cookie(rig, csrf));
+    let cookie = admin_cookie(rig, csrf);
+    let opened = if form.is_some() && uri.ends_with("/edit") {
+        opened_field(&rig.app, &cookie, uri).await
+    } else {
+        String::new()
+    };
+    let builder = Request::builder().uri(uri).header(header::COOKIE, cookie);
     let request = match form {
         Some(form) => builder
             .method("POST")
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from(format!("{form}&_csrf={csrf}"))),
+            .body(Body::from(format!("{form}&_csrf={csrf}{opened}"))),
         None => builder.method("GET").body(Body::empty()),
     }
     .expect("build request");
@@ -2411,16 +2419,15 @@ async fn user_page(
     form: Option<&str>,
 ) -> (StatusCode, String, String) {
     let cookie = admin_cookie(rig, "csrf-edit");
+    let path = format!("/ui/admin/realms/acme/users/{}/edit", user.as_uuid());
+    let opened = opened_field(&rig.app, &cookie, &path).await;
     let request = Request::builder()
         .method(if form.is_some() { "POST" } else { "GET" })
-        .uri(format!(
-            "/ui/admin/realms/acme/users/{}/edit",
-            user.as_uuid()
-        ))
+        .uri(path)
         .header(header::COOKIE, cookie)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(Body::from(
-            form.map(|f| format!("{f}&_csrf=csrf-edit"))
+            form.map(|f| format!("{f}&_csrf=csrf-edit{opened}"))
                 .unwrap_or_default(),
         ))
         .expect("request");

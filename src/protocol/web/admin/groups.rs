@@ -587,6 +587,7 @@ fn build_group_member_views(
 struct GroupEditTemplate {
     group: Group,
     realm_name: String,
+    opened: String,
     error: Option<String>,
     form_name: String,
     form_slug: String,
@@ -620,6 +621,7 @@ pub async fn admin_group_edit_form(
             let form_slug = group.slug.clone();
             let form_description = group.description.clone().unwrap_or_default();
             render(&GroupEditTemplate {
+                opened: super::handlers_common::version_of(&group),
                 group,
                 realm_name: target.0.name().to_string(),
                 error: None,
@@ -655,6 +657,8 @@ pub struct UpdateGroupForm {
     pub slug: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub opened: String,
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
@@ -674,6 +678,13 @@ pub async fn admin_group_edit_submit(
         Err(_) => return super::handlers_common::not_found("Group not found"),
     };
     let realm_name = target.0.name().to_string();
+    let loaded = state.rbac.get_group(target.id(), &group_id);
+    if let Err(refusal) =
+        super::handlers_common::opened_record(loaded, &form.opened, "Group not found")
+    {
+        return refusal;
+    }
+
     let req = UpdateGroupRequest {
         name: Some(form.name.clone()),
         slug: Some(form.slug.clone()),
@@ -705,6 +716,7 @@ pub async fn admin_group_edit_submit(
                 return super::handlers_common::not_found("Group not found");
             };
             render(&GroupEditTemplate {
+                opened: form.opened,
                 group,
                 realm_name: realm_name.clone(),
                 error: Some(msg),
