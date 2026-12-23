@@ -24,6 +24,7 @@ the guide once the incident is closed.
 | `ERROR storage: torn Raft snapshot restore detected: marker file '…'` | [Torn Raft snapshot restore](#torn-raft-snapshot-restore) |
 | Cluster will not elect a leader / followers refuse to join | [Raft divergence and split-brain](#raft-divergence-and-split-brain) |
 | Suspected leak of a realm's signing key | [Post-incident signing-key rotation](#post-incident-signing-key-rotation) |
+| No administrator can sign in to the console | [No administrator can sign in](#no-administrator-can-sign-in) |
 | Whole node lost — restoring from backup | [Full-restore procedure](#full-restore-procedure) |
 | Planning capacity: how long will recovery take? | [RTO and RPO estimation](#rto-and-rpo-estimation) |
 | Verifying backups are actually restorable | [Test-restore drill checklist](#test-restore-drill-checklist) |
@@ -748,6 +749,35 @@ leak window predates the backup), perform restore first, then rotate
 immediately. The restored realm comes up with the original
 signing key (per HEA-745); rotation then invalidates that key and all
 tokens issued before rotation.
+
+---
+
+## No administrator can sign in
+
+Keep at least two operators, accounts in the system realm with `hearth.admin`: then the other one
+can help in the console. When nobody is left, for example after a restore that brought an old
+system realm, or when the realms come from `hearth.yaml` and the server never had an operator,
+create a new one on the host. You need the host's shell, the same
+`hearth.yaml` and the same `HEARTH_MASTER_KEY` and `HEARTH_KEK` as the server.
+
+```bash
+systemctl stop hearth
+hearth admin create --config /etc/hearth/hearth.yaml --user ops@example.com
+systemctl start hearth
+```
+
+The command prints one link to stdout. Open it after the server runs again and set the password.
+The link works once and expires like every link for a first password. Treat it like a password:
+whoever opens it first owns the account. The first sign-in then asks for a second factor.
+
+- It creates a new account and never changes an existing one. When the address is already taken in
+  the system realm, use another address, then repair the old account in the console.
+- It also works while other operators exist, and says how many there are.
+- The audit trail of the system realm records the account and the role, with `issuer` set to
+  `host CLI`.
+- A cluster node's data directory is refused, because the account would exist on that node only.
+  `--sole-cluster-node` accepts it for a node that is the cluster's only member, as for
+  [`hearth admin token`](./clustering.md). On a cluster, two operators are the only simple way back.
 
 ---
 

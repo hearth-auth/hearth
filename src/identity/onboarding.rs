@@ -11,7 +11,7 @@ use crate::identity::{
     CleartextPassword, CreateUserRequest, IdentityEngine, IdentityError, UpdateUserRequest,
     UserStatus,
 };
-use crate::rbac::{AssignRoleRequest, RbacEngine, Scope, Subject};
+use crate::rbac::RbacEngine;
 
 pub const SETUP_TOKEN_FILENAME: &str = ".setup_token";
 
@@ -343,28 +343,7 @@ impl OnboardingService {
         self.identity
             .set_password(&realm_id, &user_id, admin_password)?;
 
-        self.rbac
-            .seed_realm(&realm_id)
-            .map_err(|e| OnboardingError::Authz(e.to_string()))?;
-        let role = self
-            .rbac
-            .get_role_by_name(&realm_id, "realm.admin")
-            .map_err(|e| OnboardingError::Authz(e.to_string()))?
-            .ok_or_else(|| {
-                OnboardingError::Authz(
-                    "seed role 'realm.admin' missing after seed_realm".to_string(),
-                )
-            })?;
-        self.rbac
-            .assign_role(
-                &realm_id,
-                &AssignRoleRequest {
-                    subject: Subject::User(user_id.clone()),
-                    role_id: role.id.clone(),
-                    scope: Scope::Realm,
-                    assigned_by: None,
-                },
-            )
+        super::host_operator::give_admin_role(self.rbac.as_ref(), &realm_id, &user_id)
             .map_err(|e| OnboardingError::Authz(e.to_string()))?;
 
         let token = self

@@ -15,6 +15,7 @@ pub mod error;
 mod facade;
 pub mod federation;
 pub mod hibp;
+pub mod host_operator;
 pub mod kdf_gate;
 pub mod kek_rotation;
 pub(crate) mod keys;

@@ -11,10 +11,14 @@ use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::key_encryption::StorageKek;
 use hearth::identity::prelude::*;
 use hearth::identity::{
-    CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig,
+    CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
+    EmbeddedIdentityEngine, IdentityConfig, UserStatus,
 };
-use hearth::rbac::{prelude::*, AssignRoleRequest, EmbeddedRbacEngine, Scope, Subject};
+use hearth::rbac::{
+    prelude::*, AssignRoleRequest, EmbeddedRbacEngine, Scope, Subject, UpdateRoleRequest,
+};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use serde_json::json;
 
 const MASTER_KEY: &str = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
 const KEK_HEX: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
@@ -464,4 +468,245 @@ fn jwt_claims(token: &str) -> serde_json::Value {
         .decode(payload)
         .expect("base64url payload");
     serde_json::from_slice(&bytes).expect("JSON claims")
+}
+
+const NEW_OPERATOR: &str = "second@hearth.example";
+
+fn create(config: &Path, more: &[&str]) -> Run {
+    let mut args = vec![
+        os("admin"),
+        os("create"),
+        os("--config"),
+        config.as_os_str(),
+    ];
+    args.extend(more.iter().map(|arg| os(arg)));
+    hearth(&args)
+}
+
+fn holds_admin(e: &Engines, email: &str) -> bool {
+    let user = e.identity.get_user_by_email(&system_realm(), email);
+    let user = user.expect("read").expect("account");
+    let held = e.rbac.resolve_uncapped(user.id(), &system_realm(), None);
+    let held = held.expect("permissions").permissions;
+    held.iter().any(|p| p.as_str() == "hearth.admin")
+}
+
+#[test]
+fn admin_create_makes_an_operator_who_sets_the_password_with_a_link_that_works_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_dir = dir.path().join("data");
+    seed_store(&data_dir);
+    let config = write_config(dir.path(), &data_dir);
+
+    let run = create(&config, &["--user", NEW_OPERATOR, "--name", "Second"]);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    let link = run.stdout.trim();
+    let (page, secret) = link.split_once("?token=").expect("a link with a token");
+    assert!(page.ends_with("/ui/admin/reset-password"), "{page}");
+    assert!(!run.stderr.contains(secret), "the token is never logged");
+    let other_operators = "1 other account already holds hearth.admin";
+    assert!(run.stderr.contains(other_operators), "{}", run.stderr);
+
+    let e = open(&data_dir);
+    let sys = system_realm();
+    assert!(holds_admin(&e, NEW_OPERATOR));
+    let password = || CleartextPassword::new(b"correct horse battery staple".to_vec());
+    let set = e
+        .identity
+        .reset_password_with_token(&sys, secret, &password());
+    let user = set.expect("the link sets the password");
+    let again = e
+        .identity
+        .reset_password_with_token(&sys, secret, &password());
+    assert!(matches!(
+        again,
+        Err(hearth::identity::IdentityError::PasswordResetTokenInvalid)
+    ));
+    let account = e
+        .identity
+        .get_user(&sys, &user)
+        .expect("read")
+        .expect("account");
+    assert_eq!(account.status(), UserStatus::Active);
+    assert_eq!(account.email(), NEW_OPERATOR);
+
+    let events = e
+        .audit
+        .query(&AuditQuery::for_realm(sys.clone()))
+        .expect("audit");
+    let id = user.as_uuid().to_string();
+    for action in [AuditAction::UserCreated, AuditAction::RoleAssigned] {
+        let event = events
+            .iter()
+            .find(|event| event.action == action && event.resource_id == id);
+        let event = event.unwrap_or_else(|| panic!("no {action:?} in {events:?}"));
+        let metadata = event.metadata.as_ref().expect("metadata");
+        assert_eq!(
+            metadata.get("issuer"),
+            Some(&json!("host CLI")),
+            "{action:?}"
+        );
+    }
+    let all = serde_json::to_string(&events).expect("events");
+    assert!(
+        !all.contains(secret),
+        "the audit log does not hold the token"
+    );
+}
+
+#[test]
+fn admin_create_never_changes_an_account_that_exists() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_dir = dir.path().join("data");
+    seed_store(&data_dir);
+    let config = write_config(dir.path(), &data_dir);
+    let sys = system_realm();
+    let account = |e: &Engines| {
+        let user = e.identity.get_user_by_email(&sys, NOT_AN_OPERATOR);
+        format!("{:?}", user.expect("read").expect("account"))
+    };
+    let before = account(&open(&data_dir));
+
+    for address in [NOT_AN_OPERATOR, "VIEWER@hearth.example"] {
+        let run = create(&config, &["--user", address]);
+        assert_ne!(run.code, Some(0), "{address}: {}", run.stdout);
+        assert!(run.stdout.trim().is_empty(), "no link: {}", run.stdout);
+        assert!(
+            run.stderr.contains("already") && run.stderr.contains("another address"),
+            "the refusal names the way out: {}",
+            run.stderr
+        );
+    }
+    let e = open(&data_dir);
+    assert_eq!(account(&e), before);
+    assert!(!holds_admin(&e, NOT_AN_OPERATOR));
+}
+
+#[test]
+fn admin_create_needs_a_stopped_server_a_store_that_was_set_up_and_no_cluster() {
+    use fs2::FileExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let empty = dir.path().join("empty");
+    std::fs::create_dir(&empty).expect("empty data dir");
+    let run = create(&write_config(dir.path(), &empty), &["--user", NEW_OPERATOR]);
+    assert_ne!(run.code, Some(0), "a store that was never set up");
+    assert!(run.stderr.contains("setup page"), "{}", run.stderr);
+
+    let data_dir = dir.path().join("data");
+    seed_store(&data_dir);
+    let config = write_config(dir.path(), &data_dir);
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data_dir.join("LOCK"))
+        .expect("open LOCK");
+    lock.try_lock_exclusive().expect("hold the lock");
+    let run = create(&config, &["--user", NEW_OPERATOR]);
+    assert_ne!(run.code, Some(0), "a running server");
+    assert!(run.stderr.contains("stop `hearth serve`"), "{}", run.stderr);
+    drop(lock);
+
+    std::fs::write(data_dir.join("raft.db"), b"").expect("mark as a cluster node");
+    let run = create(&config, &["--user", NEW_OPERATOR]);
+    assert_ne!(run.code, Some(0), "a cluster node");
+    assert!(run.stderr.contains("--sole-cluster-node"), "{}", run.stderr);
+
+    let e = open(&data_dir);
+    let user = e.identity.get_user_by_email(&system_realm(), NEW_OPERATOR);
+    assert!(user.expect("read").is_none(), "a refusal writes no account");
+    drop(e);
+
+    let run = create(&config, &["--user", NEW_OPERATOR, "--sole-cluster-node"]);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+}
+
+#[test]
+fn admin_create_works_when_nobody_is_left() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_dir = dir.path().join("data");
+    seed_store(&data_dir);
+    let sys = system_realm();
+    {
+        let e = open(&data_dir);
+        let user = e.identity.get_user_by_email(&sys, OPERATOR);
+        let user = user.expect("read").expect("operator");
+        e.identity.delete_user(&sys, user.id()).expect("delete");
+    }
+    let run = create(
+        &write_config(dir.path(), &data_dir),
+        &["--user", NEW_OPERATOR],
+    );
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert!(!run.stderr.contains("already hold"), "{}", run.stderr);
+    assert!(holds_admin(&open(&data_dir), NEW_OPERATOR));
+}
+
+#[test]
+fn admin_create_leaves_no_account_when_the_admin_role_gives_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_dir = dir.path().join("data");
+    seed_store(&data_dir);
+    let sys = system_realm();
+    {
+        let e = open(&data_dir);
+        let role = e.rbac.get_role_by_name(&sys, "realm.admin");
+        let role = role.expect("read").expect("role").id;
+        let empty = UpdateRoleRequest {
+            permissions: Some(Vec::new()),
+            ..UpdateRoleRequest::default()
+        };
+        e.rbac
+            .update_role(&sys, &role, &empty)
+            .expect("empty the role");
+    }
+    let run = create(
+        &write_config(dir.path(), &data_dir),
+        &["--user", NEW_OPERATOR],
+    );
+    assert_ne!(run.code, Some(0), "{}", run.stdout);
+    assert!(run.stdout.trim().is_empty(), "no link: {}", run.stdout);
+    assert!(run.stderr.contains("realm.admin"), "{}", run.stderr);
+    let e = open(&data_dir);
+    let user = e.identity.get_user_by_email(&sys, NEW_OPERATOR);
+    assert!(user.expect("read").is_none(), "no account stays behind");
+}
+
+#[test]
+fn admin_create_gives_a_server_its_first_operator_when_its_realms_come_from_the_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_dir = dir.path().join("data");
+    let customers = CreateRealmRequest {
+        name: "customers".into(),
+        config: None,
+    };
+    let made = open(&data_dir).identity.create_realm(&customers);
+    made.expect("a realm and no account in the system realm");
+
+    let run = create(
+        &write_config(dir.path(), &data_dir),
+        &["--user", NEW_OPERATOR],
+    );
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert!(holds_admin(&open(&data_dir), NEW_OPERATOR));
+}
+
+#[test]
+fn admin_create_needs_the_key_the_store_was_written_with() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_dir = dir.path().join("data");
+    seed_store(&data_dir);
+    let config = dir.path().join("other.yaml");
+    let store = format!("storage:\n  data_dir: \"{}\"\n", data_dir.display());
+    let other_key = format!("security:\n  key_encryption_key: \"{}\"\n", "b7".repeat(32));
+    for keys in [String::new(), other_key] {
+        std::fs::write(&config, format!("{store}{keys}")).expect("write config");
+        let run = create(&config, &["--user", NEW_OPERATOR]);
+        assert_ne!(run.code, Some(0), "{keys:?}: {}", run.stderr);
+        assert!(run.stdout.trim().is_empty(), "no link: {}", run.stdout);
+        let e = open(&data_dir);
+        let user = e.identity.get_user_by_email(&system_realm(), NEW_OPERATOR);
+        assert!(user.expect("read").is_none(), "{keys:?}: no account");
+    }
 }

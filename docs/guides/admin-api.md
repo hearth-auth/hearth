@@ -76,6 +76,7 @@ deleting the group it comes from. `PATCH`/`DELETE /admin/users/{id}` and the `di
 Let another operator make the change. This is one check before the change. Two operators who remove
 each other at the same moment can both succeed, and so can one operator who sends two removals of
 their own rights at the same moment. Keep at least two operators.
+If no operator can sign in, [create a new one on the host](./disaster-recovery.md#no-administrator-can-sign-in).
 
 The limits on the size of a token (100 permissions, 50 roles, 50 groups) do not close the console to an
 operator, but an operator over one of them gets no access token. An operator in more than 1,000 groups
