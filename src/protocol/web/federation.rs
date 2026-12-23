@@ -93,7 +93,7 @@ pub async fn begin_scoped(
             Err(Unresolved::MustChoose(_)) => {
                 return handlers_common::bad_request("Realm not specified")
             }
-            Err(Unresolved::Storage) => return handlers_common::server_error(),
+            Err(Unresolved::Storage(e)) => return handlers_common::lookup_failed(&e),
         };
     begin_impl(state, &headers, realm_id, &realm_name, q).await
 }
@@ -109,7 +109,7 @@ pub async fn begin(
         Err(Unresolved::MustChoose(_)) => {
             return handlers_common::bad_request("Realm not specified")
         }
-        Err(Unresolved::Storage) => return handlers_common::server_error(),
+        Err(Unresolved::Storage(e)) => return handlers_common::lookup_failed(&e),
     };
     begin_impl(state, &headers, realm_id, &realm_name, q).await
 }
@@ -197,7 +197,7 @@ pub async fn callback_scoped(
             Err(Unresolved::MustChoose(_)) => {
                 return handlers_common::bad_request("Realm not specified")
             }
-            Err(Unresolved::Storage) => return handlers_common::server_error(),
+            Err(Unresolved::Storage(e)) => return handlers_common::lookup_failed(&e),
         };
     callback_impl(
         state,
@@ -229,7 +229,7 @@ pub async fn callback_scoped_post(
             Err(Unresolved::MustChoose(_)) => {
                 return handlers_common::bad_request("Realm not specified")
             }
-            Err(Unresolved::Storage) => return handlers_common::server_error(),
+            Err(Unresolved::Storage(e)) => return handlers_common::lookup_failed(&e),
         };
     callback_impl(
         state,
