@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -238,6 +239,14 @@ impl TokenEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidToken);
         }
 
+        self.end_session_on_refused_network(realm_id, &session, session.ip_address())
+            .map_err(|e| match e {
+                IdentityError::Unauthorized => IdentityError::InvalidGrant {
+                    reason: "the session of this refresh token has ended".to_string(),
+                },
+                other => other,
+            })?;
+
         if let Some(ref fid) = claims.fid {
             self.rotate_grant_family(
                 realm_id,
@@ -280,7 +289,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
 
         let jti_key = keys::encode_dpop_jti(jti);
         let lock = self.jwt_bearer_jti_lock(realm_id);
-        let _guard = lock.lock().expect("jti lock poisoned");
+        let _guard = lock.hold();
 
         let expires_at = now_secs.saturating_add(DPOP_MAX_AGE_SECS);
         if self
@@ -296,10 +305,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
 
     fn get_realm_dpop_nonce_secret(&self, realm_id: &RealmId) -> Result<[u8; 32], IdentityError> {
         {
-            let cache = self
-                .dpop_nonce_cache
-                .lock()
-                .expect("dpop_nonce_cache poisoned");
+            let cache = self.dpop_nonce_cache.lock_unpoisoned();
             if let Some(secret) = cache.get(realm_id) {
                 return Ok(*secret);
             }
@@ -344,10 +350,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
             bytes
         };
 
-        let mut cache = self
-            .dpop_nonce_cache
-            .lock()
-            .expect("dpop_nonce_cache poisoned");
+        let mut cache = self.dpop_nonce_cache.lock_unpoisoned();
         cache.insert(realm_id.clone(), secret);
         Ok(secret)
     }

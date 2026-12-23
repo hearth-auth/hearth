@@ -169,3 +169,55 @@ fn a_sweep_keeps_a_newer_challenge_under_an_expired_key() {
         .expect("the newer challenge stays");
     assert_eq!(kept.created_at, 2_000_000);
 }
+
+#[test]
+fn a_full_store_keeps_the_challenges_of_a_quiet_realm() {
+    let store = WebAuthnChallengeStore::new();
+    let quiet = PendingWebAuthnChallenge {
+        realm_id: RealmId::generate(),
+        ..pending_at(1_000_000)
+    };
+    let quiet_realm = quiet.realm_id.clone();
+    let key = store.insert(quiet);
+    let oldest_of_the_busy_realm = store.insert(pending_at(1_000_001));
+    for _ in 1..MAX_PENDING_CHALLENGES {
+        store.insert(pending_at(1_000_002));
+    }
+
+    store
+        .redeem(&key, &quiet_realm, CeremonyType::Authentication)
+        .expect("another realm's flood leaves it alone");
+    assert!(matches!(
+        store.redeem(
+            &oldest_of_the_busy_realm,
+            &test_realm(),
+            CeremonyType::Authentication
+        ),
+        Err(ChallengeRedemptionError::NotFound)
+    ));
+}
+
+#[test]
+fn a_full_store_drops_the_oldest_challenge_for_a_new_one() {
+    let store = WebAuthnChallengeStore::new();
+    let oldest = store.insert(pending_at(1_000_000));
+    let second = store.insert(pending_at(1_000_001));
+    for _ in 2..MAX_PENDING_CHALLENGES {
+        store.insert(pending_at(1_000_002));
+    }
+    let newest = store.insert(pending_at(1_000_003));
+
+    assert_eq!(
+        store.challenges.lock().expect("lock").by_key.len(),
+        MAX_PENDING_CHALLENGES
+    );
+    assert!(matches!(
+        store.redeem(&oldest, &test_realm(), CeremonyType::Authentication),
+        Err(ChallengeRedemptionError::NotFound)
+    ));
+    for kept in [second, newest] {
+        store
+            .redeem(&kept, &test_realm(), CeremonyType::Authentication)
+            .expect("a newer challenge stays");
+    }
+}

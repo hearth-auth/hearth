@@ -5,15 +5,18 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::audit::{AuditAction, AuditContext, AuditMetadata};
-use crate::core::{ClientId, RealmId, UserId};
+use crate::core::{ClientId, LockUnpoisoned, RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::tokens::SigningKey;
 use crate::identity::types::{
-    CreateRealmRequest, Realm, RealmStatus, SessionLimits, UpdateRealmRequest,
+    CreateRealmRequest, Realm, RealmRestoreStart, RealmStatus, RestoreRunId, SessionLimits,
+    UpdateRealmRequest,
 };
 
+use super::failed_sign_ins::{Account, Step};
+use super::realm_cascade::RunningDelete;
 use super::retired_keys::KeyFamily;
 use super::{audit_metadata, control, EmbeddedIdentityEngine};
 
@@ -54,15 +57,9 @@ impl EmbeddedIdentityEngine {
                 m
             });
         }
-        if let Ok(mut mfa) = self.mfa_dek_cache.lock() {
-            mfa.remove(realm_id);
-        }
-        if let Ok(mut dummies) = self.dummy_hashes.lock() {
-            dummies.remove(realm_id);
-        }
-        if let Ok(mut nonce) = self.dpop_nonce_cache.lock() {
-            nonce.remove(realm_id);
-        }
+        self.mfa_dek_cache.lock_unpoisoned().remove(realm_id);
+        self.dummy_hashes.lock_unpoisoned().remove(realm_id);
+        self.dpop_nonce_cache.lock_unpoisoned().remove(realm_id);
         self.realm_key_epoch.remove(realm_id);
     }
 
@@ -107,6 +104,19 @@ impl EmbeddedIdentityEngine {
             _ => return Err(IdentityError::RealmSuspended),
         }
         Ok(())
+    }
+
+    pub(super) fn require_active_or_restoring_realm(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(), IdentityError> {
+        let restoring = self
+            .get_realm(realm_id)?
+            .is_some_and(|realm| realm.unfinished_restore().is_some());
+        if restoring {
+            return Ok(());
+        }
+        self.require_active_realm(realm_id)
     }
 
     pub(super) fn require_realm_to_configure(
@@ -176,7 +186,7 @@ impl EmbeddedIdentityEngine {
         if let Some(ref new_name) = request.name {
             super::validation::validate_realm_name(new_name)?;
         }
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
         let now = self.clock.now();
         let (before, realm) = self
             .modify_realm(realm_id, |realm| {
@@ -197,6 +207,9 @@ impl EmbeddedIdentityEngine {
                 }
                 let from = request.only_from_status.unwrap_or(realm.status());
                 if let Some(status) = request.status.filter(|_| realm.status() == from) {
+                    if matches!(status, RealmStatus::Active | RealmStatus::Suspended) {
+                        self.refuse_during_a_restore(realm)?;
+                    }
                     realm.set_status(status);
                 }
                 realm.set_updated_at(now);
@@ -271,7 +284,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             });
         }
 
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
 
         let now = self.clock.now();
         let realm_id = RealmId::generate();
@@ -385,7 +398,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
     }
 
     fn apply_system_realm_mfa_required(&self, required: bool) -> Result<bool, IdentityError> {
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
         let sys_realm = keys::system_realm_id();
         let setting = crate::identity::MfaSetting::from(Some(required));
         let now = self.clock.now();
@@ -444,10 +457,15 @@ impl RealmEngine for EmbeddedIdentityEngine {
             });
         }
 
-        let ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let ops_guard = self.realm_ops_lock.lock_unpoisoned();
+
+        let Some(running) = RunningDelete::start(&self.running_realm_deletes, realm_id) else {
+            return Ok(());
+        };
 
         let existing_realm = self
             .modify_realm(realm_id, |realm| {
+                self.refuse_during_a_restore(realm)?;
                 if !matches!(
                     realm.status(),
                     RealmStatus::Archived | RealmStatus::DeletingInProgress
@@ -459,7 +477,6 @@ impl RealmEngine for EmbeddedIdentityEngine {
             })?
             .map(|(before, _)| before);
         let realm_exists = existing_realm.is_some();
-        let sys_realm = keys::system_realm_id();
         if realm_exists {
             self.publish_control(Some(control::ControlOp::SetRealmStatus(
                 realm_id.clone(),
@@ -481,12 +498,14 @@ impl RealmEngine for EmbeddedIdentityEngine {
 
         if cascade_count > background_threshold {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                self.record_realm_deleted(realm_id)?;
                 self.spawn_realm_cascade(
                     &handle,
                     realm_id,
                     existing_realm.as_ref(),
                     cascade_count,
                     now_micros,
+                    running,
                 );
 
                 return Ok(());
@@ -512,18 +531,15 @@ impl RealmEngine for EmbeddedIdentityEngine {
         }
         self.purge_realm_caches(realm_id);
         self.audit.forget_realm(realm_id);
+        if let Some(realm) = &existing_realm {
+            Self::remove_realm_record(self.storage.as_ref(), realm)?;
+        }
 
         if !realm_exists && !cascade_work_done {
             return Err(IdentityError::RealmNotFound);
         }
 
-        self.record_audit(
-            &sys_realm,
-            None,
-            AuditAction::RealmDeleted,
-            "realm",
-            &realm_id.as_uuid().to_string(),
-        )?;
+        self.record_realm_deleted(realm_id)?;
 
         Ok(())
     }
@@ -646,17 +662,22 @@ impl RealmEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client_ip: Option<&str>,
     ) -> Result<(), IdentityError> {
-        let Some(ip) = client_ip.and_then(|s| s.parse::<std::net::IpAddr>().ok()) else {
+        if !self.network_list_refuses(realm_id, client_ip)? {
             return Ok(());
-        };
-        let Some(realm) = self.get_realm(realm_id)? else {
-            return Ok(());
-        };
-        match realm.config().cidr_policy.as_ref() {
-            Some(policy) if crate::abuse::runtime::cidr_policy_denies(policy, ip) => {
-                Err(IdentityError::Unauthorized)
-            }
-            _ => Ok(()),
+        }
+        self.audit_network_refusal(realm_id, Account::Unknown, Step::Unnamed, None, client_ip);
+        Err(IdentityError::Unauthorized)
+    }
+
+    fn check_session_network(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+        client_ip: Option<&str>,
+    ) -> Result<(), IdentityError> {
+        match self.get_session(realm_id, session_id)? {
+            Some(session) => self.end_session_on_refused_network(realm_id, &session, client_ip),
+            None => Ok(()),
         }
     }
 
@@ -665,6 +686,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
         request: &CreateRealmRequest,
         requested_id: Option<RealmId>,
         signing_key_pkcs8: Option<&[u8]>,
+        restore: Option<&RealmRestoreStart>,
     ) -> Result<Realm, IdentityError> {
         if request.name == keys::SYSTEM_REALM_NAME {
             return Err(IdentityError::SystemRealmProtected {
@@ -678,7 +700,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
                 });
             }
         }
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
 
         let realm_id = requested_id.unwrap_or_else(RealmId::generate);
 
@@ -699,7 +721,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             realm_signing_key.key_id(),
         )?;
 
-        let realm = Realm::new(
+        let mut realm = Realm::new(
             realm_id.clone(),
             request.name.clone(),
             RealmStatus::Active,
@@ -707,13 +729,10 @@ impl RealmEngine for EmbeddedIdentityEngine {
             now,
             now,
         );
-        let key_plaintext = Zeroizing::new(realm_signing_key.pkcs8_bytes().to_vec());
-        let kek = self
-            .config
-            .key_encryption_key
-            .as_ref()
-            .map(crate::storage::kek::StorageKek::as_bytes);
-        let key_stored = crate::identity::key_encryption::wrap_key(&key_plaintext, kek)?;
+        if let Some(start) = restore {
+            realm.begin_restore(self.claimed_restore(start));
+        }
+        let key_stored = self.wrapped_signing_key(&realm_signing_key)?;
 
         self.insert_realm(&realm, key_stored, false)?;
 
@@ -725,10 +744,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
                 id.clone(),
                 SessionLimits::of(realm.config()),
             )));
-            self.publish_control(Some(control::ControlOp::SetRealmStatus(
-                id,
-                RealmStatus::Active,
-            )));
+            self.publish_control(Some(control::ControlOp::SetRealmStatus(id, realm.status())));
         }
 
         self.record_audit(
@@ -740,6 +756,48 @@ impl RealmEngine for EmbeddedIdentityEngine {
         )?;
 
         Ok(realm)
+    }
+
+    fn continue_realm_restore(
+        &self,
+        realm_id: &RealmId,
+        restore: &RealmRestoreStart,
+    ) -> Result<(), IdentityError> {
+        self.continue_restore(realm_id, restore)
+    }
+
+    fn restart_realm_restore(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateRealmRequest,
+        signing_key_pkcs8: Option<&[u8]>,
+        restore: &RealmRestoreStart,
+    ) -> Result<(), IdentityError> {
+        self.restart_restore(realm_id, request, signing_key_pkcs8, restore)
+    }
+
+    fn renew_realm_restore(
+        &self,
+        realm_id: &RealmId,
+        run: RestoreRunId,
+    ) -> Result<(), IdentityError> {
+        self.renew_restore(realm_id, run)
+    }
+
+    fn stop_realm_restore(
+        &self,
+        realm_id: &RealmId,
+        run: RestoreRunId,
+    ) -> Result<(), IdentityError> {
+        self.stop_restore(realm_id, run)
+    }
+
+    fn finish_realm_restore(
+        &self,
+        realm_id: &RealmId,
+        run: RestoreRunId,
+    ) -> Result<(), IdentityError> {
+        self.finish_restore(realm_id, run)
     }
 
     fn update_realm(

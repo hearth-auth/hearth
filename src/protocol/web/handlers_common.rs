@@ -5,6 +5,7 @@ use super::templates::Flash;
 #[derive(Template)]
 #[template(path = "ui/errors/not_found.html")]
 pub(crate) struct NotFoundTemplate {
+    pub(crate) title: &'static str,
     pub(crate) message: String,
     pub(crate) chrome: bool,
     pub(crate) active: &'static str,
@@ -21,7 +22,12 @@ pub(crate) struct NotFoundTemplate {
 
 impl NotFoundTemplate {
     pub(crate) fn new(message: String) -> Self {
+        Self::titled("Not Found", message)
+    }
+
+    pub(crate) fn titled(title: &'static str, message: String) -> Self {
         Self {
+            title,
             message,
             chrome: false,
             active: "",
@@ -41,6 +47,9 @@ impl NotFoundTemplate {
 #[derive(Template)]
 #[template(path = "ui/errors/forbidden.html")]
 pub(crate) struct ForbiddenTemplate {
+    pub(crate) detail: &'static str,
+    pub(crate) back_href: String,
+    pub(crate) back_label: &'static str,
     pub(crate) chrome: bool,
     pub(crate) active: &'static str,
     pub(crate) user_email: Option<String>,
@@ -57,6 +66,9 @@ pub(crate) struct ForbiddenTemplate {
 impl ForbiddenTemplate {
     pub(crate) fn new(user_email: Option<String>) -> Self {
         Self {
+            detail: "You do not have permission to view this page.",
+            back_href: "/ui/".to_string(),
+            back_label: "Return to the dashboard",
             chrome: true,
             active: "",
             user_email,
@@ -68,6 +80,17 @@ impl ForbiddenTemplate {
             logo_url: super::DEFAULT_LOGO_URL.to_string(),
             realm_theme_url: None,
             inline_theme_css: None,
+        }
+    }
+
+    pub(crate) fn refused_network(sign_in: String) -> Self {
+        Self {
+            detail: "Your organization does not allow access from your current network. \
+                     Connect to an allowed network, then sign in again.",
+            back_href: sign_in,
+            back_label: "Back to sign-in",
+            chrome: false,
+            ..Self::new(None)
         }
     }
 }
@@ -110,9 +133,7 @@ impl ServerErrorTemplate {
 #[template(path = "ui/errors/service_unavailable.html")]
 pub(crate) struct KdfShedTemplate {
     pub(crate) retry_after_secs: u64,
-    pub(crate) email: String,
-    pub(crate) return_to: Option<String>,
-    pub(crate) form_action: Option<String>,
+    pub(crate) retry_url: Option<String>,
     pub(crate) chrome: bool,
     pub(crate) active: &'static str,
     pub(crate) user_email: Option<String>,
@@ -145,11 +166,12 @@ pub(crate) fn not_found_authed(
 ) -> Response {
     render_status(
         &NotFoundTemplate {
+            title: "Not Found",
             message: msg.to_string(),
             chrome: true,
             active: "",
             user_email: Some(session.user_email.clone()),
-            is_admin: true,
+            is_admin: super::handlers::is_admin(state, session),
             flash: None,
             csrf: session.csrf.clone(),
             narrow: true,
@@ -159,6 +181,16 @@ pub(crate) fn not_found_authed(
             inline_theme_css: state.inline_theme_css(),
         },
         StatusCode::NOT_FOUND,
+    )
+}
+
+pub(crate) fn sign_in_refused(realm_name: &str, detail: &'static str) -> Response {
+    render_status(
+        &ForbiddenTemplate {
+            detail,
+            ..ForbiddenTemplate::refused_network(super::auth::login_url_for_realm(Some(realm_name)))
+        },
+        StatusCode::FORBIDDEN,
     )
 }
 
@@ -206,11 +238,33 @@ pub(crate) fn too_many_requests(state: &super::WebState, msg: &str) -> Response 
     )
 }
 
+pub(crate) fn lookup_failed(err: &crate::identity::IdentityError) -> Response {
+    let status = if crate::protocol::http::credential_unavailable_response(err).is_some() {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    render_status(&ServerErrorTemplate::new(), status)
+}
+
 pub(crate) fn server_error() -> Response {
     render_status(
         &ServerErrorTemplate::new(),
         StatusCode::INTERNAL_SERVER_ERROR,
     )
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct PasskeyAlgorithm {
+    r#type: &'static str,
+    alg: i64,
+}
+
+pub(super) fn passkey_algorithms() -> [PasskeyAlgorithm; 2] {
+    crate::identity::PASSKEY_ALGORITHMS.map(|alg| PasskeyAlgorithm {
+        r#type: "public-key",
+        alg,
+    })
 }
 
 pub(crate) async fn add_registration_extensions(

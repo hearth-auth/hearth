@@ -23,7 +23,7 @@ Archiving or deleting an app SHALL end all grants of the app. Withdrawing the co
 - **THEN** the code is refused
 
 ### Requirement: An unused grant ends with the session that approved it
-An authorization code and a device approval SHALL be redeemable only while the browser session that approved them is live. Hearth SHALL NOT issue an authorization code for a session that has ended.
+An authorization code and a device approval SHALL be redeemable only while the browser session that approved them is live. Hearth SHALL NOT issue an authorization code for a session that has ended. A redemption that found the browser session live at the moment of a plain sign-out counts as finished before the sign-out, and is treated like one that was.
 
 #### Scenario: The browser signs out before the code is used
 - **WHEN** a user signs out between the authorization and the code exchange

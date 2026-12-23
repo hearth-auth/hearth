@@ -40,7 +40,7 @@ Hearth ships a built-in backup CLI that exports realm data to a self-contained `
 
 ## Archive format
 
-A `.hearth-backup` file is a zstd-compressed archive. Inside, each realm is stored under `realms/<slug>/` with one NDJSON file per entity type:
+A `.hearth-backup` file is a zstd-compressed archive. Inside, each realm is stored under `realms/<slug>/` with one NDJSON file per entity type. When two realm names give the same slug, the later realm's folder is `realms/<slug>-<realm id>/`:
 
 | File | Contents |
 |---|---|
@@ -57,6 +57,8 @@ A `.hearth-backup` file is a zstd-compressed archive. Inside, each realm is stor
 | `realms/<slug>/scopes.ndjson` | OAuth 2.0 scope definitions |
 | `realms/<slug>/organizations.ndjson` | Organization records |
 | `realms/<slug>/organization_memberships.ndjson` | Organization membership records, with each member's role |
+| `realms/<slug>/user_permissions.ndjson` | Permissions granted directly to a user, for the realm or for one organization |
+| `realms/<slug>/organization_roles.ndjson` | Additional roles of organization members |
 | `realms/<slug>/consents.ndjson` | OAuth consent records |
 | `realms/<slug>/agents.ndjson` | Agent records, each with all of its credentials (API-key hashes, public keys, cert fingerprints) |
 | `realms/<slug>/identity_providers.ndjson` | External IdP connector configurations, under their original `IdpId` |
@@ -83,7 +85,11 @@ password hash of another user, a member it does not know, a member that is in
 the archive twice and an audit chain that does not match its own hashes. It
 writes nothing. The second pass imports the records, one at a time. So a
 damaged or changed archive stops the restore before anything is written,
-wherever the damage is in the archive. A restore holds one decrypted chunk of
+wherever the damage is in the archive. All realms of the archive are checked,
+and compared with the target, before the first one is written. `hearth backup
+restore` does this before it creates the data directory. The settings of a
+realm that the restore creates must be ones that the admin API accepts. One record can be at
+most 16 MiB and the manifest at most 256 MiB. A restore holds one decrypted chunk of
 64 KiB, one record and one chunk of 512 audit events at a time; its extra
 memory is a few MiB, whatever the number of users in the archive. A restore
 into a realm that already holds data needs more: it keeps the id of each
@@ -110,6 +116,30 @@ the remaining row at the end of a run so it cannot be missed.
 | Not carried | What a restore loses |
 |---|---|
 | **Sessions** | Every session — and so every session-bound access and refresh token and every SSO cookie — issued before the backup is dead after the restore, even though the signing key survives. **This one is deliberate and stays that way.** A session is per-node live state carrying a session version and a device binding, and a revocation recorded *after* the backup is not in the archive — so restoring sessions would resurrect exactly the sessions an operator revoked. Treat a restore as a re-authentication event for users. **It is not one for sessionless tokens:** a `client_credentials` or agent access token carries no session, verifies against the restored signing key, and stays valid until its `exp` (at most the configured access-token TTL). Revocations recorded *before* the backup travel in `revocations.ndjson` and are re-applied; a revocation recorded *after* the backup is not in an older archive, so re-revoke those tokens (or rotate the realm signing key) after restoring one. |
+
+**Archives written by Hearth 4.18.6 or earlier** also lack two things:
+
+- **Direct user permissions and additional roles of organization members.** The
+  restore warns about it. Compare the permissions of the users with the original
+  realm and grant what is missing, or take a new backup while the original server
+  still runs.
+- **The pepper version of each password** (`security.password.pepper`). Hearth
+  then treats every password as hashed without a pepper. A user whose password
+  was hashed with one cannot sign in with it and must reset it. When the target
+  has a pepper configured, the restore warns and says how many users have a
+  password. Give `hearth backup restore` the server's `--config`: without it the
+  command cannot see the pepper.
+
+**A pepper is configuration, not data.** The archive names the pepper version of
+each password, never the key. The target needs the same `security.password.pepper`
+as the original server, or users with peppered passwords cannot sign in. When
+its version is missing from the target's configuration, the restore warns and says
+how many users that concerns. That is a warning only: the exit code stays `0` and
+the realm opens, because the passwords work again as soon as you add the pepper.
+
+**An additional role of an organization member comes back only with its own role.**
+If the name now belongs to another role in the target realm, the restore skips the
+member's role and lists it in the report.
 
 Two things about the closed families are worth knowing before you rely on them.
 
@@ -272,8 +302,24 @@ HMAC key, because the source realm's key is not the destination's. That means
 the hashes the archive carries are replaced, so restore checks them first:
 `audit_chain.json` holds the source realm's chain key and anchor, and the
 restore walks the exported events against them in its first pass, before it
-writes anything. A chain that does not match its own hashes aborts the restore
-with the index of the first broken link.
+writes anything. A chain that does not match its own hashes aborts the restore,
+and the message names the realm and each break: the number of the event in the
+export and its ID.
+
+A break is not always tampering. Hearth 4.18 and earlier could split the chain
+of a realm itself ([Audit chain check](./upgrading.md#audit-chain-check-after-the-move-to-one-audit-engine)).
+Hearth cannot tell the two apart. `backup create --include-audit` and
+`backup verify` report a broken chain at once, with the places. They still exit
+with `0`. `backup verify` needs `HEARTH_BACKUP_PASSPHRASE` for this check, because
+the events are encrypted; without it, it says that the chains were not checked.
+
+To restore such an archive, run `hearth backup restore` with
+`--accept-broken-audit-chain`. The events are restored as they are, the restore
+prints each break, and the audit log of the realm gets a `backup_restored` event
+with `"outcome": "broken_audit_chain_accepted"`, the number of breaks and the
+first 100 places. After the restore the check of the live log answers
+`"ok": true`: the events have new hashes, so only that event still tells you
+that the source was broken. `POST /admin/backup/restore` has no such option.
 
 The manifest records whether the chain material was written
 (`audit_chain_included`). Because the manifest is checksum-covered — and its
@@ -312,7 +358,7 @@ Every archive is encrypted. Its data key is wrapped with the **backup passphrase
 which comes from the `HEARTH_BACKUP_PASSPHRASE` environment variable (or, for the
 CLI only, from a prompt: `backup create --encrypt`, or `backup restore` when the
 variable is not set). `POST /admin/backup` and `POST /admin/backup/restore` read
-the variable from the server's environment and refuse to run without it.
+the variable from the server's environment and answer `503` without it.
 
 The backup passphrase is **not** `HEARTH_MASTER_KEY`. Keep them apart:
 
@@ -445,7 +491,7 @@ hearth backup create [OPTIONS]
 
 | Flag | Default | Description |
 |---|---|---|
-| `--output`, `-o` | `./hearth-backup-<timestamp>.hearth-backup` | Output archive path |
+| `--output`, `-o` | `./hearth-backup-<timestamp>.hearth-backup` | Output archive path. The archive is written to `<output>.partial` and takes its name only when it is complete, so a failed backup leaves the older file of that name as it was |
 | `--realm` | all realms | Export only this realm (name or UUID) |
 | `--include-audit` | off | Include audit events in the export (can be very large) |
 | `--encrypt` | off | Protect the signing-key DEK with an interactively-prompted passphrase |
@@ -491,9 +537,10 @@ hearth backup restore --input <archive> [OPTIONS]
 |---|---|---|
 | `--input`, `-i` | required | Path to the archive |
 | `--realm` | all realms | Restore only this realm (by archive slug) |
-| `--mode` | `skip` | Conflict resolution: `skip` keeps existing records. `overwrite` is **refused** when the target realm is already present — see below |
+| `--mode` | `skip` | Conflict resolution: `skip` keeps existing records. `overwrite` is **refused** when the target realm is already present, also when this same archive restored it, unless a restore of it did not finish — see below |
 | `--dry-run` | off | Parse and report without writing anything |
 | `--skip-verify` | off | Skip the integrity check restore runs before it writes. Only for a very large archive already verified out of band. **Refused whenever a verify key is configured** — usable only together with `--allow-unsigned` (see below) |
+| `--accept-broken-audit-chain` | off | Restore the audit events even though their hash chain is broken in the archive, and record each break in the audit log ([Audit chain verification](#audit-chain-verification)) |
 | `--allow-missing-signing-key` | off | Restore anyway when the archive has no restorable signing key, accepting a freshly generated key (see below) |
 | `--replace-system-signing-key` | off | With `--mode overwrite` only: also replace a **live** system realm's signing key with the archived one, signing every operator out. Never reinstalls a key the target rotated away from. See [Restoring the system realm](#restoring-the-system-realm) |
 | `--verify-key` | from `--config` | Base64url Ed25519 public key the archive's manifest must be signed with. Overrides `security.backup.verify_key` |
@@ -571,12 +618,56 @@ hearth backup restore \
 > realm. Restore now **refuses** when the target realm is already present, with nothing deleted.
 > Restoring into a data directory where the realm is absent — the disaster-recovery case — is
 > unaffected and needs no `--mode` flag at all. To genuinely replace a live realm, delete it
-> explicitly, wait for the deletion to complete, then restore.
+> explicitly, wait until `GET /admin/realms/{id}` answers `404`, then restore. A realm that is still
+> being deleted is refused as a restore target. The same archive restored with `overwrite` a second
+> time is refused too: what changed in the realm since the first restore is kept, so this is no way
+> back to the state of the backup. Delete the realm and restore again for that. In an archive with
+> several realms, a repeated `overwrite` still finishes the realms that are not complete. A realm whose restore did not finish is not a live
+> realm: see "A restored realm stays suspended" below.
 >
 > **Fail-closed on unrecognized archive members (HEA-2160).** If the archive contains a member not recognized by the importer (for example, an archive produced by a newer or forked version of Hearth), restore aborts with exit `2` rather than silently skipping the unknown data. This prevents a partial restore from appearing successful while quietly discarding state. To recover, ensure the Hearth binary version matches or exceeds the version that produced the archive.
 
 **Exit codes:** `0` success · `1` partial (some records skipped/failed) · `2` fatal error.
 
+> **Names that are taken in a live realm.** A `skip` or `merge` restore into a live realm does not
+> give a name to a second record. When a role, group or organization of the archive has the name or
+> slug of another one in the realm, it is not restored, and neither are the assignments,
+> memberships and invitations that belong to it. The report names each of them. Two roles that are
+> the same (built-in roles, and roles with the same permissions, scope and status and no parent)
+> count as one: assignments go to the role of the realm.
+>
+> **Users and rights that come back.** A restore into a live realm can bring back a user or a right
+> that was removed since the backup. The report lists each one: under "users and rights that the
+> live realm did not have" in the command's output, and in `returned` in the HTTP answer. Read the
+> list, and remove what must stay removed.
+>
+> **An interrupted restore into a new data directory.** `hearth backup restore` puts the file
+> `.hearth-restore-unfinished` into a data directory that holds no realm, and deletes it when it has
+> visited every realm. While the file is there, `hearth serve` refuses the directory, because realms
+> can be missing. Run the same restore again, or delete the directory and restore into a new one. To
+> start with the realms that are there, delete the file.
+>
+> **What the HTTP answer holds.** `POST /admin/backup/restore` answers with the counts of every kind
+> of record for each realm (`counts`), how many records were refused (`records_not_restored`), the
+> users and rights that came back (`returned`) and the reasons (`errors`). `200` alone does not mean
+> that everything was restored: check `records_not_restored`. The audit event says `partial` then.
+>
+> **Free space.** `POST /admin/backup` and `POST /admin/backup/restore` keep the archive in a
+> temporary file on the server. They stop before the volume of that file has less than 5 % free (at
+> most 1 GiB), so a large archive cannot fill the disk of the store. A restore then answers `507`.
+> Use the command line for a larger archive.
+>
+> A restore, over HTTP or from the command line, also looks at the volume of the data directory
+> before it writes the first record. It needs twelve times the size of the unpacked records there,
+> plus the same 5 %. It is that much because Hearth holds the old and the new files at once while it
+> merges them; afterwards that space is free again. If there is less, the restore says how much it
+> needs and changes nothing. In a cluster only the node that takes the request can look at its own
+> volume: check the other nodes yourself.
+>
+> **Password costs.** A realm whose `password_memory_cost` or `password_time_cost` is below today's
+> minimum gets the minimum, and the report says so. Stored passwords keep working. A cost above the
+> limit is refused before anything is written.
+>
 > **Restore verifies the archive first (task 26.42).** Restore now runs the same
 > SHA-256 integrity check as `hearth backup verify` *before* it creates the
 > target data directory, and refuses an archive that fails it. Until this
@@ -587,17 +678,40 @@ hearth backup restore \
 > `POST /admin/backup/restore` verifies too, and has **no** `--skip-verify`
 > equivalent.
 >
-> **A restore is not transactional.** `import_realm_record` writes the realm and
-> its signing key before any user, so a fatal error partway through used to
-> leave the target holding a realm with the archive's signing key and no users,
-> and the archive's realm config could never be re-applied afterwards because
-> the partial realm already occupied the id. Verifying first moves the whole
-> demonstrated class of fatal failures — flipped bytes, tampered checksums,
-> elided members — in front of the *first* write, so an integrity failure now
-> leaves the target untouched. What remains non-atomic is an engine failure
-> mid-import. **Always restore into a fresh, empty data directory**, so that if
-> a restore aborts you can delete the directory and start again rather than
-> reasoning about what was already applied.
+> **A restore is not transactional.** Verifying first puts flipped bytes, tampered checksums
+> and missing members in front of the *first* write, so an integrity failure leaves the target
+> untouched. A crash, a full disk or a refused record can still stop a restore halfway.
+>
+> **A restored realm stays suspended until its restore is complete.** Restore writes the realm as
+> suspended and gives it the status from the archive as its last step, and only when every record
+> was restored or skipped on purpose. Until then nobody can sign in to it: the sign-in pages answer
+> `503`, and `hearth serve` logs a warning for it at start-up. The report names each record that was
+> not restored, and the exit code is `1`. You have four ways on:
+>
+> - Restore **the same archive** again, in any mode. The restore continues and opens the realm when
+>   nothing is missing. In an archive with several realms, a realm that is already complete is left
+>   as it is.
+> - Restore **another archive** with `--mode overwrite` (`mode=overwrite` over HTTP). This first
+>   clears what the stopped restore wrote. Without `overwrite` another archive is refused, because
+>   the realm would be a mix of two backups.
+> - Unsuspend the realm, to open it without the missing records. This does not work for a realm that
+>   was archived meanwhile: restore again, or delete it.
+> - Delete the realm: take it out of `realms:` in `hearth.yaml`, restart, then send
+>   `DELETE /admin/realms/{id}`, as for every realm.
+>
+> While a restore works on a realm, the realm cannot be suspended, unsuspended or deleted: the
+> server answers `409` with `HEARTH_REALM_RESTORE_RUNNING`.
+>
+> Only one restore can work on a realm at a time, over all nodes of a cluster. A second one is
+> refused. When a node stops during a restore, another node can continue after two minutes; the same
+> node can continue at once.
+>
+> This covers realms that the restore creates. A `skip` or `merge` restore into a live realm does
+> not suspend it. In every realm, second factors are written before their users, and a user whose
+> second factor could not be restored is not written at all; the report names that user.
+>
+> **Suspended and archived realms come back as they were.** A realm that was being deleted when the
+> archive was made comes back archived.
 
 ---
 
@@ -933,7 +1047,9 @@ chown -R hearth:hearth /var/lib/hearth/data
 hearth serve -c /etc/hearth/hearth.yaml
 ```
 
-For cluster mode, restore once into one empty data directory and copy that directory to **every** node before the cluster first starts; never restore into a cluster that has already started (its start-up has created every declared realm under a new id), and never run the restore once per node (each run writes its own keys, so the nodes would diverge). The upgrading guide's [rebuild procedure](./upgrading.md#cluster-purged-log-upgrade) gives the steps. There is no safe way to replace one failed node of a running cluster: do not restore into it, and do not start it with an empty data directory under its old ID. The data directory holds `raft.db`, so that node has forgotten its Raft vote, and if it has the lowest ID it starts a cluster of its own ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9). Recover the whole deployment from a backup instead: one node, or a rebuilt cluster.
+For cluster mode, restore once into one empty data directory and copy that directory to **every** node before the cluster first starts; never restore into a cluster that has already started (its start-up has created every declared realm under a new id), and never run the restore once per node (each run writes its own keys, so the nodes would diverge). The upgrading guide's [rebuild procedure](./upgrading.md#cluster-purged-log-upgrade) gives the steps. `hearth backup restore` refuses a data directory that holds `raft.db`, because the restored rows would exist on that node only. The same holds for `hearth migrate` and `hearth rbac orphans purge`; their dry runs stay allowed.
+
+A backup is not the way to replace one failed node of a running cluster. Do not restore into it, and do not start it with an empty data directory under its old ID: the data directory holds `raft.db`, so that node would have forgotten its Raft vote ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9). While a majority of the voters still runs, replace the failed node with one that has a new node ID: see [Replace a dead voter](./clustering.md#replace-a-dead-voter). When the majority is lost, recover the whole deployment from a backup: one node, or a rebuilt cluster.
 
 ### Restore drill
 

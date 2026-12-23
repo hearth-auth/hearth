@@ -10,6 +10,8 @@ use hearth::identity::{CreateRealmRequest, CreateUserRequest, IdentityError};
 
 use common::TestHarness;
 
+const ISSUER: &str = "https://idp.example";
+
 fn oidc_config(realm_id: &hearth::core::RealmId, idp_id: &IdpId, name: &str) -> IdpConfig {
     IdpConfig {
         id: idp_id.clone(),
@@ -17,7 +19,7 @@ fn oidc_config(realm_id: &hearth::core::RealmId, idp_id: &IdpId, name: &str) -> 
         name: name.to_string(),
         kind: IdpKind::Oidc,
         display_name: name.to_string(),
-        issuer: "https://idp.example".to_string(),
+        issuer: ISSUER.to_string(),
         authorization_endpoint: "https://idp.example/auth".to_string(),
         token_endpoint: "https://idp.example/token".to_string(),
         userinfo_endpoint: None,
@@ -31,6 +33,7 @@ fn oidc_config(realm_id: &hearth::core::RealmId, idp_id: &IdpId, name: &str) -> 
         portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
+        allow_new_users: false,
         apple: None,
         created_at: Timestamp::from_micros(0),
         updated_at: Timestamp::from_micros(0),
@@ -174,7 +177,7 @@ async fn link_external_identity_roundtrip() {
         .unwrap();
 
     h.identity()
-        .link_external_identity(&realm, user.id(), &idp, "ext-sub-42")
+        .link_external_identity(&realm, user.id(), &idp, ISSUER, "ext-sub-42")
         .unwrap();
     let found = h
         .identity()
@@ -225,11 +228,11 @@ async fn link_refuses_to_rehome_to_different_user() {
         )
         .unwrap();
     h.identity()
-        .link_external_identity(&realm, alice.id(), &idp, "sub-x")
+        .link_external_identity(&realm, alice.id(), &idp, ISSUER, "sub-x")
         .unwrap();
     let err = h
         .identity()
-        .link_external_identity(&realm, bob.id(), &idp, "sub-x")
+        .link_external_identity(&realm, bob.id(), &idp, ISSUER, "sub-x")
         .unwrap_err();
     assert!(matches!(err, IdentityError::FederationAlreadyLinked));
 }
@@ -256,7 +259,14 @@ async fn unlink_is_idempotent_second_call_errors() {
         )
         .unwrap();
     h.identity()
-        .link_external_identity(&realm, user.id(), &idp, "s")
+        .set_password(
+            &realm,
+            user.id(),
+            &hearth::identity::CleartextPassword::from_string("another-way-to-sign-in".to_string()),
+        )
+        .expect("another way to sign in");
+    h.identity()
+        .link_external_identity(&realm, user.id(), &idp, ISSUER, "s")
         .unwrap();
     h.identity()
         .unlink_external_identity(&realm, user.id(), &idp)
@@ -295,7 +305,7 @@ async fn delete_user_cascades_both_federation_indexes() {
         )
         .unwrap();
     h.identity()
-        .link_external_identity(&realm, user.id(), &idp, "sub-del")
+        .link_external_identity(&realm, user.id(), &idp, ISSUER, "sub-del")
         .unwrap();
     h.identity().delete_user(&realm, user.id()).unwrap();
     assert!(h
@@ -340,10 +350,10 @@ async fn delete_idp_severs_all_links_but_leaves_users_intact() {
         )
         .unwrap();
     h.identity()
-        .link_external_identity(&realm, u1.id(), &idp, "sub-1")
+        .link_external_identity(&realm, u1.id(), &idp, ISSUER, "sub-1")
         .unwrap();
     h.identity()
-        .link_external_identity(&realm, u2.id(), &idp, "sub-2")
+        .link_external_identity(&realm, u2.id(), &idp, ISSUER, "sub-2")
         .unwrap();
     h.identity().delete_idp(&realm, &idp).unwrap();
     assert!(h.identity().get_user(&realm, u1.id()).unwrap().is_some());
@@ -388,6 +398,7 @@ async fn confirm_link_ticket_is_single_use() {
         user_id: user.id().clone(),
         identity: ExternalIdentity {
             idp_id: idp.clone(),
+            issuer: ISSUER.to_string(),
             external_sub: "s".to_string(),
             email: "a@x.c".to_string(),
             email_verified: true,
@@ -396,6 +407,7 @@ async fn confirm_link_ticket_is_single_use() {
             first_name: String::new(),
             last_name: String::new(),
         },
+        return_to: "/ui/account".to_string(),
         expires_at: Timestamp::from_micros(i64::MAX),
     };
     h.identity().put_confirm_link_ticket(&ticket).unwrap();
@@ -498,10 +510,10 @@ async fn two_oidc_providers_same_realm_links_are_isolated() {
         .unwrap();
 
     h.identity()
-        .link_external_identity(&realm, alice.id(), &idp1, "user-99")
+        .link_external_identity(&realm, alice.id(), &idp1, ISSUER, "user-99")
         .unwrap();
     h.identity()
-        .link_external_identity(&realm, bob.id(), &idp2, "user-99")
+        .link_external_identity(&realm, bob.id(), &idp2, ISSUER, "user-99")
         .unwrap();
 
     let found_idp1 = h
@@ -521,6 +533,7 @@ async fn two_oidc_providers_same_realm_links_are_isolated() {
 fn unverified_or_missing_email_identity_is_not_linkable_by_email() {
     let base = ExternalIdentity {
         idp_id: IdpId::generate(),
+        issuer: ISSUER.to_string(),
         external_sub: "sub-1".to_string(),
         email: "alice@example.com".to_string(),
         email_verified: true,
@@ -562,5 +575,147 @@ fn unverified_or_missing_email_identity_is_not_linkable_by_email() {
     assert!(
         !empty_verified.is_linkable_by_email(),
         "empty email string must not be treated as a valid link target"
+    );
+}
+
+#[tokio::test]
+async fn one_account_holds_one_subject_of_a_connector() {
+    let h = TestHarness::in_process().await.expect("harness");
+    let realm = setup_realm(&h);
+    let idp = IdpId::generate();
+    let identity = h.identity();
+    identity
+        .register_idp(&oidc_config(&realm, &idp, "corp"))
+        .unwrap();
+    let request = CreateUserRequest {
+        email: "alice@example.com".to_string(),
+        display_name: "Alice".to_string(),
+        first_name: String::new(),
+        last_name: String::new(),
+        attributes: BTreeMap::new(),
+    };
+    let alice = identity.create_user(&realm, &request).unwrap();
+    let link = |sub: &str| identity.link_external_identity(&realm, alice.id(), &idp, ISSUER, sub);
+    let owner = |sub: &str| {
+        identity
+            .find_user_by_external_identity(&realm, &idp, sub)
+            .unwrap()
+    };
+
+    link("sub-a").unwrap();
+    link("sub-a").expect("the same link again changes nothing");
+    let second = link("sub-b");
+    assert!(
+        matches!(second, Err(IdentityError::FederationAlreadyLinked)),
+        "{second:?}"
+    );
+    assert_eq!(owner("sub-a"), Some(alice.id().clone()));
+    assert_eq!(owner("sub-b"), None);
+
+    identity
+        .set_password(
+            &realm,
+            alice.id(),
+            &hearth::identity::CleartextPassword::from_string("another-way-to-sign-in".to_string()),
+        )
+        .expect("another way to sign in");
+    identity
+        .unlink_external_identity(&realm, alice.id(), &idp)
+        .unwrap();
+    assert_eq!(owner("sub-a"), None);
+    link("sub-b").expect("free again after the unlink");
+}
+
+#[tokio::test]
+async fn a_connector_name_with_another_issuer_starts_without_links() {
+    let h = TestHarness::in_process().await.expect("harness");
+    let realm = setup_realm(&h);
+    let idp = IdpId::generate();
+    let identity = h.identity();
+    let mut config = oidc_config(&realm, &idp, "corp");
+    identity.register_idp(&config).unwrap();
+    let request = CreateUserRequest {
+        email: "alice@example.com".to_string(),
+        display_name: "Alice".to_string(),
+        first_name: String::new(),
+        last_name: String::new(),
+        attributes: BTreeMap::new(),
+    };
+    let alice = identity.create_user(&realm, &request).unwrap();
+    identity
+        .link_external_identity(&realm, alice.id(), &idp, ISSUER, "1042")
+        .unwrap();
+    let owner = || {
+        identity
+            .find_user_by_external_identity(&realm, &idp, "1042")
+            .unwrap()
+    };
+
+    config.display_name = "Renamed".to_string();
+    config.client_id = "rotated".to_string();
+    identity.register_idp(&config).unwrap();
+    assert_eq!(owner(), Some(alice.id().clone()), "same issuer, same links");
+
+    config.issuer = "https://other-issuer.example".to_string();
+    identity.register_idp(&config).unwrap();
+    assert_eq!(
+        owner(),
+        None,
+        "the same number at another issuer is another person"
+    );
+    identity
+        .link_external_identity(&realm, alice.id(), &idp, &config.issuer, "7")
+        .expect("no leftover on the user's side");
+}
+
+#[tokio::test]
+async fn an_answer_of_the_former_issuer_does_not_sign_in_the_same_number_at_the_new_one() {
+    let h = TestHarness::in_process().await.expect("harness");
+    let realm = setup_realm(&h);
+    let idp = IdpId::generate();
+    let identity = h.identity();
+    let config = oidc_config(&realm, &idp, "corp");
+    identity.register_idp(&config).unwrap();
+    let request = CreateUserRequest {
+        email: "bob@example.com".to_string(),
+        display_name: "Bob".to_string(),
+        first_name: String::new(),
+        last_name: String::new(),
+        attributes: BTreeMap::new(),
+    };
+    let bob = identity.create_user(&realm, &request).unwrap();
+    identity
+        .link_external_identity(&realm, bob.id(), &idp, ISSUER, "1042")
+        .unwrap();
+    let service = hearth::identity::federation::FederationService::new(
+        &hearth::identity::IdentityFacade::new(h.identity_arc()),
+        std::sync::Arc::new(hearth::identity::federation::StubFederationTransport::new()),
+        "https://hearth.example/federation/callback".to_string(),
+    );
+    let answered = |issuer: &str| {
+        let answer = ExternalIdentity {
+            idp_id: idp.clone(),
+            issuer: issuer.to_string(),
+            external_sub: "1042".to_string(),
+            email: String::new(),
+            email_verified: false,
+            display_name: String::new(),
+            first_name: String::new(),
+            last_name: String::new(),
+            picture_url: None,
+        };
+        let mode = hearth::identity::federation::LinkMode::Confirm;
+        let now = hearth::core::Timestamp::from_micros(1);
+        service.resolve_identity(&realm, answer, mode, "/ui/account", now)
+    };
+    let current = answered(ISSUER);
+    assert!(
+        matches!(&current, Ok(hearth::identity::federation::FederationOutcome::ExistingUser(user, _)) if user == bob.id()),
+        "{current:?}"
+    );
+    let former = answered("https://former-issuer.example");
+    assert!(
+        matches!(former, Err(IdentityError::FederationInvalidState)),
+        "{former:?}"
     );
 }

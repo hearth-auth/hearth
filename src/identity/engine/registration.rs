@@ -1,5 +1,5 @@
 use crate::audit::{Actor, AuditAction, AuditContext};
-use crate::core::{RealmId, UserId};
+use crate::core::{LockUnpoisoned, RealmId, UserId};
 use crate::identity::credentials;
 use crate::identity::error::IdentityError;
 use crate::identity::magic_link;
@@ -10,6 +10,7 @@ use crate::identity::types::{
 };
 use crate::identity::{keys, validation};
 
+use super::users::NewUser;
 use super::{AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
 
 impl EmbeddedIdentityEngine {
@@ -34,10 +35,7 @@ impl EmbeddedIdentityEngine {
 
         let email_key = Self::registration_email_tracker_key(realm_id, email);
         {
-            let trackers = self
-                .registration_email_rate_trackers
-                .lock()
-                .expect("registration email tracker lock");
+            let trackers = self.registration_email_rate_trackers.lock_unpoisoned();
             if let Some(tracker) = trackers.get(&email_key) {
                 if tracker.failed_count >= Self::REGISTRATION_EMAIL_MAX_REQUESTS
                     && now - tracker.last_failure_micros < Self::REGISTRATION_RATE_WINDOW_MICROS
@@ -49,10 +47,7 @@ impl EmbeddedIdentityEngine {
 
         if let Some(ip) = client_ip {
             let ip_key = crate::core::rate_limit_key_str(ip);
-            let trackers = self
-                .registration_ip_rate_trackers
-                .lock()
-                .expect("registration ip tracker lock");
+            let trackers = self.registration_ip_rate_trackers.lock_unpoisoned();
             if let Some(tracker) = trackers.get(&ip_key) {
                 if tracker.failed_count >= Self::REGISTRATION_IP_MAX_REQUESTS
                     && now - tracker.last_failure_micros < Self::REGISTRATION_RATE_WINDOW_MICROS
@@ -75,10 +70,7 @@ impl EmbeddedIdentityEngine {
 
         let email_key = Self::registration_email_tracker_key(realm_id, email);
         let new_count = {
-            let mut trackers = self
-                .registration_email_rate_trackers
-                .lock()
-                .expect("registration email tracker lock");
+            let mut trackers = self.registration_email_rate_trackers.lock_unpoisoned();
             let tracker = trackers.entry(email_key).or_insert(AttemptTracker {
                 failed_count: 0,
                 last_failure_micros: now,
@@ -104,10 +96,7 @@ impl EmbeddedIdentityEngine {
 
         if let Some(ip) = client_ip {
             let ip_key = crate::core::rate_limit_key_str(ip);
-            let mut trackers = self
-                .registration_ip_rate_trackers
-                .lock()
-                .expect("registration ip tracker lock");
+            let mut trackers = self.registration_ip_rate_trackers.lock_unpoisoned();
             let tracker = trackers.entry(ip_key).or_insert(AttemptTracker {
                 failed_count: 0,
                 last_failure_micros: now,
@@ -210,24 +199,24 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        let user = self.create_user_with_status(
+        let user = self.create_user_record(
             realm_id,
             &profile,
-            UserStatus::PendingVerification,
+            &NewUser {
+                password: Some(&request.password),
+                ..NewUser::with_status(UserStatus::PendingVerification)
+            },
             None,
         )?;
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::CredentialSet,
+            "credential",
+            &user.id().as_uuid().to_string(),
+        )?;
 
-        if let Err(e) = self.set_password(realm_id, user.id(), &request.password) {
-            if let Err(cleanup) = self.delete_user(realm_id, user.id()) {
-                tracing::warn!(
-                    error = %cleanup,
-                    "register_user: could not remove the account after a refused password"
-                );
-            }
-            return Err(e);
-        }
-
-        let verification_token = self.issue_email_verification_token(realm_id, user.id())?;
+        let verification_token = self.store_verification_token(realm_id, &user, None)?;
 
         let new_user_id = user.id().clone();
         self.record_audit(

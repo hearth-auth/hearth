@@ -18,7 +18,9 @@ the guide once the incident is closed.
 | Symptom | Section |
 |---|---|
 | `ERROR storage: ChecksumMismatch` on startup, single SST file affected | [SST corruption recovery](#sst-corruption-recovery) |
-| `ERROR storage: WAL replay: CRC mismatch with trailing data` on startup | [WAL torn-write recovery](#wal-torn-write-recovery) |
+| `WARN storage: WAL replay: CRC mismatch with trailing data` on startup | [WAL torn-write recovery](#wal-torn-write-recovery) |
+| `'…/hearth.keys' is missing or cut short` on startup | [Missing or cut key file](#missing-or-cut-key-file) |
+| `a hearth backup restore that did not finish` on startup | [Backup guide, `hearth backup restore`](./backup.md#hearth-backup-restore) |
 | `the files of data directory '…' are not the ones the store wrote last` | [Missing or replaced store file](#missing-or-replaced-store-file) |
 | `ERROR storage: data directory '…' is already locked by another process` | [Data directory already locked](#data-directory-already-locked) |
 | `ERROR storage: torn Raft snapshot restore detected: marker file '…'` | [Torn Raft snapshot restore](#torn-raft-snapshot-restore) |
@@ -230,9 +232,11 @@ After an unclean shutdown (power loss, OOM kill, `kill -9` during a flush)
 you may see:
 
 ```
-WARN storage: WAL replay: CRC mismatch with trailing data —
-              truncating to last good record (possible concurrent
-              write fault or unclean shutdown)
+WARN storage: WAL replay: CRC mismatch with trailing data but no surviving
+              records — truncating to last good record. After a crash or a
+              power loss this is normal and no acknowledged write is lost.
+              Without one, the disk damaged the end of the log and
+              acknowledged writes can be missing
 ```
 
 This is **handled automatically**: Hearth's WAL reader (see
@@ -257,13 +261,18 @@ first, then restore the latest backup.
 
 ### When operator action is required
 
+- **There was no crash and no power loss before this start.** Then the disk, or
+  a person, changed the end of the log, and acknowledged writes can be missing.
+  Hearth cannot tell the two cases apart. Compare with the last backup, and
+  check the disk.
+
 - **The warning persists across multiple restarts.** This indicates the
   WAL contains a record with a valid CRC followed by a corrupt one — i.e.
   the storage stack is producing torn writes mid-record, not just at the
   tail. Stop using the underlying disk, copy the data directory to known-
   good storage, and restart.
 
-- **You need to know what was lost.** The records discarded by truncation
+- **You need to know what was lost.** After a crash, the records discarded by truncation
   are exactly those whose response to the client had not yet been sent —
   by the at-least-once delivery contract, any client that received `200
   OK` saw its write durable. If you must reconcile, replay the request
@@ -314,11 +323,31 @@ that one does hold records.
 
 ---
 
+## Missing or cut key file
+
+`hearth.keys` holds the key of the store's files, wrapped with
+`HEARTH_MASTER_KEY`. When it is missing or cut short, and the directory holds a
+log or SST files, Hearth refuses to start and changes nothing:
+
+```
+'/var/lib/hearth/data/hearth.keys' is missing or cut short, and
+'/var/lib/hearth/data/hearth.wal' cannot be read without the key in it.
+```
+
+Put `hearth.keys` back from a copy of **this** data directory; the file of
+another node or of another directory does not fit. Without such a copy the
+files cannot be read. Restore a backup into a new directory: an archive does
+not need `hearth.keys`.
+
+---
+
 ## WAL write fence
 
 ### Failure shape
 
-A write fault in the WAL fences it. A fenced node serves reads normally and
+A write fault in the WAL fences it. So does a panic in the server while it
+writes the log, the memtable, an SST or the realm key file, because the data may
+then be half written. A fenced node serves reads normally and
 refuses **every** write, because bytes written after a torn record are discarded
 on replay: acknowledging them would acknowledge data that recovery throws away.
 Writes that were already waiting when the fault happened are refused too. The node
@@ -335,8 +364,9 @@ ERROR storage: WAL write fence engaged — every subsequent write is refused
 ```
 
 `reason` names the fault that engaged it: `group_commit_write_fault`,
-`rotation_write_fault`, `write_rollback_failed`, or
-`record_counter_unreleasable`.
+`rotation_write_fault`, `write_rollback_failed`,
+`record_counter_unreleasable`, `panic_in_log_write`, `panic_in_memtable_write`,
+`panic_in_flush`, or `panic_in_key_file_write`.
 
 ### How to detect it
 
@@ -775,8 +805,9 @@ post-restore validation checklist appropriate for an incident.
    ```
 
    Exit code `0` means every record imported cleanly. Exit `1` means
-   partial success — read the report carefully; some realms/users may be
-   missing. Exit `2` means the archive is unreadable or was refused; try the
+   partial success: the report names each record that was not restored, and
+   the realm stays suspended until you restore the same archive again or
+   unsuspend it. Exit `2` means the archive is unreadable or was refused; try the
    previous backup.
 
    Restore authenticates the archive first: its manifest signature must verify

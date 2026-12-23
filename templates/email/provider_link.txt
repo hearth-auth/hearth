@@ -1,0 +1,13 @@
+Connect a sign-in to {{ product_name }}
+
+Somebody signed in with another provider under this address and wants to use that sign-in for your {{ product_name }} account.
+
+If this was you, open this link in the same browser:
+
+{{ link_url }}
+
+The link works for 10 minutes. If this was not you, ignore this email: nothing is connected.
+{% if support_email.is_some() %}
+Need help? Contact {{ support_email.as_deref().unwrap_or_default() }}
+{% endif %}
+{% if custom_footer_text.is_some() %}{{ custom_footer_text.as_deref().unwrap_or_default() }}{% endif %}

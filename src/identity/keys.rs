@@ -3,6 +3,7 @@ use crate::core::{
     AgentCredentialId, AgentId, ClientId, IdpId, InvitationId, OrganizationId, RealmId,
     ResourceServerId, SessionId, UserId, WebhookId,
 };
+pub(crate) use crate::storage::prefix_scan_end as prefix_end;
 
 const USER_ID_PREFIX: &str = "usr:id:";
 
@@ -67,6 +68,9 @@ const EMAIL_CHANGE_TOKEN_PREFIX: &str = "email:change:";
 const PASSWORD_RESET_PREFIX: &str = "rst:token:";
 
 const PASSWORD_RESET_WATERMARK_PREFIX: &str = "rst:wm:";
+const LEFT_WAITING_PREFIX: &str = "usr:lw:";
+const LINK_MARK_PREFIX: &str = "usr:link_mark:";
+const SIGN_IN_REMOVAL_PREFIX: &str = "usr:sign_in_removal:";
 
 const ORG_ID_PREFIX: &str = "org:id:";
 
@@ -290,14 +294,6 @@ pub(crate) fn session_id_of_created_key(
         id
     };
     Some(SessionId::new(uuid::Uuid::from_bytes(id)))
-}
-
-pub(crate) fn prefix_end(prefix: &[u8]) -> Vec<u8> {
-    let mut end = prefix.to_vec();
-    if let Some(last) = end.last_mut() {
-        *last = last.saturating_add(1);
-    }
-    end
 }
 
 pub(crate) fn oauth_client_scan_prefix() -> Vec<u8> {
@@ -572,6 +568,18 @@ pub(crate) fn encode_password_reset_watermark(user_id: &UserId) -> Vec<u8> {
         user_id.as_uuid().as_hyphenated()
     )
     .into_bytes()
+}
+
+pub(crate) fn encode_left_waiting(user_id: &UserId) -> Vec<u8> {
+    format!("{LEFT_WAITING_PREFIX}{}", user_id.as_uuid().as_hyphenated()).into_bytes()
+}
+
+pub(crate) fn encode_link_mark(user_id: &UserId) -> Vec<u8> {
+    format!("{LINK_MARK_PREFIX}{}", user_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn encode_sign_in_removal(user_id: &UserId) -> Vec<u8> {
+    format!("{SIGN_IN_REMOVAL_PREFIX}{}", user_id.as_uuid()).into_bytes()
 }
 
 pub(crate) fn encode_revoked_jti(jti: &str) -> Vec<u8> {

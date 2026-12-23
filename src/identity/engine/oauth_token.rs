@@ -91,8 +91,10 @@ impl EmbeddedIdentityEngine {
             realm_id,
             &stored_code.user_id,
             stored_code.mfa_proof,
+            stored_code.auth_time,
             stored_code.access_generation,
             stored_code.authorizing_session_id.as_ref(),
+            stored_code.browser_address.clone(),
         )?;
         if let Some(authorizing) = stored_code.authorizing_session_id.as_ref() {
             self.link_token_session(realm_id, session.id(), authorizing)?;
@@ -253,7 +255,7 @@ impl EmbeddedIdentityEngine {
         code_key: &[u8],
     ) -> Result<(StoredAuthorizationCode, Precondition), IdentityError> {
         let lock = self.code_exchange_lock(code_hash);
-        let _guard = lock.lock().expect("code_exchange_lock poisoned");
+        let _guard = lock.hold();
 
         let code_bytes = self
             .storage

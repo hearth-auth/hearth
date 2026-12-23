@@ -1360,7 +1360,7 @@ type ClientInterface interface {
 
 	// AdminClusterBootstrap Bootstrap the Raft cluster
 	//
-	// Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409.
+	// Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409. So does a node that holds data while a peer is not confirmed to hold the same data.
 	//
 	// Corresponds with POST /admin/cluster/bootstrap (the `AdminClusterBootstrap` operationId).
 	AdminClusterBootstrap(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2112,7 +2112,7 @@ func (c *Client) AdminBootstrap(ctx context.Context, reqEditors ...RequestEditor
 
 // AdminClusterBootstrap Bootstrap the Raft cluster
 //
-// Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409.
+// Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409. So does a node that holds data while a peer is not confirmed to hold the same data.
 //
 // Corresponds with POST /admin/cluster/bootstrap (the `AdminClusterBootstrap` operationId).
 func (c *Client) AdminClusterBootstrap(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -6973,7 +6973,7 @@ type ClientWithResponsesInterface interface {
 
 	// AdminClusterBootstrapWithResponse Bootstrap the Raft cluster
 	//
-	// Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409.
+	// Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409. So does a node that holds data while a peer is not confirmed to hold the same data.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -11076,7 +11076,7 @@ func (c *ClientWithResponses) AdminBootstrapWithResponse(ctx context.Context, re
 
 // AdminClusterBootstrapWithResponse Bootstrap the Raft cluster
 //
-// Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409.
+// Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409. So does a node that holds data while a peer is not confirmed to hold the same data.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -13755,6 +13755,9 @@ func ParseAdminUpdateRoleResponse(rsp *http.Response) (*AdminUpdateRoleResponse,
 		response.JSON200 = &dest
 
 	case rsp.StatusCode == 400:
+		break // No content-type
+
+	case rsp.StatusCode == 403:
 		break // No content-type
 
 	case rsp.StatusCode == 404:

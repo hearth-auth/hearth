@@ -79,6 +79,13 @@ fn format_ts_relative_just_now_under_60s() {
 }
 
 #[test]
+fn format_ts_relative_shows_the_date_of_the_earliest_time() {
+    let ts = crate::core::Timestamp::from_micros(i64::MIN);
+    let now = crate::core::Timestamp::from_micros(1_000_000);
+    assert_eq!(format_ts_relative(ts, now), "Dec 21");
+}
+
+#[test]
 fn format_ts_relative_just_now_boundary_exactly_59s() {
     let now = crate::core::Timestamp::from_micros(1_700_000_000_000_000);
     let ts = crate::core::Timestamp::from_micros(1_700_000_000_000_000 - 59_000_000);

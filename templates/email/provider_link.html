@@ -1,0 +1,11 @@
+{% extends "email/base.html" %}
+{% block title %}Connect a sign-in to {{ product_name }}{% endblock %}
+{% block content %}
+<p>Somebody signed in with another provider under this address and wants to use that sign-in for your {{ product_name }} account.</p>
+<p>If this was you, open the link below in the same browser:</p>
+<div class="btn-wrapper">
+  <a href="{{ link_url }}" class="btn">Continue</a>
+</div>
+<p class="url-fallback">If the button doesn't work, copy and paste this URL into your browser:<br>{{ link_url }}</p>
+<p>The link works for 10 minutes. If this was not you, ignore this email: nothing is connected.</p>
+{% endblock %}

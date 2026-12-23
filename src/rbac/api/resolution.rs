@@ -1,5 +1,8 @@
 use crate::core::{OrganizationId, RealmId, UserId};
-use crate::rbac::{GroupId, Permission, RbacError, ResolvedPermissions, RoleId, ScopeRequest};
+use crate::rbac::{
+    AccessRemoval, GroupId, Permission, PermissionSource, RbacError, ResolvedPermissions, RoleId,
+    ScopeRequest,
+};
 
 pub trait ResolutionEngine: Send + Sync {
     fn resolve_permissions(
@@ -10,11 +13,26 @@ pub trait ResolutionEngine: Send + Sync {
         requested_scope: Option<&str>,
     ) -> Result<ResolvedPermissions, RbacError>;
 
-    fn realm_wide_permissions(
+    fn resolve_uncapped(
         &self,
-        realm_id: &RealmId,
         user_id: &UserId,
-    ) -> Result<Vec<Permission>, RbacError>;
+        realm_id: &RealmId,
+        org_id: Option<&OrganizationId>,
+    ) -> Result<ResolvedPermissions, RbacError>;
+
+    fn resolve_without(
+        &self,
+        user_id: &UserId,
+        realm_id: &RealmId,
+        removal: &AccessRemoval,
+    ) -> Result<ResolvedPermissions, RbacError>;
+
+    fn permission_sources(
+        &self,
+        user_id: &UserId,
+        realm_id: &RealmId,
+        permission: &Permission,
+    ) -> Result<Vec<PermissionSource>, RbacError>;
 
     fn resolve_with_scopes(
         &self,

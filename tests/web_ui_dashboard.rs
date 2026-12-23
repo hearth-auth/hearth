@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
+use hearth::config::reconcile::OrphanRecord;
+use hearth::config::{EnvVarWarning, EnvVarWarningKind};
 use hearth::core::Clock;
 use hearth::core::SystemClock;
 use hearth::core::{RealmId, SessionId};
@@ -151,7 +153,17 @@ fn build_rig() -> TestRig {
         None,
         Arc::clone(&clock),
     )
-    .with_dev_mode(true);
+    .with_dev_mode(true)
+    .with_config_warnings(vec![EnvVarWarning {
+        var_name: "UNSET_SMTP_PASSWORD".to_string(),
+        kind: EnvVarWarningKind::Missing,
+    }])
+    .with_orphaned_realms(vec![OrphanRecord {
+        realm_slug: "dropped-realm".to_string(),
+        detected_at: "2026-01-01".to_string(),
+        user_count: 7,
+        org_count: 0,
+    }]);
     let app = web::router(state);
 
     TestRig {
@@ -166,17 +178,128 @@ fn build_rig() -> TestRig {
 }
 
 fn auth_cookie(rig: &TestRig, csrf: &str) -> String {
+    cookie_for(&rig.realm_id, &rig.session_id, csrf)
+}
+
+fn console_cookie(rig: &TestRig, csrf: &str) -> String {
+    let system = RealmId::new(uuid::Uuid::nil());
+    rig.authz.seed_realm(&system).expect("seed system");
+    let admin = rig
+        .identity
+        .create_admin_user(&CreateUserRequest {
+            email: "root@system.test".to_string(),
+            display_name: "Root".to_string(),
+            first_name: String::new(),
+            last_name: String::new(),
+            attributes: BTreeMap::new(),
+        })
+        .expect("create admin");
+    rig.identity
+        .update_user(
+            &system,
+            admin.id(),
+            &UpdateUserRequest {
+                status: Some(UserStatus::Active),
+                ..Default::default()
+            },
+        )
+        .expect("activate admin");
+    let role = rig
+        .authz
+        .get_role_by_name(&system, "realm.admin")
+        .expect("lookup")
+        .expect("seed role");
+    rig.authz
+        .assign_role(
+            &system,
+            &hearth::rbac::AssignRoleRequest {
+                subject: hearth::rbac::Subject::User(admin.id().clone()),
+                role_id: role.id,
+                scope: hearth::rbac::Scope::Realm,
+                assigned_by: None,
+            },
+        )
+        .expect("assign");
+    let session = rig
+        .identity
+        .create_session(
+            &system,
+            admin.id(),
+            &hearth::identity::SessionContext::default(),
+        )
+        .expect("admin session");
+    cookie_for(&system, session.id(), csrf)
+}
+
+async fn page(rig: &TestRig, uri: &str, cookie: String) -> (StatusCode, String) {
+    let request = Request::builder()
+        .uri(uri)
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .expect("build request");
+    let answer = rig.app.clone().oneshot(request).await.expect("oneshot");
+    let status = answer.status();
+    let body = to_bytes(answer.into_body(), 1024 * 1024)
+        .await
+        .expect("body");
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+const OPERATOR_ONLY: [&str; 4] = [
+    "href=\"/ui/admin/",
+    "across all realms",
+    "UNSET_SMTP_PASSWORD",
+    "dropped-realm",
+];
+
+#[tokio::test]
+async fn an_operator_sees_the_totals_the_warnings_and_the_dropped_realms() {
+    let rig = build_rig();
+    let (status, body) = page(&rig, "/ui", console_cookie(&rig, "csrf")).await;
+    assert_eq!(status, StatusCode::OK);
+    for shown in OPERATOR_ONLY {
+        assert!(body.contains(shown), "the dashboard lacks {shown}");
+    }
+}
+
+#[tokio::test]
+async fn an_admin_of_an_ordinary_realm_sees_nothing_of_the_console_or_other_realms() {
+    let rig = build_rig();
+    for uri in [
+        "/ui",
+        "/ui/account",
+        "/ui/account/sessions",
+        "/ui/device",
+        "/ui/admin/missing",
+    ] {
+        let (status, body) = page(&rig, uri, auth_cookie(&rig, "csrf")).await;
+        let expected = if uri == "/ui/admin/missing" {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::OK
+        };
+        assert_eq!(status, expected, "{uri}");
+        assert!(body.contains("alice@acme.test"), "{uri}: signed in");
+        for hidden in OPERATOR_ONLY {
+            assert!(!body.contains(hidden), "{uri} shows {hidden}");
+        }
+    }
+    let (status, _) = page(&rig, "/ui/admin/realms", auth_cookie(&rig, "csrf")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+fn cookie_for(realm: &RealmId, session: &SessionId, csrf: &str) -> String {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
     let mut mac = <Hmac<Sha256>>::new_from_slice(&COOKIE_SECRET_BYTES).expect("hmac key");
-    mac.update(rig.session_id.as_uuid().as_bytes());
+    mac.update(session.as_uuid().as_bytes());
     mac.update(b"|");
-    mac.update(rig.realm_id.as_uuid().as_bytes());
+    mac.update(realm.as_uuid().as_bytes());
     let tag = data_encoding::BASE64URL_NOPAD.encode(&mac.finalize().into_bytes());
     format!(
         "hearth_ui_session={}.{}.{}; hearth_ui_csrf={}",
-        rig.session_id.as_uuid(),
-        rig.realm_id.as_uuid(),
+        session.as_uuid(),
+        realm.as_uuid(),
         tag,
         csrf,
     )
@@ -214,7 +337,7 @@ async fn dashboard_redirects_to_login_when_unauthenticated() {
 #[tokio::test]
 async fn dashboard_renders_signed_in_page() {
     let rig = build_rig();
-    let cookie = auth_cookie(&rig, "csrf-abc");
+    let cookie = console_cookie(&rig, "csrf-abc");
 
     let response = rig
         .app
@@ -237,7 +360,7 @@ async fn dashboard_renders_signed_in_page() {
     let body = std::str::from_utf8(&body_bytes).expect("utf-8");
     assert!(body.contains("Welcome"), "dashboard should have welcome");
     assert!(
-        body.contains("alice@acme.test"),
+        body.contains("root@system.test"),
         "dashboard should show signed-in email"
     );
     assert!(
@@ -290,7 +413,7 @@ async fn dashboard_counts_aggregate_across_realms() {
         )
         .expect("create org in OtherCorp");
 
-    let cookie = auth_cookie(&rig, "csrf-counts");
+    let cookie = console_cookie(&rig, "csrf-counts");
     let response = rig
         .app
         .clone()
@@ -594,7 +717,7 @@ async fn fallback_404_unauthenticated_shows_no_chrome() {
 #[tokio::test]
 async fn fallback_404_authenticated_shows_admin_chrome() {
     let rig = build_rig();
-    let cookie = auth_cookie(&rig, "csrf-404");
+    let cookie = console_cookie(&rig, "csrf-404");
 
     let response = rig
         .app
@@ -628,7 +751,7 @@ async fn fallback_404_authenticated_shows_admin_chrome() {
         "authenticated 404 must render admin nav sidebar"
     );
     assert!(
-        body.contains("alice@acme.test"),
+        body.contains("root@system.test"),
         "authenticated 404 must show signed-in user email in sidebar"
     );
 }

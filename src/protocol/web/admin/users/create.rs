@@ -279,7 +279,7 @@ pub async fn admin_user_create_submit(
     let is_system = crate::identity::keys::is_system_realm(target.id());
     let password = CleartextPassword::new(form.password.as_bytes().to_vec());
     let user = match state
-        .identity
+        .identity_as(&session)
         .create_user_with_password(target.id(), &req, password)
         .await
     {
@@ -288,12 +288,23 @@ pub async fn admin_user_create_submit(
     };
 
     if is_system {
-        if let Err(e) = set_user_admin(&state, target.id(), user.id(), true) {
-            tracing::warn!(error = %e, "failed to assign realm.admin to new admin user");
+        match set_user_admin(&state, target.id(), user.id(), true) {
+            Ok(()) => super::audit_role_event(
+                &state,
+                &session,
+                target.id(),
+                user.id(),
+                true,
+                "hearth",
+                "admin",
+                "admin",
+            ),
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to assign realm.admin to new admin user");
+            }
         }
     }
 
-    audit_user_event(&state, &session, &target.0, user.id(), "create");
     Redirect::to(&format!(
         "/ui/admin/realms/{}/users/{}",
         target.0.name(),

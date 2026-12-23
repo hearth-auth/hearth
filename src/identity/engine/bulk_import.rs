@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::audit::{AuditAction, CreateAuditEvent};
+use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata, CreateAuditEvent};
 use crate::core::{ClientId, RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, StoredCredential};
 use crate::identity::error::IdentityError;
@@ -10,7 +10,7 @@ use crate::identity::{keys, validation};
 use crate::storage::write_pipeline::WRITE_PIPELINE_DEPTH;
 use crate::storage::{Precondition, StorageError};
 
-use super::{classify_phc_algorithm, EmbeddedIdentityEngine};
+use super::{audit_metadata, classify_phc_algorithm, EmbeddedIdentityEngine};
 
 pub(super) const IMPORT_PIPELINE_DEPTH: usize = 64;
 
@@ -29,6 +29,14 @@ impl ImportSlot {
     }
 }
 
+fn imported_password(request: &ImportUserRequest) -> Option<AuditMetadata> {
+    request.credential.as_ref().map(|_| {
+        AuditMetadata::of(&audit_metadata::ImportedPassword {
+            password: "imported",
+        })
+    })
+}
+
 impl EmbeddedIdentityEngine {
     pub(super) fn import_user_record(
         &self,
@@ -42,9 +50,13 @@ impl EmbeddedIdentityEngine {
             }
         };
 
+        let details = imported_password(request).map(|metadata| AuditContext {
+            actor: Actor::System,
+            metadata: Some(metadata),
+        });
         self.record_audit(
             realm_id,
-            None,
+            details.as_ref(),
             AuditAction::UserCreated,
             "user",
             &user.id().as_uuid().to_string(),
@@ -134,12 +146,13 @@ impl EmbeddedIdentityEngine {
                     reason: "unrecognized password hash format".to_string(),
                 }
             })?;
-            let created_at = raw.created_at_micros.unwrap_or_else(|| now.as_micros());
+            let now = now.as_micros();
+            let created_at = raw.created_at_micros.map_or(now, |at| at.min(now));
             let stored = StoredCredential {
                 algorithm,
                 hash: raw.phc_string.clone(),
                 created_at,
-                pepper_version: None,
+                pepper_version: raw.pepper_version,
             };
             let cred_bytes = Self::serialize_credential(&stored)?;
             let cred_key = keys::encode_credential_key(&user_id);
@@ -193,7 +206,7 @@ impl EmbeddedIdentityEngine {
                 action: AuditAction::UserCreated,
                 resource_type: "user".to_string(),
                 resource_id: user.id().as_uuid().to_string(),
-                metadata: None,
+                metadata: imported_password(request),
             };
             let storage = Arc::clone(&self.storage);
             let realm = realm_id.clone();

@@ -335,15 +335,10 @@ async fn an_unproved_session_is_refused_for_a_passkey_holder() {
 
     assert!(
         h.identity()
-            .has_second_factor(&realm, user.id())
-            .expect("has_second_factor"),
+            .second_factors(&realm, user.id())
+            .expect("second_factors")
+            .passkey(),
         "a registered passkey must count as a second factor"
-    );
-    assert!(
-        h.identity()
-            .has_passkey_factor(&realm, user.id())
-            .expect("has_passkey_factor"),
-        "has_passkey_factor must report the registered passkey"
     );
     let err = h
         .identity()

@@ -107,7 +107,7 @@ pub(super) async fn admin_import_users(
             .into_response();
     }
 
-    let identity = state.identity.clone();
+    let identity = auth.identity(&state);
     let realm_id = auth.realm_id.clone();
     let users = body.users;
     match super::run_user_create_admitted(
@@ -146,6 +146,7 @@ async fn import_users_blocking(
                 Ok(()) => Some(crate::identity::RawCredential {
                     phc_string: hash.to_string(),
                     created_at_micros: None,
+                    pepper_version: None,
                 }),
                 Err(e) => {
                     entry_errors.push(Some(format!("password_hash: {e}")));

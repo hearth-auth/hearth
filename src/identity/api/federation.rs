@@ -24,6 +24,9 @@ pub trait FederationEngine: Send + Sync {
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError>;
 
+    fn is_administrator(&self, realm_id: &RealmId, user_id: &UserId)
+        -> Result<bool, IdentityError>;
+
     fn put_federation_state(&self, bag: &federation::StateBag) -> Result<(), IdentityError>;
 
     fn take_federation_state(
@@ -54,6 +57,7 @@ pub trait FederationEngine: Send + Sync {
         realm_id: &RealmId,
         user_id: &UserId,
         idp_id: &crate::core::IdpId,
+        issuer: &str,
         external_sub: &str,
     ) -> Result<(), IdentityError>;
 

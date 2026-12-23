@@ -100,6 +100,7 @@ fn build_rig() -> Rig {
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            allow_new_users: false,
             apple: None,
             created_at: hearth::core::Timestamp::from_micros(0),
             updated_at: hearth::core::Timestamp::from_micros(0),
@@ -166,7 +167,7 @@ fn a48_callback_without_any_cookie_is_rejected() {
         .to_str()
         .unwrap();
     assert_eq!(
-        location, "/ui/login?error=federation_failed",
+        location, "/ui/realms/demo/login?error=federation_failed",
         "missing cookie must redirect to federation_failed"
     );
 }
@@ -186,7 +187,7 @@ fn a48_callback_with_cookie_for_different_state_is_rejected() {
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let location = resp.headers().get("location").unwrap().to_str().unwrap();
     assert_eq!(
-        location, "/ui/login?error=federation_failed",
+        location, "/ui/realms/demo/login?error=federation_failed",
         "cross-state cookie must be rejected"
     );
 }
@@ -206,7 +207,7 @@ fn a48_callback_with_forged_cookie_mac_is_rejected() {
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let location = resp.headers().get("location").unwrap().to_str().unwrap();
     assert_eq!(
-        location, "/ui/login?error=federation_failed",
+        location, "/ui/realms/demo/login?error=federation_failed",
         "forged MAC must be rejected"
     );
 }
@@ -228,7 +229,7 @@ fn a48_callback_with_cookie_signed_by_wrong_secret_is_rejected() {
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let location = resp.headers().get("location").unwrap().to_str().unwrap();
     assert_eq!(
-        location, "/ui/login?error=federation_failed",
+        location, "/ui/realms/demo/login?error=federation_failed",
         "cookie signed with wrong secret must be rejected"
     );
 }

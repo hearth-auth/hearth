@@ -108,6 +108,8 @@ pub struct IdpConfig {
     #[serde(default)]
     pub trust_asserted_email: bool,
     #[serde(default)]
+    pub allow_new_users: bool,
+    #[serde(default)]
     pub apple: Option<AppleConfig>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -119,9 +121,18 @@ impl IdpConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FederatedAddress {
+    Verified,
+    Unverified,
+    Placeholder,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExternalIdentity {
     pub idp_id: IdpId,
+    #[serde(default)]
+    pub issuer: String,
     pub external_sub: String,
     pub email: String,
     pub email_verified: bool,
@@ -152,12 +163,43 @@ pub struct ConfirmLinkTicket {
     pub realm_id: RealmId,
     pub user_id: UserId,
     pub identity: ExternalIdentity,
+    pub return_to: String,
     pub expires_at: Timestamp,
+}
+
+const CONFIRM_LINK_TTL_MICROS: i64 = 10 * 60 * 1_000_000;
+
+impl ConfirmLinkTicket {
+    pub fn issue(
+        realm_id: RealmId,
+        user_id: UserId,
+        identity: ExternalIdentity,
+        return_to: String,
+        now: Timestamp,
+    ) -> Self {
+        Self {
+            ticket: crate::core::random_secret_hex(),
+            realm_id,
+            user_id,
+            identity,
+            return_to,
+            expires_at: Timestamp::from_micros(now.as_micros() + CONFIRM_LINK_TTL_MICROS),
+        }
+    }
+
+    pub fn issued_at(&self) -> Timestamp {
+        Timestamp::from_micros(self.expires_at.as_micros() - CONFIRM_LINK_TTL_MICROS)
+    }
 }
 
 impl ExternalIdentity {
     pub fn is_linkable_by_email(&self) -> bool {
         self.email_verified && !self.email.is_empty()
+    }
+
+    #[must_use]
+    pub fn vouches_for(&self, email: &str) -> bool {
+        self.is_linkable_by_email() && self.email.eq_ignore_ascii_case(email)
     }
 }
 
@@ -169,6 +211,7 @@ mod tests {
     fn sample_identity(verified: bool, email: &str) -> ExternalIdentity {
         ExternalIdentity {
             idp_id: IdpId::generate(),
+            issuer: "https://idp.example".to_string(),
             external_sub: "sub-123".to_string(),
             email: email.to_string(),
             email_verified: verified,
@@ -287,6 +330,7 @@ mod tests {
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            allow_new_users: false,
             apple: None,
             created_at: Timestamp::from_micros(1),
             updated_at: Timestamp::from_micros(2),
@@ -345,6 +389,7 @@ mod tests {
             realm_id: RealmId::new(Uuid::nil()),
             user_id: UserId::new(Uuid::nil()),
             identity: sample_identity(true, "alice@example.com"),
+            return_to: "/ui/account".to_string(),
             expires_at: Timestamp::from_micros(1),
         };
         let j = serde_json::to_string(&t).expect("ser");

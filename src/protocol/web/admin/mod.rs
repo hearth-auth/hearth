@@ -44,10 +44,12 @@ pub mod identity_providers;
 pub mod migrations;
 pub mod onboarding;
 pub mod orgs;
+mod own_admin;
 pub mod pagination;
 pub mod query;
 pub mod rbac;
 mod rbac_scope;
+pub mod realm_claims;
 pub mod realms;
 mod user_access;
 mod user_admin;
@@ -57,7 +59,7 @@ pub mod webhooks;
 pub use abuse::*;
 pub use api_tokens::*;
 pub use approvals::*;
-use audit_events::{audit_role_event, audit_user_event};
+use audit_events::{audit_role_event, record_change, remove_held_role, RoleNotRemoved};
 pub use clients::*;
 pub use cursor::PaginationParams;
 use formatting::{format_kib_human, format_micros_human, format_ts, format_ts_relative};
@@ -67,12 +69,14 @@ pub use identity_providers::*;
 pub use migrations::*;
 pub use onboarding::*;
 pub use orgs::*;
+use own_admin::{own_admin_refusal, refuse_own_admin_loss};
 pub use pagination::{
     AdminPageParams, PaginationView, PrevNextPager, DEFAULT_PER_PAGE, PAGE_SIZES,
 };
 pub use query::DedupQuery;
 pub use rbac::*;
 use rbac_scope::parse_rbac_scope;
+pub use realm_claims::*;
 pub use realms::*;
 use user_access::{
     build_available_orgs, build_permission_grant_rows, build_role_assignment_rows,
@@ -81,6 +85,6 @@ use user_access::{
 pub use user_access::{
     AvailableOrg, AvailableRole, RoleInheritedGroup, UserPermissionGrantRow, UserRoleAssignmentRow,
 };
-use user_admin::{check_user_admin, set_user_admin};
+use user_admin::{check_admin_ends_with_the_role, check_user_admin, set_user_admin};
 pub use users::*;
 pub use webhooks::*;

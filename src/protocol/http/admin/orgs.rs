@@ -20,7 +20,7 @@ use crate::identity::{
     CreateOrganizationRequest, OrgMfaSetting, Organization, OrganizationConfig, OrganizationStatus,
     UpdateOrganizationRequest,
 };
-use crate::protocol::role_ceiling::Grant;
+use crate::protocol::role_ceiling::{Grant, Recipient};
 
 #[derive(Debug, Serialize)]
 struct OrganizationDto {
@@ -354,6 +354,17 @@ pub(super) async fn admin_list_additional_roles(
     }
 }
 
+fn not_a_member() -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(serde_json::json!({
+            "error": "not_a_member",
+            "error_description": "the user is not a member of the organization"
+        })),
+    )
+        .into_response()
+}
+
 pub(super) async fn admin_add_additional_role(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -379,7 +390,15 @@ pub(super) async fn admin_add_additional_role(
         }
         Err(e) => return rbac_error_to_response(&e).into_response(),
     };
-    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [Grant::Role(&role.id)]) {
+    if let Err(refusal) = auth
+        .may_grant(
+            &state,
+            &auth.realm_id,
+            [Grant::Role(&role.id)],
+            Recipient::User(&user_id),
+        )
+        .await
+    {
         return refusal;
     }
     match state
@@ -388,16 +407,7 @@ pub(super) async fn admin_add_additional_role(
         .await
     {
         Ok(Some(_)) => {}
-        Ok(None) => {
-            return (
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({
-                    "error": "not_a_member",
-                    "error_description": "the user is not a member of the organization"
-                })),
-            )
-                .into_response()
-        }
+        Ok(None) => return not_a_member(),
         Err(e) => return identity_error_to_response(&e).into_response(),
     }
     if let Err(e) = crate::protocol::admin_auth::refuse_admin_role_in_one_organization(
@@ -407,14 +417,12 @@ pub(super) async fn admin_add_additional_role(
     ) {
         return rbac_error_to_response(&e).into_response();
     }
-    match state.rbac.add_additional_role(
-        &auth.realm_id,
-        &org_id,
-        &user_id,
-        &body.role_name,
-        Some(&auth.user_id),
-    ) {
-        Ok(()) => {
+    match state
+        .identity
+        .grant_organization_role(&auth.realm_id, &org_id, &user_id, &body.role_name)
+        .await
+    {
+        Ok(true) => {
             audit_role_change(
                 &state,
                 &auth,
@@ -425,7 +433,9 @@ pub(super) async fn admin_add_additional_role(
             );
             StatusCode::NO_CONTENT.into_response()
         }
-        Err(e) => rbac_error_to_response(&e).into_response(),
+        Ok(false) => rbac_error_to_response(&crate::rbac::RbacError::RoleNotFound).into_response(),
+        Err(crate::identity::IdentityError::NotAMember) => not_a_member(),
+        Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
 

@@ -2,13 +2,15 @@ use std::sync::Arc;
 
 use askama::Template;
 use axum::extract::{Form, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
+use crate::audit::Actor;
 use crate::core::{RealmId, UserId};
 use crate::identity::ra_token;
 use crate::identity::RequiredAction;
+use crate::protocol::audit_log::signing_in;
 use crate::protocol::client_info::PeerAddr;
 
 use super::super::handlers_common;
@@ -18,8 +20,8 @@ use super::super::WebState;
 use super::email_otp;
 use super::{
     advance_flow, client_context, email_otp_hmac_key_bytes, ra_claims_user_id, ra_form_ok,
-    ra_form_refused, ra_form_token, read_ra_cookie, skip_satisfied_action, validated_ra_session_at,
-    RaFormToken,
+    ra_form_refused, ra_form_token, read_ra_cookie, skip_satisfied_action, unless_pending,
+    validated_ra_session_at, RaFormToken,
 };
 
 #[derive(Template)]
@@ -92,10 +94,20 @@ pub async fn enroll_email_otp_page(
         return handlers_common::server_error();
     };
     let user_id = UserId::new(user_uuid);
+    if let Some(next) = unless_pending(&claims, RequiredAction::EnrollEmailOtp) {
+        return next;
+    }
     let Ok(Some(user)) = state.identity.get_user(&realm, &user_id) else {
         return handlers_common::server_error();
     };
-    if user.email_otp_enabled() {
+    let offered = match state.identity.second_factors(&realm, &user_id).await {
+        Ok(factors) => factors.email_otp_offered(),
+        Err(e) => {
+            tracing::warn!(error = %e, "enroll_email_otp_page: factor lookup failed");
+            return handlers_common::server_error();
+        }
+    };
+    if user.email_otp_enabled() || !offered {
         let secure = state.is_secure_request(&headers);
         return skip_satisfied_action(
             &state,
@@ -103,7 +115,11 @@ pub async fn enroll_email_otp_page(
             &user_id,
             claims,
             RequiredAction::EnrollEmailOtp,
-            "email_otp_already_enabled",
+            if offered {
+                "email_otp_already_enabled"
+            } else {
+                "method_not_offered"
+            },
             &client_context(&state, &headers, peer_addr),
             secure,
             now,
@@ -139,6 +155,9 @@ pub async fn enroll_email_otp_send(
         return handlers_common::server_error();
     };
     let user_id = UserId::new(user_uuid);
+    if let Some(next) = unless_pending(&claims, RequiredAction::EnrollEmailOtp) {
+        return next;
+    }
 
     let email = match state.identity.get_user(&realm, &user_id) {
         Ok(Some(u)) => u.email().to_string(),
@@ -199,6 +218,9 @@ pub async fn enroll_email_otp_verify_submit(
         Ok(user_id) => user_id,
         Err(response) => return response,
     };
+    if let Some(next) = unless_pending(&claims, RequiredAction::EnrollEmailOtp) {
+        return next;
+    }
     let secure = state.is_secure_request(&headers);
 
     let email = match state.identity.get_user(&realm, &user_id) {
@@ -216,25 +238,52 @@ pub async fn enroll_email_otp_verify_submit(
         );
     }
 
+    if state
+        .identity
+        .claim_second_factor_guess(&realm, &user_id)
+        .await
+        .is_err()
+    {
+        let mut page = render_enroll_email_otp_verify(
+            &state,
+            &headers,
+            &email,
+            Some(&form.nonce),
+            Some("Too many failed attempts. Please wait a few minutes and try again."),
+        );
+        *page.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+        return page;
+    }
+
     let hmac_key = email_otp_hmac_key_bytes(&state);
     let now_ts = u64::try_from(state.clock.now().as_secs()).unwrap_or_default();
 
-    match state
+    let verified = state
         .identity
         .verify_email_otp(&realm, &form.nonce, &email, &form.code, &hmac_key, now_ts)
-        .await
-    {
-        Ok(()) => {}
-        Err(_) => {
-            return render_enroll_email_otp_verify(
-                &state,
-                &headers,
-                &email,
-                Some(&form.nonce),
-                Some("That code is incorrect or has expired. Try again or request a new code."),
-            );
-        }
+        .await;
+    if verified.is_err() {
+        let client = client_context(&state, &headers, peer_addr);
+        state
+            .identity
+            .acting_as(signing_in(
+                Actor::User(user_id.clone()),
+                client.ip_address.as_deref(),
+            ))
+            .record_second_factor_failure(&realm, &user_id)
+            .await;
+        return render_enroll_email_otp_verify(
+            &state,
+            &headers,
+            &email,
+            Some(&form.nonce),
+            Some("That code is incorrect or has expired. Try again or request a new code."),
+        );
     }
+    state
+        .identity
+        .clear_second_factor_failures(&realm, &user_id)
+        .await;
 
     if let Err(response) = email_otp::record_email_otp_enrolled(&state, &realm, &user_id).await {
         return response;

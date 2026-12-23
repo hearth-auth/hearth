@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::core::SessionId;
 use crate::identity::credentials::{self, CredentialConfig};
 use crate::identity::error::IdentityError;
 
@@ -72,6 +73,12 @@ impl TotpSecret {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct TotpReplacement {
+    pub secret_base32: String,
+    pub recovery_codes: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct StoredMfaState {
     pub secret_base32: String,
     pub enabled: bool,
@@ -80,6 +87,16 @@ pub struct StoredMfaState {
     pub enabled_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_recovery_codes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<TotpReplacement>,
+}
+
+impl StoredMfaState {
+    pub(crate) fn set_up_started_by(&self, session: Option<&SessionId>) -> bool {
+        !self.enabled && self.pending_session == session.map(|id| id.as_uuid().to_string())
+    }
 }
 
 impl std::fmt::Debug for StoredMfaState {
@@ -94,6 +111,8 @@ impl std::fmt::Debug for StoredMfaState {
                 "pending_recovery_codes",
                 &self.pending_recovery_codes.as_ref().map(|_| "<redacted>"),
             )
+            .field("pending_session", &self.pending_session.is_some())
+            .field("replacement", &self.replacement.is_some())
             .finish()
     }
 }
@@ -198,6 +217,11 @@ pub(crate) fn step_acceptance_ends_at(step: u64) -> u64 {
         .saturating_mul(TOTP_PERIOD)
 }
 
+#[must_use]
+pub fn is_totp_code(code: &str) -> bool {
+    code.len() == 6 && code.chars().all(|c| c.is_ascii_digit())
+}
+
 pub(crate) fn validate_totp(
     secret: &[u8],
     code: &str,
@@ -295,6 +319,10 @@ pub(crate) struct StoredMfaOnDisk {
     pub enabled_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_codes_enc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_enc: Option<String>,
 }
 
 pub(crate) fn derive_totp_dek(signing_key_pkcs8: &[u8]) -> Result<[u8; 32], IdentityError> {
@@ -391,6 +419,17 @@ pub(crate) fn serialize_mfa_state(
         })
         .transpose()?;
 
+    let replacement_enc = state
+        .replacement
+        .as_ref()
+        .map(|new| -> Result<String, IdentityError> {
+            let json = serde_json::to_vec(new).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+            encrypt_totp_field(&json, dek)
+        })
+        .transpose()?;
+
     let on_disk = StoredMfaOnDisk {
         secret_enc,
         enabled: state.enabled,
@@ -398,6 +437,8 @@ pub(crate) fn serialize_mfa_state(
         last_used_step: state.last_used_step,
         enabled_at: state.enabled_at,
         pending_codes_enc,
+        pending_session: state.pending_session.clone(),
+        replacement_enc,
     };
 
     serde_json::to_vec(&on_disk).map_err(|e| IdentityError::Serialization {
@@ -427,6 +468,17 @@ pub(crate) fn deserialize_mfa_state(
             })
             .transpose()?;
 
+        let replacement = on_disk
+            .replacement_enc
+            .as_ref()
+            .map(|enc| -> Result<TotpReplacement, IdentityError> {
+                let json = decrypt_totp_field(enc, dek)?;
+                serde_json::from_slice(&json).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })
+            })
+            .transpose()?;
+
         Ok(StoredMfaState {
             secret_base32,
             enabled: on_disk.enabled,
@@ -434,6 +486,8 @@ pub(crate) fn deserialize_mfa_state(
             last_used_step: on_disk.last_used_step,
             enabled_at: on_disk.enabled_at,
             pending_recovery_codes,
+            pending_session: on_disk.pending_session,
+            replacement,
         })
     } else {
         tracing::warn!("loaded legacy plaintext MFA state — will be re-encrypted on next save");
@@ -644,6 +698,8 @@ mod tests {
             last_used_step: None,
             enabled_at: None,
             pending_recovery_codes: None,
+            pending_session: None,
+            replacement: None,
         };
         let dek = [42u8; 32];
         let bytes = serialize_mfa_state(&state, &dek).expect("serialize");
@@ -671,6 +727,8 @@ mod tests {
             last_used_step: None,
             enabled_at: None,
             pending_recovery_codes: Some(codes.clone()),
+            pending_session: None,
+            replacement: None,
         };
         let dek = [7u8; 32];
         let bytes = serialize_mfa_state(&state, &dek).expect("serialize");
@@ -697,6 +755,8 @@ mod tests {
             last_used_step: None,
             enabled_at: None,
             pending_recovery_codes: Some(codes),
+            pending_session: None,
+            replacement: None,
         };
         let dek = [99u8; 32];
         let bytes = serialize_mfa_state(&state, &dek).expect("serialize");
@@ -718,6 +778,8 @@ mod tests {
             last_used_step: None,
             enabled_at: None,
             pending_recovery_codes: None,
+            pending_session: None,
+            replacement: None,
         };
         let dek_correct = [1u8; 32];
         let dek_wrong = [2u8; 32];

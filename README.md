@@ -205,7 +205,7 @@ Apache 2.0, self-hosted, no per-seat pricing, no vendor lock-in, no phone-home t
 - Magic link / passwordless
 - TOTP (RFC 6238) with recovery codes
 - WebAuthn / passkeys (Level 2)
-- Social login via external OIDC / OAuth2 providers — Google, Microsoft / Azure AD, Apple, GitHub out of the box; any OIDC Core 1.0 issuer via generic `type: oidc`
+- Social login via external OIDC / OAuth2 providers — Google, Apple, GitHub out of the box; any OIDC Core 1.0 issuer via generic `type: oidc`
 
 **Authorization**
 - Claims-based RBAC: roles, nested groups, per-realm and per-org role assignments
@@ -397,7 +397,8 @@ hearth config reload [--config <path>] [--pid-file <path>]   # hot reload: SIGHU
 hearth backup create  [-o <archive>] [--realm <name|uuid>] [--include-audit] [--encrypt] [--sign-key <key.pem>]
                       [--data-dir <path>] [--config <hearth.yaml>]
 hearth backup restore -i <archive> [--realm <slug>] [--mode skip|overwrite|merge] [--dry-run]
-                      [--allow-missing-signing-key] [--verify-key <base64url>] [--allow-unsigned]
+                      [--allow-missing-signing-key] [--accept-broken-audit-chain]
+                      [--verify-key <base64url>] [--allow-unsigned]
                       [--data-dir <path>] [--config <hearth.yaml>]
 hearth backup verify  -i <archive>
 hearth backup inspect -i <archive>
@@ -433,7 +434,7 @@ families.
 
 ## External IdP Federation (social login)
 
-Hearth is also an OIDC and SAML **relying party**. Users can sign in with Google, Microsoft,
+Hearth is also an OIDC and SAML **relying party**. Users can sign in with Google,
 Apple, GitHub, any OIDC provider (`type: oidc`) or a SAML 2.0 IdP (`type: saml`). Connectors are
 declared per realm in `hearth.yaml`, and never through an admin UI.
 `federation.link_existing_accounts` (`disabled`, `confirm` (the default) or `auto`) controls how

@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -98,10 +99,7 @@ impl IpChallengeStore {
     fn remaining_at(&self, ip: IpAddr, now: Instant) -> Option<Duration> {
         self.config.threshold?;
 
-        let map = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let map = self.entries.lock_unpoisoned();
 
         let until = map.get(&rate_limit_key(ip))?.challenge_until?;
         (now < until).then(|| until.duration_since(now))
@@ -124,10 +122,7 @@ impl IpChallengeStore {
         let window = Duration::from_secs(self.config.window_secs);
         let ttl = Duration::from_secs(self.config.challenge_ttl_secs);
 
-        let mut map = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut map = self.entries.lock_unpoisoned();
 
         map.upsert(
             rate_limit_key(ip),
@@ -154,10 +149,7 @@ impl IpChallengeStore {
     }
 
     pub fn clear(&self, ip: IpAddr) {
-        let mut map = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut map = self.entries.lock_unpoisoned();
 
         map.remove(&rate_limit_key(ip));
     }

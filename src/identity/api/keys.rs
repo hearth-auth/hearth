@@ -1,6 +1,6 @@
 use crate::core::{ImportOutcome, RealmId, Timestamp, UserId};
 use crate::identity::{
-    ra_token, IdentityError, JwksDocument, MfaProof, RequiredAction, SignInMethod,
+    ra_token, IdentityError, JwksDocument, MfaProof, RealmConfig, RequiredAction, SignInMethod,
 };
 
 pub trait KeyEngine: Send + Sync {
@@ -27,6 +27,7 @@ pub trait KeyEngine: Send + Sync {
         inbox_first_factor: bool,
         sign_in: SignInMethod,
         access_generation: uuid::Uuid,
+        old_factor_proved: bool,
         flow: Option<&str>,
         now: Timestamp,
     ) -> Result<String, IdentityError>;
@@ -70,4 +71,7 @@ pub trait KeyEngine: Send + Sync {
         signing_key_pkcs8: Option<&[u8]>,
         id_token_rsa_pkcs8: Option<&[u8]>,
     ) -> Result<(), IdentityError>;
+
+    fn restorable_realm_settings(&self, config: &RealmConfig)
+        -> Result<RealmConfig, IdentityError>;
 }

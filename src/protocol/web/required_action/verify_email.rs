@@ -69,7 +69,6 @@ pub(super) async fn send_verification_link(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
-    user: &User,
 ) {
     match state
         .identity
@@ -77,6 +76,10 @@ pub(super) async fn send_verification_link(
         .await
     {
         Ok(verify_token) => {
+            let Ok(Some(user)) = state.identity.get_user(realm, user_id) else {
+                tracing::warn!("verify_email_page: the user is gone, no mail sent");
+                return;
+            };
             if let Some(email_svc) = state.email.as_ref() {
                 let base = state.public_base_url();
                 let verify_url = format!(

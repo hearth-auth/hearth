@@ -4,6 +4,7 @@ pub mod account_linked;
 pub mod admin;
 pub mod auth;
 mod authorize_gate;
+pub mod confirm_link;
 pub mod consent_delegations;
 mod continue_page;
 #[cfg(feature = "dev-endpoints")]
@@ -15,6 +16,7 @@ pub mod handlers;
 pub(crate) mod handlers_common;
 pub mod link_token;
 pub mod mailcatcher;
+mod network_gate;
 mod not_found;
 pub mod oauth_consent;
 pub mod openapi;
