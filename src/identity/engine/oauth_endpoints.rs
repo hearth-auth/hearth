@@ -308,12 +308,13 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        if self.is_token_jti_revoked(realm_id, claims) {
+        if self.token_is_revoked(realm_id, claims) {
             return Ok(false);
         }
-        if self.is_audience_cut_off(realm_id, claims) {
-            return Ok(false);
-        }
+        match self.active_agent_of_token(realm_id, claims) {
+            Err(IdentityError::AgentRevoked | IdentityError::AgentNotFound) => return Ok(false),
+            other => other?,
+        };
         if claims.sid != "none" {
             let sid_str = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
             if let Ok(uuid) = uuid::Uuid::parse_str(sid_str) {
@@ -832,6 +833,13 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
         access_token: &str,
     ) -> Result<crate::identity::oidc::UserInfoResponse, IdentityError> {
         let claims = self.validate_token(realm_id, access_token)?;
+        self.active_agent_of_token(realm_id, &claims)
+            .map_err(|e| match e {
+                IdentityError::AgentRevoked | IdentityError::AgentNotFound => {
+                    IdentityError::InvalidToken
+                }
+                e => e,
+            })?;
 
         if claims.token_type != "access" {
             return Err(IdentityError::InvalidToken);

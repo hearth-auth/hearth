@@ -545,6 +545,9 @@ impl DelegationEngine for EmbeddedIdentityEngine {
 
         self.require_active_agent(realm_id, &agent_id)
             .map_err(|_| deny())?;
+        if self.agent_token_is_cut_off(realm_id, &agent_id, claims.iat) {
+            return Err(deny());
+        }
 
         let recorded = self
             .storage

@@ -229,7 +229,7 @@ async fn create_agent(
             }),
         )
             .into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => login_refusal(&e),
     }
 }
 
@@ -504,6 +504,17 @@ struct LoginResponse {
     client_secret: Option<String>,
 }
 
+fn login_refusal(e: &IdentityError) -> axum::response::Response {
+    let IdentityError::InvalidScope { reason } = e else {
+        return identity_error_to_response(e).into_response();
+    };
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({"error": "invalid_scope", "error_description": reason})),
+    )
+        .into_response()
+}
+
 fn login_to_wire(
     login: &OAuthClient,
     client_secret: Option<&GeneratedClientSecret>,
@@ -561,6 +572,15 @@ async fn update_login(
     let Ok(agent_id) = id.parse::<AgentId>() else {
         return invalid_agent_id();
     };
+    if matches!(body.jwks, Some(None)) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "jwks cannot be null; issue a client secret to end the keys"
+            })),
+        )
+            .into_response();
+    }
     let request = UpdateAgentLoginRequest {
         scopes: body.scopes,
         jwks: body.jwks.flatten(),
@@ -571,7 +591,7 @@ async fn update_login(
         .await
     {
         Ok(login) => Json(login_to_wire(&login, None)).into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => login_refusal(&e),
     }
 }
 

@@ -2019,6 +2019,60 @@ async fn restore_carries_agents_whose_logins_still_work() {
 }
 
 #[tokio::test]
+async fn a_skip_restore_gives_a_suspended_agent_no_active_login() {
+    let src = common::TestHarness::in_process()
+        .await
+        .expect("src harness");
+    let (realm, email, _password) = seeded_realm(&src);
+    let owner = src
+        .identity()
+        .get_user_by_email(&realm, &email)
+        .expect("lookup")
+        .expect("exists");
+    let created = src
+        .identity()
+        .create_agent_with_login(
+            &realm,
+            &hearth::identity::CreateAgentRequest {
+                display_name: "Suspended".to_string(),
+                description: None,
+                owner: hearth::identity::AgentOwner::User(owner.id().clone()),
+                capabilities: vec![],
+                max_delegation_depth: 1,
+                endpoint_url: None,
+            },
+            &hearth::identity::AgentLoginRequest::default(),
+            None,
+        )
+        .expect("create agent");
+    let active = export_realm_to_file(&src, &realm, &ExportOptions::default());
+    src.identity()
+        .suspend_agent(&realm, created.agent.id(), None)
+        .expect("suspend");
+    let login_key = format!("oauth:client:{}", created.login.client_id().as_uuid());
+    src.storage()
+        .delete(&realm, login_key.as_bytes())
+        .expect("an archive of a version without logins");
+    let suspended = export_realm_to_file(&src, &realm, &ExportOptions::default());
+
+    let slug = realm_slug(&src, &realm);
+    let dst = common::TestHarness::in_process()
+        .await
+        .expect("dst harness");
+    let (restored, _) = restore_into(&dst, &suspended, &slug);
+    restore_into(&dst, &active, &slug);
+    let login = dst
+        .identity()
+        .get_client(&restored, created.login.client_id())
+        .expect("get login")
+        .expect("the second archive carries the login");
+    assert_eq!(
+        login.status(),
+        hearth::identity::ApplicationStatus::Archived
+    );
+}
+
+#[tokio::test]
 async fn restore_carries_identity_providers_and_their_federation_links() {
     use std::collections::BTreeMap;
 

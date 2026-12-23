@@ -233,6 +233,50 @@ paths:
         "403":
           description: The user is not a member of the organization named by `org_id`
 
+  # ── Agents ───────────────────────────────────────────────────────────────
+  /v1/agents:
+    post:
+      summary: Create an agent and its login
+      operationId: createAgent
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/v1CreateAgentRequest'}
+                - type: object
+                  required: [display_name, owner_type, owner_id]
+                  properties:
+                    scopes:
+                      type: array
+                      items: {type: string}
+                      description: >-
+                        What the agent may ask for on its own; an empty list
+                        means none. The realm or a protected resource must
+                        declare each scope.
+                    jwks:
+                      type: object
+                      description: >-
+                        Public keys for `private_key_jwt`. The login then has
+                        no client secret.
+      responses:
+        "201":
+          description: The agent with its login
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/v1Agent'}
+                  - type: object
+                    properties:
+                      login: {$ref: '#/components/schemas/AgentLogin'}
+        "400":
+          description: A field is invalid, or a scope is not declared
+
   # ── Agent login ──────────────────────────────────────────────────────────
   /v1/agents/{id}/login:
     parameters:
@@ -250,6 +294,9 @@ paths:
       responses:
         "200":
           description: The client ID, the sign-in method and the listed scopes
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentLogin'}
         "404":
           description: The agent does not exist, or has no login
     patch:
@@ -274,6 +321,9 @@ paths:
       responses:
         "200":
           description: The changed login
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentLogin'}
 
   /v1/agents/{id}/login/secret:
     parameters:
@@ -290,6 +340,9 @@ paths:
       responses:
         "201":
           description: The login with `client_secret`, which is shown only here
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentLogin'}
         "403":
           description: The agent is revoked
 
@@ -2254,6 +2307,16 @@ paths:
 
 components:
   schemas:
+    AgentLogin:
+      type: object
+      required: [client_id, authentication, scopes]
+      properties:
+        client_id: {type: string}
+        authentication: {type: string, enum: [client_secret, private_key_jwt]}
+        scopes: {type: array, items: {type: string}}
+        client_secret:
+          type: string
+          description: Only in the answer that creates the secret
     # User import: the serde form of ImportUsersBody in src/protocol/http/admin.rs.
     AdminImportUsersRequest:
       type: object

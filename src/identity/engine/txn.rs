@@ -1,5 +1,5 @@
 use crate::audit::AuditAction;
-use crate::core::RealmId;
+use crate::core::{RealmId, TokenSubject};
 use crate::identity::prelude::*;
 use crate::identity::tokens::verify_jwt_typed;
 use crate::identity::types::{
@@ -103,10 +103,17 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidToken);
         }
 
-        if let Some(crate::core::TokenSubject::Agent(target)) =
-            crate::core::TokenSubject::parse(&claims.aud)
-        {
-            self.serve_agent(realm_id, &target)?;
+        for (party, counts) in [(&claims.sub, false), (&claims.aud, true)] {
+            let Some(TokenSubject::Agent(agent_id)) = TokenSubject::parse(party) else {
+                continue;
+            };
+            self.require_active_agent(realm_id, &agent_id)?;
+            if self.agent_token_is_cut_off(realm_id, &agent_id, claims.iat) {
+                return Err(IdentityError::InvalidToken);
+            }
+            if counts {
+                self.serve_agent(realm_id, &agent_id)?;
+            }
         }
 
         if !self.claim_single_use(

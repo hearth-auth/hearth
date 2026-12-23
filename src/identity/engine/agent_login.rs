@@ -8,6 +8,7 @@ use crate::identity::prelude::*;
 use crate::identity::tokens::TokenClaims;
 use crate::identity::types::{Agent, AgentLoginRequest, AgentStatus, UpdateAgentLoginRequest};
 use crate::identity::{validation, ClientTrustLevel};
+use crate::rbac::{RbacError, ScopeMode, ScopeRequest};
 
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
@@ -63,6 +64,13 @@ fn checked_scopes(scopes: &[String]) -> Result<Vec<String>, IdentityError> {
     Ok(scopes.to_vec())
 }
 
+fn refuse_revoked(agent: &Agent) -> Result<(), IdentityError> {
+    if agent.status() == AgentStatus::Revoked {
+        return Err(IdentityError::AgentRevoked);
+    }
+    Ok(())
+}
+
 fn set_new_secret(login: &mut OAuthClient) -> GeneratedClientSecret {
     let secret = GeneratedClientSecret::generate();
     login.set_client_secret_hash(credentials::hash_generated_client_secret(&secret));
@@ -104,23 +112,16 @@ pub(super) fn new_agent_login(
 }
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn agent_login(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-    ) -> Result<Option<OAuthClient>, IdentityError> {
-        self.get_client(realm_id, &login_id(agent_id))
-    }
-
     pub(super) fn refuse_agent_login(
         &self,
         realm_id: &RealmId,
         client_id: &ClientId,
     ) -> Result<(), IdentityError> {
-        if self
+        let is_agent = self
             .get_client(realm_id, client_id)?
-            .is_some_and(|client| client.is_agent())
-        {
+            .is_some_and(|client| client.is_agent());
+        let agent_id = AgentId::new(*client_id.as_uuid());
+        if is_agent && self.get_agent(realm_id, &agent_id)?.is_some() {
             return Err(IdentityError::InvalidInput {
                 reason: "this client is the login of an agent; change it through the agent"
                     .to_string(),
@@ -136,21 +137,34 @@ impl EmbeddedIdentityEngine {
         request: &UpdateAgentLoginRequest,
         caller: Option<&UserId>,
     ) -> Result<OAuthClient, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        let lock = self.agent_lock(realm_id, agent_id);
-        // INVARIANT: guard held only across sync storage calls; no .await in scope.
-        let _guard = lock.lock().expect("agent lock poisoned");
-        self.usable_agent(realm_id, agent_id)?;
-        let mut login = self
-            .agent_login(realm_id, agent_id)?
-            .ok_or(IdentityError::ClientNotFound)?;
         if let Some(scopes) = &request.scopes {
-            login.set_declared_scopes(checked_scopes(scopes)?);
+            self.refuse_unknown_scopes(realm_id, scopes)?;
         }
-        if let Some(jwks) = request.jwks.as_deref() {
-            set_login_keys(&mut login, jwks)?;
-        }
-        self.store_agent_login(realm_id, agent_id, &login, caller)?;
+        let (_, login) = self.modify_agent(realm_id, agent_id, |rows| {
+            refuse_revoked(&rows.agent)?;
+            let login = rows.login.as_mut().ok_or(IdentityError::ClientNotFound)?;
+            if let Some(scopes) = &request.scopes {
+                login.set_declared_scopes(checked_scopes(scopes)?);
+            }
+            if let Some(jwks) = request.jwks.as_deref() {
+                set_login_keys(login, jwks)?;
+            }
+            Ok(login.clone())
+        })?;
+        let changed: Vec<_> = [
+            request.scopes.as_ref().map(|_| "scopes"),
+            request.jwks.as_ref().map(|_| "keys"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        self.audit_agent_change(
+            realm_id,
+            agent_id,
+            caller,
+            AuditAction::AgentUpdated,
+            &changed,
+        )?;
         Ok(login)
     }
 
@@ -160,53 +174,64 @@ impl EmbeddedIdentityEngine {
         agent_id: &AgentId,
         caller: Option<&UserId>,
     ) -> Result<(OAuthClient, GeneratedClientSecret), IdentityError> {
-        self.require_active_realm(realm_id)?;
-        let lock = self.agent_lock(realm_id, agent_id);
-        // INVARIANT: guard held only across sync storage calls; no .await in scope.
-        let _guard = lock.lock().expect("agent lock poisoned");
-        let agent = self.usable_agent(realm_id, agent_id)?;
-        let mut login = if let Some(login) = self.agent_login(realm_id, agent_id)? {
-            login
-        } else {
-            self.check_client_registration_allowed(realm_id)?;
-            new_agent_login(&agent, &AgentLoginRequest::default(), self.clock.now())?.0
-        };
-        let secret = set_new_secret(&mut login);
-        self.store_agent_login(realm_id, agent_id, &login, caller)?;
+        let (_, (login, secret)) = self.modify_agent(realm_id, agent_id, |rows| {
+            refuse_revoked(&rows.agent)?;
+            if rows.login.is_none() {
+                self.check_client_registration_allowed(realm_id)?;
+                let none = AgentLoginRequest::default();
+                rows.login = Some(new_agent_login(&rows.agent, &none, self.clock.now())?.0);
+            }
+            let login = rows.login.as_mut().ok_or(IdentityError::ClientNotFound)?;
+            let secret = set_new_secret(login);
+            Ok((login.clone(), secret))
+        })?;
+        self.audit_agent_change(
+            realm_id,
+            agent_id,
+            caller,
+            AuditAction::AgentUpdated,
+            &["secret"],
+        )?;
         Ok((login, secret))
     }
 
-    fn usable_agent(&self, realm_id: &RealmId, agent_id: &AgentId) -> Result<Agent, IdentityError> {
-        let agent = self
-            .get_agent(realm_id, agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-        if agent.status() == AgentStatus::Revoked {
-            return Err(IdentityError::AgentRevoked);
-        }
-        Ok(agent)
-    }
-
-    fn store_agent_login(
+    pub(super) fn refuse_unknown_scopes(
         &self,
         realm_id: &RealmId,
-        agent_id: &AgentId,
-        login: &OAuthClient,
-        caller: Option<&UserId>,
+        scopes: &[String],
     ) -> Result<(), IdentityError> {
-        self.storage
-            .put_batch(realm_id, &[encode_login_row(login)?])
-            .map_err(Self::storage_err)?;
-        let ctx = caller.map(|uid| AuditContext {
-            actor: Actor::User(uid.clone()),
-            metadata: None,
-        });
-        self.record_audit(
-            realm_id,
-            ctx.as_ref(),
-            AuditAction::AgentUpdated,
-            "agent",
-            &agent_id.as_uuid().to_string(),
-        )?;
+        for scope in checked_scopes(scopes)? {
+            let known = self.rbac.resolve_with_scopes(
+                realm_id,
+                &ScopeRequest {
+                    user_id: None,
+                    org_id: None,
+                    requested: std::slice::from_ref(&scope),
+                    trust_level: ClientTrustLevel::ThirdParty,
+                    declared: std::slice::from_ref(&scope),
+                    resource: None,
+                    mode: ScopeMode::Request,
+                    narrowed: false,
+                },
+            );
+            match known {
+                Ok(_) => {}
+                Err(RbacError::InvalidScope { reason }) => {
+                    let of_a_resource = self
+                        .load_protected_resources(realm_id)?
+                        .iter()
+                        .any(|resource| resource.scopes.contains(&scope));
+                    if !of_a_resource {
+                        return Err(IdentityError::InvalidScope { reason });
+                    }
+                }
+                Err(e) => {
+                    return Err(IdentityError::Internal {
+                        reason: format!("rbac resolve failed: {e}"),
+                    })
+                }
+            }
+        }
         Ok(())
     }
 
@@ -215,22 +240,31 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client: &OAuthClient,
     ) -> Result<(), IdentityError> {
-        self.refuse_switched_off_agent(realm_id, client)?;
+        self.refuse_unserved_agent_login(realm_id, client)?;
         if client.is_agent() {
             self.count_agent_request(realm_id, &AgentId::new(*client.client_id().as_uuid()))?;
         }
         Ok(())
     }
 
-    pub(super) fn refuse_switched_off_agent(
+    pub(super) fn refuse_unserved_agent_login(
         &self,
         realm_id: &RealmId,
         client: &OAuthClient,
     ) -> Result<(), IdentityError> {
-        if self.config.agents_enabled || !client.is_agent() {
+        if !client.is_agent() {
             return Ok(());
         }
-        let agent_id = client.client_id().as_uuid().to_string();
+        let agent_id = AgentId::new(*client.client_id().as_uuid());
+        if self.config.agents_enabled {
+            return match self.require_active_agent(realm_id, &agent_id) {
+                Err(IdentityError::AgentRevoked | IdentityError::AgentNotFound) => {
+                    Err(IdentityError::InvalidClient)
+                }
+                other => other,
+            };
+        }
+        let agent_id = agent_id.as_uuid().to_string();
         tracing::warn!(
             agent_id = %agent_id,
             "refused the login of an agent: agent_auth.capabilities.identity is off"
@@ -280,18 +314,54 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         claims: &TokenClaims,
     ) -> Result<(), IdentityError> {
-        let actor = claims.act.as_ref().map_or(&claims.sub, |act| &act.sub);
-        let id = match TokenSubject::parse(actor) {
-            Some(TokenSubject::Agent(id)) => *id.as_uuid(),
-            Some(TokenSubject::Client(id)) => *id.as_uuid(),
-            Some(TokenSubject::User(id)) if claims.act.is_some() => *id.as_uuid(),
-            _ => return Ok(()),
-        };
-        let agent_id = AgentId::new(id);
-        if self.get_agent(realm_id, &agent_id)?.is_none() {
-            return Ok(());
+        match self.active_agent_of_token(realm_id, claims)? {
+            Some(agent_id) => self.count_agent_request(realm_id, &agent_id),
+            None => Ok(()),
         }
-        self.serve_agent(realm_id, &agent_id)
+    }
+
+    pub(super) fn active_agent_of_token(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+    ) -> Result<Option<AgentId>, IdentityError> {
+        let Some(actor) = &claims.act else {
+            return match TokenSubject::parse(&claims.sub) {
+                Some(TokenSubject::Client(id)) => self.active_actor(realm_id, *id.as_uuid()),
+                Some(TokenSubject::Agent(id)) => self.active_actor(realm_id, *id.as_uuid()),
+                Some(TokenSubject::User(_)) | None => Ok(None),
+            };
+        };
+        let current = self.active_link(realm_id, &actor.sub)?;
+        let mut link = actor.act.as_deref();
+        while let Some(act) = link {
+            self.active_link(realm_id, &act.sub)?;
+            link = act.act.as_deref();
+        }
+        Ok(current)
+    }
+
+    fn active_link(&self, realm_id: &RealmId, sub: &str) -> Result<Option<AgentId>, IdentityError> {
+        match TokenSubject::parse(sub) {
+            Some(TokenSubject::Agent(id)) => self.active_actor(realm_id, *id.as_uuid()),
+            Some(TokenSubject::Client(id)) => self.active_actor(realm_id, *id.as_uuid()),
+            Some(TokenSubject::User(id)) => self.active_actor(realm_id, *id.as_uuid()),
+            None => Err(IdentityError::AgentNotFound),
+        }
+    }
+
+    fn active_actor(
+        &self,
+        realm_id: &RealmId,
+        id: uuid::Uuid,
+    ) -> Result<Option<AgentId>, IdentityError> {
+        let app = self.get_client(realm_id, &ClientId::new(id))?;
+        if app.is_some_and(|client| !client.is_agent()) {
+            return Ok(None);
+        }
+        let agent_id = AgentId::new(id);
+        self.require_active_agent(realm_id, &agent_id)?;
+        Ok(Some(agent_id))
     }
 
     fn count_agent_request(

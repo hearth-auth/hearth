@@ -1,4 +1,4 @@
-use hearth_test_support::common;
+use hearth_test_support::{common, poll};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -839,4 +839,315 @@ async fn no_agent_signs_in_while_agents_are_switched_off() {
     let (_, right_answer) = f.sign_in(&login, None).await;
     assert_eq!(wrong_answer, right_answer, "the answer names no reason");
     assert_eq!(refusals(), 3, "an unproven login writes no event");
+}
+
+#[tokio::test]
+async fn a_cut_off_ends_every_token_of_the_agent_everywhere() {
+    use hearth::identity::TokenIntrospectionRequest;
+
+    let f = fixture().await;
+    let id = f.h.identity();
+    for action in ["suspend", "revoke", "delete", "suspend and reactivate"] {
+        let depth = json!({"scopes": ["docs:read"], "max_delegation_depth": 3});
+        let cut = f.agent_with(depth.clone()).await;
+        let last = f.agent_with(depth.clone()).await;
+        let next = f.agent_with(json!({"max_delegation_depth": 3})).await;
+        let (_, own) = f.sign_in(&cut, Some("docs:read")).await;
+        let (_, delegated) = f.exchange(&cut, &f.subject_token()).await;
+        let (_, chained) = f.exchange(&last, access(&delegated)).await;
+        let tokens = [
+            ("own", access(&own)),
+            ("delegated", access(&delegated)),
+            ("first in a chain", access(&chained)),
+        ];
+        let serve = |place: &'static str, token: String| {
+            let (f, next) = (&f, &next);
+            async move {
+                match place {
+                    "validation" => f.accepted(&token),
+                    "introspection" => {
+                        let request = TokenIntrospectionRequest {
+                            token,
+                            token_type_hint: None,
+                            introspecting_client_id: None,
+                        };
+                        id.introspect_token(&f.realm, &request).unwrap().active
+                    }
+                    "userinfo" => {
+                        let (status, _) = f.call(Method::GET, "/userinfo", &token, None).await;
+                        status != StatusCode::UNAUTHORIZED
+                    }
+                    "tool call" => {
+                        let body = Some(json!({"tool": "read"}));
+                        let (status, _) =
+                            f.call(Method::POST, "/v1/tools/invoke", &token, body).await;
+                        status != StatusCode::UNAUTHORIZED
+                    }
+                    _ => f.exchange(next, &token).await.0 == StatusCode::OK,
+                }
+            }
+        };
+        let places = ["validation", "introspection", "tool call"];
+        let for_a_user = ["userinfo", "exchange"];
+        for (kind, token) in tokens {
+            for place in places.iter().chain(&for_a_user) {
+                if kind == "own" && for_a_user.contains(place) {
+                    continue;
+                }
+                assert!(
+                    serve(place, token.to_string()).await,
+                    "control: {kind} {place}"
+                );
+            }
+        }
+        match action {
+            "delete" => {
+                let path = format!("/v1/agents/{}", cut.id);
+                let (status, _) = f.admin(Method::DELETE, &path, None).await;
+                assert_eq!(status, StatusCode::NO_CONTENT);
+            }
+            "suspend and reactivate" => {
+                f.transition(&cut, "suspend").await;
+                f.transition(&cut, "reactivate").await;
+            }
+            _ => f.transition(&cut, action).await,
+        }
+        for (kind, token) in tokens {
+            for place in places.iter().chain(&for_a_user) {
+                assert!(
+                    !serve(place, token.to_string()).await,
+                    "{action}: {kind} {place}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_reactivated_agent_gets_new_tokens_that_work() {
+    let f = fixture().await;
+    let login = f.agent(&["docs:read"]).await;
+    let subject = f.subject_token();
+    f.transition(&login, "suspend").await;
+    f.transition(&login, "reactivate").await;
+    poll::eventually(std::time::Duration::from_secs(10), || async {
+        let (status, own) = f.sign_in(&login, Some("docs:read")).await;
+        assert_eq!(status, StatusCode::OK, "{own}");
+        let (status, delegated) = f.exchange(&login, &subject).await;
+        assert_eq!(status, StatusCode::OK, "{delegated}");
+        let accepted = f.accepted(access(&own)) && f.accepted(access(&delegated));
+        accepted.then_some(()).ok_or("a token is still refused")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_cut_off_ends_aats_and_transaction_tokens() {
+    use hearth::identity::{CreateTransactionTokenRequest, IssueAatRequest};
+
+    let f = fixture().await;
+    let id = f.h.identity();
+    let make = |agent: &AgentId, other: &AgentId| {
+        let aat = id
+            .issue_aat(
+                &f.realm,
+                &IssueAatRequest {
+                    agent_id: agent.clone(),
+                    aud: None,
+                    tools: vec![],
+                    scope: vec![],
+                    expires_in_secs: None,
+                },
+            )
+            .unwrap()
+            .aat;
+        let transaction = |from: &AgentId, to: &AgentId| {
+            id.issue_transaction_token(
+                &f.realm,
+                &CreateTransactionTokenRequest {
+                    txn_id: uuid::Uuid::new_v4().to_string(),
+                    requesting_agent_id: from.clone(),
+                    target_agent_id: to.clone(),
+                    delegation_context: None,
+                },
+            )
+            .unwrap()
+            .token
+        };
+        (aat, [transaction(agent, other), transaction(other, agent)])
+    };
+    for reactivate in [false, true] {
+        let agent = f.agent(&[]).await;
+        let other = f.agent(&[]).await;
+        let (aat, transactions) = make(&agent.agent, &other.agent);
+        id.validate_aat(&f.realm, &aat, None).unwrap();
+        for token in make(&agent.agent, &other.agent).1 {
+            id.consume_transaction_token(&f.realm, &token).unwrap();
+        }
+        f.transition(&agent, "suspend").await;
+        if reactivate {
+            f.transition(&agent, "reactivate").await;
+        }
+        assert!(
+            matches!(
+                id.validate_aat(&f.realm, &aat, None),
+                Err(IdentityError::AatRevoked | IdentityError::AgentRevoked)
+            ),
+            "reactivated: {reactivate}"
+        );
+        for token in transactions {
+            assert!(
+                matches!(
+                    id.consume_transaction_token(&f.realm, &token),
+                    Err(IdentityError::InvalidToken | IdentityError::AgentRevoked)
+                ),
+                "reactivated: {reactivate}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_agents_own_row_decides_over_its_login() {
+    let f = fixture().await;
+    for action in ["suspend", "delete"] {
+        let login = f.agent(&["docs:read"]).await;
+        let key = format!("oauth:client:{}", login.id);
+        let active =
+            f.h.storage()
+                .get(&f.realm, key.as_bytes())
+                .unwrap()
+                .unwrap();
+        let path = format!("/v1/agents/{}", login.id);
+        if action == "delete" {
+            f.admin(Method::DELETE, &path, None).await;
+        } else {
+            f.transition(&login, action).await;
+        }
+        f.h.storage()
+            .put(&f.realm, key.as_bytes(), &active)
+            .unwrap();
+        let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{action}: {body}");
+        assert_eq!(body["error"], "invalid_client", "{action}: {body}");
+        let (status, body) = f.exchange(&login, &f.subject_token()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{action}: {body}");
+
+        let app = format!("/admin/applications/{}", login.id);
+        let (status, body) = f.admin(Method::DELETE, &app, None).await;
+        if action == "delete" {
+            assert_eq!(status, StatusCode::NO_CONTENT, "a leftover login: {body}");
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn deleting_an_agent_removes_its_old_key_rows() {
+    let f = fixture().await;
+    let login = f.agent(&[]).await;
+    let key = format!("agt:cred:{}:old", login.id);
+    f.h.storage()
+        .put(&f.realm, key.as_bytes(), b"row of an old version")
+        .unwrap();
+    let path = format!("/v1/agents/{}", login.id);
+    f.admin(Method::DELETE, &path, None).await;
+    assert_eq!(f.h.storage().get(&f.realm, key.as_bytes()).unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_change_of_the_login_names_what_changed_and_who_did_it() {
+    let f = fixture().await;
+    let login = f.agent(&[]).await;
+    let path = format!("/v1/agents/{}", login.id);
+    let (_, jwks) = key();
+    let changes = [
+        (
+            Method::PATCH,
+            "",
+            Some(json!({"display_name": "Renamed"})),
+            None,
+        ),
+        (
+            Method::PATCH,
+            "/login",
+            Some(json!({"scopes": ["docs:read"]})),
+            Some(json!(["scopes"])),
+        ),
+        (
+            Method::PATCH,
+            "/login",
+            Some(json!({"scopes": [], "jwks": jwks})),
+            Some(json!(["scopes", "keys"])),
+        ),
+        (Method::POST, "/login/secret", None, Some(json!(["secret"]))),
+    ];
+    let mut expected = Vec::new();
+    for (method, tail, body, changed) in changes {
+        let (status, body) = f.admin(method, &format!("{path}{tail}"), body).await;
+        assert!(status.is_success(), "{tail}: {body}");
+        expected.push(changed);
+    }
+    let events =
+        f.h.audit()
+            .query(&AuditQuery {
+                action: Some(AuditAction::AgentUpdated),
+                ..AuditQuery::for_realm(f.realm.clone())
+            })
+            .unwrap();
+    let mut seen: Vec<_> = events
+        .iter()
+        .map(|event| {
+            assert_eq!(event.actor, f.admin.as_uuid().to_string());
+            event
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get("changed"))
+                .cloned()
+        })
+        .collect();
+    let order = |v: &Option<Value>| format!("{v:?}");
+    seen.sort_by_key(order);
+    expected.sort_by_key(order);
+    assert_eq!(seen, expected);
+}
+
+#[tokio::test]
+async fn a_scope_that_nothing_declares_is_refused() {
+    let f = fixture().await;
+    f.h.identity()
+        .register_protected_resource(
+            &f.realm,
+            &hearth::identity::RegisterProtectedResourceRequest {
+                resource_uri: "https://api.example.com".into(),
+                display_name: "API".into(),
+                scopes: vec!["api:read".into()],
+                required_claims: vec![],
+                introspection_client_id: None,
+            },
+        )
+        .unwrap();
+    let login = f.agent(&["docs:read", "openid", "api:read"]).await;
+    let path = format!("/v1/agents/{}/login", login.id);
+    for scope in ["docs:raed", "docs.view"] {
+        let scopes = json!([scope]);
+        let (status, body) = f
+            .admin(Method::PATCH, &path, Some(json!({ "scopes": scopes })))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{scope}: {body}");
+        let new = json!({
+            "display_name": "Reader", "owner_type": "user",
+            "owner_id": f.admin.as_uuid().to_string(), "scopes": scopes,
+        });
+        let (status, body) = f.admin(Method::POST, "/v1/agents", Some(new)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{scope}: {body}");
+        assert!(body.to_string().contains(scope), "{body}");
+    }
+    let (status, body) = f
+        .admin(Method::PATCH, &path, Some(json!({"jwks": null})))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK, "nothing changed");
 }

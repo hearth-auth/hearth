@@ -2,7 +2,7 @@
 # Agent Auth End-to-End Smoke Test (HEA-1463 / M5 close-out)
 #
 # Demonstrates the full Agent Auth M5 surface against a live hearth --dev server:
-#   1. Agent CRUD + API-key issuance
+#   1. Agent CRUD + sign-in with the agent's login
 #   2. DPoP-bound token (RFC 9449) via client_credentials grant
 #   3. RFC 8693 token exchange with act-chain
 #   4. AAT issuance + child derivation (draft-niyikiza-oauth-attenuating-agent-tokens)

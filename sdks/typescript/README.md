@@ -863,7 +863,8 @@ const signedIn = await fetch(`${baseUrl}/realms/${realmName}/token`, {
 const { access_token } = await signedIn.json();
 ```
 
-On its own, an agent gets only the scopes that its login lists. `POST /v1/agents/{id}/login/secret`
+The realm must declare each scope (`docs:read` here, under `scopes` in `hearth.yaml`); an unknown
+scope is refused. On its own, an agent gets only the scopes that its login lists. `POST /v1/agents/{id}/login/secret`
 issues a new secret and ends the old one.
 
 ### DPoP-bound tokens (RFC 9449)

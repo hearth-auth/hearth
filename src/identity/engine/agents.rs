@@ -2,7 +2,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 
 use crate::audit::AuditAction;
-use crate::core::{AgentId, RealmId, UserId};
+use crate::core::{AgentId, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{GeneratedClientSecret, OAuthClient};
@@ -12,9 +12,7 @@ use crate::identity::types::{
     ListAgentsQuery, Page, UpdateAgentLoginRequest, UpdateAgentRequest,
 };
 
-use super::agent_login::{
-    encode_agent_row, encode_login_row, login_id, login_status, new_agent_login,
-};
+use super::agent_login::{encode_agent_row, encode_login_row, login_id, new_agent_login};
 use super::EmbeddedIdentityEngine;
 
 pub(super) fn validate_agent_capabilities(
@@ -59,41 +57,25 @@ impl EmbeddedIdentityEngine {
         action: AuditAction,
         audit_ctx: Option<&crate::audit::AuditContext>,
     ) -> Result<Agent, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        let lock = self.agent_lock(realm_id, agent_id);
-        // INVARIANT: guard held only across sync storage calls; no .await in scope.
-        let _guard = lock.lock().expect("agent lock poisoned");
-        let mut agent = self
-            .get_agent(realm_id, agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-
-        let already_revoked = agent.status() == AgentStatus::Revoked;
-        if already_revoked && status != AgentStatus::Revoked {
-            return Err(IdentityError::AgentRevoked);
-        }
-
-        agent.set_status(status);
-        if !already_revoked {
-            agent.set_updated_at(self.clock.now());
-        }
-
-        let mut rows = vec![encode_agent_row(&agent)?];
-        let login = self.agent_login(realm_id, agent_id)?;
-        if let Some(mut login) = login.clone() {
-            login.set_status(login_status(status));
-            rows.push(encode_login_row(&login)?);
-        }
-        self.storage
-            .put_batch(realm_id, &rows)
-            .map_err(Self::storage_err)?;
-        if login.is_some() && status != AgentStatus::Active {
+        let (rows, changed) = self.modify_agent(realm_id, agent_id, |rows| {
+            let already_revoked = rows.agent.status() == AgentStatus::Revoked;
+            if already_revoked && status != AgentStatus::Revoked {
+                return Err(IdentityError::AgentRevoked);
+            }
+            rows.agent.set_status(status);
+            if !already_revoked {
+                rows.agent.set_updated_at(self.clock.now());
+            }
+            Ok(!already_revoked)
+        })?;
+        if rows.login.is_some() && status != AgentStatus::Active {
             self.revoke_client_grants(realm_id, &login_id(agent_id))?;
         }
         if status == AgentStatus::Active {
             self.agent_rate_monitor.forget(realm_id, agent_id);
         }
 
-        if !already_revoked {
+        if changed {
             self.record_audit(
                 realm_id,
                 audit_ctx,
@@ -103,7 +85,7 @@ impl EmbeddedIdentityEngine {
             )?;
         }
 
-        Ok(agent)
+        Ok(rows.agent)
     }
 
     pub(super) fn resolve_agent_max_depth(
@@ -168,6 +150,44 @@ impl EmbeddedIdentityEngine {
                      (security.max_act_chain_depth), got {depth}"
                 ),
             });
+        }
+        Ok(())
+    }
+
+    fn apply_agent_update(
+        &self,
+        agent: &mut Agent,
+        request: &UpdateAgentRequest,
+    ) -> Result<(), IdentityError> {
+        if let Some(name) = &request.display_name {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err(IdentityError::InvalidInput {
+                    reason: "display_name must not be empty".to_string(),
+                });
+            }
+            if trimmed.len() > 256 {
+                return Err(IdentityError::InvalidInput {
+                    reason: "display_name must not exceed 256 characters".to_string(),
+                });
+            }
+            agent.set_display_name(trimmed.to_string());
+        }
+        if let Some(desc) = &request.description {
+            if desc.len() > 2048 {
+                return Err(IdentityError::InvalidInput {
+                    reason: "description must not exceed 2048 characters".to_string(),
+                });
+            }
+            agent.set_description(desc.clone());
+        }
+        if let Some(caps) = &request.capabilities {
+            validate_agent_capabilities(caps)?;
+            agent.set_capabilities(caps.clone());
+        }
+        if let Some(depth) = request.max_delegation_depth {
+            self.check_delegation_depth(depth)?;
+            agent.set_max_delegation_depth(depth);
         }
         Ok(())
     }
@@ -271,6 +291,7 @@ impl AgentEngine for EmbeddedIdentityEngine {
             now,
         );
 
+        self.refuse_unknown_scopes(realm_id, &login.scopes)?;
         let (login, client_secret) = new_agent_login(&agent, login, now)?;
         let owner_index_key = keys::encode_agent_owner_index(
             request.owner.storage_tag(),
@@ -289,17 +310,7 @@ impl AgentEngine for EmbeddedIdentityEngine {
             )
             .map_err(Self::storage_err)?;
 
-        let audit_ctx = caller.map(|uid| crate::audit::AuditContext {
-            actor: crate::audit::Actor::User(uid.clone()),
-            metadata: None,
-        });
-        self.record_audit(
-            realm_id,
-            audit_ctx.as_ref(),
-            AuditAction::AgentCreated,
-            "agent",
-            &agent_id.as_uuid().to_string(),
-        )?;
+        self.audit_agent_change(realm_id, &agent_id, caller, AuditAction::AgentCreated, &[])?;
 
         Ok(CreatedAgent {
             agent,
@@ -337,76 +348,24 @@ impl AgentEngine for EmbeddedIdentityEngine {
         request: &UpdateAgentRequest,
         caller: Option<&crate::core::UserId>,
     ) -> Result<Agent, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        let lock = self.agent_lock(realm_id, agent_id);
-        // INVARIANT: guard held only across sync storage calls; no .await in scope.
-        let _guard = lock.lock().expect("agent lock poisoned");
-        let mut agent = self
-            .get_agent(realm_id, agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-
-        if let Some(name) = &request.display_name {
-            let trimmed = name.trim();
-            if trimmed.is_empty() {
-                return Err(IdentityError::InvalidInput {
-                    reason: "display_name must not be empty".to_string(),
-                });
+        let endpoint_url = request
+            .endpoint_url
+            .as_deref()
+            .map(|url| super::validation::agent_endpoint_url(Some(url)))
+            .transpose()?;
+        let (rows, ()) = self.modify_agent(realm_id, agent_id, |rows| {
+            self.apply_agent_update(&mut rows.agent, request)?;
+            if let Some(url) = &endpoint_url {
+                rows.agent.set_endpoint_url(url.clone());
             }
-            if trimmed.len() > 256 {
-                return Err(IdentityError::InvalidInput {
-                    reason: "display_name must not exceed 256 characters".to_string(),
-                });
+            rows.agent.set_updated_at(self.clock.now());
+            if let Some(login) = &mut rows.login {
+                login.set_client_name(rows.agent.display_name().to_string());
             }
-            agent.set_display_name(trimmed.to_string());
-        }
-
-        if let Some(desc) = &request.description {
-            if desc.len() > 2048 {
-                return Err(IdentityError::InvalidInput {
-                    reason: "description must not exceed 2048 characters".to_string(),
-                });
-            }
-            agent.set_description(desc.clone());
-        }
-
-        if let Some(caps) = &request.capabilities {
-            validate_agent_capabilities(caps)?;
-            agent.set_capabilities(caps.clone());
-        }
-
-        if let Some(depth) = request.max_delegation_depth {
-            self.check_delegation_depth(depth)?;
-            agent.set_max_delegation_depth(depth);
-        }
-
-        if let Some(url) = request.endpoint_url.as_deref() {
-            agent.set_endpoint_url(super::validation::agent_endpoint_url(Some(url))?);
-        }
-
-        agent.set_updated_at(self.clock.now());
-
-        let mut rows = vec![encode_agent_row(&agent)?];
-        if let Some(mut login) = self.agent_login(realm_id, agent_id)? {
-            login.set_client_name(agent.display_name().to_string());
-            rows.push(encode_login_row(&login)?);
-        }
-        self.storage
-            .put_batch(realm_id, &rows)
-            .map_err(Self::storage_err)?;
-
-        let audit_ctx = caller.map(|uid| crate::audit::AuditContext {
-            actor: crate::audit::Actor::User(uid.clone()),
-            metadata: None,
-        });
-        self.record_audit(
-            realm_id,
-            audit_ctx.as_ref(),
-            AuditAction::AgentUpdated,
-            "agent",
-            &agent_id.as_uuid().to_string(),
-        )?;
-
-        Ok(agent)
+            Ok(())
+        })?;
+        self.audit_agent_change(realm_id, agent_id, caller, AuditAction::AgentUpdated, &[])?;
+        Ok(rows.agent)
     }
 
     fn delete_agent(
@@ -416,62 +375,8 @@ impl AgentEngine for EmbeddedIdentityEngine {
         caller: Option<&crate::core::UserId>,
     ) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
-        let lock = self.agent_lock(realm_id, agent_id);
-        // INVARIANT: guard held only across sync storage calls; no .await in scope.
-        let _guard = lock.lock().expect("agent lock poisoned");
-        let agent = self
-            .get_agent(realm_id, agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-
-        if self.agent_login(realm_id, agent_id)?.is_some() {
-            self.remove_client(realm_id, &login_id(agent_id))?;
-        }
-
-        let cred_prefix = keys::agent_credential_scan_prefix(agent_id);
-        let cred_end = keys::prefix_end(&cred_prefix);
-        let cred_entries = self
-            .storage
-            .scan(realm_id, &cred_prefix, &cred_end)
-            .map_err(Self::storage_err)?;
-        for entry in &cred_entries {
-            self.storage
-                .delete(realm_id, &entry.key)
-                .map_err(Self::storage_err)?;
-        }
-
-        let agent_subject_id = UserId::new(*agent_id.as_uuid());
-        self.rbac
-            .purge_user_from_realm(realm_id, &agent_subject_id)
-            .map_err(|e| IdentityError::Internal {
-                reason: format!("rbac cascade failed during delete_agent: {e}"),
-            })?;
-
-        let id_key = keys::encode_agent_id(agent_id);
-        let owner_index_key = keys::encode_agent_owner_index(
-            agent.owner().storage_tag(),
-            &agent.owner().uuid_str(),
-            agent_id,
-        );
-        self.storage
-            .delete(realm_id, &owner_index_key)
-            .map_err(Self::storage_err)?;
-        self.storage
-            .delete(realm_id, &id_key)
-            .map_err(Self::storage_err)?;
-
-        let audit_ctx = caller.map(|uid| crate::audit::AuditContext {
-            actor: crate::audit::Actor::User(uid.clone()),
-            metadata: None,
-        });
-        self.record_audit(
-            realm_id,
-            audit_ctx.as_ref(),
-            AuditAction::AgentDeleted,
-            "agent",
-            &agent_id.as_uuid().to_string(),
-        )?;
-
-        Ok(())
+        self.remove_agent_rows(realm_id, agent_id)?;
+        self.audit_agent_change(realm_id, agent_id, caller, AuditAction::AgentDeleted, &[])
     }
 
     fn list_agents(

@@ -9,7 +9,9 @@
     </div>
   </div>
   <div class="flex items-center gap-2">
-    {% if app.is_yaml_managed() %}
+    {% if app.is_agent() %}
+    <span class="text-sm text-ht-content-muted">This is the login of an agent. Change it through <code class="font-mono text-xs">/v1/agents</code>.</span>
+    {% else if app.is_yaml_managed() %}
     <span title="Defined in hearth.yaml — edit the configuration file to change this."
           class="inline-flex cursor-not-allowed items-center gap-1.5 rounded border border-divider bg-ht-surface-elevated px-4 py-2 text-sm font-medium text-ht-content-muted opacity-50">
       <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
@@ -148,7 +150,7 @@
 </div>
 
 {# Regenerate client secret (confidential clients only) #}
-{% if app.is_confidential() %}
+{% if app.is_confidential() && !app.is_agent() %}
 <div class="mt-6 rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
   <h2 class="text-base font-semibold text-ht-content-primary">Client secret</h2>
   <p class="mt-1 text-sm text-ht-content-secondary">Generate a new secret. The current secret will stop working immediately.</p>

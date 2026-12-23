@@ -69,6 +69,12 @@ Every endpoint in the table MUST require the `hearth.agents.admin` permission. T
 ### Requirement: Agent status transitions
 Agent status transitions MUST be `Active → Suspended → Active` (reversible) and `Active|Suspended → Revoked` (terminal). A revoked agent MUST NOT authenticate and MUST NOT be re-activated. Every status transition, and every deletion, MUST be refused on a realm that is not `Active`.
 
+The agent's own record SHALL decide whether the agent signs in: the token endpoint SHALL refuse the login of an agent whose record is missing or not `Active`, whatever the login record says. Every change of an agent and of its login SHALL be one write of both records that fails when either changed meanwhile, on one node and in a cluster, and is then tried again on the new records.
+
+A suspension, a revocation and a deletion SHALL each end every token that the agent got before: its own access tokens, every delegated token whose `act` chain names it, its AATs, and the transaction tokens that it requested or is the target of. Token validation, introspection, `/userinfo`, tool calls and token exchange SHALL refuse them. A reactivation SHALL NOT bring them back. The cut-off has a resolution of one second: a token issued in the same second as the cut-off is refused too. A tool call SHALL be refused unless every agent in the `act` chain is `Active`; a missing record counts as not active.
+
+A restore SHALL NOT give an active login to an agent that the store holds as suspended or revoked.
+
 #### Scenario: Suspend and reactivate
 - **WHEN** an active agent is suspended and then reactivated
 - **THEN** its status is `Suspended` after the first step and `Active` after the second
@@ -89,6 +95,15 @@ Agent status transitions MUST be `Active → Suspended → Active` (reversible) 
 #### Scenario: A reactivated agent signs in again
 - **WHEN** a suspended agent is reactivated
 - **THEN** its client secret works again
+- **AND** the tokens from before the suspension stay refused
+
+#### Scenario: An agent in the middle of a chain is suspended
+- **WHEN** a user's token is exchanged by agent A and the result by agent B, and A is then suspended
+- **THEN** the token that B holds is refused
+
+#### Scenario: Two nodes change one agent
+- **WHEN** one node suspends or deletes an agent while another changes its scopes, its secret or its name
+- **THEN** the agent cannot sign in afterwards
 
 ### Requirement: Agent Cards
 An Agent Card MUST be served at `/.well-known/agent.json?agent_id={agent_id}`. A request without `agent_id` SHALL be refused with `400`, and an `agent_id` that names no agent of the caller's realm SHALL answer `404`. The endpoint SHALL require a bearer token with the `hearth.agents.admin` permission. Hearth SHOULD serve an Agent Card for each registered agent, so other agents can discover it per the A2A protocol. The card MUST include `name`, `description`, `url` (the agent endpoint), `authentication` (`oauth2`) and `capabilities` (the skill list). The card MUST NOT expose internal implementation details, credential material, or the agent's full permission set. The card SHOULD include a `version` field for cache busting.
@@ -124,7 +139,7 @@ Hearth SHALL count the requests that serve an agent: a sign-in and a token excha
 
 #### Scenario: An administrator lifts the suspension
 - **WHEN** an administrator reactivates the agent within those 60 seconds
-- **THEN** the agent signs in again at once
+- **THEN** the agent signs in again; a token issued in the second of the suspension is refused
 
 #### Scenario: Wrong secrets do not suspend an agent
 - **WHEN** more than 1,000 requests present a wrong client secret for an agent
@@ -138,11 +153,13 @@ Creating an agent SHALL create its login in the same write: an OAuth client whos
 - a client secret that Hearth generates, returns exactly once and stores only as a hash. This is the default.
 - `private_key_jwt`, when the create or update body carries `jwks`.
 
-Setting `jwks` SHALL end the client secret, and issuing a client secret SHALL end the `jwks`. `POST /v1/agents/{agent_id}/login/secret` SHALL issue a new secret, end the previous one at once, and create the login of an agent that has none. It SHALL be refused for a revoked agent.
+Setting `jwks` SHALL end the client secret, and issuing a client secret SHALL end the `jwks`. `POST /v1/agents/{agent_id}/login/secret` SHALL issue a new secret, end the previous one at once, and create the login of an agent that has none. It SHALL be refused for a revoked agent. A `jwks` of `null` SHALL be refused with `400`.
+
+The audit event of a changed login SHALL name the caller and what changed: `scopes`, `keys` or `secret`.
 
 A token that the agent gets with its login carries `sub` = `client_<uuid>`, with the agent's UUID. When the agent is the actor of a token exchange, its status and its `max_delegation_depth` SHALL apply.
 
-The routes that manage OAuth clients SHALL NOT change an agent's login, issue a secret for it, or delete it.
+The routes that manage OAuth clients SHALL NOT change an agent's login, issue a secret for it, or delete it. They MAY delete a login whose agent no longer exists.
 
 #### Scenario: Create an agent and sign in
 - **WHEN** an operator creates an agent with the scope `docs:read`, and the agent presents the returned `client_id` and `client_secret` with `grant_type=client_credentials` and `scope=docs:read`
@@ -182,7 +199,7 @@ While `agent_auth.capabilities.identity` is `false`, the token endpoint SHALL re
 - **AND** an audit event records the refusal
 
 ### Requirement: An agent on its own gets only its listed scopes
-The operator SHALL list the scopes that an agent may ask for on its own. `openid` and the other OpenID Connect scopes need to be listed like any other. An empty list SHALL mean that the agent gets no scope. A request without `scope` SHALL get a token without scopes. The token SHALL NOT carry roles, groups or permissions, whatever is assigned to the agent and whatever a listed scope bundles.
+The operator SHALL list the scopes that an agent may ask for on its own. A listed scope that neither OpenID Connect, the realm nor one of its protected resources declares SHALL be refused with `400` when the agent or its login is written. `openid` and the other OpenID Connect scopes need to be listed like any other. An empty list SHALL mean that the agent gets no scope. A request without `scope` SHALL get a token without scopes. The token SHALL NOT carry roles, groups or permissions, whatever is assigned to the agent and whatever a listed scope bundles.
 
 #### Scenario: A scope that is not listed
 - **WHEN** an agent asks for a scope that its login does not list

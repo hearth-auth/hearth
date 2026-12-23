@@ -603,7 +603,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
             });
         }
 
-        self.refuse_switched_off_agent(realm_id, &client)
+        self.refuse_unserved_agent_login(realm_id, &client)
     }
 
     fn list_clients(
@@ -688,7 +688,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         if !matched {
             return Err(IdentityError::InvalidClientSecret);
         }
-        client.map_or(Ok(()), |c| self.refuse_switched_off_agent(realm_id, &c))
+        client.map_or(Ok(()), |c| self.refuse_unserved_agent_login(realm_id, &c))
     }
 
     fn authenticate_confidential_client(
@@ -709,7 +709,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         if stored_hash.is_none() || !matched || archived {
             return Err(IdentityError::InvalidClientSecret);
         }
-        client.map_or(Ok(()), |c| self.refuse_switched_off_agent(realm_id, &c))
+        client.map_or(Ok(()), |c| self.refuse_unserved_agent_login(realm_id, &c))
     }
 
     fn regenerate_client_secret(

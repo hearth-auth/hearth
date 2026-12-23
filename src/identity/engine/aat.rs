@@ -154,6 +154,9 @@ impl EmbeddedIdentityEngine {
 
         let agent_id = subject_agent(&claims.sub)?;
         self.require_active_agent(realm_id, &agent_id)?;
+        if self.agent_token_is_cut_off(realm_id, &agent_id, claims.iat) {
+            return Err(IdentityError::AatRevoked);
+        }
 
         check_chain_structure(&claims)?;
 

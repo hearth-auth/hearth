@@ -85,6 +85,11 @@ pub(super) struct InvitationRole {
 }
 
 #[derive(Serialize)]
+pub(super) struct AgentChange<'a> {
+    pub changed: &'a [&'static str],
+}
+
+#[derive(Serialize)]
 pub(super) struct AbuseSignal {
     pub signal: &'static str,
 }
