@@ -293,7 +293,7 @@ impl RealmYamlConfig {
                             "parents",
                             parent,
                             "the file declares no such role, and Hearth has no built-in role of \
-                             this name",
+                             this name; declare it too",
                         );
                     }
                 }
