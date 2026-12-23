@@ -2,6 +2,7 @@ use crate::core::{RealmId, SessionId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::StoredGrantFamily;
+use crate::storage::Precondition;
 
 use super::oauth::stored_row;
 use super::single_use::single_use_marker;
@@ -15,31 +16,40 @@ impl EmbeddedIdentityEngine {
     ) -> Result<bool, IdentityError> {
         loop {
             let row = self.row_as_seen(realm_id, keys::encode_grant_family(family_id))?;
-            let Some(bytes) = &row.expected else {
-                return Ok(false);
-            };
-            let mut family: StoredGrantFamily = stored_row(bytes)?;
-            if family.revoked {
-                return Ok(false);
-            }
-            let was_live = !self.grant_family_is_revoked(realm_id, &family)?;
-            family.revoked = true;
-            let revoked =
-                serde_json::to_vec(&family).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            let puts = [
-                (keys::encode_grant_family_revoked(family_id), Vec::new()),
-                (
-                    keys::encode_consumed_refresh(&family.current_refresh_hash),
-                    single_use_marker(family.expires_at).to_vec(),
-                ),
-                (row.key.clone(), revoked),
-            ];
-            if self.write_if(realm_id, &[row], &puts, &[])? {
-                return Ok(was_live);
+            if let Some(ended) = self.revoke_family_as_seen(realm_id, family_id, row)? {
+                return Ok(ended);
             }
         }
+    }
+
+    pub(super) fn revoke_family_as_seen(
+        &self,
+        realm_id: &RealmId,
+        family_id: &str,
+        row: Precondition,
+    ) -> Result<Option<bool>, IdentityError> {
+        let Some(bytes) = &row.expected else {
+            return Ok(Some(false));
+        };
+        let mut family: StoredGrantFamily = stored_row(bytes)?;
+        if family.revoked {
+            return Ok(Some(false));
+        }
+        let was_live = !self.grant_family_is_revoked(realm_id, &family)?;
+        family.revoked = true;
+        let revoked = serde_json::to_vec(&family).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
+        let puts = [
+            (keys::encode_grant_family_revoked(family_id), Vec::new()),
+            (
+                keys::encode_consumed_refresh(&family.current_refresh_hash),
+                single_use_marker(family.expires_at).to_vec(),
+            ),
+            (row.key.clone(), revoked),
+        ];
+        let written = self.write_if(realm_id, &[row], &puts, &[])?;
+        Ok(written.then_some(was_live))
     }
 
     pub(super) fn families_of_session(

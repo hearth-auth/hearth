@@ -9,6 +9,7 @@ struct StickyReads {
     inner: Arc<dyn StorageEngine>,
     prefixes: Mutex<Vec<Vec<u8>>>,
     seen: Mutex<HashMap<Vec<u8>, Option<Vec<u8>>>>,
+    behind: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
 }
 
 impl StickyReads {
@@ -17,6 +18,7 @@ impl StickyReads {
             inner,
             prefixes: Mutex::new(Vec::new()),
             seen: Mutex::new(HashMap::new()),
+            behind: Mutex::new(HashMap::new()),
         }
     }
 
@@ -27,6 +29,13 @@ impl StickyReads {
             .push(prefix.as_bytes().to_vec());
     }
 
+    fn answer_next_read(&self, row: ScanEntry) {
+        self.behind
+            .lock()
+            .expect("behind")
+            .insert(row.key, row.value);
+    }
+
     fn disarm(&self) {
         self.prefixes.lock().expect("prefixes").clear();
         self.seen.lock().expect("seen").clear();
@@ -35,6 +44,9 @@ impl StickyReads {
 
 impl StorageEngine for StickyReads {
     fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+        if let Some(old) = self.behind.lock().expect("behind").remove(key) {
+            return Ok(Some(old));
+        }
         let armed = self
             .prefixes
             .lock()
@@ -817,4 +829,50 @@ fn a_device_denial_is_not_overwritten_by_a_stale_approve() {
         ),
         "the denied device was not told access_denied"
     );
+}
+
+#[test]
+fn a_node_that_is_behind_does_not_take_the_newest_refresh_token_for_a_stolen_one() {
+    let f = fixture();
+    let user = CreateUserRequest {
+        email: "behind@example.com".to_string(),
+        display_name: "Behind".to_string(),
+        ..CreateUserRequest::default()
+    };
+    let user = f.engine.create_user(&f.realm, &user).expect("user");
+    let session = f
+        .engine
+        .create_session(&f.realm, user.id(), &SessionContext::default())
+        .expect("session");
+    let first = f
+        .engine
+        .issue_tokens(&f.realm, user.id(), session.id())
+        .expect("tokens");
+    let family_row = || {
+        let prefix = keys::grant_family_scan_prefix();
+        let rows = f
+            .storage
+            .scan(&f.realm, &prefix, &keys::prefix_end(&prefix));
+        rows.expect("scan").remove(0)
+    };
+    let old = family_row();
+    let refresh = |token: &str| f.engine.refresh_tokens(&f.realm, token, None, None);
+    let second = refresh(first.refresh_token()).expect("the first refresh");
+
+    f.storage.answer_next_read(old);
+    let third = refresh(second.refresh_token()).expect("the token is the newest one");
+
+    let before = family_row();
+    refresh(third.refresh_token()).expect("the next refresh");
+    f.storage.answer_next_read(before);
+    let reused = refresh(second.refresh_token());
+    assert!(
+        matches!(reused, Err(IdentityError::TokenRevoked)),
+        "{reused:?}"
+    );
+    assert!(f
+        .engine
+        .get_session(&f.realm, session.id())
+        .expect("read")
+        .is_none());
 }

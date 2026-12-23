@@ -17,3 +17,14 @@ Deleting a user SHALL delete the stored records of the user's sessions, refresh 
 #### Scenario: A user with delegations is deleted
 - **WHEN** a user is deleted after an agent exchanged the user's token
 - **THEN** the token of the agent is refused and no record of the delegation is left
+
+### Requirement: Only a spent refresh token counts as reused
+Hearth SHALL end a grant because of a reused refresh token only if the presented token is not the newest one in the record of the whole cluster. A node whose copy of the record is older SHALL look again.
+
+#### Scenario: The newest token reaches a node that is behind
+- **WHEN** one node has renewed a refresh token and the client presents the new token to a node that does not have the change yet
+- **THEN** the refresh succeeds and the session stays signed in
+
+#### Scenario: A spent token reaches a node that is behind
+- **WHEN** a client presents a refresh token that was already used to a node that does not have the last change yet
+- **THEN** the refresh is refused and the grant and its session end
