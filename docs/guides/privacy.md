@@ -325,8 +325,8 @@ The audit log forms a **hash chain**: each event's `integrity_hash` is
 `SHA-256(prev_hash || event_payload)`, seeded from `"genesis"` per realm.
 This makes tampering detectable.
 
-**Default retention:** 90 days (configurable via `audit.retention_days` in
-`hearth.yaml`; see [`auditing.md`](auditing.md)).  Log pruning intentionally
+**Default retention:** 90 days in each realm (see
+[`auditing.md`](auditing.md#retention)).  Log pruning intentionally
 breaks the hash chain for pruned entries.
 
 ### 6.2 AuditAction Variants
@@ -407,4 +407,4 @@ redact metadata.
 - [`openspec/specs/abuse-prevention/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/abuse-prevention/spec.md) — Rate limiting, credential-attack mitigations, abuse-prevention controls
 - [`docs/dev/ARCHITECTURE.md`](https://github.com/hearth-auth/hearth/blob/main/docs/dev/ARCHITECTURE.md) — §15.2 approved crates; storage engine guarantees
 - [`openspec/specs/rbac-model/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/rbac-model/spec.md) — RBAC roles, permissions, JWT claims schema
-- [`docs/guides/configuration-reference.md`](configuration-reference.md) — Full `hearth.yaml` reference including `audit.retention_days` and `security.rate_limiting`
+- [`docs/guides/configuration-reference.md`](configuration-reference.md) — Full `hearth.yaml` reference including `security.rate_limiting`

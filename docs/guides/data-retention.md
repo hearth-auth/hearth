@@ -13,7 +13,7 @@
 
 | Data category | Default retention | Configurable? | Automated cleanup? |
 |---|---|---|---|
-| Audit log events | 90 days | Yes (per-realm via API) | Yes (background pruner) |
+| Audit log events | 90 days | No | Yes (background pruner) |
 | Sessions | 24 hours | Yes (`auth.session_ttl`) | Yes (TTL on write) |
 | Access tokens | 15 minutes | Yes (`token.access_token_ttl`) | Yes (TTL; verified on use) |
 | Refresh tokens | 7 days | Yes (`token.refresh_token_ttl`) | Yes (TTL; rotation replaces the stored hash, the family row is swept at `expires_at`) |
@@ -33,65 +33,55 @@
 
 ### How it works
 
-Every realm has an independent audit log protected by a SHA-256 hash chain. Retention is controlled per-realm via the Admin API. Events older than the configured window are pruned automatically by a background maintenance job; manual pruning is also available.
+Every realm has an independent audit log protected by a SHA-256 hash chain. Events older than the configured window are pruned automatically by a background maintenance job; manual pruning is also available.
 
 ### Default
 
 `90` days. A value of `0` means unlimited — events are never automatically pruned.
 
-### Configuring retention
+### Reading and pruning
+
+The retention, prune and events routes under `/ui/admin/api/` belong to the admin console. They take the
+session of a signed-in operator, not a bearer token, and a `POST` also needs the console's
+CSRF value in `X-CSRF-Token`. Copy both from the browser's cookies after you sign in:
+
+```bash
+SESSION="<value of the hearth_ui_session cookie>"
+CSRF="<value of the hearth_ui_csrf cookie>"
+```
+
+`{realm}` is the realm's name. The console and its API cannot change the period.
 
 **Read the current policy:**
 
 ```bash
-curl https://auth.example.com/admin/api/realms/{realm}/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
+curl https://auth.example.com/ui/admin/api/realms/{realm}/audit/config \
+  -b "hearth_ui_session=$SESSION; hearth_ui_csrf=$CSRF"
 # → { "retention_days": 90 }
-```
-
-**Set a custom retention window (example: 1 year):**
-
-```bash
-curl -X PUT https://auth.example.com/admin/api/realms/{realm}/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"retention_days": 365}'
-```
-
-**Disable automatic pruning (unlimited retention):**
-
-```bash
-curl -X PUT https://auth.example.com/admin/api/realms/{realm}/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"retention_days": 0}'
 ```
 
 **Force an immediate prune** (delete events beyond the current window right now):
 
 ```bash
-curl -X POST https://auth.example.com/admin/api/realms/{realm}/audit/prune \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
+curl -X POST https://auth.example.com/ui/admin/api/realms/{realm}/audit/prune \
+  -b "hearth_ui_session=$SESSION; hearth_ui_csrf=$CSRF" \
+  -H "X-CSRF-Token: $CSRF"
 # → { "deleted": 1432 }
 ```
 
 ### Compliance benchmarks
 
-| Framework | Minimum audit log retention | Recommended Hearth setting |
+| Framework | Minimum audit log retention | With Hearth |
 |---|---|---|
-| SOC 2 Type II | 90 days | `"retention_days": 90` *(default)* |
-| ISO 27001 | 1 year | `"retention_days": 365` |
-| PCI DSS 4.0 | 1 year (12 months online) | `"retention_days": 365` |
-| HIPAA | 6 years from date of creation | `"retention_days": 0` + external archive |
+| SOC 2 Type II | 90 days | Covered by the 90 days Hearth keeps |
+| ISO 27001 | 1 year | Export to external storage |
+| PCI DSS 4.0 | 1 year (12 months online) | Export to external storage |
+| HIPAA | 6 years from date of creation | Export to external storage |
 | GDPR | No fixed minimum — retain only as long as necessary | Document your lawful basis in the privacy notice |
 
 :::note[HIPAA]
-6-year retention exceeds what is practical to store entirely in the Hearth engine. Set `retention_days: 0` to disable pruning, and implement a scheduled export to long-term cold storage (S3 Glacier, Azure Archive, etc.). See [Audit Log Guide → Exporting events](auditing.md#exporting-events) for the NDJSON export endpoint.
+6-year retention exceeds what is practical to store entirely in the Hearth engine. Implement a scheduled export to long-term cold storage (S3 Glacier, Azure Archive, etc.). See [Audit Log Guide → Exporting events](auditing.md#exporting-events) for the NDJSON export endpoint.
 :::
-
-### Per-realm vs. global
-
-Retention is configured per realm. If you operate multiple realms with different compliance postures (e.g., a HIPAA tenant alongside a standard SaaS tenant), set independent retention windows on each realm.
 
 ---
 
@@ -285,20 +275,18 @@ Use this checklist when preparing for an audit or completing a Data Protection I
 
 ### SOC 2 Type II
 
-- [ ] Audit log `retention_days` ≥ 90 for all in-scope realms (default satisfies this).
 - [ ] Audit log integrity verification scheduled periodically (`POST /admin/api/realms/{realm}/audit/verify`).
 - [ ] Session TTL documented in access control policy.
 - [ ] Admin API access restricted to named admin accounts; access logged.
 
 ### ISO 27001 (A.12.4 — Logging and monitoring)
 
-- [ ] Audit log `retention_days` set to `365` or higher for all in-scope realms.
-- [ ] Audit logs exported and archived externally (in case of realm deletion).
+- [ ] Audit logs exported and archived externally for at least 1 year (Hearth keeps 90 days).
 - [ ] Alerting configured on `login_failed` events exceeding threshold.
 
 ### HIPAA (§164.312)
 
-- [ ] Audit log `retention_days` set to `0` (unlimited) with external archival to cold storage for 6-year compliance.
+- [ ] Audit logs exported to external cold storage for 6-year compliance (Hearth keeps 90 days).
 - [ ] Session `idle_deadline` set to ≤30 minutes (`auth.session_ttl`).
 - [ ] Automatic session logoff documented in your HIPAA policies.
 - [ ] Email tombstone disclosure added to Business Associate Agreement (BAA) and privacy notice.
@@ -337,6 +325,3 @@ curl -sf "https://auth.example.com/admin/realms/${REALM}/audit/export" \
 # aws s3 cp "${ARCHIVE_DIR}/audit-${DATE}.ndjson" s3://your-audit-bucket/hearth/${REALM}/
 ```
 
-:::tip
-Set `retention_days` to `0` (unlimited) while standing up an external archive pipeline, then reduce it once you have confirmed the pipeline is healthy and data is flowing correctly.
-:::
