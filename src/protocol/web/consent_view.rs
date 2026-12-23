@@ -59,7 +59,7 @@ fn permission_items(
     held: Option<&ConsentRecord>,
 ) -> Vec<ConsentItem> {
     let item = |name: String| ConsentItem {
-        detail: texts.permission_name(&name).unwrap_or_default().to_owned(),
+        detail: texts.permission_text(&name).unwrap_or_default(),
         is_new: held.is_some_and(|held| !held.disclosure.permissions.contains(&name)),
         name,
     };
