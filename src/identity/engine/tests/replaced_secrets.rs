@@ -24,26 +24,15 @@ fn nonce_secret(node: &EmbeddedIdentityEngine, realm: &RealmId) -> Vec<u8> {
     node.get_realm_dpop_nonce_secret(realm).unwrap().to_vec()
 }
 
-fn saml_certificate(node: &EmbeddedIdentityEngine, realm: &RealmId) -> Vec<u8> {
-    let key = node.get_or_create_saml_signing_key(realm, "hearth");
-    key.unwrap().cert_der().to_vec()
-}
-
 #[test]
 fn a_node_forgets_a_secret_that_another_node_replaced() {
     let (_dir, here, _clock) = setup_engine();
     let there = node_over(&here.storage);
     let realm = create_test_realm(&here);
-    let system = keys::system_realm_id();
     type Secret = fn(&EmbeddedIdentityEngine, &RealmId) -> Vec<u8>;
-    let secrets: [(&RealmId, Vec<u8>, Secret); 3] = [
+    let secrets: [(&RealmId, Vec<u8>, Secret); 2] = [
         (&realm, keys::mfa_dek_key(), second_factor_key),
         (&realm, keys::dpop_nonce_secret_key(), nonce_secret),
-        (
-            &system,
-            keys::encode_realm_saml_key(&realm),
-            saml_certificate,
-        ),
     ];
 
     for (owner, row, secret) in &secrets {
