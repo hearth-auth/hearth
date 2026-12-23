@@ -246,6 +246,7 @@ structure-check:
 	cargo run -q -p xtask -- json check || status=1; \
 	cargo run -q -p xtask -- sizes check || status=1; \
 	cargo run -q -p xtask -- errors check || status=1; \
+	cargo run -q -p xtask -- locks check || status=1; \
 	cargo run -q -p xtask -- mod-rs check || status=1; \
 	cargo run -q -p xtask -- allows check || status=1; \
 	exit $$status

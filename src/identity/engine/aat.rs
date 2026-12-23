@@ -95,7 +95,10 @@ impl EmbeddedIdentityEngine {
         let now = self.clock.now();
         let now_secs = now.as_micros() / 1_000_000;
 
-        let parent_remaining = parent.exp.saturating_sub(now_secs).max(0);
+        let parent_remaining = parent.exp.saturating_sub(now_secs);
+        if parent_remaining < 1 {
+            return Err(IdentityError::AatExpired);
+        }
         let ttl = request
             .expires_in_secs
             .unwrap_or(parent_remaining)

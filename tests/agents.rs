@@ -158,6 +158,21 @@ async fn agent_list_by_realm() {
 }
 
 #[tokio::test]
+async fn agent_list_refuses_an_empty_page() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let identity = harness.identity();
+    let realm_id = make_realm(identity);
+    let user_id = make_user(identity, &realm_id);
+    create_agent(identity, &realm_id, &user_id, "Agent Alpha");
+
+    let page = identity.list_agents(&realm_id, &ListAgentsQuery::default(), None, 0);
+    assert!(
+        matches!(page, Err(IdentityError::InvalidInput { .. })),
+        "{page:?}"
+    );
+}
+
+#[tokio::test]
 async fn agent_list_filtered_by_owner() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();

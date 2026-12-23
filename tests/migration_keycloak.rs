@@ -403,3 +403,16 @@ async fn a_confidential_client_without_a_usable_secret_is_refused_not_made_publi
         .is_confidential());
     assert_eq!(report.clients_imported, 2);
 }
+
+#[tokio::test]
+async fn a_creation_date_out_of_range_does_not_stop_the_import() {
+    let (identity, authz, _temp) = build_engines();
+    let importer = KeycloakImporter::new(Arc::clone(&identity), Arc::clone(&authz));
+    let fixture = REALM_FIXTURE.replace("1700000000000", "9223372036854775807");
+    let export = KeycloakImporter::parse(fixture.as_bytes()).expect("parse fixture");
+
+    let report = importer
+        .import_realm(&export, None, &ImportOptions::default())
+        .expect("import_realm");
+    assert_eq!(report.users_imported, 2);
+}
