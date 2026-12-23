@@ -53,6 +53,11 @@ pub enum StorageError {
         supported: u32,
     },
 
+    MissingStoreFormat {
+        data_dir: PathBuf,
+        supported: u32,
+    },
+
     InvalidRange,
 
     ReadOnlySnapshot,
@@ -122,6 +127,35 @@ impl StorageError {
     #[must_use]
     pub fn retry_class_of(err: &(dyn std::error::Error + 'static)) -> Option<RetryClass> {
         err.downcast_ref::<Self>().and_then(Self::retry_class)
+    }
+}
+
+impl StorageError {
+    fn fmt_store_format(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedStoreFormat {
+                data_dir,
+                found,
+                supported,
+            } => write!(
+                f,
+                "the FORMAT file of data directory '{}' says {found:?}; this build reads only \
+                 store format {supported}. Run the build that wrote it, or see \
+                 docs/guides/upgrading.md",
+                data_dir.display()
+            ),
+            Self::MissingStoreFormat {
+                data_dir,
+                supported,
+            } => write!(
+                f,
+                "data directory '{}' holds store files but no FORMAT file: a build older than \
+                 4.10.0 wrote it, or the FORMAT file was lost. This build reads only store \
+                 format {supported}. See docs/guides/upgrading.md",
+                data_dir.display()
+            ),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -209,17 +243,9 @@ impl fmt::Display for StorageError {
                 snapshot_id,
                 finish_error,
             } => write_torn_restore(f, marker_path, snapshot_id, finish_error.as_deref()),
-            Self::UnsupportedStoreFormat {
-                data_dir,
-                found,
-                supported,
-            } => write!(
-                f,
-                "the FORMAT file of data directory '{}' says {found:?}; this build reads only \
-                 store format {supported}. Run the build that wrote it, or see \
-                 docs/guides/upgrading.md",
-                data_dir.display()
-            ),
+            Self::UnsupportedStoreFormat { .. } | Self::MissingStoreFormat { .. } => {
+                self.fmt_store_format(f)
+            }
         }
     }
 }
@@ -271,6 +297,7 @@ impl std::error::Error for StorageError {
             | Self::ClusterWriteOutcomeUnknown { .. }
             | Self::TornSnapshotRestore { .. }
             | Self::UnsupportedStoreFormat { .. }
+            | Self::MissingStoreFormat { .. }
             | Self::WalMidSegmentCorruption { .. } => None,
         }
     }

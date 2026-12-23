@@ -178,11 +178,7 @@ impl Fs for RealFs {
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<std::path::PathBuf>> {
-        let entries = std::fs::read_dir(path)?
-            .filter_map(std::result::Result::ok)
-            .map(|entry| entry.path())
-            .collect();
-        Ok(entries)
+        whole_listing(std::fs::read_dir(path)?.map(|entry| Ok(entry?.path())))
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -202,5 +198,38 @@ impl Fs for RealFs {
     #[cfg(not(unix))]
     fn sync_dir(&self, _dir: &Path) -> io::Result<()> {
         Ok(())
+    }
+}
+
+fn whole_listing(
+    entries: impl Iterator<Item = io::Result<std::path::PathBuf>>,
+) -> io::Result<Vec<std::path::PathBuf>> {
+    entries.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_directory_entry_fails_the_whole_listing() {
+        let entries = [
+            Ok(std::path::PathBuf::from("000002.sst")),
+            Err(io::Error::from_raw_os_error(5)),
+            Ok(std::path::PathBuf::from("000001.sst")),
+        ];
+        let err = whole_listing(entries.into_iter()).expect_err("a short list must not pass");
+        assert_eq!(err.raw_os_error(), Some(5));
+    }
+
+    #[test]
+    fn a_complete_listing_has_every_entry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in ["a", "b", "c"] {
+            std::fs::write(dir.path().join(name), "x").expect("write");
+        }
+        let mut names = RealFs.read_dir(dir.path()).expect("read_dir");
+        names.sort();
+        assert_eq!(names, ["a", "b", "c"].map(|n| dir.path().join(n)));
     }
 }
