@@ -390,6 +390,11 @@ impl AgentEngine for EmbeddedIdentityEngine {
         limit: usize,
     ) -> Result<Page<Agent>, IdentityError> {
         let limit = crate::identity::cap_page_size(limit)?;
+        if limit == 0 {
+            return Err(IdentityError::InvalidInput {
+                reason: "page size must be at least 1".to_string(),
+            });
+        }
         let scan_by_owner = query.owner_id.is_some();
 
         let prefix = if let Some(owner) = &query.owner_id {

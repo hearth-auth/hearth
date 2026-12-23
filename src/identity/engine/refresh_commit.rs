@@ -45,9 +45,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<RotationCommit, IdentityError> {
         let row_lock = self.session_row_lock(realm_id, session_id);
         // INVARIANT: guard held only across the sync load + write + durability wait; no .await in scope.
-        let row = row_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let row = row_lock.hold();
         let marker = (
             claim_key.to_vec(),
             single_use_marker(claim_expires_at).to_vec(),

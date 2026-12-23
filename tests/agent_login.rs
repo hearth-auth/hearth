@@ -1587,3 +1587,14 @@ async fn an_agent_lists_who_may_exchange_the_tokens_users_delegated_to_it() {
     let (status, body) = f.token(&onward).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+#[tokio::test]
+async fn an_owner_who_waits_for_verification_counts_as_active() {
+    let f = fixture().await;
+    let owner = user(&f.h, &f.realm);
+    set_status(&f, &owner, UserStatus::PendingVerification);
+    let fields = json!({"scopes": ["docs:read"], "owner_id": owner.as_uuid().to_string()});
+    let login = f.agent_with(fields).await;
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

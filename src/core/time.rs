@@ -24,12 +24,12 @@ impl Timestamp {
 
     #[must_use]
     pub fn add_micros(&self, micros: i64) -> Self {
-        Self(self.0 + micros)
+        Self(self.0.saturating_add(micros))
     }
 
     #[must_use]
     pub fn sub_micros(&self, micros: i64) -> Self {
-        Self(self.0 - micros)
+        Self(self.0.saturating_sub(micros))
     }
 }
 
@@ -101,6 +101,11 @@ mod tests {
         let ts = Timestamp::from_micros(1000);
         assert_eq!(ts.add_micros(500).as_micros(), 1500);
         assert_eq!(ts.sub_micros(300).as_micros(), 700);
+        assert_eq!(ts.add_micros(i64::MAX).as_micros(), i64::MAX);
+        assert_eq!(
+            Timestamp::from_micros(-2).sub_micros(i64::MAX).as_micros(),
+            i64::MIN
+        );
     }
 
     #[test]

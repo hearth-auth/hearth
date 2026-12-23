@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -64,7 +65,7 @@ impl MailcatcherState {
 impl std::fmt::Debug for MailcatcherState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MailcatcherState")
-            .field("inbox_len", &self.inbox.lock().map_or(0, |g| g.len()))
+            .field("inbox_len", &self.inbox.lock_unpoisoned().len())
             .field("hmac_key", &"[redacted]")
             .field("password", &"[redacted]")
             .finish()
@@ -100,11 +101,7 @@ impl EmailSender for MailcatcherSender {
             text_body: message.text_body.clone(),
         };
 
-        let mut inbox = self
-            .state
-            .inbox
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inbox = self.state.inbox.lock_unpoisoned();
         if inbox.len() >= INBOX_CAP {
             inbox.pop_front();
         }

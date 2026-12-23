@@ -19,7 +19,7 @@ impl EmbeddedIdentityEngine {
         request: &CreateTransactionTokenRequest,
     ) -> Result<TransactionTokenResponse, IdentityError> {
         let lock = self.txn_advisory_lock(realm_id, &request.txn_id);
-        let _guard = lock.lock().expect("txn_locks per-request mutex poisoned");
+        let _guard = lock.hold();
 
         let used_key = keys::encode_txn_token_used(&request.txn_id);
 
@@ -94,7 +94,7 @@ impl EmbeddedIdentityEngine {
         }
 
         let lock = self.txn_advisory_lock(realm_id, &claims.txn);
-        let _guard = lock.lock().expect("txn_locks per-request mutex poisoned");
+        let _guard = lock.hold();
 
         let used_key = keys::encode_txn_token_used(&claims.txn);
         if self

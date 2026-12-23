@@ -230,9 +230,7 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         capability_ttl_secs: Option<i64>,
     ) -> Result<ApprovalRequestResponse, IdentityError> {
         let lock = self.approval_request_lock(request_id);
-        let _guard = lock
-            .lock()
-            .expect("approval_locks per-request mutex poisoned");
+        let _guard = lock.hold();
 
         let key = keys::encode_approval_request_id(request_id);
         let bytes = self
@@ -316,9 +314,7 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         reason: Option<String>,
     ) -> Result<ApprovalRequestResponse, IdentityError> {
         let lock = self.approval_request_lock(request_id);
-        let _guard = lock
-            .lock()
-            .expect("approval_locks per-request mutex poisoned");
+        let _guard = lock.hold();
 
         let key = keys::encode_approval_request_id(request_id);
         let bytes = self

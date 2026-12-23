@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
-use crate::core::RealmId;
+use crate::core::{LockUnpoisoned, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::federation::saml::SamlError;
 use crate::identity::keys;
@@ -68,8 +68,7 @@ impl EmbeddedIdentityEngine {
             .put(&sys_realm, &storage_key, &body)
             .map_err(Self::storage_err)?;
         self.realm_saml_keys
-            .lock()
-            .expect("saml key cache")
+            .lock_unpoisoned()
             .remove(&realm_id.as_uuid().to_string());
         Ok(())
     }
@@ -79,12 +78,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
     ) -> Result<Option<Arc<crate::identity::tokens::RsaSigningKey>>, IdentityError> {
         let cache_key = realm_id.as_uuid().to_string();
-        if let Some(key) = self
-            .realm_saml_keys
-            .lock()
-            .expect("saml key cache")
-            .get(&cache_key)
-        {
+        if let Some(key) = self.realm_saml_keys.lock_unpoisoned().get(&cache_key) {
             return Ok(Some(Arc::clone(key)));
         }
         let Some(raw) = self
@@ -112,8 +106,7 @@ impl EmbeddedIdentityEngine {
             &stored.cert,
         )?);
         self.realm_saml_keys
-            .lock()
-            .expect("saml key cache")
+            .lock_unpoisoned()
             .insert(cache_key, Arc::clone(&key));
         Ok(Some(key))
     }
