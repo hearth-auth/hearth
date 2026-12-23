@@ -9,7 +9,7 @@ use axum::Json;
 use crate::core::{RealmId, UserId};
 use crate::identity::{
     AuthenticationOptions, CompleteAuthenticationParams, IdentityError, MfaProof, Realm,
-    SessionContext, User,
+    RequiredAction, SessionContext, User,
 };
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
@@ -87,8 +87,12 @@ pub(super) async fn second_factor_step(
         .mfa_methods
         .as_ref()
         .is_none_or(|m| m.iter().any(|x| x == "totp"));
+    let address_comes_first = user
+        .required_actions()
+        .contains(&RequiredAction::VerifyEmail);
     if realm_requires_mfa
         && realm_offers_totp
+        && !address_comes_first
         && !state
             .identity
             .has_second_factor(realm.id(), user.id())
