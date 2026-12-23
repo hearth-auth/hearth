@@ -293,7 +293,7 @@ echo "▸ building the Go backend…"
 echo "  ✓ build complete"
 echo "▸ starting Go backend on :${BACKEND_PORT}…"
 # shellcheck disable=SC1091  # .env sourced at runtime, not present at lint time
-(cd "$HERE/backend" && set -a && source .env && set +a && go run . >"$HERE/.backend.log" 2>&1) &
+(cd "$HERE/backend" && set -a && source .env && set +a && exec go run . >"$HERE/.backend.log" 2>&1) &
 BACKEND_PID=$!
 
 echo -n "  waiting for backend"
