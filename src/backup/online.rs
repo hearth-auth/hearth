@@ -149,8 +149,7 @@ fn export_archive(
     identity: Arc<dyn IdentityEngine>,
     job: ExportJob,
 ) -> Result<ExportedArchive, String> {
-    let tmp = tempfile::NamedTempFile::new().map_err(|e| format!("tempfile: {e}"))?;
-    let tmp_path = tmp.path().to_path_buf();
+    let mut file = tempfile::tempfile().map_err(|e| format!("tempfile: {e}"))?;
 
     let exporter = BackupExporter::new(identity, job.audit, job.rbac, job.webhooks)
         .snapshot()
@@ -161,7 +160,10 @@ fn export_archive(
         realm_filter: Some(job.realms.clone()),
     };
 
-    let mut writer = BackupArchive::create_keeping_room(&tmp_path)
+    let mut writer = file
+        .try_clone()
+        .map_err(BackupError::from)
+        .and_then(|file| BackupArchive::create_in(file, true))
         .map_err(|e| format!("create archive: {e}"))?;
     let mut realm_manifests = Vec::new();
     for realm_id in &job.realms {
@@ -183,12 +185,9 @@ fn export_archive(
         .finish(manifest)
         .map_err(|e| format!("finish archive: {e}"))?;
 
-    let file = tmp.reopen().map_err(|e| format!("reopen archive: {e}"))?;
-    let len = file
-        .metadata()
-        .map_err(|e| format!("archive size: {e}"))?
-        .len();
-    drop(tmp);
+    let len = std::io::Seek::stream_position(&mut file)
+        .and_then(|len| std::io::Seek::rewind(&mut file).map(|()| len))
+        .map_err(|e| format!("archive size: {e}"))?;
     if let Some(dir) = &job.marker_dir {
         if let Err(e) =
             super::marker::record_success(dir, super::marker::BackupSource::Online, job.clock.now())

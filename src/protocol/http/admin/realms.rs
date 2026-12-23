@@ -83,27 +83,24 @@ pub(super) async fn admin_delete_realm(
     Admin { auth, realm_id, .. }: Admin<RealmAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    match state.identity.get_realm(&realm_id).await {
-        Ok(Some(_)) => match state.identity.delete_realm(&realm_id).await {
-            Ok(()) => {
-                crate::protocol::audit_log::record(
-                    state.audit.as_ref(),
-                    &CreateAuditEvent {
-                        realm_id: crate::identity::keys::system_realm_id(),
-                        actor: auth.user_id.as_uuid().to_string(),
-                        action: crate::audit::AuditAction::RealmDeleted,
-                        resource_type: "realm".to_string(),
-                        resource_id: realm_id.as_uuid().to_string(),
-                        metadata: Some(crate::audit::AuditMetadata::of(
-                            &serde_json::json!({"via": "admin_api"}),
-                        )),
-                    },
-                );
-                StatusCode::NO_CONTENT.into_response()
-            }
-            Err(e) => identity_error_to_response(&e).into_response(),
-        },
-        Ok(None) => (
+    match state.identity.delete_realm(&realm_id).await {
+        Ok(()) => {
+            crate::protocol::audit_log::record(
+                state.audit.as_ref(),
+                &CreateAuditEvent {
+                    realm_id: crate::identity::keys::system_realm_id(),
+                    actor: auth.user_id.as_uuid().to_string(),
+                    action: crate::audit::AuditAction::RealmDeleted,
+                    resource_type: "realm".to_string(),
+                    resource_id: realm_id.as_uuid().to_string(),
+                    metadata: Some(crate::audit::AuditMetadata::of(
+                        &serde_json::json!({"via": "admin_api"}),
+                    )),
+                },
+            );
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(crate::identity::IdentityError::RealmNotFound) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "not found"})),
         )
