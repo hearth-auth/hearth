@@ -819,6 +819,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $id
      * @param null|\Hearth\Generated\Admin\Model\AdminAssignRoleRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleNotFoundException
      *

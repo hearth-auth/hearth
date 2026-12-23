@@ -238,8 +238,10 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         sessions: &[Session],
     ) -> Result<(), IdentityError> {
-        sessions
-            .iter()
-            .try_for_each(|session| self.after_session_revoked(realm_id, session))
+        sessions.iter().try_for_each(|session| {
+            self.after_session_revoked(realm_id, session)?;
+            self.tell_clients_of_logout(realm_id, session.id(), session.user_id());
+            Ok(())
+        })
     }
 }

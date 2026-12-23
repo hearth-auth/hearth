@@ -98,6 +98,31 @@ pub async fn device_approve_form(
     })
 }
 
+pub async fn device_approve_form_scoped(
+    state: State<Arc<WebState>>,
+    session: Result<super::auth::UiSession, Response>,
+    axum::extract::Path(realm_name): axum::extract::Path<String>,
+    params: Query<DeviceApproveParams>,
+) -> Response {
+    let Ok(Some(realm)) = state.identity.get_realm_by_name(&realm_name).await else {
+        return super::handlers_common::not_found("Realm not found");
+    };
+    match session {
+        Ok(session) if &session.realm_id == realm.id() => {
+            device_approve_form(state, session, params).await
+        }
+        Err(to_sign_in) => to_sign_in,
+        Ok(_) => {
+            let page = format!("/ui/realms/{realm_name}/device");
+            let to = form_urlencoded::Serializer::new(String::new())
+                .append_pair("return_to", &page)
+                .finish();
+            let login = super::auth::login_url_for_realm(Some(&realm_name));
+            Redirect::to(&format!("{login}?{to}")).into_response()
+        }
+    }
+}
+
 pub async fn device_approve_submit(
     State(state): State<Arc<WebState>>,
     session: super::auth::UiSession,
@@ -190,7 +215,7 @@ pub(in crate::protocol::web) async fn finish_device_approval(
     }
     match state
         .identity
-        .approve_device_from_session(realm, code, user_id, &session.session_id)
+        .approve_device_from_session(realm, code, &session.session_id)
         .await
     {
         Ok(()) => {

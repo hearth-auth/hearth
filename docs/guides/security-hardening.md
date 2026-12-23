@@ -306,6 +306,15 @@ Blocks sustained per-account password attacks.
 | `login_per_account.max_failures` | `5` | Consecutive failures before account is locked |
 | `login_per_account.lockout_seconds` | `300` | Lockout duration (5 min default) |
 
+When the lockout ends, the count starts again from zero. A successful login or a new password also
+clears it. An administrator can clear it with `PATCH /admin/users/{id}` and `{"status": "active"}`.
+In a cluster each node has its own count: a new password or an administrator's unlock clears the
+count on the node that answers.
+
+Second factors are stricter. After 5 wrong codes the second factor is locked for 5 minutes, and
+when that ends, one more wrong code locks it again. The count goes back to zero only after a right
+code, or when an administrator sets the user to active through the admin API.
+
 This limiter **persists across restarts** — the lockout state is WAL-persisted and restored at
 startup.
 
@@ -323,7 +332,7 @@ on a production bind).
 
 | Config key | Default | Effect |
 |---|---|---|
-| `token_per_minute` | `200` | Requests/minute per `(realm, client)` pair at `/token`, `/as/par`, `/introspect`, `/revoke` and `/device_authorization` (and their realm twins), counted before the client is authenticated; `/as/par` counts against a separate bucket of the same size |
+| `token_per_minute` | `200` | Requests/minute at `/token`, `/as/par`, `/introspect`, `/revoke` and `/device_authorization` (and their realm twins). A request that a confidential client completes counts against that client, from whatever address it comes. Every other request (a public client, a wrong secret, an unknown `client_id`, a failed grant) counts against its source address (IPv6 per /64), so nobody can use up the limit of a client by naming it. Behind a proxy, set `server.trusted_proxies` before you upgrade: without it every request comes from the address of the proxy, and a stranger who sends `token_per_minute` junk requests in a minute makes Hearth answer every app of the realm with `429`. `/as/par` counts against a separate bucket of the same size |
 
 Applies to token issuance, introspection, and device-authorization requests. Same zero-warning
 behaviour as `admin_per_minute`.
@@ -355,7 +364,9 @@ approval notifier, and the admin webhook test-ping):
   `connect()` is the same lookup that is validated — there is no second lookup between the
   check and the connect. This closes the DNS-rebinding TOCTOU window where a hostname could
   resolve to a public address during the guard and then re-bind to a private address before
-  the actual TCP connect.
+  the actual TCP connect. A private IPv4 address behind the standard NAT64 prefix `64:ff9b::/96` is
+  refused too. Hearth cannot recognise a NAT64 gateway with a prefix of your own: block private
+  addresses on that gateway.
 
 - **HTTP redirects refused.** All four egress paths pin `max_redirects` to `0`. A `3xx`
   response cannot bounce the request to an internal target that was never validated.

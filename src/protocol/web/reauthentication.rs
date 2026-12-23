@@ -80,7 +80,7 @@ pub(super) async fn reauthentication_gate(
     {
         return Some(refusal);
     }
-    Some(sign_in_redirect(state, realm, &binding, now).await)
+    Some(sign_in_redirect(state, realm, raw_query, now).await)
 }
 
 pub(super) fn plain_query(params: &AuthorizeParams, max_age: Option<&str>) -> String {
@@ -105,6 +105,7 @@ pub(super) fn plain_query(params: &AuthorizeParams, max_age: Option<&str>) -> St
                 ),
                 ("resource", params.resource.as_deref()),
                 ("organization", params.organization.as_deref()),
+                ("dpop_jkt", params.dpop_jkt.as_deref()),
             ]
             .into_iter()
             .filter_map(|(name, value)| Some((name, value.filter(|v| !v.is_empty())?))),
@@ -199,12 +200,13 @@ async fn admit_marker(
     }
 }
 
-async fn sign_in_redirect(
+pub(super) async fn sign_in_redirect(
     state: &Arc<WebState>,
     realm: &RealmId,
-    binding: &str,
+    raw_query: &str,
     now: Timestamp,
 ) -> Response {
+    let (binding, _) = split_marker(raw_query);
     let realm_name = match state.identity.get_realm(realm).await {
         Ok(Some(r)) => r.name().to_string(),
         Ok(None) => return handlers_common::not_found("Realm not found"),
@@ -213,11 +215,11 @@ async fn sign_in_redirect(
             return handlers_common::server_error();
         }
     };
-    let Some(marker) = issue_marker(&state.cookie_secret, realm, binding, now) else {
+    let Some(marker) = issue_marker(&state.cookie_secret, realm, &binding, now) else {
         tracing::warn!("authorize: the re-authentication marker MAC failed");
         return handlers_common::server_error();
     };
-    let mut resume = form_urlencoded::Serializer::new(binding.to_string());
+    let mut resume = form_urlencoded::Serializer::new(binding);
     resume.append_pair(MARKER_PARAM, &marker);
     let return_to = format!(
         "/ui/realms/{realm_name}/oauth/authorize?{}",

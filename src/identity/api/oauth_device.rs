@@ -21,7 +21,6 @@ pub trait DeviceFlowEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         user_code: &str,
-        user_id: &UserId,
         session_id: &SessionId,
     ) -> Result<(), IdentityError>;
 

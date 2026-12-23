@@ -27,6 +27,8 @@ pub struct OidcParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nonce: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpop_jkt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     pub response_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,6 +45,8 @@ pub struct OidcParams {
     pub resource: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub organization: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<crate::core::SessionId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +294,8 @@ mod tests {
 
     fn test_oidc_params() -> OidcParams {
         OidcParams {
+            session_id: None,
+            dpop_jkt: None,
             organization: None,
             client_id: "test-client".to_string(),
             redirect_uri: "https://app.example.com/callback".to_string(),

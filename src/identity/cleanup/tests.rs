@@ -28,6 +28,7 @@ fn sweep_auth_codes_deletes_expired() {
     let clock = fake_clock(T0 + 2 * ONE_HOUR);
 
     let code = StoredAuthorizationCode {
+        dpop_jkt: None,
         org_id: None,
         authorizing_session_id: None,
         issued_session_id: None,
@@ -65,6 +66,7 @@ fn sweep_auth_codes_keeps_valid() {
     let clock = fake_clock(T0 + TEN_MINUTES / 2);
 
     let code = StoredAuthorizationCode {
+        dpop_jkt: None,
         org_id: None,
         authorizing_session_id: None,
         issued_session_id: None,
@@ -115,6 +117,8 @@ fn sweep_device_codes_deletes_expired() {
         mfa_proof: crate::identity::MfaProof::None,
         access_generation: uuid::Uuid::nil(),
         approved_in: None,
+        amr_values: Vec::new(),
+        auth_time: None,
         resource: None,
     };
 
@@ -155,6 +159,8 @@ fn sweep_device_codes_keeps_valid() {
         mfa_proof: crate::identity::MfaProof::None,
         access_generation: uuid::Uuid::nil(),
         approved_in: None,
+        amr_values: Vec::new(),
+        auth_time: None,
         resource: None,
     };
 
@@ -179,6 +185,7 @@ fn sweep_pending_tickets_deletes_expired() {
     let clock = fake_clock(T0 + 2 * ONE_HOUR);
 
     let ticket = PendingAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),
         user_id: crate::core::UserId::generate(),
@@ -219,6 +226,7 @@ fn sweep_pending_tickets_keeps_valid() {
     let clock = fake_clock(T0 + TEN_MINUTES / 2);
 
     let ticket = PendingAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),
         user_id: crate::core::UserId::generate(),
@@ -271,6 +279,7 @@ fn sweep_grant_families_deletes_expired() {
         amr_values: Vec::new(),
         bound_jkt: None,
         scope_narrowed: false,
+        granted_scope: None,
     };
 
     let key = keys::encode_grant_family("fid1");
@@ -306,6 +315,7 @@ fn sweep_grant_families_deletes_revoked_when_expired() {
         amr_values: Vec::new(),
         bound_jkt: None,
         scope_narrowed: false,
+        granted_scope: None,
     };
 
     let key = keys::encode_grant_family("fid2");
@@ -347,6 +357,7 @@ fn sweep_grant_families_keeps_valid() {
         amr_values: Vec::new(),
         bound_jkt: None,
         scope_narrowed: false,
+        granted_scope: None,
     };
 
     let key = keys::encode_grant_family("fid3");
@@ -377,6 +388,7 @@ fn sweep_respects_max_per_type() {
 
     for i in 0..5 {
         let code = StoredAuthorizationCode {
+            dpop_jkt: None,
             org_id: None,
             authorizing_session_id: None,
             issued_session_id: None,
@@ -433,6 +445,7 @@ fn expired_family_bytes(realm: &RealmId, id: &str) -> Vec<u8> {
         amr_values: Vec::new(),
         bound_jkt: None,
         scope_narrowed: false,
+        granted_scope: None,
     };
     serde_json::to_vec(&family).expect("serialize")
 }
@@ -1159,6 +1172,7 @@ fn sweep_expired_reclaims_orphaned_session_family_index_rows() {
         amr_values: Vec::new(),
         bound_jkt: None,
         scope_narrowed: false,
+        granted_scope: None,
     };
     s.put(
         &realm,

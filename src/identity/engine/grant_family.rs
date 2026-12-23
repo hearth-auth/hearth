@@ -9,10 +9,11 @@ use crate::identity::oidc::{
 };
 use crate::identity::prelude::*;
 use crate::identity::tokens::{Audience, TokenClaims, TokenPair};
-use crate::identity::types::{ConsentKey, UserStatus};
+use crate::identity::types::{ConsentKey, Session, UserStatus};
 
 use super::{refresh_commit, scope_grant, validate_claim_payload, EmbeddedIdentityEngine};
 
+#[derive(Clone)]
 struct RefreshedClaims {
     scope: Option<String>,
     roles: Vec<String>,
@@ -35,21 +36,25 @@ impl EmbeddedIdentityEngine {
         dpop_jkt: Option<&str>,
         bind_ctx: Option<&RefreshBindContext>,
         resource: Option<&str>,
+        scope: Option<&str>,
     ) -> Result<TokenPair, IdentityError> {
         let rotation_lock = self.grant_family_lock(realm_id, fid);
         // INVARIANT: guard held only across the sync rotation window; no .await in scope.
         let rotation_guard = rotation_lock.lock().expect("grant family lock poisoned");
 
         let family_key = keys::encode_grant_family(fid);
-        let family = self.load_grant_family(realm_id, &family_key)?;
+        let mut family = self.load_grant_family(realm_id, &family_key)?;
 
         if self.grant_family_is_revoked(realm_id, &family)? {
             return Err(IdentityError::TokenRevoked);
         }
 
-        if let Some(ref client_id) = family.client_id {
-            self.check_refresh_client(realm_id, client_id, dpop_jkt, bind_ctx)?;
-        }
+        let client_proves_itself = match family.client_id {
+            Some(ref client_id) => {
+                self.check_refresh_client(realm_id, client_id, dpop_jkt, bind_ctx)?
+            }
+            None => false,
+        };
 
         if !Self::refresh_token_matches_hash(refresh_token, &family.current_refresh_hash) {
             return Err(self.revoke_replayed_family(
@@ -61,12 +66,24 @@ impl EmbeddedIdentityEngine {
             ));
         }
 
-        self.check_refresh_binding(realm_id, &family, session_id, now_secs, dpop_jkt, bind_ctx)?;
+        let session = self
+            .check_refresh_binding(realm_id, &family, session_id, now_secs, dpop_jkt, bind_ctx)?;
+        if family.bound_jkt.is_none() && !client_proves_itself {
+            family.bound_jkt = dpop_jkt.map(str::to_string);
+        }
 
+        let narrower = Self::narrower_grant(claims, &family, scope)?;
         let refreshed = self.refreshed_claims(realm_id, user_id, claims, &family, resource)?;
+        let access = match narrower {
+            Some(ref claims) => {
+                self.refreshed_claims(realm_id, user_id, claims, &family, resource)?
+            }
+            None => refreshed.clone(),
+        };
 
         let signing_key = self.get_signing_key_or_default(realm_id);
-        let (access_ttl_secs, refresh_ttl_secs) = self.effective_token_ttl_secs(realm_id);
+        let (access_ttl_secs, refresh_ttl_secs) =
+            self.token_ttl_within(realm_id, &session, self.clock.now());
         let (new_access_claims, new_refresh_claims) = self.rotated_token_claims(
             realm_id,
             fid,
@@ -77,6 +94,7 @@ impl EmbeddedIdentityEngine {
             &family,
             dpop_jkt,
             (access_ttl_secs, refresh_ttl_secs),
+            access,
             refreshed,
         );
 
@@ -109,6 +127,28 @@ impl EmbeddedIdentityEngine {
         Ok(TokenPair::new(new_access, new_refresh))
     }
 
+    fn narrower_grant(
+        claims: &TokenClaims,
+        family: &StoredGrantFamily,
+        scope: Option<&str>,
+    ) -> Result<Option<TokenClaims>, IdentityError> {
+        let requested = scope_grant::scope_list(scope);
+        if requested.is_empty() {
+            return Ok(None);
+        }
+        let granted =
+            scope_grant::scope_list(family.granted_scope.as_deref().or(claims.scope.as_deref()));
+        if let Some(extra) = requested.iter().find(|s| !granted.contains(s)) {
+            return Err(IdentityError::InvalidScope {
+                reason: format!("scope '{extra}' is not part of the grant"),
+            });
+        }
+        Ok(Some(TokenClaims {
+            scope: Some(requested.join(" ")),
+            ..claims.clone()
+        }))
+    }
+
     fn load_grant_family(
         &self,
         realm_id: &RealmId,
@@ -130,7 +170,7 @@ impl EmbeddedIdentityEngine {
         client_id: &ClientId,
         dpop_jkt: Option<&str>,
         bind_ctx: Option<&RefreshBindContext>,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<bool, IdentityError> {
         let Some(client) = self.get_client(realm_id, client_id)? else {
             return Err(IdentityError::TokenRevoked);
         };
@@ -149,7 +189,7 @@ impl EmbeddedIdentityEngine {
         if !client.is_public() && authenticated.is_none() {
             return Err(IdentityError::InvalidClient);
         }
-        Ok(())
+        Ok(!client.is_public())
     }
 
     fn check_refresh_binding(
@@ -160,7 +200,7 @@ impl EmbeddedIdentityEngine {
         now_secs: i64,
         dpop_jkt: Option<&str>,
         bind_ctx: Option<&RefreshBindContext>,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<Session, IdentityError> {
         if let Some(ref required_jkt) = family.bound_jkt {
             if dpop_jkt != Some(required_jkt.as_str()) {
                 return Err(IdentityError::DPopBindingMismatch);
@@ -176,8 +216,9 @@ impl EmbeddedIdentityEngine {
         let _row = row_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.refreshable_session_locked(realm_id, session_id)?;
-        Ok(())
+        let (mut session, _) = self.refreshable_session_locked(realm_id, session_id)?;
+        session.refresh(self.clock.now(), self.config.session.ttl_micros);
+        Ok(session)
     }
 
     fn refreshed_claims(
@@ -241,7 +282,11 @@ impl EmbeddedIdentityEngine {
         validate_claim_payload(ClaimTarget::AccessToken, &roles, &groups, &permissions)?;
 
         if let Some(ref cid) = family.client_id {
-            crate::identity::tokens::TokenClaims::insert_client_id(&mut custom, cid);
+            let issued = resolved_client.as_ref().map_or_else(
+                || crate::identity::tokens::issued_client_id(cid),
+                OAuthClient::issued_client_id,
+            );
+            crate::identity::tokens::TokenClaims::insert_client_id(&mut custom, issued);
         }
 
         let embedded = authz_mode == AccessTokenAuthorization::Embedded;
@@ -350,6 +395,7 @@ impl EmbeddedIdentityEngine {
         family: &StoredGrantFamily,
         dpop_jkt: Option<&str>,
         (access_ttl_secs, refresh_ttl_secs): (i64, i64),
+        access: RefreshedClaims,
         refreshed: RefreshedClaims,
     ) -> (TokenClaims, TokenClaims) {
         let aud = if family.resources.is_empty() {
@@ -371,19 +417,19 @@ impl EmbeddedIdentityEngine {
             nbf: None,
             jti: Some(uuid::Uuid::new_v4().to_string()),
             fid: Some(fid.to_string()),
-            scope: refreshed.scope.clone(),
+            scope: access.scope,
             nonce: None,
             azp: None,
-            roles: refreshed.roles.clone(),
-            groups: refreshed.groups.clone(),
-            org_groups: refreshed.org_groups,
-            permissions: refreshed.permissions.clone(),
+            roles: access.roles,
+            groups: access.groups,
+            org_groups: access.org_groups,
+            permissions: access.permissions,
             act: None,
             amr: family.amr_values.clone(),
             cnf: dpop_jkt.map(|jkt| crate::identity::tokens::CnfClaim {
                 jkt: jkt.to_string(),
             }),
-            custom: refreshed.custom.clone(),
+            custom: access.custom,
         };
         let new_refresh_claims = TokenClaims {
             sub: user_id.to_string(),

@@ -14124,6 +14124,9 @@ func ParseAdminAssignUserRoleResponse(rsp *http.Response) (*AdminAssignUserRoleR
 		}
 		response.JSON201 = &dest
 
+	case rsp.StatusCode == 400:
+		break // No content-type
+
 	case rsp.StatusCode == 403:
 		break // No content-type
 

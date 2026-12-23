@@ -149,6 +149,7 @@ impl Fx {
                 &self.user,
                 session.id(),
                 &TokenIssuanceContext {
+                    amr: Vec::new(),
                     client_id: Some(self.client.clone()),
                     granted_scopes: BTreeSet::from(["openid".to_string()]),
                     oid: None,

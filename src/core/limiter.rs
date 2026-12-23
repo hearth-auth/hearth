@@ -97,6 +97,14 @@ impl<K: Eq + Hash, V, T: LimiterClock> ExpiringMap<K, V, T> {
         self.entries.get(key).map(|slot| &slot.value)
     }
 
+    pub fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        self.entries.get_mut(key).map(|slot| &mut slot.value)
+    }
+
     pub fn remove<Q>(&mut self, key: &Q) -> Option<V>
     where
         K: Borrow<Q>,
