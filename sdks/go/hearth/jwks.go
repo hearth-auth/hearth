@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -167,7 +166,7 @@ func (j *JwksCache) fetch(ctx context.Context) error {
 		ttl = jwksMaxAge // spec §2 rule 5
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimited(resp.Body)
 	if err != nil {
 		return &JWKSFetchError{URL: j.url, Cause: err}
 	}

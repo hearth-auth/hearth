@@ -114,6 +114,22 @@ func (c *Client) getDiscovery(ctx context.Context) (*oidcDiscovery, error) {
 	return cached(), nil
 }
 
+// maxMetadataBody bounds the discovery and JWKS response bodies the SDK reads
+// into memory, so a malfunctioning or hostile endpoint cannot exhaust it.
+const maxMetadataBody = 1 << 20 // 1 MiB
+
+// readLimited reads r into memory, refusing a body larger than maxMetadataBody.
+func readLimited(r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxMetadataBody+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxMetadataBody {
+		return nil, fmt.Errorf("response body exceeds %d bytes", maxMetadataBody)
+	}
+	return body, nil
+}
+
 // fetchDiscovery fetches the discovery document and stores it.
 func (c *Client) fetchDiscovery(ctx context.Context) error {
 	discURL := c.discoveryURL()
@@ -132,7 +148,7 @@ func (c *Client) fetchDiscovery(ctx context.Context) error {
 		return &DiscoveryError{URL: discURL, Cause: fmt.Errorf("HTTP %d", resp.StatusCode)}
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimited(resp.Body)
 	if err != nil {
 		return &DiscoveryError{URL: discURL, Cause: err}
 	}

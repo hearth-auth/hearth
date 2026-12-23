@@ -151,6 +151,18 @@ class TestJwksCache:
         with pytest.raises(JWKSFetchError):
             cache.get_key("some-kid")
 
+    def test_refuses_an_oversized_jwks_body(self, respx_mock):
+        from hearth.errors import JWKSFetchError
+        from hearth.jwks import _MAX_BODY, JwksCache
+
+        respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
+            return_value=httpx.Response(200, content=b"a" * (_MAX_BODY + 16))
+        )
+        cache = JwksCache("http://localhost:8420/.well-known/jwks.json")
+        # The size guard must fire during streaming, before the body is parsed.
+        with pytest.raises(JWKSFetchError, match="exceeds"):
+            cache.get_key("some-kid")
+
     def test_refetches_on_kid_cache_miss(self, respx_mock):
         from hearth.jwks import JwksCache
 

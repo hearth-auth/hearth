@@ -5,6 +5,8 @@ All notable changes to `hearth-go` are documented here.
 ## [Unreleased]
 
 ### Security
+- The discovery and JWKS responses are read with a 1 MiB cap, so a malfunctioning or hostile
+  endpoint cannot exhaust client memory (`*DiscoveryError` / `*JWKSFetchError` when exceeded).
 - An empty organization on a permission check no longer fails open. A `CheckPermissionRequest`
   with an empty `OrganizationID` was sent with no `organization_id`, so Hearth answered for no
   organization (an unscoped decision) instead of refusing it. The field is now a `*string`

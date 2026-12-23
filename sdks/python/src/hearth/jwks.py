@@ -25,6 +25,9 @@ from .errors import JWKSFetchError, TokenInvalidError
 _DEFAULT_TTL = 300.0
 #: Hard maximum cache age regardless of Cache-Control (24 hours, spec §2 rule 5).
 _MAX_AGE = 86400.0
+#: Hard cap on the JWKS response body read into memory (1 MiB), so a hostile or
+#: broken endpoint cannot exhaust memory.
+_MAX_BODY = 1 << 20
 #: Least time between two re-fetches for a ``kid`` that is not cached (seconds).
 #: Anyone can send tokens that name unknown keys.
 _UNKNOWN_KID_PAUSE = 10.0
@@ -126,6 +129,10 @@ class JwksCache:
                 for chunk in resp.iter_bytes():
                     body += chunk
                     # httpx limits each read, not the whole answer.
+                    if len(body) > _MAX_BODY:
+                        raise JWKSFetchError(
+                            f"JWKS answer exceeds {_MAX_BODY} bytes", url=self._url
+                        )
                     if time.monotonic() > deadline:
                         raise httpx.ReadTimeout("timeout: the answer is too slow")
         except httpx.HTTPError as exc:

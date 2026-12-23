@@ -92,6 +92,8 @@ All notable changes to `hearth-python` are documented here.
   `403`.
 
 ### Security
+- The JWKS response is read with a 1 MiB cap (`JWKSFetchError` when exceeded), so a hostile or
+  broken endpoint cannot exhaust client memory.
 - `OAuthClient.secret` is kept out of the model's `repr`, so a freshly generated client secret is
   not shown when the object is logged or printed. The value is still readable as `.secret`.
 - **Breaking: `verify_token` accepts only access tokens.** A token whose header `typ` is not

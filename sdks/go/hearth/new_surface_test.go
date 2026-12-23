@@ -11,6 +11,7 @@ package hearth
 //   - WebAuthn: registration and authentication round-trip shapes
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -20,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -151,6 +153,24 @@ func TestJwksCache_RaisesJWKSFetchErrorOnHTTPFailure(t *testing.T) {
 	}
 	if _, ok := err.(*JWKSFetchError); !ok {
 		t.Fatalf("expected *JWKSFetchError, got %T: %v", err, err)
+	}
+}
+
+func TestJwksCache_RefusesAnOversizedBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(bytes.Repeat([]byte("a"), maxMetadataBody+16))
+	}))
+	defer srv.Close()
+
+	cache := NewJwksCache(srv.URL+"/.well-known/jwks.json", nil, 0)
+	_, err := cache.GetKey("any")
+	if _, ok := err.(*JWKSFetchError); !ok {
+		t.Fatalf("expected *JWKSFetchError for an oversized body, got %T: %v", err, err)
+	}
+	// The size guard must fire before the body is parsed, not a later JSON error.
+	if !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected a size-limit error, got: %v", err)
 	}
 }
 
