@@ -94,6 +94,18 @@ fn a_new_test_sleep_is_weaker_and_a_new_reason_is_not() {
 }
 
 #[test]
+fn an_admin_route_may_not_join_the_unchecked_ones() {
+    let file = "structure/admin-check.baseline";
+    let old = "GET /a list_a\nGET /b list_b\n";
+    assert_eq!(change(file, old, "GET /a list_a\n"), NONE);
+    assert_eq!(change(file, "", old), NONE);
+    assert_eq!(
+        change(file, old, "GET /a list_a\nGET /c list_c\n"),
+        ["structure/admin-check.baseline: GET /c list_c is new"]
+    );
+}
+
+#[test]
 fn a_new_owner_is_weaker() {
     assert_eq!(
         change(

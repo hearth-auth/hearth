@@ -584,8 +584,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Patch realm branding config */
-        patch: operations["adminPatchRealmBranding"];
+        patch?: never;
         trace?: never;
     };
     "/admin/realms/{id}/email-templates": {
@@ -614,11 +613,9 @@ export interface paths {
         };
         /** Get an email template */
         get: operations["adminGetRealmEmailTemplate"];
-        /** Replace an email template */
-        put: operations["adminPutRealmEmailTemplate"];
+        put?: never;
         post?: never;
-        /** Delete an email template (revert to default) */
-        delete: operations["adminDeleteRealmEmailTemplate"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -678,40 +675,6 @@ export interface paths {
          * @description Restores a suspended realm to active. Same gate as suspend. An archived realm is not revived (409): only reappearing in hearth.yaml does that.
          */
         post: operations["IdentityAdminService_UnsuspendRealm"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/realms/{realm_id}/config": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** Patch realm config */
-        patch: operations["adminPatchRealmConfig"];
-        trace?: never;
-    };
-    "/admin/realms/{realm_id}/sv-bump-all": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Bump all session versions in a realm */
-        post: operations["adminSvBumpAll"];
         delete?: never;
         options?: never;
         head?: never;
@@ -791,23 +754,6 @@ export interface paths {
         get: operations["adminListRoleMembers"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/sessions/{session_id}/sv-bump": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Bump session version (invalidates existing tokens) */
-        post: operations["adminSvBumpSession"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3077,30 +3023,6 @@ export interface operations {
             };
         };
     };
-    adminPatchRealmBranding: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": Record<string, never>;
-            };
-        };
-        responses: {
-            /** @description Updated branding config */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
     adminListRealmEmailTemplates: {
         parameters: {
             query?: never;
@@ -3135,52 +3057,6 @@ export interface operations {
         responses: {
             /** @description Email template */
             200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    adminPutRealmEmailTemplate: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-                kind: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": Record<string, never>;
-            };
-        };
-        responses: {
-            /** @description Updated template */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    adminDeleteRealmEmailTemplate: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-                kind: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Template deleted */
-            204: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3297,50 +3173,6 @@ export interface operations {
             };
             /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED) */
             409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    adminPatchRealmConfig: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                realm_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": Record<string, never>;
-            };
-        };
-        responses: {
-            /** @description Updated config */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    adminSvBumpAll: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                realm_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description All session versions bumped */
-            204: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3549,26 +3381,6 @@ export interface operations {
         responses: {
             /** @description `{items: [{subject_type, subject_id}], next_cursor}` */
             200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    adminSvBumpSession: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Session version bumped */
-            204: {
                 headers: {
                     [name: string]: unknown;
                 };

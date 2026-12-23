@@ -197,6 +197,7 @@ fn device_grant(
             &DeviceAuthorizationRequest {
                 client_id: client.clone(),
                 scope: Some("openid".into()),
+                resource: None,
             },
         )
         .expect("device_authorize");
@@ -204,7 +205,7 @@ fn device_grant(
         .approve_device(realm, &started.user_code, user)
         .expect("approve device");
     h.identity()
-        .poll_device_token(realm, &started.device_code, client, None)
+        .poll_device_token(realm, &started.device_code, client, None, None)
         .expect("poll device token")
         .access_token()
         .to_string()

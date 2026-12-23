@@ -30,6 +30,7 @@ use crate::abuse::redirect::validate_return_to;
 const CONFIRM_LINK_COOKIE: &str = "hearth_ui_fed_confirm";
 
 const FED_BIND_COOKIE: &str = "hearth_fed_bind";
+pub(super) const SAME_SITE_CROSS_SITE_POST: &str = "None; Secure";
 
 #[derive(Debug, Deserialize)]
 pub struct BeginQuery {
@@ -56,6 +57,8 @@ pub struct CallbackForm {
     pub code: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub iss: Option<String>,
     #[serde(default)]
     pub user: Option<String>,
 }
@@ -109,25 +112,15 @@ async fn begin_impl(
     match service.begin(&realm_id, &q.idp, &return_to, now) {
         Ok((url, state_token)) => {
             audit_federation_started(&state, &realm_id, &q.idp);
-            let bind_mac = compute_federation_state_mac(cookie_secret_32(&state), &state_token);
             let secure = state.is_secure_request(headers);
             let same_site = if uses_form_post_callback(&state, &realm_id, &q.idp).await {
-                "None; Secure"
+                SAME_SITE_CROSS_SITE_POST
             } else if secure {
                 "Lax; Secure"
             } else {
                 "Lax"
             };
-            let bind_cookie = format!(
-                "{FED_BIND_COOKIE}={bind_mac}; HttpOnly; Path=/; SameSite={same_site}; Max-Age=600"
-            );
-            let mut resp = Redirect::to(url.as_str()).into_response();
-            resp.headers_mut().insert(
-                header::SET_COOKIE,
-                header::HeaderValue::from_str(&bind_cookie)
-                    .unwrap_or_else(|_| header::HeaderValue::from_static("")),
-            );
-            resp
+            redirect_bound_to_browser(&state, url.as_str(), &state_token, same_site)
         }
         Err(IdentityError::FederationUnknownConnector) => {
             handlers_common::not_found("Connector not found")
@@ -139,11 +132,35 @@ async fn begin_impl(
     }
 }
 
+pub(super) fn redirect_bound_to_browser(
+    state: &WebState,
+    url: &str,
+    state_token: &str,
+    same_site: &str,
+) -> Response {
+    let bind_mac = compute_federation_state_mac(cookie_secret_32(state), state_token);
+    let bind_cookie = format!(
+        "{FED_BIND_COOKIE}={bind_mac}; HttpOnly; Path=/; SameSite={same_site}; Max-Age=600"
+    );
+    let mut response = Redirect::to(url).into_response();
+    super::handlers::append_cookie(&mut response, &bind_cookie);
+    response
+}
+
+pub(super) fn began_in_this_browser(
+    state: &WebState,
+    headers: &HeaderMap,
+    state_token: &str,
+) -> bool {
+    auth::cookie_value_from_headers(headers, FED_BIND_COOKIE)
+        .is_some_and(|mac| verify_federation_state_mac(cookie_secret_32(state), state_token, mac))
+}
+
 pub async fn callback_scoped(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
-    Path(realm_name): Path<String>,
+    Path((realm_name, idp_name)): Path<(String, String)>,
     Query(q): Query<CallbackQuery>,
 ) -> Response {
     let (realm_id, realm_name) =
@@ -161,35 +178,7 @@ pub async fn callback_scoped(
         peer_addr,
         realm_id,
         &realm_name,
-        q.state,
-        q.code,
-        q.error,
-        q.iss,
-        None,
-    )
-    .await
-}
-
-pub async fn callback(
-    State(state): State<Arc<WebState>>,
-    PeerAddr(peer_addr): PeerAddr,
-    headers: HeaderMap,
-    Query(q): Query<CallbackQuery>,
-) -> Response {
-    let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), None).await {
-        Ok(r) => (r.id().clone(), r.name().to_string()),
-        Err(Unresolved::NotFound) => return handlers_common::not_found("Realm not found"),
-        Err(Unresolved::MustChoose(_)) => {
-            return handlers_common::bad_request("Realm not specified")
-        }
-        Err(Unresolved::Storage) => return handlers_common::server_error(),
-    };
-    callback_impl(
-        state,
-        headers,
-        peer_addr,
-        realm_id,
-        &realm_name,
+        &idp_name,
         q.state,
         q.code,
         q.error,
@@ -203,7 +192,7 @@ pub async fn callback_scoped_post(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
-    Path(realm_name): Path<String>,
+    Path((realm_name, idp_name)): Path<(String, String)>,
     Form(f): Form<CallbackForm>,
 ) -> Response {
     let (realm_id, realm_name) =
@@ -221,39 +210,11 @@ pub async fn callback_scoped_post(
         peer_addr,
         realm_id,
         &realm_name,
+        &idp_name,
         f.state,
         f.code,
         f.error,
-        None,
-        f.user,
-    )
-    .await
-}
-
-pub async fn callback_post(
-    State(state): State<Arc<WebState>>,
-    PeerAddr(peer_addr): PeerAddr,
-    headers: HeaderMap,
-    Form(f): Form<CallbackForm>,
-) -> Response {
-    let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), None).await {
-        Ok(r) => (r.id().clone(), r.name().to_string()),
-        Err(Unresolved::NotFound) => return handlers_common::not_found("Realm not found"),
-        Err(Unresolved::MustChoose(_)) => {
-            return handlers_common::bad_request("Realm not specified")
-        }
-        Err(Unresolved::Storage) => return handlers_common::server_error(),
-    };
-    callback_impl(
-        state,
-        headers,
-        peer_addr,
-        realm_id,
-        &realm_name,
-        f.state,
-        f.code,
-        f.error,
-        None,
+        f.iss,
         f.user,
     )
     .await
@@ -265,6 +226,7 @@ async fn callback_impl(
     peer_addr: SocketAddr,
     realm_id: RealmId,
     realm_name: &str,
+    idp_name: &str,
     state_token: String,
     code: Option<String>,
     error: Option<String>,
@@ -277,25 +239,9 @@ async fn callback_impl(
 
     let secure = state.is_secure_request(&headers);
 
-    {
-        let cookie_hdr = headers
-            .get(header::COOKIE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        let bind_mac = cookie_hdr.split(';').find_map(|part| {
-            let part = part.trim();
-            part.strip_prefix(&format!("{FED_BIND_COOKIE}="))
-        });
-        match bind_mac {
-            Some(mac)
-                if verify_federation_state_mac(cookie_secret_32(&state), &state_token, mac) => {}
-            _ => {
-                tracing::warn!(
-                    "federation callback: missing or invalid state-binding cookie (A-48)"
-                );
-                return Redirect::to("/ui/login?error=federation_failed").into_response();
-            }
-        }
+    if !began_in_this_browser(&state, &headers, &state_token) {
+        tracing::warn!("federation callback: missing or invalid state-binding cookie (A-48)");
+        return Redirect::to("/ui/login?error=federation_failed").into_response();
     }
     let Some(code) = code else {
         return handlers_common::bad_request("Missing code");
@@ -312,6 +258,7 @@ async fn callback_impl(
     let (bag, outcome) = match service
         .callback(
             &realm_id,
+            idp_name,
             &state_token,
             &code,
             iss.as_deref(),
@@ -835,9 +782,9 @@ async fn complete_login(
         Some(return_to),
         &SessionContext {
             sign_in: crate::identity::SignInMethod::Federated,
-            access_generation: Some(access_generation),
             ..build_session_context(headers, peer_addr, &state.trusted_proxies)
         },
+        access_generation,
         auth::FirstFactor::Federated,
         headers,
         now,
@@ -851,11 +798,14 @@ async fn complete_login(
 
     let ctx = SessionContext {
         sign_in: crate::identity::SignInMethod::Federated,
-        access_generation: Some(access_generation),
         ..build_session_context(headers, peer_addr, &state.trusted_proxies)
     };
     auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
-    let session = match state.identity.create_session(realm_id, user_id, &ctx).await {
+    let session = match state
+        .identity
+        .start_session(realm_id, user_id, access_generation, &ctx)
+        .await
+    {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!(error = %e, "create_session after federation failed");
@@ -904,7 +854,6 @@ async fn await_email_verification(
         user.email().to_string(),
         &token,
         &action_prefix,
-        headers,
     );
     let mut response = Redirect::to(&format!("{action_prefix}/register/sent")).into_response();
     super::handlers::append_cookie(&mut response, &clear_bind);

@@ -68,7 +68,9 @@ def sign_jwt(
         del body["aud"]
     body.setdefault("exp", now + 3600)
     body.setdefault("iat", now)
-    return pyjwt.encode(body, _PRIVATE_KEY, algorithm="EdDSA", headers={"kid": kid})
+    return pyjwt.encode(
+        body, _PRIVATE_KEY, algorithm="EdDSA", headers={"typ": "at+jwt", "kid": kid}
+    )
 
 
 def unsigned_jwt(payload: dict[str, Any]) -> str:

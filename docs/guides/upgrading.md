@@ -99,24 +99,38 @@ Work through this list for every upgrade, including patch releases.
 
   ```bash
   cat /var/lib/hearth/data/FORMAT
-  # → hearth-store-format 6
+  # → hearth-store-format 7
   ```
 
-  A Hearth build reads and writes exactly one store format version. At startup it compares
-  `FORMAT` with its own version and refuses a data directory with a different version, before it
-  reads a record:
+  This build writes store format 7. It also reads store format 6, which releases 4.12.0 to
+  4.18 wrote: the first start brings the data directory to format 7 and changes no record. An
+  older build refuses the directory after that. **Take the backup above first: the only way back
+  is to restore it with the old build.** If the first start is interrupted, start again.
+
+  From then on Hearth notices a store file that is missing or was replaced
+  ([Missing or replaced store file](./disaster-recovery.md#missing-or-replaced-store-file)).
+  The first start itself cannot: format 6 keeps no list of its files. It takes the `*.sst` files
+  that are there as the complete store and logs their numbers. It stops at a file that it cannot
+  read and warns when `hearth.wal` is missing, but it does not notice an SST that was lost before
+  the upgrade, or an old one that was copied back. If the directory was ever copied or repaired
+  by hand, check the users and roles after the upgrade. At startup
+  Hearth compares `FORMAT` with the versions it reads and refuses a data directory with a
+  different version, before it reads a record:
 
   ```
   the FORMAT file of data directory '/var/lib/hearth/data' says "hearth-store-format 1"; this
-  build reads only store format 6. Run the build that wrote it, or see docs/guides/upgrading.md
+  build reads store format 7 and upgrades store format 6. Run the build that wrote it, or see
+  docs/guides/upgrading.md
   ```
 
-  A data directory without `FORMAT` (a new directory, or one from a build before this check) gets
-  the version of the build that opens it.
+  An empty data directory gets the version of the build that opens it. A directory that holds
+  store files (`hearth.wal`, `hearth.keys` or `*.sst`) but no `FORMAT` file is refused. A build
+  older than 4.10.0 wrote it, or the file was lost in a copy. For an older store, use the backup
+  steps below. For an incomplete copy, copy the directory again with `FORMAT`.
 
-  **Hearth does not migrate a data directory from one store format version to another.** A
-  release that changes the store format says so in `CHANGELOG.md` with `**Breaking:**`. To move to
-  that release, use the backup archive: it is a logical export of the records, not a copy of the
+  A release that changes the store format says so in `CHANGELOG.md` with `**Breaking:**`. **A data
+  directory of an older version than the ones above is not migrated.** To move it to this
+  release, use the backup archive: it is a logical export of the records, not a copy of the
   store files, so it does not depend on the store format.
 
   1. Take a backup with the old build (the pre-upgrade backup above).
@@ -434,6 +448,7 @@ Older binaries cannot read WAL files written by newer binaries. To roll back:
      --input /backups/pre-upgrade-<timestamp>.hearth-backup \
      --config /etc/hearth/hearth.yaml \
      --data-dir /var/lib/hearth/data
+   chown -R hearth:hearth /var/lib/hearth/data   # the user that runs the service
    ```
 
 4. **Reinstall the previous binary.**
@@ -483,7 +498,49 @@ An application that you switched off in the last hour before the upgrade: switch
 again after the upgrade. Tokens that it got before the upgrade can otherwise work until they
 expire.
 
+### Audit chain check after the move to one audit engine
+
+Older versions wrote the audit log of a realm through two engines at once. If both wrote in the
+same realm, the hash chain split, and `POST /admin/audit/verify` answers `"ok": false`. No event is
+lost or changed by such a split, and new versions do not cause it. Hearth does not rewrite old
+events, so a realm whose chain split before the upgrade keeps answering `"ok": false`.
+
+The check alone cannot tell a split from tampering. So for each realm:
+
+1. Run the check **before** the upgrade and write down the answer. Export the audit log and keep the
+   file outside the server ([Exporting events](./auditing.md#exporting-events)).
+2. Run the check again after the upgrade.
+   - It was `true` and is now `false`: this upgrade did not cause it. Treat it as possible tampering.
+   - It was `false` and is now `true`: the server's clock may have been changed, which older versions
+     reported as a broken chain. The answer does not prove that this was the only reason, so compare
+     the events with an earlier export once.
+   - It was `false` before and still is: compare the events with an earlier export, or with what your log system
+     received. A split leaves every event as it was. A missing or changed event that your retention
+     settings do not explain is a sign of tampering.
+3. For a realm that stays `false`, keep regular exports outside the server and compare them, because
+   the check can no longer find a later change there. Realms created after the upgrade are not
+   affected.
+
 ---
+
+### Callback addresses of sign-in providers
+
+The callback address of each OIDC, Google, GitHub, Microsoft or Apple provider now ends in its key:
+`/ui/realms/{realm}/federation/callback/{provider key}`. The older addresses answer `404`. SAML
+providers are not affected.
+
+1. Before the upgrade, add the new address at each provider and leave the old one in place.
+2. Upgrade, and sign in once with each provider.
+3. Remove the old address at each provider.
+
+If a provider takes only one address, change it right after the upgrade. Sign-in through that
+provider may not work between the two steps.
+
+### Objects stored twice under one name
+
+Up to v4.18.7, nodes that started at the same moment could store a protected resource, a role or
+a group of `hearth.yaml` twice. The newer release prevents this but does not remove existing
+copies: delete the extra one, then restart a node to apply the file again.
 
 ## Cluster upgrades
 
@@ -495,7 +552,7 @@ back.
 
 ### Upgrading a cluster to conditional writes
 
-The release after v4.18.6 adds a Raft command, the conditional batch write. An older node cannot
+The release after v4.18.7 adds a Raft command, the conditional batch write. An older node cannot
 read it: once a newer leader sends one, replication to that node stops until the node is
 upgraded. Stop all nodes, upgrade all of them, then start them. A rollback after the first such
 write needs the copied data directories.
@@ -643,6 +700,7 @@ cluster must share one value anyway: run the restore and the new cluster with th
      --input system-realm.hearth-backup \
      --config /etc/hearth/hearth.yaml \
      --data-dir /var/lib/hearth/data-new
+   chown -R hearth:hearth /var/lib/hearth/data-new   # the user that runs the service
    test ! -e /var/lib/hearth/data-new/raft.db && echo "no raft.db: OK"
    ```
 

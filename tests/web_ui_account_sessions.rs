@@ -92,7 +92,6 @@ fn build_rig() -> TestRig {
         device_label: Some("This device".to_string()),
         mfa_proof: hearth::identity::MfaProof::None,
         sign_in: hearth::identity::SignInMethod::Unknown,
-        access_generation: None,
     };
     let ctx_other = SessionContext {
         ip_address: Some("198.51.100.20".to_string()),
@@ -100,7 +99,6 @@ fn build_rig() -> TestRig {
         device_label: Some("Other phone".to_string()),
         mfa_proof: hearth::identity::MfaProof::None,
         sign_in: hearth::identity::SignInMethod::Unknown,
-        access_generation: None,
     };
     let alice_session_current = identity
         .create_session(realm.id(), &alice, &ctx_current)

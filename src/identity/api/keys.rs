@@ -12,6 +12,7 @@ pub trait KeyEngine: Send + Sync {
         user_id: &UserId,
         pending_actions: Vec<RequiredAction>,
         oidc_params: ra_token::OidcParams,
+        access_generation: uuid::Uuid,
         flow: Option<&str>,
         now: Timestamp,
     ) -> Result<String, IdentityError>;
@@ -25,6 +26,7 @@ pub trait KeyEngine: Send + Sync {
         mfa_proof: MfaProof,
         inbox_first_factor: bool,
         sign_in: SignInMethod,
+        access_generation: uuid::Uuid,
         flow: Option<&str>,
         now: Timestamp,
     ) -> Result<String, IdentityError>;

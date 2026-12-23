@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::core::{ClientId, FormSecret, RealmId, Timestamp, UserId};
+use crate::core::{ClientId, FormSecret, RealmId, SessionId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::ra_token::{self, OidcParams};
 use crate::identity::RequiredAction;
@@ -103,9 +103,22 @@ pub(super) async fn required_action_intercept(
     actions.sort_by_key(|a| a.priority());
     let first = actions[0];
 
+    let access_generation =
+        match generation_of_open_session(state, realm, user_id, params.session_id.as_ref()) {
+            Ok(generation) => generation,
+            Err(resp) => return Some(resp),
+        };
     let token = match state
         .identity
-        .generate_ra_token(realm, user_id, actions, params.to_oidc_params(), None, now)
+        .generate_ra_token(
+            realm,
+            user_id,
+            actions,
+            params.to_oidc_params(),
+            access_generation,
+            None,
+            now,
+        )
         .await
     {
         Ok(t) => t,
@@ -120,6 +133,27 @@ pub(super) async fn required_action_intercept(
     let mut response = Redirect::to(&path).into_response();
     append_cookie(&mut response, &cookie);
     Some(response)
+}
+
+pub fn generation_of_open_session(
+    state: &WebState,
+    realm: &RealmId,
+    user_id: &UserId,
+    session_id: Option<&SessionId>,
+) -> Result<uuid::Uuid, Response> {
+    let generation = state.identity.access_generation(realm, user_id);
+    let open = session_id.map_or(Ok(true), |id| {
+        let session = state.identity.get_session(realm, id)?;
+        Ok(session.is_some_and(|s| s.user_id() == user_id))
+    });
+    match (generation, open) {
+        (Ok(generation), Ok(true)) => Ok(generation),
+        (Ok(_), Ok(false)) => Err(Redirect::to("/ui/login").into_response()),
+        (Err(e), _) | (_, Err(e)) => {
+            tracing::warn!(error = %e, "required actions: session lookup failed; refusing");
+            Err(handlers_common::server_error())
+        }
+    }
 }
 
 async fn pending_required_actions(
@@ -192,6 +226,7 @@ pub async fn required_action_check_browser(
     user_id: &UserId,
     return_to: Option<&str>,
     ctx: &SessionContext,
+    access_generation: uuid::Uuid,
     first_factor: FirstFactor,
     headers: &HeaderMap,
     now: Timestamp,
@@ -259,6 +294,7 @@ pub async fn required_action_check_browser(
             mfa_proof,
             inbox_first_factor,
             ctx.sign_in,
+            access_generation,
             None,
             now,
         )
@@ -271,10 +307,9 @@ pub async fn required_action_check_browser(
         }
     };
 
-    if let Some(proved) = ctx.access_generation {
-        if !matches!(state.identity.access_generation(realm, user_id), Ok(now) if now == proved) {
-            return Some(Redirect::to("/ui/login").into_response());
-        }
+    if !matches!(state.identity.access_generation(realm, user_id), Ok(now) if now == access_generation)
+    {
+        return Some(Redirect::to("/ui/login").into_response());
     }
 
     let cookie = ra_token::ra_session_cookie(&token, secure);
@@ -370,6 +405,12 @@ fn forbidden_page() -> Response {
     super::templates::render_status(&page, StatusCode::FORBIDDEN)
 }
 
+fn sign_in_again(clear_cookie: &str) -> Response {
+    let mut response = Redirect::to("/ui/login").into_response();
+    append_cookie(&mut response, clear_cookie);
+    response
+}
+
 pub async fn resume_browser_flow(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -377,6 +418,7 @@ pub async fn resume_browser_flow(
     return_to: Option<String>,
     mfa_proof: MfaProof,
     sign_in: SignInMethod,
+    access_generation: uuid::Uuid,
     client: &SessionContext,
     secure: bool,
 ) -> Response {
@@ -392,8 +434,13 @@ pub async fn resume_browser_flow(
         sign_in,
         ..client.clone()
     };
-    let session = match state.identity.create_session(realm, &user_id, &ctx).await {
+    let session = match state
+        .identity
+        .start_session(realm, &user_id, access_generation, &ctx)
+        .await
+    {
         Ok(s) => s,
+        Err(IdentityError::Unauthorized) => return sign_in_again(&clear_cookie),
         Err(IdentityError::MfaRequired) => {
             let mut response =
                 owed_factor_or_refusal(state, realm, &user_id, return_to.as_deref(), secure).await;
@@ -434,6 +481,7 @@ pub async fn resume_oidc_flow(
     realm: &RealmId,
     user_sub: &str,
     oidc_params: OidcParams,
+    access_generation: uuid::Uuid,
     client: &SessionContext,
     secure: bool,
 ) -> Response {
@@ -454,13 +502,18 @@ pub async fn resume_oidc_flow(
             sign_in: oidc_params.sign_in,
             ..client.clone()
         };
-        match state.identity.create_session(realm, &user_id, &ctx).await {
+        match state
+            .identity
+            .start_session(realm, &user_id, access_generation, &ctx)
+            .await
+        {
             Ok(session) => Some(issue_auth_cookies(
                 &state.cookie_secret,
                 realm,
                 session.id(),
                 secure,
             )),
+            Err(IdentityError::Unauthorized) => return sign_in_again(&clear_cookie),
             Err(e) => {
                 tracing::warn!(error = %e, "resume_oidc_flow: create_session failed");
                 let mut response = handlers_common::server_error();
@@ -505,6 +558,7 @@ pub async fn next_required_action(
     mfa_proof: MfaProof,
     inbox_first_factor: bool,
     sign_in: SignInMethod,
+    access_generation: uuid::Uuid,
     flow: &str,
     secure: bool,
     now: Timestamp,
@@ -520,7 +574,15 @@ pub async fn next_required_action(
     let token = if let Some(oidc) = oidc_params {
         match state
             .identity
-            .generate_ra_token(realm, &user_id, remaining, oidc, Some(flow), now)
+            .generate_ra_token(
+                realm,
+                &user_id,
+                remaining,
+                oidc,
+                access_generation,
+                Some(flow),
+                now,
+            )
             .await
         {
             Ok(t) => t,
@@ -540,6 +602,7 @@ pub async fn next_required_action(
                 mfa_proof,
                 inbox_first_factor,
                 sign_in,
+                access_generation,
                 Some(flow),
                 now,
             )
@@ -842,6 +905,7 @@ async fn advance_flow(
             claims.mfa_proof,
             claims.inbox_first_factor,
             claims.sign_in,
+            claims.access_generation,
             &claims.flow,
             secure,
             now,
@@ -866,12 +930,22 @@ async fn advance_flow(
             claims.browser_return_to,
             claims.mfa_proof,
             claims.sign_in,
+            claims.access_generation,
             client,
             secure,
         )
         .await
     } else if let Some(oidc_params) = claims.oidc_params {
-        resume_oidc_flow(state, realm, &claims.sub, oidc_params, client, secure).await
+        resume_oidc_flow(
+            state,
+            realm,
+            &claims.sub,
+            oidc_params,
+            claims.access_generation,
+            client,
+            secure,
+        )
+        .await
     } else {
         resume_browser_flow(
             state,
@@ -880,6 +954,7 @@ async fn advance_flow(
             None,
             claims.mfa_proof,
             claims.sign_in,
+            claims.access_generation,
             client,
             secure,
         )
@@ -1010,7 +1085,7 @@ pub async fn update_password_submit(
         );
     }
 
-    if let Err(response) = update_password::change_required_password(
+    let access_generation = match update_password::change_required_password(
         &state,
         &headers,
         &realm,
@@ -1023,12 +1098,14 @@ pub async fn update_password_submit(
     )
     .await
     {
-        return response;
-    }
+        Ok(generation) => generation,
+        Err(response) => return response,
+    };
 
     update_password::record_password_updated(&state, &realm, &user_id).await;
 
     let mut claims = claims;
+    claims.access_generation = access_generation;
     if let Some(oidc) = claims.oidc_params.as_mut() {
         oidc.browser_session_revoked = true;
     }

@@ -74,10 +74,6 @@ pub(crate) const SEED_PERMISSIONS: &[(&str, &str)] = &[
         "user.impersonate",
         "Issue tokens on behalf of another user — a sensitive operation typically reserved for support staff.",
     ),
-    (
-        "hearth.sv_feed",
-        "Subscribe to the session-version delta feed; used by resource servers to poll for revocation events.",
-    ),
 ];
 
 #[must_use]
@@ -105,7 +101,6 @@ const SEED_ROLES: &[SeedRoleSpec] = &[
             "hearth.realm.admin",
             "hearth.agents.admin",
             "hearth.export",
-            "hearth.sv_feed",
             "realm.read",
             "realm.write",
             "realm.admin",
@@ -321,7 +316,7 @@ fn seed_roles(
             reason: e.to_string(),
         })?;
 
-        store.put_batch(realm_id, &[(role_key, role_bytes), (name_key, id_bytes)])?;
+        store.create_named(realm_id, (role_key, role_bytes), (name_key, id_bytes), &[])?;
     }
 
     Ok(())

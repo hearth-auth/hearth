@@ -146,6 +146,15 @@ pub async fn device_approve_submit(
         return refusal;
     }
 
+    let access_generation = match super::required_action::generation_of_open_session(
+        &state,
+        &session.realm_id,
+        &session.user_id,
+        Some(&session.session_id),
+    ) {
+        Ok(generation) => generation,
+        Err(response) => return response,
+    };
     let now = state.clock.now();
     if let Some(ra_response) = super::required_action::required_action_check_browser(
         &state,
@@ -157,6 +166,7 @@ pub async fn device_approve_submit(
             sign_in: session.sign_in,
             ..build_session_context(&headers, peer_addr, &state.trusted_proxies)
         },
+        access_generation,
         super::auth::FirstFactor::Inbox,
         &headers,
         now,
@@ -237,7 +247,7 @@ async fn record_device_consent(
             user_id: user_id.clone(),
             client_id: pending.client_id.clone(),
             org_id: None,
-            resource: None,
+            resource: pending.resource.clone(),
         },
         scopes,
         via: crate::identity::ConsentSurface::Device,

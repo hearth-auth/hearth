@@ -9,6 +9,7 @@ use crate::identity::keys;
 use crate::identity::oidc::{OAuthClient, OidcTokenResponse, StoredDeviceCode};
 use crate::identity::prelude::*;
 use crate::identity::tokens::{issued_client_id, Audience, TokenClaims};
+use crate::storage::Precondition;
 
 use super::EmbeddedIdentityEngine;
 
@@ -91,7 +92,7 @@ impl EmbeddedIdentityEngine {
             }),
             AuditAction::AuthorizationCodeExchanged,
             "device",
-            user_code,
+            &Self::audit_code_reference(&dc_hash),
         )?;
 
         Ok(())
@@ -154,6 +155,7 @@ impl EmbeddedIdentityEngine {
         polling_client: &OAuthClient,
         stored: &StoredDeviceCode,
         dc_hash: &str,
+        code_row: Precondition,
         user_id: &UserId,
         poll_guard: std::sync::MutexGuard<'_, ()>,
         now: crate::core::Timestamp,
@@ -167,19 +169,31 @@ impl EmbeddedIdentityEngine {
         )? {
             return Err(IdentityError::DeviceCodeExpired);
         }
-        self.storage
-            .delete(realm_id, &keys::encode_device_code(dc_hash))
-            .map_err(Self::storage_err)?;
-        let uc_key = keys::encode_user_code(&stored.user_code);
-        if let Err(e) = self.storage.delete(realm_id, &uc_key) {
-            tracing::warn!(
-                error = %e,
-                "device code consumed but its user-code index entry was not removed"
-            );
-        }
         drop(poll_guard);
 
-        self.device_token_response(realm_id, client_id, dpop_jkt, stored, user_id, now)
+        self.device_token_response(
+            realm_id, client_id, dpop_jkt, stored, code_row, user_id, now,
+        )
+    }
+
+    fn spend_device_code(
+        &self,
+        realm_id: &RealmId,
+        user_code: &str,
+        code_row: Precondition,
+        session_id: &SessionId,
+    ) -> Result<(), IdentityError> {
+        let spent = [code_row.key.clone(), keys::encode_user_code(user_code)];
+        let written = self.write_if(realm_id, &[code_row], &[], &spent);
+        if !matches!(written, Ok(true)) {
+            tracing::info!(realm_id = %realm_id, "device code not spent; its session is ended");
+            self.revoke_session(realm_id, session_id)?;
+        }
+        if written? {
+            Ok(())
+        } else {
+            Err(IdentityError::DeviceCodeExpired)
+        }
     }
 
     fn device_token_response(
@@ -188,6 +202,7 @@ impl EmbeddedIdentityEngine {
         client_id: &ClientId,
         dpop_jkt: Option<&str>,
         stored: &StoredDeviceCode,
+        code_row: Precondition,
         user_id: &UserId,
         now: crate::core::Timestamp,
     ) -> Result<OidcTokenResponse, IdentityError> {
@@ -222,9 +237,12 @@ impl EmbeddedIdentityEngine {
                     .map(|s| s.split_whitespace().map(str::to_string).collect())
                     .unwrap_or_default(),
                 dpop_jkt: dpop_jkt.map(str::to_string),
+                resource: stored.resource.clone(),
                 ..Default::default()
             },
         )?;
+
+        self.spend_device_code(realm_id, &stored.user_code, code_row, session.id())?;
 
         let iat = now.as_micros() / 1_000_000;
         let id_token_claims = TokenClaims {
@@ -251,7 +269,6 @@ impl EmbeddedIdentityEngine {
             amr: Vec::new(),
             cnf: None,
             custom: CustomClaims::new(),
-            sv: None,
         };
         let id_token =
             id_token_signer
@@ -300,6 +317,11 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         }
 
         Self::validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
+        let resource = request
+            .resource
+            .as_deref()
+            .map(|r| self.resolve_authorization_resource(realm_id, r))
+            .transpose()?;
         let requested_scopes = super::scope_grant::scope_list(request.scope.as_deref());
         self.grant_scopes(
             realm_id,
@@ -307,7 +329,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
                 user_id: None,
                 client: Some(&client),
                 requested: &requested_scopes,
-                resource: None,
+                resource: resource.as_ref(),
                 org_id: None,
                 mode: crate::rbac::ScopeMode::Request,
                 narrowed: false,
@@ -349,6 +371,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             mfa_proof: crate::identity::MfaProof::None,
             access_generation: uuid::Uuid::nil(),
             approved_in: None,
+            resource,
         };
         let stored_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -385,6 +408,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
                 |(_, stored)| crate::identity::oidc::PendingDeviceAuthorization {
                     client_id: stored.client_id,
                     scope: stored.scope,
+                    resource: stored.resource,
                 },
             ))
     }
@@ -432,7 +456,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             }),
             AuditAction::ConsentDenied,
             "device",
-            user_code,
+            &Self::audit_code_reference(&dc_hash),
         )?;
         Ok(())
     }
@@ -443,6 +467,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         device_code: &str,
         client_id: &ClientId,
         dpop_jkt: Option<&str>,
+        resource: Option<&str>,
     ) -> Result<OidcTokenResponse, IdentityError> {
         use crate::identity::oidc::DeviceCodeStatus;
 
@@ -476,6 +501,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         if now >= stored.expires_at {
             return Err(IdentityError::DeviceCodeExpired);
         }
+        self.require_grant_resource(realm_id, resource, stored.resource.as_ref())?;
 
         if let Some(last_polled) = stored.last_polled_at {
             let elapsed_secs = (now.as_micros() - last_polled.as_micros()) / 1_000_000;
@@ -515,6 +541,10 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
                 &polling_client,
                 &stored,
                 &dc_hash,
+                Precondition {
+                    key: dc_key,
+                    expected: Some(dc_bytes),
+                },
                 user_id,
                 poll_guard,
                 now,

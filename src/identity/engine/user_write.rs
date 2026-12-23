@@ -128,7 +128,7 @@ impl EmbeddedIdentityEngine {
             }
             let ends_access = user.email() != before.email() || user.status() != UserStatus::Active;
             let written = if ends_access {
-                self.write_and_end_access(realm_id, user_id, None, write)?
+                self.write_and_end_access(realm_id, user_id, None, &write)?
                     .is_some()
             } else {
                 self.write_if(realm_id, &write.conditions, &write.puts, &write.deletes)?

@@ -49,6 +49,8 @@ pub trait CredentialEngine: Send + Sync {
 
     fn record_ip_login_attempt(&self, realm_id: &RealmId, ip: &str);
 
+    fn record_failed_sign_in(&self, realm_id: &RealmId, method: &str, reason: &str);
+
     fn ip_login_retry_after_secs(&self, realm_id: &RealmId, ip: &str) -> u64;
 
     fn change_password(
@@ -65,7 +67,8 @@ pub trait CredentialEngine: Send + Sync {
         user_id: &UserId,
         ra_session_token: &str,
         ra_expires_at: Timestamp,
+        access_generation: uuid::Uuid,
         current_password: &CleartextPassword,
         new_password: &CleartextPassword,
-    ) -> Result<(), IdentityError>;
+    ) -> Result<uuid::Uuid, IdentityError>;
 }

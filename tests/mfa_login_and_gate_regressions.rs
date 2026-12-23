@@ -1,4 +1,3 @@
-use hearth_test_support::common;
 use std::collections::BTreeMap;
 
 use std::sync::{Arc, Mutex};
@@ -14,7 +13,6 @@ use hearth::identity::{
     EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, SessionContext,
     UpdateUserRequest, UserStatus,
 };
-use hearth::protocol::http::{router, AppState};
 use hearth::protocol::web::auth::{MFA_OTP_COOKIE, MFA_PENDING_COOKIE, SESSION_COOKIE};
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Subject};
@@ -41,144 +39,6 @@ fn null_email() -> Arc<EmailService> {
         )
         .expect("email service"),
     )
-}
-
-fn json_admin_token(h: &common::TestHarness, realm: &RealmId) -> String {
-    let user = h
-        .identity()
-        .create_user(
-            realm,
-            &CreateUserRequest {
-                email: "admin@mfa-guard.test".into(),
-                display_name: "Admin".into(),
-                first_name: "Admin".into(),
-                last_name: "User".into(),
-                attributes: BTreeMap::new(),
-            },
-        )
-        .expect("create admin");
-    let role = h
-        .rbac()
-        .get_role_by_name(realm, "realm.admin")
-        .expect("lookup role")
-        .expect("realm.admin seeded");
-    h.rbac()
-        .assign_role(
-            realm,
-            &AssignRoleRequest {
-                subject: Subject::User(user.id().clone()),
-                role_id: role.id,
-                scope: Scope::Realm,
-                assigned_by: None,
-            },
-        )
-        .expect("assign admin role");
-    let session = h
-        .identity()
-        .create_session(realm, user.id(), &SessionContext::default())
-        .expect("session");
-    h.identity()
-        .issue_tokens(realm, user.id(), session.id())
-        .expect("issue tokens")
-        .access_token()
-        .to_string()
-}
-
-async fn json_patch_mfa(
-    state: AppState,
-    h: &common::TestHarness,
-    body: &str,
-) -> (StatusCode, RealmId) {
-    let realm = h.create_realm();
-    h.rbac().seed_realm(&realm).expect("seed");
-    let token = json_admin_token(h, &realm);
-    let realm_uuid = realm.as_uuid().to_string();
-    let resp = router(Arc::new(state))
-        .oneshot(
-            Request::builder()
-                .method("PATCH")
-                .uri(format!("/admin/realms/{realm_uuid}/config"))
-                .header("Authorization", format!("Bearer {token}"))
-                .header("X-Realm-ID", realm_uuid)
-                .header("Content-Type", "application/json")
-                .body(Body::from(body.to_string()))
-                .expect("build request"),
-        )
-        .await
-        .expect("oneshot");
-    (resp.status(), realm)
-}
-
-fn stored_mfa_methods(h: &common::TestHarness, realm: &RealmId) -> Option<Vec<String>> {
-    h.identity()
-        .get_realm(realm)
-        .expect("get_realm")
-        .expect("realm exists")
-        .config()
-        .mfa_methods
-        .clone()
-}
-
-fn json_state(h: &common::TestHarness) -> AppState {
-    AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
-}
-
-#[tokio::test]
-async fn json_admin_api_refuses_an_unknown_mfa_method() {
-    let h = common::TestHarness::in_process().await.expect("harness");
-    let (status, realm) = json_patch_mfa(
-        json_state(&h),
-        &h,
-        r#"{"mfa_methods":["totp","carrier_pigeon"]}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(stored_mfa_methods(&h, &realm), None);
-}
-
-#[tokio::test]
-async fn json_admin_api_refuses_sms_as_an_unknown_mfa_method() {
-    let h = common::TestHarness::in_process().await.expect("harness");
-    let (status, realm) =
-        json_patch_mfa(json_state(&h), &h, r#"{"mfa_methods":["totp","sms"]}"#).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        stored_mfa_methods(&h, &realm),
-        None,
-        "a refused PATCH must not have written mfa_methods"
-    );
-}
-
-#[tokio::test]
-async fn json_admin_api_accepts_known_mfa_methods() {
-    let h = common::TestHarness::in_process().await.expect("harness");
-    let (status, realm) = json_patch_mfa(
-        json_state(&h),
-        &h,
-        r#"{"mfa_methods":["totp","email_otp"]}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        stored_mfa_methods(&h, &realm),
-        Some(vec!["totp".to_string(), "email_otp".to_string()])
-    );
-}
-
-#[tokio::test]
-async fn json_admin_api_refuses_a_non_string_mfa_method_entry() {
-    let h = common::TestHarness::in_process().await.expect("harness");
-    let (status, realm) = json_patch_mfa(json_state(&h), &h, r#"{"mfa_methods":["totp",5]}"#).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(stored_mfa_methods(&h, &realm), None);
-}
-
-#[tokio::test]
-async fn json_admin_api_refuses_a_non_array_mfa_methods() {
-    let h = common::TestHarness::in_process().await.expect("harness");
-    let (status, realm) = json_patch_mfa(json_state(&h), &h, r#"{"mfa_methods":"totp"}"#).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(stored_mfa_methods(&h, &realm), None);
 }
 
 struct Engines {
@@ -344,24 +204,10 @@ async fn console_patch_mfa(body: &str) -> (StatusCode, Option<Vec<String>>) {
 }
 
 #[tokio::test]
-async fn admin_console_refuses_an_unknown_mfa_method() {
-    let (status, stored) = console_patch_mfa(r#"{"mfa_methods":["totp","carrier_pigeon"]}"#).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(stored, None);
-}
-
-#[tokio::test]
-async fn admin_console_refuses_sms_as_an_unknown_mfa_method() {
-    let (status, stored) = console_patch_mfa(r#"{"mfa_methods":["sms"]}"#).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(stored, None, "a refused PATCH must not write mfa_methods");
-}
-
-#[tokio::test]
-async fn admin_console_accepts_known_mfa_methods() {
+async fn the_console_refuses_a_change_of_realm_settings() {
     let (status, stored) = console_patch_mfa(r#"{"mfa_methods":["email_otp"]}"#).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(stored, Some(vec!["email_otp".to_string()]));
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(stored, None, "a refused PATCH must not write mfa_methods");
 }
 
 struct CapturingEmail {
@@ -831,9 +677,13 @@ async fn ui_session_cookie(rig: &LoginRig, user_id: &UserId) -> String {
     let session = rig
         .state
         .identity
-        .create_session(
+        .start_session(
             &rig.realm_id,
             user_id,
+            rig.state
+                .identity
+                .access_generation(&rig.realm_id, user_id)
+                .expect("access generation"),
             &SessionContext {
                 mfa_proof: hearth::identity::MfaProof::Proved,
                 ..SessionContext::default()
@@ -1287,6 +1137,7 @@ async fn par_resource_reaches_the_access_token_audience() {
                 request: None,
                 response_mode: None,
                 prompt: None,
+                max_age: None,
             },
         )
         .await
@@ -1345,6 +1196,7 @@ async fn start_device_flow(rig: &LoginRig) -> (hearth::core::ClientId, String, S
             &hearth::identity::DeviceAuthorizationRequest {
                 client_id: client.client_id().clone(),
                 scope: Some("openid".to_string()),
+                resource: None,
             },
         )
         .await
@@ -1381,7 +1233,7 @@ async fn device_approved(
 ) -> bool {
     rig.state
         .identity
-        .poll_device_token(&rig.realm_id, device_code, client, None)
+        .poll_device_token(&rig.realm_id, device_code, client, None, None)
         .await
         .is_ok()
 }

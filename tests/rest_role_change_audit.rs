@@ -12,11 +12,14 @@ use hearth::identity::{
     SessionContext,
 };
 use hearth::protocol::http::{router, AppState};
-use hearth::rbac::{AssignRoleRequest, CreateGroupRequest, RoleId, Scope, Subject};
+use hearth::rbac::{
+    AssignRoleRequest, CreateGroupRequest, CreateRoleRequest, RoleId, Scope, Subject,
+};
 use serde_json::json;
 use tower::ServiceExt as _;
 
 const ROLE: &str = "hearth.users.admin";
+const ORG_ROLE: &str = "billing";
 
 struct Fixture {
     h: common::TestHarness,
@@ -275,6 +278,15 @@ async fn adding_and_removing_an_extra_org_role_write_audit_events() {
     let f = Fixture::new().await;
     let user = f.user("member");
     let org = f.org_with_member(&user);
+    f.h.rbac()
+        .create_role(
+            &f.realm,
+            &CreateRoleRequest {
+                name: ORG_ROLE.into(),
+                ..CreateRoleRequest::default()
+            },
+        )
+        .expect("create role");
     let uri = format!(
         "/admin/organizations/{}/members/{}/roles",
         org.as_uuid(),
@@ -282,16 +294,16 @@ async fn adding_and_removing_an_extra_org_role_write_audit_events() {
     );
 
     let (status, _) = f
-        .call("POST", &uri, Some(&json!({ "role_name": ROLE })))
+        .call("POST", &uri, Some(&json!({ "role_name": ORG_ROLE })))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _) = f.call("DELETE", &format!("{uri}/{ROLE}"), None).await;
+    let (status, _) = f.call("DELETE", &format!("{uri}/{ORG_ROLE}"), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
     let org_id = org.as_uuid().to_string();
     for action in [AuditAction::RoleAssigned, AuditAction::RoleRevoked] {
         let event = only_event(&f, &action.clone(), "user", &user.as_uuid().to_string());
-        assert_eq!(meta(&event, "role"), Some(ROLE), "{action:?}");
+        assert_eq!(meta(&event, "role"), Some(ORG_ROLE), "{action:?}");
         assert_eq!(meta(&event, "org_id"), Some(org_id.as_str()), "{action:?}");
         assert_eq!(meta(&event, "via"), Some("api"), "{action:?}");
     }

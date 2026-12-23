@@ -104,6 +104,8 @@ fn build_rig(stub: Arc<StubFederationTransport>) -> Rig {
             client_secret: FederationSecret::new("demo-secret".to_string()),
             claim_mappings: BTreeMap::new(),
             leeway_seconds: IdpConfig::default_leeway_seconds(),
+            sign_authn_requests: false,
+            portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
             apple: None,
@@ -327,7 +329,7 @@ fn callback_with_error_redirects_to_login_denied() {
         &rig.app,
         Request::builder()
             .header("cookie", fed_bind_cookie("whatever"))
-            .uri("/ui/realms/demo/federation/callback?state=whatever&error=access_denied")
+            .uri("/ui/realms/demo/federation/callback/upstream?state=whatever&error=access_denied")
             .body(Body::empty())
             .unwrap(),
     );
@@ -344,7 +346,7 @@ fn callback_with_unknown_state_redirects_to_login_failed() {
         &rig.app,
         Request::builder()
             .header("cookie", fed_bind_cookie("unknown"))
-            .uri("/ui/realms/demo/federation/callback?state=unknown&code=xyz")
+            .uri("/ui/realms/demo/federation/callback/upstream?state=unknown&code=xyz")
             .body(Body::empty())
             .unwrap(),
     );
@@ -444,7 +446,7 @@ fn callback_auto_links_existing_user_on_verified_email() {
         &rig.app,
         Request::builder()
             .header("cookie", fed_bind_cookie("state-auto"))
-            .uri("/ui/realms/demo/federation/callback?state=state-auto&code=code-auto")
+            .uri("/ui/realms/demo/federation/callback/upstream?state=state-auto&code=code-auto")
             .body(Body::empty())
             .unwrap(),
     );
@@ -458,6 +460,35 @@ fn callback_auto_links_existing_user_on_verified_email() {
             .find_user_by_external_identity(&rig.realm_id, &rig.idp_id, "ext-auto-1")
             .expect("lookup link"),
         Some(existing.id().clone())
+    );
+}
+
+#[test]
+fn callback_reads_the_state_cookie_from_any_cookie_field() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    seed_state(&rig, "state-h2", "nonce-h2");
+    stub_successful_oidc_callback(
+        &stub,
+        "code-h2",
+        "nonce-h2",
+        "ext-h2",
+        "h2@example.com",
+        true,
+    );
+
+    let resp = send(
+        &rig.app,
+        Request::builder()
+            .header("cookie", "hearth_ui_csrf=from-the-login-page")
+            .header("cookie", fed_bind_cookie("state-h2"))
+            .uri("/ui/realms/demo/federation/callback/upstream?state=state-h2&code=code-h2")
+            .body(Body::empty())
+            .unwrap(),
+    );
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/ui/account"
     );
 }
 
@@ -518,7 +549,7 @@ fn callback_revokes_the_prior_session_and_issues_a_new_one() {
                 format!("{}; {prior_pair}", fed_bind_cookie(&state)),
             )
             .uri(format!(
-                "/ui/realms/demo/federation/callback?state={state}&code=code-rotate"
+                "/ui/realms/demo/federation/callback/upstream?state={state}&code=code-rotate"
             ))
             .body(Body::empty())
             .unwrap(),
@@ -594,7 +625,7 @@ fn callback_demands_mfa_when_the_realm_requires_it() {
         &rig.app,
         Request::builder()
             .header("cookie", fed_bind_cookie("state-mfa"))
-            .uri("/ui/realms/demo/federation/callback?state=state-mfa&code=code-mfa")
+            .uri("/ui/realms/demo/federation/callback/upstream?state=state-mfa&code=code-mfa")
             .body(Body::empty())
             .unwrap(),
     );
@@ -654,7 +685,7 @@ fn callback_confirm_mode_redirects_to_confirm_link_for_existing_user() {
         &rig.app,
         Request::builder()
             .header("cookie", fed_bind_cookie("state-confirm"))
-            .uri("/ui/realms/demo/federation/callback?state=state-confirm&code=code-confirm")
+            .uri("/ui/realms/demo/federation/callback/upstream?state=state-confirm&code=code-confirm")
             .body(Body::empty())
             .unwrap(),
     );
@@ -710,7 +741,7 @@ fn callback_disabled_mode_creates_separate_user_on_email_collision() {
         &rig.app,
         Request::builder()
             .header("cookie", fed_bind_cookie("state-disabled"))
-            .uri("/ui/realms/demo/federation/callback?state=state-disabled&code=code-disabled")
+            .uri("/ui/realms/demo/federation/callback/upstream?state=state-disabled&code=code-disabled")
             .body(Body::empty())
             .unwrap(),
     );
@@ -795,7 +826,7 @@ fn start_confirm_link_flow(
         &rig.app,
         Request::builder()
             .header("cookie", fed_bind_cookie("state-scoped"))
-            .uri("/ui/realms/demo/federation/callback?state=state-scoped&code=code-scoped")
+            .uri("/ui/realms/demo/federation/callback/upstream?state=state-scoped&code=code-scoped")
             .body(Body::empty())
             .unwrap(),
     );
@@ -961,6 +992,8 @@ fn register_apple_idp(rig: &Rig) {
             client_secret: FederationSecret::new(String::new()),
             claim_mappings: BTreeMap::new(),
             leeway_seconds: IdpConfig::default_leeway_seconds(),
+            sign_authn_requests: false,
+            portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
             apple: Some(AppleConfig {
@@ -1044,7 +1077,7 @@ fn form_post_callback_passes_the_binding_check_with_the_cookie_present() {
         Request::builder()
             .method("POST")
             .header("content-type", "application/x-www-form-urlencoded")
-            .uri("/ui/realms/demo/federation/callback")
+            .uri("/ui/realms/demo/federation/callback/upstream")
             .body(Body::from("state=state-formpost&code=c"))
             .unwrap(),
     );
@@ -1065,7 +1098,7 @@ fn form_post_callback_passes_the_binding_check_with_the_cookie_present() {
             .method("POST")
             .header("cookie", fed_bind_cookie("state-formpost"))
             .header("content-type", "application/x-www-form-urlencoded")
-            .uri("/ui/realms/demo/federation/callback")
+            .uri("/ui/realms/demo/federation/callback/upstream")
             .body(Body::from("state=state-formpost&code=c"))
             .unwrap(),
     );
@@ -1270,7 +1303,7 @@ fn begin_transmits_the_absolute_realm_scoped_callback_as_redirect_uri() {
     let decoded = redirect_uri.replace("%3A", ":").replace("%2F", "/");
 
     assert_eq!(
-        decoded, "http://localhost/ui/realms/demo/federation/callback",
+        decoded, "http://localhost/ui/realms/demo/federation/callback/upstream",
         "the transmitted redirect_uri must be the absolute, realm-scoped \
          callback URL the admin page publishes"
     );
@@ -1361,4 +1394,71 @@ fn confirm_link_submit_reports_a_locked_account_as_locked() {
             .is_empty(),
         "nothing is linked"
     );
+}
+
+fn second_connector(rig: &Rig) {
+    let mut other = rig
+        .identity
+        .get_idp(&rig.realm_id, &rig.idp_id)
+        .expect("read IdP")
+        .expect("the rig registers one");
+    other.id = IdpId::generate();
+    other.name = "other".to_string();
+    other.issuer = "https://other.example".to_string();
+    rig.identity.register_idp(&other).expect("register IdP");
+}
+
+fn refused_without_an_exchange(rig: &Rig, stub: &StubFederationTransport, req: Request<Body>) {
+    let resp = send(&rig.app, req);
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        resp.headers()["location"],
+        "/ui/login?error=federation_failed"
+    );
+    assert!(
+        stub.recorded().is_empty(),
+        "the code was sent to a token endpoint"
+    );
+}
+
+#[test]
+fn an_answer_at_another_connectors_address_is_refused() {
+    for method in ["GET", "POST"] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        second_connector(&rig);
+        seed_state(&rig, "state-other", "nonce-other");
+        let params = "state=state-other&code=c";
+        let path = "/ui/realms/demo/federation/callback/other";
+        let (uri, body) = if method == "GET" {
+            (format!("{path}?{params}"), Body::empty())
+        } else {
+            (path.to_string(), Body::from(params))
+        };
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("cookie", fed_bind_cookie("state-other"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(body)
+            .expect("request");
+        refused_without_an_exchange(&rig, &stub, req);
+    }
+}
+
+#[test]
+fn a_posted_answer_that_names_another_issuer_is_refused() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    seed_state(&rig, "state-iss", "nonce-iss");
+    let req = Request::builder()
+        .method("POST")
+        .uri("/ui/realms/demo/federation/callback/upstream")
+        .header("cookie", fed_bind_cookie("state-iss"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(
+            "state=state-iss&code=c&iss=https%3A%2F%2Fother.example",
+        ))
+        .expect("request");
+    refused_without_an_exchange(&rig, &stub, req);
 }

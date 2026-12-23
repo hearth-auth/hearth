@@ -1,0 +1,3 @@
+- [x] 1. Package metadata: Python, Node.js, Next.js
+- [x] 2. Guides and READMEs
+- [x] 3. CI runs the Python suite on 3.11; the TypeScript suite runs on Node.js 20 already

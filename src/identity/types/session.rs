@@ -79,6 +79,17 @@ pub enum SignInMethod {
 
 impl SignInMethod {
     #[must_use]
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Unknown => None,
+            Self::Password => Some("password"),
+            Self::Passkey => Some("passkey"),
+            Self::Inbox => Some("email"),
+            Self::Federated => Some("federation"),
+        }
+    }
+
+    #[must_use]
     pub fn amr_values(self, proof: MfaProof) -> Vec<String> {
         let mut values: Vec<&str> = Vec::new();
         match self {
@@ -109,7 +120,21 @@ pub struct SessionContext {
     pub device_label: Option<String>,
     pub mfa_proof: MfaProof,
     pub sign_in: SignInMethod,
-    pub access_generation: Option<uuid::Uuid>,
+}
+
+impl SessionContext {
+    #[must_use]
+    pub fn second_factor_label(&self) -> Option<&'static str> {
+        if self.sign_in == SignInMethod::Passkey {
+            return None;
+        }
+        match self.mfa_proof {
+            MfaProof::None => None,
+            MfaProof::Proved => Some("verified"),
+            MfaProof::ProvedWebAuthn | MfaProof::PasskeyPossession => Some("passkey"),
+            MfaProof::EmailOtp => Some("email_code"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

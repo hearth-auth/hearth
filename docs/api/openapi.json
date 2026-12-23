@@ -1701,38 +1701,6 @@
             "description": "Branding config"
           }
         }
-      },
-      "patch": {
-        "summary": "Patch realm branding config",
-        "operationId": "adminPatchRealmBranding",
-        "tags": [
-          "Admin"
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Updated branding config"
-          }
-        }
       }
     },
     "/admin/realms/{id}/email-templates": {
@@ -1787,76 +1755,6 @@
         "responses": {
           "200": {
             "description": "Email template"
-          }
-        }
-      },
-      "put": {
-        "summary": "Replace an email template",
-        "operationId": "adminPutRealmEmailTemplate",
-        "tags": [
-          "Admin"
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "kind",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Updated template"
-          }
-        }
-      },
-      "delete": {
-        "summary": "Delete an email template (revert to default)",
-        "operationId": "adminDeleteRealmEmailTemplate",
-        "tags": [
-          "Admin"
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "kind",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Template deleted"
           }
         }
       }
@@ -1979,64 +1877,6 @@
           },
           "409": {
             "description": "The realm is archived or being deleted (HEARTH_REALM_ARCHIVED)"
-          }
-        }
-      }
-    },
-    "/admin/realms/{realm_id}/config": {
-      "patch": {
-        "summary": "Patch realm config",
-        "operationId": "adminPatchRealmConfig",
-        "tags": [
-          "Admin"
-        ],
-        "parameters": [
-          {
-            "name": "realm_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Updated config"
-          }
-        }
-      }
-    },
-    "/admin/realms/{realm_id}/sv-bump-all": {
-      "post": {
-        "summary": "Bump all session versions in a realm",
-        "operationId": "adminSvBumpAll",
-        "tags": [
-          "Admin"
-        ],
-        "parameters": [
-          {
-            "name": "realm_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "All session versions bumped"
           }
         }
       }
@@ -2287,30 +2127,6 @@
         "responses": {
           "200": {
             "description": "`{items: [{subject_type, subject_id}], next_cursor}`"
-          }
-        }
-      }
-    },
-    "/admin/sessions/{session_id}/sv-bump": {
-      "post": {
-        "summary": "Bump session version (invalidates existing tokens)",
-        "operationId": "adminSvBumpSession",
-        "tags": [
-          "Admin"
-        ],
-        "parameters": [
-          {
-            "name": "session_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Session version bumped"
           }
         }
       }
@@ -2773,6 +2589,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "The user is not a member of the organization that `org_id` names"
           },
           "403": {
             "description": "The role holds permissions the caller lacks"
@@ -3503,34 +3322,6 @@
         "responses": {
           "204": {
             "description": "Consent revoked"
-          }
-        }
-      }
-    },
-    "/oauth/session-versions": {
-      "get": {
-        "summary": "Session-version delta feed",
-        "operationId": "oauthSvDeltaFeed",
-        "tags": [
-          "OAuth"
-        ],
-        "responses": {
-          "200": {
-            "description": "Delta feed of session-version changes"
-          }
-        }
-      }
-    },
-    "/oauth/session-versions/snapshot": {
-      "get": {
-        "summary": "Session-version snapshot",
-        "operationId": "oauthSvSnapshot",
-        "tags": [
-          "OAuth"
-        ],
-        "responses": {
-          "200": {
-            "description": "Full session-version snapshot"
           }
         }
       }
@@ -4850,7 +4641,7 @@
     },
     "/webauthn/auth/complete": {
       "post": {
-        "summary": "Complete WebAuthn authentication ceremony",
+        "summary": "Check a WebAuthn assertion and name its user",
         "operationId": "webauthnAuthComplete",
         "tags": [
           "Auth"
@@ -4899,7 +4690,32 @@
         },
         "responses": {
           "200": {
-            "description": "Tokens issued"
+            "description": "The assertion is valid. The answer names the user. It carries no token and starts no session.\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "credential_id",
+                    "user_id",
+                    "sign_count"
+                  ],
+                  "properties": {
+                    "credential_id": {
+                      "type": "string",
+                      "description": "Base64url of the credential ID."
+                    },
+                    "user_id": {
+                      "type": "string"
+                    },
+                    "sign_count": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  }
+                }
+              }
+            }
           },
           "403": {
             "description": "The caller is challenged: resend with a solved `captcha_token`. `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`.\n"

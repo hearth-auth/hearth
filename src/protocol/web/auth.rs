@@ -672,32 +672,6 @@ where
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let web_state = Arc::<WebState>::from_ref(state);
 
-        let admin_target = parts.uri.query().and_then(|q| {
-            q.split('&')
-                .find_map(|p| p.strip_prefix("admin_target="))
-                .map(percent_decode)
-        });
-        if admin_target.as_deref() == Some("system") {
-            let system_id = crate::identity::keys::system_realm_id();
-            match web_state.identity.get_realm(&system_id).await {
-                Ok(Some(realm)) => return Ok(TargetRealm(realm)),
-                Ok(None) => {
-                    tracing::warn!("TargetRealm: system realm not found in storage");
-                    return Err(render_status(
-                        &super::handlers_common::ServerErrorTemplate::new(),
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                    ));
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "TargetRealm: get_realm(system) failed");
-                    return Err(render_status(
-                        &super::handlers_common::ServerErrorTemplate::new(),
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                    ));
-                }
-            }
-        }
-
         if let Some(name) = path_realm_segment(parts.uri.path()) {
             if name == crate::identity::keys::SYSTEM_REALM_NAME {
                 return resolve_named_realm(&web_state, &name).await;
@@ -749,9 +723,14 @@ where
 }
 
 fn path_realm_segment(path: &str) -> Option<String> {
-    let rest = path
-        .strip_prefix("/ui/admin/realms/")
-        .or_else(|| path.strip_prefix("/admin/realms/"))?;
+    let admin = path
+        .strip_prefix("/ui")
+        .unwrap_or(path)
+        .strip_prefix("/admin/")?;
+    let rest = admin
+        .strip_prefix("api/")
+        .unwrap_or(admin)
+        .strip_prefix("realms/")?;
     let name = rest.split('/').next()?;
     if name.is_empty() {
         return None;
@@ -797,35 +776,6 @@ async fn resolve_named_realm(
             ))
         }
     }
-}
-
-fn percent_decode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let bytes = input.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
-                if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                    out.push(byte as char);
-                    i += 3;
-                } else {
-                    out.push(bytes[i] as char);
-                    i += 1;
-                }
-            }
-            b => {
-                out.push(b as char);
-                i += 1;
-            }
-        }
-    }
-    out
 }
 
 #[derive(Debug, Clone)]

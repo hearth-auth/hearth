@@ -3,7 +3,7 @@
 ### Requirement: One check decides whether a token is still alive
 Hearth SHALL use the same check wherever it accepts an access token: bearer authentication, `/userinfo`, introspection, the permission decision, the tool check and token exchange. A token SHALL be refused when it has expired, when its realm is not active, when its session has ended or belongs to another user, when it was revoked, and when the app that holds it was archived or deleted after the token was issued. Introspection SHALL answer `active: false` for a token that the check refuses.
 
-Archiving or deleting an app SHALL end all grants of the app. Withdrawing the consent for an app SHALL end that user's grants of the app, and SHALL leave the user's browser session alone. An app that is made active again SHALL NOT get back a grant from before. A resource server that checks tokens itself, without a call to Hearth, accepts them until they expire.
+Archiving or deleting an app SHALL end all grants of the app. Withdrawing the consent for an app SHALL end that user's grants of the app, and SHALL leave the user's browser session alone. A code or a device approval that is being redeemed at that moment SHALL give no usable token. An app that is made active again SHALL NOT get back a grant from before. A resource server that checks tokens itself, without a call to Hearth, accepts them until they expire.
 
 #### Scenario: An app is archived
 - **WHEN** an administrator archives an app that holds a user's access token
@@ -13,6 +13,10 @@ Archiving or deleting an app SHALL end all grants of the app. Withdrawing the co
 - **WHEN** a user withdraws the consent for an app
 - **THEN** the app's access token, refresh token and unused authorization code for that user are refused
 - **AND** the user stays signed in to Hearth in the browser
+
+#### Scenario: Consent is withdrawn while a code is redeemed
+- **WHEN** an app redeems an authorization code at the moment the user withdraws the consent
+- **THEN** the app holds no access token or refresh token that works
 
 #### Scenario: An app is made active again
 - **WHEN** an app has an unused authorization code, is archived, and is made active again

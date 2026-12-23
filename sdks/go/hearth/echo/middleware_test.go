@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	hearth "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+	hearth "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 	"github.com/labstack/echo/v5"
 )
 
@@ -17,7 +17,7 @@ import (
 // Use testIssuer.sign for a token the middleware should accept.
 func forgeJWT(t *testing.T, claims map[string]any) string {
 	t.Helper()
-	header := map[string]string{"alg": "EdDSA", "typ": "JWT"}
+	header := map[string]string{"alg": "EdDSA", "typ": "at+jwt"}
 	hb, err := json.Marshal(header)
 	if err != nil {
 		t.Fatalf("forge JWT header: %v", err)

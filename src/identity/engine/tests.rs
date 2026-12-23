@@ -29,6 +29,7 @@ use base64::Engine as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+mod filtered_lists;
 mod refresh_races;
 
 mod aat_chain_links;
@@ -80,6 +81,7 @@ mod clients;
 mod delegation;
 mod dpop_replay;
 mod email_links;
+mod failed_sign_ins;
 mod login_rate_limit;
 mod mfa_verification;
 mod password_auth;

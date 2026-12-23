@@ -64,6 +64,8 @@ pub struct RaClaims {
     pub flow: String,
     #[serde(default)]
     pub generation: u64,
+    #[serde(default)]
+    pub access_generation: uuid::Uuid,
     pub iat: i64,
     pub exp: i64,
 }
@@ -109,6 +111,7 @@ pub fn generate(
     oidc_params: OidcParams,
     flow: String,
     generation: u64,
+    access_generation: uuid::Uuid,
     signing_key: &SigningKey,
     now: Timestamp,
 ) -> Result<String, IdentityError> {
@@ -126,6 +129,7 @@ pub fn generate(
         sign_in: SignInMethod::Unknown,
         flow,
         generation,
+        access_generation,
         iat,
         exp,
     };
@@ -143,6 +147,7 @@ pub fn generate_browser(
     sign_in: SignInMethod,
     flow: String,
     generation: u64,
+    access_generation: uuid::Uuid,
     signing_key: &SigningKey,
     now: Timestamp,
 ) -> Result<String, IdentityError> {
@@ -160,6 +165,7 @@ pub fn generate_browser(
         sign_in,
         flow,
         generation,
+        access_generation,
         iat,
         exp,
     };
@@ -318,6 +324,7 @@ mod tests {
             test_oidc_params(),
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &key,
             now,
         )
@@ -347,6 +354,7 @@ mod tests {
             test_oidc_params(),
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &key,
             issue_time,
         )
@@ -373,6 +381,7 @@ mod tests {
             test_oidc_params(),
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &signing_key,
             now,
         )
@@ -395,6 +404,7 @@ mod tests {
             test_oidc_params(),
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &key,
             now,
         )
@@ -417,6 +427,7 @@ mod tests {
             test_oidc_params(),
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &key,
             now,
         )
@@ -475,6 +486,7 @@ mod tests {
             SignInMethod::Password,
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &key,
             now,
         )

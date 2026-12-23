@@ -311,13 +311,6 @@ realms:
           source: { source: roles_from_assignments }
         - claim: org_id
           source: { source: org_context }
-    organizations:
-      acme-corp:
-        name: "Acme Corporation"
-        config:
-          max_members: 500
-      beta-customer:
-        name: "Beta Customer Inc"
     applications:
       enterprise-portal:
         name: "Enterprise Portal"
@@ -353,8 +346,8 @@ realms:
 - `claims.mappings` with the source `org_context` injects the user's active organization ID
   (`oid` claim) so downstream services can make org-scoped authorization decisions without
   querying Hearth.
-- YAML-declared organizations (`organizations:`) are reconciled at startup; membership and
-  invitations remain runtime-only and are managed via the Admin API or Admin UI.
+- Organizations, their members and invitations are data: manage them with the Admin API or in the
+  Admin console.
 
 ---
 

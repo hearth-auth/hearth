@@ -1,13 +1,19 @@
 use crate::core::{PageRequest, PagedResult, RealmId, SessionId, UserId};
-use crate::identity::{
-    IdentityError, Session, SessionContext, SvDeltaResponse, SvSnapshotResponse,
-};
+use crate::identity::{IdentityError, Session, SessionContext};
 
 pub trait SessionEngine: Send + Sync {
     fn create_session(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        context: &SessionContext,
+    ) -> Result<Session, IdentityError>;
+
+    fn start_session(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        access_generation: uuid::Uuid,
         context: &SessionContext,
     ) -> Result<Session, IdentityError>;
 
@@ -69,21 +75,4 @@ pub trait SessionEngine: Send + Sync {
         user_id: &UserId,
         keep: Option<&SessionId>,
     ) -> Result<u32, IdentityError>;
-
-    fn sv_list_deltas(
-        &self,
-        realm_id: &RealmId,
-        since: u64,
-        limit: usize,
-    ) -> Result<Option<SvDeltaResponse>, IdentityError>;
-
-    fn sv_snapshot(&self, realm_id: &RealmId) -> Result<SvSnapshotResponse, IdentityError>;
-
-    fn sv_bump_session(
-        &self,
-        realm_id: &RealmId,
-        session_id: &SessionId,
-    ) -> Result<u64, IdentityError>;
-
-    fn sv_bump_all(&self, realm_id: &RealmId) -> Result<usize, IdentityError>;
 }

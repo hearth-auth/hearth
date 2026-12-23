@@ -88,31 +88,6 @@ export interface LoginBeginResult {
   codeVerifier: string;
 }
 
-/** Response from `GET /oauth/session-versions/snapshot` (RFC HEA-930). */
-export interface SvSnapshotResponse {
-  realm: string;
-  /** Sequence number to pass as `since` to the first delta call. */
-  current_seq: number;
-  /** Minimum accepted `sv` per session ID. */
-  versions: Record<string, number>;
-}
-
-/** One session-version bump in the delta feed (RFC HEA-930). */
-export interface SvDeltaEntry {
-  seq: number;
-  session_id: string;
-  min_sv: number;
-  bumped_at?: number;
-}
-
-/** Response from `GET /oauth/session-versions?since=<seq>` (RFC HEA-930). */
-export interface SvDeltaResponse {
-  realm: string;
-  /** Sequence number to pass as `since` to the next call. */
-  next_seq: number;
-  deltas: SvDeltaEntry[];
-}
-
 // ── WebAuthn / passkeys (C-21) ──────────────────────────────────────────────
 // Wire shapes mirror the Go/Python/Rust SDKs so callers can move between SDKs
 // without re-learning field names. The browser feeds `*BeginResponse` options
@@ -181,6 +156,16 @@ export interface WebAuthnAuthenticationBeginResponse {
   allow_credentials: WebAuthnAllowCredential[];
   user_verification: string;
   timeout: number;
+}
+
+/**
+ * Answer of `/webauthn/auth/complete`: whose passkey signed. It carries no token
+ * and starts no session.
+ */
+export interface WebAuthnAuthenticationCompleteResponse {
+  credential_id: string;
+  user_id: string;
+  sign_count: number;
 }
 
 /** Browser-signed assertion posted to `/webauthn/auth/complete`. */
@@ -336,36 +321,4 @@ export interface AuthorizePermissionOptions {
   organizationId?: string;
   /** Constrain the decision to a specific resource. */
   resource?: string;
-}
-
-/**
- * Configuration for the client-side session-version cache (RFC HEA-930 § 13).
- *
- * When enabled, the SDK fetches a snapshot of `{sessionId → minSv}` on startup,
- * polls `GET /oauth/session-versions` for deltas at `pollIntervalMs` intervals,
- * and validates the `sv` claim on every `hasPermission` / `hasRole` / `inGroup`
- * / `inOrg` call without any per-request network hop.
- */
-export interface SessionVersionConfig {
-  /** Whether session-version validation is enabled. */
-  enabled: boolean;
-  /** Delta feed poll interval in milliseconds. Recommended: 5 000. */
-  pollIntervalMs: number;
-  /**
-   * Maximum cache age before the cache is considered stale, in milliseconds.
-   * MUST be greater than `pollIntervalMs`. Recommended: `pollIntervalMs × 3`.
-   */
-  staleThresholdMs: number;
-  /**
-   * Action when the cache exceeds `staleThresholdMs`:
-   * - `"reject"` — throw {@link SessionVersionCacheStaleError} (fail-closed).
-   * - `"introspect"` — caller should catch {@link SessionVersionCacheStaleError}
-   *   and fall back to the introspection endpoint.
-   */
-  onStale: "reject" | "introspect";
-  /**
-   * Service-to-service access token with `hearth.sv_feed` scope.
-   * Required when `enabled` is `true`.
-   */
-  serviceToken: string;
 }

@@ -170,8 +170,6 @@ pub struct RealmConfig {
     pub default_required_actions: Vec<RequiredAction>,
     #[serde(default)]
     pub breach_check: BreachCheckConfig,
-    #[serde(default)]
-    pub session_version: SessionVersionConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent_sessions: Option<u32>,
     #[serde(default)]
@@ -195,49 +193,9 @@ pub struct RealmConfig {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub tool_groups: HashMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pre_token_webhook: Option<PreTokenWebhookConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_webhook: Option<ApprovalWebhookConfig>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum PreTokenWebhookErrorPolicy {
-    FailOpen,
-    #[default]
-    FailClosed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PreTokenWebhookConfig {
-    pub url: String,
-    #[serde(default = "default_webhook_timeout_ms")]
-    pub timeout_ms: u64,
-    #[serde(default)]
-    pub on_error: PreTokenWebhookErrorPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hmac_secret: Option<String>,
-}
-
-impl PreTokenWebhookConfig {
-    pub fn validate(&self) -> Result<(), String> {
-        if !self.url.starts_with("https://") {
-            return Err("pre_token_webhook.url must use the https:// scheme".to_string());
-        }
-        if self.hmac_secret.as_deref().is_none_or(str::is_empty) {
-            return Err(
-                "pre_token_webhook.hmac_secret is required: an unsigned webhook endpoint \
-                 allows any caller reachable from the webhook URL to inject arbitrary JWT \
-                 claims into issued tokens"
-                    .to_string(),
-            );
-        }
-        Ok(())
-    }
-}
-
-fn default_webhook_timeout_ms() -> u64 {
-    1000
+    pub audit_retention_days: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,29 +235,6 @@ impl Default for WebAuthnAttestationPolicy {
             aaguid_allowlist: Vec::new(),
             require_prf: false,
             require_large_blob: false,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SessionVersionConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "SessionVersionConfig::default_delta_retention_seconds")]
-    pub delta_retention_seconds: u64,
-}
-
-impl SessionVersionConfig {
-    fn default_delta_retention_seconds() -> u64 {
-        3600
-    }
-}
-
-impl Default for SessionVersionConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            delta_retention_seconds: Self::default_delta_retention_seconds(),
         }
     }
 }
@@ -489,48 +424,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pre_token_webhook_config_validate_rejects_none_secret() {
-        let cfg = PreTokenWebhookConfig {
-            url: "https://localhost:9999/enrich".to_string(),
-            timeout_ms: 1000,
-            on_error: PreTokenWebhookErrorPolicy::FailOpen,
-            hmac_secret: None,
-        };
-        let err = cfg.validate().expect_err("None secret must be rejected");
-        assert!(
-            err.contains("hmac_secret"),
-            "error must mention hmac_secret, got: {err}"
-        );
-    }
-
-    #[test]
-    fn pre_token_webhook_config_validate_rejects_empty_secret() {
-        let cfg = PreTokenWebhookConfig {
-            url: "https://localhost:9999/enrich".to_string(),
-            timeout_ms: 1000,
-            on_error: PreTokenWebhookErrorPolicy::FailOpen,
-            hmac_secret: Some(String::new()),
-        };
-        let err = cfg.validate().expect_err("empty secret must be rejected");
-        assert!(
-            err.contains("hmac_secret"),
-            "error must mention hmac_secret, got: {err}"
-        );
-    }
-
-    #[test]
-    fn pre_token_webhook_config_validate_rejects_plain_http() {
-        let cfg = PreTokenWebhookConfig {
-            url: "http://localhost:9999/enrich".to_string(),
-            timeout_ms: 1000,
-            on_error: PreTokenWebhookErrorPolicy::FailClosed,
-            hmac_secret: Some("s".repeat(32)),
-        };
-        let err = cfg.validate().expect_err("http:// must be rejected");
-        assert!(err.contains("https://"), "got: {err}");
-    }
-
-    #[test]
     fn breach_check_config_debug_redacts_the_api_key() {
         let cfg = BreachCheckConfig {
             hibp_api_key: SecretString::new("hibp-key-value".to_string()),
@@ -595,16 +488,5 @@ mod tests {
         ];
         assert_eq!(def.find_value(&attrs), "gold", "the first match wins");
         assert_eq!(text.find_value(&attrs), "", "a missing key gives \"\"");
-    }
-
-    #[test]
-    fn pre_token_webhook_config_validate_accepts_non_empty_secret() {
-        let cfg = PreTokenWebhookConfig {
-            url: "https://localhost:9999/enrich".to_string(),
-            timeout_ms: 1000,
-            on_error: PreTokenWebhookErrorPolicy::FailOpen,
-            hmac_secret: Some("my-secret".to_string()),
-        };
-        cfg.validate().expect("non-empty secret must be accepted");
     }
 }

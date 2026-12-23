@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
+use hearth::config::reconcile::{reconcile_realms, ReconcileReport};
+use hearth::config::{Config, SeedUserYamlConfig};
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp};
 use hearth::identity::prelude::*;
 use hearth::identity::{
@@ -8,6 +10,8 @@ use hearth::identity::{
     EmbeddedIdentityEngine, IdentityConfig, IdentityError, OrganizationStatus, RealmConfig,
     RealmStatus, SessionContext, SessionLimitPolicy, UpdateOrganizationRequest, UpdateRealmRequest,
 };
+use hearth::rbac::prelude::*;
+use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use hearth_test_support::hooked_storage::HookedStorage;
 
@@ -384,37 +388,139 @@ fn two_sign_ins_at_once_stay_within_the_session_limit() {
     }
 }
 
-fn config_with_realm_one() -> hearth::config::Config {
-    hearth::config::Config::from_yaml_str_unchecked(
-        "realms: { one: {\n\
-           organizations: { team: { name: Team } },\n\
-           applications: { app: { name: App, redirect_uris: [\"https://app.example.com/cb\"] } }\n\
-         } }",
-    )
-    .unwrap()
+fn whole_file() -> Config {
+    let example = include_str!("../hearth.maximal.yaml").replace("${", "secret-{");
+    let mut config = Config::from_yaml_str_unchecked(&example).unwrap();
+    let realms = config.realms.as_mut().unwrap();
+    let portal = realms.get_mut("customer-portal").unwrap();
+    let providers = &mut portal.federation.as_mut().unwrap().providers;
+    providers.get_mut("apple").unwrap().apple_private_key_pem =
+        Some("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n".to_string());
+    let gateway = realms.get_mut("api-gateway").unwrap();
+    gateway.seed_users = Some(vec![SeedUserYamlConfig {
+        email: "seed@example.com".to_string(),
+        display_name: "Seed".to_string(),
+        password: "correct horse battery staple".to_string(),
+        roles: vec!["service.client".to_string()],
+        email_verified: true,
+    }]);
+    config
 }
 
-fn start(storage: &Arc<HookedStorage>, engine: &EmbeddedIdentityEngine) {
+fn rbac(storage: &Arc<HookedStorage>) -> EmbeddedRbacEngine {
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
-    let rbac = hearth::rbac::EmbeddedRbacEngine::new(Arc::clone(storage) as _, clock);
-    hearth::config::reconcile::reconcile_realms(engine, &rbac, &config_with_realm_one()).unwrap();
+    EmbeddedRbacEngine::new(Arc::clone(storage) as _, clock)
+}
+
+fn start(storage: &Arc<HookedStorage>, engine: &EmbeddedIdentityEngine) -> ReconcileReport {
+    reconcile_realms(engine, &rbac(storage), &whole_file()).unwrap()
+}
+
+fn declared_objects(nodes: &TwoNodes) -> Vec<String> {
+    let page = hearth::core::PageRequest::new(0, 1_000);
+    let (engine, rbac) = (&nodes.here, rbac(&nodes.storage));
+    let mut found = Vec::new();
+    for realm in engine.list_realms(&page).unwrap().items {
+        let (id, name) = (realm.id(), realm.name());
+        let mut add = |kind: &str, object: &str| found.push(format!("{name} {kind} {object}"));
+        for rows in ["rba:role:", "rba:group:", "rs:id:", "oauth:client:"] {
+            let end = [rows.as_bytes(), &[0xff]].concat();
+            let stored = nodes.storage.scan(id, rows.as_bytes(), &end).unwrap();
+            add(rows, &stored.len().to_string());
+        }
+        add("realm", &format!("{:?}", realm.status()));
+        for client in engine.list_clients(id, &page).unwrap().items {
+            add("application", client.client_name());
+        }
+        for resource in engine.list_protected_resources(id).unwrap() {
+            add("resource", &resource.resource_uri);
+        }
+        for provider in engine.list_idps(id).unwrap() {
+            add("provider", &provider.name);
+        }
+        for role in rbac.list_roles(id, None, 1_000).unwrap().items {
+            add("role", &role.name);
+        }
+        for group in rbac.list_groups(id, &page).unwrap().items {
+            add("group", &group.slug);
+        }
+        for user in engine.list_users(id, &page).unwrap().items {
+            add("user", user.email());
+            let roles = rbac.resolve_permissions(user.id(), id, None, None).unwrap();
+            add("user roles", &format!("{:?}", roles.roles));
+        }
+    }
+    found.sort();
+    found
 }
 
 #[test]
 fn a_node_that_starts_beside_another_applies_the_whole_configuration() {
-    for lost_race in ["realm:name:one", "org:slug:team", "oauth:client:"] {
+    let alone = TwoNodes::new();
+    start(&alone.storage, &alone.here);
+    let expected = declared_objects(&alone);
+    for kind in [
+        "realm Active",
+        "application",
+        "resource",
+        "provider",
+        "role",
+        "group",
+        "user",
+    ] {
+        assert!(
+            expected.iter().any(|object| object.contains(kind)),
+            "the file declares no {kind}"
+        );
+    }
+
+    for name in [
+        "realm:name:",
+        "rba:role:name:",
+        "rs:uri:",
+        "usr:email:",
+        "oauth:client:",
+        "rba:group:slug:",
+    ] {
+        for after_reading in [true, false] {
+            let nodes = TwoNodes::new();
+            let storage = Arc::clone(&nodes.storage);
+            let start_there = move |there: &EmbeddedIdentityEngine| {
+                start(&storage, there);
+            };
+            if after_reading {
+                nodes.there_after_reading(name, start_there);
+            } else {
+                nodes.there_before_writing(name, start_there);
+            }
+
+            start(&nodes.storage, &nodes.here);
+
+            nodes.storage.assert_hook_ran();
+            let found = declared_objects(&nodes);
+            assert_eq!(found, expected, "{name} after reading: {after_reading}");
+        }
+    }
+}
+
+#[test]
+fn two_starts_at_once_apply_the_whole_configuration_once() {
+    let alone = TwoNodes::new();
+    start(&alone.storage, &alone.here);
+    let expected = declared_objects(&alone);
+
+    for round in 0..10 {
         let nodes = TwoNodes::new();
-        let storage = Arc::clone(&nodes.storage);
-        nodes.there_after_reading(lost_race, move |there| start(&storage, there));
-
-        start(&nodes.storage, &nodes.here);
-
-        nodes.storage.assert_hook_ran();
-        let realm = nodes.realm_named("one").unwrap();
-        let team = nodes.here.get_organization_by_slug(&realm, "team").unwrap();
-        assert_eq!(team.unwrap().status(), OrganizationStatus::Active);
-        let app = hearth::config::reconcile::deterministic_client_id("one", "app");
-        assert!(nodes.here.get_client(&realm, &app).unwrap().is_some());
+        let together = std::sync::Barrier::new(2);
+        std::thread::scope(|threads| {
+            for engine in [&nodes.here, &*nodes.there] {
+                threads.spawn(|| {
+                    together.wait();
+                    start(&nodes.storage, engine)
+                });
+            }
+        });
+        assert_eq!(declared_objects(&nodes), expected, "round {round}");
     }
 }
 
@@ -422,34 +528,7 @@ fn a_node_that_starts_beside_another_applies_the_whole_configuration() {
 fn a_start_does_not_undo_a_suspension_made_at_the_same_moment() {
     let nodes = TwoNodes::new();
     start(&nodes.storage, &nodes.here);
-    let realm = nodes.realm_named("one").unwrap();
-    let team = nodes
-        .here
-        .get_organization_by_slug(&realm, "team")
-        .unwrap()
-        .unwrap()
-        .id()
-        .clone();
-    let set_team = |status| UpdateOrganizationRequest {
-        status: Some(status),
-        ..UpdateOrganizationRequest::default()
-    };
-    nodes
-        .here
-        .update_organization(&realm, &team, &set_team(OrganizationStatus::Archived))
-        .unwrap();
-    let (realm_there, team_there) = (realm.clone(), team.clone());
-    let suspend_team = set_team(OrganizationStatus::Suspended);
-    nodes.there_before_writing("org:id:", move |there| {
-        there
-            .update_organization(&realm_there, &team_there, &suspend_team)
-            .unwrap();
-    });
-    start(&nodes.storage, &nodes.here);
-    nodes.storage.assert_hook_ran();
-    let stored = nodes.here.get_organization(&realm, &team).unwrap().unwrap();
-    assert_eq!(stored.status(), OrganizationStatus::Suspended);
-
+    let realm = nodes.realm_named("internal-tools").unwrap();
     nodes
         .here
         .update_realm(&realm, &status(RealmStatus::Archived))
@@ -460,13 +539,36 @@ fn a_start_does_not_undo_a_suspension_made_at_the_same_moment() {
             .update_realm(&id, &status(RealmStatus::Suspended))
             .unwrap();
     });
-    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
-    let rbac = hearth::rbac::EmbeddedRbacEngine::new(Arc::clone(&nodes.storage) as _, clock);
-    let _ =
-        hearth::config::reconcile::reconcile_realms(&nodes.here, &rbac, &config_with_realm_one());
+
+    let report = start(&nodes.storage, &nodes.here);
+
     nodes.storage.assert_hook_ran();
     let stored = nodes.here.get_realm(&realm).unwrap().unwrap();
     assert_eq!(stored.status(), RealmStatus::Suspended);
+    assert_eq!(report.inactive, ["internal-tools"]);
+    assert_eq!(report.unarchived, [] as [String; 0]);
+}
+
+#[test]
+fn a_suspended_realm_does_not_keep_the_other_realms_from_the_file() {
+    let nodes = TwoNodes::new();
+    let suspended = nodes.here.create_realm(&named("customer-portal")).unwrap();
+    nodes
+        .here
+        .update_realm(suspended.id(), &status(RealmStatus::Suspended))
+        .unwrap();
+
+    let report = start(&nodes.storage, &nodes.here);
+
+    assert_eq!(report.inactive, ["customer-portal"]);
+    let alone = TwoNodes::new();
+    start(&alone.storage, &alone.here);
+    let others = |nodes: &TwoNodes| -> Vec<String> {
+        let mut objects = declared_objects(nodes);
+        objects.retain(|object| !object.starts_with("customer-portal "));
+        objects
+    };
+    assert_eq!(others(&nodes), others(&alone));
 }
 
 #[test]

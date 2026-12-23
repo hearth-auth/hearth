@@ -40,6 +40,7 @@ struct Held {
     code: String,
     device_code: String,
     magic_link: String,
+    access_generation: uuid::Uuid,
     session_context: SessionContext,
 }
 
@@ -231,6 +232,7 @@ impl Rig {
             .device_authorize(
                 &self.realm,
                 &DeviceAuthorizationRequest {
+                    resource: None,
                     client_id: self.client.clone(),
                     scope: Some("openid".to_string()),
                 },
@@ -257,13 +259,12 @@ impl Rig {
                 .expect("magic link")
                 .token()
                 .to_string(),
+            access_generation: self
+                .id()
+                .access_generation(&self.realm, &self.user)
+                .expect("access generation"),
             session_context: SessionContext {
                 mfa_proof: MfaProof::Proved,
-                access_generation: Some(
-                    self.id()
-                        .access_generation(&self.realm, &self.user)
-                        .expect("access generation"),
-                ),
                 ..SessionContext::default()
             },
         }
@@ -301,13 +302,18 @@ impl Rig {
             Way::Refresh => self.refresh(&held.refresh).is_ok(),
             Way::UnusedCode => self.redeem(&held.code).is_ok(),
             Way::ApprovedDevice => id
-                .poll_device_token(&self.realm, &held.device_code, &self.client, None)
+                .poll_device_token(&self.realm, &held.device_code, &self.client, None, None)
                 .is_ok(),
             Way::MagicLink => id
                 .validate_magic_link(&self.realm, &held.magic_link)
                 .is_ok(),
             Way::HalfFinishedSignIn => id
-                .create_session(&self.realm, &self.user, &held.session_context)
+                .start_session(
+                    &self.realm,
+                    &self.user,
+                    held.access_generation,
+                    &held.session_context,
+                )
                 .is_ok(),
         }
     }

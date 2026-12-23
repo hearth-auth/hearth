@@ -36,7 +36,7 @@ fn engine_refuses_to_start_with_missing_keks() {
     }
 
     std::fs::remove_file(dir.path().join("hearth.keys")).expect("remove keys");
-    std::fs::remove_file(dir.path().join("hearth.wal")).expect("remove wal");
+    remove_wal_and_its_manifest_line(dir.path());
 
     let config = StorageConfig {
         data_dir: dir.path().to_path_buf(),
@@ -57,6 +57,18 @@ fn engine_refuses_to_start_with_missing_keks() {
         matches!(result, Err(StorageError::Crypto { .. })),
         "expected StorageError::Crypto, got: {result:?}"
     );
+}
+
+fn remove_wal_and_its_manifest_line(dir: &std::path::Path) {
+    std::fs::remove_file(dir.join("hearth.wal")).expect("remove wal");
+    let manifest = dir.join("MANIFEST");
+    let text = std::fs::read_to_string(&manifest).expect("read MANIFEST");
+    let kept: String = text
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("wal "))
+        .collect();
+    assert_ne!(kept, text);
+    std::fs::write(&manifest, kept).expect("write MANIFEST");
 }
 
 #[test]
@@ -95,7 +107,7 @@ fn engine_allow_missing_keks_silently_drops_sst() {
     }
 
     std::fs::remove_file(dir.path().join("hearth.keys")).expect("remove keys");
-    std::fs::remove_file(dir.path().join("hearth.wal")).expect("remove wal");
+    remove_wal_and_its_manifest_line(dir.path());
 
     let config = StorageConfig {
         data_dir: dir.path().to_path_buf(),

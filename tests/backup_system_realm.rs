@@ -900,6 +900,8 @@ async fn a_system_realm_restore_refuses_what_the_live_api_never_creates_there() 
         client_secret: FederationSecret::new("s".to_string()),
         claim_mappings: std::collections::BTreeMap::new(),
         leeway_seconds: IdpConfig::default_leeway_seconds(),
+        sign_authn_requests: false,
+        portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
         apple: None,

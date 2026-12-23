@@ -16,6 +16,10 @@ pub(super) struct HookedStorage {
 }
 
 impl HookedStorage {
+    pub(super) fn on_reading(&self, key: Vec<u8>, act: impl FnOnce() + Send + 'static) {
+        *self.after_read.lock().expect("after_read") = Some((key, Box::new(act)));
+    }
+
     fn fail_if_armed(&self) -> Result<(), StorageError> {
         if self.fail_batch.swap(false, Ordering::SeqCst) {
             return Err(StorageError::Io(std::io::Error::other(
@@ -175,8 +179,7 @@ impl Fixture {
         act: impl FnOnce(&EmbeddedIdentityEngine, &RealmId) + Send + 'static,
     ) {
         let (engine, realm) = (Arc::clone(&self.engine), self.realm.clone());
-        *self.storage.after_read.lock().expect("after_read") =
-            Some((key, Box::new(move || act(&engine, &realm))));
+        self.storage.on_reading(key, move || act(&engine, &realm));
     }
 
     pub(super) fn assert_hook_ran(&self) {

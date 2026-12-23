@@ -28,15 +28,7 @@ pub fn clear_flash_cookie(secure: bool) -> String {
 #[must_use]
 pub fn take_flash_cookie(headers: &HeaderMap) -> Option<Flash> {
     use data_encoding::BASE64URL_NOPAD;
-    let raw = headers.get(header::COOKIE).and_then(|v| v.to_str().ok())?;
-    let value = raw.split(';').map(str::trim).find_map(|kv| {
-        let (k, v) = kv.split_once('=')?;
-        if k == FLASH_COOKIE {
-            Some(v)
-        } else {
-            None
-        }
-    })?;
+    let value = super::auth::cookie_value_from_headers(headers, FLASH_COOKIE)?;
     let (msg_b64, kind) = value.rsplit_once('.')?;
     let kind = match kind {
         "error" => "error",
@@ -138,7 +130,23 @@ fn internal_error_fallback() -> Response {
 
 #[cfg(test)]
 mod flash_cookie_tests {
-    use super::{clear_flash_cookie, set_flash_cookie};
+    use axum::http::{header, HeaderMap, HeaderValue};
+
+    use super::{clear_flash_cookie, set_flash_cookie, take_flash_cookie};
+
+    #[test]
+    fn the_flash_cookie_is_read_from_any_cookie_field() {
+        let set = set_flash_cookie("saved", "success", true);
+        let pair = set.split(';').next().expect("cookie pair");
+        let mut headers = HeaderMap::new();
+        headers.append(header::COOKIE, HeaderValue::from_static("hearth_ui_csrf=x"));
+        headers.append(
+            header::COOKIE,
+            HeaderValue::from_str(pair).expect("cookie value"),
+        );
+        let flash = take_flash_cookie(&headers).expect("flash in the second field");
+        assert_eq!((flash.kind, flash.message.as_str()), ("success", "saved"));
+    }
 
     fn has_secure(cookie: &str) -> bool {
         cookie

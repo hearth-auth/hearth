@@ -9,11 +9,13 @@ use axum::Form;
 use serde::Deserialize;
 
 use crate::abuse::runtime::PreAuthVerdict;
+use crate::audit::Actor;
 use crate::core::FormSecret;
 use crate::identity::Realm;
 use crate::identity::{
     admin_gate, gate, CleartextPassword, IdentityError, KdfGateError, SessionContext,
 };
+use crate::protocol::audit_log::signing_in;
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
 use super::super::auth::{
@@ -703,7 +705,6 @@ async fn login_finish(
     };
     let session_ctx = SessionContext {
         sign_in: crate::identity::SignInMethod::Password,
-        access_generation: Some(access_generation),
         ..session_ctx
     };
 
@@ -743,6 +744,7 @@ async fn login_finish(
         user.id(),
         return_to.as_deref(),
         &session_ctx,
+        access_generation,
         super::auth::FirstFactor::Password,
         &headers,
         now,
@@ -759,6 +761,7 @@ async fn login_finish(
         &state,
         &realm,
         &user,
+        access_generation,
         &session_ctx,
         &render_ctx,
         &email,
@@ -825,20 +828,11 @@ async fn reject_unknown_account(
         .identity
         .record_ip_login_attempt(realm.id(), client_ip)
         .await;
-    crate::protocol::audit_log::record(
-        state.audit.as_ref(),
-        &crate::audit::CreateAuditEvent {
-            realm_id: realm.id().clone(),
-            actor: "anonymous".to_string(),
-            action: crate::audit::AuditAction::LoginFailed,
-            resource_type: "credential".to_string(),
-            resource_id: "unknown".to_string(),
-            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-                "reason": "unknown_account",
-                "ip": client_ip,
-            }))),
-        },
-    );
+    state
+        .identity
+        .acting_as(signing_in(Actor::Anonymous, Some(client_ip)))
+        .record_failed_sign_in(realm.id(), "password", "unknown_account")
+        .await;
     state.abuse_guards.record_login_failure(guard_ip);
 }
 
@@ -852,6 +846,7 @@ async fn verify_login_password(
 ) -> bool {
     match state
         .identity
+        .acting_as(signing_in(Actor::Anonymous, Some(client_ip)))
         .verify_password(realm.id(), user.id(), password)
         .await
     {
@@ -933,6 +928,7 @@ async fn start_login_session(
     state: &WebState,
     realm: &Realm,
     user: &crate::identity::User,
+    access_generation: uuid::Uuid,
     session_ctx: &SessionContext,
     render_ctx: &LoginRenderCtx,
     email: &str,
@@ -940,7 +936,7 @@ async fn start_login_session(
 ) -> Response {
     match state
         .identity
-        .create_session(realm.id(), user.id(), session_ctx)
+        .start_session(realm.id(), user.id(), access_generation, session_ctx)
         .await
     {
         Ok(session) => {

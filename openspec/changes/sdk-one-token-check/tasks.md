@@ -10,10 +10,10 @@ Each task starts with a failing test (red), then the fix (green).
 
 ## 2. Go
 
-- [ ] 2.1 `net/http`, gin and echo share one check
-- [ ] 2.2 `503` when the keys cannot be fetched
+- [x] 2.1 `net/http`, gin and echo share one check (tests: `token_check_test.go` in each package)
+- [x] 2.2 `503` when the keys cannot be fetched
 
 ## 3. Python
 
-- [ ] 3.1 ASGI, WSGI, FastAPI and Django share one check
-- [ ] 3.2 `503` when the keys cannot be fetched
+- [x] 3.1 ASGI, WSGI, FastAPI and Django share one check (test: `tests/test_token_check.py`)
+- [x] 3.2 `503` when the keys cannot be fetched

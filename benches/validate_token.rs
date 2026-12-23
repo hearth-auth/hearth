@@ -10,7 +10,7 @@ use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{Clock, RealmId, SystemClock, Uri};
 use hearth::identity::prelude::*;
 use hearth::identity::{
-    CreateRealmRequest, CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig,
+    CreateRealmRequest, CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig, IdentityError,
     RegisterProtectedResourceRequest, SessionContext, TokenIssuanceContext,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -76,11 +76,20 @@ struct BenchState {
 }
 
 impl BenchState {
-    fn tokens(&self) -> [&str; 2] {
+    fn tokens(&self) -> [(&str, bool); 2] {
         [
-            self.access_token.as_str(),
-            self.resource_access_token.as_str(),
+            (self.access_token.as_str(), true),
+            (self.resource_access_token.as_str(), false),
         ]
+    }
+
+    fn validate(&self, token: &str, accepted: bool) {
+        let result = black_box(self.engine.validate_token(&self.realm, black_box(token)));
+        match result {
+            Ok(_) => assert!(accepted, "validate_token accepted a resource token"),
+            Err(IdentityError::InvalidToken) if !accepted => {}
+            Err(e) => panic!("validate_token: {e:?}"),
+        }
     }
 }
 
@@ -167,23 +176,19 @@ fn make_bench_state() -> BenchState {
         .access_token()
         .to_string();
 
-    for _ in 0..GATE_WARMUP {
-        for token in [access_token.as_str(), resource_access_token.as_str()] {
-            black_box(
-                engine
-                    .validate_token(&realm, token)
-                    .expect("warmup validate_token"),
-            );
-        }
-    }
-
-    BenchState {
+    let state = BenchState {
         _dir: dir,
         engine,
         realm,
         access_token,
         resource_access_token,
+    };
+    for _ in 0..GATE_WARMUP {
+        for (token, accepted) in state.tokens() {
+            state.validate(token, accepted);
+        }
     }
+    state
 }
 
 fn assert_p99(samples: &mut [Duration], gate: &str, p99_limit: Duration) {
@@ -197,20 +202,20 @@ fn assert_p99(samples: &mut [Duration], gate: &str, p99_limit: Duration) {
 }
 
 fn gate_validate_token_latency(state: &BenchState) {
-    let mut samples = Vec::with_capacity(GATE_SAMPLES * 2);
-    for _ in 0..GATE_SAMPLES {
-        for token in state.tokens() {
+    for (token, accepted) in state.tokens() {
+        let mut samples = Vec::with_capacity(GATE_SAMPLES);
+        for _ in 0..GATE_SAMPLES {
             let start = Instant::now();
-            black_box(
-                state
-                    .engine
-                    .validate_token(&state.realm, black_box(token))
-                    .expect("validate_token"),
-            );
+            state.validate(token, accepted);
             samples.push(start.elapsed());
         }
+        let gate = if accepted {
+            "validate_token"
+        } else {
+            "validate_token (resource token)"
+        };
+        assert_p99(&mut samples, gate, VALIDATE_TOKEN_P99);
     }
-    assert_p99(&mut samples, "validate_token", VALIDATE_TOKEN_P99);
 }
 
 fn gate_validate_token_allocs(state: &BenchState) {
@@ -218,13 +223,8 @@ fn gate_validate_token_allocs(state: &BenchState) {
     COUNTING.store(true, Ordering::SeqCst);
 
     for _ in 0..ALLOC_ROUNDS {
-        for token in state.tokens() {
-            black_box(
-                state
-                    .engine
-                    .validate_token(&state.realm, black_box(token))
-                    .expect("validate_token"),
-            );
+        for (token, accepted) in state.tokens() {
+            state.validate(token, accepted);
         }
     }
 

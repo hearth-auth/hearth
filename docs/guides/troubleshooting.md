@@ -104,10 +104,11 @@ token:
   access_token_ttl: "15m"   # ISO-8601 duration string
   refresh_token_ttl: "7d"
 ```
-Then run:
+Then run this in the directory of `hearth.yaml` (or name the file with `--config`):
 ```bash
-hearth config reload
+hearth config reload --config /etc/hearth/hearth.yaml
 ```
+The command checks the file first. A file that does not pass sends no signal, and the command exits with an error. The signal has no answer, so look in the server's log for the result.
 
 ---
 
@@ -282,21 +283,16 @@ sudo -u hearth touch /var/lib/hearth/.write-test && echo ok
 
 **Symptom:** Browser console shows `Access-Control-Allow-Origin` errors when your SPA calls Hearth endpoints.
 
-**Cause:** Hearth must be told which origins to trust. This is configured per-realm in `hearth.yaml`:
+**Cause:** Hearth answers a browser on another origin only when the client it signs in with lists that origin. The list is `cors_origins` on the client, set through the admin API:
 
-```yaml
-realms:
-  my-realm:
-    auth:
-      allowed_origins:
-        - "https://app.example.com"
-        - "http://localhost:3000"   # development only
-```
-
-After changing `hearth.yaml`, reload without a restart:
 ```bash
-hearth config reload
+curl -X PATCH http://127.0.0.1:8420/admin/applications/<client-id> \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Realm-ID: <realm-uuid>" \
+  -H "Content-Type: application/json" \
+  -d '{"cors_origins": ["https://app.example.com"]}'
 ```
+
+It covers `/token`, `/revoke`, `/introspect` and `/device_authorization`, at the root and under `/realms/{realm_name}`. It works for a client declared in `hearth.yaml` too: the file has no key for the list, and a config reload keeps it.
 
 **Do not use `*` as an allowed origin** in production — Hearth does not support wildcard origins because doing so would allow any site to make authenticated cross-origin requests.
 

@@ -305,10 +305,10 @@ fn full_compaction_unlink_failure_keeps_deleted_key_deleted() {
         "doomed must read as deleted before compaction"
     );
 
-    let err = engine.compact_ssts(2);
-    assert!(
-        err.is_err(),
-        "compaction must fail the commit when an input SST cannot be unlinked"
+    assert_eq!(
+        engine.compact_ssts(2).expect("the merge is complete"),
+        3,
+        "MANIFEST names the output, so an input that cannot be unlinked is only a leftover"
     );
 
     assert_eq!(
@@ -322,6 +322,27 @@ fn full_compaction_unlink_failure_keeps_deleted_key_deleted() {
         engine.get(&realm, b"live").expect("get live"),
         Some(b"present".to_vec()),
         "live key must survive the failed compaction"
+    );
+    assert_doomed_stays_deleted_after_a_restart(engine, dir.path(), &realm);
+}
+
+fn assert_doomed_stays_deleted_after_a_restart(
+    engine: EmbeddedStorageEngine,
+    dir: &std::path::Path,
+    realm: &RealmId,
+) {
+    assert!(
+        count_sst_files(dir) > engine.sst_readers.load().len(),
+        "precondition: a merged-away SST is still on the disk"
+    );
+    drop(engine);
+    let engine =
+        EmbeddedStorageEngine::open(StorageConfig::test_config(dir.to_path_buf())).expect("reopen");
+    assert_eq!(engine.get(realm, b"doomed").expect("get"), None);
+    assert_eq!(
+        count_sst_files(dir),
+        engine.sst_readers.load().len(),
+        "the start removes the merged-away SSTs"
     );
 }
 
@@ -355,10 +376,10 @@ fn partial_compaction_unlink_failure_keeps_deleted_key_deleted() {
         "doomed must read as deleted before compaction"
     );
 
-    let err = engine.compact_partial();
-    assert!(
-        err.is_err(),
-        "partial compaction must fail the commit when a run member cannot be unlinked"
+    assert_eq!(
+        engine.compact_partial().expect("the merge is complete"),
+        2,
+        "MANIFEST names the output, so an input that cannot be unlinked is only a leftover"
     );
 
     assert_eq!(
@@ -368,6 +389,7 @@ fn partial_compaction_unlink_failure_keeps_deleted_key_deleted() {
         None,
         "a failed unlink must not resurrect the deleted key in the partial path"
     );
+    assert_doomed_stays_deleted_after_a_restart(engine, dir.path(), &realm);
 }
 
 struct FailAfterNthUnlinkFs {
@@ -481,10 +503,10 @@ fn full_compaction_partial_unlink_failure_keeps_deleted_key_deleted() {
         "doomed must read as deleted before compaction"
     );
 
-    let err = engine.compact_ssts(2);
-    assert!(
-        err.is_err(),
-        "compaction must fail the commit when an input SST unlink fails mid-loop"
+    assert_eq!(
+        engine.compact_ssts(2).expect("the merge is complete"),
+        3,
+        "MANIFEST names the output, so an input that cannot be unlinked is only a leftover"
     );
 
     assert_eq!(
@@ -663,4 +685,32 @@ fn tier_run_counts_only_near_equal_ssts_and_takes_in_small_ones() {
     );
     assert_eq!(select_tier_run(&[100, 10, 10, 10, 10], 4), Some((1, 4)));
     assert_eq!(select_tier_run(&[], 4), None);
+}
+
+#[test]
+fn a_compaction_whose_rename_fails_leaves_no_temporary_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let realm = RealmId::generate();
+    let engine = EmbeddedStorageEngine::open(StorageConfig::test_config(dir.path().to_path_buf()))
+        .expect("open");
+    for value in [b"one", b"two"] {
+        engine.put(&realm, b"key", value).expect("put");
+        engine.trigger_flush().expect("flush");
+    }
+    std::fs::create_dir(dir.path().join("000003.sst")).expect("block the name of the output");
+
+    engine
+        .compact_ssts(2)
+        .expect_err("the output cannot take its name");
+
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("read dir")
+        .map(|e| e.expect("entry").path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+        .collect();
+    assert_eq!(left, Vec::<std::path::PathBuf>::new());
+    assert_eq!(
+        engine.get(&realm, b"key").expect("get"),
+        Some(b"two".to_vec())
+    );
 }
