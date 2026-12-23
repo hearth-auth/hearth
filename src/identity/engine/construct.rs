@@ -129,9 +129,6 @@ impl EmbeddedIdentityEngine {
             org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
-            pre_token_client: Arc::new(
-                crate::identity::pre_token_webhook::PreTokenWebhookClient::new(),
-            ),
             approval_client: Arc::new(
                 crate::identity::approval_notifier::ApprovalWebhookClient::new(),
             ),
@@ -222,9 +219,6 @@ impl EmbeddedIdentityEngine {
             org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
-            pre_token_client: Arc::new(
-                crate::identity::pre_token_webhook::PreTokenWebhookClient::new(),
-            ),
             approval_client: Arc::new(
                 crate::identity::approval_notifier::ApprovalWebhookClient::new(),
             ),
@@ -261,17 +255,6 @@ impl EmbeddedIdentityEngine {
         transport: std::sync::Arc<dyn crate::identity::hibp::HibpTransport>,
     ) -> Self {
         self.hibp = Arc::new(crate::identity::hibp::HibpClient::with_transport(transport));
-        self
-    }
-
-    #[must_use]
-    pub fn with_pre_token_transport(
-        mut self,
-        transport: std::sync::Arc<dyn crate::identity::pre_token_webhook::PreTokenWebhookTransport>,
-    ) -> Self {
-        self.pre_token_client = Arc::new(
-            crate::identity::pre_token_webhook::PreTokenWebhookClient::with_transport(transport),
-        );
         self
     }
 

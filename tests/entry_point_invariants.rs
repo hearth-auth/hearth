@@ -1248,16 +1248,14 @@ enum Invariant {
     UserStatus,
     ClientStatus,
     MfaPolicy,
-    PreTokenWebhook,
 }
 
-const INVARIANTS: [Invariant; 6] = [
+const INVARIANTS: [Invariant; 5] = [
     Invariant::RealmStatus,
     Invariant::OrgStatus,
     Invariant::UserStatus,
     Invariant::ClientStatus,
     Invariant::MfaPolicy,
-    Invariant::PreTokenWebhook,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1344,26 +1342,6 @@ const TRACKED: &[(&str, Invariant, &str)] = &[
     ("aat-derive", Invariant::UserStatus, "#770"),
     ("transaction-token", Invariant::UserStatus, "#770"),
     ("agent-api-key", Invariant::UserStatus, "#770"),
-    (
-        "token[client_credentials]",
-        Invariant::PreTokenWebhook,
-        "#766",
-    ),
-    (
-        "token-realm[client_credentials]",
-        Invariant::PreTokenWebhook,
-        "#766",
-    ),
-    (
-        "token[urn:ietf:params:oauth:grant-type:jwt-bearer]",
-        Invariant::PreTokenWebhook,
-        "#766",
-    ),
-    (
-        "token-realm[urn:ietf:params:oauth:grant-type:jwt-bearer]",
-        Invariant::PreTokenWebhook,
-        "#766",
-    ),
     ("token[authorization_code]", Invariant::MfaPolicy, "#767"),
     (
         "token[authorization_code, org]",
@@ -1415,8 +1393,6 @@ const NO_CLIENT: &str = "acts for no OAuth client";
 const NO_USER: &str = "a machine grant: the client acts for itself, with no user";
 const IS_FACTOR: &str = "the entry point is the second factor";
 const PASSKEY_UV: &str = "a user-verified passkey is a multi-factor proof by itself";
-const NO_ACCESS_TOKEN: &str =
-    "issues no access token; the webhook runs before an access token is issued";
 const DEV_ONLY: &str = "dev-endpoints builds only; never in a release build";
 const SYSTEM_REALM: &str = "the system realm cannot be suspended";
 const ENROLS_FACTOR: &str = "the entry point enrols the second factor";
@@ -1499,8 +1475,6 @@ fn base_rule(case: Case, inv: Invariant) -> Rule {
         Invariant::MfaPolicy if e.starts_with("passkey-login") => Na(PASSKEY_UV),
         Invariant::MfaPolicy if machine => Na(NO_USER),
         Invariant::MfaPolicy => Applies,
-        Invariant::PreTokenWebhook if grant.is_some() => Applies,
-        Invariant::PreTokenWebhook => Na(NO_ACCESS_TOKEN),
     }
 }
 
@@ -1514,7 +1488,6 @@ fn violations(inv: Invariant, case: Case) -> Vec<Violation> {
         Invariant::UserStatus => vec![Violation::UserDisabled],
         Invariant::ClientStatus => vec![Violation::ClientArchived],
         Invariant::MfaPolicy => vec![Violation::MfaRequired],
-        Invariant::PreTokenWebhook => vec![Violation::WebhookDenies],
     }
 }
 
@@ -1608,11 +1581,6 @@ async fn an_archived_client_gets_nothing() {
 #[tokio::test]
 async fn required_mfa_is_never_skipped() {
     check(Invariant::MfaPolicy).await;
-}
-
-#[tokio::test]
-async fn a_failing_fail_closed_webhook_stops_the_token() {
-    check(Invariant::PreTokenWebhook).await;
 }
 
 #[test]

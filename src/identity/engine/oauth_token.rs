@@ -375,7 +375,7 @@ impl EmbeddedIdentityEngine {
             &empty_resolved
         };
 
-        let (access_roles, access_groups, access_permissions, access_custom) = self
+        let (access_roles, access_groups, access_permissions, mut access_custom) = self
             .apply_claim_profile(
                 realm_id,
                 user,
@@ -408,20 +408,6 @@ impl EmbeddedIdentityEngine {
             );
         }
 
-        let webhook_extra = self.fire_pre_token_webhook(
-            realm_id,
-            &stored_code.user_id.to_string(),
-            &issued_client_id(&request.client_id),
-            "authorization_code",
-            (!scope_value.is_empty()).then_some(scope_value.as_str()),
-            None,
-            &access_roles,
-            &access_groups,
-            &access_permissions,
-            &access_custom,
-        )?;
-        let mut access_custom =
-            crate::identity::pre_token_webhook::merge_extra_claims(access_custom, webhook_extra);
         TokenClaims::insert_client_id(&mut access_custom, &request.client_id);
 
         Ok(CodeGrantClaims {

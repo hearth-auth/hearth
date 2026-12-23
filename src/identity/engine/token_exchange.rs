@@ -54,23 +54,6 @@ impl EmbeddedIdentityEngine {
                 .collect()
         };
 
-        let extra_claims = self.fire_pre_token_webhook(
-            realm_id,
-            &subject_claims.sub,
-            &crate::identity::tokens::issued_client_id(&request.client_id),
-            "urn:ietf:params:oauth:grant-type:token-exchange",
-            Some(effective_scope.as_str()),
-            (!subject_claims.sid.is_empty()).then_some(subject_claims.sid.as_str()),
-            &[],
-            &[],
-            &permissions,
-            &subject_claims.custom,
-        )?;
-        let custom = crate::identity::pre_token_webhook::merge_extra_claims(
-            subject_claims.custom.clone(),
-            extra_claims,
-        );
-
         let signing_key = self.get_signing_key_or_default(realm_id);
         let jti = uuid::Uuid::new_v4().to_string();
         let issued_claims = self.exchanged_token_claims(
@@ -83,7 +66,7 @@ impl EmbeddedIdentityEngine {
             &jti,
             &effective_scope,
             permissions,
-            custom,
+            subject_claims.custom.clone(),
         );
         let access_token = signing_key.issue_token(&issued_claims)?;
 

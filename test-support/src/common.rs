@@ -189,54 +189,6 @@ impl TestHarness {
     }
 
     #[allow(clippy::unused_async)]
-    pub async fn in_process_with_pre_token_transport(
-        transport: std::sync::Arc<
-            dyn hearth::identity::pre_token_webhook::PreTokenWebhookTransport,
-        >,
-    ) -> Result<Self, TestHarnessError> {
-        let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
-        let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
-        let mut config = StorageConfig::dev(temp_dir.path().to_path_buf());
-        config.clock = Arc::clone(&clock);
-        let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
-        let rbac_engine = Arc::new(EmbeddedRbacEngine::new(
-            Arc::clone(&engine) as Arc<dyn StorageEngine>,
-            Arc::clone(&clock),
-        ));
-        let identity_config = IdentityConfig {
-            credential: CredentialConfig::fast_for_testing(),
-            ..IdentityConfig::default()
-        };
-        let audit_engine = Arc::new(EmbeddedAuditEngine::new(
-            Arc::clone(&engine) as Arc<dyn StorageEngine>,
-            Arc::clone(&clock),
-        ));
-        let identity_engine = EmbeddedIdentityEngine::with_rbac(
-            Arc::clone(&engine) as Arc<dyn StorageEngine>,
-            Arc::clone(&clock),
-            identity_config,
-            Arc::clone(&rbac_engine) as Arc<dyn RbacEngine>,
-            Arc::clone(&audit_engine) as Arc<dyn AuditEngine>,
-        )
-        .expect("identity engine creation")
-        .with_hibp_transport(Arc::new(NotPwnedStub))
-        .with_pre_token_transport(transport);
-        let identity_engine = Arc::new(identity_engine);
-
-        Ok(Self {
-            mode: HarnessMode::InProcess,
-            engine,
-            rbac_engine,
-            identity_engine,
-            audit_engine,
-            clock,
-            base_url: None,
-            _server_handle: None,
-            _temp_dir: temp_dir,
-        })
-    }
-
-    #[allow(clippy::unused_async)]
     pub async fn in_process_with_approval_transport(
         transport: std::sync::Arc<
             dyn hearth::identity::approval_notifier::ApprovalWebhookTransport,
