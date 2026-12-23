@@ -49,11 +49,11 @@ After the upstream IdP completes authentication it redirects back to the Hearth 
 
 | Redirect URI to register at the IdP |
 |---|
-| `https://auth.example.com/ui/realms/<realm>/federation/callback` |
+| `https://auth.example.com/ui/realms/<realm>/federation/callback/<name>` |
 
 Substitute `auth.example.com` with your `onboarding.base_url` (falling back to the
-server's own bind address when that is unset) and `<realm>` with the realm the
-connector is declared under.
+server's own bind address when that is unset), `<realm>` with the realm the
+connector is declared under, and `<name>` with its provider key.
 
 > **The callback URI is always realm-scoped**, including on single-realm
 > deployments. Hearth sends exactly this string as `redirect_uri`, and upstream
@@ -61,9 +61,10 @@ connector is declared under.
 > Provider page — `/ui/admin/realms/<realm>/identity-providers/<id>` — prints
 > the exact value to paste, built from the same code that transmits it.
 >
-> Before Hearth 1.7 the unscoped `…/ui/federation/callback` was transmitted
-> instead. If you registered that URI, re-register the realm-scoped one when you
-> upgrade or federated logins will fail with `redirect_uri_mismatch`.
+> **Each provider has its own callback URI.** `<name>` is the provider key. An answer that
+> arrives at the address of another provider is refused, so one provider cannot pass on a code
+> that was issued by another. If you registered the address without the provider key, register
+> the new one when you upgrade, or federated logins fail with `redirect_uri_mismatch`.
 
 ---
 
@@ -77,7 +78,7 @@ connector is declared under.
 2. Click **Create Credentials → OAuth client ID**.
 3. Application type: **Web application**.
 4. Under **Authorized redirect URIs**, add:
-   - `https://auth.example.com/ui/realms/<realm>/federation/callback`
+   - `https://auth.example.com/ui/realms/<realm>/federation/callback/google`
 5. Copy the **Client ID** and **Client secret**.
 
 ### Step 2 — Add to hearth.yaml
@@ -123,7 +124,7 @@ curl -s https://auth.example.com/ui/federation/begin?idp=google
 
 1. Open **GitHub → Settings → Developer settings → OAuth Apps → New OAuth App**.
 2. Set **Authorization callback URL** to:
-   - `https://auth.example.com/ui/realms/<realm>/federation/callback`
+   - `https://auth.example.com/ui/realms/<realm>/federation/callback/github`
 3. Copy the **Client ID** and generate a **Client secret**.
 
 ### Step 2 — Add to hearth.yaml
@@ -166,7 +167,7 @@ kill -HUP $(pidof hearth)
 
 1. Open **Azure Portal → Microsoft Entra ID → App registrations → New registration**.
 2. Under **Redirect URIs**, add:
-   - `https://auth.example.com/ui/realms/<realm>/federation/callback`
+   - `https://auth.example.com/ui/realms/<realm>/federation/callback/azure`
 3. Under **Certificates & secrets**, create a new **Client secret**. Copy its value.
 4. Copy the **Application (client) ID** and the **Directory (tenant) ID**.
 
@@ -217,7 +218,7 @@ See [Custom claim mappings](#custom-claim-mappings) for more detail.
 1. Open **Apple Developer Portal → Certificates, Identifiers & Profiles → Identifiers**.
 2. Create a new **Services ID** (type: Services).
 3. Under the Services ID, enable **Sign in with Apple** and add the redirect URI:
-   - `https://auth.example.com/ui/realms/<realm>/federation/callback`
+   - `https://auth.example.com/ui/realms/<realm>/federation/callback/apple`
 4. Note your **Services ID** (this is `client_id`).
 
 ### Step 2 — Download the Sign in with Apple key
@@ -274,7 +275,7 @@ built-in presets.
 
 In your IdP's admin console, create an OAuth client / application with:
 - **Grant type:** Authorization Code with PKCE
-- **Redirect URI:** `https://auth.example.com/ui/realms/<realm>/federation/callback`
+- **Redirect URI:** `https://auth.example.com/ui/realms/<realm>/federation/callback/<name>`
 
 Collect: **Client ID**, **Client secret**, and the four well-known URLs (issuer, authorization
 endpoint, token endpoint, JWKS URI). Most OIDC providers publish these at
@@ -379,7 +380,7 @@ realms:
             -----BEGIN CERTIFICATE-----
             MIICmzCCAYMCBgF...
             -----END CERTIFICATE-----
-          sign_authn_requests: true    # recommended; requires IdP to trust Hearth's SP cert
+          sign_authn_requests: true    # give the IdP Hearth's certificate from the SP metadata
           want_assertions_signed: true # reject unsigned assertions
           # Map SAML attributes to Hearth user fields.
           attribute_map:
@@ -391,6 +392,9 @@ SAML login is initiated at:
 ```
 https://auth.example.com/ui/realms/<realm>/federation/saml/begin?idp=corp-saml
 ```
+
+The sign-in finishes only in the browser that opened this address. Hearth checks that with a
+`Secure` cookie, so SAML sign-in needs HTTPS (or `localhost` in development).
 
 > **`attribute_map` vs `claim_mappings`:** for `type: saml` use `attribute_map` (maps Hearth
 > field names to SAML attribute URIs). The `claim_mappings` field is only meaningful for OIDC
@@ -404,7 +408,8 @@ https://auth.example.com/ui/realms/<realm>/federation/saml/begin?idp=corp-saml
 | `sso_url` | Yes | IdP Single Sign-On Service URL (HTTP-Redirect binding) |
 | `slo_url` | No | IdP Single Logout Service URL |
 | `idp_certificate_pem` | Yes | IdP signing certificate, PEM-encoded (inline). During an IdP key rollover, paste the outgoing and the incoming certificate one after the other: an assertion signed by either is accepted. Remove the old one once the IdP has switched. Every certificate is parsed when the configuration is loaded or reloaded: an unusable one refuses startup (and `hearth config validate` names the realm and connector) instead of failing the first login. |
-| `sign_authn_requests` | No | Sign outbound AuthnRequests (default: false) |
+| `sign_authn_requests` | No | Sign outbound AuthnRequests with RSA-SHA256 (default: false). The certificate is in Hearth's SP metadata, which then says `AuthnRequestsSigned="true"`. Import it at the IdP before you require signed requests there. The certificate is valid for ten years and stays the same across restarts and upgrades. Hearth has no command to replace it. |
+| `portal_sign_in` | No | Let users start from the IdP's portal, such as an Okta or Google Workspace tile (default: false). See [Sign-in from the company portal](#sign-in-from-the-company-portal). |
 | `want_assertions_signed` | No | Reject assertions not individually signed (default: false; **strongly recommended `true` in production**) |
 | `attribute_map` | No | Maps Hearth field names (`email`, `display_name`, `first_name`, `last_name`, `external_sub`) to SAML attribute names; the value `NameID` takes the assertion's subject `NameID` instead of an attribute |
 
@@ -412,6 +417,21 @@ https://auth.example.com/ui/realms/<realm>/federation/saml/begin?idp=corp-saml
 > assertion that is not individually signed. A Response-level signature alone is not
 > sufficient when `want_assertions_signed: true` — the assertion element itself must carry
 > a valid signature from the configured IdP certificate.
+
+### Sign-in from the company portal
+
+With `portal_sign_in: true`, a tile in the IdP's portal opens Hearth. Register the ACS URL at the
+IdP as usual; the tile needs no other address.
+
+Hearth never accepts the message that the portal posts. It reads the issuer to pick the
+connector, throws the message away, and starts a normal sign-in at that IdP. The user is already
+signed in there, so this usually ends without a question, on the account page.
+
+- The `RelayState` of the tile is ignored.
+- Exactly one connector of the realm with `portal_sign_in: true` may have that `entity_id`.
+- If the IdP answers with another portal message in place of an answer to Hearth's request,
+  Hearth refuses it with `400`, so that the browser does not go round in circles. The user can
+  try again after one minute.
 
 ### SAML built-in security behaviors
 
@@ -596,5 +616,6 @@ need to be specified unless you want to override a default.
 | `slo_url` | string | — | **SAML only.** IdP Single Logout URL (optional) |
 | `idp_certificate_pem` | string | — | **SAML only.** IdP signing certificate, PEM inline; several concatenated certificates during a key rollover. Parsed at load and reload — an unusable certificate refuses startup |
 | `sign_authn_requests` | bool | — | **SAML only.** Sign outbound AuthnRequests (default: false) |
+| `portal_sign_in` | bool | — | **SAML only.** Let users start from the IdP's portal (default: false) |
 | `want_assertions_signed` | bool | — | **SAML only.** Reject unsigned assertions (default: false) |
 | `attribute_map` | map | — | **SAML only.** Maps Hearth field names to SAML attribute URIs |

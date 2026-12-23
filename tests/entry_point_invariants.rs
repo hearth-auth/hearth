@@ -61,6 +61,22 @@ const fn ep(
 }
 
 const WEB: &str = "src/protocol/web/routes.rs";
+const OPEN_CONSOLE_PAGES: [&str; 14] = [
+    "GET /admin closure",
+    "GET /admin/admin-users/new admin_admin_user_create_alias",
+    "GET /admin/forgot-password admin_forgot_password_form",
+    "GET /admin/forgot-password/sent admin_forgot_password_sent",
+    "GET /admin/login admin_login_form",
+    "GET /admin/login/passkey-begin passkey_login_begin_admin",
+    "GET /admin/realms/{realm}/permissions/resolve admin_permissions_resolve_alias",
+    "GET /admin/reset-password admin_reset_password_form",
+    "GET /admin/verify-email admin_verify_email",
+    "POST /admin/forgot-password admin_forgot_password_submit",
+    "POST /admin/login admin_login_submit",
+    "POST /admin/login/passkey-complete passkey_login_complete_admin",
+    "POST /admin/reset-password admin_reset_password_submit",
+    "POST /admin/verify-email admin_verify_email_submit",
+];
 const OAUTH: &str = "src/protocol/http/oauth.rs";
 const ADVANCED: &str = "src/protocol/http/advanced.rs";
 const AGENTS: &str = "src/protocol/http/agents.rs";
@@ -92,10 +108,8 @@ const ENTRY_POINTS: &[EntryPoint] = &[
     ep("ra-enroll-mfa-page", WEB, ("GET", "/required-action/enroll-mfa", "enroll_mfa_page"), "/required-action/enroll-mfa", Session, Always),
     ep("ra-enroll-mfa", WEB, ("POST", "/required-action/enroll-mfa", "enroll_mfa_submit"), "/required-action/enroll-mfa", Session, Always),
     ep("ra-enroll-passkey", WEB, ("POST", "/required-action/enroll-mfa/passkey/complete", "passkey_complete"), "/required-action/enroll-mfa/passkey/complete", Session, Always),
-    ep("social-callback", WEB, ("GET", "/federation/callback", "callback"), "/ui/federation/callback", Session, Always),
-    ep("social-callback-post", WEB, ("POST", "/federation/callback", "callback_post"), "/ui/federation/callback", Session, Always),
-    ep("social-callback-realm", WEB, ("GET", "/realms/{realm}/federation/callback", "callback_scoped"), "/ui/realms/{realm}/federation/callback", Session, Always),
-    ep("social-callback-realm-post", WEB, ("POST", "/realms/{realm}/federation/callback", "callback_scoped_post"), "/ui/realms/{realm}/federation/callback", Session, Always),
+    ep("social-callback-realm", WEB, ("GET", "/realms/{realm}/federation/callback/{idp}", "callback_scoped"), "/ui/realms/{realm}/federation/callback/{idp}", Session, Always),
+    ep("social-callback-realm-post", WEB, ("POST", "/realms/{realm}/federation/callback/{idp}", "callback_scoped_post"), "/ui/realms/{realm}/federation/callback/{idp}", Session, Always),
     ep("social-confirm-link", WEB, ("POST", "/federation/confirm-link", "confirm_link_submit"), "/ui/federation/confirm-link", Session, Always),
     ep("social-confirm-link-realm", WEB, ("POST", "/realms/{realm}/federation/confirm-link", "confirm_link_submit_scoped"), "/ui/realms/{realm}/federation/confirm-link", Session, Always),
     ep("saml-acs", WEB, ("POST", "/realms/{realm}/federation/saml/acs", "sp_acs"), "/ui/realms/{realm}/federation/saml/acs", Session, Always),
@@ -307,9 +321,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /v1/aats/validate validate_aat",
             "DELETE /v1/aats/{jti} revoke_aat",
             "POST /v1/transaction-tokens/consume consume_transaction_token",
-            "POST /v1/spiffe-mappings register_spiffe_mapping",
-            "GET /v1/spiffe-mappings/{agent_id} get_spiffe_mapping",
-            "DELETE /v1/spiffe-mappings/{agent_id} delete_spiffe_mapping",
             "GET /v1/cross-realm-policies list_cross_realm_policies",
             "POST /v1/cross-realm-policies create_cross_realm_policy",
             "GET /v1/cross-realm-policies/{id} get_cross_realm_policy",
@@ -1063,6 +1074,91 @@ fn every_route_is_classified() {
     );
 }
 
+fn first_argument(sources: &[String], handler: &str) -> String {
+    let head = format!("fn {handler}(");
+    let mut found = sources
+        .iter()
+        .filter_map(|src| src.split_once(&head).map(|(_, rest)| rest));
+    let rest = found
+        .next()
+        .unwrap_or_else(|| panic!("no handler {handler}"));
+    assert!(found.next().is_none(), "two handlers named {handler}");
+    let end = matching_paren(rest.as_bytes(), 0);
+    let args = &rest[..end - 1];
+    let mut depth = 0;
+    let comma = args.find(|c: char| {
+        match c {
+            '(' | '{' | '<' | '[' => depth += 1,
+            ')' | '}' | '>' | ']' => depth -= 1,
+            _ => {}
+        }
+        c == ',' && depth == 0
+    });
+    args[..comma.unwrap_or(args.len())].trim().to_string()
+}
+
+fn takes_the_admin_check(sources: &[String], handler: &str) -> bool {
+    handler != "closure"
+        && first_argument(sources, handler)
+            .rsplit_once(": ")
+            .is_some_and(|(_, kind)| kind.starts_with("Admin<"))
+}
+
+fn takes_the_console_check(sources: &[String], handler: &str) -> bool {
+    let head = format!("fn {handler}(");
+    sources.iter().any(|src| {
+        src.split_once(&head).is_some_and(|(_, rest)| {
+            rest[..matching_paren(rest.as_bytes(), 0)].contains(": RequireAdmin")
+        })
+    })
+}
+
+#[test]
+fn every_admin_route_takes_the_admin_check() {
+    let mut files = Vec::new();
+    rust_sources(&repo_root().join("src/protocol"), &mut files);
+    let sources: Vec<String> = files
+        .iter()
+        .map(|f| strip_test_module(&std::fs::read_to_string(f).expect("read source")).to_string())
+        .collect();
+    let mut unchecked = BTreeSet::new();
+    let mut open_pages = BTreeSet::new();
+    for route in walk_routes() {
+        let under_admin = route.path == "/admin" || route.path.starts_with("/admin/");
+        let key = format!("{} {} {}", route.method, route.path, route.handler);
+        if route.file == WEB {
+            if under_admin && !takes_the_console_check(&sources, &route.handler) {
+                open_pages.insert(key);
+            }
+        } else if (under_admin || route.file.starts_with("src/protocol/http/admin"))
+            && !takes_the_admin_check(&sources, &route.handler)
+        {
+            unchecked.insert(key);
+        }
+    }
+
+    let baseline = std::fs::read_to_string(repo_root().join("structure/admin-check.baseline"))
+        .expect("read structure/admin-check.baseline");
+    let baseline: BTreeSet<String> = baseline.lines().map(str::to_string).collect();
+    assert_eq!(
+        unchecked.difference(&baseline).collect::<Vec<_>>(),
+        [] as [&String; 0],
+        "admin routes whose handler does not take Admin<Permission, RealmRule> \
+         (src/protocol/http/admin/gate.rs) as its first argument"
+    );
+    assert_eq!(
+        baseline.difference(&unchecked).collect::<Vec<_>>(),
+        [] as [&String; 0],
+        "these routes take the check now, or are gone: delete them from \
+         structure/admin-check.baseline"
+    );
+    let open: BTreeSet<String> = OPEN_CONSOLE_PAGES.map(str::to_string).into();
+    assert_eq!(
+        open_pages, open,
+        "console pages under /ui/admin that do not take RequireAdmin"
+    );
+}
+
 #[test]
 fn every_registry_row_matches_a_route() {
     let found: BTreeSet<_> = walk_routes().iter().map(FoundRoute::key).collect();
@@ -1206,8 +1302,6 @@ const SESSION_ONLY: &[&str] = &[
     "ra-enroll-mfa-page",
     "ra-enroll-mfa",
     "ra-enroll-passkey",
-    "social-callback",
-    "social-callback-post",
     "social-callback-realm",
     "social-callback-realm-post",
     "social-confirm-link",

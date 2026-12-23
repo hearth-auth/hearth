@@ -273,7 +273,7 @@ fn assign_role_by_slug(
         scope: crate::rbac::Scope::Realm,
         assigned_by: None,
     };
-    match state.rbac.assign_role(realm_id, &req) {
+    match crate::protocol::admin_auth::assign_role(state.rbac.as_ref(), realm_id, &req) {
         Ok(_) => super::audit_role_event(
             state,
             session,

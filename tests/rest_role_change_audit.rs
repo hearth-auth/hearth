@@ -7,16 +7,42 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use hearth::audit::{AuditAction, AuditEvent, AuditQuery};
 use hearth::core::{OrganizationId, RealmId, UserId};
+use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
 use hearth::identity::{
     CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, OrganizationRole,
     SessionContext,
 };
 use hearth::protocol::http::{router, AppState};
-use hearth::rbac::{AssignRoleRequest, CreateGroupRequest, RoleId, Scope, Subject};
+use hearth::rbac::{
+    AssignRoleRequest, CreateGroupRequest, CreateRoleRequest, RoleId, Scope, Subject,
+};
+use hearth::webhook::EmbeddedWebhookEngine;
 use serde_json::json;
 use tower::ServiceExt as _;
 
 const ROLE: &str = "hearth.users.admin";
+const ORG_ROLE: &str = "billing";
+
+struct NoMail;
+
+impl EmailSender for NoMail {
+    fn send(&self, _: &EmailMessage) -> Result<(), EmailError> {
+        Ok(())
+    }
+}
+
+fn no_mail() -> EmailService {
+    let brand = EmailBranding::default();
+    EmailService::new(
+        Arc::new(NoMail),
+        "Hearth".into(),
+        None,
+        brand,
+        String::new(),
+        None,
+    )
+    .expect("email service")
+}
 
 struct Fixture {
     h: common::TestHarness,
@@ -39,12 +65,12 @@ impl Fixture {
             .id()
             .clone();
         h.rbac().seed_realm(&realm).expect("seed realm");
-        let app = router(Arc::new(AppState::new(
-            h.identity_arc(),
-            h.rbac_arc(),
-            h.audit_arc(),
-            h.clock_arc(),
-        )));
+        let webhooks = EmbeddedWebhookEngine::new(h.storage_arc(), h.clock_arc());
+        let app = router(Arc::new(
+            AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+                .with_webhook(Arc::new(webhooks))
+                .with_email(Some(Arc::new(no_mail()))),
+        ));
         let mut f = Self {
             h,
             realm,
@@ -275,6 +301,15 @@ async fn adding_and_removing_an_extra_org_role_write_audit_events() {
     let f = Fixture::new().await;
     let user = f.user("member");
     let org = f.org_with_member(&user);
+    f.h.rbac()
+        .create_role(
+            &f.realm,
+            &CreateRoleRequest {
+                name: ORG_ROLE.into(),
+                ..CreateRoleRequest::default()
+            },
+        )
+        .expect("create role");
     let uri = format!(
         "/admin/organizations/{}/members/{}/roles",
         org.as_uuid(),
@@ -282,17 +317,143 @@ async fn adding_and_removing_an_extra_org_role_write_audit_events() {
     );
 
     let (status, _) = f
-        .call("POST", &uri, Some(&json!({ "role_name": ROLE })))
+        .call("POST", &uri, Some(&json!({ "role_name": ORG_ROLE })))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _) = f.call("DELETE", &format!("{uri}/{ROLE}"), None).await;
+    let (status, _) = f.call("DELETE", &format!("{uri}/{ORG_ROLE}"), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
     let org_id = org.as_uuid().to_string();
     for action in [AuditAction::RoleAssigned, AuditAction::RoleRevoked] {
         let event = only_event(&f, &action.clone(), "user", &user.as_uuid().to_string());
-        assert_eq!(meta(&event, "role"), Some(ROLE), "{action:?}");
+        assert_eq!(meta(&event, "role"), Some(ORG_ROLE), "{action:?}");
         assert_eq!(meta(&event, "org_id"), Some(org_id.as_str()), "{action:?}");
         assert_eq!(meta(&event, "via"), Some("api"), "{action:?}");
     }
+}
+
+#[tokio::test]
+async fn every_change_of_a_group_role_webhook_or_password_mail_names_the_admin() {
+    let f = Fixture::new().await;
+    let user = f.user("target").as_uuid().to_string();
+    let member = json!({ "type": "user", "id": user });
+    let webhook = json!({
+        "url": "https://1.1.1.1/hook",
+        "secret": "a-secret-of-enough-length",
+        "enabled": false,
+    });
+    let named = json!({ "name": "Audited", "slug": "audited" });
+    let role = json!({ "name": "audited", "permissions": ["reports.read"] });
+    let renamed = json!({ "name": "Renamed" });
+    let role_change = json!({ "permissions": ["reports.write"] });
+    let enabled = json!({ "enabled": true });
+    let rows = [
+        (
+            "POST",
+            "/groups",
+            Some(&named),
+            AuditAction::GroupCreated,
+            "group",
+        ),
+        (
+            "PATCH",
+            "/groups/{id}",
+            Some(&renamed),
+            AuditAction::GroupUpdated,
+            "group",
+        ),
+        (
+            "POST",
+            "/groups/{id}/members",
+            Some(&member),
+            AuditAction::GroupMemberAdded,
+            "group",
+        ),
+        (
+            "DELETE",
+            "/groups/{id}/members/{user}",
+            None,
+            AuditAction::GroupMemberRemoved,
+            "group",
+        ),
+        (
+            "DELETE",
+            "/groups/{id}",
+            None,
+            AuditAction::GroupDeleted,
+            "group",
+        ),
+        (
+            "POST",
+            "/roles",
+            Some(&role),
+            AuditAction::RoleCreated,
+            "role",
+        ),
+        (
+            "PATCH",
+            "/roles/{id}",
+            Some(&role_change),
+            AuditAction::RoleUpdated,
+            "role",
+        ),
+        (
+            "DELETE",
+            "/roles/{id}",
+            None,
+            AuditAction::RoleDeleted,
+            "role",
+        ),
+        (
+            "POST",
+            "/webhooks",
+            Some(&webhook),
+            AuditAction::WebhookCreated,
+            "webhook",
+        ),
+        (
+            "PUT",
+            "/webhooks/{id}",
+            Some(&enabled),
+            AuditAction::WebhookUpdated,
+            "webhook",
+        ),
+        (
+            "DELETE",
+            "/webhooks/{id}",
+            None,
+            AuditAction::WebhookDeleted,
+            "webhook",
+        ),
+        (
+            "POST",
+            "/users/{user}/password-email",
+            None,
+            AuditAction::PasswordEmailRequested,
+            "user",
+        ),
+    ];
+    let mut id = String::new();
+    let mut missing = Vec::new();
+    for (method, path, body, action, kind) in rows {
+        let uri = format!("/admin{path}")
+            .replace("{id}", &id)
+            .replace("{user}", &user);
+        let (status, answer) = f.call(method, &uri, body).await;
+        assert!(status.is_success(), "{method} {uri}: {status} {answer}");
+        if method == "POST" && path.matches('/').count() == 1 {
+            let created = answer["id"].as_str().expect("id");
+            id = created.rsplit('_').next().expect("id").to_string();
+        }
+        let target = if kind == "user" { &user } else { &id };
+        let events = f.events(action.clone());
+        let recorded = matches!(events.as_slice(), [event]
+            if event.resource_type == kind
+                && event.resource_id == *target
+                && meta(event, "via") == Some("api"));
+        if !recorded {
+            missing.push((action, events));
+        }
+    }
+    assert!(missing.is_empty(), "wrong or missing events: {missing:#?}");
 }
