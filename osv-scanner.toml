@@ -267,7 +267,7 @@ reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0
 # guard: package=chrono lockfile=Cargo.lock
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"
-reason = "chrono is unmaintained (RustSec notice, 2026-11-18): all versions, no fixed release, no vulnerability reported. Hearth's own code uses `time`, not chrono. chrono comes in through openraft 0.9, pbjson-types 0.9 and tera 1 (the `builtins` feature gives operator email templates the `date` filter). Revisit when openraft, pbjson-types and tera drop chrono, or when an advisory reports a vulnerability in chrono."
+reason = "chrono is unmaintained (RustSec notice, 2026-11-18): all versions, no fixed release, no vulnerability reported. Hearth's own code uses `time`, not chrono. chrono comes in through openraft 0.9 and tera 1 (the `builtins` feature gives operator email templates the `date` filter). Revisit when openraft and tera drop chrono, or when an advisory reports a vulnerability in chrono."
 
 # guard: package=chrono-tz lockfile=Cargo.lock
 [[IgnoredVulns]]
