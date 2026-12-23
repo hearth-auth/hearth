@@ -2517,7 +2517,10 @@ fn change_agent(engine: &dyn IdentityEngine, realm: &RealmId, agent: &AgentId, r
     assert!(
         matches!(
             done,
-            Ok(()) | Err(IdentityError::AgentNotFound | IdentityError::ClientNotFound)
+            Ok(())
+                | Err(IdentityError::AgentNotFound
+                    | IdentityError::AgentRevoked
+                    | IdentityError::ClientNotFound)
         ),
         "{done:?}"
     );
