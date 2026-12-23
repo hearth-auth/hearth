@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata, CreateAuditEvent};
 use crate::core::{ClientId, RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, StoredCredential};
@@ -8,7 +6,7 @@ use crate::identity::oidc::OAuthClient;
 use crate::identity::types::{ImportClientRequest, ImportUserRequest, User};
 use crate::identity::{keys, validation};
 use crate::storage::write_pipeline::WRITE_PIPELINE_DEPTH;
-use crate::storage::{Precondition, StorageError};
+use crate::storage::Precondition;
 
 use super::{audit_metadata, classify_phc_algorithm, EmbeddedIdentityEngine};
 
@@ -208,22 +206,7 @@ impl EmbeddedIdentityEngine {
                 resource_id: user.id().as_uuid().to_string(),
                 metadata: imported_password(request),
             };
-            let storage = Arc::clone(&self.storage);
-            let realm = realm_id.clone();
-            let merged = self.audit.with_pending_append(
-                &event,
-                Box::new(move |audit_kvs| {
-                    let mut combined = entries;
-                    combined.extend_from_slice(audit_kvs);
-                    storage
-                        .enqueue_write_batch_if(&realm, &unclaimed, &combined, &[])?
-                        .ok_or_else(|| {
-                            StorageError::Io(std::io::Error::other(
-                                "the user's address or id was taken meanwhile",
-                            ))
-                        })
-                }),
-            );
+            let merged = self.audit.with_pending_append(&event, &unclaimed, &entries);
             if let Ok(pending) = merged {
                 slots.push(ImportSlot::Pending(user, Box::new(pending)));
             } else {

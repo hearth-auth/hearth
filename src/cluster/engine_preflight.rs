@@ -57,6 +57,10 @@ impl ClusterEngine {
                     .unwrap_or(SigningKeyCheck::NotChecked)
             }
         };
+        let holds_raft_log = match self.raft.as_ref() {
+            Some(raft) => Some(raft.is_initialized().await.map_err(|e| e.to_string())?),
+            None => None,
+        };
         Ok(NodeInfo {
             node_id,
             cluster_id: self.cluster_id(),
@@ -66,6 +70,7 @@ impl ClusterEngine {
                 None => self.forming.as_ref().and_then(|forming| forming.digest()),
                 Some(_) => None,
             },
+            holds_raft_log,
         })
     }
 
@@ -181,6 +186,7 @@ mod tests {
             build_version: "4.16.0".to_string(),
             signing_key: SigningKeyCheck::Unwrapped,
             store_digest: None,
+            holds_raft_log: Some(true),
         }
     }
 
@@ -252,6 +258,7 @@ mod tests {
             build_version: "4.15.2".to_string(),
             signing_key: SigningKeyCheck::Failed,
             store_digest: None,
+            holds_raft_log: Some(true),
         };
         assert_eq!(
             judged(all_wrong.clone()),

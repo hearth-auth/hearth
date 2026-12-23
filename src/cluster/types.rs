@@ -9,6 +9,8 @@ pub struct HearthNode {
     pub addr: String,
 }
 
+pub type StoreDigest = [u8; 32];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClusterId(uuid::Uuid);
 
@@ -229,6 +231,54 @@ pub enum ForwardedWriteOutcome {
         leader_id: Option<u64>,
     },
     TooLate,
+    Busy,
+    Rejected {
+        reason: String,
+    },
+    Unknown {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditedWrite {
+    pub realm: RealmId,
+    #[serde(with = "crate::cluster::wire::bytes")]
+    pub event: Vec<u8>,
+    #[serde(with = "crate::cluster::wire::preconditions")]
+    pub conditions: Vec<Precondition>,
+    #[serde(with = "crate::cluster::wire::byte_pairs")]
+    pub rows: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+pub type ChainedWrite = std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = Result<ChainedAnswer, crate::storage::StorageError>>
+            + Send,
+    >,
+>;
+
+pub enum ChainedAnswer {
+    Written(Vec<u8>),
+    ConditionUnmet,
+    TooLate,
+}
+
+pub type InTime = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ForwardedAuditOutcome {
+    Written {
+        log_index: u64,
+        #[serde(with = "crate::cluster::wire::bytes")]
+        event: Vec<u8>,
+    },
+    ConditionUnmet {
+        log_index: u64,
+    },
+    NotLeader,
+    TooLate,
+    NotReady,
     Busy,
     Rejected {
         reason: String,

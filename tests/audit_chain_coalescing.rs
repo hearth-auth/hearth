@@ -1,9 +1,13 @@
 use std::path::PathBuf;
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Condvar, Mutex};
+use std::time::Duration;
 
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, CreateAuditEvent, EmbeddedAuditEngine};
 use hearth::core::{Clock, RealmId, SystemClock};
-use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth::storage::{
+    EmbeddedStorageEngine, Precondition, ScanEntry, StorageConfig, StorageDurabilityHandle,
+    StorageEngine, StorageError,
+};
 
 fn prod_storage(tmp: &tempfile::TempDir) -> Arc<EmbeddedStorageEngine> {
     let mut config = StorageConfig::production(
@@ -27,57 +31,123 @@ fn make_request(realm_id: RealmId, i: usize) -> CreateAuditEvent {
     }
 }
 
-#[test]
-fn concurrent_appends_coalesce_fsyncs() {
-    const N: usize = 8;
-    const APPENDS_PER_THREAD: usize = 50;
-    const TOTAL: usize = N * APPENDS_PER_THREAD;
+struct SyncsTogether {
+    inner: Arc<EmbeddedStorageEngine>,
+    queued: Mutex<usize>,
+    arrived: Condvar,
+    together: usize,
+}
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let storage_engine = prod_storage(&tmp);
-    let storage = Arc::clone(&storage_engine) as Arc<dyn StorageEngine>;
-    let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
-    let audit = Arc::new(EmbeddedAuditEngine::new(Arc::clone(&storage), clock));
+impl SyncsTogether {
+    fn wait_for_the_others(&self) {
+        let mut queued = self.queued.lock().expect("queued");
+        *queued += 1;
+        self.arrived.notify_all();
+        let (queued, _) = self
+            .arrived
+            .wait_timeout_while(queued, Duration::from_secs(10), |n| *n < self.together)
+            .expect("queued");
+        assert!(
+            *queued >= self.together,
+            "{} of {} appends queued: an append holds the chain while it waits for its sync",
+            *queued,
+            self.together
+        );
+    }
+}
 
-    let realm = RealmId::generate();
-    audit
-        .append(&make_request(realm.clone(), 0))
-        .expect("warm-up append");
-
-    let start_barrier = Arc::new(Barrier::new(N));
-
-    let sync_before = storage_engine.wal_sync_count();
-
-    let handles: Vec<_> = (0..N)
-        .map(|i| {
-            let audit = Arc::clone(&audit);
-            let realm = realm.clone();
-            let b = Arc::clone(&start_barrier);
-            std::thread::spawn(move || {
-                b.wait();
-                for n in 0..APPENDS_PER_THREAD {
-                    audit
-                        .append(&make_request(realm.clone(), i * APPENDS_PER_THREAD + n + 1))
-                        .expect("concurrent append");
-                }
-            })
-        })
-        .collect();
-
-    for h in handles {
-        h.join().expect("thread panicked");
+impl StorageEngine for SyncsTogether {
+    fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+        self.inner.get(realm_id, key)
     }
 
-    let sync_after = storage_engine.wal_sync_count();
-    let fsyncs = sync_after - sync_before;
+    fn put(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
+        self.inner.put(realm_id, key, value)
+    }
 
-    assert!(
-        fsyncs < TOTAL as u64,
-        "expected WAL fsyncs to coalesce: got {fsyncs} for {TOTAL} concurrent appends. \
-         With the chain lock released before the fsync wait, concurrent appenders \
-         should share a single group-commit batch (fsyncs < appends). \
-         If the numbers are equal, the chain lock is still held across the fsync wait (HEA-1948)."
+    fn delete(&self, realm_id: &RealmId, key: &[u8]) -> Result<(), StorageError> {
+        self.inner.delete(realm_id, key)
+    }
+
+    fn scan(
+        &self,
+        realm_id: &RealmId,
+        start: &[u8],
+        end: &[u8],
+    ) -> Result<Vec<ScanEntry>, StorageError> {
+        self.inner.scan(realm_id, start, end)
+    }
+
+    fn enqueue_audit_batch(
+        &self,
+        realm_id: &RealmId,
+        head: &Precondition,
+        entries: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        self.inner.enqueue_audit_batch(realm_id, head, entries)
+    }
+
+    fn await_batch_durable(&self, handle: StorageDurabilityHandle) -> Result<(), StorageError> {
+        self.wait_for_the_others();
+        self.inner.await_batch_durable(handle)
+    }
+
+    fn write_batch(
+        &self,
+        realm_id: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<(), StorageError> {
+        self.inner.write_batch(realm_id, puts, deletes)
+    }
+
+    fn list_realms(&self) -> Result<Vec<RealmId>, StorageError> {
+        self.inner.list_realms()
+    }
+
+    fn begin_snapshot_restore(&self, snapshot_id: &str) -> Result<(), StorageError> {
+        self.inner.begin_snapshot_restore(snapshot_id)
+    }
+
+    fn complete_snapshot_restore(&self) -> Result<(), StorageError> {
+        self.inner.complete_snapshot_restore()
+    }
+}
+
+#[test]
+fn appends_that_wait_together_share_one_fsync() {
+    const N: usize = 8;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let storage = prod_storage(&tmp);
+    let clock = || Arc::new(SystemClock) as Arc<dyn Clock>;
+    let realm = RealmId::generate();
+    let plain = Arc::clone(&storage) as Arc<dyn StorageEngine>;
+    EmbeddedAuditEngine::new(plain, clock())
+        .append(&make_request(realm.clone(), 0))
+        .expect("first append");
+
+    let held = SyncsTogether {
+        inner: Arc::clone(&storage),
+        queued: Mutex::new(0),
+        arrived: Condvar::new(),
+        together: N,
+    };
+    let audit = EmbeddedAuditEngine::new(Arc::new(held), clock());
+    let before = storage.wal_sync_count();
+    std::thread::scope(|scope| {
+        for n in 1..=N {
+            let (audit, realm) = (&audit, realm.clone());
+            scope.spawn(move || audit.append(&make_request(realm, n)).expect("append"));
+        }
+    });
+
+    assert_eq!(
+        storage.wal_sync_count() - before,
+        1,
+        "fsyncs for {N} appends"
     );
+    assert!(audit.verify_integrity(&realm, None, None).expect("verify"));
 }
 
 #[test]

@@ -2718,6 +2718,16 @@
       },
       "description": "A reading of a node's monotonic clock: a follower's in an AppendEntries\nanswer, the leader's in an AppendEntries request."
     },
+    "v1ForwardAuditedWriteResponse": {
+      "type": "object",
+      "properties": {
+        "payload": {
+          "type": "string",
+          "format": "byte"
+        }
+      },
+      "description": "ForwardAuditedWrite RPC response.\nPayload is CBOR-encoded hearth::cluster::ForwardedAuditOutcome."
+    },
     "v1ForwardDeadline": {
       "type": "object",
       "properties": {
@@ -2777,6 +2787,10 @@
           "type": "string",
           "format": "byte",
           "description": "SHA-256 over the realm IDs in the node's store and the rows of its system\nrealm, without the node-local rate limits, taken when the node started.\nSet only while the node belongs to no cluster: the node that forms one\ncompares it with its own."
+        },
+        "holds_raft_log": {
+          "type": "boolean",
+          "description": "Whether the node holds a Raft log or vote. A cluster that a release before\n4.16.0 formed has no cluster ID; its members are known by this. Unset in\nthe answer of an older build."
         }
       },
       "description": "GetNodeInfo RPC response: what the node says about itself."

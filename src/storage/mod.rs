@@ -31,7 +31,7 @@ mod write_trace;
 
 pub use compaction_worker::CompactionWorker;
 pub(crate) use conditional::existing_or_created;
-pub use conditional::Precondition;
+pub use conditional::{InTimeWrite, LeaderChain, Precondition};
 pub use counter::decode_u64_counter;
 pub use durability::StorageDurabilityHandle;
 pub(crate) use durability::StorageDurabilityHandleKind;
@@ -123,12 +123,24 @@ pub trait StorageEngine: Send + Sync {
         ))
     }
 
+    fn chain_on_leader(
+        &self,
+        realm_id: &RealmId,
+        event: &[u8],
+        conditions: &[Precondition],
+        rows: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<LeaderChain, StorageError> {
+        let _ = (realm_id, event, conditions, rows);
+        Ok(LeaderChain::NoCluster)
+    }
+
     fn enqueue_audit_batch(
         &self,
         realm_id: &RealmId,
+        head: &Precondition,
         entries: &[(Vec<u8>, Vec<u8>)],
-    ) -> Result<StorageDurabilityHandle, StorageError> {
-        self.enqueue_batch(realm_id, entries)
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        self.enqueue_write_batch_if(realm_id, std::slice::from_ref(head), entries, &[])
     }
 
     fn await_batch_durable(&self, _handle: StorageDurabilityHandle) -> Result<(), StorageError> {
@@ -177,6 +189,24 @@ pub trait StorageEngine: Send + Sync {
         Ok(Some(StorageDurabilityHandle(
             StorageDurabilityHandleKind::Immediate,
         )))
+    }
+
+    fn write_batch_in_time(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        in_time: &(dyn Fn() -> bool + Sync),
+    ) -> Result<InTimeWrite, StorageError> {
+        if !in_time() {
+            return Ok(InTimeWrite::TooLate);
+        }
+        let written = self.write_batch_if(realm_id, conditions, puts, &[])?;
+        Ok(if written {
+            InTimeWrite::Written
+        } else {
+            InTimeWrite::ConditionUnmet
+        })
     }
 
     fn write_batch_if(

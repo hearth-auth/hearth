@@ -294,8 +294,10 @@ type User struct {
 	// Actions the user must complete before full access is granted.
 	// Values: "VERIFY_EMAIL", "UPDATE_PASSWORD".
 	RequiredActions []string `protobuf:"bytes,9,rep,name=required_actions,json=requiredActions,proto3" json:"required_actions,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Custom attributes. Left out of the JSON when the user has none.
+	Attributes    map[string]string `protobuf:"bytes,10,rep,name=attributes,proto3" json:"attributes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *User) Reset() {
@@ -387,6 +389,13 @@ func (x *User) GetLastName() string {
 func (x *User) GetRequiredActions() []string {
 	if x != nil {
 		return x.RequiredActions
+	}
+	return nil
+}
+
+func (x *User) GetAttributes() map[string]string {
+	if x != nil {
+		return x.Attributes
 	}
 	return nil
 }
@@ -2838,7 +2847,7 @@ var File_hearth_identity_v1_identity_proto protoreflect.FileDescriptor
 
 const file_hearth_identity_v1_identity_proto_rawDesc = "" +
 	"\n" +
-	"!hearth/identity/v1/identity.proto\x12\x12hearth.identity.v1\x1a\x1cgoogle/api/annotations.proto\"\xac\x02\n" +
+	"!hearth/identity/v1/identity.proto\x12\x12hearth.identity.v1\x1a\x1cgoogle/api/annotations.proto\"\xb5\x03\n" +
 	"\x04User\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05email\x18\x02 \x01(\tR\x05email\x12!\n" +
@@ -2851,7 +2860,14 @@ const file_hearth_identity_v1_identity_proto_rawDesc = "" +
 	"\n" +
 	"first_name\x18\a \x01(\tR\tfirstName\x12\x1b\n" +
 	"\tlast_name\x18\b \x01(\tR\blastName\x12)\n" +
-	"\x10required_actions\x18\t \x03(\tR\x0frequiredActions\"\x9c\x01\n" +
+	"\x10required_actions\x18\t \x03(\tR\x0frequiredActions\x12H\n" +
+	"\n" +
+	"attributes\x18\n" +
+	" \x03(\v2(.hearth.identity.v1.User.AttributesEntryR\n" +
+	"attributes\x1a=\n" +
+	"\x0fAttributesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x9c\x01\n" +
 	"\aSession\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x1d\n" +
@@ -3166,7 +3182,7 @@ func file_hearth_identity_v1_identity_proto_rawDescGZIP() []byte {
 }
 
 var file_hearth_identity_v1_identity_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_hearth_identity_v1_identity_proto_msgTypes = make([]protoimpl.MessageInfo, 46)
+var file_hearth_identity_v1_identity_proto_msgTypes = make([]protoimpl.MessageInfo, 47)
 var file_hearth_identity_v1_identity_proto_goTypes = []any{
 	(UserStatus)(0),                   // 0: hearth.identity.v1.UserStatus
 	(RealmStatus)(0),                  // 1: hearth.identity.v1.RealmStatus
@@ -3214,91 +3230,93 @@ var file_hearth_identity_v1_identity_proto_goTypes = []any{
 	(*UpdateAgentRequest)(nil),        // 43: hearth.identity.v1.UpdateAgentRequest
 	(*UpdateAgentCall)(nil),           // 44: hearth.identity.v1.UpdateAgentCall
 	(*DeleteAgentRequest)(nil),        // 45: hearth.identity.v1.DeleteAgentRequest
-	nil,                               // 46: hearth.identity.v1.CreateUserRequest.AttributesEntry
-	nil,                               // 47: hearth.identity.v1.UpdateUserRequest.AttributesEntry
-	nil,                               // 48: hearth.identity.v1.Organization.AttributesEntry
-	nil,                               // 49: hearth.identity.v1.CreateOrganizationRequest.AttributesEntry
-	nil,                               // 50: hearth.identity.v1.UpdateOrganizationRequest.AttributesEntry
+	nil,                               // 46: hearth.identity.v1.User.AttributesEntry
+	nil,                               // 47: hearth.identity.v1.CreateUserRequest.AttributesEntry
+	nil,                               // 48: hearth.identity.v1.UpdateUserRequest.AttributesEntry
+	nil,                               // 49: hearth.identity.v1.Organization.AttributesEntry
+	nil,                               // 50: hearth.identity.v1.CreateOrganizationRequest.AttributesEntry
+	nil,                               // 51: hearth.identity.v1.UpdateOrganizationRequest.AttributesEntry
 }
 var file_hearth_identity_v1_identity_proto_depIdxs = []int32{
 	0,  // 0: hearth.identity.v1.User.status:type_name -> hearth.identity.v1.UserStatus
-	1,  // 1: hearth.identity.v1.Realm.status:type_name -> hearth.identity.v1.RealmStatus
-	7,  // 2: hearth.identity.v1.Realm.config:type_name -> hearth.identity.v1.RealmConfig
-	46, // 3: hearth.identity.v1.CreateUserRequest.attributes:type_name -> hearth.identity.v1.CreateUserRequest.AttributesEntry
-	0,  // 4: hearth.identity.v1.UpdateUserRequest.status:type_name -> hearth.identity.v1.UserStatus
-	47, // 5: hearth.identity.v1.UpdateUserRequest.attributes:type_name -> hearth.identity.v1.UpdateUserRequest.AttributesEntry
-	7,  // 6: hearth.identity.v1.CreateRealmRequest.config:type_name -> hearth.identity.v1.RealmConfig
-	1,  // 7: hearth.identity.v1.UpdateRealmRequest.status:type_name -> hearth.identity.v1.RealmStatus
-	7,  // 8: hearth.identity.v1.UpdateRealmRequest.config:type_name -> hearth.identity.v1.RealmConfig
-	5,  // 9: hearth.identity.v1.UserPage.items:type_name -> hearth.identity.v1.User
-	8,  // 10: hearth.identity.v1.RealmPage.items:type_name -> hearth.identity.v1.Realm
-	5,  // 11: hearth.identity.v1.BulkResultEntry.user:type_name -> hearth.identity.v1.User
-	15, // 12: hearth.identity.v1.BulkResult.results:type_name -> hearth.identity.v1.BulkResultEntry
-	2,  // 13: hearth.identity.v1.Organization.status:type_name -> hearth.identity.v1.OrganizationStatus
-	48, // 14: hearth.identity.v1.Organization.attributes:type_name -> hearth.identity.v1.Organization.AttributesEntry
-	49, // 15: hearth.identity.v1.CreateOrganizationRequest.attributes:type_name -> hearth.identity.v1.CreateOrganizationRequest.AttributesEntry
-	2,  // 16: hearth.identity.v1.UpdateOrganizationRequest.status:type_name -> hearth.identity.v1.OrganizationStatus
-	50, // 17: hearth.identity.v1.UpdateOrganizationRequest.attributes:type_name -> hearth.identity.v1.UpdateOrganizationRequest.AttributesEntry
-	17, // 18: hearth.identity.v1.OrganizationPage.items:type_name -> hearth.identity.v1.Organization
-	3,  // 19: hearth.identity.v1.SendPasswordEmailResponse.kind:type_name -> hearth.identity.v1.PasswordEmailKind
-	10, // 20: hearth.identity.v1.UpdateUserCall.body:type_name -> hearth.identity.v1.UpdateUserRequest
-	12, // 21: hearth.identity.v1.UpdateRealmCall.body:type_name -> hearth.identity.v1.UpdateRealmRequest
-	19, // 22: hearth.identity.v1.UpdateOrganizationCall.body:type_name -> hearth.identity.v1.UpdateOrganizationRequest
-	4,  // 23: hearth.identity.v1.Agent.status:type_name -> hearth.identity.v1.AgentStatus
-	38, // 24: hearth.identity.v1.AgentPage.items:type_name -> hearth.identity.v1.Agent
-	4,  // 25: hearth.identity.v1.ListAgentsRequest.status:type_name -> hearth.identity.v1.AgentStatus
-	43, // 26: hearth.identity.v1.UpdateAgentCall.body:type_name -> hearth.identity.v1.UpdateAgentRequest
-	25, // 27: hearth.identity.v1.IdentityAdminService.ListUsers:input_type -> hearth.identity.v1.ListUsersRequest
-	21, // 28: hearth.identity.v1.IdentityAdminService.GetUser:input_type -> hearth.identity.v1.GetUserRequest
-	9,  // 29: hearth.identity.v1.IdentityAdminService.CreateUser:input_type -> hearth.identity.v1.CreateUserRequest
-	26, // 30: hearth.identity.v1.IdentityAdminService.UpdateUser:input_type -> hearth.identity.v1.UpdateUserCall
-	22, // 31: hearth.identity.v1.IdentityAdminService.DeleteUser:input_type -> hearth.identity.v1.DeleteUserRequest
-	23, // 32: hearth.identity.v1.IdentityAdminService.SendPasswordEmail:input_type -> hearth.identity.v1.SendPasswordEmailRequest
-	27, // 33: hearth.identity.v1.IdentityAdminService.ListRealms:input_type -> hearth.identity.v1.ListRealmsRequest
-	28, // 34: hearth.identity.v1.IdentityAdminService.GetRealm:input_type -> hearth.identity.v1.GetRealmRequest
-	11, // 35: hearth.identity.v1.IdentityAdminService.CreateRealm:input_type -> hearth.identity.v1.CreateRealmRequest
-	32, // 36: hearth.identity.v1.IdentityAdminService.UpdateRealm:input_type -> hearth.identity.v1.UpdateRealmCall
-	29, // 37: hearth.identity.v1.IdentityAdminService.DeleteRealm:input_type -> hearth.identity.v1.DeleteRealmRequest
-	30, // 38: hearth.identity.v1.IdentityAdminService.SuspendRealm:input_type -> hearth.identity.v1.SuspendRealmRequest
-	31, // 39: hearth.identity.v1.IdentityAdminService.UnsuspendRealm:input_type -> hearth.identity.v1.UnsuspendRealmRequest
-	33, // 40: hearth.identity.v1.IdentityAdminService.ListOrganizations:input_type -> hearth.identity.v1.ListOrganizationsRequest
-	34, // 41: hearth.identity.v1.IdentityAdminService.GetOrganization:input_type -> hearth.identity.v1.GetOrganizationRequest
-	18, // 42: hearth.identity.v1.IdentityAdminService.CreateOrganization:input_type -> hearth.identity.v1.CreateOrganizationRequest
-	36, // 43: hearth.identity.v1.IdentityAdminService.UpdateOrganization:input_type -> hearth.identity.v1.UpdateOrganizationCall
-	35, // 44: hearth.identity.v1.IdentityAdminService.DeleteOrganization:input_type -> hearth.identity.v1.DeleteOrganizationRequest
-	40, // 45: hearth.identity.v1.IdentityAdminService.ListAgents:input_type -> hearth.identity.v1.ListAgentsRequest
-	41, // 46: hearth.identity.v1.IdentityAdminService.GetAgent:input_type -> hearth.identity.v1.GetAgentRequest
-	42, // 47: hearth.identity.v1.IdentityAdminService.CreateAgent:input_type -> hearth.identity.v1.CreateAgentRequest
-	44, // 48: hearth.identity.v1.IdentityAdminService.UpdateAgent:input_type -> hearth.identity.v1.UpdateAgentCall
-	45, // 49: hearth.identity.v1.IdentityAdminService.DeleteAgent:input_type -> hearth.identity.v1.DeleteAgentRequest
-	13, // 50: hearth.identity.v1.IdentityAdminService.ListUsers:output_type -> hearth.identity.v1.UserPage
-	5,  // 51: hearth.identity.v1.IdentityAdminService.GetUser:output_type -> hearth.identity.v1.User
-	5,  // 52: hearth.identity.v1.IdentityAdminService.CreateUser:output_type -> hearth.identity.v1.User
-	5,  // 53: hearth.identity.v1.IdentityAdminService.UpdateUser:output_type -> hearth.identity.v1.User
-	37, // 54: hearth.identity.v1.IdentityAdminService.DeleteUser:output_type -> hearth.identity.v1.Empty
-	24, // 55: hearth.identity.v1.IdentityAdminService.SendPasswordEmail:output_type -> hearth.identity.v1.SendPasswordEmailResponse
-	14, // 56: hearth.identity.v1.IdentityAdminService.ListRealms:output_type -> hearth.identity.v1.RealmPage
-	8,  // 57: hearth.identity.v1.IdentityAdminService.GetRealm:output_type -> hearth.identity.v1.Realm
-	8,  // 58: hearth.identity.v1.IdentityAdminService.CreateRealm:output_type -> hearth.identity.v1.Realm
-	8,  // 59: hearth.identity.v1.IdentityAdminService.UpdateRealm:output_type -> hearth.identity.v1.Realm
-	37, // 60: hearth.identity.v1.IdentityAdminService.DeleteRealm:output_type -> hearth.identity.v1.Empty
-	8,  // 61: hearth.identity.v1.IdentityAdminService.SuspendRealm:output_type -> hearth.identity.v1.Realm
-	8,  // 62: hearth.identity.v1.IdentityAdminService.UnsuspendRealm:output_type -> hearth.identity.v1.Realm
-	20, // 63: hearth.identity.v1.IdentityAdminService.ListOrganizations:output_type -> hearth.identity.v1.OrganizationPage
-	17, // 64: hearth.identity.v1.IdentityAdminService.GetOrganization:output_type -> hearth.identity.v1.Organization
-	17, // 65: hearth.identity.v1.IdentityAdminService.CreateOrganization:output_type -> hearth.identity.v1.Organization
-	17, // 66: hearth.identity.v1.IdentityAdminService.UpdateOrganization:output_type -> hearth.identity.v1.Organization
-	37, // 67: hearth.identity.v1.IdentityAdminService.DeleteOrganization:output_type -> hearth.identity.v1.Empty
-	39, // 68: hearth.identity.v1.IdentityAdminService.ListAgents:output_type -> hearth.identity.v1.AgentPage
-	38, // 69: hearth.identity.v1.IdentityAdminService.GetAgent:output_type -> hearth.identity.v1.Agent
-	38, // 70: hearth.identity.v1.IdentityAdminService.CreateAgent:output_type -> hearth.identity.v1.Agent
-	38, // 71: hearth.identity.v1.IdentityAdminService.UpdateAgent:output_type -> hearth.identity.v1.Agent
-	37, // 72: hearth.identity.v1.IdentityAdminService.DeleteAgent:output_type -> hearth.identity.v1.Empty
-	50, // [50:73] is the sub-list for method output_type
-	27, // [27:50] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	46, // 1: hearth.identity.v1.User.attributes:type_name -> hearth.identity.v1.User.AttributesEntry
+	1,  // 2: hearth.identity.v1.Realm.status:type_name -> hearth.identity.v1.RealmStatus
+	7,  // 3: hearth.identity.v1.Realm.config:type_name -> hearth.identity.v1.RealmConfig
+	47, // 4: hearth.identity.v1.CreateUserRequest.attributes:type_name -> hearth.identity.v1.CreateUserRequest.AttributesEntry
+	0,  // 5: hearth.identity.v1.UpdateUserRequest.status:type_name -> hearth.identity.v1.UserStatus
+	48, // 6: hearth.identity.v1.UpdateUserRequest.attributes:type_name -> hearth.identity.v1.UpdateUserRequest.AttributesEntry
+	7,  // 7: hearth.identity.v1.CreateRealmRequest.config:type_name -> hearth.identity.v1.RealmConfig
+	1,  // 8: hearth.identity.v1.UpdateRealmRequest.status:type_name -> hearth.identity.v1.RealmStatus
+	7,  // 9: hearth.identity.v1.UpdateRealmRequest.config:type_name -> hearth.identity.v1.RealmConfig
+	5,  // 10: hearth.identity.v1.UserPage.items:type_name -> hearth.identity.v1.User
+	8,  // 11: hearth.identity.v1.RealmPage.items:type_name -> hearth.identity.v1.Realm
+	5,  // 12: hearth.identity.v1.BulkResultEntry.user:type_name -> hearth.identity.v1.User
+	15, // 13: hearth.identity.v1.BulkResult.results:type_name -> hearth.identity.v1.BulkResultEntry
+	2,  // 14: hearth.identity.v1.Organization.status:type_name -> hearth.identity.v1.OrganizationStatus
+	49, // 15: hearth.identity.v1.Organization.attributes:type_name -> hearth.identity.v1.Organization.AttributesEntry
+	50, // 16: hearth.identity.v1.CreateOrganizationRequest.attributes:type_name -> hearth.identity.v1.CreateOrganizationRequest.AttributesEntry
+	2,  // 17: hearth.identity.v1.UpdateOrganizationRequest.status:type_name -> hearth.identity.v1.OrganizationStatus
+	51, // 18: hearth.identity.v1.UpdateOrganizationRequest.attributes:type_name -> hearth.identity.v1.UpdateOrganizationRequest.AttributesEntry
+	17, // 19: hearth.identity.v1.OrganizationPage.items:type_name -> hearth.identity.v1.Organization
+	3,  // 20: hearth.identity.v1.SendPasswordEmailResponse.kind:type_name -> hearth.identity.v1.PasswordEmailKind
+	10, // 21: hearth.identity.v1.UpdateUserCall.body:type_name -> hearth.identity.v1.UpdateUserRequest
+	12, // 22: hearth.identity.v1.UpdateRealmCall.body:type_name -> hearth.identity.v1.UpdateRealmRequest
+	19, // 23: hearth.identity.v1.UpdateOrganizationCall.body:type_name -> hearth.identity.v1.UpdateOrganizationRequest
+	4,  // 24: hearth.identity.v1.Agent.status:type_name -> hearth.identity.v1.AgentStatus
+	38, // 25: hearth.identity.v1.AgentPage.items:type_name -> hearth.identity.v1.Agent
+	4,  // 26: hearth.identity.v1.ListAgentsRequest.status:type_name -> hearth.identity.v1.AgentStatus
+	43, // 27: hearth.identity.v1.UpdateAgentCall.body:type_name -> hearth.identity.v1.UpdateAgentRequest
+	25, // 28: hearth.identity.v1.IdentityAdminService.ListUsers:input_type -> hearth.identity.v1.ListUsersRequest
+	21, // 29: hearth.identity.v1.IdentityAdminService.GetUser:input_type -> hearth.identity.v1.GetUserRequest
+	9,  // 30: hearth.identity.v1.IdentityAdminService.CreateUser:input_type -> hearth.identity.v1.CreateUserRequest
+	26, // 31: hearth.identity.v1.IdentityAdminService.UpdateUser:input_type -> hearth.identity.v1.UpdateUserCall
+	22, // 32: hearth.identity.v1.IdentityAdminService.DeleteUser:input_type -> hearth.identity.v1.DeleteUserRequest
+	23, // 33: hearth.identity.v1.IdentityAdminService.SendPasswordEmail:input_type -> hearth.identity.v1.SendPasswordEmailRequest
+	27, // 34: hearth.identity.v1.IdentityAdminService.ListRealms:input_type -> hearth.identity.v1.ListRealmsRequest
+	28, // 35: hearth.identity.v1.IdentityAdminService.GetRealm:input_type -> hearth.identity.v1.GetRealmRequest
+	11, // 36: hearth.identity.v1.IdentityAdminService.CreateRealm:input_type -> hearth.identity.v1.CreateRealmRequest
+	32, // 37: hearth.identity.v1.IdentityAdminService.UpdateRealm:input_type -> hearth.identity.v1.UpdateRealmCall
+	29, // 38: hearth.identity.v1.IdentityAdminService.DeleteRealm:input_type -> hearth.identity.v1.DeleteRealmRequest
+	30, // 39: hearth.identity.v1.IdentityAdminService.SuspendRealm:input_type -> hearth.identity.v1.SuspendRealmRequest
+	31, // 40: hearth.identity.v1.IdentityAdminService.UnsuspendRealm:input_type -> hearth.identity.v1.UnsuspendRealmRequest
+	33, // 41: hearth.identity.v1.IdentityAdminService.ListOrganizations:input_type -> hearth.identity.v1.ListOrganizationsRequest
+	34, // 42: hearth.identity.v1.IdentityAdminService.GetOrganization:input_type -> hearth.identity.v1.GetOrganizationRequest
+	18, // 43: hearth.identity.v1.IdentityAdminService.CreateOrganization:input_type -> hearth.identity.v1.CreateOrganizationRequest
+	36, // 44: hearth.identity.v1.IdentityAdminService.UpdateOrganization:input_type -> hearth.identity.v1.UpdateOrganizationCall
+	35, // 45: hearth.identity.v1.IdentityAdminService.DeleteOrganization:input_type -> hearth.identity.v1.DeleteOrganizationRequest
+	40, // 46: hearth.identity.v1.IdentityAdminService.ListAgents:input_type -> hearth.identity.v1.ListAgentsRequest
+	41, // 47: hearth.identity.v1.IdentityAdminService.GetAgent:input_type -> hearth.identity.v1.GetAgentRequest
+	42, // 48: hearth.identity.v1.IdentityAdminService.CreateAgent:input_type -> hearth.identity.v1.CreateAgentRequest
+	44, // 49: hearth.identity.v1.IdentityAdminService.UpdateAgent:input_type -> hearth.identity.v1.UpdateAgentCall
+	45, // 50: hearth.identity.v1.IdentityAdminService.DeleteAgent:input_type -> hearth.identity.v1.DeleteAgentRequest
+	13, // 51: hearth.identity.v1.IdentityAdminService.ListUsers:output_type -> hearth.identity.v1.UserPage
+	5,  // 52: hearth.identity.v1.IdentityAdminService.GetUser:output_type -> hearth.identity.v1.User
+	5,  // 53: hearth.identity.v1.IdentityAdminService.CreateUser:output_type -> hearth.identity.v1.User
+	5,  // 54: hearth.identity.v1.IdentityAdminService.UpdateUser:output_type -> hearth.identity.v1.User
+	37, // 55: hearth.identity.v1.IdentityAdminService.DeleteUser:output_type -> hearth.identity.v1.Empty
+	24, // 56: hearth.identity.v1.IdentityAdminService.SendPasswordEmail:output_type -> hearth.identity.v1.SendPasswordEmailResponse
+	14, // 57: hearth.identity.v1.IdentityAdminService.ListRealms:output_type -> hearth.identity.v1.RealmPage
+	8,  // 58: hearth.identity.v1.IdentityAdminService.GetRealm:output_type -> hearth.identity.v1.Realm
+	8,  // 59: hearth.identity.v1.IdentityAdminService.CreateRealm:output_type -> hearth.identity.v1.Realm
+	8,  // 60: hearth.identity.v1.IdentityAdminService.UpdateRealm:output_type -> hearth.identity.v1.Realm
+	37, // 61: hearth.identity.v1.IdentityAdminService.DeleteRealm:output_type -> hearth.identity.v1.Empty
+	8,  // 62: hearth.identity.v1.IdentityAdminService.SuspendRealm:output_type -> hearth.identity.v1.Realm
+	8,  // 63: hearth.identity.v1.IdentityAdminService.UnsuspendRealm:output_type -> hearth.identity.v1.Realm
+	20, // 64: hearth.identity.v1.IdentityAdminService.ListOrganizations:output_type -> hearth.identity.v1.OrganizationPage
+	17, // 65: hearth.identity.v1.IdentityAdminService.GetOrganization:output_type -> hearth.identity.v1.Organization
+	17, // 66: hearth.identity.v1.IdentityAdminService.CreateOrganization:output_type -> hearth.identity.v1.Organization
+	17, // 67: hearth.identity.v1.IdentityAdminService.UpdateOrganization:output_type -> hearth.identity.v1.Organization
+	37, // 68: hearth.identity.v1.IdentityAdminService.DeleteOrganization:output_type -> hearth.identity.v1.Empty
+	39, // 69: hearth.identity.v1.IdentityAdminService.ListAgents:output_type -> hearth.identity.v1.AgentPage
+	38, // 70: hearth.identity.v1.IdentityAdminService.GetAgent:output_type -> hearth.identity.v1.Agent
+	38, // 71: hearth.identity.v1.IdentityAdminService.CreateAgent:output_type -> hearth.identity.v1.Agent
+	38, // 72: hearth.identity.v1.IdentityAdminService.UpdateAgent:output_type -> hearth.identity.v1.Agent
+	37, // 73: hearth.identity.v1.IdentityAdminService.DeleteAgent:output_type -> hearth.identity.v1.Empty
+	51, // [51:74] is the sub-list for method output_type
+	28, // [28:51] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_hearth_identity_v1_identity_proto_init() }
@@ -3331,7 +3349,7 @@ func file_hearth_identity_v1_identity_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hearth_identity_v1_identity_proto_rawDesc), len(file_hearth_identity_v1_identity_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   46,
+			NumMessages:   47,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

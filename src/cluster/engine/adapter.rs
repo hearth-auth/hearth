@@ -1,8 +1,12 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use crate::cluster::types::AuditedWrite;
 use crate::core::RealmId;
-use crate::storage::{EmbeddedStorageEngine, Precondition, ScanEntry, StorageEngine, WriteTrace};
+use crate::storage::{
+    EmbeddedStorageEngine, InTimeWrite, LeaderChain, Precondition, ScanEntry, StorageEngine,
+    WriteTrace,
+};
 
 use super::{ClusterEngine, ClusterError, DEFAULT_MAX_WRITES_IN_FLIGHT};
 
@@ -152,6 +156,8 @@ pub(crate) fn cluster_to_storage_err(e: ClusterError) -> crate::storage::Storage
         | ClusterError::NotTheInitialiser { .. }
         | ClusterError::JoinsExisting
         | ClusterError::PeerDataDiffers { .. }
+        | ClusterError::PeersHaveACluster { .. }
+        | ClusterError::LostItsStore { .. }
         | ClusterError::StepDownInProgress
         | ClusterError::MembershipRefused(_)) => {
             StorageError::Io(std::io::Error::other(format!("raft: {e}")))
@@ -375,17 +381,45 @@ impl StorageEngine for ClusterStorageAdapter {
         ))
     }
 
+    fn chain_on_leader(
+        &self,
+        realm_id: &RealmId,
+        event: &[u8],
+        conditions: &[Precondition],
+        rows: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<LeaderChain, crate::storage::StorageError> {
+        if self.engine.raft.is_none() {
+            return Ok(LeaderChain::NoCluster);
+        }
+        let write = AuditedWrite {
+            realm: realm_id.clone(),
+            event: event.to_vec(),
+            conditions: conditions.to_vec(),
+            rows: rows.to_vec(),
+        };
+        let chained = tokio::task::block_in_place(|| {
+            self.engine
+                .runtime()
+                .block_on(self.engine.chain_on_leader(&write))
+        });
+        if matches!(chained, Ok(LeaderChain::NoCluster | LeaderChain::ThisNode)) {
+            return chained.map_err(cluster_to_storage_err);
+        }
+        write_answer(chained)
+    }
+
     fn enqueue_audit_batch(
         &self,
         realm_id: &RealmId,
+        head: &Precondition,
         entries: &[(Vec<u8>, Vec<u8>)],
-    ) -> Result<crate::storage::StorageDurabilityHandle, crate::storage::StorageError> {
+    ) -> Result<Option<crate::storage::StorageDurabilityHandle>, crate::storage::StorageError> {
         if let Some(done) = self.single_node_write_below(self.audit_write_ceiling(), |inner| {
-            inner.enqueue_batch(realm_id, entries)
+            inner.enqueue_audit_batch(realm_id, head, entries)
         }) {
             return done;
         }
-        self.enqueue_batch(realm_id, entries)
+        self.enqueue_write_batch_if(realm_id, std::slice::from_ref(head), entries, &[])
     }
 
     fn await_batch_durable(
@@ -488,6 +522,21 @@ impl StorageEngine for ClusterStorageAdapter {
         Ok(written.then_some(crate::storage::StorageDurabilityHandle(
             crate::storage::StorageDurabilityHandleKind::Immediate,
         )))
+    }
+
+    fn write_batch_in_time(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        in_time: &(dyn Fn() -> bool + Sync),
+    ) -> Result<InTimeWrite, crate::storage::StorageError> {
+        write_answer(tokio::task::block_in_place(|| {
+            let write = self
+                .engine
+                .write_batch_in_time(realm_id, conditions, puts, in_time);
+            self.engine.runtime().block_on(write)
+        }))
     }
 
     fn increment_u64(

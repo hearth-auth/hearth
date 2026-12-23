@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
-use hearth::cluster::{serve, ClusterEngine, ClusterStorageAdapter, HearthNode, PeerFaults};
+use hearth::cluster::{
+    serve, AuditChainWriter, ClusterEngine, ClusterStorageAdapter, HearthNode, PeerFaults,
+};
 use hearth::config::{ClusterConfig, PeerConfig};
 use hearth::core::{AgentId, Clock, FakeClock, RealmId, SessionId, Timestamp, UserId};
 use hearth::identity::prelude::*;
@@ -71,6 +73,7 @@ struct Node {
     cluster: Arc<ClusterEngine>,
     rbac: Arc<EmbeddedRbacEngine>,
     identity: Arc<EmbeddedIdentityEngine>,
+    audit: Arc<dyn AuditEngine>,
 }
 
 impl Node {
@@ -95,7 +98,11 @@ struct LeaderOnly {
     tempdir: TempDir,
 }
 
-type AppStack = (Arc<EmbeddedRbacEngine>, Arc<EmbeddedIdentityEngine>);
+type AppStack = (
+    Arc<EmbeddedRbacEngine>,
+    Arc<EmbeddedIdentityEngine>,
+    Arc<dyn AuditEngine>,
+);
 
 type StorageWrap = dyn Fn(u64, Arc<dyn StorageEngine>) -> Arc<dyn StorageEngine> + Send + Sync;
 
@@ -123,7 +130,9 @@ fn app_stack_over_storage(
     let audit = Arc::new(EmbeddedAuditEngine::new(
         Arc::clone(&storage),
         Arc::clone(&clock_dyn),
-    )) as Arc<dyn AuditEngine>;
+    ));
+    cluster.set_audit_chain_writer(Arc::clone(&audit) as Arc<dyn AuditChainWriter>);
+    let audit = audit as Arc<dyn AuditEngine>;
     let identity = Arc::new(
         EmbeddedIdentityEngine::with_rbac(
             Arc::clone(&storage),
@@ -133,14 +142,14 @@ fn app_stack_over_storage(
                 ..IdentityConfig::default()
             },
             Arc::clone(&rbac) as Arc<dyn RbacEngine>,
-            audit,
+            Arc::clone(&audit),
         )
         .unwrap(),
     );
     cluster.set_replicated_write_observer(
         &(Arc::clone(&identity) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>),
     );
-    (rbac, identity)
+    (rbac, identity, audit)
 }
 
 impl ThreeNodeCluster {
@@ -257,7 +266,7 @@ impl LeaderOnly {
             .iter()
             .position(|e| e.raft_metrics().map(|m| m.id) == Some(leader_id))
             .unwrap();
-        let (leader_rbac, leader_identity) =
+        let (leader_rbac, leader_identity, leader_audit) =
             app_stack_over_wrapped(&engines[leader_idx], clock, wrap);
 
         wait_converged(&engines, Duration::from_secs(20)).await;
@@ -266,6 +275,7 @@ impl LeaderOnly {
             cluster: Arc::clone(&engines[leader_idx]),
             rbac: leader_rbac,
             identity: leader_identity,
+            audit: leader_audit,
         };
         Self {
             engines,
@@ -300,11 +310,12 @@ impl LeaderOnly {
             if idx == leader_idx {
                 nodes.push(leader.take().unwrap());
             } else {
-                let (rbac, identity) = app_stack_over_wrapped(engine, clock, wrap);
+                let (rbac, identity, audit) = app_stack_over_wrapped(engine, clock, wrap);
                 nodes.push(Node {
                     cluster: Arc::clone(engine),
                     rbac,
                     identity,
+                    audit,
                 });
             }
         }
@@ -2600,6 +2611,128 @@ async fn a_change_on_one_node_never_undoes_a_cut_off_on_another() {
             ),
             "round {round}"
         );
+    }
+    cluster.shutdown();
+}
+
+const SIGN_INS_FOR: Duration = Duration::from_secs(5);
+const BROWSERS_PER_NODE: usize = 4;
+
+#[derive(Default)]
+struct SignIns {
+    done: u64,
+    refused: Vec<String>,
+}
+
+async fn sign_in_repeatedly(
+    identity: Arc<EmbeddedIdentityEngine>,
+    realm: RealmId,
+    user: UserId,
+    until: Instant,
+) -> SignIns {
+    tokio::task::spawn_blocking(move || {
+        let password = CleartextPassword::from_string("correct horse battery staple".to_string());
+        let mut seen = SignIns::default();
+        while Instant::now() < until {
+            let session = identity
+                .verify_password(&realm, &user, &password)
+                .and_then(|right| {
+                    assert!(right, "the password is right");
+                    identity.create_session(&realm, &user, &SessionContext::default())
+                });
+            match session {
+                Ok(_) => seen.done += 1,
+                Err(e) => seen.refused.push(e.to_string()),
+            }
+        }
+        seen
+    })
+    .await
+    .expect("sign-ins")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn sign_ins_on_every_node_at_once_write_one_audit_chain() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let cluster = ThreeNodeCluster::build(&clock).await;
+    let leader = &cluster.leader().identity;
+    let realm = leader
+        .create_realm(&CreateRealmRequest {
+            name: "busy".to_string(),
+            config: Some(RealmConfig::default()),
+        })
+        .unwrap()
+        .id()
+        .clone();
+    let mut users = Vec::new();
+    for n in 0..BROWSERS_PER_NODE * cluster.nodes.len() {
+        let user = leader
+            .create_user(
+                &realm,
+                &CreateUserRequest {
+                    email: format!("user-{n}@example.com"),
+                    display_name: format!("User {n}"),
+                    first_name: String::new(),
+                    last_name: String::new(),
+                    attributes: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        let password = CleartextPassword::from_string("correct horse battery staple".to_string());
+        leader.set_password(&realm, user.id(), &password).unwrap();
+        users.push(user.id().clone());
+    }
+    cluster.converge().await;
+
+    let until = Instant::now() + SIGN_INS_FOR;
+    let running: Vec<Vec<_>> = cluster
+        .nodes
+        .iter()
+        .zip(users.chunks(BROWSERS_PER_NODE))
+        .map(|(node, users)| {
+            users
+                .iter()
+                .map(|user| {
+                    tokio::spawn(sign_in_repeatedly(
+                        Arc::clone(&node.identity),
+                        realm.clone(),
+                        user.clone(),
+                        until,
+                    ))
+                })
+                .collect()
+        })
+        .collect();
+    let mut per_node = Vec::new();
+    for browsers in running {
+        let mut node = SignIns::default();
+        for browser in browsers {
+            let seen = browser.await.expect("browser");
+            node.done += seen.done;
+            node.refused.extend(seen.refused);
+        }
+        per_node.push(node);
+    }
+    cluster.converge().await;
+
+    let done: Vec<u64> = per_node.iter().map(|seen| seen.done).collect();
+    let all: u64 = done.iter().sum();
+    for (node, seen) in cluster.nodes.iter().zip(&per_node) {
+        let id = node.id();
+        assert_eq!(seen.refused, Vec::<String>::new(), "node {id}");
+        assert!(
+            seen.done * 10 >= all,
+            "node {id} got on too slowly: {done:?} sign-ins"
+        );
+        let created = hearth::audit::AuditQuery {
+            action: Some(hearth::audit::AuditAction::SessionCreated),
+            ..hearth::audit::AuditQuery::for_realm(realm.clone())
+        };
+        let recorded = node.audit.query(&created).unwrap().len();
+        assert_eq!(u64::try_from(recorded).unwrap(), all, "node {id}");
+        let intact = node.audit.verify_integrity(&realm, None, None).unwrap();
+        assert!(intact, "node {id}: the chain does not verify");
     }
     cluster.shutdown();
 }

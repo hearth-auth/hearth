@@ -32,6 +32,13 @@ service RaftService {
   // Authenticated by the peer mTLS handshake like every other RPC here.
   rpc ForwardWrite(ForwardWriteRequest) returns (ForwardWriteResponse);
 
+  // A follower sends the leader one write together with the audit event that
+  // records it. The leader puts the event at the end of the realm's audit
+  // chain and proposes the event and the write as one entry, so that events of
+  // every node form one chain. Answers and waits like ForwardWrite.
+  // Node-to-node only: it has no google.api.http binding and no REST route.
+  rpc ForwardAuditedWrite(ForwardAuditedWriteRequest) returns (ForwardAuditedWriteResponse);
+
   // The leader asks a learner about itself before it promotes the learner to
   // voter or lets it replace a voter (the promotion preflight). Node-to-node
   // only: it has no google.api.http binding and no REST route. It passes the
@@ -144,6 +151,21 @@ message ForwardWriteResponse {
   bytes payload = 1;
 }
 
+// ForwardAuditedWrite RPC request.
+// Payload is CBOR-encoded hearth::cluster::AuditedWrite.
+message ForwardAuditedWriteRequest {
+  bytes payload = 1;
+  // The leader refuses a write without a deadline, or past it, and does not
+  // propose it.
+  ForwardDeadline deadline = 2;
+}
+
+// ForwardAuditedWrite RPC response.
+// Payload is CBOR-encoded hearth::cluster::ForwardedAuditOutcome.
+message ForwardAuditedWriteResponse {
+  bytes payload = 1;
+}
+
 // ForwardMembershipChange RPC request.
 // Payload is CBOR-encoded hearth::cluster::members::MembersCall.
 message ForwardMembershipChangeRequest {
@@ -180,6 +202,10 @@ message GetNodeInfoResponse {
   // Set only while the node belongs to no cluster: the node that forms one
   // compares it with its own.
   optional bytes store_digest = 5;
+  // Whether the node holds a Raft log or vote. A cluster that a release before
+  // 4.16.0 formed has no cluster ID; its members are known by this. Unset in
+  // the answer of an older build.
+  optional bool holds_raft_log = 6;
 }
 
 // The outcome of a node's attempt to unwrap the system realm's global

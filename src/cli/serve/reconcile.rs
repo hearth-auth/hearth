@@ -42,7 +42,10 @@ pub(super) async fn reconcile_config(
             engines.identity.apply_system_realm_mfa_required(true)
         })
         .await
-        .map_err(|e| format!("could not apply the system realm MFA policy: {e}"))?;
+        .map_err(|e| {
+            let ends = node.cluster.end_reason();
+            ends.unwrap_or_else(|| format!("could not apply the system realm MFA policy: {e}"))
+        })?;
     match hearth::identity::realms_with_mfa_off(engines.identity.as_ref()) {
         Ok(off) if !off.is_empty() => warn!(
             realms = %off.join(", "),

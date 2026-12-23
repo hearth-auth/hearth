@@ -678,8 +678,8 @@ fn validate_cluster_all(
         issues.push(ValidationIssue {
             field: "cluster.experimental_opt_in".to_string(),
             reason: "cluster mode is experimental and not supported in production: a node \
-                     cut off from the leader can serve revoked sessions, lockout counts are \
-                     per node, and the audit chain can fork (docs/dev/CONSISTENCY.md G1-G9). \
+                     cut off from the leader can serve revoked sessions, and lockout counts \
+                     are per node (docs/dev/CONSISTENCY.md G1-G9). \
                      The supported deployment is one node: remove the `cluster:` section. To \
                      run a cluster anyway, read docs/guides/clustering.md and set \
                      `cluster.experimental_opt_in: true`"

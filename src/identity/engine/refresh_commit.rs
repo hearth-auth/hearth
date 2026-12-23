@@ -1,10 +1,8 @@
-use std::cell::{Cell, RefCell};
-
 use crate::audit::{AuditAction, AuditError, CreateAuditEvent};
 use crate::core::{RealmId, SessionId, Timestamp};
 use crate::identity::error::IdentityError;
 use crate::identity::types::Session;
-use crate::storage::{Precondition, StorageError};
+use crate::storage::Precondition;
 
 use super::single_use::single_use_marker;
 use super::EmbeddedIdentityEngine;
@@ -92,32 +90,7 @@ impl EmbeddedIdentityEngine {
             metadata: None,
         };
 
-        let conflict = Cell::new(false);
-        let refused: RefCell<Option<StorageError>> = RefCell::new(None);
-        let merged = self.audit.with_pending_append(
-            &event,
-            Box::new(|audit_rows| {
-                let mut batch = rows.to_vec();
-                batch.extend_from_slice(audit_rows);
-                match self
-                    .storage
-                    .enqueue_write_batch_if(realm_id, conditions, &batch, &[])
-                {
-                    Ok(Some(handle)) => Ok(handle),
-                    Ok(None) => {
-                        conflict.set(true);
-                        Err(StorageError::Io(std::io::Error::other(
-                            "the refresh token was spent or its session changed",
-                        )))
-                    }
-                    Err(e) => {
-                        let message = e.to_string();
-                        *refused.borrow_mut() = Some(e);
-                        Err(StorageError::Io(std::io::Error::other(message)))
-                    }
-                }
-            }),
-        );
+        let merged = self.audit.with_pending_append(&event, conditions, rows);
         match merged {
             Ok(pending) => {
                 let durable = self.storage.await_batch_durable(pending.handle);
@@ -128,11 +101,9 @@ impl EmbeddedIdentityEngine {
                 }
                 durable.map_err(Self::storage_err)?;
             }
-            Err(_) if conflict.get() => return Ok(false),
+            Err(AuditError::WriteRefused) => return Ok(false),
+            Err(e @ AuditError::Storage(_)) => return Err(Self::storage_err(e.into_storage())),
             Err(e) => {
-                if let Some(refusal) = refused.take() {
-                    return Err(Self::storage_err(refusal));
-                }
                 if !matches!(e, AuditError::MergedAppendNotSupported) {
                     tracing::warn!(
                         error = %e,

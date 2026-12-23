@@ -11,7 +11,7 @@ use tracing::{info, warn};
 use crate::cluster::leader_stamps::LeaderStamps;
 use crate::cluster::log_store::{ClusterIdentity, HearthLogStore, RemovedMark};
 use crate::cluster::network::{HearthNetworkFactory, LeaderForwarder, PeerFaults};
-use crate::cluster::peer_identity::PeerStanding;
+use crate::cluster::peer_identity::{FirstStart, PeerStanding};
 use crate::cluster::peers_drift;
 use crate::cluster::read_gate::{ReadGate, Refusal};
 use crate::cluster::removal::{self, Removal};
@@ -20,10 +20,11 @@ use crate::cluster::server::{IncomingRpcDispatch, LeaderRpcAnswer};
 use crate::cluster::state_machine::{HearthStateMachine, RetiredNodes};
 use crate::cluster::types::{
     ClusterId, FollowerStamp, ForwardDeadline, HearthNode, HearthRaftConfig, RaftCommand,
+    StoreDigest,
 };
 use crate::cluster::wire::{self, SNAPSHOT_CHUNK_BYTES};
 use crate::cluster::ClusterConfig;
-use crate::cluster::ReplicatedWriteObserver;
+use crate::cluster::{AuditChainWriter, ReplicatedWriteObserver};
 use crate::core::{Clock, RealmId};
 use crate::storage::{
     ClusterUnavailableCause, EmbeddedStorageEngine, Precondition, ScanEntry, StorageConfig,
@@ -38,6 +39,7 @@ mod membership;
 mod preflight;
 
 mod adapter;
+mod audited;
 mod clock_offset;
 mod forming;
 mod forwarding;
@@ -124,12 +126,29 @@ pub enum ClusterError {
     JoinsExisting,
 
     #[error(
-        "this node holds data, and node {peer} is not confirmed to hold the same data: {why}. A \
-         cluster does not copy data that was there before it formed, so the nodes would differ \
-         for ever. Stop every node, copy this node's data directory (without raft.db) to the \
-         others, and start them again. This node keeps asking and forms the cluster when they match"
+        "not every peer is confirmed to hold the same data as this node ({peers}). A cluster does \
+         not copy data that was there before it formed, so the nodes would differ for ever. If a \
+         node holds data, stop every node, copy that data directory (without raft.db) to the \
+         others, and start them again. This node keeps asking and forms the cluster when every \
+         peer answers and all match"
     )]
-    PeerDataDiffers { peer: u64, why: String },
+    PeerDataDiffers { peers: String },
+
+    #[error(
+        "this node has no record of a cluster, and node {peer} already belongs to one, so this \
+         node ends before it takes part in it. If node {node_id} was a member and lost its data \
+         directory, replace it by a new node ID with `hearth cluster members replace`. If it was \
+         never a member, set cluster.join_existing and add it with `hearth cluster members add`"
+    )]
+    PeersHaveACluster { node_id: u64, peer: u64 },
+
+    #[error(
+        "node {peer} counts this node, {node_id}, as a voter of its cluster, and this node has no \
+         record of that cluster: it lost its data directory, and with it votes and writes that it \
+         had acknowledged. Do not start it under this ID again: replace it by a new node ID with \
+         `hearth cluster members replace`"
+    )]
+    LostItsStore { node_id: u64, peer: u64 },
 
     #[error("this node is already stepping down")]
     StepDownInProgress,
@@ -150,6 +169,7 @@ pub enum ClusterError {
 struct Forwarding {
     client: LeaderForwarder,
     permits: tokio::sync::Semaphore,
+    chain_writer: std::sync::OnceLock<Arc<dyn AuditChainWriter>>,
     proposals: tokio::sync::Semaphore,
     stamps: LeaderStamps,
     log_cuts: Arc<std::sync::atomic::AtomicU64>,
@@ -284,6 +304,14 @@ impl ClusterEngine {
         }
     }
 
+    pub fn set_audit_chain_writer(&self, writer: Arc<dyn AuditChainWriter>) {
+        if let Some(forwarding) = &self.forwarding {
+            if forwarding.chain_writer.set(writer).is_err() {
+                warn!("audit-chain writer already set; ignoring second registration");
+            }
+        }
+    }
+
     pub async fn build_clustered(
         inner: Arc<EmbeddedStorageEngine>,
         config: &ClusterConfig,
@@ -355,6 +383,9 @@ impl ClusterEngine {
         let cluster_identity = log_store
             .cluster_identity()
             .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
+        if let Some(held) = &held {
+            held.tell(&cluster_identity);
+        }
         let (removal, removed_mark) = open_removal(&log_store).await?;
 
         let network_factory = build_network_factory(config, &cluster_identity, &read_gate, faults)
@@ -370,12 +401,15 @@ impl ClusterEngine {
         let forwarding = Forwarding {
             client: network_factory.leader_forwarder(),
             permits: tokio::sync::Semaphore::new(MAX_CONCURRENT_FORWARDED_WRITES),
+            chain_writer: std::sync::OnceLock::new(),
             proposals: tokio::sync::Semaphore::new(lag_monitor::writes_below_the_gate(threshold)),
             stamps: LeaderStamps::default(),
             log_cuts: log_store.cuts(),
         };
 
+        let seen_members = network_factory.seen_members();
         let raft = new_raft(config.node_id, network_factory, log_store, state_machine).await?;
+        let _ = seen_members.set(raft.metrics());
         removal::start(
             &raft,
             config.node_id,
@@ -401,14 +435,7 @@ impl ClusterEngine {
         ));
 
         let initial_members = initial_members_of(config);
-        Self::self_initialise_if_designated(
-            &raft,
-            &cluster_identity,
-            &forming,
-            config,
-            &initial_members,
-        )
-        .await;
+        forming::start(&raft, &cluster_identity, &forming, config, &initial_members).await?;
 
         info!(
             node_id = config.node_id,
@@ -442,29 +469,6 @@ impl ClusterEngine {
             stepping_down: tokio::sync::watch::Sender::new(false),
             runtime: None,
         })
-    }
-
-    async fn self_initialise_if_designated(
-        raft: &openraft::Raft<HearthRaftConfig>,
-        cluster_identity: &Arc<ClusterIdentity>,
-        forming: &Arc<forming::Forming>,
-        config: &ClusterConfig,
-        initial_members: &BTreeMap<u64, HearthNode>,
-    ) {
-        let designated_initialiser = initial_members.keys().copied().min();
-        if !config.join_existing
-            && !config.peers.is_empty()
-            && designated_initialiser == Some(config.node_id)
-        {
-            forming::self_initialise(
-                raft,
-                cluster_identity,
-                forming,
-                config.node_id,
-                initial_members.clone(),
-            )
-            .await;
-        }
     }
 
     pub async fn initialize_cluster(
@@ -505,7 +509,28 @@ impl ClusterEngine {
         }
     }
 
-    pub async fn core_stopped(&self) -> String {
+    pub fn end_reason(&self) -> Option<String> {
+        self.forming.as_ref()?.end_reason()
+    }
+
+    pub async fn must_end(&self) -> String {
+        let never_joins = async {
+            match &self.forming {
+                Some(forming) => forming.ended().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            reason = never_joins => reason,
+            reason = self.core_stopped() => format!(
+                "this node's Raft core stopped, so it can no longer take part in its cluster: \
+                 {reason}. The process ends so that its supervisor starts it again. If it stops \
+                 again, look for a full or failing disk under `storage.data_dir`"
+            ),
+        }
+    }
+
+    async fn core_stopped(&self) -> String {
         let Some(raft) = &self.raft else {
             return std::future::pending().await;
         };
@@ -980,12 +1005,34 @@ impl IncomingRpcDispatch for ClusterEngine {
         }
     }
 
-    async fn adopt_cluster_id(&self, id: ClusterId) -> Result<ClusterId, String> {
+    fn unshared_data(&self) -> Option<StoreDigest> {
+        self.cluster_identity.as_ref()?.unshared_data()
+    }
+
+    fn first_start(&self) -> FirstStart {
+        let forming = self.forming.as_ref();
+        forming.map_or(FirstStart::Over, |forming| forming.first_start())
+    }
+
+    fn lost_its_store(&self, peer: u64) {
+        if let (Some(forming), Some(node_id)) = (&self.forming, self.self_node_id) {
+            forming.end(&ClusterError::LostItsStore { node_id, peer });
+        }
+    }
+
+    async fn adopt_cluster_id(
+        &self,
+        id: ClusterId,
+        formed_from: Option<StoreDigest>,
+    ) -> Result<ClusterId, String> {
         let identity = self
             .cluster_identity
             .as_ref()
             .ok_or("Raft not initialised")?;
-        identity.adopt(id).await.map_err(|e| e.to_string())
+        identity
+            .adopt(id, formed_from)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     async fn append_entries(
@@ -1010,6 +1057,9 @@ impl IncomingRpcDispatch for ClusterEngine {
             openraft::raft::AppendEntriesResponse::Success
                 | openraft::raft::AppendEntriesResponse::PartialSuccess(_)
         );
+        if let Some(forming) = self.forming.as_ref().filter(|_| accepted) {
+            forming.joined();
+        }
         if !matches!(resp, openraft::raft::AppendEntriesResponse::HigherVote(_)) {
             self.heard_from_leader();
             if let (Some(forwarding), Some(stamp)) = (self.forwarding.as_ref(), leader_stamp) {
@@ -1044,6 +1094,9 @@ impl IncomingRpcDispatch for ClusterEngine {
             .map_err(|e| e.to_string())?;
         let accepted = sender_vote >= resp.vote;
         if accepted {
+            if let Some(forming) = &self.forming {
+                forming.joined();
+            }
             self.heard_from_leader();
         }
         Ok(LeaderRpcAnswer {
@@ -1059,6 +1112,15 @@ impl IncomingRpcDispatch for ClusterEngine {
         deadline: Option<ForwardDeadline>,
     ) -> Result<Vec<u8>, String> {
         let outcome = self.serve_forwarded_write(payload, deadline).await;
+        wire::encode(&outcome)
+    }
+
+    async fn forward_audited_write(
+        &self,
+        payload: &[u8],
+        deadline: Option<ForwardDeadline>,
+    ) -> Result<Vec<u8>, String> {
+        let outcome = self.serve_audited_write(payload, deadline).await;
         wire::encode(&outcome)
     }
 
@@ -1099,7 +1161,7 @@ async fn initialize_with_cluster_id(
     }
     forming.check_peers(node_id, &members).await?;
     let cluster_id = identity
-        .adopt(ClusterId::random())
+        .adopt(ClusterId::random(), identity.store_digest())
         .await
         .map_err(|e| ClusterError::Raft(format!("cannot persist the cluster ID: {e}")))?;
     raft.initialize(members).await.map_err(|e| match e {
@@ -1234,7 +1296,7 @@ async fn open_state(
     store: Arc<EmbeddedStorageEngine>,
     observer: &Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
     raft_db_path: &std::path::Path,
-) -> Result<(HearthStateMachine, Option<forming::StoreDigest>), ClusterBuildError> {
+) -> Result<(HearthStateMachine, Option<forming::HeldData>), ClusterBuildError> {
     let log_state = openraft::storage::RaftLogStorage::get_log_state(log_store)
         .await
         .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
@@ -1257,7 +1319,7 @@ async fn open_state(
     if !log_is_empty {
         return Ok((state_machine, None));
     }
-    let held = spawn_blocking(move || forming::StoreDigest::of(&*store))
+    let held = spawn_blocking(move || forming::HeldData::of(&*store))
         .await
         .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?
         .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?;

@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file hearth/cluster/v1/raft.proto.
  */
 export const file_hearth_cluster_v1_raft: GenFile = /*@__PURE__*/
-  fileDesc("ChxoZWFydGgvY2x1c3Rlci92MS9yYWZ0LnByb3RvEhFoZWFydGguY2x1c3Rlci52MSLiAQoUQXBwZW5kRW50cmllc1JlcXVlc3QSDwoHcGF5bG9hZBgBIAEoDBIlChhsZWFkZXJfcXVvcnVtX2Fja19hZ2VfbXMYAiABKARIAIgBARI9ChNmb2xsb3dlcl9zdGFtcF9lY2hvGAMgASgLMiAuaGVhcnRoLmNsdXN0ZXIudjEuRm9sbG93ZXJTdGFtcBI2CgxsZWFkZXJfc3RhbXAYBCABKAsyIC5oZWFydGguY2x1c3Rlci52MS5Gb2xsb3dlclN0YW1wQhsKGV9sZWFkZXJfcXVvcnVtX2Fja19hZ2VfbXMiYgoVQXBwZW5kRW50cmllc1Jlc3BvbnNlEg8KB3BheWxvYWQYASABKAwSOAoOZm9sbG93ZXJfc3RhbXAYAiABKAsyIC5oZWFydGguY2x1c3Rlci52MS5Gb2xsb3dlclN0YW1wIjwKDUZvbGxvd2VyU3RhbXASFQoNcHJvY2Vzc19lcG9jaBgBIAEoBBIUCgxtb25vdG9uaWNfbXMYAiABKAQiXgoPRm9yd2FyZERlYWRsaW5lEjYKDGxlYWRlcl9zdGFtcBgBIAEoCzIgLmhlYXJ0aC5jbHVzdGVyLnYxLkZvbGxvd2VyU3RhbXASEwoLZ29vZF9mb3JfbXMYAiABKAQiHgoLVm90ZVJlcXVlc3QSDwoHcGF5bG9hZBgBIAEoDCIfCgxWb3RlUmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCIpChZJbnN0YWxsU25hcHNob3RSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwiKgoXSW5zdGFsbFNuYXBzaG90UmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCJcChNGb3J3YXJkV3JpdGVSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwSNAoIZGVhZGxpbmUYAiABKAsyIi5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkRGVhZGxpbmUiJwoURm9yd2FyZFdyaXRlUmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCJnCh5Gb3J3YXJkTWVtYmVyc2hpcENoYW5nZVJlcXVlc3QSDwoHcGF5bG9hZBgBIAEoDBI0CghkZWFkbGluZRgCIAEoCzIiLmhlYXJ0aC5jbHVzdGVyLnYxLkZvcndhcmREZWFkbGluZSIyCh9Gb3J3YXJkTWVtYmVyc2hpcENoYW5nZVJlc3BvbnNlEg8KB3BheWxvYWQYASABKAwiFAoSR2V0Tm9kZUluZm9SZXF1ZXN0ItABChNHZXROb2RlSW5mb1Jlc3BvbnNlEg8KB25vZGVfaWQYASABKAQSFwoKY2x1c3Rlcl9pZBgCIAEoCUgAiAEBEhUKDWJ1aWxkX3ZlcnNpb24YAyABKAkSPQoRc2lnbmluZ19rZXlfY2hlY2sYBCABKA4yIi5oZWFydGguY2x1c3Rlci52MS5TaWduaW5nS2V5Q2hlY2sSGQoMc3RvcmVfZGlnZXN0GAUgASgMSAGIAQFCDQoLX2NsdXN0ZXJfaWRCDwoNX3N0b3JlX2RpZ2VzdCqTAQoPU2lnbmluZ0tleUNoZWNrEiEKHVNJR05JTkdfS0VZX0NIRUNLX1VOU1BFQ0lGSUVEEAASHgoaU0lHTklOR19LRVlfQ0hFQ0tfTk9UX0hFTEQQARIfChtTSUdOSU5HX0tFWV9DSEVDS19VTldSQVBQRUQQAhIcChhTSUdOSU5HX0tFWV9DSEVDS19GQUlMRUQQAzLmBAoLUmFmdFNlcnZpY2USYgoNQXBwZW5kRW50cmllcxInLmhlYXJ0aC5jbHVzdGVyLnYxLkFwcGVuZEVudHJpZXNSZXF1ZXN0GiguaGVhcnRoLmNsdXN0ZXIudjEuQXBwZW5kRW50cmllc1Jlc3BvbnNlEkcKBFZvdGUSHi5oZWFydGguY2x1c3Rlci52MS5Wb3RlUmVxdWVzdBofLmhlYXJ0aC5jbHVzdGVyLnYxLlZvdGVSZXNwb25zZRJoCg9JbnN0YWxsU25hcHNob3QSKS5oZWFydGguY2x1c3Rlci52MS5JbnN0YWxsU25hcHNob3RSZXF1ZXN0GiouaGVhcnRoLmNsdXN0ZXIudjEuSW5zdGFsbFNuYXBzaG90UmVzcG9uc2USXwoMRm9yd2FyZFdyaXRlEiYuaGVhcnRoLmNsdXN0ZXIudjEuRm9yd2FyZFdyaXRlUmVxdWVzdBonLmhlYXJ0aC5jbHVzdGVyLnYxLkZvcndhcmRXcml0ZVJlc3BvbnNlElwKC0dldE5vZGVJbmZvEiUuaGVhcnRoLmNsdXN0ZXIudjEuR2V0Tm9kZUluZm9SZXF1ZXN0GiYuaGVhcnRoLmNsdXN0ZXIudjEuR2V0Tm9kZUluZm9SZXNwb25zZRKAAQoXRm9yd2FyZE1lbWJlcnNoaXBDaGFuZ2USMS5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkTWVtYmVyc2hpcENoYW5nZVJlcXVlc3QaMi5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkTWVtYmVyc2hpcENoYW5nZVJlc3BvbnNlQkNaQWdpdGh1Yi5jb20vaGVhcnRoZGIvaGVhcnRoL3Nka3MvZ28vZ2VuZXJhdGVkL2NsdXN0ZXIvdjE7Y2x1c3RlcnYxYgZwcm90bzM");
+  fileDesc("ChxoZWFydGgvY2x1c3Rlci92MS9yYWZ0LnByb3RvEhFoZWFydGguY2x1c3Rlci52MSLiAQoUQXBwZW5kRW50cmllc1JlcXVlc3QSDwoHcGF5bG9hZBgBIAEoDBIlChhsZWFkZXJfcXVvcnVtX2Fja19hZ2VfbXMYAiABKARIAIgBARI9ChNmb2xsb3dlcl9zdGFtcF9lY2hvGAMgASgLMiAuaGVhcnRoLmNsdXN0ZXIudjEuRm9sbG93ZXJTdGFtcBI2CgxsZWFkZXJfc3RhbXAYBCABKAsyIC5oZWFydGguY2x1c3Rlci52MS5Gb2xsb3dlclN0YW1wQhsKGV9sZWFkZXJfcXVvcnVtX2Fja19hZ2VfbXMiYgoVQXBwZW5kRW50cmllc1Jlc3BvbnNlEg8KB3BheWxvYWQYASABKAwSOAoOZm9sbG93ZXJfc3RhbXAYAiABKAsyIC5oZWFydGguY2x1c3Rlci52MS5Gb2xsb3dlclN0YW1wIjwKDUZvbGxvd2VyU3RhbXASFQoNcHJvY2Vzc19lcG9jaBgBIAEoBBIUCgxtb25vdG9uaWNfbXMYAiABKAQiXgoPRm9yd2FyZERlYWRsaW5lEjYKDGxlYWRlcl9zdGFtcBgBIAEoCzIgLmhlYXJ0aC5jbHVzdGVyLnYxLkZvbGxvd2VyU3RhbXASEwoLZ29vZF9mb3JfbXMYAiABKAQiHgoLVm90ZVJlcXVlc3QSDwoHcGF5bG9hZBgBIAEoDCIfCgxWb3RlUmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCIpChZJbnN0YWxsU25hcHNob3RSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwiKgoXSW5zdGFsbFNuYXBzaG90UmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCJcChNGb3J3YXJkV3JpdGVSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwSNAoIZGVhZGxpbmUYAiABKAsyIi5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkRGVhZGxpbmUiJwoURm9yd2FyZFdyaXRlUmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCJjChpGb3J3YXJkQXVkaXRlZFdyaXRlUmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMEjQKCGRlYWRsaW5lGAIgASgLMiIuaGVhcnRoLmNsdXN0ZXIudjEuRm9yd2FyZERlYWRsaW5lIi4KG0ZvcndhcmRBdWRpdGVkV3JpdGVSZXNwb25zZRIPCgdwYXlsb2FkGAEgASgMImcKHkZvcndhcmRNZW1iZXJzaGlwQ2hhbmdlUmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMEjQKCGRlYWRsaW5lGAIgASgLMiIuaGVhcnRoLmNsdXN0ZXIudjEuRm9yd2FyZERlYWRsaW5lIjIKH0ZvcndhcmRNZW1iZXJzaGlwQ2hhbmdlUmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCIUChJHZXROb2RlSW5mb1JlcXVlc3QigAIKE0dldE5vZGVJbmZvUmVzcG9uc2USDwoHbm9kZV9pZBgBIAEoBBIXCgpjbHVzdGVyX2lkGAIgASgJSACIAQESFQoNYnVpbGRfdmVyc2lvbhgDIAEoCRI9ChFzaWduaW5nX2tleV9jaGVjaxgEIAEoDjIiLmhlYXJ0aC5jbHVzdGVyLnYxLlNpZ25pbmdLZXlDaGVjaxIZCgxzdG9yZV9kaWdlc3QYBSABKAxIAYgBARIbCg5ob2xkc19yYWZ0X2xvZxgGIAEoCEgCiAEBQg0KC19jbHVzdGVyX2lkQg8KDV9zdG9yZV9kaWdlc3RCEQoPX2hvbGRzX3JhZnRfbG9nKpMBCg9TaWduaW5nS2V5Q2hlY2sSIQodU0lHTklOR19LRVlfQ0hFQ0tfVU5TUEVDSUZJRUQQABIeChpTSUdOSU5HX0tFWV9DSEVDS19OT1RfSEVMRBABEh8KG1NJR05JTkdfS0VZX0NIRUNLX1VOV1JBUFBFRBACEhwKGFNJR05JTkdfS0VZX0NIRUNLX0ZBSUxFRBADMtwFCgtSYWZ0U2VydmljZRJiCg1BcHBlbmRFbnRyaWVzEicuaGVhcnRoLmNsdXN0ZXIudjEuQXBwZW5kRW50cmllc1JlcXVlc3QaKC5oZWFydGguY2x1c3Rlci52MS5BcHBlbmRFbnRyaWVzUmVzcG9uc2USRwoEVm90ZRIeLmhlYXJ0aC5jbHVzdGVyLnYxLlZvdGVSZXF1ZXN0Gh8uaGVhcnRoLmNsdXN0ZXIudjEuVm90ZVJlc3BvbnNlEmgKD0luc3RhbGxTbmFwc2hvdBIpLmhlYXJ0aC5jbHVzdGVyLnYxLkluc3RhbGxTbmFwc2hvdFJlcXVlc3QaKi5oZWFydGguY2x1c3Rlci52MS5JbnN0YWxsU25hcHNob3RSZXNwb25zZRJfCgxGb3J3YXJkV3JpdGUSJi5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkV3JpdGVSZXF1ZXN0GicuaGVhcnRoLmNsdXN0ZXIudjEuRm9yd2FyZFdyaXRlUmVzcG9uc2USdAoTRm9yd2FyZEF1ZGl0ZWRXcml0ZRItLmhlYXJ0aC5jbHVzdGVyLnYxLkZvcndhcmRBdWRpdGVkV3JpdGVSZXF1ZXN0Gi4uaGVhcnRoLmNsdXN0ZXIudjEuRm9yd2FyZEF1ZGl0ZWRXcml0ZVJlc3BvbnNlElwKC0dldE5vZGVJbmZvEiUuaGVhcnRoLmNsdXN0ZXIudjEuR2V0Tm9kZUluZm9SZXF1ZXN0GiYuaGVhcnRoLmNsdXN0ZXIudjEuR2V0Tm9kZUluZm9SZXNwb25zZRKAAQoXRm9yd2FyZE1lbWJlcnNoaXBDaGFuZ2USMS5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkTWVtYmVyc2hpcENoYW5nZVJlcXVlc3QaMi5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkTWVtYmVyc2hpcENoYW5nZVJlc3BvbnNlQkNaQWdpdGh1Yi5jb20vaGVhcnRoZGIvaGVhcnRoL3Nka3MvZ28vZ2VuZXJhdGVkL2NsdXN0ZXIvdjE7Y2x1c3RlcnYxYgZwcm90bzM");
 
 /**
  * AppendEntries RPC request.
@@ -283,6 +283,54 @@ export const ForwardWriteResponseSchema: GenMessage<ForwardWriteResponse> = /*@_
   messageDesc(file_hearth_cluster_v1_raft, 9);
 
 /**
+ * ForwardAuditedWrite RPC request.
+ * Payload is CBOR-encoded hearth::cluster::AuditedWrite.
+ *
+ * @generated from message hearth.cluster.v1.ForwardAuditedWriteRequest
+ */
+export type ForwardAuditedWriteRequest = Message<"hearth.cluster.v1.ForwardAuditedWriteRequest"> & {
+  /**
+   * @generated from field: bytes payload = 1;
+   */
+  payload: Uint8Array;
+
+  /**
+   * The leader refuses a write without a deadline, or past it, and does not
+   * propose it.
+   *
+   * @generated from field: hearth.cluster.v1.ForwardDeadline deadline = 2;
+   */
+  deadline?: ForwardDeadline | undefined;
+};
+
+/**
+ * Describes the message hearth.cluster.v1.ForwardAuditedWriteRequest.
+ * Use `create(ForwardAuditedWriteRequestSchema)` to create a new message.
+ */
+export const ForwardAuditedWriteRequestSchema: GenMessage<ForwardAuditedWriteRequest> = /*@__PURE__*/
+  messageDesc(file_hearth_cluster_v1_raft, 10);
+
+/**
+ * ForwardAuditedWrite RPC response.
+ * Payload is CBOR-encoded hearth::cluster::ForwardedAuditOutcome.
+ *
+ * @generated from message hearth.cluster.v1.ForwardAuditedWriteResponse
+ */
+export type ForwardAuditedWriteResponse = Message<"hearth.cluster.v1.ForwardAuditedWriteResponse"> & {
+  /**
+   * @generated from field: bytes payload = 1;
+   */
+  payload: Uint8Array;
+};
+
+/**
+ * Describes the message hearth.cluster.v1.ForwardAuditedWriteResponse.
+ * Use `create(ForwardAuditedWriteResponseSchema)` to create a new message.
+ */
+export const ForwardAuditedWriteResponseSchema: GenMessage<ForwardAuditedWriteResponse> = /*@__PURE__*/
+  messageDesc(file_hearth_cluster_v1_raft, 11);
+
+/**
  * ForwardMembershipChange RPC request.
  * Payload is CBOR-encoded hearth::cluster::members::MembersCall.
  *
@@ -308,7 +356,7 @@ export type ForwardMembershipChangeRequest = Message<"hearth.cluster.v1.ForwardM
  * Use `create(ForwardMembershipChangeRequestSchema)` to create a new message.
  */
 export const ForwardMembershipChangeRequestSchema: GenMessage<ForwardMembershipChangeRequest> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 10);
+  messageDesc(file_hearth_cluster_v1_raft, 12);
 
 /**
  * ForwardMembershipChange RPC response.
@@ -328,7 +376,7 @@ export type ForwardMembershipChangeResponse = Message<"hearth.cluster.v1.Forward
  * Use `create(ForwardMembershipChangeResponseSchema)` to create a new message.
  */
 export const ForwardMembershipChangeResponseSchema: GenMessage<ForwardMembershipChangeResponse> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 11);
+  messageDesc(file_hearth_cluster_v1_raft, 13);
 
 /**
  * GetNodeInfo RPC request. Empty: the node it asks is named by the target
@@ -344,7 +392,7 @@ export type GetNodeInfoRequest = Message<"hearth.cluster.v1.GetNodeInfoRequest">
  * Use `create(GetNodeInfoRequestSchema)` to create a new message.
  */
 export const GetNodeInfoRequestSchema: GenMessage<GetNodeInfoRequest> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 12);
+  messageDesc(file_hearth_cluster_v1_raft, 14);
 
 /**
  * GetNodeInfo RPC response: what the node says about itself.
@@ -391,6 +439,15 @@ export type GetNodeInfoResponse = Message<"hearth.cluster.v1.GetNodeInfoResponse
    * @generated from field: optional bytes store_digest = 5;
    */
   storeDigest?: Uint8Array | undefined;
+
+  /**
+   * Whether the node holds a Raft log or vote. A cluster that a release before
+   * 4.16.0 formed has no cluster ID; its members are known by this. Unset in
+   * the answer of an older build.
+   *
+   * @generated from field: optional bool holds_raft_log = 6;
+   */
+  holdsRaftLog?: boolean | undefined;
 };
 
 /**
@@ -398,7 +455,7 @@ export type GetNodeInfoResponse = Message<"hearth.cluster.v1.GetNodeInfoResponse
  * Use `create(GetNodeInfoResponseSchema)` to create a new message.
  */
 export const GetNodeInfoResponseSchema: GenMessage<GetNodeInfoResponse> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 13);
+  messageDesc(file_hearth_cluster_v1_raft, 15);
 
 /**
  * The outcome of a node's attempt to unwrap the system realm's global
@@ -503,6 +560,20 @@ export const RaftService: GenService<{
     methodKind: "unary";
     input: typeof ForwardWriteRequestSchema;
     output: typeof ForwardWriteResponseSchema;
+  },
+  /**
+   * A follower sends the leader one write together with the audit event that
+   * records it. The leader puts the event at the end of the realm's audit
+   * chain and proposes the event and the write as one entry, so that events of
+   * every node form one chain. Answers and waits like ForwardWrite.
+   * Node-to-node only: it has no google.api.http binding and no REST route.
+   *
+   * @generated from rpc hearth.cluster.v1.RaftService.ForwardAuditedWrite
+   */
+  forwardAuditedWrite: {
+    methodKind: "unary";
+    input: typeof ForwardAuditedWriteRequestSchema;
+    output: typeof ForwardAuditedWriteResponseSchema;
   },
   /**
    * The leader asks a learner about itself before it promotes the learner to
