@@ -29,7 +29,6 @@ pub const RESERVED_CLAIM_KEYS: &[&str] = &[
     "required_actions",
     "amr",
     "cnf",
-    "sv",
     "act",
     "azp",
     "client_id",

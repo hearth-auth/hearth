@@ -621,16 +621,6 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     }
     /**
      * @param string $realmId
-     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
-     *
-     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
-     */
-    public function adminSvBumpAll(string $realmId, string $fetch = self::FETCH_OBJECT)
-    {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminSvBumpAll($realmId), $fetch);
-    }
-    /**
-     * @param string $realmId
      * @param string $userId
      * @param null|\stdClass $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
@@ -719,16 +709,6 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     public function adminListRoleMembers(string $id, array $queryParameters = [], string $fetch = self::FETCH_OBJECT)
     {
         return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminListRoleMembers($id, $queryParameters), $fetch);
-    }
-    /**
-     * @param string $sessionId
-     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
-     *
-     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
-     */
-    public function adminSvBumpSession(string $sessionId, string $fetch = self::FETCH_OBJECT)
-    {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminSvBumpSession($sessionId), $fetch);
     }
     /**
      * @param array{

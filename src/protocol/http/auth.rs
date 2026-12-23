@@ -563,10 +563,6 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::CredentialNotFound => (StatusCode::NOT_FOUND, "credential not found"),
         IdentityError::InvalidCredential { .. } => (StatusCode::UNAUTHORIZED, "invalid credential"),
         IdentityError::SessionNotFound => (StatusCode::NOT_FOUND, "session not found"),
-        IdentityError::SessionVersionDisabled => (
-            StatusCode::NOT_FOUND,
-            "session versioning disabled for realm",
-        ),
         IdentityError::InvalidToken => (StatusCode::UNAUTHORIZED, "invalid token"),
         IdentityError::TokenExpired => (StatusCode::UNAUTHORIZED, "token expired"),
         IdentityError::InvalidClient => (StatusCode::UNAUTHORIZED, "invalid_client"),

@@ -400,7 +400,6 @@ impl EmbeddedIdentityEngine {
                 jkt: jkt.to_string(),
             }),
             custom: refreshed.custom.clone(),
-            sv: claims.sv,
         };
         let new_refresh_claims = TokenClaims {
             sub: user_id.to_string(),
@@ -429,7 +428,6 @@ impl EmbeddedIdentityEngine {
                 .as_ref()
                 .map(|jkt| crate::identity::tokens::CnfClaim { jkt: jkt.clone() }),
             custom: refreshed.custom,
-            sv: None,
         };
         (new_access_claims, new_refresh_claims)
     }

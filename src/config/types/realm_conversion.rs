@@ -128,7 +128,6 @@ impl RealmYamlConfig {
             breach_check: crate::identity::BreachCheckConfig::default(),
             email_otp_expiry_seconds: None,
             email_otp_max_attempts: None,
-            session_version: crate::identity::SessionVersionConfig::default(),
             max_concurrent_sessions: settings.max_concurrent_sessions,
             session_over_limit_policy,
             idle_timeout_secs: settings.idle_timeout_secs,
