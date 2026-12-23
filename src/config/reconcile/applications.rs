@@ -10,6 +10,7 @@ use crate::identity::{
     AccessTokenAuthorization, ClientTrustLevel, DeclaredClient, IdentityEngine,
     ImportClientRequest, OAuthClient,
 };
+use crate::storage::existing_or_created;
 
 use super::{deterministic_client_id, AppReconcileAction, AppReconcileEntry, ReconcileReport};
 
@@ -133,10 +134,6 @@ impl<'a> DesiredApp<'a> {
         }
     }
 
-    pub(super) fn client_id(&self) -> &ClientId {
-        &self.client_id
-    }
-
     pub(super) fn declared_client(self) -> DeclaredClient {
         let app_cfg = self.app_cfg;
         let settings = UpdateClientRequest {
@@ -178,16 +175,20 @@ pub(super) fn apply_application(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
     realm_name: &str,
-    desired: DesiredApp<'_>,
+    (app_key, app_cfg): (&str, &ApplicationYamlConfig),
     report: &mut ReconcileReport,
 ) -> Result<(), IdentityError> {
-    match engine.get_client(realm_id, desired.client_id())? {
-        Some(existing) => {
-            engine.mark_client_declared(realm_id, desired.client_id())?;
-            update_existing_application(engine, realm_id, realm_name, desired, &existing, report)
-        }
-        None => create_application(engine, realm_id, realm_name, desired, report),
+    let desired = || DesiredApp::new(realm_name, app_key, app_cfg);
+    let client_id = deterministic_client_id(realm_name, app_key);
+    let (client, created) = existing_or_created(
+        || engine.get_client(realm_id, &client_id),
+        || create_application(engine, realm_id, realm_name, desired(), report),
+    )?;
+    if created {
+        return Ok(());
     }
+    engine.mark_client_declared(realm_id, &client_id)?;
+    update_existing_application(engine, realm_id, realm_name, desired(), &client, report)
 }
 
 fn update_existing_application(
@@ -280,9 +281,9 @@ fn create_application(
     realm_name: &str,
     desired: DesiredApp<'_>,
     report: &mut ReconcileReport,
-) -> Result<(), IdentityError> {
+) -> Result<OAuthClient, IdentityError> {
     let app_key = desired.app_key;
-    engine.import_client(realm_id, &desired.import_request())?;
+    let client = engine.import_client(realm_id, &desired.import_request())?;
     info!(
         realm = realm_name,
         app = app_key,
@@ -293,7 +294,7 @@ fn create_application(
         app_key: app_key.to_string(),
         action: AppReconcileAction::Created,
     });
-    Ok(())
+    Ok(client)
 }
 
 pub(super) fn archive_removed_applications(

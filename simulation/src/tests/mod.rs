@@ -8,6 +8,7 @@ mod failed_sst_write;
 mod migration_crash;
 mod power_loss;
 mod put_if_absent_durability;
+mod raft_conditional_replay;
 mod rbac_concurrent_assignments;
 mod realm_concurrent_io;
 mod realm_crash;

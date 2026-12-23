@@ -24,6 +24,14 @@ pub(crate) fn encode_role(role_id: &RoleId) -> Vec<u8> {
     format!("{ROLE_PREFIX}{}", role_id.as_uuid()).into_bytes()
 }
 
+pub(crate) fn role_scan_prefix() -> &'static [u8] {
+    ROLE_PREFIX.as_bytes()
+}
+
+pub(crate) fn is_role_name(key: &[u8]) -> bool {
+    key.starts_with(ROLE_NAME_PREFIX.as_bytes())
+}
+
 pub(crate) fn encode_role_name(realm_id: &RealmId, name: &str) -> Vec<u8> {
     format!("{ROLE_NAME_PREFIX}{}:{name}", realm_id.as_uuid()).into_bytes()
 }

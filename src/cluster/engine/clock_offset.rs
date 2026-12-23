@@ -40,6 +40,9 @@ pub(super) fn min_in_flight_age(
                 | RaftCommand::PutIfAbsent {
                     leader_timestamp, ..
                 }
+                | RaftCommand::WriteBatchIf {
+                    leader_timestamp, ..
+                }
                 | RaftCommand::IncrementU64 {
                     leader_timestamp, ..
                 }

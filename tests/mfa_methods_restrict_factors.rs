@@ -72,6 +72,7 @@ async fn dropping_a_method_stops_it_being_presented() {
         .update_realm(
             realm.id(),
             &hearth::identity::UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 config: Some(RealmConfig {
                     mfa_methods: Some(vec!["webauthn".to_string()]),
