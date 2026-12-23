@@ -9,21 +9,44 @@
   <a href="/ui/account" class="text-sm text-ht-content-muted hover:text-ht-content-secondary">Back to account</a>
 </div>
 
+{% match error %}
+{% when Some with (msg) %}
+<div class="mb-4 rounded-lg bg-danger/[0.12] px-4 py-3 text-sm font-medium text-danger-fg" role="alert">{{ msg }}</div>
+{% when None %}
+{% endmatch %}
+
 <div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
   {% if linked.is_empty() %}
   <p class="py-8 text-center text-sm text-ht-content-muted">You haven't linked any external accounts yet.</p>
   {% else %}
   <ul class="divide-y divide-divider-faint">
     {% for row in linked %}
-    <li class="flex items-center justify-between py-4" data-idp-id="{{ row.idp_id }}">
+    <li class="space-y-4 py-4" data-idp-id="{{ row.idp_id }}">
       <div>
         <h3 class="text-sm font-semibold text-ht-content-primary">{{ row.display_name }}</h3>
         <p class="mt-1 font-mono text-[11px] text-ht-content-muted">Subject: {{ row.external_sub }}</p>
       </div>
-      <form method="post" action="/ui/account/linked-accounts/{{ row.idp_id }}/unlink" data-testid="unlink-form">
+      {% match step_up.sign_in_url %}
+      {% when Some with (url) %}
+      <p class="text-sm text-ht-content-muted">
+        You signed in more than five minutes ago.
+        <a href="{{ url }}" class="font-medium text-ht-content-brand hover:text-ht-brand-deep">Sign in again</a>
+        to unlink this account.
+      </p>
+      {% when None %}
+      <form method="post" action="/ui/account/linked-accounts/{{ row.idp_id }}/unlink" data-testid="unlink-form" class="space-y-4">
         {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
+        {% if step_up.password %}
+        <div>
+          <label for="{{ row.idp_id }}_password" class="block text-sm font-medium text-ht-content-secondary">Current password</label>
+          <input type="password" id="{{ row.idp_id }}_password" name="password" required autocomplete="current-password" class="mt-1 input">
+        </div>
+        {% endif %}
+        {% let proof_id = row.idp_id.as_str() %}
+        {% include "ui/account/_second_factor_fields.html" %}
         <button type="submit" class="text-xs font-medium text-danger-fg hover:text-red-300">Unlink</button>
       </form>
+      {% endmatch %}
     </li>
     {% endfor %}
   </ul>

@@ -231,14 +231,10 @@ impl AbuseGuards {
         username: &str,
         realm_cidr: Option<&CidrPolicy>,
     ) -> PreAuthVerdict {
-        if let Some(policy) = realm_cidr.filter(|p| !p.is_empty()) {
-            if let Some(ip) = ip {
-                if compile_filter(policy).check(ip) == CidrOutcome::Deny {
-                    return PreAuthVerdict::Deny {
-                        reason: "a9_cidr_policy",
-                    };
-                }
-            }
+        if realm_cidr.is_some_and(|policy| cidr_policy_denies(policy, ip)) {
+            return PreAuthVerdict::Deny {
+                reason: "a9_cidr_policy",
+            };
         }
 
         let Some(ip) = ip else {
@@ -325,8 +321,8 @@ fn audit_limiter() -> Mutex<ExpiringMap<u64, Instant>> {
 }
 
 #[must_use]
-pub fn cidr_policy_denies(policy: &CidrPolicy, ip: IpAddr) -> bool {
-    !policy.is_empty() && compile_filter(policy).check(ip) == CidrOutcome::Deny
+pub fn cidr_policy_denies(policy: &CidrPolicy, ip: Option<IpAddr>) -> bool {
+    !policy.is_empty() && ip.is_none_or(|ip| compile_filter(policy).check(ip) == CidrOutcome::Deny)
 }
 
 fn compile_filter(policy: &CidrPolicy) -> CidrFilter {
@@ -409,8 +405,8 @@ mod tests {
             guards.pre_auth_login(Some(ip(10, 1, 2, 4)), "a@example.com", Some(&policy)),
             PreAuthVerdict::Allow
         );
-        assert!(cidr_policy_denies(&policy, ip(10, 1, 2, 3)));
-        assert!(!cidr_policy_denies(&policy, ip(10, 1, 2, 4)));
+        assert!(cidr_policy_denies(&policy, Some(ip(10, 1, 2, 3))));
+        assert!(!cidr_policy_denies(&policy, Some(ip(10, 1, 2, 4))));
     }
 
     struct FakeCaptcha;

@@ -1,7 +1,8 @@
-use crate::core::{RealmId, UserId};
+use crate::core::{RealmId, SessionId, UserId};
 use crate::identity::{
     email, AuthenticationOptions, ClientExtensionResults, CompleteAuthenticationParams,
-    IdentityError, RegistrationOptions, TotpEnrollment, WebAuthnAuthResult, WebAuthnCredentialInfo,
+    IdentityError, RegistrationOptions, SecondFactors, TotpEnrollment, WebAuthnAuthResult,
+    WebAuthnCredentialInfo,
 };
 
 pub trait MfaEngine: Send + Sync {
@@ -11,6 +12,15 @@ pub trait MfaEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+    ) -> Result<TotpEnrollment, IdentityError> {
+        self.enroll_totp_in_session(realm_id, user_id, None)
+    }
+
+    fn enroll_totp_in_session(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        session: Option<&SessionId>,
     ) -> Result<TotpEnrollment, IdentityError>;
 
     #[cfg(feature = "dev-endpoints")]
@@ -45,11 +55,18 @@ pub trait MfaEngine: Send + Sync {
 
     fn mfa_enabled(&self, realm_id: &RealmId, user_id: &UserId) -> Result<bool, IdentityError>;
 
-    fn has_second_factor(
+    fn second_factors(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-    ) -> Result<bool, IdentityError>;
+    ) -> Result<SecondFactors, IdentityError>;
+
+    fn verify_withdrawn_totp(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        code: &str,
+    ) -> Result<(), IdentityError>;
 
     fn check_second_factor_budget(
         &self,
@@ -60,12 +77,6 @@ pub trait MfaEngine: Send + Sync {
     fn record_second_factor_failure(&self, realm_id: &RealmId, user_id: &UserId);
 
     fn clear_second_factor_failures(&self, realm_id: &RealmId, user_id: &UserId);
-
-    fn has_passkey_factor(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<bool, IdentityError>;
 
     fn burn_mfa_nonce(
         &self,
@@ -93,12 +104,14 @@ pub trait MfaEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        session: Option<&SessionId>,
     ) -> Result<Option<Vec<String>>, IdentityError>;
 
     fn load_pending_totp_secret(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        session: Option<&SessionId>,
     ) -> Result<Option<String>, IdentityError>;
 
     fn start_webauthn_registration(
@@ -150,6 +163,12 @@ pub trait MfaEngine: Send + Sync {
         params: CompleteAuthenticationParams<'_>,
     ) -> Result<WebAuthnAuthResult, IdentityError>;
 
+    fn sign_in_with_passkey(
+        &self,
+        realm_id: &RealmId,
+        params: CompleteAuthenticationParams<'_>,
+    ) -> Result<WebAuthnAuthResult, IdentityError>;
+
     fn list_webauthn_credentials(
         &self,
         realm_id: &RealmId,
@@ -157,6 +176,13 @@ pub trait MfaEngine: Send + Sync {
     ) -> Result<Vec<WebAuthnCredentialInfo>, IdentityError>;
 
     fn revoke_webauthn_credential(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        credential_id: &[u8],
+    ) -> Result<(), IdentityError>;
+
+    fn remove_own_passkey(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,

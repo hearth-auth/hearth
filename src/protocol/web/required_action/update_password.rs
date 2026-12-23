@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use axum::http::HeaderMap;
 use axum::response::Response;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
@@ -15,7 +14,6 @@ use super::{render_update_password_form, UpdatePasswordForm};
 
 pub(super) async fn change_required_password(
     state: &Arc<WebState>,
-    headers: &HeaderMap,
     realm: &RealmId,
     user_id: &UserId,
     token: &str,
@@ -45,11 +43,8 @@ pub(super) async fn change_required_password(
         Err(crate::identity::KdfGateError::Overloaded { retry_after }) => {
             return Err(super::super::handlers::kdf_shed_html_response(
                 state,
-                headers,
                 retry_after,
-                None,
-                None,
-                None,
+                Some("/required-action/UPDATE_PASSWORD".to_string()),
             ));
         }
         Err(crate::identity::KdfGateError::Join(e)) => {

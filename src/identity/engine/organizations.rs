@@ -8,6 +8,7 @@ use crate::identity::types::{
     UpdateOrganizationRequest,
 };
 use crate::identity::{keys, validation};
+use crate::rbac::RbacError;
 use crate::storage::Precondition;
 
 use super::{audit_metadata, EmbeddedIdentityEngine, StoredSlugReservation};
@@ -257,7 +258,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                 realm_id,
                 Some(&ctx),
                 AuditAction::MfaRequirementChanged,
-                "organization",
+                "org",
                 &org_id.as_uuid().to_string(),
             )?;
         }
@@ -355,6 +356,40 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         role: OrganizationRole,
     ) -> Result<OrganizationMembership, IdentityError> {
         self.insert_membership(realm_id, org_id, user_id, role)
+    }
+
+    fn grant_organization_role(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+        role_name: &str,
+    ) -> Result<bool, IdentityError> {
+        let membership = keys::encode_membership_by_org(org_id, user_id);
+        loop {
+            let member = self
+                .storage
+                .get(realm_id, &membership)
+                .map_err(Self::storage_err)?
+                .ok_or(IdentityError::NotAMember)?;
+            let still_member = [Precondition::unchanged(membership.clone(), member)];
+            match self.rbac.add_additional_role_while(
+                realm_id,
+                org_id,
+                user_id,
+                role_name,
+                &still_member,
+            ) {
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                Err(RbacError::RoleNotFound) => return Ok(false),
+                Err(e) => {
+                    return Err(IdentityError::Internal {
+                        reason: format!("extra organization role: {e}"),
+                    })
+                }
+            }
+        }
     }
 
     fn remove_member(

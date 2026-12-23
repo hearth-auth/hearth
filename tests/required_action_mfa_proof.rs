@@ -354,6 +354,49 @@ async fn a_uv_less_passkey_cannot_detour_a_login_through_a_required_action() {
     );
     assert!(!browser.has_cookie("hearth_ra_session"));
     assert!(!browser.has_cookie("hearth_ui_session"));
+
+    for user_verified in [false, true] {
+        browser.get(PASSKEY_CHALLENGE).await;
+        let csrf = browser.cookie("hearth_ui_csrf").expect("csrf cookie");
+        let headers = [("x-csrf-token", csrf.as_str())];
+        let begin = browser
+            .post_json(
+                &format!("{PASSKEY_CHALLENGE}/begin"),
+                &serde_json::json!({}),
+                &headers,
+            )
+            .await;
+        let options: serde_json::Value =
+            serde_json::from_str(&body_text(begin).await).expect("options JSON");
+        assert_eq!(options["userVerification"], "required");
+        let challenge = URL_SAFE_NO_PAD
+            .decode(options["challenge"].as_str().expect("challenge"))
+            .expect("b64 challenge");
+        let (cdj, auth_data, sig, _) = if user_verified {
+            authenticator.build_verified_authentication_response(&challenge, ORIGIN, 3, None)
+        } else {
+            authenticator.build_authentication_response(&challenge, ORIGIN, 2, None)
+        };
+        let resp = browser
+            .post_json(
+                &format!("{PASSKEY_CHALLENGE}/complete"),
+                &serde_json::json!({
+                    "credential_id": URL_SAFE_NO_PAD.encode(&authenticator.credential_id),
+                    "client_data_json": URL_SAFE_NO_PAD.encode(&cdj),
+                    "authenticator_data": URL_SAFE_NO_PAD.encode(&auth_data),
+                    "signature": URL_SAFE_NO_PAD.encode(&sig),
+                }),
+                &headers,
+            )
+            .await;
+        let want = if user_verified {
+            StatusCode::OK
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        assert_eq!(resp.status(), want, "user verified: {user_verified}");
+        assert_eq!(browser.has_cookie("hearth_ra_session"), user_verified);
+    }
 }
 
 #[tokio::test]
@@ -495,12 +538,14 @@ async fn a_refused_network_cannot_detour_a_login_through_a_required_action() {
             rig.realm_name
         ))
         .await;
-    assert_eq!(begin.status(), StatusCode::OK, "passkey begin");
-    let options: serde_json::Value =
-        serde_json::from_str(&body_text(begin).await).expect("options JSON");
-    let challenge = URL_SAFE_NO_PAD
-        .decode(options["challenge"].as_str().expect("challenge"))
-        .expect("b64 challenge");
+    assert_eq!(begin.status(), StatusCode::FORBIDDEN, "passkey begin");
+    let options = hearth::identity::AuthenticationOptions {
+        rp_id: RP_ID.to_string(),
+    };
+    let challenge = rig
+        .identity
+        .start_webauthn_authentication(&rig.realm_id, None, &options)
+        .expect("challenge");
     let user_handle = user.as_uuid().to_string();
     let (cdj, auth_data, sig, handle) = authenticator.build_verified_authentication_response(
         &challenge,
@@ -521,12 +566,7 @@ async fn a_refused_network_cannot_detour_a_login_through_a_required_action() {
             &[],
         )
         .await;
-    let status = resp.status();
-    let body = body_text(resp).await;
-    assert!(
-        !body.contains("/required-action/"),
-        "a login from a refused network must not start a required-action flow: {status} {body}"
-    );
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN, "passkey complete");
     assert!(!browser.has_cookie("hearth_ra_session"));
     assert!(!browser.has_cookie("hearth_ui_session"));
 }

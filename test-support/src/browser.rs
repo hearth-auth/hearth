@@ -26,6 +26,7 @@ impl Browser {
     }
 
     pub fn set_header(&mut self, name: &str, value: &str) {
+        self.headers.retain(|(known, _)| known != name);
         self.headers.push((name.to_string(), value.to_string()));
     }
 

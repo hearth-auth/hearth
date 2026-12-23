@@ -734,7 +734,9 @@ async fn a_device_sign_in_gives_the_same_id_token_claims_as_a_browser_one() {
         .approve_device_from_session(
             &rig.realm,
             device["user_code"].as_str().expect("user code"),
-            approving.id(),
+            &rig.user,
+            hearth::identity::SignedIn::from(&approving),
+            None,
         )
         .expect("approve");
     let (status, body) = rig

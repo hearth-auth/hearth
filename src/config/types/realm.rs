@@ -728,6 +728,8 @@ pub struct FederationProviderYaml {
     pub claim_mappings: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default)]
     pub leeway_seconds: Option<u32>,
+    #[serde(default)]
+    pub allow_new_users: bool,
 
     #[serde(default)]
     pub apple_team_id: Option<String>,
@@ -771,6 +773,7 @@ impl FederationProviderYaml {
             scopes: None,
             claim_mappings: None,
             leeway_seconds: None,
+            allow_new_users: false,
             apple_team_id: None,
             apple_key_id: None,
             apple_private_key_pem: None,
