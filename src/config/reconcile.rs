@@ -106,7 +106,13 @@ pub fn write_migration_history(storage: &dyn StorageEngine, record: &MigrationHi
         return;
     };
     let sys = crate::identity::keys::system_realm_id();
-    let key = config_migration_history_key(&record.source_slug);
+    let kind = if record.move_semantics {
+        "move"
+    } else {
+        "copy"
+    };
+    let (source, destination) = (&record.source_slug, &record.destination_slug);
+    let key = config_migration_history_key(&format!("{source}:{destination}:{kind}"));
     let _ = storage.put(&sys, &key, &json);
 }
 

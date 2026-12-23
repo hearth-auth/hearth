@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{Clock, RealmId, SystemClock};
-use hearth::identity::migration::KeycloakImporter;
+use hearth::identity::migration::{KeycloakImporter, KeycloakRealmExport, MigrationError};
 use hearth::identity::{
     realm_requires_mfa, CleartextPassword, ClientTrustLevel, CredentialConfig,
     EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, IdentityError, MigrationReport,
@@ -188,7 +188,7 @@ async fn skipped_credential_user_is_still_imported_without_credential() {
 }
 
 #[tokio::test]
-async fn re_running_import_is_safe_and_reports_duplicates() {
+async fn a_finished_import_is_not_replaced_by_a_second_one() {
     let (identity, authz, _temp) = build_engines();
     let importer = KeycloakImporter::new(Arc::clone(&identity), Arc::clone(&authz));
     let export = KeycloakImporter::parse(REALM_FIXTURE.as_bytes()).expect("parse fixture");
@@ -198,8 +198,13 @@ async fn re_running_import_is_safe_and_reports_duplicates() {
     let realm_id = first.realm_id.clone().expect("realm_id");
 
     let second = importer.import_realm(&export, Some(realm_id.clone()));
-
-    let _ = second;
+    assert!(
+        matches!(
+            second,
+            Err(MigrationError::Identity(IdentityError::DuplicateRealmName))
+        ),
+        "{second:?}"
+    );
 
     let alice = identity
         .get_user_by_email(&realm_id, "alice@acme.test")
@@ -587,4 +592,198 @@ async fn an_imported_client_is_third_party_and_keeps_its_consent_setting() {
             report.warnings
         );
     }
+}
+
+fn export_with(change: impl FnOnce(&mut serde_json::Value)) -> KeycloakRealmExport {
+    let mut fixture: serde_json::Value = serde_json::from_str(REALM_FIXTURE).expect("json");
+    change(&mut fixture);
+    KeycloakImporter::parse(fixture.to_string().as_bytes()).expect("parse")
+}
+
+#[tokio::test]
+async fn a_role_name_that_hearth_does_not_allow_is_changed_and_reported() {
+    let (identity, authz, _temp) = build_engines();
+    let export = export_with(|fixture| {
+        fixture["roles"]["realm"][0]["name"] = "Billing Admin".into();
+        fixture["users"][0]["realmRoles"] = serde_json::json!(["Billing Admin", "app:viewer"]);
+    });
+
+    let report = KeycloakImporter::new(Arc::clone(&identity), Arc::clone(&authz))
+        .import_realm(&export, None)
+        .expect("import");
+
+    let realm = report.realm_id.expect("realm");
+    let alice = identity
+        .get_user_by_email(&realm, "alice@acme.test")
+        .expect("read")
+        .expect("alice");
+    let mut held: Vec<String> = authz
+        .list_user_assignments(&realm, alice.id())
+        .expect("assignments")
+        .iter()
+        .map(|a| {
+            let role = authz.get_role(&realm, &a.role_id).expect("read");
+            role.expect("role").name
+        })
+        .collect();
+    held.sort();
+    assert_eq!(held, ["Billing-Admin", "app-viewer"]);
+    for (source, name) in [
+        ("'Billing Admin'", "'Billing-Admin'"),
+        ("'app:viewer'", "'app-viewer'"),
+    ] {
+        let named = |w: &&String| w.contains(source) && w.contains(name);
+        assert_eq!(report.warnings.iter().filter(named).count(), 1, "{source}");
+    }
+}
+
+#[tokio::test]
+async fn role_names_that_would_be_mixed_up_stop_the_import_before_the_first_write() {
+    for (names, problem) in [
+        (
+            ["realm.admin", "member"],
+            "'realm.admin' is the name of a built-in role",
+        ),
+        (
+            ["app viewer", "app:viewer"],
+            "would both be the role 'app-viewer'",
+        ),
+    ] {
+        let (identity, authz, _temp) = build_engines();
+        let export = export_with(|fixture| {
+            fixture["users"][0]["realmRoles"] = serde_json::json!(names);
+        });
+
+        let error = KeycloakImporter::new(Arc::clone(&identity), authz)
+            .import_realm(&export, None)
+            .expect_err("the roles are not clear");
+
+        assert!(matches!(error, MigrationError::Roles { .. }), "{error}");
+        assert!(error.to_string().contains(problem), "{error}");
+        let realms = identity
+            .list_realms(&hearth::core::PageRequest::new(0, 10))
+            .expect("list");
+        assert_eq!(realms.total, 0, "{problem}");
+    }
+}
+
+#[tokio::test]
+async fn the_report_names_every_new_client_id_and_what_an_application_loses() {
+    let (identity, authz, _temp) = build_engines();
+    let export = export_with(|fixture| {
+        let web = &mut fixture["clients"][0];
+        web["webOrigins"] = serde_json::json!(["https://app.acme.test"]);
+        web["directAccessGrantsEnabled"] = true.into();
+        web["attributes"] = serde_json::json!({"post.logout.redirect.uris": "+"});
+        let clients = fixture["clients"].as_array_mut().expect("clients");
+        for (id, extra) in [
+            (
+                "nightly-job",
+                serde_json::json!({
+                    "secret": "job-secret", "publicClient": false,
+                    "standardFlowEnabled": false, "serviceAccountsEnabled": true
+                }),
+            ),
+            (
+                "old-saml",
+                serde_json::json!({
+                    "protocol": "saml", "publicClient": true,
+                    "redirectUris": ["https://saml.acme.test/acs"]
+                }),
+            ),
+            (
+                "account",
+                serde_json::json!({"publicClient": true, "redirectUris": ["/realms/acme/account/*"]}),
+            ),
+        ] {
+            let mut client = serde_json::json!({"clientId": id, "enabled": true});
+            let fields = extra.as_object().expect("object").clone();
+            client.as_object_mut().expect("object").extend(fields);
+            clients.push(client);
+        }
+    });
+
+    let report = KeycloakImporter::new(Arc::clone(&identity), authz)
+        .import_realm(&export, None)
+        .expect("import");
+
+    let realm = report.realm_id.clone().expect("realm");
+    let ids: Vec<&str> = report
+        .applications
+        .iter()
+        .map(|app| app.source_client_id.as_str())
+        .collect();
+    assert_eq!(ids, ["acme-web", "nightly-job"]);
+    let grants: Vec<Vec<String>> = report
+        .applications
+        .iter()
+        .map(|app| {
+            let client = identity.get_client(&realm, &app.client_id).expect("read");
+            client.expect("client").grant_types().to_vec()
+        })
+        .collect();
+    assert_eq!(
+        grants,
+        [
+            vec!["authorization_code", "refresh_token"],
+            vec!["client_credentials"]
+        ]
+    );
+    let line = |what: &str| {
+        let found = report.warnings.iter().find(|w| w.contains(what));
+        found.unwrap_or_else(|| panic!("no line with {what}: {report:?}"))
+    };
+    let web = line("application 'Acme Web App': not imported");
+    for lost in ["password grant", "web origins (CORS)", "logout addresses"] {
+        assert!(web.contains(lost), "{web}");
+    }
+    assert!(line("PKCE").contains("require_pkce"));
+    assert!(line("'old-saml'").contains("SAML"));
+    assert_eq!(report.failures, 1, "{report:?}");
+}
+
+#[tokio::test]
+async fn the_report_names_each_kind_of_record_that_is_not_imported() {
+    let (identity, authz, _temp) = build_engines();
+    let export = export_with(|fixture| {
+        fixture["groups"] = serde_json::json!([{"name": "a"}, {"name": "b"}]);
+        fixture["identityProviders"] = serde_json::json!([{"alias": "google"}]);
+        fixture["roles"]["client"] = serde_json::json!({"acme-web": [{"name": "x"}], "other": []});
+        fixture["roles"]["realm"][0]["composites"] = serde_json::json!({"realm": ["member"]});
+        fixture["components"] = serde_json::json!({
+            "org.keycloak.storage.UserStorageProvider": [{"name": "ldap"}],
+            "org.keycloak.keys.KeyProvider": [{"name": "rsa"}]
+        });
+        let alice = &mut fixture["users"][0];
+        alice["groups"] = serde_json::json!(["/a"]);
+        alice["clientRoles"] = serde_json::json!({"acme-web": ["x"]});
+        alice["attributes"] = serde_json::json!({"team": ["red"]});
+        alice["federatedIdentities"] = serde_json::json!([{"identityProvider": "google"}]);
+    });
+
+    let report = KeycloakImporter::new(identity, authz)
+        .import_realm(&export, None)
+        .expect("import");
+
+    let mut left_out: Vec<&str> = report
+        .warnings
+        .iter()
+        .filter_map(|w| w.strip_prefix("not imported: "))
+        .collect();
+    left_out.sort_unstable();
+    assert_eq!(
+        left_out,
+        [
+            "client roles (1 in the export)",
+            "client roles of users (1 in the export)",
+            "group memberships of users (1 in the export)",
+            "groups (2 in the export)",
+            "identity providers (1 in the export)",
+            "links of users to identity providers (1 in the export)",
+            "realm roles that contain other roles (1 in the export)",
+            "user directories (1 in the export)",
+            "users with attributes (1 in the export)",
+        ]
+    );
+    assert_eq!(report.failures, 0, "{report:?}");
 }

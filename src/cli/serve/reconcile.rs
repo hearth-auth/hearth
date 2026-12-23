@@ -301,6 +301,7 @@ fn run_realm_migrations(config: &Config, node: &NodeStorage, engines: &Engines<'
                 src_slug,
                 &opts,
             ) {
+                Ok(report) if report.already_completed => {}
                 Ok(report) => {
                     info!(
                         src_slug,
