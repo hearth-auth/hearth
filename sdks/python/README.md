@@ -10,6 +10,8 @@ Python client for the [Hearth](https://github.com/hearth-auth/hearth) identity A
 pip install hearth-sdk
 ```
 
+Needs Python 3.11 or later.
+
 ## Quick start
 
 ```python

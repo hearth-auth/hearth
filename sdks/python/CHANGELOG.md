@@ -5,6 +5,8 @@ All notable changes to `hearth-python` are documented here.
 ## [Unreleased]
 
 ### Changed
+- **Breaking: the package needs Python 3.11 or later.** It never worked on 3.10: `import hearth`
+  failed there. pip on 3.10 now refuses the package.
 - **Breaking: `HearthDjangoMiddleware` checks every Bearer token**, also without
   `HEARTH_PERMISSION`. A bad token gets `401` and the view does not run; before,
   `request.hearth_token` held it unchecked. In decision mode without `HEARTH_PERMISSION`,

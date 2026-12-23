@@ -14,7 +14,9 @@ yarn add @hearth-auth/sdk
 pnpm add @hearth-auth/sdk
 ```
 
-**Peer dependencies:** both optional. React (`>=17 <20`) is needed only if you import `@hearth-auth/sdk/react`. Next.js (`>=14`) is needed only if you import `@hearth-auth/sdk/nextjs` or `@hearth-auth/sdk/nextjs/edge`.
+**Node.js:** 20 or later on the server.
+
+**Peer dependencies:** both optional. React (`>=17 <20`) is needed only if you import `@hearth-auth/sdk/react`. Next.js (`14.2.25` or later in the 14 line, or `15.2.3` and later) is needed only if you import `@hearth-auth/sdk/nextjs` or `@hearth-auth/sdk/nextjs/edge`.
 
 | Import path | What it gives you |
 |---|---|

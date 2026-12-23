@@ -33,7 +33,7 @@ A PHP application can use an OpenID Connect library, see
 | **Node.js server** | `HearthClient` (`beginLogin`, `completeLogin`, `verifyToken`), Express `hearthMiddleware`, Fastify `hearthFastifyHook` |
 | **Next.js** | `@hearth-auth/sdk/nextjs` (`withHearthAuth`, `getHearthClaims`) and `@hearth-auth/sdk/nextjs/edge` (`hearthEdgeMiddleware`) |
 
-It needs Node.js 18 or later on the server. The former `@hearth-auth/node` package is
+It needs Node.js 20 or later on the server. The former `@hearth-auth/node` package is
 retired: its features are in `@hearth-auth/sdk`. See the
 [TypeScript guide](./typescript.md#server-side-nodejs) and the
 [Next.js guide](./typescript-nextjs.md).

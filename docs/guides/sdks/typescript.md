@@ -16,8 +16,8 @@ npm install @hearth-auth/sdk
 ```
 
 **Peer dependencies:** both optional. React 17–19 is needed only for
-`@hearth-auth/sdk/react`. Next.js 14 or later is needed only for
-`@hearth-auth/sdk/nextjs` and `@hearth-auth/sdk/nextjs/edge`. The `HearthClient`
+`@hearth-auth/sdk/react`. Next.js (14.2.25 or later in the 14 line, or 15.2.3 and
+later) is needed only for `@hearth-auth/sdk/nextjs` and `@hearth-auth/sdk/nextjs/edge`. The `HearthClient`
 and `createHearth` factory work in any TypeScript environment.
 
 One package covers the browser and the server:
@@ -399,7 +399,7 @@ HTTP 429 is surfaced as `OAuthFlowError`.
 
 On a Node.js server, `HearthClient` handles the OAuth callback, verifies incoming bearer
 tokens, and protects Express and Fastify routes. Create one `HearthClient` per process so the
-discovery document and JWKS cache are shared. Requires Node.js 18 or later.
+discovery document and JWKS cache are shared. Requires Node.js 20 or later.
 
 ### Login with PKCE on the server
 
