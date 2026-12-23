@@ -96,6 +96,9 @@ A dry run does the whole import in a temporary directory and deletes it, so the 
 `--data-dir` opens the store as production does, so `HEARTH_MASTER_KEY` must be set to the
 same stable value the server will run with; the command refuses to run without it.
 
+When the server has a key-encryption key, give the same key to the import: set `HEARTH_KEK`, or
+pass `--config /etc/hearth/hearth.yaml` when `security.key_encryption_key` is in that file.
+
 ```bash
 hearth migrate auth0 \
   --file auth0-bundle.json \
@@ -107,6 +110,7 @@ hearth migrate auth0 \
 | Flag | Purpose |
 |---|---|
 | `--realm <uuid>` | Force the realm to a specific UUID instead of the tenant's `id` field (or a fresh UUID). Useful for predictable realm IDs that your apps reference. |
+| `--config <path>` | Read `security.key_encryption_key` from this `hearth.yaml`. `HEARTH_KEK` takes precedence. |
 | `--dry-run` | Validate without writing. |
 
 The import is atomic at the WAL record level. If interrupted, re-running the import converges to a clean state.

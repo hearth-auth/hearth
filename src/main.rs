@@ -138,12 +138,17 @@ fn run_migrate_command(source: MigrateSource) {
         MigrateSource::Keycloak {
             file,
             data_dir,
+            config,
             realm,
             dry_run,
         } => {
-            if let Err(e) =
-                run_migrate_keycloak(&file, data_dir.as_deref(), realm.as_deref(), dry_run)
-            {
+            if let Err(e) = run_migrate_keycloak(
+                &file,
+                data_dir.as_deref(),
+                config.as_deref(),
+                realm.as_deref(),
+                dry_run,
+            ) {
                 error!("{e}");
                 std::process::exit(1);
             }
@@ -151,11 +156,17 @@ fn run_migrate_command(source: MigrateSource) {
         MigrateSource::Auth0 {
             file,
             data_dir,
+            config,
             realm,
             dry_run,
         } => {
-            if let Err(e) = run_migrate_auth0(&file, data_dir.as_deref(), realm.as_deref(), dry_run)
-            {
+            if let Err(e) = run_migrate_auth0(
+                &file,
+                data_dir.as_deref(),
+                config.as_deref(),
+                realm.as_deref(),
+                dry_run,
+            ) {
                 error!("{e}");
                 std::process::exit(1);
             }

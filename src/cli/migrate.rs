@@ -8,17 +8,18 @@ use hearth::identity::{IdentityEngine, MigrationReport};
 use hearth::rbac::RbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-use crate::cli::engines::build_engines;
-use crate::cli::engines::cli_storage_config;
+use crate::cli::engines::{build_all_engines, cli_storage_config};
+use crate::cli::keys::resolve_cli_kek;
 
 pub(crate) fn run_migrate_keycloak(
     file: &std::path::Path,
     data_dir: Option<&std::path::Path>,
+    config: Option<&std::path::Path>,
     realm: Option<&str>,
     dry_run: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let export: KeycloakRealmExport = KeycloakImporter::parse(&std::fs::read(file)?)?;
-    run_import(data_dir, realm, dry_run, |identity, rbac, realm| {
+    run_import(data_dir, config, realm, dry_run, |identity, rbac, realm| {
         KeycloakImporter::new(identity, rbac).import_realm(&export, realm)
     })
 }
@@ -26,17 +27,19 @@ pub(crate) fn run_migrate_keycloak(
 pub(crate) fn run_migrate_auth0(
     file: &std::path::Path,
     data_dir: Option<&std::path::Path>,
+    config: Option<&std::path::Path>,
     realm: Option<&str>,
     dry_run: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let bundle: Auth0Bundle = Auth0Importer::parse(&std::fs::read(file)?)?;
-    run_import(data_dir, realm, dry_run, |identity, rbac, realm| {
+    run_import(data_dir, config, realm, dry_run, |identity, rbac, realm| {
         Auth0Importer::new(identity, rbac).import_bundle(&bundle, realm)
     })
 }
 
 fn run_import(
     data_dir: Option<&std::path::Path>,
+    config: Option<&std::path::Path>,
     realm: Option<&str>,
     dry_run: bool,
     import: impl FnOnce(
@@ -63,7 +66,12 @@ fn run_import(
         cli_storage_config(data_dir)
     };
     let storage: Arc<dyn StorageEngine> = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
-    let (identity, rbac) = build_engines(&storage, dry_run)?;
+    let kek = if dry_run {
+        None
+    } else {
+        resolve_cli_kek(config)?
+    };
+    let (identity, _, rbac) = build_all_engines(&storage, kek)?;
 
     print_migration_report(&import(identity, rbac, requested_realm)?);
     if dry_run {

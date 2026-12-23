@@ -91,6 +91,9 @@ Decide on a data directory. For a fresh deployment this is typically `/var/lib/h
 `--data-dir` opens the store as production does, so `HEARTH_MASTER_KEY` must be set to the
 same stable value the server will run with; the command refuses to run without it.
 
+When the server has a key-encryption key, give the same key to the import: set `HEARTH_KEK`, or
+pass `--config /etc/hearth/hearth.yaml` when `security.key_encryption_key` is in that file.
+
 ```bash
 hearth migrate keycloak \
   --file keycloak-export.json \
@@ -102,6 +105,7 @@ hearth migrate keycloak \
 | Flag | Purpose |
 |---|---|
 | `--realm <uuid>` | Force the realm to a specific UUID instead of using the one from the export. Useful when you need a predictable realm ID to match pre-configured applications. |
+| `--config <path>` | Read `security.key_encryption_key` from this `hearth.yaml`. `HEARTH_KEK` takes precedence. |
 | `--dry-run` | Validate without writing (see Step 2). |
 
 The command prints the same migration report as the dry run, but this time all records are written to the WAL. The operation is atomic at the record level — if the process is interrupted mid-import, WAL replay on next startup discards any incomplete records and you can re-run the import.
