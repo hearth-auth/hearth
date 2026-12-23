@@ -5,10 +5,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
-use crate::core::{AgentId, RealmId};
+use crate::core::RealmId;
 use crate::identity::{
     CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest, DeriveAatRequest, IdentityError,
-    IssueAatRequest, RegisterSpiffeIdRequest,
+    IssueAatRequest,
 };
 
 use super::{
@@ -29,11 +29,6 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
         .route(
             "/v1/transaction-tokens/consume",
             post(consume_transaction_token),
-        )
-        .route("/v1/spiffe-mappings", post(register_spiffe_mapping))
-        .route(
-            "/v1/spiffe-mappings/{agent_id}",
-            get(get_spiffe_mapping).delete(delete_spiffe_mapping),
         )
         .route(
             "/v1/cross-realm-policies",
@@ -211,84 +206,6 @@ async fn consume_transaction_token(
             Json(serde_json::json!({"error": "transaction_token_replayed"})),
         )
             .into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
-}
-
-async fn register_spiffe_mapping(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Json(body): Json<RegisterSpiffeIdRequest>,
-) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let realm_id = auth.realm_id.clone();
-    if let Err(e) = require_admin_permission(&auth, PERM) {
-        return e.into_response();
-    }
-    let identity = state.identity.clone();
-    match identity.register_spiffe_mapping(&realm_id, &body).await {
-        Ok(mapping) => (StatusCode::CREATED, Json(mapping)).into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
-}
-
-async fn get_spiffe_mapping(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(agent_id_str): Path<String>,
-) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, PERM) {
-        return e.into_response();
-    }
-    let realm_id = auth.realm_id.clone();
-    let Ok(agent_id) = agent_id_str.parse::<AgentId>() else {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({"error": "invalid agent_id"})),
-        )
-            .into_response();
-    };
-    let identity = state.identity.clone();
-    match identity
-        .lookup_agent_by_spiffe_id(&realm_id, &agent_id.to_string())
-        .await
-    {
-        Ok(Some(found)) => Json(serde_json::json!({"agent_id": found.to_string()})).into_response(),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
-}
-
-async fn delete_spiffe_mapping(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(agent_id_str): Path<String>,
-) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let realm_id = auth.realm_id.clone();
-    if let Err(e) = require_admin_permission(&auth, PERM) {
-        return e.into_response();
-    }
-    let Ok(agent_id) = agent_id_str.parse::<AgentId>() else {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({"error": "invalid agent_id"})),
-        )
-            .into_response();
-    };
-    let identity = state.identity.clone();
-    match identity.delete_spiffe_mapping(&realm_id, &agent_id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }

@@ -937,6 +937,5 @@ onboarding:
 #     identity: true   # enables /v1/agents and /.well-known/agent.json
 #     approval: true   # enables /v1/approval-requests + webhook delivery (Phase C)
 #                      # requires: identity = true
-#     advanced: true   # enables Phase D: AATs, transaction tokens, cross-realm trust,
-#                      # SPIFFE/mTLS workload identity
+#     advanced: true   # enables Phase D: AATs, transaction tokens, cross-realm trust
 #                      # requires: identity = true
