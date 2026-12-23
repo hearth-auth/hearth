@@ -227,7 +227,7 @@ pub async fn admin_org_resend_invite(
 
     let existing = match state
         .identity
-        .list_invitations(target.id(), &org_id, None, 200)
+        .list_invitations(target.id(), &org_id, None, WHOLE_LIST)
         .await
     {
         Ok(page) => page

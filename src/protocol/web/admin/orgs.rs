@@ -214,6 +214,8 @@ struct OrgDetailTemplate {
     members: Vec<MemberWithAccess>,
     member_count: usize,
     invitations: Vec<OrganizationInvitation>,
+    invitation_count: usize,
+    pagination: PaginationView,
     max_members: Option<u32>,
     available_roles: Vec<AvailableRole>,
     active_subtab: &'static str,
@@ -238,6 +240,26 @@ pub struct OrgDetailParams {
     pub flash_kind: Option<String>,
     #[serde(default)]
     pub tab: Option<String>,
+    pub page: Option<u32>,
+    pub per_page: Option<u32>,
+}
+
+const WHOLE_LIST: usize = u32::MAX as usize;
+
+fn page_of<T: Clone>(all: &[T], params: &OrgDetailParams) -> crate::core::PagedResult<T> {
+    let per_page =
+        super::pagination::validate_per_page(params.per_page.unwrap_or(DEFAULT_PER_PAGE));
+    let pages = all.chunks(per_page as usize);
+    let last = u32::try_from(pages.len()).unwrap_or(u32::MAX).max(1);
+    let page = params.page.unwrap_or(1).clamp(1, last);
+    let at = crate::core::PageRequest::from_page_number(page, per_page);
+    let items = all.chunks(per_page as usize).nth(page as usize - 1);
+    crate::core::PagedResult::new(
+        items.unwrap_or_default().to_vec(),
+        all.len() as u64,
+        at.offset,
+        per_page,
+    )
 }
 
 pub async fn admin_org_detail(
@@ -262,29 +284,29 @@ pub async fn admin_org_detail(
         }
     };
 
-    let memberships = state
-        .identity
-        .list_members(target.id(), &org_id, None, 100)
-        .await
-        .map(|p| p.items)
-        .unwrap_or_default();
+    let identity = &state.identity;
+    let memberships = identity.list_members(target.id(), &org_id, None, WHOLE_LIST);
+    let invitations = identity.list_invitations(target.id(), &org_id, None, WHOLE_LIST);
+    let (memberships, invitations) = match tokio::try_join!(memberships, invitations) {
+        Ok((memberships, invitations)) => (memberships.items, invitations.items),
+        Err(e) => {
+            tracing::warn!(error = %e, "listing the members or invitations of an organization failed");
+            return super::handlers_common::server_error();
+        }
+    };
 
     let available_roles = build_org_available_roles(&state, target.id());
     let org_id_str = org_id.as_uuid().to_string();
 
-    let members = org_members_with_access(&state, target.id(), &org_id, memberships);
-
-    let invitations = state
-        .identity
-        .list_invitations(target.id(), &org_id, None, 100)
-        .await
-        .map(|p| p.items)
-        .unwrap_or_default();
+    let owner_count = owners_among(&memberships);
+    let member_count = memberships.len();
+    let invitation_count = invitations.len();
+    let memberships = page_of(&memberships, &params);
+    let invitations = page_of(&invitations, &params);
 
     let flash = org_detail_flash(&headers, &params);
 
     let max_members = org.config().max_members;
-    let member_count = members.len();
 
     let active_subtab = match params.tab.as_deref() {
         Some("members") => "members",
@@ -293,6 +315,18 @@ pub async fn admin_org_detail(
         _ => "overview",
     };
 
+    let base_url = format!(
+        "/ui/admin/realms/{}/organizations/{org_id_str}",
+        target.0.name()
+    );
+    let tab = format!("tab={active_subtab}");
+    let pagination = match active_subtab {
+        "invitations" => PaginationView::new(&invitations, base_url, tab),
+        _ => PaginationView::new(&memberships, base_url, tab),
+    };
+    let members =
+        org_members_with_access(&state, target.id(), &org_id, memberships.items, owner_count);
+
     let had_flash = flash.is_some();
     let mut response = render(&OrgDetailTemplate {
         org,
@@ -300,7 +334,9 @@ pub async fn admin_org_detail(
         org_id: org_id_str,
         members,
         member_count,
-        invitations,
+        invitations: invitations.items,
+        invitation_count,
+        pagination,
         max_members,
         available_roles,
         active_subtab,
@@ -328,17 +364,20 @@ pub async fn admin_org_detail(
     response
 }
 
+fn owners_among(memberships: &[OrganizationMembership]) -> usize {
+    let owners = memberships
+        .iter()
+        .filter(|m| m.role() == OrganizationRole::Owner);
+    owners.count()
+}
+
 fn org_members_with_access(
     state: &Arc<WebState>,
     realm_id: &RealmId,
     org_id: &OrganizationId,
     memberships: Vec<OrganizationMembership>,
+    owner_count: usize,
 ) -> Vec<MemberWithAccess> {
-    let owner_count = memberships
-        .iter()
-        .filter(|m| m.role() == OrganizationRole::Owner)
-        .count();
-
     memberships
         .into_iter()
         .map(|m| {
@@ -1045,14 +1084,9 @@ async fn count_org_owners(
 ) -> usize {
     state
         .identity
-        .list_members(realm_id, org_id, None, 1000)
+        .list_members(realm_id, org_id, None, WHOLE_LIST)
         .await
-        .map_or(0, |p| {
-            p.items
-                .into_iter()
-                .filter(|m| m.role() == OrganizationRole::Owner)
-                .count()
-        })
+        .map_or(0, |page| owners_among(&page.items))
 }
 
 fn build_org_available_roles(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableRole> {
