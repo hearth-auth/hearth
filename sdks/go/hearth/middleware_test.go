@@ -167,7 +167,8 @@ func TestMiddlewareEmbeddedNeverFallsBackToNetwork(t *testing.T) {
 // ─── ModeDecision ────────────────────────────────────────────────────────────
 
 func TestMiddlewareDecisionAllowed(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ti := newTestIssuer(t)
+	ti.handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/oauth/authorize" || r.Method != "POST" {
 			http.NotFound(w, r)
 			return
@@ -175,10 +176,9 @@ func TestMiddlewareDecisionAllowed(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(CheckPermissionResponse{Allowed: true})
 	}))
-	defer srv.Close()
 
-	c := NewClient(srv.URL, "r1")
-	token := forgeJWT(t, map[string]any{"sub": "user_1"})
+	c := ti.client()
+	token := ti.sign(t, map[string]any{"sub": "user_1"})
 	rr := applyMiddleware(t, c, "docs.edit", MiddlewareConfig{ExpectedMode: ModeDecision}, token)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rr.Code)
@@ -186,12 +186,13 @@ func TestMiddlewareDecisionAllowed(t *testing.T) {
 }
 
 func TestMiddlewareDecisionDenied(t *testing.T) {
+	ti := newTestIssuer(t)
 	// The token carries no permissions claim, so a 403 alone does not prove the
 	// decision path ran — embedded fail-closed would also 403. Count the calls
 	// to /oauth/authorize to prove the middleware actually consulted the
 	// decision endpoint and denied on its Allowed=false verdict.
 	decisionCalls := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ti.handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/oauth/authorize" || r.Method != "POST" {
 			http.NotFound(w, r)
 			return
@@ -200,10 +201,9 @@ func TestMiddlewareDecisionDenied(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(CheckPermissionResponse{Allowed: false})
 	}))
-	defer srv.Close()
 
-	c := NewClient(srv.URL, "r1")
-	token := forgeJWT(t, map[string]any{"sub": "user_1"})
+	c := ti.client()
+	token := ti.sign(t, map[string]any{"sub": "user_1"})
 	rr := applyMiddleware(t, c, "docs.edit", MiddlewareConfig{ExpectedMode: ModeDecision}, token)
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("expected 403, got %d", rr.Code)
@@ -214,14 +214,14 @@ func TestMiddlewareDecisionDenied(t *testing.T) {
 }
 
 func TestMiddlewareDecisionFailClosed(t *testing.T) {
+	ti := newTestIssuer(t)
 	// Server returns 500 — middleware must deny (fail-closed).
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ti.handle("/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
-	defer srv.Close()
 
-	c := NewClient(srv.URL, "r1")
-	token := forgeJWT(t, map[string]any{"sub": "user_1"})
+	c := ti.client()
+	token := ti.sign(t, map[string]any{"sub": "user_1"})
 	rr := applyMiddleware(t, c, "docs.edit", MiddlewareConfig{ExpectedMode: ModeDecision}, token)
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 (fail-closed), got %d", rr.Code)
@@ -229,17 +229,17 @@ func TestMiddlewareDecisionFailClosed(t *testing.T) {
 }
 
 func TestMiddlewareDecisionSendsToken(t *testing.T) {
+	ti := newTestIssuer(t)
 	// Verify the correct Authorization header is forwarded to /oauth/authorize.
 	var receivedAuth string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ti.handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(CheckPermissionResponse{Allowed: true})
 	}))
-	defer srv.Close()
 
-	c := NewClient(srv.URL, "r1")
-	token := forgeJWT(t, map[string]any{"sub": "user_1"})
+	c := ti.client()
+	token := ti.sign(t, map[string]any{"sub": "user_1"})
 	applyMiddleware(t, c, "docs.edit", MiddlewareConfig{ExpectedMode: ModeDecision}, token)
 	if receivedAuth != "Bearer "+token {
 		t.Fatalf("expected Authorization header %q, got %q", "Bearer "+token, receivedAuth)
@@ -258,7 +258,8 @@ func introspectResponse(active bool, mode string, permissions []string) Introspe
 }
 
 func TestMiddlewareIntrospectionAllowed(t *testing.T) {
-	srv := newOAuthServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ti := newTestIssuer(t)
+	ti.handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/introspect" {
 			http.NotFound(w, r)
 			return
@@ -266,10 +267,9 @@ func TestMiddlewareIntrospectionAllowed(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(introspectResponse(true, "introspection", []string{"docs.edit"}))
 	}))
-	defer srv.Close()
 
-	c := NewClient(srv.URL, "r1")
-	token := forgeJWT(t, map[string]any{"sub": "user_1"})
+	c := ti.client()
+	token := ti.sign(t, map[string]any{"sub": "user_1"})
 	rr := applyMiddleware(t, c, "docs.edit", MiddlewareConfig{
 		ExpectedMode: ModeIntrospection,
 		ClientID:     "res-server",
@@ -281,7 +281,8 @@ func TestMiddlewareIntrospectionAllowed(t *testing.T) {
 }
 
 func TestMiddlewareIntrospectionInactiveTokenReturns401(t *testing.T) {
-	srv := newOAuthServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ti := newTestIssuer(t)
+	ti.handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/introspect" {
 			http.NotFound(w, r)
 			return
@@ -289,10 +290,9 @@ func TestMiddlewareIntrospectionInactiveTokenReturns401(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(introspectResponse(false, "", nil))
 	}))
-	defer srv.Close()
 
-	c := NewClient(srv.URL, "r1")
-	token := forgeJWT(t, map[string]any{"sub": "user_1"})
+	c := ti.client()
+	token := ti.sign(t, map[string]any{"sub": "user_1"})
 	rr := applyMiddleware(t, c, "docs.edit", MiddlewareConfig{
 		ExpectedMode: ModeIntrospection,
 		ClientID:     "res-server",
@@ -309,9 +309,10 @@ func TestMiddlewareIntrospectionInactiveTokenReturns401(t *testing.T) {
 }
 
 func TestMiddlewareIntrospectionModeMismatchRejected(t *testing.T) {
+	ti := newTestIssuer(t)
 	// Server echoes mode="embedded" but the middleware expects "introspection".
 	// Must reject — never fall back to local check.
-	srv := newOAuthServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ti.handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/introspect" {
 			http.NotFound(w, r)
 			return
@@ -320,10 +321,9 @@ func TestMiddlewareIntrospectionModeMismatchRejected(t *testing.T) {
 		// mode="embedded" echoed — mismatch with configured ModeIntrospection
 		_ = json.NewEncoder(w).Encode(introspectResponse(true, "embedded", []string{"docs.edit"}))
 	}))
-	defer srv.Close()
 
-	c := NewClient(srv.URL, "r1")
-	token := forgeJWT(t, map[string]any{"permissions": []string{"docs.edit"}})
+	c := ti.client()
+	token := ti.sign(t, map[string]any{"permissions": []string{"docs.edit"}})
 	rr := applyMiddleware(t, c, "docs.edit", MiddlewareConfig{
 		ExpectedMode: ModeIntrospection,
 		ClientID:     "res-server",
@@ -334,10 +334,10 @@ func TestMiddlewareIntrospectionModeMismatchRejected(t *testing.T) {
 	}
 }
 
-func TestMiddlewareIntrospectionAbsentModeDefaultsToEmbedded(t *testing.T) {
-	// Server omits the mode field (old server or embedded client).
-	// Absent mode defaults to "embedded" — mismatch against ModeIntrospection, so deny.
-	srv := newOAuthServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestMiddlewareIntrospectionAbsentModeRejected(t *testing.T) {
+	ti := newTestIssuer(t)
+	// An answer without a mode does not say how the token was judged, so deny.
+	ti.handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/introspect" {
 			http.NotFound(w, r)
 			return
@@ -345,21 +345,21 @@ func TestMiddlewareIntrospectionAbsentModeDefaultsToEmbedded(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(introspectResponse(true, "", []string{"docs.edit"}))
 	}))
-	defer srv.Close()
 
-	c := NewClient(srv.URL, "r1")
-	token := forgeJWT(t, map[string]any{"sub": "user_1"})
+	c := ti.client()
+	token := ti.sign(t, map[string]any{"sub": "user_1"})
 	rr := applyMiddleware(t, c, "docs.edit", MiddlewareConfig{
 		ExpectedMode: ModeIntrospection,
 		ClientID:     "res-server",
 	}, token)
 	if rr.Code != http.StatusForbidden {
-		t.Fatalf("absent mode should default to embedded and mismatch → 403, got %d", rr.Code)
+		t.Fatalf("an answer without a mode must be denied (403), got %d", rr.Code)
 	}
 }
 
 func TestMiddlewareIntrospectionMissingPermission(t *testing.T) {
-	srv := newOAuthServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ti := newTestIssuer(t)
+	ti.handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/introspect" {
 			http.NotFound(w, r)
 			return
@@ -368,10 +368,9 @@ func TestMiddlewareIntrospectionMissingPermission(t *testing.T) {
 		// Active with correct mode but no "docs.edit" permission.
 		_ = json.NewEncoder(w).Encode(introspectResponse(true, "introspection", []string{"docs.view"}))
 	}))
-	defer srv.Close()
 
-	c := NewClient(srv.URL, "r1")
-	token := forgeJWT(t, map[string]any{"sub": "user_1"})
+	c := ti.client()
+	token := ti.sign(t, map[string]any{"sub": "user_1"})
 	rr := applyMiddleware(t, c, "docs.edit", MiddlewareConfig{
 		ExpectedMode: ModeIntrospection,
 		ClientID:     "res-server",
@@ -384,10 +383,11 @@ func TestMiddlewareIntrospectionMissingPermission(t *testing.T) {
 // ─── Required-action token guard (spec §6 rule 6) ────────────────────────────
 
 func TestMiddlewareRequiredActionTokenReturns401(t *testing.T) {
+	ti := newTestIssuer(t)
 	// A token with token_type="required_action" must yield 401, even when the
 	// permission claim is present. The middleware must reject before checking perms.
-	c := NewClient("http://localhost", "r1")
-	token := forgeJWT(t, map[string]any{
+	c := ti.client()
+	token := ti.sign(t, map[string]any{
 		"token_type":       "required_action",
 		"required_actions": []string{"VERIFY_EMAIL"},
 		"permissions":      []string{"docs.edit"},
@@ -404,9 +404,10 @@ func TestMiddlewareRequiredActionTokenReturns401(t *testing.T) {
 }
 
 func TestMiddlewareRequiredActionOnRequiredActionCallback(t *testing.T) {
+	ti := newTestIssuer(t)
 	// When OnRequiredAction is provided, it must be called with the typed error.
-	c := NewClient("http://localhost", "r1")
-	token := forgeJWT(t, map[string]any{
+	c := ti.client()
+	token := ti.sign(t, map[string]any{
 		"token_type":       "required_action",
 		"required_actions": []string{"VERIFY_EMAIL", "UPDATE_PASSWORD"},
 	})
@@ -435,9 +436,10 @@ func TestMiddlewareRequiredActionOnRequiredActionCallback(t *testing.T) {
 }
 
 func TestMiddlewareRequiredActionDoesNotCallNext(t *testing.T) {
+	ti := newTestIssuer(t)
 	// next must NOT be called when token_type is required_action.
-	c := NewClient("http://localhost", "r1")
-	token := forgeJWT(t, map[string]any{
+	c := ti.client()
+	token := ti.sign(t, map[string]any{
 		"token_type":       "required_action",
 		"required_actions": []string{"VERIFY_EMAIL"},
 		"permissions":      []string{"docs.edit"},

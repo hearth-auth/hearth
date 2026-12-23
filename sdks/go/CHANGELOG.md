@@ -5,6 +5,20 @@ All notable changes to `hearth-go` are documented here.
 ## [Unreleased]
 
 ### Security
+- **A signing key that Hearth withdraws stops working** — each JWKS fetch replaces
+  the whole key set, so no restart is needed after a key rotation. A token whose header
+  names no `kid` is refused.
+- **`RequirePermission` verifies the token locally in every mode** — `ModeIntrospection` and
+  `ModeDecision` now also check the signature, the times and the audience (`WithAudience`)
+  before they call Hearth. An introspection answer without a `mode` is denied.
+- **gin: a custom `WithOnUnauthorized` handler no longer has to call `Abort`** — the
+  middleware stops the handler chain itself.
+
+### Added
+- `Client.AuthenticateToken`, `RefusalResponse` and `ErrNoToken`: the token check that the
+  `net/http`, gin and echo middleware share. `JwksCache.GetKeyContext` takes a context.
+- `ClaimsFromContext` works in every mode. In `ModeIntrospection` the claims hold the live
+  roles, permissions and groups.
 - **Access-token audience is always checked** — `VerifyToken`, and the `HasPermission`,
   `HasRole`, `InGroup` and `InOrg` helpers that call it, require `aud` to contain the
   expected audience (RFC 9068 §4). New option `WithAudience("https://api.example.com")`
@@ -14,6 +28,13 @@ All notable changes to `hearth-go` are documented here.
   keeps the default.
 
 ### Changed
+- **`503`, not `401` or `403`, when Hearth's keys cannot be fetched** — the `net/http`, gin
+  and echo middleware answer `503 Service Unavailable` without `WWW-Authenticate`, because
+  the token was not checked.
+- **gin and echo answer `401` with a `WWW-Authenticate` header**, and refuse a
+  `required_action` token, as the `net/http` middleware does.
+- **`OnRequiredAction` runs only for a token that verifies.** A forged one goes to
+  `OnUnauthorized`.
 - **`StartWebAuthnRegistration` now requires a step-up proof (audit 2026-08-28 §4.18#2)** —
   the server refuses passkey enrolment carried by an access token alone with
   `403 step_up_required`, because a stolen token would otherwise mint a permanent
@@ -28,6 +49,8 @@ All notable changes to `hearth-go` are documented here.
   Hearth to apply changes; read them with `GetRealm`/`ListRealms` (HEA-2171).
 
 ### Fixed
+- **Calls no longer queue behind one slow fetch** — concurrent callers share one discovery
+  or JWKS fetch, and a caller whose context ends returns at once.
 - **Every HTTP call times out** (#633): `NewClient` built an `http.Client` with no
   timeout, so a server that never answered hung the caller. Every call, including
   discovery, JWKS and session-version fetches, now times out after `DefaultHTTPTimeout`

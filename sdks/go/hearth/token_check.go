@@ -1,0 +1,113 @@
+package hearth
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sync"
+)
+
+// ErrNoToken is returned by AuthenticateToken for an empty token.
+var ErrNoToken = errors.New("no bearer token")
+
+// AuthenticateToken is the token check that the net/http, gin and echo
+// middleware share. It returns the token's claims after VerifyToken accepted
+// it, ErrNoToken for an empty token, and *RequiredActionError for a token that
+// is only good for completing pending actions. RefusalResponse turns the error
+// into an HTTP answer.
+func (c *Client) AuthenticateToken(ctx context.Context, token string) (*Claims, error) {
+	if token == "" {
+		return nil, ErrNoToken
+	}
+	claims, err := c.VerifyToken(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	if claims.TokenType() == "required_action" {
+		var actions []string
+		_ = json.Unmarshal(claims.Get("required_actions"), &actions)
+		return nil, &RequiredActionError{RequiredActions: actions}
+	}
+	return claims, nil
+}
+
+// WWW-Authenticate challenges for a 401 (RFC 6750 §3).
+const (
+	// bearerChallenge answers a request without a bearer token.
+	bearerChallenge = `Bearer realm="hearth"`
+	// invalidTokenChallenge answers a token the middleware rejects.
+	invalidTokenChallenge = `Bearer realm="hearth", error="invalid_token"`
+)
+
+// RefusalResponse returns the HTTP status and the WWW-Authenticate value that
+// answer an error of AuthenticateToken: 401 with a challenge, or 503 without
+// one when the keys could not be fetched. In that case the token was never
+// checked, so the answer must not say that it is invalid.
+func RefusalResponse(err error) (status int, challenge string) {
+	var discovery *DiscoveryError
+	var jwks *JWKSFetchError
+	switch {
+	case errors.Is(err, ErrNoToken):
+		return http.StatusUnauthorized, bearerChallenge
+	case errors.As(err, &discovery), errors.As(err, &jwks):
+		return http.StatusServiceUnavailable, ""
+	default:
+		return http.StatusUnauthorized, invalidTokenChallenge
+	}
+}
+
+// withLiveRBAC returns a copy of the claims whose roles, permissions and
+// groups are the ones the introspection endpoint resolved now.
+func (c *Claims) withLiveRBAC(live *IntrospectResponse) *Claims {
+	out := *c
+	out.roles, out.permissions, out.groups = live.Roles, live.Permissions, live.Groups
+	out.raw = make(map[string]json.RawMessage, len(c.raw))
+	for k, v := range c.raw {
+		out.raw[k] = v
+	}
+	for k, v := range map[string][]string{"roles": live.Roles, "permissions": live.Permissions, "groups": live.Groups} {
+		// Append to an empty slice so that a missing list reads [], not null.
+		out.raw[k], _ = json.Marshal(append([]string{}, v...))
+	}
+	return &out
+}
+
+// sharedCall runs one fetch at a time and gives its result to every caller
+// that waits for it.
+type sharedCall struct {
+	mu      sync.Mutex
+	running *callResult
+}
+
+type callResult struct {
+	done chan struct{}
+	err  error
+}
+
+// do waits for the running fetch, or starts fetch. A caller whose context ends
+// stops waiting; the fetch goes on for the others, bounded by the HTTP
+// client's timeout.
+func (s *sharedCall) do(ctx context.Context, fetch func(context.Context) error) error {
+	s.mu.Lock()
+	call := s.running
+	if call == nil {
+		call = &callResult{done: make(chan struct{})}
+		s.running = call
+		go func() {
+			call.err = fetch(context.WithoutCancel(ctx))
+			s.mu.Lock()
+			s.running = nil
+			s.mu.Unlock()
+			close(call.done)
+		}()
+	}
+	s.mu.Unlock()
+
+	select {
+	case <-call.done:
+		return call.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
