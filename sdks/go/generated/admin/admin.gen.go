@@ -13126,7 +13126,13 @@ func ParseAdminAddGroupMemberResponse(rsp *http.Response) (*AdminAddGroupMemberR
 	case rsp.StatusCode == 400:
 		break // No content-type
 
+	case rsp.StatusCode == 403:
+		break // No content-type
+
 	case rsp.StatusCode == 404:
+		break // No content-type
+
+	case rsp.StatusCode == 413:
 		break // No content-type
 
 	}
@@ -13674,6 +13680,9 @@ func ParseAdminCreateRoleResponse(rsp *http.Response) (*AdminCreateRoleResponse,
 	case rsp.StatusCode == 409:
 		break // No content-type
 
+	case rsp.StatusCode == 413:
+		break // No content-type
+
 	}
 
 	return response, nil
@@ -13745,7 +13754,13 @@ func ParseAdminUpdateRoleResponse(rsp *http.Response) (*AdminUpdateRoleResponse,
 		}
 		response.JSON200 = &dest
 
+	case rsp.StatusCode == 400:
+		break // No content-type
+
 	case rsp.StatusCode == 404:
+		break // No content-type
+
+	case rsp.StatusCode == 413:
 		break // No content-type
 
 	}
