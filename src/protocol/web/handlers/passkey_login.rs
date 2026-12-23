@@ -217,14 +217,9 @@ async fn passkey_login_complete_with_realm(
     let Some(ref uh_bytes) = user_handle_bytes else {
         return refuse_passkey(&state, &realm, &session_ctx, "no_user_handle").await;
     };
-    let user_id_result = std::str::from_utf8(uh_bytes)
-        .ok()
-        .and_then(|s| uuid::Uuid::parse_str(s).ok())
-        .or_else(|| uuid::Uuid::from_slice(uh_bytes).ok());
-    let Some(uuid) = user_id_result else {
+    let Some(user_id) = crate::identity::webauthn::user_of_handle(uh_bytes) else {
         return refuse_passkey(&state, &realm, &session_ctx, "bad_user_handle").await;
     };
-    let user_id = crate::core::UserId::new(uuid);
 
     let exists = state
         .identity

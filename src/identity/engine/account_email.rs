@@ -12,6 +12,7 @@ use crate::identity::prelude::*;
 use crate::identity::types::{RegisterUserRequest, RegisterUserResponse, User, UserStatus};
 use crate::identity::validation;
 
+use super::failed_sign_ins::{Account, Step};
 use super::EmbeddedIdentityEngine;
 
 pub(super) const EMAIL_VERIFY_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
@@ -105,9 +106,12 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         token: &str,
     ) -> Result<UserId, IdentityError> {
-        self.redeem_magic_link(realm_id, token).inspect_err(|_| {
-            self.audit_failed_sign_in(realm_id, None, "email_link", "rejected", None);
-        })
+        let mut named = None;
+        self.redeem_magic_link(realm_id, token, &mut named)
+            .inspect_err(|e| {
+                let account = named.as_ref().map_or(Account::Unknown, Account::Claimed);
+                self.audit_if_refused(realm_id, account, Step::First("email_link"), e);
+            })
     }
 
     fn register_user(
@@ -442,7 +446,12 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    fn redeem_magic_link(&self, realm_id: &RealmId, token: &str) -> Result<UserId, IdentityError> {
+    fn redeem_magic_link(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+        named: &mut Option<UserId>,
+    ) -> Result<UserId, IdentityError> {
         let token_hash = Self::sha256_hex(token.as_bytes());
         let key = keys::encode_magic_link_token(&token_hash);
 
@@ -459,6 +468,15 @@ impl EmbeddedIdentityEngine {
             serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
             })?;
+        *named = stored
+            .user_id
+            .as_deref()
+            .map(uuid::Uuid::parse_str)
+            .transpose()
+            .map_err(|e| IdentityError::Serialization {
+                reason: format!("invalid stored user_id: {e}"),
+            })?
+            .map(UserId::new);
 
         if stored.used {
             return Err(IdentityError::MagicLinkTokenInvalid);
@@ -490,12 +508,8 @@ impl EmbeddedIdentityEngine {
             .put(realm_id, &key, &updated_bytes)
             .map_err(Self::storage_err)?;
 
-        if let Some(user_id_str) = &stored.user_id {
-            let uuid =
-                uuid::Uuid::parse_str(user_id_str).map_err(|e| IdentityError::Serialization {
-                    reason: format!("invalid stored user_id: {e}"),
-                })?;
-            Ok(UserId::new(uuid))
+        if let Some(user_id) = named {
+            Ok(user_id.clone())
         } else {
             self.require_jit_registration_allowed(realm_id, &stored.email)?;
             let request = crate::identity::types::CreateUserRequest {

@@ -459,32 +459,15 @@ async fn verify_passkey_assertion(
         user_handle: user_handle.as_deref(),
         origin: &origin,
     };
-    let identity = state
+    state
         .identity
-        .acting_as(signing_in(Actor::User(user.id().clone()), client_ip));
-    let result = match identity
-        .complete_webauthn_authentication(realm.id(), params)
+        .acting_as(signing_in(Actor::User(user.id().clone()), client_ip))
+        .complete_webauthn_second_factor(realm.id(), user.id(), params)
         .await
-    {
-        Ok(r) => r,
-        Err(e) => {
+        .map_err(|e| {
             tracing::warn!(error = %e, "mfa-passkey-challenge: assertion rejected");
-            return Err(json_error(
-                StatusCode::UNAUTHORIZED,
-                "Passkey check failed.",
-            ));
-        }
-    };
-    if result.user_id() != user.id() {
-        identity
-            .record_failed_sign_in(realm.id(), "passkey", "passkey_of_another_account")
-            .await;
-        return Err(json_error(
-            StatusCode::UNAUTHORIZED,
-            "Passkey check failed.",
-        ));
-    }
-    Ok(result)
+            json_error(StatusCode::UNAUTHORIZED, "Passkey check failed.")
+        })
 }
 
 async fn start_passkey_mfa_session(

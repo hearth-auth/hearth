@@ -7,6 +7,6 @@
 
 - [x] 2.1 Test first: a flood writes no more events than the limit, known and unknown accounts share it, another realm is not affected, and the next event holds the number left out.
 
-## 3. Outside sign-in
+## 3. Account and fault
 
-- [ ] 3.1 Test first: a failed return from an outside identity provider is recorded.
+- [x] 3.1 Test first: a refused passkey or link names the claimed account, a passkey as second factor is recorded as the second step, and a fault of the server is not recorded.

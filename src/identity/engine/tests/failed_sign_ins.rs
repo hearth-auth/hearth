@@ -171,3 +171,100 @@ fn a_flood_of_failed_sign_ins_is_counted_and_not_all_recorded() {
         "reported once: {after}"
     );
 }
+
+fn login_failed(audit: &EmbeddedAuditEngine, realm: &RealmId) -> AuditEvent {
+    let mut rows = events(audit, realm, AuditAction::LoginFailed);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    rows.remove(0)
+}
+
+fn refused_answer(user_handle: Option<&[u8]>) -> CompleteAuthenticationParams<'_> {
+    CompleteAuthenticationParams {
+        credential_id: b"id",
+        client_data_json: b"{}",
+        authenticator_data: b"",
+        signature: b"",
+        user_handle,
+        origin: "https://auth.example.com",
+    }
+}
+
+#[test]
+fn a_refused_passkey_names_the_account_it_claims_when_that_account_exists() {
+    for exists in [true, false] {
+        let (_dir, engine, _clock, audit) = setup_engine_with_audit();
+        let realm = create_test_realm(&engine);
+        let user = create_test_user(&engine, &realm);
+        let claimed = if exists {
+            *user.id().as_uuid()
+        } else {
+            uuid::Uuid::new_v4()
+        };
+        engine
+            .complete_webauthn_authentication(&realm, refused_answer(Some(claimed.as_bytes())))
+            .expect_err("an empty answer is refused");
+        let event = login_failed(&audit, &realm);
+        let details = event.metadata.expect("details");
+        if exists {
+            assert_eq!(event.resource_id, claimed.to_string());
+            assert_eq!(details["account"], "claimed");
+        } else {
+            assert_eq!(event.resource_id, "unknown");
+            assert_eq!(details.get("account"), None);
+        }
+    }
+}
+
+#[test]
+fn a_used_sign_in_link_names_the_account_it_was_sent_to() {
+    let (_dir, engine, _clock, audit) = setup_engine_with_audit();
+    let realm = create_test_realm(&engine);
+    let user = create_test_user(&engine, &realm);
+    let link = engine
+        .request_magic_link(&realm, user.email())
+        .expect("link");
+    engine
+        .validate_magic_link(&realm, link.token())
+        .expect("first use");
+    engine
+        .validate_magic_link(&realm, link.token())
+        .expect_err("a link works once");
+    let event = login_failed(&audit, &realm);
+    assert_eq!(event.resource_id, user.id().as_uuid().to_string());
+    assert_eq!(event.metadata.expect("details")["account"], "claimed");
+}
+
+#[test]
+fn a_refused_passkey_as_second_factor_is_recorded_as_the_second_step() {
+    let (_dir, engine, _clock, audit) = setup_engine_with_audit();
+    let realm = create_test_realm(&engine);
+    let user = create_test_user(&engine, &realm);
+    engine
+        .complete_webauthn_second_factor(&realm, user.id(), refused_answer(None))
+        .expect_err("an empty answer is refused");
+    let event = login_failed(&audit, &realm);
+    assert_eq!(event.resource_id, user.id().as_uuid().to_string());
+    let details = event.metadata.expect("details");
+    assert_eq!(details["stage"], "mfa");
+    assert_eq!(details["factor"], "passkey");
+    assert_eq!(details.get("method"), None);
+}
+
+#[test]
+fn a_fault_of_the_server_is_not_recorded_as_a_failed_sign_in() {
+    let (_dir, engine, _clock, audit) = setup_engine_with_audit();
+    let realm = create_test_realm(&engine);
+    let hash = EmbeddedIdentityEngine::sha256_hex(b"a-link");
+    engine
+        .storage
+        .put(&realm, &keys::encode_magic_link_token(&hash), b"not a link")
+        .expect("damaged row");
+    let error = engine
+        .validate_magic_link(&realm, "a-link")
+        .expect_err("a damaged row");
+    assert!(
+        matches!(error, IdentityError::Serialization { .. }),
+        "{error:?}"
+    );
+    assert_eq!(events(&audit, &realm, AuditAction::LoginFailed), []);
+}

@@ -4,6 +4,7 @@ use std::time::Duration;
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{ExpiringMap, RealmId, UserId};
 use crate::identity::types::SessionContext;
+use crate::identity::IdentityError;
 
 use super::{AuditGap, EmbeddedIdentityEngine};
 
@@ -61,9 +62,29 @@ impl FailedSignInBudget {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Account<'a> {
+    Unknown,
+    Claimed(&'a UserId),
+    Known(&'a UserId),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Step<'a> {
+    First(&'a str),
+    Second(&'a str),
+}
+
 #[derive(serde::Serialize)]
 struct FailedSignIn<'a> {
-    method: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    method: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stage: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    factor: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<&'static str>,
     reason: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     ip: Option<&'a str>,
@@ -71,7 +92,29 @@ struct FailedSignIn<'a> {
     not_recorded: Option<u64>,
 }
 
+fn is_refusal(error: &IdentityError) -> bool {
+    !matches!(
+        error,
+        IdentityError::Storage(_)
+            | IdentityError::Serialization { .. }
+            | IdentityError::Internal { .. }
+            | IdentityError::AuditFailure { .. }
+    )
+}
+
 impl EmbeddedIdentityEngine {
+    pub(super) fn audit_if_refused(
+        &self,
+        realm_id: &RealmId,
+        account: Account<'_>,
+        step: Step<'_>,
+        error: &IdentityError,
+    ) {
+        if is_refusal(error) {
+            self.audit_failed_sign_in(realm_id, account, step, "rejected", None);
+        }
+    }
+
     pub(super) fn admit_failed_sign_in(&self, realm_id: &RealmId) -> Option<Option<u64>> {
         self.failed_sign_ins
             .admit(realm_id, self.clock.now().as_micros())
@@ -81,24 +124,34 @@ impl EmbeddedIdentityEngine {
     pub(super) fn audit_failed_sign_in(
         &self,
         realm_id: &RealmId,
-        user_id: Option<&UserId>,
-        method: &str,
+        account: Account<'_>,
+        step: Step<'_>,
         reason: &str,
         ip: Option<&str>,
     ) {
         let Some(not_recorded) = self.admit_failed_sign_in(realm_id) else {
             return;
         };
+        let (method, factor) = match step {
+            Step::First(method) => (Some(method), None),
+            Step::Second(factor) => (None, Some(factor)),
+        };
+        let user = match account {
+            Account::Unknown => None,
+            Account::Claimed(user) | Account::Known(user) => Some(user.as_uuid().to_string()),
+        };
         let ctx = AuditContext {
             actor: Actor::Anonymous,
             metadata: Some(AuditMetadata::of(&FailedSignIn {
                 method,
+                stage: factor.map(|_| "mfa"),
+                factor,
+                account: matches!(account, Account::Claimed(_)).then_some("claimed"),
                 reason,
                 ip,
                 not_recorded,
             })),
         };
-        let user = user_id.map(|u| u.as_uuid().to_string());
         self.record_audit(
             realm_id,
             Some(&ctx),
@@ -117,8 +170,8 @@ impl EmbeddedIdentityEngine {
     ) {
         self.audit_failed_sign_in(
             realm_id,
-            Some(user_id),
-            context.sign_in.label().unwrap_or("session"),
+            Account::Known(user_id),
+            Step::First(context.sign_in.label().unwrap_or("session")),
             "network_policy",
             context.ip_address.as_deref(),
         );

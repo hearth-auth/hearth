@@ -12,6 +12,7 @@ use crate::identity::webauthn::{
     WebAuthnAuthResult, WebAuthnCredentialInfo,
 };
 
+use super::failed_sign_ins::{Account, Step};
 use super::{remaining_lockout, AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -762,8 +763,35 @@ impl MfaEngine for EmbeddedIdentityEngine {
         params: CompleteAuthenticationParams<'_>,
     ) -> Result<WebAuthnAuthResult, IdentityError> {
         self.verify_webauthn_assertion(realm_id, &params)
-            .inspect_err(|_| {
-                self.audit_failed_sign_in(realm_id, None, "passkey", "rejected", None);
+            .inspect_err(|e| {
+                let claimed = params
+                    .user_handle
+                    .and_then(webauthn::user_of_handle)
+                    .filter(|user| matches!(self.get_user(realm_id, user), Ok(Some(_))));
+                let account = claimed.as_ref().map_or(Account::Unknown, Account::Claimed);
+                self.audit_if_refused(realm_id, account, Step::First("passkey"), e);
+            })
+    }
+
+    fn complete_webauthn_second_factor(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        params: CompleteAuthenticationParams<'_>,
+    ) -> Result<WebAuthnAuthResult, IdentityError> {
+        self.verify_webauthn_assertion(realm_id, &params)
+            .and_then(|result| {
+                if result.user_id() == user_id {
+                    Ok(result)
+                } else {
+                    Err(IdentityError::WebAuthnAuthenticationFailed {
+                        reason: "the passkey belongs to another account".to_string(),
+                    })
+                }
+            })
+            .inspect_err(|e| {
+                let account = Account::Known(user_id);
+                self.audit_if_refused(realm_id, account, Step::Second("passkey"), e);
             })
     }
 

@@ -7,6 +7,7 @@ use crate::identity::error::IdentityError;
 use crate::identity::prelude::*;
 use crate::identity::{keys, validation};
 
+use super::failed_sign_ins::{Account, Step};
 use super::{remaining_lockout, AuditGap, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
@@ -485,7 +486,13 @@ impl CredentialEngine for EmbeddedIdentityEngine {
     }
 
     fn record_failed_sign_in(&self, realm_id: &RealmId, method: &str, reason: &str) {
-        self.audit_failed_sign_in(realm_id, None, method, reason, None);
+        self.audit_failed_sign_in(
+            realm_id,
+            Account::Unknown,
+            Step::First(method),
+            reason,
+            None,
+        );
     }
 
     fn record_ip_login_attempt(&self, realm_id: &RealmId, ip: &str) {

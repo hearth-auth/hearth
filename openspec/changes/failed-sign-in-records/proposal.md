@@ -4,9 +4,9 @@ Wrong passwords and wrong authenticator codes leave an audit event. A refused pa
 
 ## What Changes
 
-- Every refused sign-in writes `login_failed` with its method, its reason and the client's address.
+- Every refused sign-in on Hearth's own pages and API writes `login_failed` with its method, its reason and the client's address.
 - `session_created` holds the sign-in method and the second factor.
-- A realm records at most 600 failed sign-ins in 10 minutes. Further ones are counted, and the next recorded event holds their number. Without a limit, a stranger could fill the disk through these events.
+- A server records at most 600 failed sign-ins of a realm in 10 minutes. Further ones are counted, and the next recorded event holds their number. Without a limit, a stranger could fill the disk through these events.
 
 ## Capabilities
 
