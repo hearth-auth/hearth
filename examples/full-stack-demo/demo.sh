@@ -288,6 +288,9 @@ done
 
 # ── Start Go backend ──────────────────────────────────────────────────────────
 
+echo "▸ building the Go backend…"
+(cd "$HERE/backend" && go build -o /dev/null .)
+echo "  ✓ build complete"
 echo "▸ starting Go backend on :${BACKEND_PORT}…"
 # shellcheck disable=SC1091  # .env sourced at runtime, not present at lint time
 (cd "$HERE/backend" && set -a && source .env && set +a && go run . >"$HERE/.backend.log" 2>&1) &

@@ -134,7 +134,7 @@ jobs:
 
       - name: Start Hearth dev server (HTTP)
         if: matrix.browser != 'https-tls-chromium'
-        run: HEARTH_DEV_DATA_DIR=./data/dev ./target/debug/hearth serve --dev --config tests/ui/hearth.yaml &
+        run: HEARTH_DEV_DATA_DIR=./data/dev ./target/debug/hearth serve --dev --config tests/ui/hearth.yaml > hearth.log 2>&1 &
 
       - name: Wait for HTTP server to be ready
         if: matrix.browser != 'https-tls-chromium'
@@ -177,7 +177,7 @@ jobs:
         if: matrix.browser == 'https-tls-chromium'
         run: |
           HEARTH_DEV_DATA_DIR=./data/dev ./target/debug/hearth serve --dev \
-            --config hearth.yaml &
+            --config hearth.yaml > hearth.log 2>&1 &
 
       - name: Wait for HTTPS server to be ready
         if: matrix.browser == 'https-tls-chromium'
@@ -201,7 +201,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ui-nightly-report-${{ matrix.browser }}
-          path: tests/ui/reports/html/
+          path: |
+            tests/ui/reports/html/
+            hearth.log
           retention-days: 7
 
       - name: Write job summary

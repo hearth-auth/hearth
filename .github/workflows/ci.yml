@@ -157,11 +157,13 @@ jobs:
             # (exactly how the createRealm 405 shipped unnoticed) reruns them.
             sdks-go:
               - 'sdks/go/**'
+              - 'examples/full-stack-demo/backend/**'
               - 'proto/**'
               - 'src/protocol/**'
               - '.github/workflows/ci.yml'
             sdks-typescript:
               - 'sdks/typescript/**'
+              - 'examples/full-stack-demo/frontend/**'
               - 'proto/**'
               - 'src/protocol/**'
               - '.github/workflows/ci.yml'
@@ -1315,6 +1317,11 @@ jobs:
       - name: go test
         working-directory: sdks/go
         run: go test ./...
+      # The demo compiles the SDK from its sources.
+      - name: go test (full-stack demo backend)
+        if: always()
+        working-directory: examples/full-stack-demo/backend
+        run: go test ./...
 
   # TypeScript SDK — integration suite; the tests build and boot the hearth
   # server, so Rust + protoc + Node are provisioned. Gated.
@@ -1345,6 +1352,10 @@ jobs:
       - name: Format check (prettier)
         working-directory: sdks/typescript
         run: npm run format:check
+      # The demo reads the SDK from its sources.
+      - name: Typecheck the full-stack demo's front end
+        working-directory: examples/full-stack-demo/frontend
+        run: npm ci && npx tsc --noEmit
       - name: Free disk space (hearth debug build needs headroom)
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
       - name: Setup Rust toolchain + protoc
