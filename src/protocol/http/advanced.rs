@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
@@ -11,12 +11,8 @@ use crate::identity::{
     IssueAatRequest,
 };
 
-use super::{
-    auth::{extract_admin_auth, require_admin_permission},
-    identity_error_to_response, AppState,
-};
-
-const PERM: &str = "hearth.agents.admin";
+use super::admin::gate::{Admin, AgentsAdmin};
+use super::{identity_error_to_response, AppState};
 
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::{delete, get, post};
@@ -41,18 +37,10 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
 }
 
 async fn issue_aat(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<IssueAatRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let realm_id = auth.realm_id.clone();
-    if let Err(e) = require_admin_permission(&auth, PERM) {
-        return e.into_response();
-    }
     let identity = state.identity.clone();
     match identity.issue_aat(&realm_id, &body).await {
         Ok(resp) => (StatusCode::CREATED, Json(resp)).into_response(),
@@ -61,18 +49,10 @@ async fn issue_aat(
 }
 
 async fn derive_aat(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<DeriveAatRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let realm_id = auth.realm_id.clone();
-    if let Err(e) = require_admin_permission(&auth, PERM) {
-        return e.into_response();
-    }
     let identity = state.identity.clone();
     match identity.derive_aat(&realm_id, &body).await {
         Ok(resp) => Json(resp).into_response(),
@@ -81,18 +61,10 @@ async fn derive_aat(
 }
 
 async fn validate_aat(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, PERM) {
-        return e.into_response();
-    }
-    let realm_id = auth.realm_id.clone();
     let Some(aat) = body.get("aat").and_then(|v| v.as_str()).map(str::to_string) else {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -130,18 +102,10 @@ async fn validate_aat(
 }
 
 async fn revoke_aat(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(jti): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let realm_id = auth.realm_id.clone();
-    if let Err(e) = require_admin_permission(&auth, PERM) {
-        return e.into_response();
-    }
     let identity = state.identity.clone();
     match identity.revoke_aat(&realm_id, &jti).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -150,18 +114,10 @@ async fn revoke_aat(
 }
 
 async fn issue_transaction_token(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<CreateTransactionTokenRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let realm_id = auth.realm_id.clone();
-    if let Err(e) = require_admin_permission(&auth, PERM) {
-        return e.into_response();
-    }
     let identity = state.identity.clone();
     match identity.issue_transaction_token(&realm_id, &body).await {
         Ok(resp) => (StatusCode::CREATED, Json(resp)).into_response(),
@@ -175,18 +131,10 @@ async fn issue_transaction_token(
 }
 
 async fn consume_transaction_token(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, PERM) {
-        return e.into_response();
-    }
-    let realm_id = auth.realm_id.clone();
     let Some(token) = body
         .get("token")
         .and_then(|v| v.as_str())
@@ -231,18 +179,10 @@ pub(super) fn reject_tenant_authored_system_source(
 }
 
 async fn create_cross_realm_policy(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<CreateCrossRealmPolicyRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let realm_id = auth.realm_id.clone();
-    if let Err(e) = require_admin_permission(&auth, PERM) {
-        return e.into_response();
-    }
     if let Err(e) = reject_tenant_authored_system_source(&realm_id, &body.source_realm_id) {
         return e;
     }
@@ -254,17 +194,9 @@ async fn create_cross_realm_policy(
 }
 
 async fn list_cross_realm_policies(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, PERM) {
-        return e.into_response();
-    }
-    let realm_id = auth.realm_id.clone();
     let identity = state.identity.clone();
     match identity.list_cross_realm_policies(&realm_id).await {
         Ok(policies) => Json(serde_json::json!({"items": policies})).into_response(),
@@ -273,18 +205,10 @@ async fn list_cross_realm_policies(
 }
 
 async fn get_cross_realm_policy(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, PERM) {
-        return e.into_response();
-    }
-    let realm_id = auth.realm_id.clone();
     let identity = state.identity.clone();
     match identity.get_cross_realm_policy(&realm_id, &id).await {
         Ok(Some(policy)) => Json(policy).into_response(),
@@ -294,18 +218,10 @@ async fn get_cross_realm_policy(
 }
 
 async fn delete_cross_realm_policy(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let realm_id = auth.realm_id.clone();
-    if let Err(e) = require_admin_permission(&auth, PERM) {
-        return e.into_response();
-    }
     let identity = state.identity.clone();
     match identity.delete_cross_realm_policy(&realm_id, &id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),

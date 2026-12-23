@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
 use serde::Deserialize;
@@ -9,10 +9,10 @@ use serde::Deserialize;
 use crate::core::UserId;
 
 use super::super::{
-    extract_admin_auth, identity_error_to_response, rbac_error_to_response,
-    require_admin_permission, require_user_admin_ceiling, AppState,
+    identity_error_to_response, rbac_error_to_response, require_user_admin_ceiling, AppState,
 };
 use super::common::require_user_in_realm;
+use super::gate::{Admin, RealmAdmin, UsersAdmin};
 
 #[derive(Debug, Deserialize)]
 pub(super) struct AuditQueryParams {
@@ -24,18 +24,10 @@ pub(super) struct AuditQueryParams {
 }
 
 pub(super) async fn admin_list_audit(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(params): Query<AuditQueryParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-
     if let (Some(start), Some(end)) = (params.start_time, params.end_time) {
         if start > end {
             return (
@@ -87,17 +79,10 @@ pub(super) async fn admin_list_audit(
 }
 
 pub(super) async fn admin_list_user_consents(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     axum::extract::Path(user_id_str): axum::extract::Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
     let Ok(uuid) = user_id_str.parse::<uuid::Uuid>() else {
         return (
             StatusCode::BAD_REQUEST,
@@ -135,17 +120,10 @@ pub(super) async fn admin_list_user_consents(
 }
 
 pub(super) async fn admin_revoke_user_consent(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     axum::extract::Path((user_id_str, client_id_str)): axum::extract::Path<(String, String)>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
     let Ok(uuid_u) = user_id_str.parse::<uuid::Uuid>() else {
         return (
             StatusCode::BAD_REQUEST,
@@ -188,18 +166,11 @@ struct MePermissionsResponse {
 }
 
 pub(super) async fn admin_get_user_effective_permissions(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     axum::extract::Path(user_id_str): axum::extract::Path<String>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
     let Ok(uuid) = user_id_str.parse::<uuid::Uuid>() else {
         return (
             StatusCode::BAD_REQUEST,

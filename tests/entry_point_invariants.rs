@@ -63,6 +63,15 @@ const fn ep(
 }
 
 const WEB: &str = "src/protocol/web/routes.rs";
+const DEV_BOOTSTRAP: &str = "POST /admin/bootstrap admin_bootstrap";
+
+const FILES_WITH_AN_OWN_ADMIN_CHECK: [&str; 4] = [
+    "src/protocol/http/admin/gate.rs",
+    "src/protocol/http/agents.rs",
+    "src/protocol/http/auth.rs",
+    "src/protocol/scim/auth.rs",
+];
+
 const OPEN_CONSOLE_PAGES: [&str; 14] = [
     "GET /admin closure",
     "GET /admin/admin-users/new admin_admin_user_create_alias",
@@ -421,7 +430,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
     (
         "src/protocol/http/users.rs",
         &[
-            "POST /users create_user",
+            "POST /users create_user_over_api",
         ],
     ),
     (
@@ -1119,7 +1128,8 @@ fn every_admin_route_takes_the_admin_check() {
             if under_admin && !takes_the_console_check(&sources, &route.handler) {
                 open_pages.insert(key);
             }
-        } else if (under_admin || route.file.starts_with("src/protocol/http/admin"))
+        } else if (under_admin || admin_routes::is_admin_route(&route))
+            && key != DEV_BOOTSTRAP
             && !takes_the_admin_check(&sources, &route.handler)
         {
             unchecked.insert(key);
@@ -1140,6 +1150,21 @@ fn every_admin_route_takes_the_admin_check() {
         [] as [&String; 0],
         "these routes take the check now, or are gone: delete them from \
          structure/admin-check.baseline"
+    );
+    let own_check: BTreeSet<_> = files
+        .iter()
+        .zip(&sources)
+        .filter(|(_, source)| source.contains("extract_admin_auth("))
+        .map(|(file, _)| {
+            let path = file.strip_prefix(repo_root()).expect("in the repository");
+            path.to_str().expect("utf8").to_string()
+        })
+        .collect();
+    assert_eq!(
+        own_check,
+        FILES_WITH_AN_OWN_ADMIN_CHECK.map(str::to_string).into(),
+        "files that check the token of an admin by themselves: take \
+         Admin<Permission, RealmRule> (src/protocol/http/admin/gate.rs) instead"
     );
     let open: BTreeSet<String> = OPEN_CONSOLE_PAGES.map(str::to_string).into();
     assert_eq!(

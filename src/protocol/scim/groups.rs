@@ -17,7 +17,7 @@ use crate::identity::{
 };
 use crate::protocol::admin_auth::{check_org_admin_ceiling, check_users_admin_ceiling};
 use crate::protocol::http::AppState;
-use crate::protocol::scim::auth::{authenticate, ScimAuth, ScimResource};
+use crate::protocol::scim::auth::{GroupsCaller, ScimAuth};
 use crate::protocol::scim::body::ScimBody;
 use crate::protocol::scim::error::{from_ceiling_error, from_identity_error, ScimError};
 use crate::protocol::scim::etag::{check_if_match, resource_response, version_of};
@@ -346,16 +346,11 @@ async fn create_organization_named(
 }
 
 pub async fn create_group(
+    GroupsCaller(auth): GroupsCaller,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     base: ScimBase,
     ScimBody(body): ScimBody<ScimGroup>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Groups).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-
     let desired = match member_ids(&body.members) {
         Ok(ids) => ids,
         Err(e) => return e.into_response(),
@@ -423,15 +418,11 @@ pub async fn create_group(
 }
 
 pub async fn get_group(
+    GroupsCaller(auth): GroupsCaller,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     base: ScimBase,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Groups).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
     let Ok(uuid) = id.parse::<uuid::Uuid>() else {
         return ScimError::not_found("group not found").into_response();
     };
@@ -472,16 +463,11 @@ pub struct ListQuery {
 }
 
 pub async fn list_groups(
+    GroupsCaller(auth): GroupsCaller,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     base: ScimBase,
     Query(q): Query<ListQuery>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Groups).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-
     let filter_expr: Option<FilterExpr> = match q.filter.as_deref() {
         Some(f) => match filter::parse(f) {
             Ok(e) => Some(e),
@@ -608,16 +594,13 @@ async fn filtered_groups(
 }
 
 pub async fn replace_group(
+    GroupsCaller(auth): GroupsCaller,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     base: ScimBase,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
     ScimBody(body): ScimBody<ScimGroup>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Groups).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
     let Ok(uuid) = id.parse::<uuid::Uuid>() else {
         return ScimError::not_found("group not found").into_response();
     };
@@ -653,16 +636,13 @@ async fn update_group(
 }
 
 pub async fn patch_group(
+    GroupsCaller(auth): GroupsCaller,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     base: ScimBase,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
     ScimBody(body): ScimBody<PatchRequest>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Groups).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
     if body.operations.len() > MAX_SCIM_OPERATIONS {
         return ScimError::payload_too_large(format!(
             "PATCH Operations count exceeds maximum of {MAX_SCIM_OPERATIONS}"
@@ -679,14 +659,11 @@ pub async fn patch_group(
 }
 
 pub async fn delete_group(
+    GroupsCaller(auth): GroupsCaller,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Groups).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
     let Ok(uuid) = id.parse::<uuid::Uuid>() else {
         return ScimError::not_found("group not found").into_response();
     };

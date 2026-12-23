@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
 use serde::{Deserialize, Serialize};
@@ -9,10 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::core::AgentId;
 use crate::identity::{ApprovalRequestStatus, CreateApprovalRequestInput, IdentityError};
 
-use super::{
-    auth::{extract_admin_auth, require_admin_permission},
-    identity_error_to_response, AppState,
-};
+use super::admin::gate::{Admin, AgentsAdmin};
+use super::{identity_error_to_response, AppState};
 
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::{get, post};
@@ -111,19 +109,10 @@ fn parse_status(s: &str) -> Option<ApprovalRequestStatus> {
 }
 
 async fn create_approval_request(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<CreateApprovalRequestBody>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let realm_id = auth.realm_id.clone();
-    if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
-        return e.into_response();
-    }
-
     let Ok(agent_id) = body.agent_id.parse::<AgentId>() else {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -149,19 +138,10 @@ async fn create_approval_request(
 }
 
 async fn list_approval_requests(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(params): Query<ListQuery>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let realm_id = auth.realm_id.clone();
-    if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
-        return e.into_response();
-    }
-
     let status_filter = params.status.as_deref().and_then(parse_status);
     let cursor = params.cursor;
     let limit = params.limit.clamp(1, 100);
@@ -184,19 +164,10 @@ async fn list_approval_requests(
 }
 
 async fn get_approval_request(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let realm_id = auth.realm_id.clone();
-    if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
-        return e.into_response();
-    }
-
     let identity = state.identity.clone();
     match identity.get_approval_request(&realm_id, &id).await {
         Ok(req) => Json(to_json(&req)).into_response(),
@@ -206,20 +177,11 @@ async fn get_approval_request(
 }
 
 async fn approve_approval_request(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     body: Option<Json<ApproveBody>>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let realm_id = auth.realm_id.clone();
-    if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
-        return e.into_response();
-    }
-
     let ttl = body.and_then(|b| b.capability_ttl_secs);
     let identity = state.identity.clone();
     match identity.approve_approval_request(&realm_id, &id, ttl).await {
@@ -237,20 +199,11 @@ async fn approve_approval_request(
 }
 
 async fn deny_approval_request(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     body: Option<Json<DenyBody>>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    let realm_id = auth.realm_id.clone();
-    if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
-        return e.into_response();
-    }
-
     let reason = body.and_then(|b| b.0.reason);
     let identity = state.identity.clone();
     match identity.deny_approval_request(&realm_id, &id, reason).await {

@@ -3,7 +3,7 @@ use crate::protocol::operator_turn::Operators;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -16,24 +16,16 @@ use crate::protocol::convert::identity::{
 use crate::protocol::proto::identity::v1 as pb;
 
 use super::super::{
-    extract_admin_auth, identity_error_to_response, proto_to_rest_json, require_admin_permission,
-    require_user_admin_ceiling, AppState,
+    identity_error_to_response, proto_to_rest_json, require_user_admin_ceiling, AppState,
 };
-use super::common::{scoped_realm, PaginationParams};
+use super::common::PaginationParams;
+use super::gate::{Admin, PathRealm, UsersAdmin};
 
 pub(super) async fn admin_list_users(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(params): Query<PaginationParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
-
     if let Some(q) = &params.search {
         return search_users_response(&state, &auth.realm_id, q, &params).await;
     }
@@ -314,18 +306,10 @@ async fn list_users_page(
 }
 
 pub(super) async fn admin_create_user(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<pb::CreateUserRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
-
     let request = crate::identity::CreateUserRequest::from(body);
 
     let identity = state.identity.clone();
@@ -365,18 +349,10 @@ pub(super) async fn admin_create_user(
 }
 
 pub(super) async fn admin_get_user(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
-
     let user_uuid: uuid::Uuid = match id.parse() {
         Ok(u) => u,
         Err(_) => {
@@ -429,19 +405,11 @@ fn own_account_refusal() -> Response {
 }
 
 pub(super) async fn admin_update_user(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<pb::UpdateUserRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
-
     let user_uuid: uuid::Uuid = match id.parse() {
         Ok(u) => u,
         Err(_) => {
@@ -522,19 +490,12 @@ pub(super) async fn admin_update_user(
 }
 
 pub(super) async fn admin_send_password_email(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     use crate::protocol::password_email::{send_password_email, PasswordEmailError};
 
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
     let Ok(user_uuid) = id.parse::<uuid::Uuid>() else {
         return (
             StatusCode::BAD_REQUEST,
@@ -594,18 +555,10 @@ pub(super) async fn admin_send_password_email(
 }
 
 pub(super) async fn admin_delete_user(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
-
     let user_uuid: uuid::Uuid = match id.parse() {
         Ok(u) => u,
         Err(_) => {
@@ -651,18 +604,10 @@ pub(super) struct HttpBulkUsersRequest {
 }
 
 pub(super) async fn admin_bulk_users(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<HttpBulkUsersRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
-
     match body.operation.as_str() {
         "create" => bulk_create_users_response(&state, &auth, body.users).await,
         "disable" => bulk_disable_users_response(&state, &auth, &body.user_ids).await,
@@ -799,36 +744,13 @@ pub(super) struct PatchUserRequiredActionsBody {
 }
 
 pub(super) async fn admin_patch_user_required_actions(
+    Admin { auth, realm_id, .. }: Admin<UsersAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path((realm_id_str, user_id_str)): Path<(String, String)>,
+    Path((_, user_id_str)): Path<(String, String)>,
     Json(body): Json<PatchUserRequiredActionsBody>,
 ) -> impl IntoResponse {
     use crate::audit::AuditAction;
     use crate::identity::UpdateUserRequest;
-
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
-
-    let realm_uuid: uuid::Uuid = match realm_id_str.parse() {
-        Ok(u) => u,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid realm ID"})),
-            )
-                .into_response()
-        }
-    };
-    let realm_id = match scoped_realm(&state, &auth, RealmId::new(realm_uuid)).await {
-        Ok(r) => r,
-        Err(resp) => return resp,
-    };
 
     let user_uuid: uuid::Uuid = match user_id_str.parse() {
         Ok(u) => u,

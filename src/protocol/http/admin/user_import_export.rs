@@ -10,10 +10,10 @@ use crate::core::{FormSecret, RealmId, UserId};
 use crate::protocol::proto::identity::v1 as pb;
 
 use super::super::{
-    check_export_capability, check_export_rate_limit, emit_export_watermark, extract_admin_auth,
-    identity_error_to_response, proto_to_rest_json, require_admin_permission, AppState,
-    BODY_LIMIT_USER_IMPORT,
+    check_export_capability, check_export_rate_limit, emit_export_watermark,
+    identity_error_to_response, proto_to_rest_json, AppState, BODY_LIMIT_USER_IMPORT,
 };
+use super::gate::{Admin, UsersAdmin};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -74,17 +74,11 @@ async fn read_import_body(
 }
 
 pub(super) async fn admin_import_users(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: axum::body::Body,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
     let body = match read_import_body(&headers, body).await {
         Ok(body) => body,
         Err(response) => return response,
@@ -221,18 +215,10 @@ pub(super) struct ExportParams {
 }
 
 pub(super) async fn admin_export_users(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(params): Query<ExportParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
-
     if let Err(e) = check_export_capability(&auth) {
         return e.into_response();
     }
