@@ -491,6 +491,34 @@ fn a_passkey_rename_and_a_sign_in_at_once_keep_both_changes() {
 }
 
 #[test]
+fn a_replacement_started_during_a_confirmation_is_kept() {
+    let f = Fixture::new();
+    f.enable_totp();
+    let waiting = |f: &Fixture| {
+        f.engine
+            .pending_totp_replacement(&f.realm, &f.user)
+            .unwrap()
+            .expect("a replacement waits")
+            .secret_base32
+    };
+    f.engine.start_totp_replacement(&f.realm, &f.user).unwrap();
+    let first = waiting(&f);
+    f.before_next_write("mfa:totp:", |engine, realm, user| {
+        engine.start_totp_replacement(realm, user).unwrap();
+    });
+
+    let answer =
+        f.engine
+            .confirm_totp_replacement(&f.realm, &f.user, &totp_code(&first, NOW_SECS + 30));
+    f.storage.assert_hook_ran();
+    assert!(
+        matches!(answer, Err(IdentityError::MfaNotEnabled)),
+        "{answer:?}"
+    );
+    assert_ne!(waiting(&f), first, "the newer replacement goes on");
+}
+
+#[test]
 fn turning_totp_off_during_a_code_check_is_kept() {
     let f = Fixture::new();
     let (secret, _) = f.enable_totp();

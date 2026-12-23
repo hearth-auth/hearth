@@ -504,14 +504,15 @@ async fn a_deny_exception_inside_an_allowed_range_is_refused() {
 }
 
 #[tokio::test]
-async fn step_up_grant_from_a_denied_network_is_refused() {
+async fn the_removed_step_up_grant_opens_nothing() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm, _) = create_realm(&h, loopback_denied());
+    let (realm, _) = create_realm(&h, RealmConfig::default());
     let user = create_user(&h, &realm);
     let secret = enrol_totp(&h, &realm, &user);
 
     let (status, text) = step_up_grant(&h, &realm, &user, &secret).await;
-    assert_ne!(status, StatusCode::OK, "body: {text}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {text}");
+    assert!(text.contains("unsupported_grant_type"), "body: {text}");
     assert!(!text.contains("access_token"), "no tokens: {text}");
 }
 
