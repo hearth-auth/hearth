@@ -154,6 +154,25 @@ pub fn validate_argon2_cost(memory_cost_kib: u32, time_cost: u32) -> Result<(), 
     ))
 }
 
+pub(crate) fn refuse_argon2_cost_above_limit(
+    memory_cost_kib: Option<u32>,
+    time_cost: Option<u32>,
+) -> Result<(), String> {
+    for (name, cost, limit) in [
+        (
+            "password_memory_cost",
+            memory_cost_kib,
+            ARGON2_MAX_MEMORY_KIB,
+        ),
+        ("password_time_cost", time_cost, ARGON2_MAX_TIME_COST),
+    ] {
+        if let Some(cost) = cost.filter(|cost| *cost > limit) {
+            return Err(format!("{name} {cost} is above the limit of {limit}"));
+        }
+    }
+    Ok(())
+}
+
 impl CredentialConfig {
     #[must_use]
     pub fn meets_owasp_floor(&self) -> bool {

@@ -540,8 +540,10 @@ async fn overwrite_mode_refuses_over_a_live_realm() {
         mode: RestoreMode::Overwrite,
         ..import_opts_with_passphrase()
     };
+    let later = export_realm_to_file(&src, &realm, &ExportOptions::default());
+    let later = BackupArchive::open(later.path()).expect("open");
     let err = importer
-        .import_realm(&slug, &reader, &opts)
+        .import_realm(&slug, &later, &opts)
         .expect_err("overwrite over a live realm must be refused");
     assert!(
         matches!(err, hearth::backup::BackupError::RealmExists { .. }),

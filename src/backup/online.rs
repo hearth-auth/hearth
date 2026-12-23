@@ -61,6 +61,7 @@ pub struct RestoreJob {
     pub allowed_realm: Option<RealmId>,
     pub requested_by: AuditContext,
     pub requested_in: RealmId,
+    pub data_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +70,7 @@ pub enum RestoreRefusalKind {
     Forbidden,
     NotFound,
     Conflict,
+    InsufficientStorage,
     Internal,
 }
 
@@ -78,6 +80,7 @@ pub struct RestoreRefusal {
     pub code: Option<&'static str>,
     pub message: String,
     pub attempted: bool,
+    pub reports: HashMap<String, ImportReport>,
 }
 
 impl RestoreRefusal {
@@ -87,6 +90,7 @@ impl RestoreRefusal {
             code: None,
             message,
             attempted: false,
+            reports: HashMap::new(),
         }
     }
 }
@@ -157,8 +161,8 @@ fn export_archive(
         realm_filter: Some(job.realms.clone()),
     };
 
-    let mut writer =
-        BackupArchive::create(&tmp_path).map_err(|e| format!("create archive: {e}"))?;
+    let mut writer = BackupArchive::create_keeping_room(&tmp_path)
+        .map_err(|e| format!("create archive: {e}"))?;
     let mut realm_manifests = Vec::new();
     for realm_id in &job.realms {
         let rm = exporter
@@ -218,6 +222,9 @@ fn restore_and_record(
     crate::audit::acting_as(Some(job.requested_by.clone()), || {
         let result = restore_archive(identity, job);
         match &result {
+            Ok(reports) if reports.values().any(|report| report.errored() > 0) => {
+                details.outcome = "partial";
+            }
             Ok(_) => {}
             Err(refusal) if refusal.attempted => details.outcome = "failed",
             Err(_) => return result,
@@ -273,6 +280,7 @@ fn restore_archive(
                 code: signature_error_code(&e),
                 message: e.to_string(),
                 attempted: false,
+                reports: HashMap::new(),
             })
         }
     }
@@ -298,6 +306,7 @@ fn restore_archive(
         realm_target: None,
         dek_passphrase,
         allow_missing_signing_key: false,
+        accept_broken_audit_chain: false,
         allowed_realm: job.allowed_realm,
         replace_live_system_signing_key: false,
     };
@@ -315,30 +324,46 @@ fn restore_archive(
         reader.realms().iter().map(|r| r.slug.clone()).collect()
     };
 
-    importer
-        .authorize_realms(&slugs, &reader, &opts)
-        .map_err(|e| refused(error_kind(&e), format!("{e}")))?;
+    let failed = |e: &BackupError, message, reports| RestoreRefusal {
+        kind: error_kind(e),
+        code: None,
+        message,
+        attempted: !matches!(e, BackupError::RealmNotPermitted { .. }),
+        reports,
+    };
+    let checked = BackupImporter::check_archive(&slugs, &reader, &opts)
+        .and_then(|checked| importer.check_target(&checked, &opts).map(|()| checked))
+        .map_err(|e| failed(&e, e.to_string(), HashMap::new()))?;
+    if let Some(data_dir) = &job.data_dir {
+        checked
+            .check_room(data_dir)
+            .map_err(|e| refused(RestoreRefusalKind::InsufficientStorage, e.to_string()))?;
+    }
 
     let mut reports: HashMap<String, ImportReport> = HashMap::new();
     for slug in &slugs {
-        let report = importer
-            .import_realm(slug, &reader, &opts)
-            .map_err(|e| RestoreRefusal {
-                kind: error_kind(&e),
-                code: None,
-                message: format!("import_realm '{slug}': {e}"),
-                attempted: true,
-            })?;
-        reports.insert(slug.clone(), report);
+        match importer.import_checked(slug, &reader, &checked, &opts) {
+            Ok(report) => reports.insert(slug.clone(), report),
+            Err(e) => return Err(failed(&e, format!("import_realm '{slug}': {e}"), reports)),
+        };
     }
 
+    if let Err(e) = ImportReport::refuse_already_restored(reports.values()) {
+        return Err(failed(&e, e.to_string(), reports));
+    }
     Ok(reports)
 }
 
 fn error_kind(e: &BackupError) -> RestoreRefusalKind {
     match e {
         BackupError::RealmNotPermitted { .. } => RestoreRefusalKind::Forbidden,
-        BackupError::RealmExists { .. } => RestoreRefusalKind::Conflict,
+        BackupError::RealmExists { .. }
+        | BackupError::AlreadyRestored { .. }
+        | BackupError::RealmNameTaken { .. }
+        | BackupError::RealmBeingDeleted { .. }
+        | BackupError::RestoreRunning { .. }
+        | BackupError::UnfinishedRestoreOfAnotherArchive { .. }
+        | BackupError::RestoreLost { .. } => RestoreRefusalKind::Conflict,
         _ => RestoreRefusalKind::BadRequest,
     }
 }

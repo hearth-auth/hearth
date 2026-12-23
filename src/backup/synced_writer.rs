@@ -4,11 +4,19 @@ pub(crate) const SYNC_WINDOW: u64 = 1024 * 1024;
 
 pub(crate) trait SyncData {
     fn sync_data(&self) -> io::Result<()>;
+
+    fn check_room(&self, _incoming: u64) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl SyncData for std::fs::File {
     fn sync_data(&self) -> io::Result<()> {
         std::fs::File::sync_data(self)
+    }
+
+    fn check_room(&self, incoming: u64) -> io::Result<()> {
+        super::room::check_room(incoming)
     }
 }
 
@@ -16,11 +24,15 @@ pub(crate) struct SyncedWriter<F> {
     inner: F,
     window: u64,
     unsynced: u64,
+    keep_room: bool,
 }
 
 impl SyncedWriter<std::fs::File> {
-    pub(crate) fn for_file(file: std::fs::File) -> io::Result<Self> {
-        Self::for_file_with_window(file, SYNC_WINDOW)
+    pub(crate) fn for_file(file: std::fs::File, keep_room: bool) -> io::Result<Self> {
+        Ok(Self {
+            keep_room,
+            ..Self::for_file_with_window(file, SYNC_WINDOW)?
+        })
     }
 
     fn for_file_with_window(file: std::fs::File, window: u64) -> io::Result<Self> {
@@ -33,6 +45,7 @@ impl SyncedWriter<std::fs::File> {
             inner: file,
             window,
             unsynced: 0,
+            keep_room: false,
         })
     }
 }
@@ -44,6 +57,7 @@ impl<F: Write + SyncData> SyncedWriter<F> {
             inner,
             window: window.max(1),
             unsynced: 0,
+            keep_room: false,
         }
     }
 
@@ -64,6 +78,9 @@ impl<F: Write + SyncData> SyncedWriter<F> {
 
 impl<F: Write + SyncData> Write for SyncedWriter<F> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.keep_room && self.unsynced == 0 {
+            self.inner.check_room(self.window)?;
+        }
         let room = self.window - self.unsynced;
         let take = usize::try_from(room).map_or(buf.len(), |room| buf.len().min(room));
         let n = self.inner.write(&buf[..take])?;
