@@ -23,10 +23,15 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   `HearthContext`, `useHasPermission`, `useHasRole`, `useInGroup` and `useInOrg`. The main
   entry point no longer loads React, so it works in a service without React and in Next.js
   server code. Change the import path; nothing else changes.
-- **BREAKING: a plaintext `http` issuer on a non-loopback host is refused.** `new HearthClient({
-  issuerUrl })` throws `ConfigurationError` unless the URL is `https`; plaintext `http` is
-  allowed only for a loopback host such as `localhost`. If your backend uses an internal address
-  such as `http://hearth:8420`, set the public issuer URL instead.
+- **BREAKING: a plaintext `http` URL on a non-loopback host is refused.** `HearthClient`,
+  `HearthApiClient`, `AdminClient`, `IntrospectionClient`, `JwksClient` and
+  `HearthApiClient.bootstrap` throw `ConfigurationError` unless the configured URL is `https`;
+  plaintext `http` is allowed only for a loopback host such as `localhost`, and a non-`http(s)`
+  scheme or a URL with no host is also refused. If your backend uses an internal address such as
+  `http://hearth:8420`, set the public issuer URL instead.
+- **The decision check raises `ConfigurationError` on a `400`.** `authorize()` (decision mode)
+  returns `false` only for a real refusal or a network error; a `400` (a malformed request, e.g. a
+  misconfigured realm) now throws instead of hiding a setup mistake as a denial.
 
 ### Removed
 - **BREAKING: session-version tracking**, together with the server feature — the
@@ -38,8 +43,9 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
 ### Fixed
 - `pollDeviceToken` accepts an optional `expiresInSeconds` (from `startDeviceFlow().expires_in`)
   and stops with `TokenExpiredError` once it elapses, instead of polling indefinitely when the
-  server never approves or expires the code. A non-finite `intervalSeconds` now falls back to the
-  RFC 8628 default of 5 s rather than busy-looping with a zero delay.
+  server never approves or expires the code. A non-positive, non-finite or oversized
+  `intervalSeconds` is clamped to `[5 s, 300 s]`, so a `0`/`-1` interval no longer busy-loops and a
+  huge one no longer overflows the timer and fires at once.
 - The React hooks (`useHasPermission`, `useHasRole`, `useInGroup`, `useInOrg`) no longer show a
   stale answer for a moment after their argument changes. When the checked permission, role,
   group or org changes, the hook returns `false` until the new check resolves, instead of

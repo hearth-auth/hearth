@@ -1,6 +1,7 @@
 import createClient, { type Client } from "openapi-fetch";
 import { DEFAULT_HTTP_TIMEOUT_MS, HearthError } from "./client.js";
 import { ConfigurationError } from "./errors.js";
+import { requireSecureUrl } from "./secure-url.js";
 import type { components, paths } from "./generated/admin/schema.js";
 import type {
   CreateUserParams,
@@ -108,6 +109,7 @@ export class AdminClient {
     if (!baseUrl) throw new ConfigurationError("AdminClient: baseUrl is required");
     if (!realmId) throw new ConfigurationError("AdminClient: realmId is required");
     if (!accessToken) throw new ConfigurationError("AdminClient: accessToken is required");
+    requireSecureUrl(baseUrl, "AdminClient baseUrl");
     this.api = createClient<paths>({
       baseUrl: baseUrl.replace(/\/$/, ""),
       headers: { "X-Realm-ID": realmId, Authorization: `Bearer ${accessToken}` },

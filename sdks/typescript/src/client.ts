@@ -17,6 +17,7 @@ import type {
   WebAuthnAuthenticationCompleteRequest,
   WebAuthnAuthenticationCompleteResponse,
 } from "./types.js";
+import { requireSecureUrl } from "./secure-url.js";
 
 /** Parameters for the PKCE authorization-code callback handler (spec §7). */
 export interface HandleCallbackParams {
@@ -70,6 +71,7 @@ export class HearthApiClient {
   private readonly httpTimeout: number;
 
   constructor(config: HearthApiClientConfig) {
+    requireSecureUrl(config.baseUrl, "baseUrl");
     this.baseUrl = config.baseUrl.replace(/\/$/, "");
     this.realmId = config.realmId;
     this.httpTimeout = config.httpTimeout ?? DEFAULT_HTTP_TIMEOUT_MS;
@@ -77,6 +79,7 @@ export class HearthApiClient {
 
   /** POST /admin/bootstrap — create realm, admin user, tokens (dev mode only). */
   static async bootstrap(baseUrl: string): Promise<BootstrapResponse> {
+    requireSecureUrl(baseUrl, "baseUrl");
     const url = `${baseUrl.replace(/\/$/, "")}/admin/bootstrap`;
     const resp = await fetch(url, {
       method: "POST",

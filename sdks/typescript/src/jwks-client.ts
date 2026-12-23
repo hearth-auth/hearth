@@ -13,6 +13,7 @@ import {
   TokenVerificationError,
 } from "./errors.js";
 import { readJsonCapped, ResponseTooLargeError } from "./read-capped.js";
+import { requireSecureUrl } from "./secure-url.js";
 
 /** Options for {@link JwksClient.verify}. */
 export interface VerifyOptions {
@@ -93,6 +94,7 @@ export class JwksClient {
   private _missFetchedAt = -Infinity;
 
   constructor(config: JwksClientConfig) {
+    requireSecureUrl(config.jwksUri, "jwksUri");
     this.jwksUri = config.jwksUri;
     this.issuer = config.issuer;
     this.audience = config.audience ?? DEFAULT_AUDIENCE;

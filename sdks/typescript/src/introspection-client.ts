@@ -1,4 +1,5 @@
 import { IntrospectionError } from "./errors.js";
+import { requireSecureUrl } from "./secure-url.js";
 
 /** RFC 7662 §2.2 — result of a token introspection request. */
 export interface IntrospectionResult {
@@ -59,6 +60,7 @@ export class IntrospectionClient {
   readonly httpTimeout: number;
 
   constructor(config: IntrospectionClientConfig) {
+    requireSecureUrl(config.introspectionEndpoint, "introspectionEndpoint");
     this.endpoint = config.introspectionEndpoint;
     this.clientId = config.clientId;
     this.clientSecret = config.clientSecret;

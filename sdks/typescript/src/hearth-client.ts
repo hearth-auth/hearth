@@ -20,6 +20,7 @@ import type {
 } from "./types.js";
 import { Claims } from "./claims.js";
 import { buildAuthorizationUrl, generateCodeChallenge, generateCodeVerifier } from "./pkce.js";
+import { isLoopbackHost, requireSecureUrl } from "./secure-url.js";
 
 /** Configuration for {@link HearthClient}. */
 export interface HearthClientConfig {
@@ -96,15 +97,6 @@ type EndpointField =
   | "token_endpoint"
   | "device_authorization_endpoint"
   | "userinfo_endpoint";
-
-function isLoopbackHost(hostname: string): boolean {
-  return (
-    hostname === "localhost" ||
-    hostname === "::1" ||
-    hostname === "[::1]" ||
-    /^127(?:\.\d{1,3}){3}$/.test(hostname)
-  );
-}
 
 // localhost and 127.0.0.1 reach the same loopback server; treat either form as
 // the same origin on the same port so a doc served from one still validates.
@@ -197,17 +189,7 @@ export class HearthClient {
     if (!config.issuerUrl) {
       throw new ConfigurationError("issuerUrl is required");
     }
-    let parsedIssuer: URL;
-    try {
-      parsedIssuer = new URL(config.issuerUrl);
-    } catch {
-      throw new ConfigurationError(`issuerUrl "${config.issuerUrl}" is not a valid URL`);
-    }
-    if (parsedIssuer.protocol !== "https:" && !isLoopbackHost(parsedIssuer.hostname)) {
-      throw new ConfigurationError(
-        `issuerUrl "${config.issuerUrl}" must use https; plaintext http is allowed only for a loopback host`,
-      );
-    }
+    requireSecureUrl(config.issuerUrl, "issuerUrl");
 
     this.issuerUrl = config.issuerUrl.replace(/\/$/, "");
     const split = splitBase(this.issuerUrl, config.realmId);
@@ -412,30 +394,39 @@ export class HearthClient {
     permission: string,
     opts?: AuthorizePermissionOptions,
   ): Promise<boolean> {
-    if (!this.realmId) {
-      throw new ConfigurationError("realmId is required for authorize()");
-    }
+    const { base, realmHeader } = this.realmScopedRoot("authorize");
     const body: Record<string, string> = { permission };
     if (opts?.organizationId !== undefined) body["organization_id"] = opts.organizationId;
     if (opts?.resource !== undefined) body["resource"] = opts.resource;
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    };
+    if (realmHeader) headers["X-Realm-ID"] = realmHeader;
 
+    let resp: Response;
     try {
-      const resp = await fetch(`${this.root}/oauth/authorize`, {
+      resp = await fetch(`${base}/oauth/authorize`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Realm-ID": this.realmId,
-          Authorization: `Bearer ${token}`,
-        },
+        headers,
         body: JSON.stringify(body),
         redirect: "error",
         signal: AbortSignal.timeout(this.httpTimeout),
       });
-      if (!resp.ok) return false;
+    } catch {
+      return false; // fail-closed on network/timeout errors
+    }
+    // A 400 means the request itself is malformed (a misconfigured realm, say),
+    // not a decision; surfacing it as "not allowed" would hide a setup error.
+    if (resp.status === 400) {
+      throw new ConfigurationError(`the decision request was rejected (400): ${await resp.text()}`);
+    }
+    if (!resp.ok) return false; // an explicit refusal (401/403/…) is fail-closed
+    try {
       const data = (await resp.json()) as { allowed?: boolean };
       return data.allowed === true;
     } catch {
-      return false; // fail-closed on network/timeout errors
+      return false;
     }
   }
 
@@ -664,8 +655,14 @@ export class HearthClient {
   ): Promise<TokenResponse> {
     const auth = this.clientAuthParams("pollDeviceToken");
     const tokenEndpoint = await this.endpoint("token_endpoint");
-    let currentIntervalMs =
-      (Number.isFinite(intervalSeconds) ? Math.max(0, intervalSeconds) : 5) * 1000;
+    // RFC 8628 §3.5 floor of 5 s, with a ceiling so a non-positive interval does
+    // not busy-loop and a huge one does not overflow setTimeout's 32-bit delay
+    // (which would fire at once).
+    const MIN_INTERVAL_MS = 5000;
+    const MAX_INTERVAL_MS = 300_000;
+    const clampInterval = (ms: number) =>
+      Number.isFinite(ms) ? Math.min(MAX_INTERVAL_MS, Math.max(MIN_INTERVAL_MS, ms)) : MIN_INTERVAL_MS;
+    let currentIntervalMs = clampInterval(intervalSeconds * 1000);
     const deadline = Number.isFinite(expiresInSeconds)
       ? Date.now() + (expiresInSeconds as number) * 1000
       : Infinity;
@@ -685,7 +682,7 @@ export class HearthClient {
         if (!(err instanceof OAuthFlowError)) throw err;
         if (err.errorCode === "authorization_pending") continue;
         if (err.errorCode === "slow_down") {
-          currentIntervalMs += 5000;
+          currentIntervalMs = clampInterval(currentIntervalMs + 5000);
           continue;
         }
         if (err.errorCode === "expired_token") throw new TokenExpiredError(new Date());
@@ -742,7 +739,7 @@ export class HearthClient {
 
   /**
    * Fetch the OIDC userinfo claims for an access token from the discovered
-   * `userinfo_endpoint`. Sends `X-Realm-ID` when `realmId` is configured.
+   * `userinfo_endpoint`, which already names the realm in its path.
    *
    * @throws {@link ConfigurationError} when discovery has no `userinfo_endpoint`.
    * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
@@ -761,9 +758,9 @@ export class HearthClient {
    * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
    */
   async mePermissions(accessToken: string): Promise<MePermissionsResponse> {
-    this.requireRealmId("mePermissions");
-    const url = `${this.root}/v1/me/permissions`;
-    return this.getRequired<MePermissionsResponse>(url, accessToken);
+    const { base, realmHeader } = this.realmScopedRoot("mePermissions");
+    const url = `${base}/v1/me/permissions`;
+    return this.getRequired<MePermissionsResponse>(url, accessToken, realmHeader);
   }
 
   // ── Private helpers ──────────────────────────────────────────────────────
@@ -814,10 +811,23 @@ export class HearthClient {
     return resp.json() as Promise<T>;
   }
 
+  // A root endpoint reaches the realm by its path when the name is known (the
+  // realm sits in the issuer address), so no X-Realm-ID is sent; only when a
+  // bare UUID is all we have does the request go to the root with the header.
+  private realmScopedRoot(method: string): { base: string; realmHeader?: string } {
+    if (!this.realm) {
+      throw new ConfigurationError(
+        `a realm is required for ${method}() — set realmId or a /realms/{name} issuerUrl`,
+      );
+    }
+    if (isUuid(this.realm)) return { base: this.root, realmHeader: this.realm };
+    return { base: this.issuer };
+  }
+
   /** GET with a bearer token, for endpoints that must return a body. */
-  private async getRequired<T>(url: string, token: string): Promise<T> {
+  private async getRequired<T>(url: string, token: string, realmHeader?: string): Promise<T> {
     const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
-    if (this.realmId) headers["X-Realm-ID"] = this.realmId;
+    if (realmHeader) headers["X-Realm-ID"] = realmHeader;
     const resp = await this.send(url, { headers });
     if (resp.status === 204) {
       throw new OAuthFlowError(204, "no_content", `${url} answered 204 No Content`);

@@ -330,6 +330,34 @@ describe("HearthClient.pollDeviceToken()", () => {
     await vi.advanceTimersByTimeAsync(1100);
     expect((await p).access_token).toBe(TOKEN_RESPONSE.access_token);
   });
+
+  it.each([0, -1])("does not busy-loop when the interval is %i (floors at 5 s)", async (iv) => {
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(DISCOVERY), { status: 200 }))
+      .mockResolvedValue(new Response(JSON.stringify(TOKEN_RESPONSE), { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const p = makeClient().pollDeviceToken("dev-code-abc", iv);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(fetchSpy).toHaveBeenCalledTimes(1); // discovery only — no poll before 5 s
+    await vi.advanceTimersByTimeAsync(1100);
+    expect((await p).access_token).toBe(TOKEN_RESPONSE.access_token);
+  });
+
+  it("does not fire at once when the interval overflows a 32-bit delay", async () => {
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(DISCOVERY), { status: 200 }))
+      .mockResolvedValue(new Response(JSON.stringify(TOKEN_RESPONSE), { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const p = makeClient().pollDeviceToken("dev-code-abc", 1e10);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(fetchSpy).toHaveBeenCalledTimes(1); // discovery only — the huge interval is capped, not fired at 0 ms
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect((await p).access_token).toBe(TOKEN_RESPONSE.access_token);
+  });
 });
 
 // ── requestMagicLink ───────────────────────────────────────────────────────
