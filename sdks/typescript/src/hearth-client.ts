@@ -47,8 +47,7 @@ export interface HearthClientConfig {
   clientSecret?: string;
   /**
    * Override JWKS cache TTL in milliseconds.
-   * Default: respect `Cache-Control: max-age` from the JWKS endpoint,
-   * falling back to 5 minutes.
+   * Default: 5 minutes. `Cache-Control` is not read.
    */
   jwksTtl?: number;
   /**
