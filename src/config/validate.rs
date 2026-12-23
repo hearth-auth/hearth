@@ -76,7 +76,7 @@ pub fn check_mfa_methods(methods: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-const VALID_AUTH_METHODS: &[&str] = &["password", "magic_link", "passkey"];
+const VALID_AUTH_METHODS: &[&str] = &["password", "magic_link", "passkey", "federation"];
 
 const VALID_GRANT_TYPES: &[&str] = &[
     "authorization_code",

@@ -12,10 +12,10 @@ use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{IdpId, RealmId, UserId};
 use crate::identity::federation::{
     compute_federation_state_mac, verify_federation_state_mac, ExternalIdentity, FederatedAddress,
-    FederationOutcome, FederationService, IdpKind,
+    FederationOutcome, FederationService, IdpKind, LinkMode,
 };
-use crate::identity::SessionContext;
 use crate::identity::{CreateUserRequest, IdentityError, RealmStatus, UserStatus};
+use crate::identity::{ProviderSignIn, SessionContext};
 use crate::protocol::client_info::{build_session_context, readable_client_ip, PeerAddr};
 
 use super::auth;
@@ -121,6 +121,9 @@ async fn begin_impl(
     realm_name: &str,
     q: BeginQuery,
 ) -> Response {
+    if !providers_allowed(&state, &realm_id).await {
+        return login_error(realm_name, "federation_not_allowed", None);
+    }
     if let Ok(Some(cfg)) = state.identity.get_idp_by_name(&realm_id, &q.idp).await {
         if cfg.kind == IdpKind::Saml {
             let return_to = q.return_to.as_deref();
@@ -156,6 +159,11 @@ async fn begin_impl(
             handlers_common::server_error()
         }
     }
+}
+
+pub(super) async fn providers_allowed(state: &WebState, realm_id: &RealmId) -> bool {
+    let realm = state.identity.get_realm(realm_id).await;
+    matches!(realm, Ok(Some(realm)) if realm.config().allows_auth_method("federation"))
 }
 
 pub(super) fn redirect_bound_to_browser(
@@ -285,13 +293,7 @@ async fn callback_impl(
         return handlers_common::bad_request("Missing code");
     };
     let service = build_service(&state, realm_name);
-    let link_mode = match state.identity.get_realm(&realm_id).await {
-        Ok(Some(r)) => r
-            .config()
-            .federation_link_mode
-            .unwrap_or(crate::identity::federation::LinkMode::Confirm),
-        _ => crate::identity::federation::LinkMode::Confirm,
-    };
+    let link_mode = link_mode(&state, &realm_id).await;
     let now = state.clock.now();
     let (bag, outcome) = match service
         .callback(
@@ -327,6 +329,13 @@ async fn callback_impl(
     .await
 }
 
+pub(super) async fn link_mode(state: &WebState, realm_id: &RealmId) -> LinkMode {
+    let realm = state.identity.get_realm(realm_id).await.ok().flatten();
+    realm
+        .and_then(|realm| realm.config().federation_link_mode)
+        .unwrap_or(LinkMode::Confirm)
+}
+
 pub(super) fn login_error(realm_name: &str, code: &str, return_to: Option<&str>) -> Response {
     let mut query = form_urlencoded::Serializer::new(String::new());
     query.append_pair("error", code);
@@ -340,6 +349,7 @@ pub(super) fn login_error(realm_name: &str, code: &str, return_to: Option<&str>)
 pub(super) fn link_error_code(error: &IdentityError) -> &'static str {
     match error {
         IdentityError::FederationAlreadyLinked => "fed_already_linked",
+        IdentityError::AuthMethodNotAllowed { .. } => "federation_not_allowed",
         IdentityError::Unauthorized
         | IdentityError::RealmSuspended
         | IdentityError::UserNotVerified => "federation_account_blocked",
@@ -413,7 +423,14 @@ async fn sign_in_linked_user(
     return_to: &str,
 ) -> Response {
     if let Some(how) = just_linked {
-        audit_federation_linked(state, realm_id, &identity.idp_id, user_id, how);
+        audit_federation_linked(
+            state,
+            realm_id,
+            &identity.idp_id,
+            user_id,
+            how,
+            &identity.external_sub,
+        );
     }
     if let Some(user) = waiting_user(state, realm_id, user_id) {
         return verify_address_first(
@@ -423,7 +440,11 @@ async fn sign_in_linked_user(
     }
     let first_time = just_linked.is_some();
     audit_federation_completed(state, realm_id, &identity.idp_id, user_id, first_time);
-    complete_login(state, headers, peer_addr, realm_id, user_id, return_to).await
+    let provider = ProviderSignIn::new(&identity.idp_id, identity.session_until);
+    complete_login(
+        state, headers, peer_addr, realm_id, user_id, provider, return_to,
+    )
+    .await
 }
 
 async fn provision_jit_user_and_login(
@@ -436,7 +457,8 @@ async fn provision_jit_user_and_login(
     identity: &ExternalIdentity,
     return_to: &str,
 ) -> Response {
-    let email_taken = if identity.is_linkable_by_email() {
+    let link_mode = link_mode(state, realm_id).await;
+    let email_taken = if link_mode == LinkMode::Disabled && identity.is_linkable_by_email() {
         match state.identity.get_user_by_email(realm_id, &identity.email) {
             Ok(existing) => existing.is_some(),
             Err(e) => {
@@ -473,29 +495,29 @@ async fn provision_jit_user_and_login(
     let new_user = match created {
         Ok(u) => u,
         Err(e) => {
-            let linked = build_service(state, realm_name).linked_user(realm_id, identity);
-            let user_id = match linked {
-                Ok(Some(user_id)) => user_id,
-                Ok(None) => {
-                    return refused_first_sign_in(
-                        state, headers, realm_id, realm_name, identity, return_to, &e,
-                    )
-                    .await
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "federation: no link to sign in with");
-                    return login_error(realm_name, link_error_code(&e), Some(return_to));
-                }
-            };
-            return sign_in_linked_user(
-                state, headers, peer_addr, realm_id, realm_name, &user_id, identity, None,
-                return_to,
+            return decide_again(
+                state, headers, peer_addr, realm_id, realm_name, bag_idp_id, identity, return_to,
+                &e,
             )
             .await;
         }
     };
-    audit_federation_jit(state, realm_id, &identity.idp_id, new_user.id());
-    audit_federation_linked(state, realm_id, &identity.idp_id, new_user.id(), "initial");
+    let external_sub = &identity.external_sub;
+    audit_federation_jit(
+        state,
+        realm_id,
+        &identity.idp_id,
+        new_user.id(),
+        external_sub,
+    );
+    audit_federation_linked(
+        state,
+        realm_id,
+        &identity.idp_id,
+        new_user.id(),
+        "initial",
+        external_sub,
+    );
     if new_user.status() == UserStatus::PendingVerification {
         return verify_address_first(
             state, headers, realm_id, realm_name, &new_user, identity, return_to,
@@ -509,9 +531,56 @@ async fn provision_jit_user_and_login(
         peer_addr,
         realm_id,
         new_user.id(),
+        ProviderSignIn::new(&identity.idp_id, identity.session_until),
         return_to,
     )
     .await
+}
+
+async fn decide_again(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    peer_addr: SocketAddr,
+    realm_id: &RealmId,
+    realm_name: &str,
+    bag_idp_id: &IdpId,
+    identity: &ExternalIdentity,
+    return_to: &str,
+    refusal: &IdentityError,
+) -> Response {
+    let decided = build_service(state, realm_name).resolve_identity(
+        realm_id,
+        identity.clone(),
+        link_mode(state, realm_id).await,
+        return_to,
+        state.clock.now(),
+    );
+    match decided {
+        Ok(FederationOutcome::JitProvision(_)) => {
+            refused_first_sign_in(
+                state, headers, realm_id, realm_name, identity, return_to, refusal,
+            )
+            .await
+        }
+        Ok(outcome) => {
+            Box::pin(complete_federation_outcome(
+                state,
+                headers,
+                peer_addr,
+                realm_id,
+                realm_name,
+                bag_idp_id,
+                outcome,
+                return_to,
+                state.is_secure_request(headers),
+            ))
+            .await
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "federation: no account to sign in to");
+            login_error(realm_name, link_error_code(&e), Some(return_to))
+        }
+    }
 }
 
 async fn refused_first_sign_in(
@@ -555,16 +624,18 @@ async fn refused_first_sign_in(
                 reason = %refusal,
                 "federation: no account created: {hint}"
             );
-            let token = may_mail(state, realm_id, &identity.email, false)
-                .await
-                .then(crate::core::random_secret_hex);
+            let mail = if may_mail(state, realm_id, &identity.email, false).await {
+                AddressMail::NotAccepted
+            } else {
+                AddressMail::Limit
+            };
             await_email_verification(
                 state,
                 headers,
                 realm_id,
                 realm_name,
                 &identity.email,
-                token.as_deref(),
+                mail,
                 return_to,
             )
             .await
@@ -622,6 +693,7 @@ pub(super) async fn complete_login(
     peer_addr: SocketAddr,
     realm_id: &RealmId,
     user_id: &UserId,
+    provider: ProviderSignIn,
     return_to: &str,
 ) -> Response {
     let secure = state.is_secure_request(headers);
@@ -642,7 +714,7 @@ pub(super) async fn complete_login(
         return login_error(realm.name(), "federation_account_blocked", None);
     }
 
-    let first = auth::FirstFactor::Federated;
+    let first = auth::FirstFactor::Federated(Some(provider));
     match super::second_factor::second_factor_step(state, &realm, &user, first).await {
         Ok(Some(step)) => {
             let mut response = super::second_factor::redirect_to_second_factor(
@@ -665,18 +737,19 @@ pub(super) async fn complete_login(
         }
     }
 
+    let ctx = SessionContext {
+        sign_in: first.sign_in_method(),
+        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
+    };
     let now = state.clock.now();
     if let Some(mut ra) = super::required_action::required_action_check_browser(
         state,
         realm_id,
         user_id,
         Some(return_to),
-        &SessionContext {
-            sign_in: crate::identity::SignInMethod::Federated,
-            ..build_session_context(headers, peer_addr, &state.trusted_proxies)
-        },
+        &ctx,
         access_generation,
-        auth::FirstFactor::Federated,
+        first,
         headers,
         now,
     )
@@ -687,10 +760,6 @@ pub(super) async fn complete_login(
         return ra;
     }
 
-    let ctx = SessionContext {
-        sign_in: crate::identity::SignInMethod::Federated,
-        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
-    };
     auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
     let session = match state
         .identity
@@ -740,7 +809,7 @@ async fn verify_address_first(
     identity: &ExternalIdentity,
     return_to: &str,
 ) -> Response {
-    let mut token = None;
+    let mut mail = AddressMail::Limit;
     if may_mail(
         state,
         realm_id,
@@ -754,7 +823,7 @@ async fn verify_address_first(
             .issue_provider_verification_token(realm_id, user, identity)
             .await
         {
-            Ok(issued) => token = Some(issued),
+            Ok(token) => mail = AddressMail::Verify(token),
             Err(e) => {
                 tracing::warn!(error = %e, "federation: verification token issue failed");
                 return handlers_common::server_error();
@@ -767,7 +836,7 @@ async fn verify_address_first(
         realm_id,
         realm_name,
         user.email(),
-        token.as_deref(),
+        mail,
         return_to,
     )
     .await
@@ -789,13 +858,19 @@ pub(super) async fn may_mail(
     admitted.is_ok()
 }
 
+enum AddressMail {
+    Verify(String),
+    NotAccepted,
+    Limit,
+}
+
 async fn await_email_verification(
     state: &Arc<WebState>,
     headers: &HeaderMap,
     realm_id: &RealmId,
     realm_name: &str,
     recipient: &str,
-    token: Option<&str>,
+    mail: AddressMail,
     return_to: &str,
 ) -> Response {
     let clear_bind = cleared_bind_cookie(state, headers);
@@ -806,14 +881,25 @@ async fn await_email_verification(
     let action_prefix = format!("/ui/realms/{realm_name}");
     let mut response = Redirect::to(&format!("{action_prefix}/register/sent")).into_response();
     super::handlers::append_cookie(&mut response, &clear_bind);
-    if let Some(token) = token {
-        super::handlers::send_verification_email_off_path(
-            state,
-            &realm,
-            recipient.to_string(),
-            token,
-            &action_prefix,
-        );
+    let recipient = recipient.to_string();
+    let token = match mail {
+        AddressMail::Verify(token) => {
+            super::handlers::send_verification_email_off_path(
+                state,
+                &realm,
+                recipient,
+                &token,
+                &action_prefix,
+            );
+            Some(token)
+        }
+        AddressMail::NotAccepted => {
+            super::handlers::send_address_not_accepted_off_path(state, &realm, recipient);
+            Some(crate::core::random_secret_hex())
+        }
+        AddressMail::Limit => None,
+    };
+    if let Some(token) = &token {
         super::handlers::append_cookie(
             &mut response,
             &super::link_token::origin_cookie(
@@ -876,6 +962,7 @@ pub(super) fn audit_federation_linked(
     idp: &IdpId,
     user: &UserId,
     mode: &str,
+    external_sub: &str,
 ) {
     crate::protocol::audit_log::record(
         state.audit.as_ref(),
@@ -886,13 +973,19 @@ pub(super) fn audit_federation_linked(
             resource_type: "federation_idp".to_string(),
             resource_id: idp.as_uuid().to_string(),
             metadata: Some(crate::audit::AuditMetadata::of(
-                &serde_json::json!({ "mode": mode }),
+                &serde_json::json!({ "mode": mode, "external_sub": external_sub }),
             )),
         },
     );
 }
 
-fn audit_federation_jit(state: &Arc<WebState>, realm: &RealmId, idp: &IdpId, user: &UserId) {
+fn audit_federation_jit(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    idp: &IdpId,
+    user: &UserId,
+    external_sub: &str,
+) {
     crate::protocol::audit_log::record(
         state.audit.as_ref(),
         &CreateAuditEvent {
@@ -901,7 +994,9 @@ fn audit_federation_jit(state: &Arc<WebState>, realm: &RealmId, idp: &IdpId, use
             action: AuditAction::FederationJitProvisioned,
             resource_type: "federation_idp".to_string(),
             resource_id: idp.as_uuid().to_string(),
-            metadata: None,
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({ "external_sub": external_sub }),
+            )),
         },
     );
 }

@@ -63,6 +63,7 @@ enum LinkKind {
     PasswordReset,
     Verification,
     ProviderLink,
+    AddressNotAccepted,
 }
 
 impl LinkKind {
@@ -70,7 +71,7 @@ impl LinkKind {
         match self {
             Self::MagicLink => EmailFlow::MagicLink,
             Self::PasswordReset => EmailFlow::PasswordReset,
-            Self::Verification => EmailFlow::Verification,
+            Self::Verification | Self::AddressNotAccepted => EmailFlow::Verification,
             Self::ProviderLink => EmailFlow::ProviderLink,
         }
     }
@@ -187,6 +188,27 @@ impl EmailService {
         self.deliver_off_request_path(LinkKind::ProviderLink, check, email);
     }
 
+    pub fn send_address_not_accepted_off_request_path(
+        self: &std::sync::Arc<Self>,
+        check: OutboundCheck,
+        email: LinkEmail,
+    ) {
+        self.deliver_off_request_path(LinkKind::AddressNotAccepted, check, email);
+    }
+
+    fn send_address_not_accepted_email(
+        &self,
+        to: &str,
+        _url: &str,
+        realm_branding: Option<&EmailBranding>,
+        _stored: Option<&LocalizedEmailTemplate>,
+    ) -> Result<(), EmailError> {
+        let branding = self.resolve_branding(realm_branding);
+        let mut msg = templates::render_address_not_accepted(&branding)?;
+        msg.to = to.to_string();
+        self.sender.send(&msg)
+    }
+
     fn send_provider_link_email(
         &self,
         to: &str,
@@ -231,6 +253,7 @@ impl EmailService {
             LinkKind::PasswordReset => Self::send_password_reset_email,
             LinkKind::Verification => Self::send_verification_email,
             LinkKind::ProviderLink => Self::send_provider_link_email,
+            LinkKind::AddressNotAccepted => Self::send_address_not_accepted_email,
         };
         if let Err(e) = send(
             self,
@@ -247,7 +270,7 @@ impl EmailService {
                 LinkKind::PasswordReset => {
                     tracing::warn!(error = %error, "forgot_password: failed to send email");
                 }
-                LinkKind::Verification => {
+                LinkKind::Verification | LinkKind::AddressNotAccepted => {
                     tracing::warn!(error = %error, "verification email: send failed");
                 }
                 LinkKind::ProviderLink => {

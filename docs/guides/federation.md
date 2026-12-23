@@ -414,6 +414,21 @@ signed in there, so this usually ends without a question, on the account page.
   Hearth refuses it with `400`, so that the browser does not go round in circles. The user can
   try again after one minute.
 
+### How long a SAML session lasts
+
+If the provider's answer says when its session ends (`SessionNotOnOrAfter`), the Hearth session ends
+at that time too, or earlier if the realm's own limits say so. Using the session does not move that
+time. An answer whose session is already over is refused. OpenID Connect has no such value, so only
+the realm's limits apply there.
+
+### When the provider's certificate expires
+
+Hearth trusts the exact key that you configured, not the dates in the certificate, so sign-in goes on
+after the certificate expires. From 30 days before, Hearth logs a warning at startup, when it reads
+the configuration again, and at each sign-in through that provider. The warning names the
+provider and the date. Ask the provider for the new certificate and add it to
+`idp_certificate_pem`.
+
 ### SAML built-in security behaviors
 
 Regardless of configuration, Hearth enforces the following SAML protections:
@@ -511,7 +526,8 @@ password, passkeys, second factor, sessions and provider links set before are re
 **An unverified address never opens or connects an account that exists.** When the provider does
 not say that the address is verified, and an account already has that address, or had it until it
 was deleted less than 90 days ago, Hearth creates nothing and shows the same "check your email"
-page as for a new account.
+page as for a new account. The mail to that address has no link: it says that the sign-in was not
+accepted and what the person can do.
 
 **A new account on an address the upstream did not verify waits for that address.** When a
 federated login provisions a user just in time, the upstream's email is taken as verified only
@@ -544,7 +560,8 @@ any address from pre-creating — and keeping a way into — an account on someo
 > `link_existing_accounts: confirm`.
 
 A signed-in user lists and unlinks their external identities at
-`/ui/account/linked-accounts`.
+`/ui/account/linked-accounts`. Unlinking an identity signs the user out on all devices, the browser
+in hand included, as deleting a passkey does.
 
 **A disabled account stays closed.** If the address that the provider sends belongs to a disabled
 account, the sign-in is refused in every mode, also with `disabled`: Hearth makes no second account
@@ -563,6 +580,13 @@ links do not come back if you change the value back, so check it before you rest
 - A user who had no other way to sign in needs an administrator, who can send a password e-mail.
 - An account that was made without a usable address is not found again. The user starts with a new
   account.
+
+**Audit log.** The events for a sign-in through a provider, a new account and a new link name the
+Hearth user as the actor. The new-account and link events, and the completed SAML sign-in, hold the
+user ID at the provider in the details, as `external_sub`.
+
+**Sessions end with the provider.** When a provider leaves the configuration or its issuer changes,
+the sessions that began through that provider end at once. Sessions that began another way stay.
 
 ---
 

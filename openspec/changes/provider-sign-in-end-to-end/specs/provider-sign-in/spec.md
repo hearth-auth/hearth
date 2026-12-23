@@ -83,9 +83,20 @@ The server SHALL write a new account and its link to the provider in one step, o
 - **WHEN** a new person finishes two sign-ins at the same moment
 - **THEN** both end in one account
 
+#### Scenario: An account with the address appears during the sign-in
+- **WHEN** a directory creates an account with the address while the person signs in for the first time
+- **THEN** no second account is made, and the sign-in goes on as it does for an address that has an account
+
 #### Scenario: The first sign-in fails
 - **WHEN** the connector changes while the account is being made
 - **THEN** no account is made, and the next sign-in works
+
+### Requirement: Mail to an address that gets no account
+The server SHALL answer an unverified address that gets no account in the same way as one that does. The mail to it SHALL contain no link and SHALL say that the sign-in was not accepted.
+
+#### Scenario: The address has an account
+- **WHEN** a provider sends the address of an existing account and does not mark it as verified
+- **THEN** the person sees the "check your email" page, and the mail has no link
 
 ### Requirement: Answers that sign nobody in
 The server SHALL refuse a provider's answer with an empty user ID, also when the user ID comes from another claim or attribute. An answer whose address belongs to a disabled account SHALL make no other account, in every link mode; when the provider did not verify that address, it SHALL get the same page as every unverified address. An account disabled while its user signs in SHALL get no session. A refused answer, a disabled account and a suspended realm SHALL lead to the realm's login page with a message.
@@ -97,3 +108,36 @@ The server SHALL refuse a provider's answer with an empty user ID, also when the
 #### Scenario: An empty user ID
 - **WHEN** the user ID in the provider's answer is empty
 - **THEN** no account is made and the login page shows a message
+
+### Requirement: A realm's methods cover providers
+When a realm lists its sign-in methods, the server SHALL allow sign-in through a provider only if the list holds `federation`. This SHALL cover every connector type, the start of a sign-in, the answer of the provider and an offered link. A configuration in which a realm has providers and its list leaves out `federation` SHALL be refused, with the realm and the setting in the message.
+
+#### Scenario: The configuration contradicts itself
+- **WHEN** a realm has providers and its list does not hold `federation`
+- **THEN** the server does not start, and a reload keeps the settings from before
+
+#### Scenario: The list leaves providers out
+- **WHEN** the list of a realm with providers does not hold `federation`
+- **THEN** the login page shows no provider button, a sign-in that is started or answered returns to the login page with a message, and no account, link or session is created
+
+### Requirement: Sessions end with their link
+A session SHALL record the connector that it began through. When the connector is removed or its issuer changes, the server SHALL end those sessions, and other sessions of the user SHALL stay. When a user unlinks a provider, the server SHALL end every session of the user in the same step. A refused unlink SHALL end none.
+
+#### Scenario: The user unlinks a provider
+- **WHEN** a user has one session through a provider and one through a password, and unlinks the provider
+- **THEN** both sessions and their tokens end, and the browser goes to the login page of the user's realm, which says so
+
+#### Scenario: The provider leaves the configuration
+- **WHEN** a user has one session through a provider and one through a password, and the provider is removed
+- **THEN** the session through the provider ends and the other one stays
+
+#### Scenario: The link goes during a sign-in
+- **WHEN** the link is removed while a session through it is being created
+- **THEN** no session through it remains
+
+### Requirement: Audit events name the Hearth user
+The audit events of a completed provider sign-in, a new account and a new link SHALL name the ID of the Hearth user as the actor. The events of a completed SAML sign-in, a new account and a new link SHALL hold the user ID at the provider in their details.
+
+#### Scenario: A SAML sign-in
+- **WHEN** a person signs in through a SAML provider for the first time
+- **THEN** the events for the sign-in, the account and the link have the Hearth user as the actor and the provider's user ID in the details

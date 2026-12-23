@@ -580,6 +580,13 @@ token of `hearth.yaml` also keep working. An ID token from before the upgrade st
 `id_token_hint` at sign-out. Links in password reset and email verification mails keep working until
 they expire.
 
+### Realms that list their sign-in methods
+
+`allowed_auth_methods` now covers sign-in through a provider (`federation:`) too. If a realm sets the
+list and has providers, add `federation` to the list before the upgrade. Otherwise Hearth does not
+start, and names the realm and the setting; `hearth config validate` shows the same message. A realm
+without the list needs no change.
+
 ### Objects stored twice under one name
 
 Up to v4.18.7, nodes that started at the same moment could store a protected resource, a role or

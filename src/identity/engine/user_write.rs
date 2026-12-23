@@ -6,7 +6,7 @@ use crate::identity::user_index::index_writes;
 use crate::rbac::OperatorTurn;
 use crate::storage::Precondition;
 
-use super::access_cut::RowChange;
+use super::access_cut::{Ending, RowChange};
 use super::{EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICROS};
 
 pub(super) type Row = (Vec<u8>, Vec<u8>);
@@ -124,7 +124,9 @@ impl EmbeddedIdentityEngine {
             let mut user = before.clone();
             change(&mut user)?;
             let left_open = user.status() != UserStatus::Active
-                && !self.live_sessions_of(realm_id, user_id, None)?.is_empty();
+                && !self
+                    .live_sessions_of(realm_id, user_id, Ending::All)?
+                    .is_empty();
             let linked = linked(&before, &user)?;
             if user == before && !left_open && linked.changes_nothing() {
                 return Ok(Some((before, user)));
@@ -159,7 +161,7 @@ impl EmbeddedIdentityEngine {
                 }
             }
             let written = if ends_access {
-                self.write_and_end_access(realm_id, user_id, None, &write)?
+                self.write_and_end_access(realm_id, user_id, Ending::All, &write)?
                     .is_some()
             } else {
                 self.write_if(realm_id, &write.conditions, &write.puts, &write.deletes)?

@@ -9,7 +9,7 @@ use crate::identity::prelude::*;
 use crate::identity::{keys, validation};
 use crate::storage::Precondition;
 
-use super::access_cut::RowChange;
+use super::access_cut::{Ending, RowChange};
 use super::failed_sign_ins::{Account, Step};
 use super::{remaining_lockout, AuditGap, EmbeddedIdentityEngine};
 
@@ -317,7 +317,8 @@ impl EmbeddedIdentityEngine {
         }
         change.conditions = vec![seen.user, seen.credential, seen.history, seen.watermark];
         change.conditions.extend(seen.access);
-        let Some(ended) = self.write_and_end_access(realm_id, user_id, None, &change)? else {
+        let Some(ended) = self.write_and_end_access(realm_id, user_id, Ending::All, &change)?
+        else {
             return Ok(None);
         };
         self.clear_attempts(realm_id, user_id);

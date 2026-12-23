@@ -31,6 +31,7 @@ pub struct Assertion {
     pub repeated_attributes: BTreeSet<String>,
     pub in_response_to: Option<String>,
     pub session_index: Option<String>,
+    pub session_until: Option<Timestamp>,
     pub destination: Option<String>,
     pub bearer_confirmations: Vec<BearerConfirmation>,
 }
@@ -296,6 +297,7 @@ impl ResponseParser {
                         repeated_attributes: BTreeSet::new(),
                         in_response_to: self.in_response_to.clone(),
                         session_index: None,
+                        session_until: None,
                         destination: self.destination.clone(),
                         bearer_confirmations: Vec::new(),
                     },
@@ -306,17 +308,17 @@ impl ResponseParser {
                     attribute_names: BTreeSet::new(),
                 });
             }
-            Node::Other => self.open_other(e),
+            Node::Other => self.open_other(e)?,
             _ => self.open_in_assertion(node, e)?,
         }
         self.stack.push(node);
         Ok(())
     }
 
-    fn open_other(&mut self, e: ElementRef<'_>) {
+    fn open_other(&mut self, e: ElementRef<'_>) -> Result<(), IdentityError> {
         let parent = self.stack.last().copied();
         let Some(ref mut cur) = self.current else {
-            return;
+            return Ok(());
         };
         let a = &mut cur.assertion;
         match parent {
@@ -331,9 +333,15 @@ impl ResponseParser {
             }
             Some(Node::Assertion) if e.is(ns::SAML, "AuthnStatement") => {
                 a.session_index = e.attr("SessionIndex");
+                if let Some(end) = e.attr("SessionNotOnOrAfter") {
+                    let end = parse_xsd_datetime(&end)
+                        .ok_or_else(|| parse_err("SessionNotOnOrAfter is not a date and time"))?;
+                    a.session_until = Some(a.session_until.map_or(end, |other| other.min(end)));
+                }
             }
             _ => {}
         }
+        Ok(())
     }
 
     fn open_in_assertion(&mut self, node: Node, e: ElementRef<'_>) -> Result<(), IdentityError> {
@@ -586,6 +594,28 @@ mod tests {
         assert_eq!(a.id, "_a1");
         assert_eq!(a.subject_name_id.as_deref(), Some("alice@example.com"));
         assert_eq!(a.audience_restrictions, [["https://sp.example"]]);
+    }
+
+    #[test]
+    fn the_earliest_session_end_counts() {
+        let xml = build_response_xml(&sample_builder());
+        let ends = [
+            "2023-11-14T03:00:00Z",
+            "2023-11-14T01:00:00Z",
+            "2023-11-14T02:00:00Z",
+        ];
+        let statements = ends.map(|end| {
+            format!(r#"<saml:AuthnStatement SessionNotOnOrAfter="{end}"></saml:AuthnStatement>"#)
+        });
+        let xml = xml.replace(
+            "</saml:Assertion>",
+            &format!("{}</saml:Assertion>", statements.concat()),
+        );
+        let parsed = parse_response(xml.as_bytes()).expect("parse");
+        assert_eq!(
+            parsed.assertions[0].session_until,
+            parse_xsd_datetime(ends[1])
+        );
     }
 
     #[test]

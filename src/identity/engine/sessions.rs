@@ -9,10 +9,12 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::StoredGrantFamily;
 use crate::identity::prelude::*;
-use crate::identity::types::{Session, SessionContext, SessionLimitPolicy, UserStatus};
+use crate::identity::types::{
+    Session, SessionContext, SessionLimitPolicy, SignInMethod, UserStatus,
+};
 use crate::storage::{Precondition, StorageError};
 
-use super::access_cut::RowChange;
+use super::access_cut::{Ending, RowChange};
 use super::failed_sign_ins::{Account, Step};
 use super::write_if::ATTEMPTS_ON_UNCHANGED_ROWS;
 use super::{advisory_lock, audit_metadata, EmbeddedIdentityEngine};
@@ -591,6 +593,18 @@ impl EmbeddedIdentityEngine {
                         let prefix = keys::session_id_scan_prefix();
                         self.check_resource_quota(realm_id, "sessions", &prefix, max)?;
                     }
+                }
+            }
+
+            if let SignInMethod::FederatedBy(provider) = context.sign_in {
+                self.check_allowed_auth_method(realm_id, "federation")?;
+                let now = self.clock.now();
+                if provider.until().is_some_and(|until| until <= now) {
+                    return Err(IdentityError::FederationInvalidState);
+                }
+                let row = keys::encode_federation_ext_fwd_key(user_id, &provider.connector());
+                if self.row_as_seen(realm_id, row)?.expected.is_none() {
+                    return Err(IdentityError::FederationNotLinked);
                 }
             }
 
@@ -1207,6 +1221,11 @@ impl SessionEngine for EmbeddedIdentityEngine {
         keep: Option<&SessionId>,
     ) -> Result<u32, IdentityError> {
         self.require_active_realm(realm_id)?;
-        self.end_access_with(realm_id, user_id, keep, || Ok(RowChange::default()))
+        self.end_access_with(
+            realm_id,
+            user_id,
+            keep.map_or(Ending::All, Ending::AllBut),
+            || Ok(RowChange::default()),
+        )
     }
 }
