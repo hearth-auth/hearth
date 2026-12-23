@@ -615,6 +615,9 @@ An agent from before this version has no login. Create one with `POST /v1/agents
 then list its scopes with `PATCH /v1/agents/{id}/login`. The agent API keys are gone; stored keys are
 not used.
 
+The generated Go and TypeScript types of `CreateAgentApiKey`, `ListAgentCredentials` and
+`RevokeAgentCredential` are gone too. Use `POST /v1/agents/{id}/login/secret`.
+
 ### Token exchange
 
 - A client can exchange only its own tokens and the tokens of an application that lists it. The list
