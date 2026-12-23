@@ -64,9 +64,11 @@ export interface HearthClientConfig {
    */
   httpTimeout?: number;
   /**
-   * Realm ID sent as `X-Realm-ID` on realm-scoped requests.
-   * Required for `authorize()` and the `requirePermission()` middleware in
-   * `decision` mode.
+   * The realm's name, when `issuerUrl` is the host root rather than the realm
+   * issuer. Every realm call then goes under `{root}/realms/{realmId}`. Must be
+   * a name, not a UUID; required for `authorize()`, `mePermissions()`,
+   * `requestMagicLink()` and the `requirePermission()` middleware in `decision`
+   * mode unless `issuerUrl` already carries the realm.
    */
   realmId?: string;
   /**
@@ -109,33 +111,44 @@ function isUuid(value: string): boolean {
 }
 
 // Derive (root, issuer, realm) from the configured address once at
-// construction. An address ending in /realms/{name} (a trailing slash allowed,
-// any path before it kept as the root, {name} decoded once) gives root = the
-// rest and realm = that name; otherwise root = the address and realm = the
-// setting. A setting that is a different realm name is a ConfigurationError; a
-// UUID setting may name the same realm, so paths use the name and X-Realm-ID the
-// setting. issuer is {root}/realms/{realm}.
+// construction. The realm is given by its NAME: an address ending in
+// /realms/{name} (a trailing slash allowed, any path before it kept as the root,
+// {name} decoded once), or the root address plus the realm name. A realmId in
+// the form of a UUID is refused — the server knows no UUID in the path — as is a
+// realmId that disagrees with the address, or an address carrying a query or
+// fragment. issuer is {root}/realms/{realm}; every realm call goes under it.
 function splitBase(
   base: string,
   realmId: string | undefined,
 ): { root: string; issuer: string; realm: string | undefined } {
+  if (realmId !== undefined && isUuid(realmId)) {
+    throw new ConfigurationError(
+      `realmId "${realmId}" is a UUID; use the realm's name or its address`,
+    );
+  }
   const trimmed = base.replace(/\/$/, "");
   let root = trimmed;
   let urlRealm: string | undefined;
   try {
     const u = new URL(trimmed);
+    if (u.search || u.hash) {
+      throw new ConfigurationError(
+        `issuerUrl "${base}" must not carry a query or fragment`,
+      );
+    }
     const segs = u.pathname.split("/");
     if (segs.length >= 2 && segs[segs.length - 2] === "realms" && segs[segs.length - 1] !== "") {
       urlRealm = decodeURIComponent(segs[segs.length - 1]);
       u.pathname = segs.slice(0, segs.length - 2).join("/");
       root = u.toString().replace(/\/$/, "");
     }
-  } catch {
+  } catch (e) {
+    if (e instanceof ConfigurationError) throw e;
     // The constructor's own URL parse reports a malformed address; leave root as given.
   }
   let realm: string | undefined;
   if (urlRealm !== undefined) {
-    if (realmId && !isUuid(realmId) && realmId !== urlRealm) {
+    if (realmId && realmId !== urlRealm) {
       throw new ConfigurationError(
         "the realm in issuerUrl does not match the configured realmId",
       );
@@ -394,7 +407,7 @@ export class HearthClient {
     permission: string,
     opts?: AuthorizePermissionOptions,
   ): Promise<boolean> {
-    const { base, realmHeader } = this.realmScopedRoot("authorize");
+    const base = this.realmScopedBase("authorize");
     const body: Record<string, string> = { permission };
     if (opts?.organizationId !== undefined) body["organization_id"] = opts.organizationId;
     if (opts?.resource !== undefined) body["resource"] = opts.resource;
@@ -402,7 +415,6 @@ export class HearthClient {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
     };
-    if (realmHeader) headers["X-Realm-ID"] = realmHeader;
 
     let resp: Response;
     try {
@@ -698,14 +710,14 @@ export class HearthClient {
    * the server always returns 202 whether or not the email is registered.
    * HTTP 429 (rate limit) and other non-2xx responses throw `OAuthFlowError`.
    *
-   * Requires `realmId` in `HearthClientConfig`.
+   * Requires a realm (a `realmId` or a `/realms/{name}` issuer URL).
    *
-   * @throws {@link ConfigurationError} when `realmId` is absent.
+   * @throws {@link ConfigurationError} when no realm is configured.
    * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
    */
   async requestMagicLink(email: string): Promise<void> {
-    if (!this.realmId) {
-      throw new ConfigurationError("realmId is required for requestMagicLink");
+    if (!this.realm) {
+      throw new ConfigurationError("a realm is required for requestMagicLink()");
     }
     const resp = await this.send(`${this.root}/v1/${this.realm}/auth/magic-link`, {
       method: "POST",
@@ -758,9 +770,8 @@ export class HearthClient {
    * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
    */
   async mePermissions(accessToken: string): Promise<MePermissionsResponse> {
-    const { base, realmHeader } = this.realmScopedRoot("mePermissions");
-    const url = `${base}/v1/me/permissions`;
-    return this.getRequired<MePermissionsResponse>(url, accessToken, realmHeader);
+    const url = `${this.realmScopedBase("mePermissions")}/v1/me/permissions`;
+    return this.getRequired<MePermissionsResponse>(url, accessToken);
   }
 
   // ── Private helpers ──────────────────────────────────────────────────────
@@ -768,11 +779,6 @@ export class HearthClient {
   private requireClientId(method: string): string {
     if (!this.clientId) throw new ConfigurationError(`clientId is required for ${method}()`);
     return this.clientId;
-  }
-
-  private requireRealmId(method: string): string {
-    if (!this.realmId) throw new ConfigurationError(`realmId is required for ${method}()`);
-    return this.realmId;
   }
 
   /** `client_id`, plus `client_secret` when this is a confidential client. */
@@ -811,23 +817,20 @@ export class HearthClient {
     return resp.json() as Promise<T>;
   }
 
-  // A root endpoint reaches the realm by its path when the name is known (the
-  // realm sits in the issuer address), so no X-Realm-ID is sent; only when a
-  // bare UUID is all we have does the request go to the root with the header.
-  private realmScopedRoot(method: string): { base: string; realmHeader?: string } {
+  // Every realm call goes under the issuer, which names the realm in its path;
+  // the client sends no X-Realm-ID.
+  private realmScopedBase(method: string): string {
     if (!this.realm) {
       throw new ConfigurationError(
         `a realm is required for ${method}() — set realmId or a /realms/{name} issuerUrl`,
       );
     }
-    if (isUuid(this.realm)) return { base: this.root, realmHeader: this.realm };
-    return { base: this.issuer };
+    return this.issuer;
   }
 
   /** GET with a bearer token, for endpoints that must return a body. */
-  private async getRequired<T>(url: string, token: string, realmHeader?: string): Promise<T> {
+  private async getRequired<T>(url: string, token: string): Promise<T> {
     const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
-    if (realmHeader) headers["X-Realm-ID"] = realmHeader;
     const resp = await this.send(url, { headers });
     if (resp.status === 204) {
       throw new OAuthFlowError(204, "no_content", `${url} answered 204 No Content`);

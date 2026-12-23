@@ -71,14 +71,14 @@ describe("HearthClient.authorize()", () => {
     expect(headers.get("X-Realm-ID")).toBeNull();
   });
 
-  it("POSTs to {root}/oauth/authorize with X-Realm-ID when only a realm UUID is configured", async () => {
-    mockFetch({ allowed: true });
-    const uuid = "11111111-1111-1111-1111-111111111111";
-    const client = new HearthClient({ issuerUrl: "https://auth.example.com", realmId: uuid });
-    await client.authorize("my-token", "docs.read");
-    const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
-    expect(url).toBe("https://auth.example.com/oauth/authorize");
-    expect(new Headers(init.headers).get("X-Realm-ID")).toBe(uuid);
+  it("refuses a realm UUID at construction (the server knows no UUID in the path)", () => {
+    expect(
+      () =>
+        new HearthClient({
+          issuerUrl: "https://auth.example.com",
+          realmId: "11111111-1111-1111-1111-111111111111",
+        }),
+    ).toThrow(ConfigurationError);
   });
 
   it("throws ConfigurationError, not a silent denial, when the decision endpoint answers 400", async () => {

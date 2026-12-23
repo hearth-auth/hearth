@@ -9,7 +9,7 @@ import { HearthClient } from "../src/hearth-client.js";
 import { ConfigurationError, DiscoveryError, OAuthFlowError } from "../src/errors.js";
 
 const ISSUER = "https://auth.example.com";
-const REALM_ID = "11111111-1111-1111-1111-111111111111";
+const REALM_ID = "realm-1";
 
 const DISCOVERY = {
   issuer: ISSUER,
@@ -319,15 +319,15 @@ describe("HearthClient.userinfo()", () => {
 // ── mePermissions ──────────────────────────────────────────────────────────
 
 describe("HearthClient.mePermissions()", () => {
-  it("GETs /v1/me/permissions with the bearer token and X-Realm-ID", async () => {
+  it("GETs {issuer}/v1/me/permissions with the bearer token and no X-Realm-ID", async () => {
     const perms = { roles: ["admin"], groups: ["eng"], permissions: ["docs.write"], scope: "x" };
     const spy = stubFetch([json(perms)]);
     const result = await makeClient().mePermissions("access-token-xyz");
 
     const [[url, init]] = apiCalls(spy);
-    expect(url).toBe(`${ISSUER}/v1/me/permissions`);
+    expect(url).toBe(`${ISSUER}/realms/${REALM_ID}/v1/me/permissions`);
     expect(headersOf(init).get("Authorization")).toBe("Bearer access-token-xyz");
-    expect(headersOf(init).get("X-Realm-ID")).toBe(REALM_ID);
+    expect(headersOf(init).get("X-Realm-ID")).toBeNull();
     expect(result.roles).toEqual(["admin"]);
     expect(result.permissions).toEqual(["docs.write"]);
   });

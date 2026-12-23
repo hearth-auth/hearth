@@ -11,10 +11,8 @@ const UUID = "11111111-1111-1111-1111-111111111111";
 describe("base URL derivation", () => {
   it.each([
     ["root and name", "https://h.example.com", "acme", "https://h.example.com", "acme"],
-    ["root and UUID", "https://h.example.com", UUID, "https://h.example.com", UUID],
     ["issuer and nothing", "https://h.example.com/realms/acme", undefined, "https://h.example.com", "acme"],
     ["issuer and same name", "https://h.example.com/realms/acme", "acme", "https://h.example.com", "acme"],
-    ["issuer and UUID", "https://h.example.com/realms/acme", UUID, "https://h.example.com", "acme"],
     ["path prefix", "https://h.example.com/auth/realms/acme", "acme", "https://h.example.com/auth", "acme"],
     ["trailing slash", "https://h.example.com/realms/acme/", undefined, "https://h.example.com", "acme"],
   ])("%s", (_name, issuerUrl, realmId, root, realm) => {
@@ -24,9 +22,15 @@ describe("base URL derivation", () => {
     expect(c.issuer).toBe(`${root}/realms/${realm}`);
   });
 
-  it("rejects a realm name that conflicts with the one in the URL", () => {
+  it.each([
+    ["a realmId that is a UUID", "https://h.example.com", UUID],
+    ["a UUID realmId even next to a realm address", "https://h.example.com/realms/acme", UUID],
+    ["a realm name that conflicts with the URL", "https://h.example.com/realms/acme", "other"],
+    ["a base URL with a query", "https://h.example.com/realms/acme?x=1", undefined],
+    ["a base URL with a fragment", "https://h.example.com/realms/acme#x", undefined],
+  ])("rejects %s", (_name, issuerUrl, realmId) => {
     expect(
-      () => new HearthClient({ issuerUrl: "https://h.example.com/realms/acme", realmId: "other" }),
+      () => new HearthClient({ issuerUrl, realmId: realmId as string | undefined }),
     ).toThrow(ConfigurationError);
   });
 });
