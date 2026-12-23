@@ -231,6 +231,10 @@ pub async fn admin_user_unassign_role(
         return super::handlers_common::not_found("Assignment not found");
     };
     let aid = crate::rbac::AssignmentId::new(assign_uuid);
+    let removal = crate::rbac::AccessRemoval::Assignment(aid.clone());
+    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
+        return refusal;
+    }
     let realm_name = target.0.name();
     match state.rbac.unassign_role(target.id(), &aid) {
         Ok(()) => {
@@ -407,6 +411,11 @@ pub async fn admin_user_revoke_permission(
             };
         }
     };
+    let removal =
+        crate::rbac::AccessRemoval::Permission(uid.clone(), permission.clone(), scope.clone());
+    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
+        return refusal;
+    }
     match state
         .rbac
         .revoke_user_permission(target.id(), &uid, &permission, &scope)

@@ -165,6 +165,24 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for EditUserForm {
     }
 }
 
+fn check_admin_rights_kept(
+    state: &Arc<WebState>,
+    session: &super::auth::UiSession,
+    realm_id: &RealmId,
+    uid: &crate::core::UserId,
+    form: &EditUserForm,
+) -> Result<(), String> {
+    let stays_active = parse_user_status(&form.status).is_none_or(|s| s == UserStatus::Active);
+    let own = crate::protocol::admin_auth::is_own_operator_account(realm_id, &session.user_id, uid);
+    if own && (form.admin.is_none() || !stays_active) {
+        return Err(crate::protocol::admin_auth::OWN_ADMIN.to_string());
+    }
+    if form.admin.is_none() && check_user_admin(state, realm_id, uid) {
+        return check_admin_ends_with_the_role(state, realm_id, uid);
+    }
+    Ok(())
+}
+
 pub async fn admin_user_edit_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -182,6 +200,9 @@ pub async fn admin_user_edit_submit(
     };
 
     let status = parse_user_status(&form.status);
+    if let Err(reason) = check_admin_rights_kept(&state, &session, target.id(), &uid, &form) {
+        return render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await;
+    }
     let attributes: std::collections::BTreeMap<String, String> = form
         .attr_keys
         .iter()
@@ -286,6 +307,10 @@ pub async fn admin_user_delete(
         Ok(u) => crate::core::UserId::new(u),
         Err(_) => return super::handlers_common::not_found("User not found"),
     };
+
+    if crate::protocol::admin_auth::is_own_operator_account(target.id(), &session.user_id, &uid) {
+        return super::handlers_common::bad_request(crate::protocol::admin_auth::OWN_ADMIN);
+    }
 
     match state.identity.delete_user(target.id(), &uid).await {
         Ok(()) => {

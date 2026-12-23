@@ -763,6 +763,15 @@ pub async fn admin_users_bulk_action(
 
     match form.bulk_action.as_str() {
         "deactivate" => {
+            if user_ids.iter().any(|uid| {
+                crate::protocol::admin_auth::is_own_operator_account(
+                    target.id(),
+                    &session.user_id,
+                    uid,
+                )
+            }) {
+                return super::handlers_common::bad_request(crate::protocol::admin_auth::OWN_ADMIN);
+            }
             bulk::bulk_deactivate_users(&state, target.id(), &realm_name, &user_ids).await
         }
         "send_invite" => bulk::bulk_send_invites(&state, target.id(), &realm_name, &user_ids).await,
