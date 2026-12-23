@@ -50,6 +50,18 @@ pub(crate) struct TlsListenerParts {
 pub(crate) type RegistrySwap =
     Arc<hearth::core::SwapCell<hearth::rbac::registry::PermissionRegistry>>;
 
+#[cfg(unix)]
+async fn watch_certificate_files(certificate: &ReloadableTlsConfig) {
+    let mut file_check = tokio::time::interval(CERTIFICATE_CHECK_INTERVAL);
+    file_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        file_check.tick().await;
+        if let Err(e) = certificate.reload_if_changed() {
+            error!(error = %e, "TLS certificate files cannot be used, keeping old cert");
+        }
+    }
+}
+
 pub(crate) async fn run_serve_tls(
     addr: SocketAddr,
     config: &Config,
@@ -104,16 +116,10 @@ pub(crate) async fn run_serve_tls(
         tokio::spawn(async move {
             let mut sig = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
                 .expect("failed to register SIGHUP handler");
-            let mut file_check = tokio::time::interval(CERTIFICATE_CHECK_INTERVAL);
-            file_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut certificate_files = std::pin::pin!(watch_certificate_files(&reloadable_clone));
             loop {
                 tokio::select! {
-                    _ = file_check.tick() => {
-                        if let Err(e) = reloadable_clone.reload_if_changed() {
-                            error!(error = %e, "TLS certificate files cannot be used, keeping old cert");
-                        }
-                        continue;
-                    }
+                    () = &mut certificate_files => return,
                     _sig = sig.recv() => {
                         info!("SIGHUP received, reloading TLS certificates and configuration");
                     }
@@ -158,5 +164,45 @@ pub(crate) async fn run_serve_tls(
         Ok(()) => Ok(false),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(true),
         Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn write_new_pair(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+        let key = rcgen::KeyPair::generate().expect("key");
+        let certificate = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+            .expect("params")
+            .self_signed(&key)
+            .expect("certificate");
+        let paths = (dir.join("cert.pem"), dir.join("key.pem"));
+        std::fs::write(&paths.0, certificate.pem()).expect("write certificate");
+        std::fs::write(&paths.1, key.serialize_pem()).expect("write key");
+        paths
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn new_certificate_files_are_in_use_after_a_minute() {
+        let dir = tempfile::tempdir().expect("directory");
+        let (cert, key) = write_new_pair(dir.path());
+        let served = ReloadableTlsConfig::load(cert, key).expect("load");
+        let mut watch = std::pin::pin!(watch_certificate_files(&served));
+        let seconds = Duration::from_secs;
+
+        for (name, waits) in [("first", 30), ("second", 60)] {
+            tokio::time::timeout(seconds(waits), &mut watch)
+                .await
+                .expect_err("the watch goes on");
+            write_new_pair(dir.path());
+            tokio::time::timeout(seconds(61), &mut watch)
+                .await
+                .expect_err("the watch goes on");
+            assert!(
+                !served.reload_if_changed().expect("readable files"),
+                "the {name} new certificate is not in use after a minute"
+            );
+        }
     }
 }

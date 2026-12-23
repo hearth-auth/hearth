@@ -49,9 +49,16 @@ impl<T> RwLockUnpoisoned<T> for RwLock<T> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("a panic may have left this data half written; restart the server")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HalfWritten;
+
+impl std::fmt::Display for HalfWritten {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a panic may have left this data half written; restart the server")
+    }
+}
+
+impl std::error::Error for HalfWritten {}
 
 pub trait LockOrRefuse<T> {
     fn lock_or_refuse(&self) -> Result<MutexGuard<'_, T>, HalfWritten>;
