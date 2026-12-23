@@ -28,6 +28,7 @@ pub mod wal;
 pub(crate) mod write_pipeline;
 
 pub use compaction_worker::CompactionWorker;
+pub(crate) use conditional::existing_or_created;
 pub use conditional::Precondition;
 pub use counter::decode_u64_counter;
 pub use durability::StorageDurabilityHandle;

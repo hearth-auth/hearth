@@ -1472,3 +1472,19 @@ async fn a_conditional_entry_keeps_the_stored_count_right() {
     assert!(answers.iter().all(|answer| answer.success));
     assert_eq!(sm.engine.count_prefix(&realm, prefix, 1_000).unwrap(), 2);
 }
+
+#[test]
+fn an_entry_never_names_its_own_marker_as_an_older_one() {
+    let dir = tempdir().unwrap();
+    let sm = open_sm(dir.path().join("data").as_path());
+    let realm = make_realm();
+    let markers = NewestMarkers::default();
+    let older = |newest: u64| {
+        markers.locked().insert(realm.clone(), newest);
+        let own = conditional_marker_key(5);
+        markers.take_older(&*sm.engine, &realm, &own).unwrap()
+    };
+
+    assert_eq!(older(4), [conditional_marker_key(4)]);
+    assert_eq!(older(5), [] as [Vec<u8>; 0]);
+}
