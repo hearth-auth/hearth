@@ -19,8 +19,8 @@ def test_send_password_email_posts_and_returns_the_kind(respx_mock):
         return_value=httpx.Response(200, json={"kind": "PASSWORD_EMAIL_KIND_RESET"})
     )
 
-    kind = AdminClient(BASE, "admin-token", "realm-1").send_password_email("u-1")
+    kind = AdminClient(BASE, "admin-token", "11111111-1111-1111-1111-111111111111").send_password_email("u-1")
 
     assert route.called
-    assert route.calls[0].request.headers["x-realm-id"] == "realm-1"
+    assert route.calls[0].request.headers["x-realm-id"] == "11111111-1111-1111-1111-111111111111"
     assert kind == "PASSWORD_EMAIL_KIND_RESET"

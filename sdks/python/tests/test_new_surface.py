@@ -920,14 +920,12 @@ def test_bootstrap_and_jwks_cache_refuse_unsafe_urls():
     "base, setting, root, realm",
     [
         ("https://h.example.com", "acme", "https://h.example.com", "acme"),
-        ("https://h.example.com", "11111111-1111-1111-1111-111111111111",
-         "https://h.example.com", "11111111-1111-1111-1111-111111111111"),
         ("https://h.example.com/realms/acme", "", "https://h.example.com", "acme"),
         ("https://h.example.com/realms/acme", "acme", "https://h.example.com", "acme"),
-        ("https://h.example.com/realms/acme", "11111111-1111-1111-1111-111111111111",
-         "https://h.example.com", "acme"),
         ("https://h.example.com/auth/realms/acme", "acme", "https://h.example.com/auth", "acme"),
         ("https://h.example.com/realms/acme/", "", "https://h.example.com", "acme"),
+        ("https://h.example.com/realms/11111111-1111-1111-1111-111111111111", "",
+         "https://h.example.com", "11111111-1111-1111-1111-111111111111"),
     ],
 )
 def test_split_base_table(base, setting, root, realm):
@@ -938,9 +936,20 @@ def test_split_base_table(base, setting, root, realm):
     assert iss == f"{root}/realms/{realm}"
 
 
-def test_split_base_rejects_a_conflicting_realm_name():
+@pytest.mark.parametrize(
+    "base, setting",
+    [
+        ("https://h.example.com/realms/acme", "other"),
+        ("https://h.example.com", "11111111-1111-1111-1111-111111111111"),
+        ("https://h.example.com/realms/11111111-1111-1111-1111-111111111111",
+         "11111111-1111-1111-1111-111111111111"),
+        ("https://h.example.com?x=1", "acme"),
+        ("https://h.example.com#frag", "acme"),
+    ],
+)
+def test_split_base_rejects(base, setting):
     from hearth.client import _split_base
     from hearth.errors import ConfigurationError
 
     with pytest.raises(ConfigurationError):
-        _split_base("https://h.example.com/realms/acme", "other")
+        _split_base(base, setting)

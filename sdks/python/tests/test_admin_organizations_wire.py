@@ -38,7 +38,7 @@ ORG_ID = SERVER_ORG["id"]
 
 
 def _admin() -> AdminClient:
-    return AdminClient(BASE, "admin-token", "realm-1")
+    return AdminClient(BASE, "admin-token", "11111111-1111-1111-1111-111111111111")
 
 
 def test_requests_carry_bearer_and_realm_headers(respx_mock):
@@ -50,7 +50,7 @@ def test_requests_carry_bearer_and_realm_headers(respx_mock):
 
     headers = route.calls.last.request.headers
     assert headers["authorization"] == "Bearer admin-token"
-    assert headers["x-realm-id"] == "realm-1"
+    assert headers["x-realm-id"] == "11111111-1111-1111-1111-111111111111"
 
 
 def test_create_organization_posts_snake_case_body(respx_mock):
@@ -166,6 +166,6 @@ def test_base_url_path_prefix_is_kept(respx_mock):
         )
     )
 
-    AdminClient("https://gw.example/hearth/", "t", "r").get_user("u-1")
+    AdminClient("https://gw.example/hearth/", "t", "11111111-1111-1111-1111-111111111111").get_user("u-1")
 
     assert route.called

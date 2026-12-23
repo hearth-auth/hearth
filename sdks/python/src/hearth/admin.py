@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 
-from .errors import HearthError
+from .errors import ConfigurationError, HearthError
 from .generated.admin import models as _gen
 from .generated.admin.api.admin import (
     admin_add_additional_role,
@@ -108,9 +108,14 @@ class AdminClient:
     def __init__(
         self, base_url: str, admin_token: str, realm_id: str, timeout: float = 30.0
     ):
-        from .client import _require_secure_base
+        from .client import _is_uuid, _require_secure_base
 
         _require_secure_base(base_url.rstrip("/"))
+        if not _is_uuid(realm_id):
+            raise ConfigurationError(
+                "the admin client needs the realm's UUID (GET /admin/realms, or the "
+                "realm page of the console), not its name"
+            )
         self._realm = realm_id
         self._generated = _GeneratedClient(
             base_url=base_url.rstrip("/"),

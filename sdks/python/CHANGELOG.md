@@ -5,14 +5,17 @@ All notable changes to `hearth-python` are documented here.
 ## [Unreleased]
 
 ### Changed
-- **The base URL accepts the realm issuer or the host root.** `base_url` may be the realm
-  issuer Hearth advertises (e.g. `https://hearth.example.com/realms/acme`) or the server root;
-  the realm discovery, the expected `iss` and the realm-scoped paths are derived from whichever
-  you set, so both configure every call. A `realm_id` that names a different realm than a
-  `/realms/{name}` base URL raises `ConfigurationError` at construction. `permissions()`,
-  `userinfo()` and `check_permission()` reach the realm by its path (no `X-Realm-ID`) when the
-  realm name is known, so one client can both verify realm tokens and run live permissions and the
-  decision; only a bare realm UUID keeps the host-root path with the header.
+- **The realm is given by its name, and every call goes under the issuer.** `base_url` may be the
+  realm issuer Hearth advertises (e.g. `https://hearth.example.com/realms/acme`) or the server
+  root with the realm name in `realm_id`; the realm discovery, the expected `iss` and every realm
+  call are derived from whichever you set, and no request carries an `X-Realm-ID` header. One
+  client both verifies realm tokens and runs live permissions and the decision. A `realm_id` in
+  the form of a UUID is refused with `ConfigurationError` at construction (use the realm's name or
+  its address), as is a `realm_id` that names a different realm than a `/realms/{name}` base URL,
+  or a base URL carrying a query or fragment.
+- **Breaking: `AdminClient(base_url, admin_token, realm_id)` takes the realm's UUID.** The admin
+  API addresses a realm by its UUID (`GET /admin/realms`, or the realm page of the console), not
+  by the name the main client uses; a name raises `ConfigurationError`.
 - **`check_permission()` raises `ConfigurationError` on a `400`.** It still fails closed
   (`allowed=False`, no raise) on a network error or a `5xx`, but a `400` — a malformed request,
   e.g. a misconfigured realm — now raises instead of a silent denial.
