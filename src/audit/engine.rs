@@ -16,6 +16,7 @@ use super::keys;
 use super::types::{AuditAction, AuditEvent, AuditQuery, AuditRetentionConfig, CreateAuditEvent};
 use super::AuditEngine;
 
+mod chain_order;
 mod import_stream;
 
 use import_stream::{ImportRun, WrittenChunk};
@@ -115,11 +116,14 @@ const PRUNE_BATCH: usize = 500;
 
 const PRUNE_PAUSE: Duration = Duration::from_millis(1);
 
+type RealmLocks = Mutex<HashMap<RealmId, Arc<Mutex<()>>>>;
+
 pub struct EmbeddedAuditEngine {
     storage: Arc<dyn StorageEngine>,
     clock: Arc<dyn Clock>,
     chain_locks: Mutex<HashMap<RealmId, Arc<Mutex<Option<ChainHead>>>>>,
-    import_locks: Mutex<HashMap<RealmId, Arc<Mutex<()>>>>,
+    import_locks: RealmLocks,
+    check_locks: RealmLocks,
     kek: Option<[u8; 32]>,
     hmac_key_cache: Mutex<HashMap<RealmId, [u8; 32]>>,
     known_realms_only: bool,
@@ -132,6 +136,7 @@ impl EmbeddedAuditEngine {
             clock,
             chain_locks: Mutex::new(HashMap::new()),
             import_locks: Mutex::new(HashMap::new()),
+            check_locks: Mutex::new(HashMap::new()),
             kek: None,
             hmac_key_cache: Mutex::new(HashMap::new()),
             known_realms_only: false,
@@ -298,11 +303,8 @@ impl EmbeddedAuditEngine {
         }
     }
 
-    fn realm_import_lock(&self, realm_id: &RealmId) -> Arc<Mutex<()>> {
-        let mut map = self
-            .import_locks
-            .lock()
-            .expect("import_locks mutex poisoned");
+    fn realm_lock(locks: &RealmLocks, realm_id: &RealmId) -> Arc<Mutex<()>> {
+        let mut map = locks.lock().expect("realm locks mutex poisoned");
         map.retain(|_, lock| Arc::strong_count(lock) > 1);
         Arc::clone(
             map.entry(realm_id.clone())
@@ -415,31 +417,17 @@ impl EmbeddedAuditEngine {
             return Ok(head);
         }
 
-        let prefix = keys::event_scan_prefix();
-        let end = keys::prefix_end(&prefix);
-        let entries = self.storage.scan(realm_id, &prefix, &end)?;
-        let count = entries.len() as u64;
-        let last_hash = if let Some(last) = entries.last() {
-            decode_event(&last.value)?.integrity_hash
-        } else {
-            GENESIS_HASH.to_string()
-        };
-        Ok(Self::signed_head(
-            hmac_key,
-            GENESIS_HASH.to_string(),
-            last_hash,
-            count,
-            count,
-        ))
+        let (last_hash, seq, count) = self.head_of_stored_events(realm_id)?;
+        let anchor = GENESIS_HASH.to_string();
+        Ok(Self::signed_head(hmac_key, anchor, last_hash, seq, count))
     }
 
     fn held_event_ids(
         &self,
         realm_id: &RealmId,
-    ) -> Result<(std::collections::HashSet<AuditEventId>, Option<Timestamp>), AuditError> {
+    ) -> Result<std::collections::HashSet<AuditEventId>, AuditError> {
         let prefix = keys::event_scan_prefix();
         let mut known = std::collections::HashSet::new();
-        let mut newest: Option<Timestamp> = None;
         let mut failure = None;
         self.storage.visit_entries(
             realm_id,
@@ -447,7 +435,6 @@ impl EmbeddedAuditEngine {
             &keys::prefix_end(&prefix),
             &mut |_, value| match decode_event(value) {
                 Ok(event) => {
-                    newest = newest.max(Some(event.timestamp));
                     known.insert(event.id);
                     ControlFlow::Continue(())
                 }
@@ -457,7 +444,7 @@ impl EmbeddedAuditEngine {
                 }
             },
         )?;
-        failure.map_or(Ok((known, newest)), Err)
+        failure.map_or(Ok(known), Err)
     }
 
     fn plan_prune<'a, I>(
@@ -492,60 +479,6 @@ impl EmbeddedAuditEngine {
         };
         let new_head = Self::signed_head(hmac_key, anchor, last_hash, head.seq, new_count);
         Ok((new_head, delete_keys, deleted))
-    }
-
-    fn prune_batch(
-        &self,
-        realm_id: &RealmId,
-        start: &mut Vec<u8>,
-        end: &[u8],
-        max: usize,
-    ) -> Result<u64, AuditError> {
-        let chain_lock = self.realm_chain_lock(realm_id);
-        let mut cached = chain_lock.lock().expect("realm chain lock poisoned");
-
-        let mut entries: Vec<ScanEntry> = Vec::new();
-        self.storage
-            .visit_entries(realm_id, start, end, &mut |key, value| {
-                entries.push(ScanEntry {
-                    key: key.to_vec(),
-                    value: value.to_vec(),
-                });
-                if entries.len() < max {
-                    ControlFlow::Continue(())
-                } else {
-                    ControlFlow::Break(())
-                }
-            })?;
-        let Some(last) = entries.last() else {
-            return Ok(0);
-        };
-        let mut next = last.key.clone();
-        next.push(0);
-
-        let hmac_key = self.get_realm_hmac_key(realm_id)?;
-        let head = match cached.as_ref() {
-            Some(h) => h.clone(),
-            None => self.load_or_init_head(realm_id, &hmac_key)?,
-        };
-
-        let (new_head, delete_keys, deleted) = Self::plan_prune(&hmac_key, &head, entries.iter())?;
-        let head_value = Self::head_bytes(&new_head)?;
-
-        let handle = self.storage.enqueue_write_batch(
-            realm_id,
-            &[(keys::chain_head_key(), head_value)],
-            &delete_keys,
-        )?;
-        *cached = Some(new_head);
-        drop(cached);
-
-        if let Err(e) = self.storage.await_batch_durable(handle) {
-            *chain_lock.lock().expect("realm chain lock poisoned") = None;
-            return Err(AuditError::from(e));
-        }
-        *start = next;
-        Ok(deleted)
     }
 }
 
@@ -594,11 +527,7 @@ impl EventSource {
 
 impl AuditEngine for EmbeddedAuditEngine {
     fn read_view(&self, storage: Arc<dyn StorageEngine>) -> Option<Arc<dyn AuditEngine>> {
-        Some(Arc::new(Self {
-            kek: self.kek,
-            known_realms_only: self.known_realms_only,
-            ..Self::new(storage, Arc::clone(&self.clock))
-        }))
+        Some(Arc::new(self.over(storage)))
     }
 
     fn on_replicated_row(&self, realm_id: &RealmId, key: &[u8]) {
@@ -687,7 +616,7 @@ impl AuditEngine for EmbeddedAuditEngine {
             let seq = head.seq + 1;
 
             let event_id = AuditEventId::generate();
-            let timestamp = self.clock.now();
+            let timestamp = self.clock.now().max(Timestamp::from_micros(0));
 
             let mut event = AuditEvent {
                 id: event_id,
@@ -783,7 +712,6 @@ impl AuditEngine for EmbeddedAuditEngine {
     fn import_event_stream(
         &self,
         realm_id: &RealmId,
-        plan: &super::AuditImportPlan,
         events: &mut dyn Iterator<Item = AuditEvent>,
     ) -> Result<super::AuditImportOutcome, AuditError> {
         let mut pending: Option<Vec<AuditEvent>> =
@@ -791,13 +719,11 @@ impl AuditEngine for EmbeddedAuditEngine {
         if pending.as_ref().is_some_and(Vec::is_empty) {
             return Ok(super::AuditImportOutcome::default());
         }
-        let import_lock = self.realm_import_lock(realm_id);
+        let import_lock = Self::realm_lock(&self.import_locks, realm_id);
         let _import = import_lock.lock().expect("realm import lock poisoned");
         let hmac_key = self.get_realm_hmac_key(realm_id)?;
 
-        let (known, newest) = self.held_event_ids(realm_id)?;
-
-        let now = self.clock.now();
+        let known = self.held_event_ids(realm_id)?;
         let chain_lock = self.realm_chain_lock(realm_id);
         let mut run = ImportRun {
             engine: self,
@@ -805,11 +731,7 @@ impl AuditEngine for EmbeddedAuditEngine {
             hmac_key: &hmac_key,
             known: &known,
             chain_lock: &chain_lock,
-            now,
-            restamp: !plan.ascending() || plan.newest().is_some_and(|n| n > now),
-            stamp: newest.map_or(now, |n| n.max(now)),
-            last_written: None,
-            newest_written: None,
+            restamp: false,
             our_seq: None,
             batch: Vec::with_capacity(IMPORT_CHUNK * 3 + 1),
             outcome: super::AuditImportOutcome::default(),
@@ -885,9 +807,7 @@ impl AuditEngine for EmbeddedAuditEngine {
         realm_id: &RealmId,
         visit: &mut crate::core::ExportVisitor<'_, AuditEvent>,
     ) -> Result<(), AuditError> {
-        let query = AuditQuery::for_realm(realm_id.clone());
-        let source = EventSource::for_query(&query);
-        self.visit_matching_ascending(&query, &source, None, None, visit)
+        self.export_by_number(realm_id, visit)
     }
 
     fn recent(&self, query: &AuditQuery) -> Result<Vec<AuditEvent>, AuditError> {
@@ -906,7 +826,7 @@ impl AuditEngine for EmbeddedAuditEngine {
         let source = EventSource::for_query(query);
         let top = query.end_time.unwrap_or_else(|| self.clock.now());
         let floor = query.start_time;
-        let mut upper = top;
+        let mut upper = query.end_time;
         for window in RECENT_WINDOWS_MICROS.iter().map(Some).chain([None]) {
             let lower =
                 window.map(|width| Timestamp::from_micros(top.as_micros().saturating_sub(*width)));
@@ -916,14 +836,12 @@ impl AuditEngine for EmbeddedAuditEngine {
                 (l, _) => (l, false),
             };
             let need = limit - newest_first.len();
-            let found = self.newest_in(query, &source, lower, Some(upper), need)?;
+            let found = self.newest_in(query, &source, lower, upper, need)?;
             newest_first.extend(found);
             if newest_first.len() >= limit || last {
                 break;
             }
-            if let Some(l) = lower {
-                upper = l;
-            }
+            upper = lower;
         }
         Ok(newest_first)
     }
@@ -934,99 +852,13 @@ impl AuditEngine for EmbeddedAuditEngine {
         start: Option<Timestamp>,
         end: Option<Timestamp>,
     ) -> Result<bool, AuditError> {
-        let scan_start = match start {
-            Some(ts) => keys::event_scan_start(ts),
-            None => keys::event_scan_prefix(),
-        };
-        let scan_end = match end {
-            Some(ts) => keys::event_scan_end(ts),
-            None => keys::prefix_end(&keys::event_scan_prefix()),
-        };
-
-        let entries = self.storage.scan(realm_id, &scan_start, &scan_end)?;
-
-        let Some(hmac_key) = self.peek_realm_hmac_key(realm_id)? else {
-            if entries.is_empty() && !self.chain_was_established(realm_id)? {
-                return Ok(true);
-            }
+        let intact = self.chain_is_intact(realm_id, start, end)?;
+        if !intact {
             crate::metrics::metrics()
                 .audit_integrity_failures_total
                 .inc();
-            return Ok(false);
-        };
-
-        let head = match self.load_head(realm_id, &hmac_key) {
-            Ok(h) => h,
-            Err(AuditError::IntegrityViolation { .. }) => {
-                crate::metrics::metrics()
-                    .audit_integrity_failures_total
-                    .inc();
-                return Ok(false);
-            }
-            Err(e) => return Err(e),
-        };
-
-        if head.is_none() && (!entries.is_empty() || self.chain_was_established(realm_id)?) {
-            crate::metrics::metrics()
-                .audit_integrity_failures_total
-                .inc();
-            return Ok(false);
         }
-
-        let full_range = start.is_none() && end.is_none();
-
-        let mut prev_hash = if start.is_none() {
-            head.as_ref()
-                .map_or_else(|| GENESIS_HASH.to_string(), |h| h.anchor.clone())
-        } else {
-            let all_start = keys::event_scan_prefix();
-            let all_entries = self.storage.scan(realm_id, &all_start, &scan_start)?;
-            if let Some(last) = all_entries.last() {
-                if let Ok(ev) = decode_event(&last.value) {
-                    ev.integrity_hash
-                } else {
-                    crate::metrics::metrics()
-                        .audit_integrity_failures_total
-                        .inc();
-                    return Ok(false);
-                }
-            } else {
-                GENESIS_HASH.to_string()
-            }
-        };
-
-        let mut count: u64 = 0;
-        for entry in entries {
-            let Ok(event) = decode_event(&entry.value) else {
-                crate::metrics::metrics()
-                    .audit_integrity_failures_total
-                    .inc();
-                return Ok(false);
-            };
-
-            let expected_hash = Self::compute_hmac_hash(&hmac_key, &prev_hash, &event);
-            if !integrity_tag_matches(&event.integrity_hash, &expected_hash) {
-                crate::metrics::metrics()
-                    .audit_integrity_failures_total
-                    .inc();
-                return Ok(false);
-            }
-            prev_hash = event.integrity_hash;
-            count += 1;
-        }
-
-        if full_range {
-            if let Some(head) = head {
-                if count != head.count || !integrity_tag_matches(&prev_hash, &head.last_hash) {
-                    crate::metrics::metrics()
-                        .audit_integrity_failures_total
-                        .inc();
-                    return Ok(false);
-                }
-            }
-        }
-
-        Ok(true)
+        Ok(intact)
     }
 
     fn get_retention_config(&self, realm_id: &RealmId) -> Result<AuditRetentionConfig, AuditError> {
@@ -1053,17 +885,7 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn prune_before(&self, realm_id: &RealmId, cutoff: Timestamp) -> Result<u64, AuditError> {
-        let mut start = keys::event_scan_prefix();
-        let end = keys::event_scan_end(cutoff);
-        let mut deleted: u64 = 0;
-        loop {
-            let batch = self.prune_batch(realm_id, &mut start, &end, PRUNE_BATCH)?;
-            deleted += batch;
-            if batch < PRUNE_BATCH as u64 {
-                return Ok(deleted);
-            }
-            std::thread::sleep(PRUNE_PAUSE);
-        }
+        self.prune_older_than(realm_id, cutoff)
     }
 
     fn count_events(&self, realm_id: &RealmId) -> Result<u64, AuditError> {
@@ -1073,19 +895,7 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn prune_oldest(&self, realm_id: &RealmId, n: u64) -> Result<u64, AuditError> {
-        let mut start = keys::event_scan_prefix();
-        let end = keys::prefix_end(&start);
-        let mut deleted: u64 = 0;
-        while deleted < n {
-            let want = usize::try_from(n - deleted).map_or(PRUNE_BATCH, |r| r.min(PRUNE_BATCH));
-            let batch = self.prune_batch(realm_id, &mut start, &end, want)?;
-            deleted += batch;
-            if batch < want as u64 {
-                break;
-            }
-            std::thread::sleep(PRUNE_PAUSE);
-        }
-        Ok(deleted)
+        self.prune_lowest(realm_id, n)
     }
 }
 
@@ -1353,6 +1163,9 @@ mod property_tests;
 
 #[cfg(test)]
 mod import_concurrency_tests;
+
+#[cfg(test)]
+mod chain_order_tests;
 
 #[cfg(test)]
 mod prune_lock_tests;

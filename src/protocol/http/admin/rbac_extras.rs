@@ -372,7 +372,9 @@ pub(super) async fn admin_verify_audit(
         Ok(a) => a,
         Err(e) => return e,
     };
-    let ok = match state.audit.verify_integrity(&auth.realm_id, None, None) {
+    let checked =
+        crate::audit::off_thread::verify_integrity(&state.audit, auth.realm_id.clone()).await;
+    let ok = match checked {
         Ok(ok) => ok,
         Err(e) => {
             tracing::error!(error = %e, realm_id = %auth.realm_id, "audit integrity check failed");

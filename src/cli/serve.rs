@@ -642,4 +642,20 @@ mod tests {
             "the banner must say the setup URL is logged with the full token: {DEV_MODE_BANNER}"
         );
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_signal_before_the_listener_task_runs_is_not_lost() {
+        let (tx, mut rx) = tokio::sync::watch::channel(None);
+        spawn_shutdown_listener(tx, 0);
+        let sent = std::process::Command::new("kill")
+            .args(["-TERM", &std::process::id().to_string()])
+            .status()
+            .expect("send SIGTERM");
+        assert!(sent.success());
+        let limit = std::time::Duration::from_secs(10);
+        tokio::time::timeout(limit, rx.wait_for(Option::is_some))
+            .await
+            .expect("the signal arrives")
+            .expect("the listener is alive");
+    }
 }
