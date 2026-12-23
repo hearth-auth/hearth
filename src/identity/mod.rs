@@ -137,10 +137,10 @@ pub use types::{
     CreateAgentApiKeyResponse, CreateAgentRequest, CreateApprovalRequestInput,
     CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest, CrossRealmTrustPolicy,
     DelegationGrantEntry, DeriveAatRequest, IssueAatRequest, ListAgentsQuery, PlaintextApiKey,
-    ProtectedResource, ProtectedResourceReconcileReport, RegisterProtectedResourceRequest,
-    RetiringSigningKeyExport, RevocationExport, Rfc8693Request, Rfc8693Response,
-    StoredDelegationGrant, TransactionTokenClaims, TransactionTokenResponse, UpdateAgentRequest,
-    UpdateProtectedResourceRequest,
+    ProtectedResource, ProtectedResourceReconcileReport, RealmRestoreStart,
+    RegisterProtectedResourceRequest, RestoreRunId, RetiringSigningKeyExport, RevocationExport,
+    Rfc8693Request, Rfc8693Response, StoredDelegationGrant, TransactionTokenClaims,
+    TransactionTokenResponse, UpdateAgentRequest, UpdateProtectedResourceRequest,
 };
 pub use user_create_gate::{
     init_user_create_gate, user_create_gate, UserCreateGate, UserCreateGateConfig,

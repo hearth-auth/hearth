@@ -1,7 +1,7 @@
 use crate::core::{ImportOutcome, RealmId};
 use crate::rbac::{
-    Group, GroupMembershipEdge, OrphanRef, PermissionRecord, RbacError, RbacImportRecords, Role,
-    RoleAssignment, ScopeExport,
+    Group, GroupMembershipEdge, OrganizationRoleGrant, OrphanRef, PermissionRecord, RbacError,
+    RbacImportRecords, Role, RoleAssignment, ScopeExport, UserPermissionGrant,
 };
 
 pub trait RbacRecordEngine: Send + Sync {
@@ -33,6 +33,18 @@ pub trait RbacRecordEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         visit: &mut crate::core::ExportVisitor<'_, GroupMembershipEdge>,
+    ) -> Result<(), RbacError>;
+
+    fn export_all_user_permissions(
+        &self,
+        realm_id: &RealmId,
+        visit: &mut crate::core::ExportVisitor<'_, UserPermissionGrant>,
+    ) -> Result<(), RbacError>;
+
+    fn export_all_organization_roles(
+        &self,
+        realm_id: &RealmId,
+        visit: &mut crate::core::ExportVisitor<'_, OrganizationRoleGrant>,
     ) -> Result<(), RbacError>;
 
     fn import_role(

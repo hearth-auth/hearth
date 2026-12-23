@@ -11,6 +11,7 @@ use hearth::storage::{CompactionConfig, EmbeddedStorageEngine, StorageConfig, St
 use tokio::task::JoinHandle;
 
 use super::{shutdown_requested, ShutdownSignal};
+use crate::cli::restore_marker;
 use crate::report_startup_fatal;
 
 const PRODUCTION_DATA_DIR_MARKER: &str = ".hearth-production";
@@ -39,6 +40,7 @@ pub(super) async fn open_storage(
             resolve_dev_data_dir(env_override.as_deref(), &config.storage.data_dir)
         {
             refuse_production_data_dir_in_dev(&dir)?;
+            restore_marker::refuse_unfinished(&dir)?;
             dir
         } else {
             let temp_dir = tempfile::tempdir()?;
@@ -49,6 +51,7 @@ pub(super) async fn open_storage(
         let engine = Arc::new(open_node_storage(&storage_config, clustered)?);
         (engine, storage_config)
     } else {
+        restore_marker::refuse_unfinished(std::path::Path::new(&config.storage.data_dir))?;
         let storage_config = production_storage_config(&config.storage, &clock);
         let engine = Arc::new(open_node_storage(&storage_config, clustered)?);
         mark_production_data_dir(std::path::Path::new(&config.storage.data_dir))?;

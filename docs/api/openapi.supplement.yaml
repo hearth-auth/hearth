@@ -914,7 +914,9 @@ paths:
         "404":
           description: Realm not found
         "409":
-          description: The realm is archived or being deleted (HEARTH_REALM_ARCHIVED)
+          description: >-
+            The realm is archived or being deleted (HEARTH_REALM_ARCHIVED), or a
+            backup restore works on it (HEARTH_REALM_RESTORE_RUNNING)
 
   /admin/realms/{id}/unsuspend:
     post:
@@ -945,7 +947,9 @@ paths:
         "404":
           description: Realm not found
         "409":
-          description: The realm is archived or being deleted (HEARTH_REALM_ARCHIVED)
+          description: >-
+            The realm is archived or being deleted (HEARTH_REALM_ARCHIVED), or a
+            backup restore works on it (HEARTH_REALM_RESTORE_RUNNING)
 
   /admin/realms/{id}/branding:
     get:
@@ -1160,6 +1164,8 @@ paths:
       responses:
         "200":
           description: Backup archive
+        "503":
+          description: HEARTH_BACKUP_PASSPHRASE is not set on the server
 
   /admin/backup/restore:
     post:
@@ -1175,7 +1181,24 @@ paths:
               format: binary
       responses:
         "200":
-          description: Restore complete
+          description: >-
+            The restore ran. counts holds the created, skipped, overwritten and
+            errored records of each realm, records_not_restored the number that
+            was refused, returned the users and rights that the live realm did
+            not have, and errors the reasons. A realm with refused records stays
+            suspended when this restore created it.
+        "409":
+          description: >-
+            A realm of the archive cannot be restored now: it is live, being
+            deleted, already restored by this archive (mode=overwrite), or
+            another restore of it runs. When a part of the archive was restored,
+            the body holds the same fields as the 200 answer
+        "503":
+          description: HEARTH_BACKUP_PASSPHRASE is not set on the server
+        "507":
+          description: >-
+            The server has too little free space for the uploaded archive, or for
+            the records in its data directory. Nothing was restored
 
   # ── Admin — cluster ───────────────────────────────────────────────────────
   /admin/cluster/bootstrap:

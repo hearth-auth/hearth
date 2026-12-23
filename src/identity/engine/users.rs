@@ -11,7 +11,6 @@ use crate::identity::types::{
     DeclaredUser, DemoSeedOutcome, DemoSeedSpec, ExternalIdChange, OrganizationMembership,
     UpdateScimUserRequest, UpdateUserRequest, User, UserStatus,
 };
-use crate::identity::webauthn::StoredWebAuthnCredential;
 use crate::identity::{keys, validation};
 
 use super::scim_ids::ScimSubject;
@@ -410,6 +409,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         if !self.remove_user(realm_id, user_id)? {
             let mut found_any = self.cascade_user_rows(realm_id, user_id)?;
+            found_any |= self.delete_second_factors(realm_id, user_id)?;
             found_any |= self.delete_ra_generation(realm_id, user_id)?;
             if found_any {
                 self.sweep_orphaned_email_index(realm_id, user_id)?;
@@ -479,29 +479,6 @@ impl EmbeddedIdentityEngine {
             self.storage
                 .delete(realm_id, &key)
                 .map_err(Self::storage_err)?;
-        }
-
-        let mfa_key = keys::encode_mfa_totp_key(user_id);
-        self.storage
-            .delete(realm_id, &mfa_key)
-            .map_err(Self::storage_err)?;
-
-        let webauthn_prefix = keys::encode_webauthn_credentials_prefix(user_id);
-        let webauthn_end = keys::prefix_end(&webauthn_prefix);
-        let webauthn_entries = self
-            .storage
-            .scan(realm_id, &webauthn_prefix, &webauthn_end)
-            .map_err(Self::storage_err)?;
-
-        found_any |= !webauthn_entries.is_empty();
-        for entry in &webauthn_entries {
-            if let Ok(stored) = serde_json::from_slice::<StoredWebAuthnCredential>(&entry.value) {
-                self.delete_passkey_rows(realm_id, user_id, &stored.credential_id_b64)?;
-            } else {
-                self.storage
-                    .delete(realm_id, &entry.key)
-                    .map_err(Self::storage_err)?;
-            }
         }
 
         Ok(found_any)
@@ -900,7 +877,7 @@ impl UserEngine for EmbeddedIdentityEngine {
     }
 
     fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_active_or_restoring_realm(realm_id)?;
         self.delete_user_impl(realm_id, user_id, None)
     }
 

@@ -929,3 +929,54 @@ fn a_group_nested_during_a_restore_does_not_close_a_circle() {
     nodes.storage.assert_hook_ran();
     assert!(matches!(nested, Err(RbacError::CycleDetected { .. })));
 }
+
+fn restored_grant(subject: Subject, role: &Role, realm: &RealmId) -> RoleAssignment {
+    RoleAssignment {
+        id: AssignmentId::generate(),
+        realm_id: realm.clone(),
+        subject,
+        role_id: role.id.clone(),
+        scope: Scope::Realm,
+        assigned_by: None,
+        assigned_at: Timestamp::from_micros(1),
+    }
+}
+
+#[test]
+fn a_role_assigned_by_a_restore_during_its_deletion_is_in_use() {
+    let nodes = TwoNodes::new();
+    let editor = nodes.role("editor");
+    let user = UserId::generate();
+    let archived = restored_grant(Subject::User(user.clone()), &editor, &nodes.realm);
+    nodes.there_before_writing("rba:role:", move |there, realm| {
+        there.import_assignment(realm, &archived, true).unwrap();
+    });
+
+    let deleted = nodes.here.delete_role(&nodes.realm, &editor.id, false);
+
+    nodes.storage.assert_hook_ran();
+    assert!(
+        matches!(deleted, Err(RbacError::RoleInUse { .. })),
+        "{deleted:?}"
+    );
+    assert_eq!(nodes.stored(&editor), editor);
+}
+
+#[test]
+fn a_restored_assignment_during_the_deletion_of_its_group_leaves_no_row() {
+    let nodes = TwoNodes::new();
+    let (editor, team) = (nodes.role("editor"), nodes.group("team"));
+    let archived = restored_grant(Subject::Group(team.clone()), &editor, &nodes.realm);
+    nodes.there_before_writing("rba:group:", move |there, realm| {
+        there.import_assignment(realm, &archived, true).unwrap();
+    });
+
+    nodes.here.delete_group(&nodes.realm, &team).unwrap();
+
+    nodes.storage.assert_hook_ran();
+    let left = nodes
+        .here
+        .list_group_assignments(&nodes.realm, &team)
+        .unwrap();
+    assert_eq!(left, []);
+}

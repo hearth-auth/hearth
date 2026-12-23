@@ -23,7 +23,7 @@ pub(super) fn format_ts_relative(
     ts: crate::core::Timestamp,
     now: crate::core::Timestamp,
 ) -> String {
-    let diff_secs = (now.as_micros() - ts.as_micros()) / 1_000_000;
+    let diff_secs = now.as_micros().saturating_sub(ts.as_micros()) / 1_000_000;
     if diff_secs < 60 {
         return "just now".to_string();
     }

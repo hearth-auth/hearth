@@ -418,7 +418,7 @@ async fn a_manual_prune_keeps_what_the_retention_of_the_realm_keeps() {
         config: None,
     };
     rig.identity
-        .import_realm(&request, Some(realm.clone()), None)
+        .import_realm(&request, Some(realm.clone()), None, None)
         .expect("the realm of the event");
     let uri = "/ui/admin/api/realms/oldlog/audit/prune";
     for (days, deleted) in [(Some(365), 0), (None, 1)] {

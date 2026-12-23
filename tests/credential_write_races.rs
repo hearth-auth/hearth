@@ -82,6 +82,7 @@ impl Fixture {
                     credential: Some(RawCredential {
                         phc_string: bcrypt::hash(OLD, 4).unwrap(),
                         created_at_micros: None,
+                        pepper_version: None,
                     }),
                     attributes: BTreeMap::new(),
                     restored: None,

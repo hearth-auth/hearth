@@ -24,6 +24,7 @@ pub(crate) use seed::is_seed_role;
 pub use seed::seed_permission_description;
 #[cfg(test)]
 pub(crate) use seed::SEED_PERMISSIONS;
+pub use types::OrganizationRoleGrant;
 pub use types::{
     AccessRemoval, AssignRoleRequest, AssignmentId, CreateGroupRequest, CreateRoleRequest,
     CycleKind, Group, GroupId, GroupMember, GroupMembership, GroupMembershipEdge, OrphanKind,

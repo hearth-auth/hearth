@@ -106,6 +106,54 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
+    pub(super) fn second_factor_rows(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(Vec<Precondition>, Vec<Vec<u8>>), IdentityError> {
+        let mut unchanged = Vec::new();
+        let mut doomed = Vec::new();
+        let totp = self.row_as_seen(realm_id, keys::encode_mfa_totp_key(user_id))?;
+        if totp.expected.is_some() {
+            doomed.push(totp.key);
+        }
+        let prefix = keys::encode_webauthn_credentials_prefix(user_id);
+        let passkeys = self
+            .storage
+            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+            .map_err(Self::storage_err)?;
+        for row in passkeys {
+            if let Ok(stored) = serde_json::from_slice::<StoredWebAuthnCredential>(&row.value) {
+                let index = self.row_as_seen(
+                    realm_id,
+                    keys::encode_webauthn_discoverable(&stored.credential_id_b64),
+                )?;
+                if index.expected == Some(index_owner(user_id)) {
+                    doomed.push(index.key.clone());
+                    unchanged.push(index);
+                }
+            }
+            doomed.push(row.key);
+        }
+        Ok((unchanged, doomed))
+    }
+
+    pub(super) fn delete_second_factors(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<bool, IdentityError> {
+        loop {
+            let (unchanged, factors) = self.second_factor_rows(realm_id, user_id)?;
+            if factors.is_empty() {
+                return Ok(false);
+            }
+            if self.write_if(realm_id, &unchanged, &[], &factors)? {
+                return Ok(true);
+            }
+        }
+    }
+
     fn serialize_passkey(stored: &StoredWebAuthnCredential) -> Result<Vec<u8>, IdentityError> {
         serde_json::to_vec(stored).map_err(|e| IdentityError::Serialization {
             reason: e.to_string(),
