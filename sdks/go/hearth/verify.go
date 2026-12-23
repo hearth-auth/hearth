@@ -220,6 +220,8 @@ func (c *Client) VerifyToken(ctx context.Context, token string, audience ...stri
 	expected := jwt.Expected{Issuer: issuer, AnyAudience: jwt.Audience{wantAud}, Time: c.clock()}
 
 	switch err := registered.ValidateWithLeeway(expected, clockSkew); {
+	case err == nil && registered.Expiry == nil:
+		return nil, &TokenInvalidError{Reason: "the token has no exp claim"}
 	case err == nil:
 		if err := refuseSenderBound(claims); err != nil {
 			return nil, err

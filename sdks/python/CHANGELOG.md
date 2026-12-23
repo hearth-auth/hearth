@@ -15,8 +15,11 @@ All notable changes to `hearth-python` are documented here.
   is not `hearth`, or your clients name a `resource`, set the client's `audience` to that
   value; without it, introspection and decision mode now answer `401`.
 - **Breaking: an empty permission is refused at setup** — `None` or `""` for the ASGI and WSGI
-  middleware or `require_permission()` raises `ConfigurationError`. Before, `None` (an unset
-  environment variable) turned the permission check off.
+  middleware or `require_permission()`, and an empty `HEARTH_PERMISSION` in the Django
+  settings, raise `ConfigurationError`. Before, they turned the permission check off. For no
+  global check in Django, leave `HEARTH_PERMISSION` out or set it to `None`.
+- **Breaking: Django's `@require_permission` without a client raises `ConfigurationError`** on
+  the first request. Before, it answered `403`.
 - **Breaking: an unknown `mode` raises `ConfigurationError`** in every adapter.
 - **Breaking: a decision-mode `HearthFastAPIDep` needs a permission**, its own or one from
   `require_permission()`.
@@ -66,6 +69,11 @@ All notable changes to `hearth-python` are documented here.
 - **Admin calls refuse an id that would change the route** — an empty id, `.` or `..` now
   fails with `ValueError` before a request is sent. The HTTP library resolved it as a
   path step, so the call could reach another object.
+- **A token without an `exp` claim is refused** with `TokenInvalidError`.
+- **Roles, permissions and groups count only as lists.** A string matched by a part of its
+  text, an object by a key.
+- **A slow key download ends with the client's `timeout`**, and one malformed entry in the key
+  set no longer stops the others.
 - **A DPoP-bound access token is refused** with `401` in every mode, and
   `verify_token` raises `TokenInvalidError`. The SDK does not check DPoP proofs yet, so it accepted such
   a token from anyone who held it.
