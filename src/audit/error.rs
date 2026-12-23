@@ -48,6 +48,14 @@ impl From<crate::storage::StorageError> for AuditError {
     }
 }
 
+impl From<crate::storage::kek::KeyEnvelopeError> for AuditError {
+    fn from(err: crate::storage::kek::KeyEnvelopeError) -> Self {
+        Self::Serialization {
+            reason: format!("audit HMAC key: {}", err.reason()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error;

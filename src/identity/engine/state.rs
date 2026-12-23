@@ -111,6 +111,7 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
     fn on_replicated_put(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) {
         self.rbac.on_replicated_row(realm_id, key);
         self.audit.on_replicated_row(realm_id, key);
+        self.forget_replaced_secret(realm_id, key);
         if keys::is_system_realm(realm_id) && key == keys::encode_control_epoch().as_slice() {
             match crate::storage::decode_u64_counter(Some(value)) {
                 Ok(epoch) => self.control.signal(epoch),
@@ -142,6 +143,7 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
     fn on_replicated_delete(&self, realm_id: &RealmId, key: &[u8]) {
         self.rbac.on_replicated_row(realm_id, key);
         self.audit.on_replicated_row(realm_id, key);
+        self.forget_replaced_secret(realm_id, key);
         let prefix = keys::revoked_jti_scan_prefix();
         if let Some(jti_bytes) = key.strip_prefix(prefix.as_slice()) {
             let jti = String::from_utf8_lossy(jti_bytes);
@@ -164,6 +166,7 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.rbac.on_replicated_snapshot();
         self.audit.on_replicated_snapshot();
+        self.forget_all_secrets();
         self.control.reload_after_reset(store).map_err(|e| {
             tracing::error!(
                 error = %e,
@@ -179,6 +182,38 @@ impl Drop for EmbeddedIdentityEngine {
         self.control.shutdown();
         for worker in std::mem::take(&mut self.control_worker) {
             let _ = worker.join();
+        }
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    fn forget_replaced_secret(&self, realm_id: &RealmId, key: &[u8]) {
+        if key == keys::mfa_dek_key() {
+            if let Ok(mut secrets) = self.mfa_dek_cache.lock() {
+                secrets.remove(realm_id);
+            }
+        } else if key == keys::dpop_nonce_secret_key() {
+            if let Ok(mut secrets) = self.dpop_nonce_cache.lock() {
+                secrets.remove(realm_id);
+            }
+        } else if keys::is_system_realm(realm_id)
+            && key.starts_with(&keys::realm_saml_key_scan_prefix())
+        {
+            if let Ok(mut signing_keys) = self.realm_saml_keys.lock() {
+                signing_keys.clear();
+            }
+        }
+    }
+
+    fn forget_all_secrets(&self) {
+        if let Ok(mut secrets) = self.mfa_dek_cache.lock() {
+            secrets.clear();
+        }
+        if let Ok(mut secrets) = self.dpop_nonce_cache.lock() {
+            secrets.clear();
+        }
+        if let Ok(mut signing_keys) = self.realm_saml_keys.lock() {
+            signing_keys.clear();
         }
     }
 }
