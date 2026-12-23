@@ -258,13 +258,17 @@ fn otp_issue_failure_response(
         factor = factor.as_str(),
         "mfa-otp-challenge: issue failed"
     );
-    let tmpl = MfaOtpChallengeTemplate::new(
+    let mut tmpl = MfaOtpChallengeTemplate::new(
         Some("We could not send a code right now. Please try again.".to_string()),
         String::new(),
         state.product_name.clone(),
         state.logo_url.clone(),
     );
+    tmpl.csrf = Some(csrf_value);
     let mut resp = render_status(&tmpl, StatusCode::INTERNAL_SERVER_ERROR);
+    if let Some(cookie) = fresh_cookie {
+        append_cookie(&mut resp, &cookie);
+    }
     append_cookie(&mut resp, &super::auth::clear_mfa_otp_cookie(secure));
     resp
 }
@@ -320,6 +324,7 @@ pub async fn mfa_otp_challenge_submit(
     if !csrf_ok {
         return otp_error_page(
             &state,
+            &headers,
             "Your session has expired. Please reload the page and try again.",
             StatusCode::UNPROCESSABLE_ENTITY,
         );
@@ -327,6 +332,7 @@ pub async fn mfa_otp_challenge_submit(
 
     let now_ts = match verify_otp_attempt(
         &state,
+        &headers,
         &pending,
         &user,
         factor,
@@ -381,18 +387,26 @@ pub async fn mfa_otp_challenge_submit(
     finish_otp_login(&state, &headers, &pending, session_ctx).await
 }
 
-fn otp_error_page(state: &WebState, message: &str, status: StatusCode) -> Response {
-    let tmpl = MfaOtpChallengeTemplate::new(
+fn otp_error_page(
+    state: &WebState,
+    headers: &HeaderMap,
+    message: &str,
+    status: StatusCode,
+) -> Response {
+    let token = super::auth::PageToken::of(state, headers);
+    let mut tmpl = MfaOtpChallengeTemplate::new(
         Some(message.to_string()),
         String::new(),
         state.product_name.clone(),
         state.logo_url.clone(),
     );
-    render_status(&tmpl, status)
+    tmpl.csrf = Some(token.value.clone());
+    token.keep(render_status(&tmpl, status))
 }
 
 async fn verify_otp_attempt(
     state: &Arc<WebState>,
+    headers: &HeaderMap,
     pending: &super::auth::MfaPending,
     user: &crate::identity::User,
     factor: OtpFactor,
@@ -408,6 +422,7 @@ async fn verify_otp_attempt(
     {
         return Err(otp_error_page(
             state,
+            headers,
             "Too many failed attempts. Please wait a few minutes and try again.",
             StatusCode::TOO_MANY_REQUESTS,
         ));
@@ -433,6 +448,7 @@ async fn verify_otp_attempt(
             .await;
         return Err(otp_error_page(
             state,
+            headers,
             "Invalid code. Please try again.",
             StatusCode::UNAUTHORIZED,
         ));

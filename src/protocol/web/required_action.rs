@@ -1025,7 +1025,7 @@ pub async fn update_password_submit(
     }
 
     if let Err(response) = update_password::change_required_password(
-        &state, &headers, &realm, &user_id, &token, &claims, &form, csrf_echo,
+        &state, &realm, &user_id, &token, &claims, &form, csrf_echo,
     )
     .await
     {

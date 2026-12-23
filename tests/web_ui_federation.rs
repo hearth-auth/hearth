@@ -1560,3 +1560,53 @@ fn a_refused_address_does_not_spend_the_confirm_ticket() {
         .take_confirm_link_ticket(&rig.realm_id, &ticket)
         .expect("the ticket is still there");
 }
+
+#[test]
+fn an_overloaded_confirm_link_can_be_tried_again() {
+    assert!(hearth::identity::init_gate(
+        hearth::identity::KdfGateConfig {
+            max_in_flight: 1,
+            max_queue_wait: std::time::Duration::from_millis(20),
+            retry_after: std::time::Duration::from_secs(1),
+        }
+    ));
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    add_second_realm(&rig);
+    let (uri, cookies, csrf, ticket) = confirm_page_context(&rig, &stub);
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let (held, holding) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = runtime.spawn(hearth::identity::gate().run(move || {
+        held.send(()).expect("test waits");
+        released.recv().expect("test releases");
+    }));
+    holding.recv().expect("the only permit is taken");
+
+    let submit = Request::builder()
+        .method("POST")
+        .header("cookie", cookies.clone())
+        .header("content-type", "application/x-www-form-urlencoded")
+        .uri(&uri)
+        .body(Body::from(format!(
+            "ticket={ticket}&password=irrelevant&_csrf={csrf}"
+        )))
+        .unwrap();
+    let shed = send(&rig.app, submit);
+    assert_eq!(shed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let page = body_text(shed);
+    assert!(page.contains(&format!("href=\"{uri}\"")), "{page}");
+
+    release.send(()).expect("holder waits");
+    runtime.block_on(holder).expect("join").expect("holder ran");
+    let again = send(
+        &rig.app,
+        Request::builder()
+            .header("cookie", cookies)
+            .uri(&uri)
+            .body(Body::empty())
+            .unwrap(),
+    );
+    assert_eq!(again.status(), StatusCode::OK);
+    assert!(body_text(again).contains(&ticket));
+}
