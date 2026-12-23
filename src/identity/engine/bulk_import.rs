@@ -37,11 +37,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<User, IdentityError> {
         let user = loop {
             let (user, unclaimed, entries) = self.prepare_import(realm_id, request)?;
-            if self
-                .storage
-                .write_batch_if(realm_id, &unclaimed, &entries, &[])
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(realm_id, &unclaimed, &entries, &[])? {
                 break user;
             }
         };

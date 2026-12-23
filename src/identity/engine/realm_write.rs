@@ -94,11 +94,7 @@ impl EmbeddedIdentityEngine {
                     expected: reserved,
                 });
             }
-            if self
-                .storage
-                .write_batch_if(&sys_realm, &conditions, &rows, &expired)
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(&sys_realm, &conditions, &rows, &expired)? {
                 return Ok(());
             }
         }
@@ -138,11 +134,7 @@ impl EmbeddedIdentityEngine {
                     deletes.push(old_name);
                 }
             }
-            if self
-                .storage
-                .write_batch_if(&sys_realm, &conditions, &rows, &deletes)
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(&sys_realm, &conditions, &rows, &deletes)? {
                 return Ok(Some((before, after)));
             }
         }

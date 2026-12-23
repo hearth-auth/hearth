@@ -81,6 +81,7 @@ mod user_walk;
 mod user_write;
 mod users;
 mod webhooks;
+mod write_if;
 
 use account_email::{StoredEmailReservation, EMAIL_RESERVED_MICROS};
 use audit_record::AuditGap;

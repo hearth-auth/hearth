@@ -29,6 +29,7 @@ struct Fixture {
     engine: Arc<EmbeddedIdentityEngine>,
     realm: RealmId,
     user: UserId,
+    clock: Arc<FakeClock>,
     _dir: tempfile::TempDir,
 }
 
@@ -39,9 +40,10 @@ impl Fixture {
             EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf())).unwrap(),
         )));
         let shared = Arc::clone(&storage) as Arc<dyn StorageEngine>;
-        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp::from_micros(
+        let fake_clock = Arc::new(FakeClock::new(Timestamp::from_micros(
             i64::try_from(NOW_SECS).unwrap() * 1_000_000,
         )));
+        let clock = Arc::clone(&fake_clock) as Arc<dyn Clock>;
         let audit = Arc::new(EmbeddedAuditEngine::new(
             Arc::clone(&shared),
             Arc::clone(&clock),
@@ -92,6 +94,7 @@ impl Fixture {
             engine,
             realm,
             user,
+            clock: fake_clock,
             _dir: dir,
         }
     }
@@ -108,6 +111,20 @@ impl Fixture {
         );
         self.storage
             .after_next_read(prefix, move || act(&engine, &realm, &user));
+    }
+
+    fn before_next_write(
+        &self,
+        prefix: &str,
+        act: impl FnOnce(&EmbeddedIdentityEngine, &RealmId, &UserId) + Send + 'static,
+    ) {
+        let (engine, realm, user) = (
+            Arc::clone(&self.engine),
+            self.realm.clone(),
+            self.user.clone(),
+        );
+        self.storage
+            .before_next_write(prefix, move || act(&engine, &realm, &user));
     }
 
     fn accepts(&self, password: &str) -> bool {
@@ -562,4 +579,106 @@ fn two_requests_at_once_cannot_share_the_last_email_code() {
 
     f.storage.assert_hook_ran();
     assert!(matches!(sixth, Err(IdentityError::RateLimited)));
+}
+
+fn password(text: &str) -> CleartextPassword {
+    CleartextPassword::from_string(text.to_string())
+}
+
+#[test]
+fn a_password_change_is_refused_when_the_checked_password_was_replaced() {
+    let f = Fixture::new();
+    assert!(f.accepts(OLD));
+    f.before_next_write("cred:user:", |engine, realm, user| {
+        engine
+            .change_password(realm, user, &password(OLD), &password(MEANWHILE))
+            .unwrap();
+    });
+
+    let changed = f
+        .engine
+        .change_password(&f.realm, &f.user, &password(OLD), &password(NEW));
+
+    f.storage.assert_hook_ran();
+    assert!(matches!(
+        changed,
+        Err(IdentityError::InvalidCredential { .. })
+    ));
+    assert!(f.accepts(MEANWHILE));
+}
+
+#[test]
+fn a_reset_link_is_refused_when_the_password_was_changed_meanwhile() {
+    let f = Fixture::new();
+    let link = f
+        .engine
+        .request_password_reset(&f.realm, "owner@example.com")
+        .unwrap()
+        .unwrap();
+    f.clock.advance(1_000_000);
+    f.before_next_write("cred:user:", |engine, realm, user| {
+        engine
+            .set_password(realm, user, &password(MEANWHILE))
+            .unwrap();
+    });
+
+    let reset = f
+        .engine
+        .reset_password_with_token(&f.realm, &link, &password(NEW));
+
+    f.storage.assert_hook_ran();
+    assert!(matches!(
+        reset,
+        Err(IdentityError::PasswordResetTokenInvalid)
+    ));
+    assert!(f.accepts(MEANWHILE));
+}
+
+#[test]
+fn a_user_deleted_meanwhile_leaves_no_secret_behind() {
+    type Request = fn(&Fixture) -> Result<(), IdentityError>;
+    let requests: [(&str, Request); 4] = [
+        ("cred:user:", |f| {
+            f.engine
+                .change_password(&f.realm, &f.user, &password(OLD), &password(NEW))
+        }),
+        ("cred:user:", |f| {
+            f.engine.set_password(&f.realm, &f.user, &password(NEW))
+        }),
+        ("mfa:totp:", |f| {
+            f.engine.enroll_totp(&f.realm, &f.user).map(|_| ())
+        }),
+        ("webauthn:", |f| {
+            f.enroll_passkey(&f.user, &TestAuthenticator::new(RP_ID))
+        }),
+    ];
+    for (secret, request) in requests {
+        let f = Fixture::new();
+        assert!(f.accepts(OLD));
+        f.before_next_write(secret, |engine, realm, user| {
+            engine.delete_user(realm, user).unwrap();
+        });
+
+        let answer = request(&f);
+
+        f.storage.assert_hook_ran();
+        assert!(
+            matches!(
+                answer,
+                Err(IdentityError::UserNotFound | IdentityError::InvalidCredential { .. })
+            ),
+            "{secret}"
+        );
+        for prefix in ["cred:", "mfa:totp:", "webauthn:"] {
+            let left = f
+                .storage
+                .scan(
+                    &f.realm,
+                    prefix.as_bytes(),
+                    &[prefix.as_bytes(), &[0xff]].concat(),
+                )
+                .unwrap();
+            assert_eq!(left.len(), 0, "{prefix} after {secret}");
+        }
+    }
 }
