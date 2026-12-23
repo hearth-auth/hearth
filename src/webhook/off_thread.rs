@@ -3,8 +3,8 @@ use std::sync::Arc;
 use crate::core::{RealmId, Timestamp, WebhookId};
 
 use super::{
-    CreateWebhookRequest, UpdateWebhookRequest, WebhookEngine, WebhookError, WebhookQuery,
-    WebhookSubscription,
+    CreateWebhookRequest, PendingDelivery, UpdateWebhookRequest, WebhookDelivery, WebhookEngine,
+    WebhookError, WebhookQuery, WebhookSubscription,
 };
 
 async fn off_thread<T: Send + 'static>(
@@ -59,6 +59,38 @@ pub async fn delete(
 ) -> Result<(), WebhookError> {
     let engine = Arc::clone(engine);
     off_thread(move || engine.delete(&realm_id, &id)).await
+}
+
+pub(super) async fn list_pending(
+    engine: &Arc<dyn WebhookEngine>,
+) -> Result<Vec<PendingDelivery>, WebhookError> {
+    let engine = Arc::clone(engine);
+    off_thread(move || engine.list_pending()).await
+}
+
+pub(super) async fn save_pending(
+    engine: &Arc<dyn WebhookEngine>,
+    pending: PendingDelivery,
+) -> Result<(), WebhookError> {
+    let engine = Arc::clone(engine);
+    off_thread(move || engine.save_pending(&pending)).await
+}
+
+pub(super) async fn drop_pending(
+    engine: &Arc<dyn WebhookEngine>,
+    pending: PendingDelivery,
+) -> Result<(), WebhookError> {
+    let engine = Arc::clone(engine);
+    off_thread(move || engine.drop_pending(&pending)).await
+}
+
+pub(super) async fn record_attempt(
+    engine: &Arc<dyn WebhookEngine>,
+    delivery: WebhookDelivery,
+    pending: PendingDelivery,
+) -> Result<(), WebhookError> {
+    let engine = Arc::clone(engine);
+    off_thread(move || engine.record_attempt(&delivery, &pending)).await
 }
 
 pub async fn check_url(url: String) -> Result<(), WebhookError> {

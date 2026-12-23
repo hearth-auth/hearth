@@ -493,6 +493,26 @@ Every config struct uses `deny_unknown_fields`, so an unknown or misspelled key 
 A key of a feature that Hearth removed stops startup with an error that names the feature
 (`src/config/removed.rs`).
 
+### Audit chain check after the move to one audit engine
+
+Older versions wrote the audit log of a realm through two engines at once. If both wrote in the
+same realm, the hash chain split, and `POST /admin/audit/verify` answers `"ok": false`. No event is
+lost or changed by such a split, and new versions do not cause it. Hearth does not rewrite old
+events, so a realm whose chain split before the upgrade keeps answering `"ok": false`.
+
+The check alone cannot tell a split from tampering. So for each realm:
+
+1. Run the check **before** the upgrade and write down the answer. Export the audit log and keep the
+   file outside the server ([Exporting events](./auditing.md#exporting-events)).
+2. Run the check again after the upgrade.
+   - It was `true` and is now `false`: this upgrade did not cause it. Treat it as possible tampering.
+   - It was `false` before: compare the events with an earlier export, or with what your log system
+     received. A split leaves every event as it was. A missing or changed event that your retention
+     settings do not explain is a sign of tampering.
+3. For a realm that stays `false`, keep regular exports outside the server and compare them, because
+   the check can no longer find a later change there. Realms created after the upgrade are not
+   affected.
+
 ---
 
 ## Cluster upgrades
