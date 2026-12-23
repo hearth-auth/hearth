@@ -10,6 +10,7 @@ use axum::Router;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::conn_guard::PerIpLimiter;
+use crate::storage::WriteTrace;
 
 const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
 
@@ -145,9 +146,9 @@ pub(crate) fn apply_request_timeout(app: Router) -> Router {
                 .iter()
                 .any(|prefix| path.starts_with(prefix))
             {
-                return next.run(req).await;
+                return WriteTrace::over_request(next.run(req)).await;
             }
-            match tokio::time::timeout(timeout, next.run(req)).await {
+            match tokio::time::timeout(timeout, WriteTrace::over_request(next.run(req))).await {
                 Ok(response) => response,
                 Err(_elapsed) => {
                     tracing::warn!(
@@ -196,5 +197,37 @@ mod tests {
             gate.admit().await.is_some(),
             "releasing a permit must readmit"
         );
+    }
+
+    #[tokio::test]
+    async fn the_calls_of_one_request_know_that_it_wrote_and_the_next_request_does_not() {
+        use tower::ServiceExt;
+
+        async fn call(wrote_before: fn() -> bool) -> bool {
+            let trace = WriteTrace::of_request();
+            tokio::task::spawn_blocking(move || trace.during(wrote_before))
+                .await
+                .expect("join")
+        }
+        async fn two_calls() -> String {
+            let first = call(|| {
+                let before = WriteTrace::has_written();
+                WriteTrace::note_write();
+                before
+            })
+            .await;
+            format!("{first} {}", call(WriteTrace::has_written).await)
+        }
+        let exempt = TIMEOUT_EXEMPT_PREFIXES[0];
+        let get = axum::routing::get(two_calls);
+        let app = Router::new().route("/two", get.clone()).route(exempt, get);
+        let app = apply_request_timeout(app);
+        for path in ["/two", "/two", exempt] {
+            let request = Request::get(path).body(axum::body::Body::empty());
+            let answer = app.clone().oneshot(request.expect("request")).await;
+            let body = answer.expect("answer").into_body();
+            let body = axum::body::to_bytes(body, 64).await.expect("body");
+            assert_eq!(&body[..], b"false true", "{path}");
+        }
     }
 }

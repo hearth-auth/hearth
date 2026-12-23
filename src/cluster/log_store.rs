@@ -1,7 +1,7 @@
 use std::fmt::Debug;
 use std::ops::RangeBounds;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use openraft::storage::{LogFlushed, LogState, RaftLogReader, RaftLogStorage};
@@ -159,6 +159,7 @@ impl Inner {
 
 pub struct HearthLogStore {
     inner: Arc<Mutex<Inner>>,
+    cuts: Arc<AtomicU64>,
 }
 
 impl HearthLogStore {
@@ -167,7 +168,12 @@ impl HearthLogStore {
         debug!(path = %path.display(), "HearthLogStore opened");
         Ok(Self {
             inner: Arc::new(Mutex::new(inner)),
+            cuts: Arc::default(),
         })
+    }
+
+    pub(crate) fn cuts(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.cuts)
     }
 
     #[cfg(test)]
@@ -513,6 +519,7 @@ impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
                 "log truncated"
             );
         }
+        self.cuts.fetch_add(1, Ordering::SeqCst);
         txn.commit().map_err(|e| io_err(redb::Error::from(e)))?;
         Ok(())
     }

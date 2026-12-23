@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use openraft::error::{ClientWriteError, RaftError};
 use openraft::metrics::WaitError;
 use openraft::raft::ClientWriteResponse;
@@ -121,6 +123,12 @@ impl ClusterEngine {
         raft: &openraft::Raft<HearthRaftConfig>,
         cmd: RaftCommand,
     ) -> Result<ClientWriteResponse<HearthRaftConfig>, LocalProposal> {
+        let log_cuts = || {
+            self.forwarding
+                .as_ref()
+                .map_or(0, |f| f.log_cuts.load(Ordering::SeqCst))
+        };
+        let cuts_before = log_cuts();
         let Ok(outcome) = tokio::time::timeout(self.write_timeout, raft.client_write(cmd)).await
         else {
             let timeout_ms = u64::try_from(self.write_timeout.as_millis()).unwrap_or(u64::MAX);
@@ -136,6 +144,11 @@ impl ClusterEngine {
             }));
         };
         outcome.map_err(|e| match e {
+            RaftError::APIError(ClientWriteError::ForwardToLeader(_))
+                if log_cuts() != cuts_before =>
+            {
+                LocalProposal::Failed(ClusterError::CutOffFromLog)
+            }
             RaftError::APIError(ClientWriteError::ForwardToLeader(fwd)) => {
                 LocalProposal::NotLeader(fwd.leader_id)
             }

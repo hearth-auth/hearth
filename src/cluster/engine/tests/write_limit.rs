@@ -262,3 +262,41 @@ fn a_wait_for_a_queued_write_is_not_refused_at_the_limit() {
     assert_eq!(adapter.writes_in_flight.load(Ordering::SeqCst), 0);
     assert_eq!(adapter.get(&realm, b"queued").unwrap(), Some(b"v".to_vec()));
 }
+
+#[test]
+fn a_write_over_the_limit_after_one_that_was_made_has_an_unknown_outcome() {
+    use crate::storage::{RetryClass, StorageError, WriteTrace};
+
+    let dir = tempdir().unwrap();
+    let inner = open_engine(dir.path().join("data").as_path());
+    let adapter = Arc::new(ClusterStorageAdapter::with_max_writes_in_flight(
+        Arc::new(ClusterEngine::single_node(Arc::clone(&inner))),
+        1,
+    ));
+    let realm = RealmId::generate();
+    let (wrote, wrote_nothing) = (WriteTrace::default(), WriteTrace::default());
+    wrote
+        .clone()
+        .during(|| adapter.put(&realm, b"first", b"v"))
+        .expect("the limit is free");
+
+    let parked_writes = ParkedWrites::install(&inner);
+    let parked = {
+        let (adapter, realm) = (Arc::clone(&adapter), realm.clone());
+        std::thread::spawn(move || adapter.put(&realm, b"parked", b"v"))
+    };
+    wait_for_writes_in_flight(&adapter, 1);
+    for (trace, class) in [
+        (wrote, RetryClass::OutcomeUnknown),
+        (wrote_nothing, RetryClass::Unavailable),
+    ] {
+        let refused = trace.during(|| adapter.put(&realm, b"second", b"v"));
+        assert_eq!(
+            refused.as_ref().err().and_then(StorageError::retry_class),
+            Some(class),
+            "{refused:?}"
+        );
+    }
+    drop(parked_writes);
+    parked.join().unwrap().expect("a parked write completes");
+}

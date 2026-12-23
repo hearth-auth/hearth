@@ -27,6 +27,7 @@ pub(crate) mod sst;
 mod tiered;
 pub mod wal;
 pub(crate) mod write_pipeline;
+mod write_trace;
 
 pub use compaction_worker::CompactionWorker;
 pub(crate) use conditional::existing_or_created;
@@ -40,6 +41,7 @@ pub use fs::{Fs, FsFile, RealFs};
 pub use key_merge::EntryVisitor;
 pub use scan::{prefix_scan_end, ScanEntry};
 pub use sealed_file::{SealedFiles, SealedReader, SealedWriter, CHUNK_LEN as SEALED_CHUNK_LEN};
+pub use write_trace::WriteTrace;
 
 use crate::core::RealmId;
 

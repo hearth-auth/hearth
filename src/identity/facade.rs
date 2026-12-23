@@ -70,7 +70,8 @@ async fn off_thread<T: Send + 'static>(
     acting: Option<AuditContext>,
     call: impl FnOnce() -> Result<T, IdentityError> + Send + 'static,
 ) -> Result<T, IdentityError> {
-    tokio::task::spawn_blocking(move || crate::audit::acting_as(acting, call))
+    let trace = crate::storage::WriteTrace::of_request();
+    tokio::task::spawn_blocking(move || trace.during(|| crate::audit::acting_as(acting, call)))
         .await
         .unwrap_or_else(|error| {
             tracing::error!(method, error = %error, "identity engine call panicked");
