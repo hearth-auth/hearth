@@ -472,7 +472,7 @@ tokens = None
 while True:
     time.sleep(interval)
     try:
-        result = client.poll_device_token(resp.device_code, interval)
+        result = client.poll_device_token(resp.device_code)
         if result is not None:
             tokens = result
             break

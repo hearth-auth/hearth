@@ -57,7 +57,8 @@ All notable changes to `hearth-python` are documented here.
 - **`@require_permission` for Django uses the `HEARTH_*` settings**: `HEARTH_MODE`, the
   client credentials, `HEARTH_ORGANIZATION_ID`, `HEARTH_RESOURCE`, and a client built from
   `HEARTH_BASE_URL` and `HEARTH_REALM_ID`. It read only `HEARTH_CLIENT`.
-- **The ASGI middleware no longer fetches keys on the event loop.**
+- **The ASGI middleware no longer fetches keys on the event loop.** Its checks run in threads of
+  their own, so a slow Hearth does not hold up the `def` routes of the application.
 - **The JWKS cache is thread-safe**, threads share one fetch, and the client's `timeout`
   applies to it. A JWKS document without a key list raises `JWKSFetchError`.
 - **The device flow works** (#634): `start_device_flow()` posted to

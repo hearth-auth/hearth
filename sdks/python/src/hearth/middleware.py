@@ -40,7 +40,9 @@ from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 from typing import TYPE_CHECKING, get_args
 
+import anyio
 import anyio.to_thread
+from anyio.lowlevel import RunVar
 
 from .claims import _SENDER_BOUND, Claims, _refuse_sender_bound
 from .errors import (
@@ -63,6 +65,22 @@ WSGIApp = Callable[..., object]
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
+
+#: Checks at one time per event loop. Not the default limiter: a slow Hearth would
+#: then also hold the threads that the application's own ``def`` routes run in.
+_MAX_CHECKS = 40
+_limiter: RunVar[anyio.CapacityLimiter] = RunVar("hearth_checks")
+
+
+async def _in_thread(check: Callable[..., Claims], token: str | None) -> Claims:
+    limiter = _limiter.get(None)
+    if limiter is None:
+        limiter = anyio.CapacityLimiter(_MAX_CHECKS)
+        _limiter.set(limiter)
+    return await anyio.to_thread.run_sync(
+        check, token, abandon_on_cancel=True, limiter=limiter
+    )
+
 
 #: ``WWW-Authenticate`` for a request without a bearer token (RFC 6750 §3).
 _CHALLENGE = 'Bearer realm="hearth"'
@@ -289,9 +307,7 @@ class RequirePermissionMiddleware:
 
         try:
             # The check can fetch keys or ask Hearth: keep it off the event loop.
-            claims = await anyio.to_thread.run_sync(
-                self._guard.check, _extract_bearer_asgi(scope)
-            )
+            claims = await _in_thread(self._guard.check, _extract_bearer_asgi(scope))
         except _Refused as refusal:
             headers = [(b"content-type", b"text/plain; charset=utf-8")]
             if refusal.challenge:

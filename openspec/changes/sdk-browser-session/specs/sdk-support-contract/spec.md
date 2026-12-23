@@ -6,8 +6,9 @@ The TypeScript browser SDK SHALL implement, through `createHearthAuth(config)`:
 - **PKCE authorization code flow** (RFC 7636): `startLogin()` redirects; `handleCallback()` exchanges the code for tokens.
 - **Realm endpoints**: login and logout SHALL use the realm's authorization and end-session endpoints, also when the application configures the server root.
 - **Silent refresh**: renew the access token with the refresh token before it expires, 60 s before expiry or at 80% of the lifetime, whichever is later. A scheduled refresh that fails for a temporary reason SHALL be tried again with a growing pause. When the server refuses the refresh token (`invalid_grant`), the SDK SHALL drop every token, and `isAuthenticated()` SHALL return `false`.
-- **One refresh at a time**: concurrent calls to `refreshAccessToken()` SHALL share one token request and its result. Hearth rotates the refresh token on each use, and it treats a second use of the same token as replay and revokes the whole token family. So two parallel requests with one token sign the user out. This holds across browser tabs too: with `sessionStorage` (which the browser copies into a duplicated tab) and `localStorage`, tabs that share a session SHALL take turns and share the new tokens, where the browser has the Web Locks API and `BroadcastChannel`. The SDK SHALL send nothing to other tabs with the in-memory or a custom store.
-- **Logout**: clear the local session, and redirect to RP-initiated logout.
+- **One refresh at a time**: concurrent calls to `refreshAccessToken()` SHALL share one token request and its result. Hearth rotates the refresh token on each use, and it treats a second use of the same token as replay and revokes the whole token family. So two parallel requests with one token sign the user out. This holds across browser tabs too: with `sessionStorage` (which the browser copies into a duplicated tab) and `localStorage`, tabs that share a session SHALL take turns and share the new tokens, where the browser has the Web Locks API and `BroadcastChannel`. A copied tab that did not run while another tab refreshed holds a used token: the SDK SHALL NOT send it, and SHALL drop that tab's tokens. For this it MAY keep a digest of the newest refresh token in `localStorage`, never a token. The SDK SHALL send nothing to other tabs with the in-memory or a custom store.
+- **Callback check**: `handleCallback()` SHALL refuse a callback whose `state` is not the stored one, also when no login is running.
+- **Logout**: clear the local session, and redirect to RP-initiated logout. Without an ID token, which Hearth needs to end a session, redirect to the application's origin.
 - **Storage abstraction**: default `sessionStorage`; pluggable (`localStorage`, in-memory, custom). The storage key prefix is configurable.
 - **Cross-tab state sync**: `logout()` in one tab SHALL clear the session in the tabs that share it. Syncing a login is optional.
 
@@ -41,6 +42,10 @@ The TypeScript browser SDK SHALL implement, through `createHearthAuth(config)`:
 #### Scenario: Duplicated tab
 - **WHEN** a signed-in tab is duplicated, and the copy refreshes the session on load
 - **THEN** both tabs hold tokens that Hearth accepts, also after the first tab's own scheduled refresh
+
+#### Scenario: Copied tab that missed a refresh
+- **WHEN** a tab with a copy of the session did not run while the first tab refreshed, and then refreshes itself
+- **THEN** it sends no request, drops its tokens and `isAuthenticated()` returns `false`, and the first tab stays signed in
 
 #### Scenario: Temporary failure of a scheduled refresh
 - **WHEN** the scheduled refresh gets a `502` or no connection, and the server answers again later

@@ -12,6 +12,7 @@ endpoint.
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 
@@ -37,15 +38,16 @@ class JwksCache:
     :param jwks_url: Full URL of the JWKS endpoint.
     :param ttl: Override cache TTL in seconds (default: respect ``Cache-Control``,
         fall back to 5 minutes).
-    :param timeout: HTTP request timeout in seconds (default: 10). It also ends an
-        answer that keeps coming slowly.
+    :param timeout: HTTP request timeout in seconds (default: 10), or an
+        :class:`httpx.Timeout`; ``None`` sets no limit. The read timeout also ends
+        an answer that keeps coming slowly.
     """
 
     def __init__(
         self,
         jwks_url: str,
         ttl: float | None = None,
-        timeout: float = 10.0,
+        timeout: float | httpx.Timeout | None = 10.0,
     ) -> None:
         self._url = jwks_url
         self._configured_ttl: float = ttl if ttl is not None else _DEFAULT_TTL
@@ -53,7 +55,8 @@ class JwksCache:
         self._keys: dict[str, jwt.PyJWK] = {}
         self._fetched_at: float = 0.0
         self._miss_fetched_at: float | None = None  # re-fetch for an unknown kid
-        self._timeout = timeout
+        read = httpx.Timeout(timeout).read
+        self._time_limit = math.inf if read is None else read
         self._http = httpx.Client(timeout=timeout)
         self._lock = threading.Lock()
         self._fetches = 0  # finished fetches, failed ones included
@@ -116,7 +119,7 @@ class JwksCache:
                 raise JWKSFetchError(str(self._error), url=self._url, cause=self._error)
 
     def _fetch(self) -> None:
-        deadline = time.monotonic() + self._timeout
+        deadline = time.monotonic() + self._time_limit
         body = b""
         try:
             with self._http.stream("GET", self._url) as resp:

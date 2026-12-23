@@ -86,7 +86,7 @@ The `storage` option picks the store:
 
 The facade refreshes the access token before it expires. A refresh that fails, for example without a network, is tried again. When Hearth refuses the refresh token, the facade drops every token and `auth.isAuthenticated()` returns `false`: call `auth.startLogin()`.
 
-The browser copies `sessionStorage` into a duplicated tab, so two tabs can hold one session. With `sessionStorage` and `localStorage`, such tabs refresh one at a time and pass the new tokens to each other over a `BroadcastChannel`, which every page of your origin can read. `logout()` in one tab ends the session in all of them.
+The browser copies `sessionStorage` into a duplicated tab, so two tabs can hold one session. With `sessionStorage` and `localStorage`, such tabs refresh one at a time and pass the new tokens to each other over a `BroadcastChannel`, which every page of your origin can read. A copied tab that did not run while the other one refreshed, for example a suspended one, holds a used token: it drops its tokens without sending them, and needs a new sign-in. To notice this, the SDK keeps a SHA-256 of the newest refresh token in `localStorage`. `logout()` in one tab ends the session in all of them.
 
 At creation, `createHearthAuth` removes `hearth_refresh_token` and `hearth_id_token` from `localStorage` unless `localStorage` is the configured store. If you want stricter XSS isolation, the BFF pattern below eliminates browser-side token storage entirely.
 

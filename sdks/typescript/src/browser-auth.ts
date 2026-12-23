@@ -1,5 +1,5 @@
 import { HearthApiClient, HearthError } from "./client.js";
-import { startLogin } from "./pkce.js";
+import { generateCodeChallenge as sha256, startLogin } from "./pkce.js";
 import type { TokenResponse } from "./types.js";
 
 // ── Token storage ───────────────────────────────────────────────────────────
@@ -34,6 +34,8 @@ const FIRST_RETRY_MS = 5_000;
 const MAX_RETRY_MS = 60_000;
 /** How long a tab keeps its turn after it told the others the result. */
 const HANDOVER_MS = 100;
+/** shortcut: how many sessions `localStorage` remembers; raise it if one browser holds more. */
+const MAX_SESSIONS = 100;
 
 /** Sent to the other tabs of this origin; `previous` names the session. */
 interface TabMessage {
@@ -136,6 +138,7 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
     id: `${prefix}id_token`,
     verifier: `${prefix}pkce_verifier`,
     state: `${prefix}oauth_state`,
+    session: `${prefix}session`,
   };
 
   // Login and logout are browser navigations, so they need the realm's own
@@ -170,6 +173,7 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
     heldRefresh = null;
     store.removeItem(key.refresh);
     store.removeItem(key.id);
+    store.removeItem(key.session);
     if (refreshTimer !== null) {
       clearTimeout(refreshTimer);
       refreshTimer = null;
@@ -242,6 +246,43 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
     });
   }
 
+  // A copied tab that did not run while the other tab refreshed got no message,
+  // and holds a used token. So `localStorage` keeps, per session, the SHA-256 of
+  // the newest refresh token: a tab whose token differs must not send it.
+  const copyable =
+    (config.storage === undefined || config.storage === "sessionStorage") &&
+    typeof localStorage !== "undefined";
+  const newestKey = `${sessionName}:newest`;
+
+  function newestTokens(): [session: string, digest: string][] {
+    try {
+      const list: unknown = JSON.parse(localStorage.getItem(newestKey) ?? "[]");
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function newestDigest(): string | undefined {
+    if (!copyable) return undefined;
+    const session = store.getItem(key.session);
+    return newestTokens().find(([id]) => id === session)?.[1];
+  }
+
+  async function rememberNewest(rt: string): Promise<void> {
+    if (!copyable) return;
+    try {
+      const session = store.getItem(key.session) ?? crypto.randomUUID();
+      store.setItem(key.session, session);
+      const digest = await sha256(rt);
+      const others = newestTokens().filter(([id]) => id !== session);
+      const list = [...others, [session, digest]].slice(-MAX_SESSIONS);
+      localStorage.setItem(newestKey, JSON.stringify(list));
+    } catch {
+      // Storage is full: the session works, only without this protection.
+    }
+  }
+
   let refreshInFlight: Promise<void> | null = null;
 
   // Overlapping calls share one request; the promise is cleared when it
@@ -252,12 +293,18 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
       if (accessToken !== before && accessToken !== null) return; // another tab did it
       const rt = getRefreshToken();
       if (!rt) throw new Error("No refresh token stored");
+      const newest = newestDigest();
+      if (newest !== undefined && newest !== (await sha256(rt))) {
+        clearTokens();
+        throw new Error("Another tab continued this session; sign in again");
+      }
       try {
         const tokens = await client.refreshTokens(config.clientId, rt);
         // The session ended while the request ran, for example by logout.
         if (getRefreshToken() !== rt) return;
         storeTokens(tokens, rt);
         tellTabs(rt, tokens);
+        await rememberNewest(tokens.refresh_token ?? rt);
       } catch (err) {
         if (isInvalidGrant(err)) {
           clearTokens();
@@ -287,7 +334,7 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
       const codeVerifier = store.getItem(key.verifier) ?? undefined;
       store.removeItem(key.state);
       store.removeItem(key.verifier);
-      if (storedState !== state) throw new Error("State mismatch — possible CSRF");
+      if (!storedState || storedState !== state) throw new Error("State mismatch — possible CSRF");
       const tokens = await client.handleCallback({
         callbackUrl: window.location.href,
         clientId: config.clientId,
@@ -295,6 +342,8 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
         codeVerifier,
       });
       storeTokens(tokens);
+      // A copied tab that signs in again starts a session of its own.
+      if (copyable) store.setItem(key.session, crypto.randomUUID());
     },
 
     refreshAccessToken,
@@ -303,11 +352,18 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
       const idToken = getIdToken();
       tellTabs(getRefreshToken(), null);
       clearTokens();
+      if (!idToken) {
+        // Hearth ends a session only for its ID token, and answers 400 without one.
+        window.location.href = window.location.origin;
+        return;
+      }
       const doc = await realm.discovery().catch(() => null);
       const end =
         (doc?.["end_session_endpoint"] as string | undefined) ?? `${realmUrl}/end_session`;
-      const params = new URLSearchParams({ post_logout_redirect_uri: window.location.origin });
-      if (idToken) params.set("id_token_hint", idToken);
+      const params = new URLSearchParams({
+        post_logout_redirect_uri: window.location.origin,
+        id_token_hint: idToken,
+      });
       window.location.href = `${end}?${params}`;
     },
 
