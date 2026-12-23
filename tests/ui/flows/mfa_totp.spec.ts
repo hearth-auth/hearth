@@ -1,9 +1,9 @@
 /**
- * TOTP set-up, turning it off, and setting it up again.
+ * TOTP set-up at the first sign-in, and replacing the app.
  *
  * Every realm requires a second factor, so a user without one sets up TOTP at
- * sign-in. Turning TOTP off ends every session of the user. The test makes a user of its own: the shared dev accounts
- * keep the factor that global setup enrolled.
+ * sign-in, and turning it off sets up a new app in its place. The test makes a user of its own:
+ * the shared dev accounts keep the factor that global setup enrolled.
  */
 
 import * as crypto from 'crypto';
@@ -51,8 +51,8 @@ async function freshCode(secret: string): Promise<string> {
 }
 
 /** Reads the shown secret, then tries a wrong code and the right one. */
-async function setUp(page: Page): Promise<string> {
-  const form = page.locator('form[action="/ui/mfa-enroll-required/activate"]');
+async function setUp(page: Page, action: string): Promise<string> {
+  const form = page.locator(`form[action="${action}"]`);
   const shownSecret = page.locator('p:has-text("Or enter the secret manually") + code');
   const submit = async (code: string) => {
     const password = form.locator('input[type="password"]');
@@ -64,21 +64,25 @@ async function setUp(page: Page): Promise<string> {
   const secret = (await shownSecret.innerText()).trim();
   expect(secret).toMatch(/^[A-Z2-7]{16,}$/);
   await expect(page.locator('body')).toContainText('Save these recovery codes');
+  const cut = await page
+    .locator('p:has-text("Each code can be used once") + div > code')
+    .evaluateAll((codes) => codes.filter((c) => c.scrollWidth > c.clientWidth).length);
+  expect(cut, 'recovery codes that run over their neighbour').toBe(0);
 
   const right = computeTotp(secret);
   assertPageClean(page);
   const refused = page.waitForResponse((r) => r.request().method() === 'POST');
   await submit(right === '000000' ? '000001' : '000000');
   expect((await refused).status()).toBe(422);
-  await expect(page.locator('[role="alert"]')).toContainText(/invalid/i);
+  await expect(page.locator('[role="alert"]')).toContainText(/invalid|code is wrong/i);
   instrumentPage(page); // The browser logs that 422 as an error: collect anew.
 
   await submit(await freshCode(secret));
-  await page.waitForURL((url) => !/totp|mfa-enroll/.test(url.pathname));
+  await page.waitForURL((url) => !/totp|enroll/.test(url.pathname));
   return secret;
 }
 
-test('TOTP is set up at the first sign-in; turning it off signs out and asks for a new one', async ({ browser }) => {
+test('TOTP is set up at the first sign-in; turning it off where it is required replaces the app', async ({ browser }) => {
   test.setTimeout(120_000);
   const email = await createUser();
   const ctx = await browser.newContext();
@@ -86,25 +90,19 @@ test('TOTP is set up at the first sign-in; turning it off signs out and asks for
   const totpPage = `${BASE_URL}/ui/account/totp`;
   const turnOff = page.locator('form[action="/ui/account/totp/disable"]');
 
-  const signIn = async () => {
-    await page.goto(`${BASE_URL}/ui/realms/${loadSeed().realmName}/login`);
-    await page.fill('input[name="email"]', email);
-    await page.fill('input[name="password"]', PASSWORD);
-    await page.click('button[type="submit"]');
-    await page.waitForURL(/\/ui\/mfa-enroll-required/);
-  };
-
-  await signIn();
-  const first = await setUp(page);
+  await page.goto(`${BASE_URL}/ui/realms/${loadSeed().realmName}/login`);
+  await page.fill('input[name="email"]', email);
+  await page.fill('input[name="password"]', PASSWORD);
+  await page.click('button[type="submit"]');
+  await page.waitForURL(/\/ui\/mfa-enroll-required/);
+  const first = await setUp(page, '/ui/mfa-enroll-required/activate');
 
   await page.goto(totpPage);
   await expect(page.locator('#main')).toContainText('MFA is enabled');
   await turnOff.locator('input[name="current_totp_code"]').fill(await freshCode(first));
   await turnOff.locator('button[type="submit"]').click();
-  await page.waitForURL(/\/login/);
-
-  await signIn();
-  const second = await setUp(page);
+  await page.waitForURL(/\/required-action\/enroll-mfa/);
+  const second = await setUp(page, '/required-action/enroll-mfa');
   expect(second).not.toBe(first);
 
   await page.goto(totpPage);
