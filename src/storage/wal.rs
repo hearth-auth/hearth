@@ -269,7 +269,7 @@ pub fn decode_batch_payload(data: &[u8]) -> Result<Vec<BatchEntry>, StorageError
     Ok(entries)
 }
 
-const V1_RECORD_START: usize = WAL_VERSION_HEADER_SIZE + ENCRYPTION_HEADER_SIZE;
+pub(super) const V1_RECORD_START: usize = WAL_VERSION_HEADER_SIZE + ENCRYPTION_HEADER_SIZE;
 const V1_RECORD_OFFSET: u64 = V1_RECORD_START as u64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -504,8 +504,10 @@ fn scan_records(
                 tracing::warn!(
                     offset = record_start,
                     "WAL replay: CRC mismatch with trailing data but no \
-                     surviving records — truncating to last good record \
-                     (torn write from an unclean shutdown)"
+                     surviving records — truncating to last good record. After a crash or a \
+                     power loss this is normal and no acknowledged write is lost. Without \
+                     one, the disk damaged the end of the log and acknowledged writes can be \
+                     missing: see the disaster recovery guide"
                 );
             }
             break;
