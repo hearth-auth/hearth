@@ -137,6 +137,10 @@ async fn process_csv_import(
             summary.refuse(number, reason);
             continue;
         }
+        if fields.len() < header.len() {
+            summary.refuse(number, "fewer fields than the header");
+            continue;
+        }
         let value = |at: Option<usize>| at.and_then(|i| fields.get(i)).map_or("", String::as_str);
         let row = CsvRow {
             number,
@@ -152,6 +156,25 @@ async fn process_csv_import(
     Ok(summary)
 }
 
+fn named_role<'a>(roles: &'a [Role], name: &str) -> Result<Option<&'a Role>, String> {
+    if name.is_empty() {
+        return Ok(None);
+    }
+    if let Some(role) = roles.iter().find(|role| role.name == name) {
+        return Ok(Some(role));
+    }
+    let mut alike = roles
+        .iter()
+        .filter(|role| role.name.eq_ignore_ascii_case(name));
+    match (alike.next(), alike.next()) {
+        (None, _) => Err(format!("there is no role '{name}'")),
+        (role, None) => Ok(role),
+        _ => Err(format!(
+            "more than one role is named like '{name}'. Write the name with the same capital letters as the role"
+        )),
+    }
+}
+
 async fn import_row(
     state: &WebState,
     session: &UiSession,
@@ -163,12 +186,7 @@ async fn import_row(
     if row.email.is_empty() {
         return Err("missing email".to_owned());
     }
-    let role = roles
-        .iter()
-        .find(|role| role.name.eq_ignore_ascii_case(row.role));
-    if role.is_none() && !row.role.is_empty() {
-        return Err(format!("there is no role '{}'", row.role));
-    }
+    let role = named_role(roles, row.role)?;
     let failed = |e: crate::identity::IdentityError| e.to_string();
     let existing = state.identity.get_user_by_email(realm_id, row.email);
     let user_id = if let Some(user) = existing.map_err(failed)? {

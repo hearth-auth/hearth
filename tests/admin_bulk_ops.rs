@@ -424,6 +424,48 @@ async fn csv_import_reads_quoted_fields_and_names_every_row_it_could_not_import(
 }
 
 #[tokio::test]
+async fn csv_import_gives_the_role_that_the_row_names() {
+    let rig = build_rig();
+    let tenant = rig.tenant.clone();
+    for name in ["Support", "support", "Editor"] {
+        let request = hearth::rbac::CreateRoleRequest {
+            name: name.to_string(),
+            description: None,
+            permissions: Vec::new(),
+            parent_roles: Vec::new(),
+            scope_kind: hearth::rbac::RoleScopeKind::Realm,
+        };
+        rig.rbac.create_role(&tenant, &request).expect("role");
+    }
+    let csv = "email,name,role\n\
+        exact@testco.example,P,support\n\
+        one@testco.example,P,editor\n\
+        two@testco.example,P,SUPPORT\n\
+        short@testco.example,P\n";
+    let answer = upload(&rig, "/ui/admin/realms/testco/users", csv).await;
+    let page = text_of(answer).await;
+    let roles = |email: &str| name_and_roles(&rig, &tenant, email).map(|(_, roles)| roles);
+    assert_eq!(
+        roles("exact@testco.example"),
+        Some(vec!["support".to_string()])
+    );
+    assert_eq!(
+        roles("one@testco.example"),
+        Some(vec!["Editor".to_string()])
+    );
+    assert_eq!(roles("two@testco.example"), None);
+    assert_eq!(roles("short@testco.example"), None);
+    assert!(
+        page.contains("Row 4: more than one role is named"),
+        "{page}"
+    );
+    assert!(
+        page.contains("Row 5: fewer fields than the header"),
+        "{page}"
+    );
+}
+
+#[tokio::test]
 async fn csv_import_creates_administrators_and_shows_the_result() {
     let rig = build_rig();
     let csv = "email,name,role\nsecond@testco.example,Second,realm.admin\n";
