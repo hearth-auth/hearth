@@ -308,7 +308,7 @@ count on the node that answers.
 
 Second factors are stricter. After 5 wrong codes the second factor is locked for 5 minutes, and
 when that ends, one more wrong code locks it again. The count goes back to zero only after a right
-code, or when an administrator sets the user to active.
+code, or when an administrator sets the user to active through the admin API.
 
 This limiter **persists across restarts** — the lockout state is WAL-persisted and restored at
 startup.
@@ -359,7 +359,9 @@ approval notifier, and the admin webhook test-ping):
   `connect()` is the same lookup that is validated — there is no second lookup between the
   check and the connect. This closes the DNS-rebinding TOCTOU window where a hostname could
   resolve to a public address during the guard and then re-bind to a private address before
-  the actual TCP connect.
+  the actual TCP connect. A private IPv4 address behind the standard NAT64 prefix `64:ff9b::/96` is
+  refused too. Hearth cannot recognise a NAT64 gateway with a prefix of your own: block private
+  addresses on that gateway.
 
 - **HTTP redirects refused.** All four egress paths pin `max_redirects` to `0`. A `3xx`
   response cannot bounce the request to an internal target that was never validated.

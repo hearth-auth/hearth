@@ -239,6 +239,19 @@ impl Rig {
         client
     }
 
+    fn turn_documents_off(&self) {
+        self.h
+            .identity()
+            .update_realm(
+                &self.realm,
+                &hearth::identity::UpdateRealmRequest {
+                    config: Some(realm_config()),
+                    ..Default::default()
+                },
+            )
+            .expect("turn off");
+    }
+
     fn plant_session(&self, browser: &mut Browser, realm: &RealmId, user: &UserId) -> SessionId {
         let session = self
             .h
@@ -1533,20 +1546,32 @@ async fn rig_with_a_known_editor() -> (Rig, Browser) {
     (rig, browser)
 }
 
+async fn approval(browser: &mut Browser) -> [(String, String); 5] {
+    let consent = page(browser.get("/ui/oauth/consent").await).await;
+    [
+        ("_csrf", hidden(&consent, "_csrf")),
+        ("ticket", hidden(&consent, "ticket")),
+        ("scope", "openid".to_string()),
+        ("scope", "profile".to_string()),
+        ("decision", "approve".to_string()),
+    ]
+    .map(|(name, value)| (name.to_string(), value))
+}
+
+#[tokio::test]
+async fn an_open_consent_page_is_refused_after_the_setting_is_off() {
+    let (rig, mut browser) = rig_with_a_known_editor().await;
+    let form = approval(&mut browser).await;
+    rig.turn_documents_off();
+    let answer = browser.post_form("/ui/oauth/consent", &form).await;
+    assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test]
 async fn turning_the_setting_off_stops_a_known_document_client_every_way() {
     let (rig, mut browser) = rig_with_a_known_editor().await;
     let pushed = rig.editor_pushed().await.expect("pushed");
-    rig.h
-        .identity()
-        .update_realm(
-            &rig.realm,
-            &hearth::identity::UpdateRealmRequest {
-                config: Some(realm_config()),
-                ..Default::default()
-            },
-        )
-        .expect("turn off");
+    rig.turn_documents_off();
     for uri in [
         rig.editor_uri(DOCUMENT, CALLBACK),
         rig.editor_uri(&editor_uuid(), CALLBACK),
@@ -1604,15 +1629,7 @@ async fn a_name_is_limited_each_time_the_document_is_read() {
 #[tokio::test]
 async fn a_document_client_asks_for_consent_at_every_sign_in() {
     let (rig, mut browser) = rig_with_a_known_editor().await;
-    let consent = page(browser.get("/ui/oauth/consent").await).await;
-    let form = [
-        ("_csrf", hidden(&consent, "_csrf")),
-        ("ticket", hidden(&consent, "ticket")),
-        ("scope", "openid".to_string()),
-        ("scope", "profile".to_string()),
-        ("decision", "approve".to_string()),
-    ]
-    .map(|(name, value)| (name.to_string(), value));
+    let form = approval(&mut browser).await;
     let callback =
         location(&browser.post_form("/ui/oauth/consent", &form).await).expect("a redirect");
     assert!(query_param(&callback, "code").is_some(), "{callback}");

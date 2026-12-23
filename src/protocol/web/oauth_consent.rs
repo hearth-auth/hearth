@@ -769,6 +769,13 @@ async fn approve_consent(
     pending: &PendingAuthorizationRequest,
     clear_cookie: &str,
 ) -> Response {
+    let client_id = pending.client_id.as_uuid().to_string();
+    let user = Some(&session.user_id);
+    if let Err(mut refusal) = current_client(state, &session.realm_id, user, &client_id).await {
+        append_cookie(&mut refusal, clear_cookie);
+        return refusal;
+    }
+
     let requested: BTreeSet<&String> = pending.requested_scopes.iter().collect();
     let approved = canonicalize_scopes(form.scopes.clone());
     for s in &approved {

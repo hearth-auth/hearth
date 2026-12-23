@@ -290,6 +290,18 @@ async fn an_administrator_can_unlock_a_second_factor() {
 }
 
 #[tokio::test]
+async fn a_new_password_does_not_unlock_a_second_factor() {
+    let env = env().await;
+    let secret = env.enroll_totp();
+    env.lock_second_factor(&secret);
+    env.harness
+        .identity()
+        .set_password(&env.realm, &env.user, &pw("another-Passphrase-41"))
+        .expect("a new password");
+    env.assert_second_factor_locked(&secret);
+}
+
+#[tokio::test]
 async fn one_wrong_code_after_a_lockout_locks_the_second_factor_again() {
     let env = env().await;
     let secret = env.enroll_totp();
