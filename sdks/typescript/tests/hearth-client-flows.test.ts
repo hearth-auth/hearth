@@ -41,7 +41,12 @@ function stubFetch(responses: Array<Response | Error>, discovery: unknown = DISC
   let i = 0;
   const spy = vi.fn((url: string | URL, _init?: RequestInit) => {
     if (String(url).endsWith("/.well-known/openid-configuration")) {
-      return Promise.resolve(json(discovery));
+      const iss = String(url).replace("/.well-known/openid-configuration", "");
+      const doc =
+        discovery && typeof discovery === "object"
+          ? { ...(discovery as Record<string, unknown>), issuer: iss }
+          : discovery;
+      return Promise.resolve(json(doc));
     }
     const next = responses[Math.min(i++, responses.length - 1)];
     return next instanceof Error ? Promise.reject(next) : Promise.resolve(next.clone());
@@ -353,15 +358,18 @@ describe("HearthClient discovery cache", () => {
 
   it("retries discovery after a failed attempt instead of caching the failure", async () => {
     let calls = 0;
+    const iss = `${ISSUER}/realms/${REALM_ID}`;
     vi.stubGlobal(
       "fetch",
       vi.fn(() =>
-        ++calls === 1 ? Promise.reject(new Error("down")) : Promise.resolve(json(DISCOVERY)),
+        ++calls === 1
+          ? Promise.reject(new Error("down"))
+          : Promise.resolve(json({ ...DISCOVERY, issuer: iss })),
       ),
     );
     const client = makeClient();
     await expect(client.discover()).rejects.toBeInstanceOf(DiscoveryError);
-    await expect(client.discover()).resolves.toMatchObject({ issuer: ISSUER });
+    await expect(client.discover()).resolves.toMatchObject({ issuer: iss });
   });
 
   it("invalidateCache() forces discovery to be fetched again", async () => {

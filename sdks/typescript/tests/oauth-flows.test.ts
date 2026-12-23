@@ -12,7 +12,7 @@ const ISSUER = "https://auth.example.com";
 const REALM_ID = "my-realm";
 
 const DISCOVERY = {
-  issuer: ISSUER,
+  issuer: `${ISSUER}/realms/${REALM_ID}`,
   jwks_uri: `${ISSUER}/.well-known/jwks.json`,
   token_endpoint: `${ISSUER}/token`,
   device_authorization_endpoint: `${ISSUER}/device/authorize`,
@@ -40,11 +40,18 @@ function mockFetch(...responses: Array<{ body: unknown; status?: number }>): voi
   let callCount = 0;
   vi.stubGlobal(
     "fetch",
-    vi.fn((_url: string) => {
+    vi.fn((url: string) => {
       const resp = responses[Math.min(callCount++, responses.length - 1)];
       const status = resp.status ?? 200;
+      let body = resp.body;
+      if (body && typeof body === "object" && "issuer" in (body as object)) {
+        body = {
+          ...(body as Record<string, unknown>),
+          issuer: String(url).replace("/.well-known/openid-configuration", ""),
+        };
+      }
       return Promise.resolve(
-        new Response(JSON.stringify(resp.body), {
+        new Response(JSON.stringify(body), {
           status,
           headers: { "Content-Type": "application/json" },
         }),

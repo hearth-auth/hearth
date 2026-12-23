@@ -112,6 +112,50 @@ function sameLoopback(a: URL, b: URL): boolean {
   return isLoopbackHost(a.hostname) && isLoopbackHost(b.hostname) && a.port === b.port;
 }
 
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+// Derive (root, issuer, realm) from the configured address once at
+// construction. An address ending in /realms/{name} (a trailing slash allowed,
+// any path before it kept as the root, {name} decoded once) gives root = the
+// rest and realm = that name; otherwise root = the address and realm = the
+// setting. A setting that is a different realm name is a ConfigurationError; a
+// UUID setting may name the same realm, so paths use the name and X-Realm-ID the
+// setting. issuer is {root}/realms/{realm}.
+function splitBase(
+  base: string,
+  realmId: string | undefined,
+): { root: string; issuer: string; realm: string | undefined } {
+  const trimmed = base.replace(/\/$/, "");
+  let root = trimmed;
+  let urlRealm: string | undefined;
+  try {
+    const u = new URL(trimmed);
+    const segs = u.pathname.split("/");
+    if (segs.length >= 2 && segs[segs.length - 2] === "realms" && segs[segs.length - 1] !== "") {
+      urlRealm = decodeURIComponent(segs[segs.length - 1]);
+      u.pathname = segs.slice(0, segs.length - 2).join("/");
+      root = u.toString().replace(/\/$/, "");
+    }
+  } catch {
+    // The constructor's own URL parse reports a malformed address; leave root as given.
+  }
+  let realm: string | undefined;
+  if (urlRealm !== undefined) {
+    if (realmId && !isUuid(realmId) && realmId !== urlRealm) {
+      throw new ConfigurationError(
+        "the realm in issuerUrl does not match the configured realmId",
+      );
+    }
+    realm = urlRealm;
+  } else {
+    realm = realmId;
+  }
+  const issuer = realm ? `${root}/realms/${realm}` : root;
+  return { root, issuer, realm };
+}
+
 /**
  * Primary entry point for the Hearth SDK.
  *
@@ -135,6 +179,12 @@ export class HearthClient {
   readonly httpTimeout: number;
   /** Realm ID for realm-scoped endpoints (e.g. `/oauth/authorize`). */
   readonly realmId: string | undefined;
+  /** Server root (host-root), derived from `issuerUrl`. */
+  readonly root: string;
+  /** Realm issuer used for discovery and the `iss` check. */
+  readonly issuer: string;
+  /** Realm name used in the magic-link path. */
+  readonly realm: string | undefined;
   /** Expected authorization mode; validated on `introspect()` when present. */
   readonly expectedMode: AccessTokenAuthorizationMode | undefined;
 
@@ -160,6 +210,10 @@ export class HearthClient {
     }
 
     this.issuerUrl = config.issuerUrl.replace(/\/$/, "");
+    const split = splitBase(this.issuerUrl, config.realmId);
+    this.root = split.root;
+    this.issuer = split.issuer;
+    this.realm = split.realm;
     this.clientId = config.clientId;
     this.clientSecret = config.clientSecret;
     // Keep the secret out of JSON.stringify and console.log output; it stays
@@ -211,7 +265,7 @@ export class HearthClient {
   }
 
   private async fetchDiscovery(): Promise<OidcConfiguration> {
-    const url = `${this.issuerUrl}/.well-known/openid-configuration`;
+    const url = `${this.issuer}/.well-known/openid-configuration`;
     let resp: Response;
     try {
       resp = await fetch(url, {
@@ -242,9 +296,9 @@ export class HearthClient {
       throw new DiscoveryError("OIDC discovery document is missing required field: jwks_uri");
     }
 
-    if (doc.issuer !== this.issuerUrl) {
+    if (doc.issuer !== this.issuer) {
       throw new DiscoveryError(
-        `OIDC discovery issuer mismatch: expected "${this.issuerUrl}", got ${
+        `OIDC discovery issuer mismatch: expected "${this.issuer}", got ${
           doc.issuer === undefined ? "(absent)" : `"${doc.issuer}"`
         }`,
       );
@@ -257,7 +311,7 @@ export class HearthClient {
   }
 
   private validateDiscoveryEndpoints(doc: OidcConfiguration): void {
-    const issuerOrigin = new URL(this.issuerUrl).origin;
+    const issuerOrigin = new URL(this.issuer).origin;
     const keys = [
       "jwks_uri",
       "authorization_endpoint",
@@ -275,7 +329,7 @@ export class HearthClient {
       } catch {
         throw new DiscoveryError(`OIDC discovery ${key} is not a valid URL: ${raw}`);
       }
-      if (u.origin !== issuerOrigin && !sameLoopback(u, new URL(this.issuerUrl))) {
+      if (u.origin !== issuerOrigin && !sameLoopback(u, new URL(this.issuer))) {
         throw new DiscoveryError(
           `OIDC discovery ${key} origin ${u.origin} does not match the issuer origin ${issuerOrigin}`,
         );
@@ -299,7 +353,7 @@ export class HearthClient {
       jwksUri: doc.jwks_uri,
       // Pin iss/aud on the client itself, so a caller who reaches for the
       // exported JwksClient still gets them checked.
-      issuer: this.issuerUrl,
+      issuer: this.issuer,
       audience: this.audience,
       ttl: this.jwksTtl,
       httpTimeout: this.httpTimeout,
@@ -366,7 +420,7 @@ export class HearthClient {
     if (opts?.resource !== undefined) body["resource"] = opts.resource;
 
     try {
-      const resp = await fetch(`${this.issuerUrl}/oauth/authorize`, {
+      const resp = await fetch(`${this.root}/oauth/authorize`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -444,7 +498,7 @@ export class HearthClient {
   async verifyToken(token: string): Promise<Claims> {
     const jc = await this.jwksClient();
     return jc.verify(token, {
-      issuer: this.issuerUrl,
+      issuer: this.issuer,
       audience: this.audience,
     });
   }
@@ -656,7 +710,7 @@ export class HearthClient {
     if (!this.realmId) {
       throw new ConfigurationError("realmId is required for requestMagicLink");
     }
-    const resp = await this.send(`${this.issuerUrl}/v1/${this.realmId}/auth/magic-link`, {
+    const resp = await this.send(`${this.root}/v1/${this.realm}/auth/magic-link`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email }),
@@ -708,7 +762,7 @@ export class HearthClient {
    */
   async mePermissions(accessToken: string): Promise<MePermissionsResponse> {
     this.requireRealmId("mePermissions");
-    const url = `${this.issuerUrl}/v1/me/permissions`;
+    const url = `${this.root}/v1/me/permissions`;
     return this.getRequired<MePermissionsResponse>(url, accessToken);
   }
 
