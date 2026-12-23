@@ -2,8 +2,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::{ExpiringMap, RealmId, UserId};
-use crate::identity::types::SessionContext;
+use crate::core::{ExpiringMap, RealmId, SessionId, UserId};
+use crate::identity::prelude::*;
+use crate::identity::types::Session;
 use crate::identity::IdentityError;
 
 use super::{AuditGap, EmbeddedIdentityEngine};
@@ -71,6 +72,7 @@ pub(super) enum Account<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) enum Step<'a> {
+    Unnamed,
     First(&'a str),
     Second(&'a str),
 }
@@ -87,8 +89,18 @@ struct FailedSignIn<'a> {
     account: Option<&'static str>,
     reason: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     ip: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    not_recorded: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct Refusal<'a> {
+    reason: &'a str,
+    session: Option<&'a SessionId>,
+    ip: Option<&'a str>,
     not_recorded: Option<u64>,
 }
 
@@ -129,10 +141,52 @@ impl EmbeddedIdentityEngine {
         reason: &str,
         ip: Option<&str>,
     ) {
-        let Some(not_recorded) = self.admit_failed_sign_in(realm_id) else {
-            return;
-        };
+        if let Some(not_recorded) = self.admit_failed_sign_in(realm_id) {
+            let refusal = Refusal {
+                reason,
+                session: None,
+                ip,
+                not_recorded,
+            };
+            self.record_failed_sign_in(realm_id, account, step, refusal);
+        }
+    }
+
+    pub(super) fn audit_network_refusal(
+        &self,
+        realm_id: &RealmId,
+        account: Account<'_>,
+        step: Step<'_>,
+        session: Option<&SessionId>,
+        address: Option<&str>,
+    ) {
+        let now = self.clock.now().as_micros();
+        if let Some(left_out) = self.network_refusals.admit(realm_id, now) {
+            let refusal = Refusal {
+                reason: "network_policy",
+                session,
+                ip: address,
+                not_recorded: (left_out > 0).then_some(left_out),
+            };
+            self.record_failed_sign_in(realm_id, account, step, refusal);
+        }
+    }
+
+    fn record_failed_sign_in(
+        &self,
+        realm_id: &RealmId,
+        account: Account<'_>,
+        step: Step<'_>,
+        refusal: Refusal<'_>,
+    ) {
+        let Refusal {
+            reason,
+            session,
+            ip,
+            not_recorded,
+        } = refusal;
         let (method, factor) = match step {
+            Step::Unnamed => (None, None),
             Step::First(method) => (Some(method), None),
             Step::Second(factor) => (None, Some(factor)),
         };
@@ -148,6 +202,7 @@ impl EmbeddedIdentityEngine {
                 factor,
                 account: matches!(account, Account::Claimed(_)).then_some("claimed"),
                 reason,
+                session: session.map(|id| id.as_uuid().to_string()),
                 ip,
                 not_recorded,
             })),
@@ -162,18 +217,40 @@ impl EmbeddedIdentityEngine {
         .unwrap_or_else(AuditGap::already_failing);
     }
 
-    pub(super) fn audit_network_refusal(
+    pub(super) fn network_list_refuses(
         &self,
         realm_id: &RealmId,
-        user_id: &UserId,
-        context: &SessionContext,
-    ) {
-        self.audit_failed_sign_in(
+        address: Option<&str>,
+    ) -> Result<bool, IdentityError> {
+        let Some(realm) = self.get_realm(realm_id)? else {
+            return Ok(false);
+        };
+        let address = address.and_then(|text| text.parse().ok());
+        Ok(realm
+            .config()
+            .cidr_policy
+            .as_ref()
+            .is_some_and(|policy| crate::abuse::runtime::cidr_policy_denies(policy, address)))
+    }
+
+    pub(super) fn end_session_on_refused_network(
+        &self,
+        realm_id: &RealmId,
+        session: &Session,
+        address: Option<&str>,
+    ) -> Result<(), IdentityError> {
+        if session.is_revoked() || !self.network_list_refuses(realm_id, address)? {
+            return Ok(());
+        }
+        let method = session.sign_in().label().unwrap_or("session");
+        self.audit_network_refusal(
             realm_id,
-            Account::Known(user_id),
-            Step::First(context.sign_in.label().unwrap_or("session")),
-            "network_policy",
-            context.ip_address.as_deref(),
+            Account::Known(session.user_id()),
+            Step::First(method),
+            Some(session.id()),
+            address,
         );
+        self.revoke_session(realm_id, session.id())?;
+        Err(IdentityError::Unauthorized)
     }
 }
