@@ -681,7 +681,7 @@ curl -X PATCH https://auth.example.com/admin/applications/<client_uuid> \
 
 `DELETE /admin/applications/{id}`
 
-Permanently deletes the client. Active sessions for this client are not immediately revoked; tokens expire at their natural TTL.
+Permanently deletes the client and ends its grants. Hearth refuses the client's access tokens, refresh tokens and unused codes from then on, as it does when you archive the client or a user withdraws the consent. An API that checks tokens itself, without introspection, accepts an access token until it expires.
 
 ---
 

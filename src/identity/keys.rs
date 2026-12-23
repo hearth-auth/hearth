@@ -1226,8 +1226,12 @@ pub(crate) fn encode_ra_generation(user_id: &UserId) -> Vec<u8> {
     format!("ra:gen:{}", user_id.as_uuid()).into_bytes()
 }
 
-pub(crate) fn encode_address_change_sessions(user_id: &UserId) -> Vec<u8> {
-    format!("ses:end_for_address:{}", user_id.as_uuid()).into_bytes()
+pub(crate) fn encode_access_generation(user_id: &UserId) -> Vec<u8> {
+    format!("ses:access_gen:{}", user_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn encode_realm_access_generation() -> Vec<u8> {
+    b"ses:access_gen_realm".to_vec()
 }
 
 pub(crate) const RA_CONSUMED_KINDS: [&str; 2] = ["ra-flow", "ra-password"];

@@ -6,9 +6,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
 
-use crate::core::FormSecret;
-use crate::identity::Realm;
+use crate::core::{FormSecret, UserId};
 use crate::identity::SessionContext;
+use crate::identity::{IdentityError, Realm};
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
 use super::super::auth::{issue_auth_cookies, revoke_prior_session_cookie, IssuedCookies};
@@ -164,8 +164,11 @@ async fn magic_link_redeem_impl(
         ..build_session_context(headers, peer_addr, &state.trusted_proxies)
     };
     let identity = state.identity_for(&session_ctx);
-    let user_id = match identity.validate_magic_link(realm.id(), &token).await {
-        Ok(id) => id,
+    let crate::identity::MagicLinkSignIn {
+        user_id,
+        access_generation,
+    } = match identity.redeem_magic_link(realm.id(), &token).await {
+        Ok(sign_in) => sign_in,
         Err(e) => {
             tracing::debug!(error = %e, "magic_link: redemption rejected");
             return expired(&state);
@@ -193,6 +196,7 @@ async fn magic_link_redeem_impl(
                 &user_id,
                 step,
                 first,
+                access_generation,
                 waiting.as_deref(),
                 secure,
             );
@@ -204,16 +208,16 @@ async fn magic_link_redeem_impl(
         }
     }
 
-    let now = state.clock.now();
     if let Some(ra_response) = super::required_action::required_action_check_browser(
         &state,
         realm.id(),
         &user_id,
         waiting.as_deref(),
         &session_ctx,
+        access_generation,
         first,
         headers,
-        now,
+        state.clock.now(),
     )
     .await
     {
@@ -223,17 +227,38 @@ async fn magic_link_redeem_impl(
 
     revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
 
-    let session = match state
-        .identity
-        .create_session(realm.id(), &user_id, &session_ctx)
-        .await
+    match start_magic_link_session(
+        &state,
+        &realm,
+        &user_id,
+        access_generation,
+        &session_ctx,
+        waiting.as_deref().unwrap_or("/ui"),
+        secure,
+    )
+    .await
     {
-        Ok(s) => s,
+        Ok(response) => response,
         Err(e) => {
             tracing::warn!(error = %e, "magic_link: create_session failed");
-            return expired(&state);
+            expired(&state)
         }
-    };
+    }
+}
+
+async fn start_magic_link_session(
+    state: &WebState,
+    realm: &Realm,
+    user_id: &UserId,
+    access_generation: uuid::Uuid,
+    session_ctx: &SessionContext,
+    return_to: &str,
+    secure: bool,
+) -> Result<Response, IdentityError> {
+    let session = state
+        .identity
+        .start_session(realm.id(), user_id, access_generation, session_ctx)
+        .await?;
 
     let IssuedCookies {
         session_cookie,
@@ -241,7 +266,7 @@ async fn magic_link_redeem_impl(
     } = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
     state.set_current_realm(realm.id().clone());
 
-    let mut response = Redirect::to(waiting.as_deref().unwrap_or("/ui")).into_response();
+    let mut response = Redirect::to(return_to).into_response();
     append_cookie(&mut response, &session_cookie);
     append_cookie(&mut response, &csrf_cookie);
     append_cookie(
@@ -251,5 +276,5 @@ async fn magic_link_redeem_impl(
             secure,
         ),
     );
-    response
+    Ok(response)
 }

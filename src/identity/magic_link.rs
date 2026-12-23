@@ -22,8 +22,16 @@ pub(crate) struct StoredMagicLink {
     pub user_id: Option<String>,
     pub created_at_micros: i64,
     pub used: bool,
+    #[serde(default)]
+    pub access_generation: uuid::Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_mark: Option<uuid::Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MagicLinkSignIn {
+    pub user_id: crate::core::UserId,
+    pub access_generation: uuid::Uuid,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +42,8 @@ pub(crate) struct StoredPasswordReset {
     pub used: bool,
     #[serde(default)]
     pub purpose: PasswordLinkPurpose,
+    #[serde(default)]
+    pub access_generation: uuid::Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_mark: Option<uuid::Uuid>,
 }
@@ -128,6 +138,7 @@ mod tests {
             user_id: Some("user-123".to_string()),
             created_at_micros: 1_000_000,
             used: false,
+            access_generation: uuid::Uuid::nil(),
             link_mark: None,
         };
         let bytes = serde_json::to_vec(&stored).expect("serialize");

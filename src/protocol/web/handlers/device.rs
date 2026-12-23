@@ -12,6 +12,7 @@ use crate::core::{ClientId, RealmId};
 use crate::identity::{IdentityError, SessionContext};
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
+use super::super::auth::UiSession;
 use super::super::templates::render;
 use super::super::WebState;
 use super::dashboard::is_admin;
@@ -185,6 +186,15 @@ pub async fn device_approve_submit(
         }
     }
 
+    let access_generation = match super::required_action::generation_of_open_session(
+        &state,
+        &session.realm_id,
+        &session.user_id,
+        Some(&session.session_id),
+    ) {
+        Ok(generation) => generation,
+        Err(response) => return response,
+    };
     let now = state.clock.now();
     if let Some(ra_response) = super::required_action::start_browser_actions(
         &state,
@@ -196,6 +206,7 @@ pub async fn device_approve_submit(
             sign_in: session.sign_in,
             ..build_session_context(&headers, peer_addr, &state.trusted_proxies)
         },
+        access_generation,
         super::auth::FirstFactor::of_sign_in(session.sign_in),
         &headers,
         now,
@@ -214,7 +225,7 @@ pub async fn device_approve_submit(
 
 pub(in crate::protocol::web) async fn finish_device_approval(
     state: &Arc<WebState>,
-    session: &crate::protocol::web::auth::UiSession,
+    session: &UiSession,
     code: &str,
 ) -> Response {
     let (realm, user_id) = (&session.realm_id, &session.user_id);
@@ -227,8 +238,7 @@ pub(in crate::protocol::web) async fn finish_device_approval(
         .approve_device_from_session(
             realm,
             code,
-            user_id,
-            session.signed_in(),
+            &session.session_id,
             session.client_ip.as_deref(),
         )
         .await

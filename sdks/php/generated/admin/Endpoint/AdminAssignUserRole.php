@@ -38,6 +38,7 @@ class AdminAssignUserRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEnd
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleNotFoundException
      *
@@ -49,6 +50,9 @@ class AdminAssignUserRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEnd
         $body = (string) $response->getBody();
         if (is_null($contentType) === false && (201 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminRoleAssignment', 'json');
+        }
+        if (400 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminAssignUserRoleBadRequestException($response);
         }
         if (403 === $status) {
             throw new \Hearth\Generated\Admin\Exception\AdminAssignUserRoleForbiddenException($response);
