@@ -388,6 +388,51 @@ async fn an_operator_cannot_take_the_own_admin_rights_away() {
 }
 
 #[tokio::test]
+async fn the_admin_api_never_takes_the_own_admin_rights_away() {
+    let f = Fixture::new().await;
+    let admin_role = f.realm_admin(&f.system);
+    let me = f.operator("me");
+    let subject = Subject::User(me.clone());
+    let assignment = f.assign(&f.system, subject, &admin_role);
+    let member = f.operator("member");
+    let inner = f.group_with(&f.system, "inner", &GroupMember::User(member.clone()));
+    let outer = f.group_with(&f.system, "outer", &GroupMember::Group(inner.clone()));
+    let to_group = f.assign(&f.system, Subject::Group(outer.clone()), &admin_role);
+    let granted = f.operator("granted");
+    f.grant_admin(&f.system, &granted);
+
+    let (role, inner, outer) = (admin_role.as_uuid(), inner.as_uuid(), outer.as_uuid());
+    let (m, g) = (member.as_uuid(), granted.as_uuid());
+    let (own, to_group) = (assignment.as_uuid(), to_group.as_uuid());
+    let no_rights = r#"{"permissions":[]}"#;
+    for (actor, method, path, body) in [
+        (&me, "DELETE", format!("assignments/{own}"), ""),
+        (&me, "DELETE", format!("roles/{role}?cascade=true"), ""),
+        (&me, "PATCH", format!("roles/{role}"), no_rights),
+        (&member, "DELETE", format!("assignments/{to_group}"), ""),
+        (&member, "DELETE", format!("groups/{inner}"), ""),
+        (&member, "DELETE", format!("groups/{outer}"), ""),
+        (&member, "DELETE", format!("groups/{inner}/members/{m}"), ""),
+        (
+            &member,
+            "DELETE",
+            format!("groups/{outer}/members/{inner}?type=group"),
+            "",
+        ),
+        (
+            &granted,
+            "DELETE",
+            format!("users/{g}/permissions/hearth.admin"),
+            "",
+        ),
+    ] {
+        let status = f.rest(actor, method, &path, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        assert!(f.is_admin(&f.system, actor), "{method} {path}");
+    }
+}
+
+#[tokio::test]
 async fn the_console_lists_every_administrator_and_names_what_else_gives_the_rights() {
     let f = Fixture::new().await;
     let operator = f.operator("operator");
