@@ -3,11 +3,10 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 
 use crate::core::{ClientId, RealmId};
-use crate::protocol::client_info::extract_client_ip;
+use crate::protocol::admin_auth::TokenRateLimiter;
 
 use super::super::{
-    check_anonymous_token_rate_limit, check_token_rate_limit, identity_error_to_response,
-    kdf_shed_json_response, AppState,
+    identity_error_to_response, kdf_shed_json_response, token_rate_limit_outcome, AppState,
 };
 
 use super::{AssertionCheck, ClientAssertion, HttpIntrospectionBody, HttpRevocationBody};
@@ -147,44 +146,61 @@ pub(super) fn client_auth_refusal(err: &crate::identity::IdentityError) -> Respo
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum ClientBudget {
-    Token,
-    Par,
-}
-
-pub(super) fn check_claimed_client_rate_limit(
-    state: &AppState,
-    realm_id: &RealmId,
+pub(super) fn claimed_client(
     headers: &HeaderMap,
     body_client_id: Option<&str>,
-    peer_addr: std::net::SocketAddr,
-    budget: ClientBudget,
-) -> Result<(), Response> {
-    let claimed = body_client_id
-        .and_then(non_empty_credential)
-        .map(str::to_string)
-        .or_else(|| parse_basic_auth(headers).map(|(id, _)| id));
-    let claimed = claimed
-        .and_then(|raw| raw.parse::<uuid::Uuid>().ok())
-        .map(ClientId::new);
-    match (budget, claimed) {
-        (ClientBudget::Par, claimed) => {
-            let client_ip = extract_client_ip(headers, peer_addr, &state.trusted_proxies);
-            super::auth::check_client_or_ip_rate_limit(
-                &state.par_rate_limiter,
-                realm_id,
-                claimed.as_ref(),
-                &client_ip,
-                state.clock.now(),
-            )
+    assertion_type: Option<&str>,
+    assertion: Option<&str>,
+) -> Option<ClientId> {
+    let mut claimed = body_client_id.unwrap_or_default().to_string();
+    backfill_client_id(headers, &mut claimed, assertion_type, assertion);
+    claimed.parse::<uuid::Uuid>().ok().map(ClientId::new)
+}
+
+pub(super) struct RequestBudget<'a> {
+    state: &'a AppState,
+    limiter: &'a TokenRateLimiter,
+    realm_id: &'a RealmId,
+    claimed: Option<ClientId>,
+    source: String,
+}
+
+impl<'a> RequestBudget<'a> {
+    pub(super) fn open(
+        state: &'a AppState,
+        limiter: &'a TokenRateLimiter,
+        realm_id: &'a RealmId,
+        claimed: Option<ClientId>,
+        client_ip: &str,
+    ) -> Result<Self, Response> {
+        let now = state.clock.now().as_micros();
+        if let Some(client_id) = &claimed {
+            token_rate_limit_outcome(&limiter.check_spent(realm_id, client_id, now))?;
         }
-        (ClientBudget::Token, Some(client_id)) => {
-            check_token_rate_limit(state, realm_id, &client_id)
-        }
-        (ClientBudget::Token, None) => {
-            let client_ip = extract_client_ip(headers, peer_addr, &state.trusted_proxies);
-            check_anonymous_token_rate_limit(state, realm_id, &client_ip)
+        let source = TokenRateLimiter::anonymous_ip_bucket(client_ip);
+        token_rate_limit_outcome(&limiter.check_bucket(realm_id, &source, now))?;
+        Ok(Self {
+            state,
+            limiter,
+            realm_id,
+            claimed,
+            source,
+        })
+    }
+
+    pub(super) async fn settle(self, status: StatusCode) {
+        let Some(client_id) = self.claimed.filter(|_| status.is_success()) else {
+            return;
+        };
+        let client = self
+            .state
+            .identity
+            .get_client(self.realm_id, &client_id)
+            .await;
+        if matches!(client, Ok(Some(client)) if !client.is_public()) {
+            let now = self.state.clock.now().as_micros();
+            self.limiter
+                .move_to_client(self.realm_id, &self.source, &client_id, now);
         }
     }
 }

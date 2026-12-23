@@ -14,14 +14,13 @@ use crate::protocol::convert::oauth::{
 use crate::protocol::proto::identity::v1 as pb;
 
 use super::{
-    apply_cors_to_response, backfill_client_id, check_anonymous_token_rate_limit,
-    check_token_rate_limit, enforce_confidential_client_auth, exchange_magic_link,
-    extract_realm_id, identity_error_response, invalid_client_response, parse_basic_auth,
-    proto_to_rest_json, refresh_error_to_response, resolve_client_credentials,
+    apply_cors_to_response, backfill_client_id, enforce_confidential_client_auth,
+    exchange_magic_link, extract_realm_id, identity_error_response, invalid_client_response,
+    parse_basic_auth, proto_to_rest_json, refresh_error_to_response, resolve_client_credentials,
     screen_presented_assertion, token_error_to_response, verify_assertion_client,
     verify_endpoint_client_or_assertion, AppState, AssertionCheck, ClientAssertion,
-    HttpTokenRequest, JsonOrForm, GRANTS_AUTHENTICATING_CLIENT, GRANTS_CHECKING_DPOP_BINDING,
-    MAGIC_LINK_GRANT_TYPE,
+    HttpTokenRequest, JsonOrForm, RequestBudget, GRANTS_AUTHENTICATING_CLIENT,
+    GRANTS_CHECKING_DPOP_BINDING, MAGIC_LINK_GRANT_TYPE,
 };
 
 type GrantOutcome = Result<Response, Response>;
@@ -45,7 +44,10 @@ pub(super) async fn token_exchange(
 ) -> Response {
     let realm_id = match extract_realm_id(&headers) {
         Ok(id) => id,
-        Err(e) => return e.into_response(),
+        Err(e) => {
+            let nonce = state.dpop.current_nonce(state.clock.now().as_secs());
+            return ([("DPoP-Nonce", nonce)], e).into_response();
+        }
     };
     backfill_client_id(
         &headers,
@@ -55,8 +57,19 @@ pub(super) async fn token_exchange(
     );
     let client_id = body.client_id.parse::<uuid::Uuid>().ok().map(ClientId::new);
 
-    let mut resp = match run_grant(&state, &realm_id, uri.path(), &headers, body, peer_addr).await {
-        Ok(resp) | Err(resp) => resp,
+    let source = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
+    let claimed = client_id
+        .clone()
+        .filter(|_| body.grant_type.as_deref() != Some(MAGIC_LINK_GRANT_TYPE));
+    let limiter = &state.token_rate_limiter;
+    let mut resp = match RequestBudget::open(&state, limiter, &realm_id, claimed, &source) {
+        Ok(budget) => {
+            let (Ok(resp) | Err(resp)) =
+                run_grant(&state, &realm_id, uri.path(), &headers, body, &source).await;
+            budget.settle(resp.status()).await;
+            resp
+        }
+        Err(resp) => resp,
     };
 
     if let Some(client_id) = client_id {
@@ -75,11 +88,9 @@ async fn run_grant(
     path: &str,
     headers: &HeaderMap,
     body: HttpTokenRequest,
-    peer_addr: std::net::SocketAddr,
+    client_ip: &str,
 ) -> GrantOutcome {
-    let client_ip = extract_client_ip(headers, peer_addr, &state.trusted_proxies);
-    let assertion_presented =
-        screen_token_client(state, realm_id, headers, &body, &client_ip).await?;
+    let assertion_presented = screen_token_client(state, realm_id, headers, &body).await?;
     let grant_type = body.grant_type.as_deref().unwrap_or("authorization_code");
 
     let now_secs = state.clock.now().as_secs();
@@ -92,7 +103,7 @@ async fn run_grant(
         state,
         realm_id,
         headers,
-        client_ip: &client_ip,
+        client_ip,
         assertion_presented,
         dpop_jkt,
         dpop_jti,
@@ -114,14 +125,7 @@ async fn screen_token_client(
     realm_id: &RealmId,
     headers: &HeaderMap,
     body: &HttpTokenRequest,
-    client_ip: &str,
 ) -> Result<bool, Response> {
-    let rate_limited = match body.client_id.parse::<uuid::Uuid>() {
-        Ok(client_uuid) => check_token_rate_limit(state, realm_id, &ClientId::new(client_uuid)),
-        Err(_) => check_anonymous_token_rate_limit(state, realm_id, client_ip),
-    };
-    rate_limited?;
-
     let assertion_presented = match screen_presented_assertion(
         headers,
         body.client_secret.as_deref(),

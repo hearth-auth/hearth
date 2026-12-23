@@ -1,115 +1,115 @@
 use hearth_test_support::common;
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Request, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId};
-use hearth::identity::{ClientTrustLevel, CreateRealmRequest, RegisterClientRequest};
+use hearth::identity::{
+    ClientTrustLevel, CreateRealmRequest, CreateUserRequest, RegisterClientRequest,
+};
 use hearth::protocol::admin_auth::TokenRateLimiter;
 use hearth::protocol::http::{router, AppState};
+use tower::ServiceExt as _;
 
 const LIMIT: u32 = 2;
+const SECRET: &str = "the-real-secret-0123456789abcdef!";
 const REDIRECT_URI: &str = "https://app.example.com/cb";
 const PKCE_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
+type Form = Vec<(&'static str, String)>;
+
 struct Env {
-    _h: common::TestHarness,
-    base: String,
-    realm_id: RealmId,
+    h: common::TestHarness,
+    app: axum::Router,
+    realm: RealmId,
     realm_name: String,
-    identity: Arc<dyn hearth::identity::IdentityEngine>,
 }
 
 async fn env() -> Env {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let identity = h.identity_arc();
-    let mut state = AppState::new_dev(
-        Arc::clone(&identity),
-        h.rbac_arc(),
-        h.audit_arc(),
-        h.clock_arc(),
-    );
+    let mut state = AppState::new_dev(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc());
     state.token_rate_limiter = Arc::new(TokenRateLimiter::with_limit(LIMIT));
     state.par_rate_limiter = Arc::new(TokenRateLimiter::with_limit(LIMIT));
-    let app = router(Arc::new(state));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .ok();
-    });
     let realm_name = format!("rate-{}", uuid::Uuid::new_v4());
-    let realm_id = identity
+    let realm = h
+        .identity()
         .create_realm(&CreateRealmRequest {
             name: realm_name.clone(),
             config: None,
         })
-        .unwrap()
+        .expect("realm")
         .id()
         .clone();
     Env {
-        _h: h,
-        base,
-        realm_id,
+        h,
+        app: router(Arc::new(state)),
+        realm,
         realm_name,
-        identity,
     }
 }
 
 impl Env {
     fn client(&self, secret: Option<&str>) -> ClientId {
-        self.identity
+        let mut grant_types = vec![
+            "authorization_code".to_string(),
+            "urn:ietf:params:oauth:grant-type:device_code".to_string(),
+        ];
+        if secret.is_some() {
+            grant_types.push("client_credentials".to_string());
+        }
+        self.h
+            .identity()
             .register_client(
-                &self.realm_id,
+                &self.realm,
                 &RegisterClientRequest {
                     client_name: format!("rate-{}", uuid::Uuid::new_v4()),
                     redirect_uris: vec![REDIRECT_URI.to_string()],
                     client_secret: secret.map(str::to_string),
-                    grant_types: vec!["authorization_code".to_string()],
+                    grant_types,
                     trust_level: ClientTrustLevel::FirstParty,
                     ..Default::default()
                 },
             )
-            .unwrap()
+            .expect("client")
             .client_id()
             .clone()
     }
 
     async fn post(
         &self,
+        source: u8,
         path: &str,
-        header_realm: bool,
-        form: &[(&str, String)],
+        form: &Form,
         basic: Option<(&ClientId, &str)>,
-    ) -> u16 {
-        let mut req = reqwest::Client::new()
-            .post(format!("{}{path}", self.base))
-            .form(form);
-        if header_realm {
-            req = req.header("X-Realm-ID", self.realm_id.as_uuid().to_string());
-        }
+    ) -> StatusCode {
+        let mut request = Request::post(path)
+            .header("x-realm-id", self.realm.as_uuid().to_string())
+            .header("content-type", "application/x-www-form-urlencoded");
         if let Some((id, secret)) = basic {
-            req = req.header(
-                "Authorization",
-                format!(
-                    "Basic {}",
-                    STANDARD.encode(format!("{}:{secret}", id.as_uuid()))
-                ),
-            );
+            let pair = STANDARD.encode(format!("{}:{secret}", id.as_uuid()));
+            request = request.header("authorization", format!("Basic {pair}"));
         }
-        req.send().await.unwrap().status().as_u16()
+        let mut request = request
+            .body(Body::from(serde_urlencoded::to_string(form).expect("form")))
+            .expect("request");
+        let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, source)), 4000);
+        request.extensions_mut().insert(ConnectInfo(peer));
+        self.app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("response")
+            .status()
     }
 }
 
-fn par_form(client_id: String) -> Vec<(&'static str, String)> {
+fn par_form() -> Form {
     vec![
-        ("client_id", client_id),
         ("redirect_uri", REDIRECT_URI.to_string()),
         ("scope", "openid".to_string()),
         ("state", "s".to_string()),
@@ -119,83 +119,168 @@ fn par_form(client_id: String) -> Vec<(&'static str, String)> {
     ]
 }
 
+fn endpoints() -> [(&'static str, Form); 5] {
+    [
+        (
+            "/token",
+            vec![("grant_type", "client_credentials".to_string())],
+        ),
+        ("/introspect", vec![("token", "not-a-token".to_string())]),
+        ("/revoke", vec![("token", "not-a-token".to_string())]),
+        (
+            "/device_authorization",
+            vec![("scope", "openid".to_string())],
+        ),
+        ("/as/par", par_form()),
+    ]
+}
+
+fn named(mut form: Form, client: &str) -> Form {
+    form.push(("client_id", client.to_string()));
+    form
+}
+
 #[tokio::test]
-async fn pushed_authorization_requests_are_rate_limited_per_client() {
-    let env = env().await;
-    for (path, header_realm) in [
-        ("/as/par".to_string(), true),
-        (format!("/realms/{}/as/par", env.realm_name), false),
-    ] {
-        let client = env.client(None);
-        let form = par_form(client.as_uuid().to_string());
-        for n in 0..LIMIT {
-            let status = env.post(&path, header_realm, &form, None).await;
-            assert_eq!(status, 201, "{path}: push {n} is within the limit");
+async fn a_stranger_cannot_use_up_the_limit_of_a_client() {
+    for (path, form) in endpoints() {
+        for realm_address in [false, true] {
+            let env = env().await;
+            let path = if realm_address {
+                format!("/realms/{}{path}", env.realm_name)
+            } else {
+                path.to_string()
+            };
+            let client = env.client(Some(SECRET));
+            for n in 0..LIMIT {
+                let status = env.post(1, &path, &form, Some((&client, "wrong"))).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: guess {n}");
+            }
+            let status = env.post(1, &path, &form, Some((&client, "wrong"))).await;
+            assert_eq!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS,
+                "{path}: past the limit the address is refused before the secret is checked"
+            );
+            let status = env.post(2, &path, &form, Some((&client, SECRET))).await;
+            assert!(status.is_success(), "{path}: the client itself: {status}");
         }
-        let status = env.post(&path, header_realm, &form, None).await;
-        assert_eq!(status, 429, "{path}: a push past the limit is refused");
     }
 }
 
 #[tokio::test]
-async fn a_clientless_push_is_rate_limited_by_ip() {
-    let env = env().await;
-    let form = par_form("not-a-client".to_string());
-    for _ in 0..LIMIT {
-        let status = env.post("/as/par", true, &form, None).await;
-        assert_eq!(status, 401, "an unparseable client_id is refused");
-    }
-    let status = env.post("/as/par", true, &form, None).await;
-    assert_eq!(status, 429, "past the limit, the IP bucket refuses");
-}
-
-#[tokio::test]
-async fn introspection_and_revocation_are_limited_before_the_client_is_verified() {
-    let env = env().await;
-    for (path, header_realm) in [
-        ("/introspect".to_string(), true),
-        (format!("/realms/{}/introspect", env.realm_name), false),
-        ("/revoke".to_string(), true),
-        (format!("/realms/{}/revoke", env.realm_name), false),
-    ] {
-        let client = env.client(Some("the-real-secret-0123456789abcdef!"));
-        let form = [("token", "not-a-token".to_string())];
+async fn a_client_that_authenticates_has_one_limit_from_all_addresses() {
+    for (path, form) in endpoints() {
+        let env = env().await;
+        let busy = env.client(Some(SECRET));
+        let quiet = env.client(Some(SECRET));
         for n in 0..LIMIT {
-            let status = env
-                .post(&path, header_realm, &form, Some((&client, "wrong")))
-                .await;
-            assert_eq!(status, 401, "{path}: wrong secret {n} is refused");
+            let source = u8::try_from(n + 1).expect("a small number");
+            let status = env.post(source, path, &form, Some((&busy, SECRET))).await;
+            assert!(status.is_success(), "{path}: request {n}: {status}");
         }
-        let status = env
-            .post(&path, header_realm, &form, Some((&client, "wrong")))
-            .await;
+        let status = env.post(9, path, &form, Some((&busy, SECRET))).await;
         assert_eq!(
-            status, 429,
-            "{path}: past the limit the request is refused before the secret is checked"
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "{path}: a new address"
         );
+        for n in 0..LIMIT {
+            let status = env.post(1, path, &form, Some((&quiet, SECRET))).await;
+            assert!(
+                status.is_success(),
+                "{path}: request {n} of another client at the same address: {status}"
+            );
+        }
     }
 }
 
 #[tokio::test]
-async fn par_and_token_do_not_share_a_bucket() {
+async fn made_up_client_ids_do_not_escape_the_limit_of_an_address() {
+    for (path, form) in endpoints() {
+        let env = env().await;
+        for n in 0..=LIMIT {
+            let form = named(form.clone(), &uuid::Uuid::new_v4().to_string());
+            let status = env.post(1, path, &form, None).await;
+            assert_eq!(
+                status == StatusCode::TOO_MANY_REQUESTS,
+                n == LIMIT,
+                "{path}: request {n}: {status}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_public_client_is_limited_per_address() {
     let env = env().await;
     let client = env.client(None);
-    let id = client.as_uuid().to_string();
+    let form = named(par_form(), &client.as_uuid().to_string());
+    for n in 0..LIMIT {
+        let status = env.post(1, "/as/par", &form, None).await;
+        assert_eq!(status, StatusCode::CREATED, "push {n} is within the limit");
+    }
+    let status = env.post(1, "/as/par", &form, None).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let status = env.post(2, "/as/par", &form, None).await;
+    assert_eq!(status, StatusCode::CREATED, "another address");
+}
+
+#[tokio::test]
+async fn a_magic_link_never_counts_against_the_client_it_names() {
+    let env = env().await;
+    let client = env.client(Some(SECRET));
+    let id = env.h.identity();
+    for n in 0..LIMIT {
+        let email = format!("link-{n}@example.com");
+        id.create_user(
+            &env.realm,
+            &CreateUserRequest {
+                email: email.clone(),
+                display_name: "Link".into(),
+                ..Default::default()
+            },
+        )
+        .expect("user");
+        let link = id
+            .request_magic_link(&env.realm, &email)
+            .expect("magic link");
+        let form = vec![
+            ("grant_type", "urn:hearth:grant-type:magic-link".to_string()),
+            ("token", link.token().to_string()),
+            ("client_id", client.as_uuid().to_string()),
+        ];
+        let status = env.post(1, "/token", &form, None).await;
+        assert_eq!(status, StatusCode::OK, "link {n}");
+    }
+    let (path, form) = endpoints().into_iter().next().expect("an endpoint");
+    let status = env.post(2, path, &form, Some((&client, SECRET))).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the client's own limit is untouched"
+    );
+}
+
+#[tokio::test]
+async fn par_and_token_do_not_share_a_limit() {
+    let env = env().await;
+    let client = env.client(None).as_uuid().to_string();
     let token_form = vec![
         ("grant_type", "authorization_code".to_string()),
-        ("client_id", id.clone()),
+        ("client_id", client.clone()),
         ("code", "not-a-code".to_string()),
         ("redirect_uri", REDIRECT_URI.to_string()),
     ];
-    for _ in 0..LIMIT {
-        let status = env.post("/token", true, &token_form, None).await;
-        assert_ne!(status, 429, "within the /token limit");
+    for n in 0..=LIMIT {
+        let status = env.post(1, "/token", &token_form, None).await;
+        assert_eq!(
+            status == StatusCode::TOO_MANY_REQUESTS,
+            n == LIMIT,
+            "/token request {n}: {status}"
+        );
     }
-    assert_eq!(
-        env.post("/token", true, &token_form, None).await,
-        429,
-        "control: /token is exhausted"
-    );
-    let status = env.post("/as/par", true, &par_form(id), None).await;
-    assert_eq!(status, 201, "/as/par must not draw on the /token bucket");
+    let status = env
+        .post(1, "/as/par", &named(par_form(), &client), None)
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
 }

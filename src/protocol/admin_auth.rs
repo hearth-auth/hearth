@@ -176,6 +176,13 @@ impl Default for TokenRateLimiter {
     }
 }
 
+fn exceeded(window_start_micros: i64, now_micros: i64) -> TokenRateLimitOutcome {
+    let remaining_micros = TOKEN_RATE_WINDOW_MICROS - (now_micros - window_start_micros);
+    TokenRateLimitOutcome::Exceeded {
+        retry_after_secs: u32::try_from((remaining_micros / 1_000_000).max(1)).unwrap_or(60),
+    }
+}
+
 impl TokenRateLimiter {
     pub fn new() -> Self {
         Self::default()
@@ -202,6 +209,48 @@ impl TokenRateLimiter {
         self.check_bucket(realm_id, &client_id.as_uuid().to_string(), now_micros)
     }
 
+    pub fn check_spent(
+        &self,
+        realm_id: &RealmId,
+        client_id: &ClientId,
+        now_micros: i64,
+    ) -> TokenRateLimitOutcome {
+        let key = format!("{}:{}", realm_id.as_uuid(), client_id.as_uuid());
+        let trackers = self.trackers.lock().unwrap_or_else(PoisonError::into_inner);
+        match trackers.get(&key) {
+            Some(tracker)
+                if self.limit > 0
+                    && tracker.count >= self.limit
+                    && now_micros - tracker.window_start_micros <= TOKEN_RATE_WINDOW_MICROS =>
+            {
+                exceeded(tracker.window_start_micros, now_micros)
+            }
+            _ => TokenRateLimitOutcome::Allowed,
+        }
+    }
+
+    pub fn move_to_client(
+        &self,
+        realm_id: &RealmId,
+        bucket: &str,
+        client_id: &ClientId,
+        now_micros: i64,
+    ) {
+        if self.limit == 0 {
+            return;
+        }
+        let from = format!("{}:{}", realm_id.as_uuid(), bucket);
+        if let Some(tracker) = self
+            .trackers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(&from)
+        {
+            tracker.count = tracker.count.saturating_sub(1);
+        }
+        self.check(realm_id, client_id, now_micros);
+    }
+
     #[must_use]
     pub fn anonymous_ip_bucket(client_ip: &str) -> String {
         format!("ip:{}", rate_limit_key_str(client_ip))
@@ -220,11 +269,7 @@ impl TokenRateLimiter {
         let (count, window_start_micros) =
             count_request(&self.trackers, key, now_micros, TOKEN_RATE_WINDOW_MICROS);
         if count > self.limit {
-            let elapsed = now_micros - window_start_micros;
-            let remaining_micros = TOKEN_RATE_WINDOW_MICROS - elapsed;
-            let retry_after_secs =
-                u32::try_from((remaining_micros / 1_000_000).max(1)).unwrap_or(60);
-            TokenRateLimitOutcome::Exceeded { retry_after_secs }
+            exceeded(window_start_micros, now_micros)
         } else {
             TokenRateLimitOutcome::Allowed
         }

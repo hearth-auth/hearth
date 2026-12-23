@@ -10,8 +10,7 @@ use serde::Deserialize;
 use crate::core::FormSecret;
 
 use super::{
-    check_anonymous_token_rate_limit, check_token_rate_limit, extract_realm_id,
-    identity_error_response, proto_to_rest_json, resolve_realm_by_name, AppState,
+    extract_realm_id, identity_error_response, proto_to_rest_json, resolve_realm_by_name, AppState,
 };
 
 mod authorize;
@@ -33,7 +32,7 @@ use client_auth::{
     backfill_client_id, invalid_client_response, parse_basic_auth, refresh_error_to_response,
     resolve_client_credentials, screen_presented_assertion, token_error_to_response,
     token_response_not_cached, verify_assertion_client, verify_endpoint_client_or_assertion,
-    GRANTS_AUTHENTICATING_CLIENT, GRANTS_CHECKING_DPOP_BINDING,
+    RequestBudget, GRANTS_AUTHENTICATING_CLIENT, GRANTS_CHECKING_DPOP_BINDING,
 };
 use cors::{apply_cors_to_response, preflight};
 use device::device_authorization;

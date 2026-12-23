@@ -297,6 +297,10 @@ Blocks sustained per-account password attacks.
 | `login_per_account.max_failures` | `5` | Consecutive failures before account is locked |
 | `login_per_account.lockout_seconds` | `300` | Lockout duration (5 min default) |
 
+When the lockout ends, the count starts again from zero. A successful login or a new password also
+clears it. An administrator can clear it with `PATCH /admin/users/{id}` and `{"status": "active"}`;
+in a cluster this clears the count on the node that answers.
+
 This limiter **persists across restarts** — the lockout state is WAL-persisted and restored at
 startup.
 
@@ -314,7 +318,7 @@ on a production bind).
 
 | Config key | Default | Effect |
 |---|---|---|
-| `token_per_minute` | `200` | Requests/minute per `(realm, client)` pair at `/token`, `/as/par`, `/introspect`, `/revoke` and `/device_authorization` (and their realm twins), counted before the client is authenticated; `/as/par` counts against a separate bucket of the same size |
+| `token_per_minute` | `200` | Requests/minute at `/token`, `/as/par`, `/introspect`, `/revoke` and `/device_authorization` (and their realm twins). A request that a confidential client completes counts against that client, from whatever address it comes. Every other request (a public client, a wrong secret, an unknown `client_id`, a failed grant) counts against its source address (IPv6 per /64), so nobody can use up the limit of a client by naming it. `/as/par` counts against a separate bucket of the same size |
 
 Applies to token issuance, introspection, and device-authorization requests. Same zero-warning
 behaviour as `admin_per_minute`.

@@ -6,15 +6,15 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 
 use crate::core::{ClientId, FormSecret, RealmId, UserId};
-use crate::protocol::client_info::PeerAddr;
+use crate::protocol::client_info::{extract_client_ip, PeerAddr};
 use crate::protocol::convert::oauth::proto_authorize_to_domain;
 use crate::protocol::proto::identity::v1 as pb;
 
 use super::super::{extract_realm_id, identity_error_to_response, proto_to_rest_json, AppState};
 
 use super::client_auth::{
-    check_claimed_client_rate_limit, client_auth_refusal, invalid_client_response,
-    non_empty_credential, resolve_client_credentials, verify_assertion_client, ClientBudget,
+    claimed_client, client_auth_refusal, invalid_client_response, non_empty_credential,
+    resolve_client_credentials, verify_assertion_client, RequestBudget,
 };
 use super::{is_form_urlencoded, JsonOrForm};
 
@@ -292,9 +292,21 @@ pub(super) async fn pushed_authorization_request(
         Ok(t) => t,
         Err(e) => return e.into_response(),
     };
-    par_handler(&state, &realm_id, &headers, body, peer_addr)
-        .await
-        .into_response()
+    let claimed = claimed_client(
+        &headers,
+        Some(body.client_id.as_str()),
+        body.client_assertion_type.as_deref(),
+        body.client_assertion.as_deref(),
+    );
+    let client_ip = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
+    let limiter = &state.par_rate_limiter;
+    let budget = match RequestBudget::open(&state, limiter, &realm_id, claimed, &client_ip) {
+        Ok(budget) => budget,
+        Err(resp) => return resp,
+    };
+    let resp = par_handler(&state, &realm_id, &headers, body).await;
+    budget.settle(resp.status()).await;
+    resp
 }
 
 async fn verify_par_client(
@@ -361,20 +373,8 @@ async fn par_handler(
     realm_id: &crate::core::RealmId,
     headers: &HeaderMap,
     body: HttpParRequest,
-    peer_addr: std::net::SocketAddr,
-) -> impl IntoResponse {
+) -> Response {
     use crate::identity::{CodeChallengeMethod, PushedAuthorizationRequest};
-
-    if let Err(resp) = check_claimed_client_rate_limit(
-        state,
-        realm_id,
-        headers,
-        Some(body.client_id.as_str()),
-        peer_addr,
-        ClientBudget::Par,
-    ) {
-        return resp;
-    }
 
     let client_id = match verify_par_client(state, realm_id, headers, &body).await {
         Ok(id) => id,

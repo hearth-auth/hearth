@@ -123,14 +123,14 @@ impl EmbeddedIdentityEngine {
                 failed_count: 0,
                 last_failure_micros: now,
             });
-            tracker.failed_count += 1;
-            tracker.last_failure_micros = now;
+            tracker.count_failure(Self::MFA_MAX_ATTEMPTS, Self::MFA_LOCKOUT_MICROS, now);
             tracker.failed_count
         };
         let wal_key = keys::encode_mfa_tracker(user_id);
         let blob = RateTrackerBlob {
             failed_count: u64::from(new_count),
             last_failure_micros: now,
+            recent_micros: Vec::new(),
         };
         if let Ok(bytes) = serde_json::to_vec(&blob) {
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
