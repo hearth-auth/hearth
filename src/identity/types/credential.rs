@@ -130,6 +130,13 @@ pub struct DemoSeedOutcome {
     pub skipped: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportedApplication {
+    pub name: String,
+    pub source_client_id: String,
+    pub client_id: crate::core::ClientId,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct MigrationReport {
     pub realm_id: Option<RealmId>,
@@ -137,7 +144,16 @@ pub struct MigrationReport {
     pub users_with_skipped_credentials: usize,
     pub clients_imported: usize,
     pub role_assignments_written: usize,
+    pub applications: Vec<ImportedApplication>,
+    pub failures: usize,
     pub warnings: Vec<String>,
+}
+
+impl MigrationReport {
+    pub(crate) fn fail(&mut self, reason: String) {
+        self.failures += 1;
+        self.warnings.push(reason);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
