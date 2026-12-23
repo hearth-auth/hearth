@@ -48,6 +48,13 @@ A node that has no cluster ID, no Raft log and no vote, and whose `cluster.join_
 - **WHEN** the nodes of a new cluster start in any order, and one of them stops while the cluster forms and starts again
 - **THEN** the cluster forms, and no node is refused
 
+### Requirement: A node says whether it belongs to a cluster
+A node SHALL answer that it belongs to a cluster when it has a cluster ID, a Raft log or a vote. A node that asks its peers SHALL treat an answer that does not say so as no answer.
+
+#### Scenario: The cluster has no cluster ID
+- **WHEN** a member of a cluster that a release before 4.16.0 formed loses its data directory and starts before its peers
+- **THEN** its process ends when a peer has answered, and no acknowledged write is lost
+
 ### Requirement: A new node ends beside a running cluster
 A node that asks its peers SHALL end its process with a failure status when one answers that it belongs to a cluster. The error SHALL name the peer, the replacement of a lost member by a new node ID, and `cluster.join_existing`.
 
@@ -62,7 +69,7 @@ A node that asks its peers SHALL end its process with a failure status when one 
 - **AND** the other two nodes stay ready
 
 ### Requirement: A voter without its data does not join again
-Each node SHALL say in every peer RPC whether it counts the receiver as a voter. A node whose `cluster.join_existing` is set and that has no cluster ID, no Raft log and no vote SHALL refuse every vote request, and SHALL end its process with a failure status when the sender of a Raft RPC counts it as a voter, before it stores anything of that RPC.
+Each node SHALL say in every peer RPC whether it counts the receiver as a voter. A node whose `cluster.join_existing` is set and that has no cluster ID, no Raft log and no vote SHALL refuse every vote request, and SHALL end its process with a failure status when the sender of a Raft RPC counts it as a voter, before it stores anything of that RPC. After it has accepted entries or a snapshot of a leader as a learner, it is a member like any other, also in a cluster without a cluster ID.
 
 #### Scenario: A member lost its store and has join_existing set
 - **WHEN** a voter loses its data directory and starts again with `cluster.join_existing`

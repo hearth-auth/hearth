@@ -1004,6 +1004,9 @@ impl IncomingRpcDispatch for ClusterEngine {
             openraft::raft::AppendEntriesResponse::Success
                 | openraft::raft::AppendEntriesResponse::PartialSuccess(_)
         );
+        if let Some(forming) = self.forming.as_ref().filter(|_| accepted) {
+            forming.joined();
+        }
         if !matches!(resp, openraft::raft::AppendEntriesResponse::HigherVote(_)) {
             self.heard_from_leader();
             if let (Some(forwarding), Some(stamp)) = (self.forwarding.as_ref(), leader_stamp) {
@@ -1038,6 +1041,9 @@ impl IncomingRpcDispatch for ClusterEngine {
             .map_err(|e| e.to_string())?;
         let accepted = sender_vote >= resp.vote;
         if accepted {
+            if let Some(forming) = &self.forming {
+                forming.joined();
+            }
             self.heard_from_leader();
         }
         Ok(LeaderRpcAnswer {

@@ -98,7 +98,7 @@ impl Forming {
         for (&peer, node) in members.iter().filter(|(id, _)| **id != node_id) {
             let why = match self.client.get(peer, &node.addr, PEER_WAIT).await {
                 Err(e) => e.to_string(),
-                Ok(info) if info.cluster_id.is_some() => {
+                Ok(info) if info.belongs_to_a_cluster() == Some(true) => {
                     "it already belongs to a cluster".to_string()
                 }
                 Ok(info) if info.store_digest.is_none() => {
@@ -148,6 +148,16 @@ impl Forming {
         Ok(())
     }
 
+    pub(super) fn joined(&self) {
+        self.first_start.send_if_modified(|now| {
+            let joins = *now == FirstStart::JoinsOnly;
+            if joins {
+                *now = FirstStart::Over;
+            }
+            joins
+        });
+    }
+
     pub(super) fn end(&self, reason: &ClusterError) {
         self.ended.send_replace(Some(reason.to_string()));
     }
@@ -181,7 +191,11 @@ impl Forming {
             let mut open = Vec::new();
             for (&peer, node) in members.iter().filter(|(id, _)| **id != node_id) {
                 match self.client.get(peer, &node.addr, PEER_WAIT).await {
-                    Ok(info) if info.cluster_id.is_none() => {}
+                    Ok(info) if info.belongs_to_a_cluster() == Some(false) => {}
+                    Ok(info) if info.belongs_to_a_cluster().is_none() => open.push(format!(
+                        "node {peer}: its build, {}, does not say whether it belongs to a cluster",
+                        info.build_version
+                    )),
                     Ok(_)
                     | Err(NodeInfoFailure::Refused(
                         PeerRefusal::WrongCluster | PeerRefusal::NotAMember | PeerRefusal::Removed,

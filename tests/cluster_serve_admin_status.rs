@@ -1225,6 +1225,25 @@ const REFUSED: &str = "this node has no record of a cluster, and node";
 const LOST_ITS_STORE: &str = "it lost its data directory, and with it votes and writes";
 const PEERS_CAN_ASK_IT: &str = "ClusterEngine initialised in cluster mode";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HasAnId {
+    Yes,
+    NoAsBefore4160,
+}
+
+fn forget_the_cluster_id(data_dir: &Path) {
+    const META: redb::TableDefinition<&str, &[u8]> = redb::TableDefinition::new("raft_meta");
+    let db = redb::Database::open(data_dir.join("raft.db")).expect("open raft.db");
+    let write = db.begin_write().expect("begin");
+    {
+        let mut meta = write.open_table(META).expect("the meta table");
+        assert!(meta.remove("cluster_id").expect("remove").is_some());
+        meta.remove("formed_from").expect("remove");
+        meta.remove("started_beside_no_cluster").expect("remove");
+    }
+    write.commit().expect("commit");
+}
+
 struct ThreeOfFour {
     all: FourNodes,
     configs: Vec<PathBuf>,
@@ -1357,10 +1376,28 @@ impl ThreeOfFour {
         .await;
     }
 
-    async fn a_wiped_member_loses_no_write(&self, wiped: usize, away: usize, keeper: usize) {
-        let token = mint_token(&self.all.seed, &self.configs[0]);
-        let mut nodes = [1, 2, 3].map(|id| Some(self.start_seeded(id)));
+    async fn start_a_cluster(&self, has_an_id: HasAnId) -> [Option<Server>; 3] {
+        let nodes = [1, 2, 3].map(|id| Some(self.start_seeded(id)));
         self.ready(&[1, 2, 3]).await;
+        if has_an_id == HasAnId::Yes {
+            return nodes;
+        }
+        drop(nodes);
+        for id in [1, 2, 3] {
+            forget_the_cluster_id(&self.all.path().join(format!("data{id}")));
+        }
+        let nodes = [1, 2, 3].map(|id| Some(self.start(id)));
+        self.ready(&[1, 2, 3]).await;
+        nodes
+    }
+
+    async fn a_wiped_member_loses_no_write(
+        &self,
+        has_an_id: HasAnId,
+        [wiped, away, keeper]: [usize; 3],
+    ) {
+        let token = mint_token(&self.all.seed, &self.configs[0]);
+        let mut nodes = self.start_a_cluster(has_an_id).await;
         drop(nodes[away - 1].take());
         self.ready(&[wiped, keeper]).await;
         self.suspend_every_realm(keeper, &token).await;
@@ -1483,12 +1520,44 @@ async fn an_added_node_that_holds_other_data_does_not_join() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wiped_node_that_starts_before_its_peers_loses_no_write() {
-    let rounds = [(1, 3, 2), (2, 3, 1), (3, 1, 2)];
-    let round = async |(wiped, away, keeper)| {
+    let round = async |wiped_away_keeper| {
         let f = ThreeOfFour::new();
-        f.a_wiped_member_loses_no_write(wiped, away, keeper).await;
+        f.a_wiped_member_loses_no_write(HasAnId::Yes, wiped_away_keeper)
+            .await;
     };
-    tokio::join!(round(rounds[0]), round(rounds[1]), round(rounds[2]));
+    tokio::join!(round([1, 3, 2]), round([2, 3, 1]), round([3, 1, 2]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wiped_node_of_a_cluster_without_an_id_loses_no_write() {
+    let round = async |wiped_away_keeper| {
+        let f = ThreeOfFour::new();
+        f.a_wiped_member_loses_no_write(HasAnId::NoAsBefore4160, wiped_away_keeper)
+            .await;
+    };
+    tokio::join!(round([1, 3, 2]), round([2, 3, 1]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_added_to_a_cluster_without_an_id_becomes_a_voter() {
+    let f = ThreeOfFour::new();
+    let token = mint_token(&f.all.seed, &f.configs[0]);
+    let mut members = f.start_a_cluster(HasAnId::NoAsBefore4160).await;
+
+    let (first, fourth) = (&f.all.nodes[0], &f.all.nodes[3]);
+    let config = write_joining_config(f.all.path(), fourth, std::slice::from_ref(fourth));
+    let _joining = spawn_node(f.all.path(), fourth, &config);
+    let logs = || f.all.logs();
+    f.all.add(first, fourth, &token).await;
+    let learner = (503, "\"learner\"");
+    await_readyz(&f.all.client, fourth.port, learner, 60, logs).await;
+    let promote = node_url(first, "/admin/cluster/members/4/promote");
+    let (status, body) = change_until_ready(&f.all.client, &promote, &token, None, logs).await;
+    assert_eq!(status, 200, "promote node 4: {body}\n{}", logs());
+
+    drop(members[2].take());
+    f.suspend_every_realm(1, &token).await;
+    f.every_realm_is_suspended(4, &token).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

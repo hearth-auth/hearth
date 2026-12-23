@@ -89,7 +89,7 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   store.
 * **A new node takes part in no cluster before it has asked its peers.** On its
   first start, a node asks every peer in `cluster.peers` whether it belongs to a
-  cluster. Until all have answered no, it neither votes nor accepts a log entry,
+  cluster, also one without a cluster ID. Until all have answered no, it neither votes nor accepts a log entry,
   and about every 30 seconds it logs the peers that did not answer. When one
   answers yes, the process ends with an error that names the peer. If the node
   was a member and lost its data directory, it has forgotten its votes and writes
