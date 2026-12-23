@@ -814,16 +814,29 @@ async fn a_write_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
         process_epoch: 0,
         monotonic_ms: 0,
     };
-    IncomingRpcDispatch::append_entries(
-        &*follower,
-        &payload,
-        None,
-        None,
-        Some(of_an_earlier_process),
-        Instant::now(),
-    )
-    .await
-    .expect("a heartbeat of the present leader");
+    let plant_the_stale_stamp = async || {
+        IncomingRpcDispatch::append_entries(
+            &*follower,
+            &payload,
+            None,
+            None,
+            Some(of_an_earlier_process),
+            Instant::now(),
+        )
+        .await
+        .map(drop)
+    };
+    poll::eventually(Duration::from_secs(10), async || {
+        plant_the_stale_stamp().await?;
+        match heartbeats.dropped(follower_id) {
+            0 => Err("the leader may still have a heartbeat on the way".to_string()),
+            _ => Ok(()),
+        }
+    })
+    .await;
+    plant_the_stale_stamp()
+        .await
+        .expect("a heartbeat of the present leader");
 
     let writer = Arc::clone(&follower);
     let write = tokio::spawn(async move { writer.put(&baseline_realm(), b"row", b"v").await });

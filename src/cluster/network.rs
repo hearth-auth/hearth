@@ -52,6 +52,7 @@ struct FaultState {
     delays: HashMap<u64, Duration>,
     lost_forward_replies: HashSet<u64>,
     forwards_sent: HashMap<u64, u64>,
+    dropped: HashMap<u64, u64>,
     cuts: HashMap<u64, LogCut>,
     held_forwards: HashMap<u64, HeldForwards>,
 }
@@ -196,6 +197,14 @@ impl PeerFaults {
         }
     }
 
+    #[must_use]
+    pub fn dropped(&self, peer: u64) -> u64 {
+        match self.state.lock() {
+            Ok(s) => s.dropped.get(&peer).copied().unwrap_or(0),
+            Err(_) => 0,
+        }
+    }
+
     pub fn delay(&self, peer: u64, delay: Duration) {
         self.with_state(|s| {
             s.delays.insert(peer, delay);
@@ -220,6 +229,7 @@ impl PeerFaults {
         }
         let (isolated, _) = self.plan(peer);
         if isolated {
+            self.with_state(|s| *s.dropped.entry(peer).or_insert(0) += 1);
             debug!(node_id = peer, "outbound RPC dropped by injected partition");
             return Err(TransportError::InjectedPartition(peer));
         }
