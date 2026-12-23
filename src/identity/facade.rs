@@ -99,7 +99,8 @@ async fn off_thread<T: Send + 'static>(
     };
     let running = RUNNING_CALLS.acquire().await;
     let permit = kdf_gate::shared_permit();
-    let call = move || crate::audit::acting_as(acting, call);
+    let trace = crate::storage::WriteTrace::of_request();
+    let call = move || trace.during(|| crate::audit::acting_as(acting, call));
     tokio::task::spawn_blocking(move || {
         let _until_the_call_ends = (admitted, running);
         kdf_gate::with_shared_permit(permit, call)

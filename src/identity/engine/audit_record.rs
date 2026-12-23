@@ -59,11 +59,11 @@ impl EmbeddedIdentityEngine {
                         reason: e.to_string(),
                     })
                 } else {
-                    tracing::warn!(
+                    tracing::error!(
                         error = %e,
                         action = %event.action.as_str(),
                         resource_id = %resource_id,
-                        "Audit append failed (non-blocking)"
+                        "The change was made, but its audit event could not be written"
                     );
                     Ok(())
                 }

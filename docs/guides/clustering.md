@@ -220,7 +220,7 @@ Unavailable`** with a `Retry-After` header (2 s) and one of two stable codes
 | `error_code` | When | What to do |
 |---|---|---|
 | `HEARTH_CLUSTER_UNAVAILABLE` | No leader reachable within the bound, a limit of writes at once is reached, or this node's reads fenced by replication lag. Nothing was written. | Retry after `Retry-After`. |
-| `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | The leader died or the connection dropped mid-call, a commit wait expired, or the write committed but this node has not applied it yet. If the write does take effect, it does so before any write you send after this answer. | Re-read, then retry only if the write is absent. |
+| `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | The leader died or the connection dropped mid-call, a commit wait expired, the write committed but this node has not applied it yet, or the request had made a write before the node lost the cluster. If the write does take effect, it does so before any write you send after this answer. | Re-read, then retry only if the write is absent. |
 
 **Many writes at once.** Each node runs at most 256 write requests to `/admin/` and `/ui/` and 512
 identity calls at the same time, and 1,024 more of each wait. The leader has at most 200 writes in
@@ -236,6 +236,11 @@ server does not stop the work it has begun. If the request makes several changes
 yet made when the `504` goes out can still follow, also after a write that you send next. In a
 cluster the server refuses to start with a timeout that is not more than 3 s longer than
 `cluster.write_timeout_ms`, so the smallest value with the default write bound is 14.
+
+Most changes write an audit event after the change itself. If the node loses the cluster between
+the two, the change is there and its event is missing. The node logs a line at `ERROR`, "The
+change was made, but its audit event could not be written", with the action and the ID of the
+target.
 
 Neither body carries peer addresses or other internals; those are logged at `WARN` on the node.
 Earlier builds answered all of these with a generic `500`.
