@@ -56,6 +56,7 @@ describe("IntrospectionClient.introspect()", () => {
       const decoded = parts.map((part) => new URLSearchParams(`v=${part}`).get("v"));
       expect(decoded).toEqual(["client+1", secret]);
     }
+  });
 
   it.each(["true", 1, null, undefined])("active %j is not an active token", async (active) => {
     stub(Response.json({ active, sub: "u1" }));
