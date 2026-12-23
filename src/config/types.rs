@@ -441,6 +441,31 @@ pub fn parse_duration_to_micros(s: &str) -> Result<i64, String> {
     Ok(value * multiplier)
 }
 
+impl Config {
+    #[must_use]
+    pub fn public_base_url(&self) -> String {
+        [&self.onboarding.base_url, &self.oidc.issuer]
+            .into_iter()
+            .flatten()
+            .map(|url| url.trim().trim_end_matches('/'))
+            .find(|url| !url.is_empty())
+            .map_or_else(|| self.listener_url(), str::to_string)
+    }
+
+    fn listener_url(&self) -> String {
+        let host = match self.server.bind_address.as_str() {
+            "0.0.0.0" | "::" | "[::]" => "localhost",
+            h => h,
+        };
+        let scheme = if self.server.tls_cert_path.is_some() {
+            "https"
+        } else {
+            "http"
+        };
+        format!("{scheme}://{host}:{}", self.server.port)
+    }
+}
+
 #[cfg(test)]
 mod tests;
 

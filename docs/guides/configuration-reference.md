@@ -684,7 +684,7 @@ First-run setup flow configuration.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | bool | `true` | When `true`, the `/ui/setup` flow is available until the first admin is created. Set to `false` to permanently disable. |
-| `base_url` | string | — | Public base URL for verification-email links (e.g. `https://auth.example.com`). Falls back to the request `Host` header when unset. |
+| `base_url` | string | — | Public base URL for the links that Hearth mails and for federation callback URLs (e.g. `https://auth.example.com`). When unset, Hearth uses `oidc.issuer`, and without an issuer the listener address. The `Host` header of a request is never used. |
 | `notification_email` | string | — | Email address that receives the setup URL on first boot (requires a working email transport). |
 
 ```yaml

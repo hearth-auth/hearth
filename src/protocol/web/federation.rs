@@ -898,7 +898,6 @@ async fn await_email_verification(
         user.email().to_string(),
         &token,
         &action_prefix,
-        headers,
     );
     let mut response = Redirect::to(&format!("{action_prefix}/register/sent")).into_response();
     super::handlers::append_cookie(&mut response, &clear_bind);
