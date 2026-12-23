@@ -675,6 +675,20 @@ identity_facade! {
             token: &str,
             origin: VerificationOrigin,
         ) -> Result<UserId, IdentityError>;
+        fn verification_asks_for_password(
+            realm_id: &RealmId,
+            token: &str,
+        ) -> Result<bool, IdentityError>;
+        fn verify_email_with_password(
+            realm_id: &RealmId,
+            token: &str,
+            password: CleartextPassword,
+        ) -> Result<UserId, IdentityError>;
+        fn verify_email_with_new_password(
+            realm_id: &RealmId,
+            token: &str,
+            password: CleartextPassword,
+        ) -> Result<UserId, IdentityError>;
         fn initiate_email_change(
             realm_id: &RealmId,
             user_id: &UserId,

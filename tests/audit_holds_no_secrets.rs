@@ -134,7 +134,11 @@ impl Rig {
         let user = registered.user_id;
         self.issued("e-mail verification token", &registered.verification_token);
         self.identity
-            .verify_email_token(&self.realm, &registered.verification_token)
+            .verify_email_token_from(
+                &self.realm,
+                &registered.verification_token,
+                hearth::identity::VerificationOrigin::SameBrowser,
+            )
             .expect("verify e-mail");
         self.identity
             .change_password(&self.realm, &user, &password(0), &password(1))

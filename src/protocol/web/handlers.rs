@@ -54,6 +54,7 @@ pub use verify_email::{
     verify_email_submit, verify_email_submit_scoped, LinkConfirmForm,
 };
 pub(super) use verify_email::{render_link_confirm, LinkConfirmCopy};
+pub use verify_email_password::VerifyEmailForm;
 
 mod dashboard;
 mod device;
@@ -68,3 +69,4 @@ mod realm_resolution;
 mod register;
 mod setup;
 mod verify_email;
+mod verify_email_password;

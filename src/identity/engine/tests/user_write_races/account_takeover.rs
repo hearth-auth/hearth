@@ -5,17 +5,17 @@ use crate::identity::federation::{ExternalIdentity, FederationSecret, IdpConfig,
 use crate::identity::webauthn::StoredWebAuthnCredential;
 use crate::identity::VerificationOrigin;
 
-const STRANGERS: &str = "a password that a stranger chose 1";
+pub(super) const STRANGERS: &str = "a password that a stranger chose 1";
 
-struct Waiting {
-    f: Fixture,
-    user: User,
-    idp: IdpId,
-    session: SessionId,
+pub(super) struct Waiting {
+    pub(super) f: Fixture,
+    pub(super) user: User,
+    pub(super) idp: IdpId,
+    pub(super) session: SessionId,
 }
 
 impl Waiting {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let f = Fixture::new();
         let user = f.create(OLD).expect("user");
         f.engine
@@ -67,7 +67,7 @@ impl Waiting {
         }
     }
 
-    fn mail(&self, verified: bool) -> String {
+    pub(super) fn mail(&self, verified: bool) -> String {
         self.f.clock.advance(1);
         let identity = ExternalIdentity {
             idp_id: self.idp.clone(),
@@ -85,14 +85,14 @@ impl Waiting {
             .expect("mail")
     }
 
-    fn open(&self, token: &str) -> Result<UserId, IdentityError> {
-        let origin = VerificationOrigin::FederatedLoginBrowser;
+    pub(super) fn open(&self, token: &str) -> Result<UserId, IdentityError> {
+        let origin = VerificationOrigin::SameBrowser;
         self.f
             .engine
             .verify_email_token_from(&self.f.realm, token, origin)
     }
 
-    fn password_works(&self, value: &str) -> bool {
+    pub(super) fn password_works(&self, value: &str) -> bool {
         matches!(
             self.f
                 .engine
@@ -101,14 +101,14 @@ impl Waiting {
         )
     }
 
-    fn put(&self, key: &[u8], value: &[u8]) {
+    pub(super) fn put(&self, key: &[u8], value: &[u8]) {
         self.f
             .storage
             .put(&self.f.realm, key, value)
             .expect("store a row");
     }
 
-    fn has(&self, key: &[u8]) -> bool {
+    pub(super) fn has(&self, key: &[u8]) -> bool {
         self.f
             .storage
             .get(&self.f.realm, key)
@@ -116,7 +116,7 @@ impl Waiting {
             .is_some()
     }
 
-    fn removals_in_the_audit_log(&self) -> usize {
+    pub(super) fn removals_in_the_audit_log(&self, reason: &str) -> usize {
         let query = crate::audit::AuditQuery {
             realm_id: self.f.realm.clone(),
             actor: None,
@@ -130,16 +130,16 @@ impl Waiting {
         let events = self.f.engine.audit.query(&query).expect("audit query");
         events
             .iter()
-            .filter(|event| format!("{event:?}").contains("address_verified_through_provider"))
+            .filter(|event| format!("{event:?}").contains(reason))
             .count()
     }
 }
 
-fn password(value: &str) -> CleartextPassword {
+pub(super) fn password(value: &str) -> CleartextPassword {
     CleartextPassword::from_string(value.to_string())
 }
 
-fn passkey(credential_id: &str) -> Vec<u8> {
+pub(super) fn passkey(credential_id: &str) -> Vec<u8> {
     serde_json::to_vec(&StoredWebAuthnCredential {
         credential_id_b64: credential_id.to_string(),
         cose_public_key_b64: String::new(),
@@ -195,7 +195,10 @@ fn every_way_in_that_was_set_before_goes_and_the_audit_log_says_so() {
     assert!(!w.has(&without_forward_row));
     assert!(w.has(&shared));
     assert!(w.has(&of_somebody_else));
-    assert_eq!(w.removals_in_the_audit_log(), 1);
+    assert_eq!(
+        w.removals_in_the_audit_log("address_verified_through_provider"),
+        1
+    );
 }
 
 #[test]
@@ -308,5 +311,8 @@ fn a_removal_whose_answer_was_lost_is_still_in_the_audit_log() {
     assert!(!w.password_works(STRANGERS));
     w.open(&second).expect("the other mail");
 
-    assert_eq!(w.removals_in_the_audit_log(), 1);
+    assert_eq!(
+        w.removals_in_the_audit_log("address_verified_through_provider"),
+        1
+    );
 }

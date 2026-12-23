@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use askama::Template;
@@ -7,7 +8,8 @@ use axum::response::Response;
 use axum::Form;
 use serde::Deserialize;
 
-use crate::identity::IdentityError;
+use crate::identity::{IdentityError, VerificationOrigin};
+use crate::protocol::client_info::PeerAddr;
 
 use super::super::link_token;
 use super::super::templates::{render, render_status, Flash};
@@ -16,6 +18,7 @@ use super::dashboard::append_cookie;
 use super::realm_resolution::{
     internal_error_response, resolve_for_source, PreAuthRealm, RealmSource,
 };
+use super::verify_email_password::{password_page, verify_with_password, Refusal, VerifyEmailForm};
 
 #[derive(Template)]
 #[template(path = "ui/verify_email_ok.html")]
@@ -202,27 +205,37 @@ pub async fn admin_verify_email(
 
 pub async fn verify_email_submit(
     State(state): State<Arc<WebState>>,
+    PeerAddr(peer): PeerAddr,
     headers: HeaderMap,
-    Form(form): Form<LinkConfirmForm>,
+    Form(form): Form<VerifyEmailForm>,
 ) -> Response {
-    verify_email_impl(&state, &headers, &form, RealmSource::Path(None)).await
+    verify_email_impl(&state, &headers, peer, form, RealmSource::Path(None)).await
 }
 
 pub async fn verify_email_submit_scoped(
     State(state): State<Arc<WebState>>,
     axum::extract::Path(realm_name): axum::extract::Path<String>,
+    PeerAddr(peer): PeerAddr,
     headers: HeaderMap,
-    Form(form): Form<LinkConfirmForm>,
+    Form(form): Form<VerifyEmailForm>,
 ) -> Response {
-    verify_email_impl(&state, &headers, &form, RealmSource::Path(Some(realm_name))).await
+    verify_email_impl(
+        &state,
+        &headers,
+        peer,
+        form,
+        RealmSource::Path(Some(realm_name)),
+    )
+    .await
 }
 
 pub async fn admin_verify_email_submit(
     State(state): State<Arc<WebState>>,
+    PeerAddr(peer): PeerAddr,
     headers: HeaderMap,
-    Form(form): Form<LinkConfirmForm>,
+    Form(form): Form<VerifyEmailForm>,
 ) -> Response {
-    verify_email_impl(&state, &headers, &form, RealmSource::Admin).await
+    verify_email_impl(&state, &headers, peer, form, RealmSource::Admin).await
 }
 
 fn verify_link_invalid(state: &WebState) -> Response {
@@ -250,12 +263,24 @@ async fn verify_email_page_impl(
         }) => (realm, action_prefix),
         Err(resp) => return resp,
     };
+    let form_action = format!("{action_prefix}/verify-email");
+    let elsewhere = link_token::verification_origin(&state.cookie_secret, headers, &token)
+        == VerificationOrigin::Elsewhere;
+    if elsewhere
+        && state
+            .identity
+            .verification_asks_for_password(realm.id(), &token)
+            .await
+            .unwrap_or(false)
+    {
+        return password_page(state, headers, &realm, form_action, &token, None);
+    }
     render_link_confirm(
         state,
         headers,
         &token,
         VERIFY_EMAIL_COPY,
-        format!("{action_prefix}/verify-email"),
+        form_action,
         state.realm_theme_url_for(realm.id()),
         true,
     )
@@ -264,7 +289,8 @@ async fn verify_email_page_impl(
 async fn verify_email_impl(
     state: &Arc<WebState>,
     headers: &HeaderMap,
-    form: &LinkConfirmForm,
+    peer: SocketAddr,
+    form: VerifyEmailForm,
     source: RealmSource,
 ) -> Response {
     let (realm, action_prefix) = match resolve_for_source(state, source, true).await {
@@ -279,42 +305,49 @@ async fn verify_email_impl(
     else {
         return verify_link_invalid(state);
     };
-    let product_name = state.product_name.clone();
-    let logo_url = state.logo_url.clone();
     let origin = link_token::verification_origin(&state.cookie_secret, headers, &token);
-
-    link_token::mark_spent(
-        match state
-            .identity
-            .verify_email_token_from(realm.id(), &token, origin)
-            .await
-        {
-            Ok(_) => {
-                let login_url = format!("{action_prefix}/login");
-                let mut tmpl = VerifyOkTemplate::new(login_url, product_name, logo_url);
-                tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
-                tmpl.inline_theme_css = state.inline_theme_css();
-                let mut response = render(&tmpl);
-                append_cookie(
-                    &mut response,
-                    &link_token::clear_federated_origin_cookie(state.is_secure_request(headers)),
-                );
-                response
-            }
-            Err(IdentityError::VerificationTokenInvalid) => {
-                let tmpl = VerifyInvalidTemplate::new(
+    let mut verified = state
+        .identity
+        .verify_email_token_from(realm.id(), &token, origin)
+        .await
+        .map_err(Refusal::Link);
+    if let Err(Refusal::Link(IdentityError::RegistrationPasswordRequired)) = verified {
+        verified = verify_with_password(state, headers, peer, &realm, token.clone(), form).await;
+    }
+    match verified {
+        Ok(_) => {
+            let mut tmpl = VerifyOkTemplate::new(
+                format!("{action_prefix}/login"),
+                state.product_name.clone(),
+                state.logo_url.clone(),
+            );
+            tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
+            tmpl.inline_theme_css = state.inline_theme_css();
+            let mut response = render(&tmpl);
+            append_cookie(
+                &mut response,
+                &link_token::clear_origin_cookie(state.is_secure_request(headers)),
+            );
+            link_token::mark_spent(response)
+        }
+        Err(Refusal::Password(reason)) => {
+            let form_action = format!("{action_prefix}/verify-email");
+            password_page(state, headers, &realm, form_action, &token, Some(reason))
+        }
+        Err(Refusal::Page(response)) => response,
+        Err(Refusal::Link(IdentityError::VerificationTokenInvalid)) => {
+            let tmpl = VerifyInvalidTemplate::new(
                 "Link expired or already used",
                 "This verification link is no longer valid. Request a new verification email from \
                 the sign-in page once it becomes available.",
-                product_name,
-                logo_url,
+                state.product_name.clone(),
+                state.logo_url.clone(),
             );
-                render_status(&tmpl, StatusCode::GONE)
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "verify-email: unexpected failure");
-                internal_error_response()
-            }
-        },
-    )
+            link_token::mark_spent(render_status(&tmpl, StatusCode::GONE))
+        }
+        Err(Refusal::Link(e)) => {
+            tracing::error!(error = %e, "verify-email: unexpected failure");
+            link_token::mark_spent(internal_error_response())
+        }
+    }
 }

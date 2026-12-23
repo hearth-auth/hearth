@@ -156,7 +156,7 @@ impl EmbeddedIdentityEngine {
         let _ = credentials::verify_hash(password, &dummy);
     }
 
-    pub(super) fn vet_new_password(
+    pub(super) fn check_password_rules(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -181,8 +181,16 @@ impl EmbeddedIdentityEngine {
         }
 
         self.refuse_breached_password(realm_id, password, &user_id.as_uuid().to_string())?;
+        Ok(policy.as_ref().and_then(|p| p.history_depth).unwrap_or(0))
+    }
 
-        let history_depth = policy.as_ref().and_then(|p| p.history_depth).unwrap_or(0);
+    pub(super) fn vet_new_password(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<usize, IdentityError> {
+        let history_depth = self.check_password_rules(realm_id, user_id, password)?;
 
         if history_depth > 0 {
             let current_key = keys::encode_credential_key(user_id);

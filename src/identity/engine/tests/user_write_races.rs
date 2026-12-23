@@ -1,6 +1,7 @@
 use super::*;
 
 mod account_takeover;
+mod registration_mail;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

@@ -75,26 +75,26 @@ pub fn confirmed_token(
     read(headers).filter(|t| binding_matches(&state.cookie_secret, t, link_binding))
 }
 
-pub const FEDERATED_ORIGIN_COOKIE: &str = "hearth_fed_origin";
+pub const ORIGIN_COOKIE: &str = "hearth_fed_origin";
 
-pub const FEDERATED_ORIGIN_TTL_SECS: u64 = 24 * 60 * 60;
+pub const ORIGIN_TTL_SECS: u64 = 24 * 60 * 60;
 
-const FEDERATED_ORIGIN_PURPOSE: &str = "hearth-federated-origin";
+const ORIGIN_PURPOSE: &str = "hearth-federated-origin";
 
 #[must_use]
-pub fn federated_origin_cookie(secret: &CookieSecret, token: &str, secure: bool) -> String {
+pub fn origin_cookie(secret: &CookieSecret, token: &str, secure: bool) -> String {
     let secure_attr = if secure { "; Secure" } else { "" };
-    let binding = keyed_binding(secret, FEDERATED_ORIGIN_PURPOSE, token);
+    let binding = keyed_binding(secret, ORIGIN_PURPOSE, token);
     format!(
-        "{FEDERATED_ORIGIN_COOKIE}={binding}; HttpOnly; Path=/ui; SameSite=Lax; \
-         Max-Age={FEDERATED_ORIGIN_TTL_SECS}{secure_attr}"
+        "{ORIGIN_COOKIE}={binding}; HttpOnly; Path=/ui; SameSite=Lax; \
+         Max-Age={ORIGIN_TTL_SECS}{secure_attr}"
     )
 }
 
 #[must_use]
-pub fn clear_federated_origin_cookie(secure: bool) -> String {
+pub fn clear_origin_cookie(secure: bool) -> String {
     let secure_attr = if secure { "; Secure" } else { "" };
-    format!("{FEDERATED_ORIGIN_COOKIE}=; HttpOnly; Path=/ui; SameSite=Lax; Max-Age=0{secure_attr}")
+    format!("{ORIGIN_COOKIE}=; HttpOnly; Path=/ui; SameSite=Lax; Max-Age=0{secure_attr}")
 }
 
 #[must_use]
@@ -103,13 +103,11 @@ pub fn verification_origin(
     headers: &HeaderMap,
     token: &str,
 ) -> crate::identity::VerificationOrigin {
-    let held = cookie_value_from_headers(headers, FEDERATED_ORIGIN_COOKIE)
+    let held = cookie_value_from_headers(headers, ORIGIN_COOKIE)
         .filter(|v| !v.is_empty())
-        .is_some_and(|v| {
-            ct_eq_secret_str(&keyed_binding(secret, FEDERATED_ORIGIN_PURPOSE, token), v)
-        });
+        .is_some_and(|v| ct_eq_secret_str(&keyed_binding(secret, ORIGIN_PURPOSE, token), v));
     if held {
-        crate::identity::VerificationOrigin::FederatedLoginBrowser
+        crate::identity::VerificationOrigin::SameBrowser
     } else {
         crate::identity::VerificationOrigin::Elsewhere
     }

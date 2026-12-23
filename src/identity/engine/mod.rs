@@ -4,6 +4,7 @@ use crate::identity::validation;
 
 pub(super) mod aat;
 mod account_email;
+mod address_proof;
 mod advisory_lock;
 mod agents;
 pub(super) mod approval;
