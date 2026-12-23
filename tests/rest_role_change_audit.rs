@@ -1,5 +1,5 @@
 use hearth_test_support::common;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use std::sync::Arc;
 
@@ -494,4 +494,153 @@ async fn an_import_names_the_admin_and_says_that_a_password_came_with_the_user()
         assert_eq!(meta(of_user[0], "via"), Some("api"));
         assert_eq!(meta(of_user[0], "password"), password);
     }
+}
+
+fn new_events(f: &Fixture, seen: &mut HashSet<String>) -> Vec<AuditEvent> {
+    let system = RealmId::new(uuid::Uuid::nil());
+    let mut events = Vec::new();
+    for realm in [&f.realm, &system] {
+        let query = AuditQuery::for_realm(realm.clone());
+        events.extend(f.h.audit().query(&query).expect("audit query"));
+    }
+    events.retain(|event| seen.insert(event.id.as_uuid().to_string()));
+    events
+}
+
+type Written = (
+    &'static str,
+    String,
+    Option<serde_json::Value>,
+    Vec<AuditAction>,
+);
+
+fn identity_changes(realm: &str, user: &str, session: &str) -> Vec<Written> {
+    use AuditAction as A;
+    let org = json!({ "slug": "acme", "display_name": "Acme" });
+    let app = json!({
+        "client_name": "App",
+        "redirect_uris": ["https://app.example/cb"],
+        "grant_types": ["authorization_code"],
+        "token_endpoint_auth_method": "client_secret_basic",
+    });
+    let actions = format!("/realms/{realm}/users/{user}/required-actions");
+    let to_create = json!({ "email": "bulk@role-audit.test", "display_name": "Bulk" });
+    let create = json!({ "operation": "create", "users": [to_create] });
+    let disable = json!({ "operation": "disable", "user_ids": [user] });
+    let org_path = || "/organizations/{id}".to_string();
+    let app_path = || "/applications/{id}".to_string();
+    vec![
+        (
+            "POST",
+            "/organizations".into(),
+            Some(org),
+            vec![A::OrgCreated],
+        ),
+        (
+            "PATCH",
+            org_path(),
+            Some(json!({ "display_name": "B" })),
+            vec![A::OrgUpdated],
+        ),
+        ("DELETE", org_path(), None, vec![A::OrgDeleted]),
+        (
+            "POST",
+            "/applications".into(),
+            Some(app),
+            vec![A::ClientRegistered],
+        ),
+        (
+            "PATCH",
+            app_path(),
+            Some(json!({ "client_name": "B" })),
+            vec![A::ClientUpdated],
+        ),
+        (
+            "PATCH",
+            app_path(),
+            Some(json!({ "client_name": "B" })),
+            vec![],
+        ),
+        (
+            "POST",
+            "/applications/{id}/regenerate-secret".into(),
+            None,
+            vec![A::ClientUpdated],
+        ),
+        ("DELETE", app_path(), None, vec![A::ClientDeleted]),
+        (
+            "DELETE",
+            format!("/sessions/{session}"),
+            None,
+            vec![A::SessionRevoked],
+        ),
+        (
+            "PATCH",
+            actions,
+            Some(json!({ "add": ["UPDATE_PASSWORD"] })),
+            vec![A::RequiredActionAssigned, A::UserUpdated],
+        ),
+        (
+            "POST",
+            "/users/bulk".into(),
+            Some(create),
+            vec![A::BulkUsersCreated, A::UserCreated],
+        ),
+        (
+            "POST",
+            "/users/bulk".into(),
+            Some(disable),
+            vec![A::BulkUsersDisabled, A::UserUpdated],
+        ),
+        (
+            "POST",
+            format!("/realms/{realm}/rotate-signing-key"),
+            None,
+            vec![A::RealmUpdated],
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_change_of_an_application_session_organization_user_or_key_is_one_event_by_the_admin() {
+    let f = Fixture::new().await;
+    let user = f.user("target");
+    let session =
+        f.h.identity()
+            .create_session(&f.realm, &user, &SessionContext::default())
+            .expect("session");
+    let changes = identity_changes(
+        &f.realm.as_uuid().to_string(),
+        &user.as_uuid().to_string(),
+        &session.id().as_uuid().to_string(),
+    );
+    let admin = f.admin.as_uuid().to_string();
+    let mut seen = HashSet::new();
+    new_events(&f, &mut seen);
+    let mut id = String::new();
+    let mut wrong = Vec::new();
+    for (method, path, body, expected) in changes {
+        let uri = format!("/admin{path}").replace("{id}", &id);
+        let (status, answer) = f.call(method, &uri, body.as_ref()).await;
+        assert!(status.is_success(), "{method} {uri}: {status} {answer}");
+        if let Some(created) = answer["id"].as_str().or(answer["client_id"].as_str()) {
+            id = created.rsplit('_').next().expect("id").to_string();
+        }
+        let events = new_events(&f, &mut seen);
+        let mut written: Vec<_> = events.iter().map(|e| e.action.as_str()).collect();
+        written.sort_unstable();
+        let mut expected: Vec<_> = expected.iter().map(AuditAction::as_str).collect();
+        expected.sort_unstable();
+        let by_admin = |e: &AuditEvent| e.actor == admin && meta(e, "via") == Some("api");
+        let renewed = events
+            .iter()
+            .any(|e| meta(e, "change") == Some("client_secret_regenerated"));
+        if written != expected
+            || !events.iter().all(by_admin)
+            || renewed != path.ends_with("/regenerate-secret")
+        {
+            wrong.push((method, path, events));
+        }
+    }
+    assert_eq!(wrong.len(), 0, "wrong or missing events: {wrong:#?}");
 }

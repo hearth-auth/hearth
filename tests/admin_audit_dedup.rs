@@ -135,8 +135,8 @@ async fn admin_create_user_emits_exactly_one_user_created_with_actor() {
         .expect("UserCreated should carry metadata");
     assert_eq!(
         meta["via"].as_str(),
-        Some("admin_api"),
-        "metadata.via must be 'admin_api'"
+        Some("api"),
+        "metadata.via must be 'api'"
     );
 }
 

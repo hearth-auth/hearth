@@ -212,7 +212,7 @@ async fn delete_realm_is_audited_in_the_system_realm() {
             realm_id: system_realm(),
             start_time: None,
             end_time: None,
-            actor: Some(operator_id.as_uuid().to_string()),
+            actor: None,
             action: Some(hearth::audit::AuditAction::RealmDeleted),
             limit: None,
             agent_id: None,
@@ -224,6 +224,7 @@ async fn delete_realm_is_audited_in_the_system_realm() {
         .filter(|e| e.action == hearth::audit::AuditAction::RealmDeleted)
         .collect();
     assert_eq!(deleted.len(), 1, "one realm_deleted event: {events:?}");
+    assert_eq!(deleted[0].actor, operator_id.as_uuid().to_string());
     assert_eq!(deleted[0].resource_id, target.as_uuid().to_string());
     assert_eq!(deleted[0].resource_type, "realm");
 }

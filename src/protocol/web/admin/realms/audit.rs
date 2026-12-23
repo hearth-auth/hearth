@@ -98,7 +98,7 @@ fn pill_display_value(key: &str, v: &serde_json::Value) -> String {
     if key == "via" {
         if let serde_json::Value::String(s) = v {
             return match s.as_str() {
-                "admin_api" | "admin" => "Admin API",
+                "api" | "admin_api" | "admin" => "Admin API",
                 "ui" => "UI",
                 "scim" => "SCIM",
                 "self" => "Self-service",

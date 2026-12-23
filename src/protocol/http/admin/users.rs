@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
-use crate::audit::{Actor, AuditContext, CreateAuditEvent};
+use crate::audit::CreateAuditEvent;
 use crate::core::{RealmId, UserId};
 use crate::protocol::convert::identity::{
     proto_user_status_to_domain, user_bulk_result_to_proto, void_bulk_result_to_proto,
@@ -328,17 +328,11 @@ pub(super) async fn admin_create_user(
 
     let identity = state.identity.clone();
     let realm_id = auth.realm_id.clone();
-    let admin_actor = auth.user_id.clone();
+    let admin = auth.as_admin();
     let result = match super::run_user_create_admitted(
         async move {
-            let audit_ctx = AuditContext {
-                actor: Actor::User(admin_actor),
-                metadata: Some(crate::audit::AuditMetadata::of(
-                    &serde_json::json!({"via": "admin_api"}),
-                )),
-            };
             identity
-                .create_user_attributed(&realm_id, &request, &audit_ctx)
+                .create_user_attributed(&realm_id, &request, &admin)
                 .await
         },
         |e| {
@@ -444,12 +438,7 @@ pub(super) async fn admin_update_user(
     if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid).await {
         return e.into_response();
     }
-    let audit_ctx = AuditContext {
-        actor: Actor::User(auth.user_id.clone()),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({"via": "admin_api"}),
-        )),
-    };
+    let audit_ctx = auth.as_admin();
 
     match state
         .identity
@@ -565,12 +554,7 @@ pub(super) async fn admin_delete_user(
     if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid).await {
         return e.into_response();
     }
-    let audit_ctx = AuditContext {
-        actor: Actor::User(auth.user_id.clone()),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({"via": "admin_api"}),
-        )),
-    };
+    let audit_ctx = auth.as_admin();
 
     match state
         .identity
@@ -626,7 +610,7 @@ async fn bulk_create_users_response(
         .map(crate::identity::CreateUserRequest::from)
         .collect();
 
-    let identity = state.identity.clone();
+    let identity = auth.identity(state);
     let realm_id = auth.realm_id.clone();
     let outcome = match super::run_user_create_admitted(
         async move { identity.bulk_create_users(&realm_id, &requests).await },
@@ -642,20 +626,6 @@ async fn bulk_create_users_response(
     };
     match outcome {
         Ok(results) => {
-            crate::protocol::audit_log::record(
-                state.audit.as_ref(),
-                &CreateAuditEvent {
-                    realm_id: auth.realm_id.clone(),
-                    actor: auth.user_id.as_uuid().to_string(),
-                    action: crate::audit::AuditAction::BulkUsersCreated,
-                    resource_type: "user".to_string(),
-                    resource_id: format!("batch:{}", results.len()),
-                    metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({"via": "admin_api"}),
-                    )),
-                },
-            );
-
             let proto_results: Vec<_> = results.iter().map(user_bulk_result_to_proto).collect();
 
             (
@@ -695,26 +665,12 @@ async fn bulk_disable_users_response(
         }
     }
 
-    match state
-        .identity
+    match auth
+        .identity(state)
         .bulk_disable_users(&auth.realm_id, &user_ids)
         .await
     {
         Ok(results) => {
-            crate::protocol::audit_log::record(
-                state.audit.as_ref(),
-                &CreateAuditEvent {
-                    realm_id: auth.realm_id.clone(),
-                    actor: auth.user_id.as_uuid().to_string(),
-                    action: crate::audit::AuditAction::BulkUsersDisabled,
-                    resource_type: "user".to_string(),
-                    resource_id: format!("batch:{}", results.len()),
-                    metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({"via": "admin_api"}),
-                    )),
-                },
-            );
-
             let proto_results: Vec<_> = results.iter().map(void_bulk_result_to_proto).collect();
 
             (
@@ -794,8 +750,8 @@ pub(super) async fn admin_patch_user_required_actions(
         Err(e) => return e,
     };
 
-    let updated = match state
-        .identity
+    let updated = match auth
+        .identity(&state)
         .update_user(
             &realm_id,
             &uid,
@@ -875,7 +831,7 @@ fn record_required_action_changes(
                 metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
                     "action_type": serde_json::to_value(a).unwrap_or(serde_json::Value::Null),
                     "admin_id": admin_id,
-                    "via": "admin_api",
+                    "via": "api",
                 }))),
             },
         );

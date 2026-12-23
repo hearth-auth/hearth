@@ -5,7 +5,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
-use crate::audit::{Actor, AuditContext, CreateAuditEvent};
+use crate::audit::{Actor, AuditContext};
 use crate::core::RealmId;
 use crate::protocol::convert::identity::realm_page_to_proto;
 use crate::protocol::proto::identity::v1 as pb;
@@ -161,23 +161,8 @@ pub(super) async fn admin_delete_realm(
     };
 
     match state.identity.get_realm(&tid).await {
-        Ok(Some(_)) => match state.identity.delete_realm(&tid).await {
-            Ok(()) => {
-                crate::protocol::audit_log::record(
-                    state.audit.as_ref(),
-                    &CreateAuditEvent {
-                        realm_id: crate::identity::keys::system_realm_id(),
-                        actor: auth.user_id.as_uuid().to_string(),
-                        action: crate::audit::AuditAction::RealmDeleted,
-                        resource_type: "realm".to_string(),
-                        resource_id: realm_uuid.to_string(),
-                        metadata: Some(crate::audit::AuditMetadata::of(
-                            &serde_json::json!({"via": "admin_api"}),
-                        )),
-                    },
-                );
-                StatusCode::NO_CONTENT.into_response()
-            }
+        Ok(Some(_)) => match auth.identity(&state).delete_realm(&tid).await {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
             Err(e) => identity_error_to_response(&e).into_response(),
         },
         Ok(None) => (
@@ -239,7 +224,7 @@ async fn admin_set_realm_suspended(
     let audit_ctx = AuditContext {
         actor: Actor::User(auth.user_id.clone()),
         metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-            "via": "admin_api",
+            "via": "api",
             "operation": if suspended { "suspend" } else { "unsuspend" },
         }))),
     };
@@ -327,7 +312,7 @@ pub(super) async fn admin_rotate_realm_signing_key(
                     resource_type: "realm".to_string(),
                     resource_id: realm_id.as_uuid().to_string(),
                     metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({"action": "rotate_signing_key", "grace_period_secs": grace_period_secs}),
+                        &serde_json::json!({"via": "api", "action": "rotate_signing_key", "grace_period_secs": grace_period_secs}),
                     )),
                 },
             );
