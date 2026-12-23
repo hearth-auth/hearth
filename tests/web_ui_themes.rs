@@ -316,7 +316,7 @@ async fn login_page_uses_realm_branding_overrides() {
         ":root { --ht-content-brand: 12 200 34; }".to_string(),
     );
     let mut names = HashMap::new();
-    names.insert(realm_key, "Acme Realm".to_string());
+    names.insert(realm_key.clone(), "Acme Realm".to_string());
 
     let app = web::router(
         state
@@ -328,7 +328,7 @@ async fn login_page_uses_realm_branding_overrides() {
         .uri("/ui/login")
         .body(Body::empty())
         .expect("build request");
-    let resp = app.oneshot(req).await.expect("oneshot");
+    let resp = app.clone().oneshot(req).await.expect("oneshot");
     assert_eq!(resp.status(), StatusCode::OK);
 
     let body = body_bytes(resp, 64 * 1024).await;
@@ -339,9 +339,24 @@ async fn login_page_uses_realm_branding_overrides() {
         "expected realm product name in title, got head: {}",
         &html[..html.find("</head>").unwrap_or(500.min(html.len()))]
     );
+    let theme_url = format!("/ui/static/realm-theme/{realm_key}");
     assert!(
-        html.contains("--ht-content-brand: 12 200 34"),
-        "expected realm CSS override inline"
+        html.contains(&format!("<link rel=\"stylesheet\" href=\"{theme_url}\">")),
+        "the page must link the realm's stylesheet, got head: {}",
+        &html[..html.find("</head>").unwrap_or(500.min(html.len()))]
+    );
+    assert!(
+        html.contains("class=\"brand-logo "),
+        "the realm's stylesheet replaces the image that has this class"
+    );
+    let req = Request::builder()
+        .uri(theme_url)
+        .body(Body::empty())
+        .expect("build request");
+    let css = body_bytes(app.oneshot(req).await.expect("oneshot"), 4096).await;
+    assert!(
+        String::from_utf8_lossy(&css).contains("--ht-content-brand: 12 200 34"),
+        "the linked stylesheet must hold the realm's override"
     );
 }
 
@@ -514,4 +529,26 @@ async fn custom_css_import_rule_is_dropped_from_served_theme() {
         !body_str.to_ascii_lowercase().contains("@import"),
         "the served theme CSS must not contain @import: {body_str}"
     );
+}
+
+#[tokio::test]
+async fn a_realm_logo_is_served_for_that_realm_only() {
+    let id = Uuid::new_v4().to_string();
+    let logo = web::CustomLogo {
+        bytes: b"<svg/>".to_vec(),
+        content_type: "image/svg+xml",
+    };
+    let app =
+        web::router(minimal_web_state().with_realm_logos(HashMap::from([(id.clone(), logo)])));
+    for (realm, status) in [
+        (id, StatusCode::OK),
+        (Uuid::new_v4().to_string(), StatusCode::NOT_FOUND),
+    ] {
+        let req = Request::builder()
+            .uri(format!("/ui/static/realm-logo/{realm}"))
+            .body(Body::empty())
+            .expect("build request");
+        let resp = app.clone().oneshot(req).await.expect("oneshot");
+        assert_eq!(resp.status(), status);
+    }
 }

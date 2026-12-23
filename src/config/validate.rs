@@ -1116,6 +1116,14 @@ fn validate_realm_web_configs_all(
                 });
             }
         }
+        if let Some(path) = &web.logo_file {
+            if let Err(e) = super::logo::load_logo_file(path) {
+                issues.push(ValidationIssue {
+                    field: format!("realms.{name}.web.logo_file"),
+                    reason: format!("{path}: {e}"),
+                });
+            }
+        }
     }
 }
 

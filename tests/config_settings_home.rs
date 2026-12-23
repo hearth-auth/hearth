@@ -11,6 +11,8 @@ const NAMED_ENTRY_MAPS: &[&str] = &[
     "realms.*.applications",
     "realms.*.oauth_clients",
     "realms.*.organizations",
+    "realms.*.email.templates",
+    "realms.*.email.templates.*.locales",
     "realms.*.federation.providers",
     "realms.*.federation.providers.*.attribute_map",
     "realms.*.federation.providers.*.claim_mappings",
@@ -43,7 +45,20 @@ password_memory_cost: 65536
 password_time_cost: 3
 email:
   branding: { accent_color: "#2563EB", support_email: help@example.com, custom_footer_text: Bye }
-web: { theme: cloud, custom_css: /etc/hearth/a.css, product_name: Portal }
+  templates:
+    verification:
+      default:
+        subject: Confirm
+        html_body: "<a href='{{verification_url}}'>x</a>"
+        text_body: "{{verification_url}}"
+      locales: { fr: { subject: Confirmez } }
+web:
+  theme: cloud
+  custom_css: /etc/hearth/a.css
+  product_name: Portal
+  logo_file: /etc/hearth/a.svg
+  primary_color: "#2563EB"
+audit: { retention_days: 365 }
 security:
   cidr_policy: { allow: ["10.0.0.0/8"], deny: ["198.51.100.0/24"] }
 quotas:
@@ -56,6 +71,9 @@ quotas:
   max_disk_bytes: 7
 auth:
   mfa_required: false
+  mfa_required_roles: [reader]
+  default_required_actions: [VERIFY_EMAIL]
+  email_code: { ttl: "5m", max_attempts: 3 }
   mfa_methods: [totp]
   passkey_requires_mfa: true
   allowed_auth_methods: [password]
@@ -78,6 +96,7 @@ auth:
     not_email: true
     history_depth: 5
     max_age_days: 90
+    breach_check: false
   token:
     access_token_ttl: "30m"
     refresh_token_ttl: "14d"
@@ -342,6 +361,32 @@ fn a_realm_that_cannot_be_applied_fails_the_shared_check() {
         (
             "{ protected_resources: [{ resource_uri: not-a-uri, display_name: x }] }",
             "protected_resources[0].resource_uri",
+        ),
+        ("{ auth: { email_code: { ttl: 5 minutes } } }", "auth.email_code.ttl"),
+        ("{ auth: { email_code: { ttl: 0s } } }", "auth.email_code.ttl"),
+        ("{ auth: { email_code: { ttl: 2h } } }", "auth.email_code.ttl"),
+        ("{ auth: { email_code: { max_attempts: 0 } } }", "auth.email_code.max_attempts"),
+        ("{ auth: { email_code: { max_attempts: 11 } } }", "auth.email_code.max_attempts"),
+        ("{ auth: { mfa_required_roles: [''] } }", "auth.mfa_required_roles"),
+        ("{ web: { primary_color: blue } }", "web.primary_color"),
+        ("{ web: { primary_color: '#12345' } }", "web.primary_color"),
+        ("{ web: { logo_file: /nonexistent/logo.svg } }", "web.logo_file"),
+        ("{ web: { logo_file: /etc/passwd } }", "web.logo_file"),
+        (
+            "{ email: { templates: { newsletter: { default: { subject: Hi } } } } }",
+            "email.templates.newsletter",
+        ),
+        (
+            "{ email: { templates: { password_reset: { default: { subject: '{{token}}' } } } } }",
+            "{{token}}",
+        ),
+        (
+            "{ email: { templates: { password_reset: { default: { html_body: Hello } } } } }",
+            "{{reset_url}}",
+        ),
+        (
+            "{ email: { templates: { invitation: { locales: { fr: { text_body: Bonjour } } } } } }",
+            "{{accept_url}}",
         ),
     ] {
         let issues = first_issue_for(realm);

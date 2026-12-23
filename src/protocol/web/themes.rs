@@ -12,6 +12,19 @@ pub fn theme_css(name: &str) -> &'static str {
     }
 }
 
+#[must_use]
+pub fn primary_color_css(color: &str) -> String {
+    format!(
+        ":root {{ --ht-content-brand: {color}; --ht-brand-from: {color}; \
+         --ht-brand-via: {color}; --ht-brand-deep: {color}; }}"
+    )
+}
+
+#[must_use]
+pub fn realm_logo_css(realm_id: &str) -> String {
+    format!("img.brand-logo {{ content: url(\"/ui/static/realm-logo/{realm_id}\"); }}")
+}
+
 const EMBER: &str = r":root {
   --ht-surface-base:     #141418;
   --ht-surface-raised:   #0e0e12;

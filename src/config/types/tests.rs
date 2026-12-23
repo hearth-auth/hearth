@@ -185,6 +185,7 @@ fn to_realm_config_populates_web_theme_name_from_yaml() {
             theme: Some("ocean".to_string()),
             custom_css: None,
             product_name: None,
+            ..Default::default()
         }),
         ..RealmYamlConfig::default()
     };
@@ -202,6 +203,7 @@ fn to_realm_config_treats_blank_theme_as_unset() {
             theme: Some("   ".to_string()),
             custom_css: None,
             product_name: None,
+            ..Default::default()
         }),
         ..RealmYamlConfig::default()
     };
