@@ -65,11 +65,18 @@ fn collect(
     }
     if let Value::Mapping(map) = value {
         for (key, child) in map {
-            if let Some(key) = key.as_str() {
-                path.push(key.to_string());
-                collect(child, path, wanted, found);
-                path.pop();
-            }
+            let name = key.as_str().map_or_else(
+                || {
+                    serde_norway::to_string(key)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string()
+                },
+                str::to_string,
+            );
+            path.push(name);
+            collect(child, path, wanted, found);
+            path.pop();
         }
         if !map.is_empty() {
             return;
@@ -135,6 +142,19 @@ realms: { acme: { session_ttl: 1h, web: { product_name: One } } }
             ),
         ] {
             assert_eq!(changed(from, to), [key]);
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_a_number_counts_like_any_other() {
+        let file = |acme: &str, more: &str| format!("realms:\n  acme: {{{acme}}}\n{more}");
+        let base = digest_of(&file("", ""));
+        for edited in [
+            file("", "  123: {}\n"),
+            file("applications: { 1: { name: One } }", ""),
+            file("federation: { providers: { 7: { type: google } } }", ""),
+        ] {
+            assert_ne!(digest_of(&edited), base, "{edited}");
         }
     }
 
