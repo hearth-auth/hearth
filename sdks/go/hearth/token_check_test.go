@@ -254,3 +254,11 @@ func TestMiddlewareRefusesDPoPBoundToken(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyTokenRefusesTokenWithoutExp(t *testing.T) {
+	ti := newTestIssuer(t)
+	var invalid *TokenInvalidError
+	if _, err := ti.client().VerifyToken(context.Background(), ti.sign(t, map[string]any{"exp": nil})); !errors.As(err, &invalid) {
+		t.Fatalf("got %v, want *TokenInvalidError", err)
+	}
+}

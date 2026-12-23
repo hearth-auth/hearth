@@ -117,6 +117,8 @@ The JWT carries only identity claims (`sub`, `tid`, etc.). Resource servers call
 
 The resource server must authenticate as a **confidential client** — `client_secret_basic`, `client_secret_post`, or `private_key_jwt`. Hearth refuses a public client (one registered without a secret) with `401 invalid_client`, because a `client_id` on its own is public information. Every SDK below therefore takes a client secret for introspection.
 
+A DPoP-bound token (one with a `cnf` claim) is also `active: true`, and the answer does not say that it is bound. The SDK middleware refuses such a token; code that calls introspection itself must do so too, or check the proof.
+
 **Introspection call:**
 
 <Tabs groupId="lang">
