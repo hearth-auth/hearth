@@ -129,9 +129,8 @@ impl AgentRateMonitor {
     }
 
     pub fn forget(&self, realm_id: &RealmId, agent_id: &AgentId) {
-        if let Ok(mut windows) = self.windows.lock() {
-            windows.remove(&window_key(realm_id, agent_id));
-        }
+        let mut windows = self.windows.lock_unpoisoned();
+        windows.remove(&window_key(realm_id, agent_id));
     }
 
     pub fn prune_idle(&self, now: Instant) {
