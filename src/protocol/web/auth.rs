@@ -799,10 +799,7 @@ where
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, realm = %name, "TargetRealm: get_realm_by_name failed");
-                    Err(render_status(
-                        &super::handlers_common::ServerErrorTemplate::new(),
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                    ))
+                    Err(super::handlers_common::lookup_failed(&e))
                 }
             };
         }
@@ -858,10 +855,7 @@ async fn resolve_named_realm(
             }
             Err(e) => {
                 tracing::warn!(error = %e, "resolve_named_realm: system realm lookup failed");
-                Err(render_status(
-                    &super::handlers_common::ServerErrorTemplate::new(),
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                ))
+                Err(super::handlers_common::lookup_failed(&e))
             }
         };
     }
@@ -873,10 +867,7 @@ async fn resolve_named_realm(
         )),
         Err(e) => {
             tracing::warn!(error = %e, realm = %name, "TargetRealm: get_realm_by_name failed");
-            Err(render_status(
-                &super::handlers_common::ServerErrorTemplate::new(),
-                StatusCode::INTERNAL_SERVER_ERROR,
-            ))
+            Err(super::handlers_common::lookup_failed(&e))
         }
     }
 }
@@ -902,12 +893,11 @@ where
             ));
         }
 
-        let resolved = web_state
-            .rbac
-            .resolve_permissions(&session.user_id, &session.realm_id, None, None)
-            .ok();
-        let is_admin =
-            resolved.is_some_and(|r| r.permissions.iter().any(|p| p.as_str() == "hearth.admin"));
+        let is_admin = crate::protocol::admin_auth::holds_admin(
+            web_state.rbac.as_ref(),
+            &session.realm_id,
+            &session.user_id,
+        );
 
         if is_admin {
             Ok(RequireAdmin(session))

@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::sync::Arc;
 
 use crate::storage::error::StorageError;
@@ -21,11 +22,7 @@ impl EmbeddedStorageEngine {
     fn compact_ssts_unrecorded(&self, min_sst_count: usize) -> Result<usize, StorageError> {
         self.sst_readers.reclaim();
 
-        let Ok(_compaction_guard) = self.compaction_lock.lock() else {
-            return Err(StorageError::Io(std::io::Error::other(
-                "compaction mutex poisoned",
-            )));
-        };
+        let _compaction_guard = self.compaction_lock.lock_unpoisoned();
 
         let sst_readers = self.sst_readers.load_full();
         if sst_readers.is_empty() || sst_readers.len() < min_sst_count {
@@ -52,11 +49,7 @@ impl EmbeddedStorageEngine {
 
         let merge_min = self.compaction.merge_min.max(2);
 
-        let Ok(_compaction_guard) = self.compaction_lock.lock() else {
-            return Err(StorageError::Io(std::io::Error::other(
-                "compaction mutex poisoned",
-            )));
-        };
+        let _compaction_guard = self.compaction_lock.lock_unpoisoned();
 
         let sst_readers = self.sst_readers.load_full();
         let Some((start, end)) = select_partial_run(&sst_readers, merge_min) else {

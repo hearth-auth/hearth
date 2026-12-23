@@ -138,16 +138,11 @@ fn greeting_name_for(session: &super::auth::UiSession) -> String {
 }
 
 pub(crate) fn is_admin(state: &WebState, session: &super::auth::UiSession) -> bool {
-    match state
-        .rbac
-        .resolve_permissions(&session.user_id, &session.realm_id, None, None)
-    {
-        Ok(resolved) => resolved
-            .permissions
-            .iter()
-            .any(|p| p.as_str() == "hearth.admin"),
-        Err(_) => false,
-    }
+    crate::protocol::admin_auth::holds_admin(
+        state.rbac.as_ref(),
+        &session.realm_id,
+        &session.user_id,
+    )
 }
 
 #[derive(Debug, Deserialize)]

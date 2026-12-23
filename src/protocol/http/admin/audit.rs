@@ -109,6 +109,9 @@ pub(super) async fn admin_list_user_consents(
     if let Err(resp) = require_user_in_realm(&state, &auth.realm_id, &user_id) {
         return resp;
     }
+    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &user_id).await {
+        return e.into_response();
+    }
     match state
         .identity
         .list_consents_by_user(&auth.realm_id, &user_id)

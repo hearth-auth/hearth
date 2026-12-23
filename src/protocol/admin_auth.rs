@@ -1,4 +1,5 @@
-use std::sync::{Mutex, PoisonError};
+use crate::core::LockUnpoisoned;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::response::IntoResponse as _;
@@ -30,28 +31,25 @@ fn count_request(
     now_micros: i64,
     window_micros: i64,
 ) -> (u32, i64) {
-    trackers
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .upsert(
-            key,
-            now_micros,
-            || RateTracker {
-                count: 0,
-                window_start_micros: now_micros,
-            },
-            |tracker| {
-                if now_micros - tracker.window_start_micros > window_micros {
-                    tracker.count = 0;
-                    tracker.window_start_micros = now_micros;
-                }
-                tracker.count = tracker.count.saturating_add(1);
-                (
-                    (tracker.count, tracker.window_start_micros),
-                    tracker.window_start_micros.saturating_add(window_micros),
-                )
-            },
-        )
+    trackers.lock_unpoisoned().upsert(
+        key,
+        now_micros,
+        || RateTracker {
+            count: 0,
+            window_start_micros: now_micros,
+        },
+        |tracker| {
+            if now_micros - tracker.window_start_micros > window_micros {
+                tracker.count = 0;
+                tracker.window_start_micros = now_micros;
+            }
+            tracker.count = tracker.count.saturating_add(1);
+            (
+                (tracker.count, tracker.window_start_micros),
+                tracker.window_start_micros.saturating_add(window_micros),
+            )
+        },
+    )
 }
 
 #[derive(Debug)]
@@ -213,7 +211,7 @@ impl TokenRateLimiter {
 
     pub fn give_back(&self, realm_id: &RealmId, bucket: &str) {
         let key = format!("{}:{}", realm_id.as_uuid(), bucket);
-        let mut trackers = self.trackers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut trackers = self.trackers.lock_unpoisoned();
         if let Some(tracker) = trackers.get_mut(&key) {
             tracker.count = tracker.count.saturating_sub(1);
         }
@@ -887,7 +885,41 @@ fn inheriting(
     }
 }
 
-fn admin_holders(
+pub(crate) const OWN_ADMIN: &str = "This would take away your own access as an administrator of \
+     this server. Another administrator with hearth.admin has to do this.";
+
+pub(crate) fn takes_own_admin(
+    rbac: &dyn crate::rbac::RbacEngine,
+    realm_id: &RealmId,
+    actor: &UserId,
+    removal: &crate::rbac::AccessRemoval,
+) -> bool {
+    crate::identity::keys::is_system_realm(realm_id)
+        && !rbac
+            .resolve_without(actor, realm_id, removal)
+            .is_ok_and(|held| gives_admin(&held))
+}
+
+pub(crate) fn holds_admin(
+    rbac: &dyn crate::rbac::RbacEngine,
+    realm_id: &RealmId,
+    user: &UserId,
+) -> bool {
+    rbac.resolve_uncapped(user, realm_id, None)
+        .is_ok_and(|held| gives_admin(&held))
+}
+
+fn gives_admin(held: &crate::rbac::ResolvedPermissions) -> bool {
+    held.permissions
+        .iter()
+        .any(|p| p.as_str() == SUPERUSER_PERMISSION)
+}
+
+pub(crate) fn is_own_operator_account(realm_id: &RealmId, actor: &UserId, target: &UserId) -> bool {
+    crate::identity::keys::is_system_realm(realm_id) && actor == target
+}
+
+pub(crate) fn admin_holders(
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
 ) -> Result<std::collections::HashSet<UserId>, UserCeilingError> {

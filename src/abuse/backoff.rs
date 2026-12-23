@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -98,10 +99,7 @@ impl AdaptiveBackoffStore {
         }
 
         let now = Instant::now();
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entries = self.entries.lock_unpoisoned();
 
         let Some(entry) = entries.map.get_mut(key) else {
             return BackoffOutcome::Allow;
@@ -136,10 +134,7 @@ impl AdaptiveBackoffStore {
             return BackoffOutcome::Allow;
         }
 
-        let mut guard = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.entries.lock_unpoisoned();
         let entries = &mut *guard;
         if entries.map.len() >= entries.prune_at {
             let cooldown = self.config.offense_cooldown;
@@ -178,10 +173,7 @@ impl AdaptiveBackoffStore {
             return Duration::ZERO;
         }
 
-        let entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entries = self.entries.lock_unpoisoned();
 
         let next_offense = entries
             .map
@@ -194,11 +186,7 @@ impl AdaptiveBackoffStore {
     }
 
     pub fn clear(&self, key: &str) {
-        self.entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .map
-            .remove(key);
+        self.entries.lock_unpoisoned().map.remove(key);
     }
 }
 

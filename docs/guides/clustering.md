@@ -70,11 +70,24 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   * On a seeded or restored store the window ends at once. The nodes serve HTTP
     with no leader (seen 2026-10-06 in the Jepsen harness, `jepsen/`). Every
     write fails until a leader exists, so `/readyz` answers `503` until then.
+* **A node with data forms a cluster only with peers that hold the same.** A
+  cluster copies only what is written after it formed. So when the lowest-ID
+  node starts with data (a seeded or restored store, or the store of a former
+  single node), it first asks every peer what it holds, and initialises when all
+  of them hold the same realms and the same system realm. Until then it logs the
+  first peer that differs or does not answer, about every 30 seconds, and keeps
+  asking; `POST /admin/cluster/bootstrap` answers `409` with the same reason.
+  Stop the nodes, copy the data directory without `raft.db` to every node and
+  start them again. All peers must be up for this first start. Two limits: users
+  and sessions of the other realms are not compared, so take every copy from the
+  same stopped store; and a lowest-ID node with an **empty** store asks nobody,
+  so never put data on another node only.
 * **`/readyz` in cluster mode** answers `503` with `"cluster": "no_leader"`
   while the node knows no leader, and with `"cluster": "no_quorum"` while it
   leads but no quorum has acknowledged it for over 3 s. A node restarted on
   its own last vote resumes as a leader with no quorum, so it reports
-  `no_quorum` until a quorum is back. It answers `503` with
+  `no_quorum` until a quorum is back. `"cluster": "raft_stopped"` means that the
+  node's Raft core has stopped: restart the node. It answers `503` with
   `"cluster": "not_in_contact"` when the node is out of contact (see
   [Reads on a node out of contact](#reads-on-a-node-out-of-contact)): a follower
   whose leader died reports it within `cluster.read_lag_threshold_ms`, before its
@@ -87,8 +100,15 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   `"removed"`, also after a restart: it no longer votes or campaigns, and logs at
   `ERROR` that it must be decommissioned. Do not reuse its data directory under
   any node ID. A removed learner learns it within about 10 s: after two
-  election timeouts (6 s) with no `AppendEntries` from its leader, it asks that
-  leader, which answers `REMOVED`.
+  election timeouts (6 s) with no `AppendEntries` from its leader, it asks the
+  voters, which answer `REMOVED`. A node counts itself as removed only when a
+  majority of the other voters it knows say so. Until then it logs at `WARN`
+  which nodes said it.
+* **A node whose Raft core stops ends its process.** The core stops for good
+  when it cannot write or read its log or its store, for example on a full
+  disk. The node then finishes the requests under way, logs the reason and
+  exits with an error, so that its supervisor starts it again. Let the
+  supervisor wait between two starts, and alert on repeated ones.
 * A `cluster:` section with an empty `peers` list does **not** self-initialise,
   so it never gets a leader. When start-up has anything to write, the process
   exits before it serves HTTP (seen 2026-10-06 while writing
@@ -353,7 +373,7 @@ Before enabling cluster mode in a test environment:
    - A CA certificate shared by all nodes
    - A leaf certificate and private key for each node, signed by that CA
 
-3. **Port reachability.** Each node's `peer_address` port (default `8421`) must be reachable from all other nodes.
+3. **Port reachability.** Each node's `peer_address` port (default `8421`) must be reachable from all other nodes. On the node with the lowest ID, `peer_address` must be the IP address that the others dial: that node stores it in the membership when it forms the cluster, so `hearth config validate` and `hearth serve` refuse a wildcard such as `0.0.0.0` there.
 
 4. **Separate `data_dir` per node.** The exclusive directory lock means no two nodes may share a `data_dir`.
 
@@ -638,7 +658,7 @@ curl -s -X POST http://10.0.0.1:8420/admin/cluster/bootstrap \
 ```
 
 **Error responses:**
-- `409 Conflict` — this node is initialised already (safe to ignore on retry), or it is not the lowest node ID in `cluster.peers` (the body names the node that is)
+- `409 Conflict` — this node is initialised already (safe to ignore on retry), or it is not the lowest node ID in `cluster.peers` (the body names the node that is), or this node holds data and a peer is not confirmed to hold the same (the body names the peer)
 - `503 Service Unavailable` — server is running in single-node mode (no `cluster:` config)
 
 ---
@@ -897,19 +917,11 @@ systemctl stop hearth
 > **It is not instantaneous, and it is not free.** The endpoint works by
 > letting the followers' leader leases expire, so the cluster has **no leader**
 > for `leader_lease + election_timeout` — 4.5 to 6 seconds under Hearth's Raft
-> configuration — and every write during that window fails with
-> `NoLeader`/`NotLeader`. Do not call it during a write burst. The call returns
-> once a different node has won and this node has accepted that it no longer
-> leads, or fails after 20 s.
-
-> **Before task 26.57 this endpoint did not work at all.** On a healthy
-> three-node cluster it always answered `leadership transfer timed out after
-> 5 s` and leadership never moved: it asked openraft to run an election via
-> `trigger().elect()`, which is documented as a no-op on a node that is already
-> leader; it never stopped heartbeating, so no follower's lease ever expired;
-> and it waited 5 s, below openraft's own 4.5–6 s floor. If you are running a
-> build from before that fix, shut the leader down without this call and accept
-> the election timeout — the endpoint cannot help you.
+> configuration. Writes during that window wait for the new leader, up to
+> `cluster.write_timeout_ms` plus 2 s. The call returns once a different node
+> has won and this node has accepted that it no longer leads, or fails after
+> 20 s. A second call meanwhile is refused with `409`. When the call fails or
+> its client goes away, the node sends heartbeats again.
 
 ---
 

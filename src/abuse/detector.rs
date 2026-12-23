@@ -1,8 +1,9 @@
+use crate::core::LockUnpoisoned;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::core::{rate_limit_key, ExpiringMap, LimiterClock};
@@ -26,7 +27,7 @@ fn record_in<K: Eq + Hash, R>(
     (window, threshold): (Duration, usize),
     judge: impl FnOnce(&DistinctWindow) -> R,
 ) -> R {
-    map.lock().unwrap_or_else(PoisonError::into_inner).upsert(
+    map.lock_unpoisoned().upsert(
         key,
         now,
         || DistinctWindow::new(window, threshold),

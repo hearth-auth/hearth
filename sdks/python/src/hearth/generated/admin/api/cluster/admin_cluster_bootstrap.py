@@ -49,7 +49,8 @@ def sync_detailed(
     """Bootstrap the Raft cluster
 
      Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other
-    node, an initialised node and a node with cluster.join_existing answer 409.
+    node, an initialised node and a node with cluster.join_existing answer 409. So does a node that
+    holds data while a peer is not confirmed to hold the same data.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -75,7 +76,8 @@ async def asyncio_detailed(
     """Bootstrap the Raft cluster
 
      Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other
-    node, an initialised node and a node with cluster.join_existing answer 409.
+    node, an initialised node and a node with cluster.join_existing answer 409. So does a node that
+    holds data while a peer is not confirmed to hold the same data.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

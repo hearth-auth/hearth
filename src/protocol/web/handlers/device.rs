@@ -104,8 +104,10 @@ pub async fn device_approve_form_scoped(
     axum::extract::Path(realm_name): axum::extract::Path<String>,
     params: Query<DeviceApproveParams>,
 ) -> Response {
-    let Ok(Some(realm)) = state.identity.get_realm_by_name(&realm_name).await else {
-        return super::handlers_common::not_found("Realm not found");
+    let realm = match state.identity.get_realm_by_name(&realm_name).await {
+        Ok(Some(realm)) => realm,
+        Ok(None) => return super::handlers_common::not_found("Realm not found"),
+        Err(e) => return super::handlers_common::lookup_failed(&e),
     };
     match session {
         Ok(session) if &session.realm_id == realm.id() => {

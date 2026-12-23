@@ -93,7 +93,7 @@ pub(super) async fn render_permissions_tab(
     let role_inherited_groups = build_role_inherited_groups(&role_assignments);
     let effective_permissions: Vec<String> = state
         .rbac
-        .resolve_permissions(user_id, realm_id, None, None)
+        .resolve_uncapped(user_id, realm_id, None)
         .map(|r| {
             r.permissions
                 .into_iter()
@@ -248,6 +248,7 @@ pub async fn admin_user_unassign_role(
                 .into_response()
             }
         }
+        Err(super::RoleNotRemoved::OwnRights) => own_admin_refusal(&headers),
         Err(super::RoleNotRemoved::NotHeld) => {
             super::handlers_common::not_found("Assignment not found")
         }
@@ -405,6 +406,11 @@ pub async fn admin_user_revoke_permission(
             };
         }
     };
+    let removal =
+        crate::rbac::AccessRemoval::Permission(uid.clone(), permission.clone(), scope.clone());
+    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
+        return refusal;
+    }
     match state
         .rbac
         .revoke_user_permission(target.id(), &uid, &permission, &scope)

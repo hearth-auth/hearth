@@ -16,6 +16,7 @@ pub(super) struct HookedStorage {
     pub(super) fail_batch: AtomicBool,
     pub(super) fail_plain_batch: AtomicBool,
     lose_answer: AtomicBool,
+    fail_deletes: AtomicBool,
 }
 
 impl HookedStorage {
@@ -52,6 +53,11 @@ impl StorageEngine for HookedStorage {
     }
 
     fn delete(&self, realm_id: &RealmId, key: &[u8]) -> Result<(), StorageError> {
+        if self.fail_deletes.load(Ordering::SeqCst) {
+            return Err(StorageError::Io(std::io::Error::other(
+                "test: the delete failed",
+            )));
+        }
         self.inner.delete(realm_id, key)
     }
 
@@ -154,6 +160,7 @@ impl Fixture {
             fail_batch: AtomicBool::new(false),
             fail_plain_batch: AtomicBool::new(false),
             lose_answer: AtomicBool::new(false),
+            fail_deletes: AtomicBool::new(false),
         });
         let shared = Arc::clone(&storage) as Arc<dyn StorageEngine>;
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
@@ -194,6 +201,10 @@ impl Fixture {
         self.storage.on_reading(key, move || act(&engine, &realm));
     }
 
+    pub(super) fn fail_single_deletes(&self) {
+        self.storage.fail_deletes.store(true, Ordering::SeqCst);
+    }
+
     pub(super) fn assert_hook_ran(&self) {
         assert!(
             self.storage
@@ -220,7 +231,7 @@ impl Fixture {
             .map(|user| user.id().clone())
     }
 
-    fn stored(&self, user: &UserId) -> Option<User> {
+    pub(super) fn stored(&self, user: &UserId) -> Option<User> {
         self.engine.get_user(&self.realm, user).expect("get user")
     }
 }
@@ -364,18 +375,20 @@ fn disabling_a_user_during_an_email_verification_is_kept() {
         disable(engine, realm, &target);
     });
 
-    f.engine
-        .verify_email_token_from(
-            &f.realm,
-            &token,
-            crate::identity::VerificationOrigin::Elsewhere,
-        )
-        .expect("verify");
+    let opened = f.engine.verify_email_token_from(
+        &f.realm,
+        &token,
+        crate::identity::VerificationOrigin::Elsewhere,
+    );
+    assert!(matches!(
+        opened,
+        Err(IdentityError::VerificationTokenInvalid)
+    ));
 
     f.assert_hook_ran();
     let stored = f.stored(&user).expect("stored");
     assert_eq!(stored.status(), UserStatus::Disabled);
-    assert!(stored.email_verified());
+    assert!(!stored.email_verified());
 }
 
 #[test]

@@ -70,7 +70,7 @@ where
     let mut caught = false;
     loop {
         let probe = engine.grant_family_lock(realm_id, fid);
-        if probe.try_lock().is_err() {
+        if probe.try_hold().is_none() {
             caught = true;
             break;
         }

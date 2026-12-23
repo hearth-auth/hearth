@@ -1,4 +1,5 @@
 pub mod auth;
+mod body;
 pub mod discovery;
 pub mod error;
 pub mod etag;

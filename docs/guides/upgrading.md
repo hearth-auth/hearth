@@ -843,8 +843,7 @@ minimal service interruption as follows:
    is refused with `422` and leadership does not move. The response's `new_leader_id` reports which
    voter won the election; `exact_target` is deprecated and always `false`.
 
-   **Expect a brief write outage:** writes fail with `NoLeader` for up to one election timeout
-   (~1.5–3 s) during the step-down window. Once another node reports `"role": "leader"`, upgrade the
+   **Expect slow writes for a moment:** writes wait 4.5 to 6 s for the new leader. Once another node reports `"role": "leader"`, upgrade the
    old leader as a follower using step 3.
 
 5. **Verify** every node is on the new version, exactly one node reports `"role": "leader"`, and all
