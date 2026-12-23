@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
 use std::ops::ControlFlow;
 
 use crate::core::{RealmId, UserId};
 
+use crate::rbac::chain::chain_levels;
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
 use crate::rbac::resolve::{self, Resolver, ScopeLookup};
@@ -22,23 +22,6 @@ type RoleLinks<'a> = HashMap<&'a RoleId, HashSet<&'a RoleId>>;
 
 fn linked<'a, C: FromIterator<&'a RoleId>>(links: &RoleLinks<'a>, id: &RoleId) -> C {
     links.get(id).into_iter().flatten().copied().collect()
-}
-
-fn chain_levels<T: Eq + Hash>(
-    first: HashSet<T>,
-    limit: usize,
-    next: impl Fn(&T) -> Result<Vec<T>, RbacError>,
-) -> Result<Vec<HashSet<T>>, RbacError> {
-    let mut levels = Vec::new();
-    let mut level = first;
-    while !level.is_empty() && levels.len() <= limit {
-        let mut after = HashSet::new();
-        for id in &level {
-            after.extend(next(id)?);
-        }
-        levels.push(std::mem::replace(&mut level, after));
-    }
-    Ok(levels)
 }
 
 fn refuse_deeper(depth: usize, limit: usize, kind: TraversalKind) -> Result<(), RbacError> {
@@ -151,7 +134,7 @@ impl EmbeddedRbacEngine {
         realm_id: &RealmId,
         parents: &[RoleId],
     ) -> Result<(), RbacError> {
-        let above = chain_levels(
+        let above = chain_levels::<_, RbacError>(
             parents.iter().cloned().collect(),
             resolve::MAX_ROLE_DEPTH,
             |id| {
@@ -185,7 +168,7 @@ impl EmbeddedRbacEngine {
                 children_of.entry(parent).or_default().insert(&child.id);
             }
         }
-        let above = chain_levels(parents.iter().collect(), all.len(), |id| {
+        let above = chain_levels::<_, RbacError>(parents.iter().collect(), all.len(), |id| {
             Ok(linked(&parents_of, id))
         })?;
         if above.iter().any(|level| level.contains(&role.id)) {
@@ -194,15 +177,17 @@ impl EmbeddedRbacEngine {
                 entity: role.id.to_string(),
             });
         }
-        let before = chain_levels(role.parent_roles.iter().collect(), all.len(), |id| {
-            Ok(linked(&parents_of, id))
-        })?;
+        let before =
+            chain_levels::<_, RbacError>(role.parent_roles.iter().collect(), all.len(), |id| {
+                Ok(linked(&parents_of, id))
+            })?;
         if above.len() <= before.len() {
             return Ok(());
         }
-        let below = chain_levels(linked(&children_of, &role.id), all.len(), |id| {
-            Ok(linked(&children_of, id))
-        })?;
+        let below =
+            chain_levels::<_, RbacError>(linked(&children_of, &role.id), all.len(), |id| {
+                Ok(linked(&children_of, id))
+            })?;
         refuse_deeper(
             above.len() + below.len(),
             resolve::MAX_ROLE_DEPTH,
@@ -247,7 +232,7 @@ impl EmbeddedRbacEngine {
         nested: &GroupId,
     ) -> Result<(), RbacError> {
         let limit = resolve::MAX_GROUP_DEPTH;
-        let below = chain_levels(HashSet::from([nested.clone()]), limit, |id| {
+        let below = chain_levels::<_, RbacError>(HashSet::from([nested.clone()]), limit, |id| {
             let prefix = keys::gm_forward_scan_prefix(id);
             let end = keys::prefix_end(&prefix);
             let mut groups = Vec::new();
@@ -264,7 +249,7 @@ impl EmbeddedRbacEngine {
                 entity: target.to_string(),
             });
         }
-        let above = chain_levels(HashSet::from([target.clone()]), limit, |id| {
+        let above = chain_levels::<_, RbacError>(HashSet::from([target.clone()]), limit, |id| {
             self.parent_groups_of(realm_id, &GroupMember::Group(id.clone()))
         })?;
         refuse_deeper(
