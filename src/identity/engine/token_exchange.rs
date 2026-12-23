@@ -140,7 +140,7 @@ impl EmbeddedIdentityEngine {
 
         self.require_serving_reads()?;
         let subject_claims = self
-            .validate_token(realm_id, &request.subject_token)
+            .validate_resource_token(realm_id, &request.subject_token)
             .map_err(|_| IdentityError::TokenExchangeRejected {
                 reason: "invalid or expired subject_token".into(),
                 oauth_error: "invalid_grant",
@@ -297,10 +297,7 @@ impl EmbeddedIdentityEngine {
             .map(|t| self.resolve_exchange_target(realm_id, &subject_claims.aud, t))
             .transpose()?;
         Ok(if let Some(resource_uri) = resource_target {
-            crate::identity::tokens::Audience::Multi(vec![
-                subject_claims.aud.base().to_string(),
-                resource_uri,
-            ])
+            crate::identity::tokens::Audience::Single(resource_uri)
         } else if let Some(audience) = audience_target {
             crate::identity::tokens::Audience::Single(audience)
         } else {

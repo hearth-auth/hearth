@@ -990,15 +990,22 @@ fn delegation_chain_lists_sub_then_actors_earliest_first() {
 }
 
 #[test]
-fn audience_resource_is_the_entry_after_the_base_audience() {
-    assert_eq!(Audience::single("hearth").resource(), None);
-    assert_eq!(Audience::Multi(vec!["hearth".to_string()]).resource(), None);
+fn audience_resource_is_the_entry_that_is_not_hearths_own() {
+    assert_eq!(Audience::single("hearth").resource("hearth"), None);
+    assert_eq!(
+        Audience::Multi(vec!["hearth".to_string()]).resource("hearth"),
+        None
+    );
     assert_eq!(
         Audience::Multi(vec![
             "hearth".to_string(),
             "https://api.example/".to_string()
         ])
-        .resource(),
+        .resource("hearth"),
+        Some("https://api.example/")
+    );
+    assert_eq!(
+        Audience::single("https://api.example/").resource("hearth"),
         Some("https://api.example/")
     );
 }

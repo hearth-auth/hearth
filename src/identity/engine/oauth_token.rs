@@ -469,7 +469,7 @@ impl EmbeddedIdentityEngine {
         let access_claims = TokenClaims {
             sub: stored_code.user_id.to_string(),
             iss: self.realm_issuer_url(realm_id),
-            aud: aud.clone(),
+            aud: Audience::for_access(&self.config.token.audience, resource_uri),
             exp: iat + access_ttl_secs,
             iat,
             nbf: None,
@@ -779,10 +779,7 @@ impl EmbeddedIdentityEngine {
         let access_claims = self.client_access_claims(
             realm_id,
             &request.client_id,
-            cc_resource.as_ref().map_or_else(
-                || Audience::single(self.config.token.audience.clone()),
-                |r| Audience::with_resource(self.config.token.audience.clone(), r),
-            ),
+            Audience::for_access(&self.config.token.audience, cc_resource.as_ref()),
             iat,
             scope.clone(),
             Vec::new(),

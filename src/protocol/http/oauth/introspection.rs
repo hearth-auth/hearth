@@ -9,7 +9,7 @@ use crate::protocol::client_info::PeerAddr;
 
 use super::super::{
     extract_realm_id, identity_error_to_response, resolve_realm_by_name,
-    validate_user_token_with_dpop, AppState,
+    validate_resource_token_with_dpop, AppState,
 };
 
 use super::client_auth::{
@@ -130,8 +130,15 @@ pub(super) async fn oauth_decide_permission(
         Ok(issuer) => format!("{issuer}{}", uri.path()),
         Err(response) => return response,
     };
-    match validate_user_token_with_dpop(&headers, &state, &realm_id, &token, method.as_str(), &htu)
-        .await
+    match validate_resource_token_with_dpop(
+        &headers,
+        &state,
+        &realm_id,
+        &token,
+        method.as_str(),
+        &htu,
+    )
+    .await
     {
         Ok(_) => {}
         Err(unavailable) if unavailable.0 == StatusCode::SERVICE_UNAVAILABLE => {

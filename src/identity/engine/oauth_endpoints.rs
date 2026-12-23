@@ -257,7 +257,7 @@ impl EmbeddedIdentityEngine {
             None => false,
         };
 
-        if !claims.aud.contains(&self.config.token.audience) && !caller_is_resource_server {
+        if !caller_is_resource_server && !self.is_for_hearth_or_a_resource(realm_id, &claims.aud)? {
             return Ok(false);
         }
 
@@ -332,11 +332,7 @@ impl EmbeddedIdentityEngine {
         caller: &ClientId,
         claims: &TokenClaims,
     ) -> Result<bool, IdentityError> {
-        let named: &[String] = match &claims.aud {
-            Audience::Single(a) => std::slice::from_ref(a),
-            Audience::Multi(list) => list,
-        };
-        for aud in named {
+        for aud in claims.aud.members() {
             if *aud == self.config.token.audience {
                 continue;
             }
@@ -425,7 +421,7 @@ impl EmbeddedIdentityEngine {
         use crate::identity::oidc::DecidePermissionResponse;
         const DENY: DecidePermissionResponse = DecidePermissionResponse { allowed: false };
 
-        let Ok(claims) = self.validate_token(realm_id, &request.token) else {
+        let Ok(claims) = self.validate_resource_token(realm_id, &request.token) else {
             return DENY;
         };
 
@@ -772,7 +768,7 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
         let token_scopes = super::scope_grant::scope_list(claims.scope.as_deref());
         let token_resource = claims
             .aud
-            .resource()
+            .resource(&self.config.token.audience)
             .and_then(|r| Uri::try_from(r.to_string()).ok());
         let mut resolved = match self.grant_scopes(
             realm_id,

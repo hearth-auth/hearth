@@ -193,6 +193,10 @@ identity_facade! {
         ) -> Result<std::sync::Arc<TokenClaims>, IdentityError>;
     }
     blocking {
+        fn validate_resource_token(
+            realm_id: &RealmId,
+            token: &str,
+        ) -> Result<std::sync::Arc<TokenClaims>, IdentityError>;
         fn create_realm(request: &CreateRealmRequest) -> Result<Realm, IdentityError>;
         fn get_realm(realm_id: &RealmId) -> Result<Option<Realm>, IdentityError>;
         fn get_realm_by_name(name: &str) -> Result<Option<Realm>, IdentityError>;
