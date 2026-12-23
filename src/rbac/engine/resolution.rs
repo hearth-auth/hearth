@@ -6,9 +6,11 @@ use crate::rbac::error::RbacError;
 use crate::rbac::prelude::*;
 use crate::rbac::resolve::{self, Resolver};
 use crate::rbac::types::{
-    GroupId, GroupMember, Permission, ResolvedPermissions, RoleId, ScopeRequest,
+    AccessRemoval, GroupId, GroupMember, Permission, PermissionSource, ResolvedPermissions, RoleId,
+    ScopeRequest,
 };
 
+use super::without::Without;
 use super::EmbeddedRbacEngine;
 
 impl ResolutionEngine for EmbeddedRbacEngine {
@@ -29,6 +31,28 @@ impl ResolutionEngine for EmbeddedRbacEngine {
         org_id: Option<&OrganizationId>,
     ) -> Result<ResolvedPermissions, RbacError> {
         self.resolve_full_cached(user_id, realm_id, org_id)
+    }
+
+    fn resolve_without(
+        &self,
+        user_id: &UserId,
+        realm_id: &RealmId,
+        removal: &AccessRemoval,
+    ) -> Result<ResolvedPermissions, RbacError> {
+        let after = Without {
+            engine: self,
+            removal,
+        };
+        resolve::resolve_full(&after, user_id, realm_id, None)
+    }
+
+    fn permission_sources(
+        &self,
+        user_id: &UserId,
+        realm_id: &RealmId,
+        permission: &Permission,
+    ) -> Result<Vec<PermissionSource>, RbacError> {
+        resolve::permission_sources(self, realm_id, user_id, permission)
     }
 
     fn resolve_with_scopes(

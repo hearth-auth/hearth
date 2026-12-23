@@ -1,8 +1,9 @@
+use crate::core::LockUnpoisoned;
 use std::collections::{BTreeSet, HashMap};
 use std::io::{BufReader, Read};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Instant;
 
 use openraft::storage::RaftSnapshotBuilder;
@@ -48,9 +49,7 @@ struct NewestMarkers(std::sync::Mutex<HashMap<RealmId, u64>>);
 
 impl NewestMarkers {
     fn locked(&self) -> std::sync::MutexGuard<'_, HashMap<RealmId, u64>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0.lock_unpoisoned()
     }
 
     fn take_older(
@@ -70,17 +69,13 @@ impl NewestMarkers {
 type SnapshotSlot = Arc<std::sync::Mutex<Option<Arc<StoredSnapshot>>>>;
 
 fn snapshot_slot_get(slot: &SnapshotSlot) -> Option<Arc<StoredSnapshot>> {
-    slot.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    slot.lock_unpoisoned().clone()
 }
 
 fn snapshot_slot_offer(slot: &SnapshotSlot, snap: Arc<StoredSnapshot>) {
     let loser;
     {
-        let mut guard = slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = slot.lock_unpoisoned();
         let newer = guard
             .as_ref()
             .is_none_or(|cur| cur.meta.last_log_id <= snap.meta.last_log_id);
@@ -243,6 +238,7 @@ pub struct HearthStateMachine {
     observer: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
     read_gate: Option<Arc<ReadGate>>,
     retired: Arc<RetiredNodes>,
+    alive: Arc<()>,
     newest_markers: Arc<NewestMarkers>,
 }
 
@@ -270,6 +266,7 @@ impl HearthStateMachine {
             observer,
             read_gate: None,
             retired: Arc::new(RetiredNodes::new(retired)),
+            alive: Arc::new(()),
             newest_markers: Arc::default(),
         })
     }
@@ -291,6 +288,10 @@ impl HearthStateMachine {
     #[must_use]
     pub fn retired_nodes(&self) -> Arc<RetiredNodes> {
         Arc::clone(&self.retired)
+    }
+
+    pub(crate) fn alive(&self) -> Weak<()> {
+        Arc::downgrade(&self.alive)
     }
 
     #[must_use]

@@ -28,6 +28,7 @@ use super::lag_monitor::{
 mod adapter;
 mod bootstrap;
 mod contact;
+mod forming;
 mod lag_and_clock;
 mod readiness;
 mod write_limit;

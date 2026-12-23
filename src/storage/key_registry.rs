@@ -1,3 +1,4 @@
+use crate::core::LockOrRefuse;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -5,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
-use crate::core::RealmId;
+use crate::core::{LockUnpoisoned, RealmId};
 use crate::storage::encryption::{
     decrypt_kek, encrypt_kek, generate_host_key, generate_kek, HostKey, KekId, KeyEncryptionKey,
     KEK_ID_SIZE,
@@ -107,6 +108,20 @@ impl KeyRegistry {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn panic_under_its_file_lock(&self) {
+        crate::core::panic_under(&self.key_file);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn panic_under_its_keys(&self) {
+        crate::core::panic_under(&self.keks);
+    }
+
+    pub(crate) fn is_half_written(&self) -> bool {
+        self.key_file.is_poisoned()
+    }
+
     pub(crate) fn kek_id_for_realm(realm_id: &RealmId) -> KekId {
         let mut id = [0u8; KEK_ID_SIZE];
         let uuid_bytes = realm_id.as_uuid().as_bytes();
@@ -115,7 +130,7 @@ impl KeyRegistry {
     }
 
     pub(crate) fn get_kek_for_realm(&self, realm_id: &RealmId) -> Option<KeyEncryptionKey> {
-        let keks = self.keks.lock().ok()?;
+        let keks = self.keks.lock_unpoisoned();
         keks.get(realm_id)
             .map(super::encryption::KeyEncryptionKey::clone_key)
     }
@@ -125,9 +140,7 @@ impl KeyRegistry {
         realm_id: &RealmId,
     ) -> Result<KeyEncryptionKey, StorageError> {
         {
-            let keks = self.keks.lock().map_err(|_| StorageError::Crypto {
-                reason: "KEK map mutex poisoned".to_string(),
-            })?;
+            let keks = self.keks.lock_unpoisoned();
             if let Some(kek) = keks.get(realm_id) {
                 return Ok(kek.clone_key());
             }
@@ -140,9 +153,7 @@ impl KeyRegistry {
         self.append_kek_entry(realm_id, &encrypted)?;
 
         {
-            let mut keks = self.keks.lock().map_err(|_| StorageError::Crypto {
-                reason: "KEK map mutex poisoned".to_string(),
-            })?;
+            let mut keks = self.keks.lock_unpoisoned();
             keks.insert(realm_id.clone(), new_kek.clone_key());
         }
 
@@ -155,9 +166,7 @@ impl KeyRegistry {
         realm_id: &RealmId,
     ) -> Result<(KeyEncryptionKey, KeyEncryptionKey), StorageError> {
         let old_kek = {
-            let keks = self.keks.lock().map_err(|_| StorageError::Crypto {
-                reason: "KEK map mutex poisoned".to_string(),
-            })?;
+            let keks = self.keks.lock_unpoisoned();
             keks.get(realm_id)
                 .map(super::encryption::KeyEncryptionKey::clone_key)
                 .ok_or_else(|| StorageError::Crypto {
@@ -172,9 +181,7 @@ impl KeyRegistry {
         self.append_kek_entry(realm_id, &encrypted)?;
 
         {
-            let mut keks = self.keks.lock().map_err(|_| StorageError::Crypto {
-                reason: "KEK map mutex poisoned".to_string(),
-            })?;
+            let mut keks = self.keks.lock_unpoisoned();
             keks.insert(realm_id.clone(), new_kek.clone_key());
         }
 
@@ -196,9 +203,7 @@ impl KeyRegistry {
         let crc = crc32fast::hash(&entry);
         entry.extend_from_slice(&crc.to_le_bytes());
 
-        let mut file_guard = self.key_file.lock().map_err(|_| StorageError::Crypto {
-            reason: "key file mutex poisoned".to_string(),
-        })?;
+        let mut file_guard = self.key_file.lock_or_refuse()?;
 
         if let Some(f) = file_guard.as_mut() {
             f.write_all(&entry)?;
@@ -215,7 +220,7 @@ impl KeyRegistry {
 
 impl std::fmt::Debug for KeyRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let count = self.keks.lock().map_or(0, |k| k.len());
+        let count = self.keks.lock_unpoisoned().len();
         f.debug_struct("KeyRegistry")
             .field("key_file_path", &self.key_file_path)
             .field("loaded_realms", &count)

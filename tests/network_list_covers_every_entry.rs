@@ -771,3 +771,58 @@ async fn an_app_session_without_an_address_ends_where_a_list_is_set() {
         Err(IdentityError::InvalidGrant { .. })
     ));
 }
+
+#[tokio::test]
+async fn a_pushed_request_from_a_refused_address_gets_the_same_answers() {
+    for (prompt, prefix) in [
+        (None, "/ui".to_string()),
+        (None, format!("/ui/realms/{REALM}")),
+        (Some("none"), "/ui".to_string()),
+        (Some("none"), format!("/ui/realms/{REALM}")),
+    ] {
+        let rig = rig(false).await;
+        let client = rig.client("authorization_code");
+        let mut browser = rig.signed_in(OFFICE).await;
+        browser.set_header(FORWARDED, CAFE);
+        let pushed = rig
+            .h
+            .identity()
+            .push_authorization_request(
+                &rig.realm,
+                &hearth::identity::PushedAuthorizationRequest {
+                    client_id: client.clone(),
+                    redirect_uri: CALLBACK.to_string(),
+                    scope: "openid".to_string(),
+                    state: "s1".to_string(),
+                    resource: None,
+                    organization: None,
+                    response_type: "code".to_string(),
+                    code_challenge: Some("A".repeat(43)),
+                    code_challenge_method: Some(hearth::identity::CodeChallengeMethod::S256),
+                    nonce: None,
+                    request: None,
+                    response_mode: None,
+                    prompt: prompt.map(str::to_string),
+                    max_age: None,
+                    id_token_hint: None,
+                    dpop_jkt: None,
+                },
+            )
+            .expect("push");
+        let query: String = form_urlencoded::Serializer::new(String::new())
+            .append_pair("client_id", &client.as_uuid().to_string())
+            .append_pair("request_uri", &pushed.request_uri)
+            .finish();
+        let answer = browser
+            .get(&format!("{prefix}/oauth/authorize?{query}"))
+            .await;
+        if prompt.is_some() {
+            let to = location(&answer).expect("answer to the app");
+            assert!(to.starts_with(CALLBACK), "{to}");
+            assert!(to.contains("error=login_required"), "{to}");
+        } else {
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{prefix}");
+        }
+        assert!(!rig.session_is_live(&browser), "{prefix}: ended");
+    }
+}

@@ -5,6 +5,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
+use crate::core::{PageRequest, RealmId};
+use crate::identity::oidc::OidcDiscoveryDocument;
 use crate::protocol::client_info::{extract_client_ip, PeerAddr};
 
 use super::super::{identity_error_to_response, resolve_realm_by_name, AppState};
@@ -33,14 +35,52 @@ pub(super) async fn oidc_discovery(
 pub(super) async fn protected_resource_metadata(
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    let discovery = match state.identity.oidc_discovery().await {
+    let host = match state.identity.oidc_discovery().await {
         Ok(discovery) => discovery,
         Err(e) => return identity_error_to_response(&e).into_response(),
     };
+    let issuer = match advertised_realm(&state).await {
+        Some(realm) => match state.identity.realm_oidc_discovery(&realm).await {
+            Ok(discovery) => discovery.issuer,
+            Err(e) => return identity_error_to_response(&e).into_response(),
+        },
+        None => host.issuer.clone(),
+    };
+    resource_metadata(&host, &issuer)
+}
+
+pub(super) async fn realm_protected_resource_metadata(
+    State(state): State<Arc<AppState>>,
+    Path(realm_name): Path<String>,
+) -> impl IntoResponse {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
+        Ok(id) => id,
+        Err(e) => return e,
+    };
+    match state.identity.realm_oidc_discovery(&realm_id).await {
+        Ok(realm) => resource_metadata(&realm, &realm.issuer),
+        Err(e) => identity_error_to_response(&e).into_response(),
+    }
+}
+
+async fn advertised_realm(state: &AppState) -> Option<RealmId> {
+    if let Some(ref name) = state.default_realm {
+        let realm = state.identity.get_realm_by_name(name).await.ok()??;
+        return Some(realm.id().clone());
+    }
+    let page = PageRequest::new(0, 2);
+    let realms = state.identity.list_realms(&page).await.ok()?.items;
+    match realms.as_slice() {
+        [only] => Some(only.id().clone()),
+        _ => None,
+    }
+}
+
+fn resource_metadata(resource: &OidcDiscoveryDocument, authorization_server: &str) -> Response {
     let doc = serde_json::json!({
-        "resource": discovery.issuer,
-        "authorization_servers": [discovery.issuer],
-        "jwks_uri": discovery.jwks_uri,
+        "resource": resource.issuer,
+        "authorization_servers": [authorization_server],
+        "jwks_uri": resource.jwks_uri,
         "scopes_supported": [
             "openid",
             "profile",

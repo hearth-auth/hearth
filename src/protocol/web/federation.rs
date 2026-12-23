@@ -81,7 +81,7 @@ pub async fn begin_scoped(
             Err(Unresolved::MustChoose(_)) => {
                 return handlers_common::bad_request("Realm not specified")
             }
-            Err(Unresolved::Storage) => return handlers_common::server_error(),
+            Err(Unresolved::Storage(e)) => return handlers_common::lookup_failed(&e),
         };
     begin_impl(state, &headers, realm_id, &realm_name, q).await
 }
@@ -97,7 +97,7 @@ pub async fn begin(
         Err(Unresolved::MustChoose(_)) => {
             return handlers_common::bad_request("Realm not specified")
         }
-        Err(Unresolved::Storage) => return handlers_common::server_error(),
+        Err(Unresolved::Storage(e)) => return handlers_common::lookup_failed(&e),
     };
     begin_impl(state, &headers, realm_id, &realm_name, q).await
 }
@@ -175,7 +175,7 @@ pub async fn callback_scoped(
             Err(Unresolved::MustChoose(_)) => {
                 return handlers_common::bad_request("Realm not specified")
             }
-            Err(Unresolved::Storage) => return handlers_common::server_error(),
+            Err(Unresolved::Storage(e)) => return handlers_common::lookup_failed(&e),
         };
     callback_impl(
         state,
@@ -207,7 +207,7 @@ pub async fn callback_scoped_post(
             Err(Unresolved::MustChoose(_)) => {
                 return handlers_common::bad_request("Realm not specified")
             }
-            Err(Unresolved::Storage) => return handlers_common::server_error(),
+            Err(Unresolved::Storage(e)) => return handlers_common::lookup_failed(&e),
         };
     callback_impl(
         state,
@@ -946,12 +946,8 @@ async fn confirm_link_submit_impl(
 }
 
 pub(super) fn build_service(state: &WebState, realm_name: &str) -> FederationService {
-    let http: Arc<dyn crate::identity::federation::FederationHttpTransport> = state
-        .federation_http
-        .clone()
-        .unwrap_or_else(|| Arc::new(crate::identity::federation::UreqFederationTransport));
     let redirect_uri = state.federation_callback_url(realm_name);
-    FederationService::new(&state.identity.clone(), http, redirect_uri)
+    FederationService::new(&state.identity.clone(), state.outgoing_http(), redirect_uri)
 }
 
 async fn uses_form_post_callback(state: &WebState, realm_id: &RealmId, idp_name: &str) -> bool {

@@ -4,6 +4,7 @@ use axum::response::Response;
 
 use crate::identity::{Realm, RealmStatus};
 
+use super::super::handlers_common::lookup_failed;
 use super::super::realm_resolver::{self, Unresolved};
 use super::super::templates::{render_status, Flash};
 use super::super::WebState;
@@ -100,7 +101,7 @@ pub(in crate::protocol::web) async fn resolve_pre_auth_realm(
             let _ = is_mutation;
             Err(realm_required_response(state))
         }
-        Err(Unresolved::Storage) => Err(internal_error_response()),
+        Err(Unresolved::Storage(e)) => Err(lookup_failed(&e)),
     }
 }
 
@@ -121,7 +122,7 @@ pub(in crate::protocol::web) async fn resolve_admin_realm(
         }
         Err(e) => {
             tracing::error!(error = %e, "admin realm lookup failed");
-            Err(internal_error_response())
+            Err(lookup_failed(&e))
         }
     }
 }

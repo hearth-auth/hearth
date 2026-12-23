@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -192,9 +193,7 @@ impl HotTier {
         let shard = &self.shards[shard_idx];
         let composite = HotKey::new(realm_id.clone(), key);
 
-        let Ok(mut gauges) = shard.write_lock.lock() else {
-            return;
-        };
+        let mut gauges = shard.write_lock.lock_unpoisoned();
 
         if shard.invalidation_epoch.load(Ordering::SeqCst) != guard.epoch {
             crate::metrics::metrics()
@@ -241,6 +240,13 @@ impl HotTier {
         shard.data.store(Arc::new(new_map));
     }
 
+    #[cfg(test)]
+    pub(crate) fn panic_under_every_lock(&self) {
+        for shard in &self.shards {
+            crate::core::panic_under(&shard.write_lock);
+        }
+    }
+
     pub(crate) fn invalidate(&self, realm_id: &RealmId, key: &[u8]) {
         let shard = &self.shards[self.shard_index(self.hash_key(realm_id, key))];
 
@@ -248,9 +254,7 @@ impl HotTier {
 
         let composite = HotKey::new(realm_id.clone(), key);
 
-        let Ok(mut gauges) = shard.write_lock.lock() else {
-            return;
-        };
+        let mut gauges = shard.write_lock.lock_unpoisoned();
 
         let current = shard.data.load_full();
         if !current.contains_key(&composite) {
@@ -272,9 +276,7 @@ impl HotTier {
         let shard =
             &self.shards[self.sweep_cursor.fetch_add(1, Ordering::Relaxed) % self.shards.len()];
 
-        let Ok(mut gauges) = shard.write_lock.lock() else {
-            return None;
-        };
+        let mut gauges = shard.write_lock.lock_unpoisoned();
 
         let current = shard.data.load_full();
         let len = current.len();

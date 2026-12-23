@@ -181,7 +181,7 @@ export interface paths {
         put?: never;
         /**
          * Bootstrap the Raft cluster
-         * @description Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409.
+         * @description Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409. So does a node that holds data while a peer is not confirmed to hold the same data.
          */
         post: operations["adminClusterBootstrap"];
         delete?: never;
@@ -2375,7 +2375,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description This node is not the leader */
+            /** @description This node is not the leader, or it is already stepping down */
             409: {
                 headers: {
                     [name: string]: unknown;

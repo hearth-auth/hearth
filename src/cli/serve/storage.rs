@@ -79,11 +79,9 @@ pub(super) async fn open_storage(
                     node_id = cluster_cfg.node_id,
                     peer_address = %cluster_cfg.peer_address,
                     "EXPERIMENTAL: Raft cluster mode active. Multi-node clustering is NOT \
-                     production-supported — a node that loses contact with the leader can \
-                     still serve stale reads, and cluster membership cannot be changed \
-                     after bootstrap. The supported production topology is single-node: \
-                     omit the `cluster:` section. See docs/dev/CONSISTENCY.md and \
-                     docs/guides/clustering.md."
+                     production-supported: docs/dev/CONSISTENCY.md lists what does not hold \
+                     yet. The supported production topology is single-node: omit the \
+                     `cluster:` section. See docs/guides/clustering.md."
                 );
                 engine
             }

@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 
@@ -178,10 +179,7 @@ impl EmbeddedIdentityEngine {
     }
 
     fn mfa_dek_is_cached(&self, realm_id: &RealmId) -> bool {
-        self.mfa_dek_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(realm_id)
+        self.mfa_dek_cache.lock_unpoisoned().contains_key(realm_id)
     }
 
     fn row_exists(&self, realm_id: &RealmId, key: &[u8]) -> Result<bool, IdentityError> {
@@ -541,15 +539,10 @@ impl EmbeddedIdentityEngine {
             realm_id.as_uuid(),
             user_id.as_uuid()
         ));
-        let _guard = match lock.try_lock() {
-            Ok(guard) => guard,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                pipeline.settle();
-                lock.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            }
-        };
+        let _guard = lock.try_hold().unwrap_or_else(|| {
+            pipeline.settle();
+            lock.hold()
+        });
         let key = keys::encode_ra_generation(&user_id);
         let exists = self.row_exists(realm_id, &key)?;
         if self.ra_generation(realm_id, &user_id)? >= generation {

@@ -1,3 +1,5 @@
+use crate::core::LockOrRefuse;
+use crate::core::LockUnpoisoned;
 use crate::core::{RealmId, Timestamp};
 use crate::storage::encryption::{
     self, counter_nonce, DataEncryptionKey, KekId, ENCRYPTION_HEADER_SIZE,
@@ -306,7 +308,18 @@ pub(crate) struct GroupSlot {
 
 pub(crate) enum WalDurabilityHandle {
     Immediate,
-    Pending { am_leader: bool, ticket: u64 },
+    Pending(CommitTicket),
+}
+
+pub(crate) struct CommitTicket {
+    leader: Option<LeaderGuard>,
+    ticket: u64,
+}
+
+impl CommitTicket {
+    pub(crate) fn leads_commit(&self) -> bool {
+        self.leader.is_some()
+    }
 }
 
 const MAX_LEADER_BATCHES: usize = 16;
@@ -324,36 +337,45 @@ struct CommitSignal {
     leader_vacant: bool,
 }
 
-struct LeaderGuard<'a> {
-    group: &'a Mutex<GroupState>,
-    signal: &'a (Mutex<CommitSignal>, Condvar),
-    in_flight_from: Option<u64>,
-    disarmed: bool,
+#[derive(PartialEq)]
+enum Lead {
+    Claimed,
+    Committing,
+    Done,
 }
 
-impl Drop for LeaderGuard<'_> {
+struct LeaderGuard {
+    group: Arc<Mutex<GroupState>>,
+    signal: Arc<(Mutex<CommitSignal>, Condvar)>,
+    in_flight_from: Option<u64>,
+    lead: Lead,
+}
+
+fn announce_leader_vacancy(signal: &(Mutex<CommitSignal>, Condvar)) {
+    signal.0.lock_unpoisoned().leader_vacant = true;
+    signal.1.notify_all();
+}
+
+impl Drop for LeaderGuard {
     fn drop(&mut self) {
-        if self.disarmed {
+        if self.lead == Lead::Done {
             return;
         }
-        let (highest_issued, first_queued) = {
-            let mut gs = self
-                .group
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut gs = self.group.lock_unpoisoned();
+        if self.lead == Lead::Claimed {
             gs.leader_active = false;
-            let first_queued = gs.pending.front().map(|slot| slot.ticket);
-            gs.pending.clear();
-            (gs.next_ticket.saturating_sub(1), first_queued)
-        };
+            drop(gs);
+            announce_leader_vacancy(&self.signal);
+            return;
+        }
+        let failed_from = self
+            .in_flight_from
+            .or(gs.pending.front().map(|slot| slot.ticket));
+        gs.pending.clear();
 
-        let failed_from = self.in_flight_from.or(first_queued);
-
-        let (lock, cv) = self.signal;
+        let (lock, cv) = &*self.signal;
         {
-            let mut sig = lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sig = lock.lock_unpoisoned();
             if let Some(from) = failed_from {
                 if sig.failed_from.is_none() {
                     sig.failed_from = Some((
@@ -362,8 +384,10 @@ impl Drop for LeaderGuard<'_> {
                     ));
                 }
             }
-            sig.completed = sig.completed.max(highest_issued);
+            sig.completed = sig.completed.max(gs.next_ticket.saturating_sub(1));
         }
+        gs.leader_active = false;
+        drop(gs);
         cv.notify_all();
     }
 }
@@ -401,8 +425,8 @@ pub struct Wal {
     pre_rotate_fn: Option<PreRotateFn>,
     manifest: Option<Arc<Mutex<Manifest>>>,
     opened_at: u64,
-    group: Mutex<GroupState>,
-    commit_signal: (Mutex<CommitSignal>, Condvar),
+    group: Arc<Mutex<GroupState>>,
+    commit_signal: Arc<(Mutex<CommitSignal>, Condvar)>,
     sync_count: AtomicU64,
     commit_profile: CommitProfile,
     fenced: AtomicBool,
@@ -666,12 +690,12 @@ impl Wal {
             kek: kek.clone_key(),
             kek_id,
             record_start: V1_RECORD_OFFSET,
-            commit_signal: (Mutex::new(CommitSignal::default()), Condvar::new()),
-            group: Mutex::new(GroupState {
+            commit_signal: Arc::new((Mutex::new(CommitSignal::default()), Condvar::new())),
+            group: Arc::new(Mutex::new(GroupState {
                 pending: VecDeque::new(),
                 leader_active: false,
                 next_ticket: 1,
-            }),
+            })),
             sync_count: AtomicU64::new(0),
             commit_profile: CommitProfile::default(),
             fenced: AtomicBool::new(false),
@@ -707,10 +731,7 @@ impl Wal {
         take_rows: impl FnOnce() -> Result<R, StorageError>,
     ) -> Result<(u64, R), StorageError> {
         if self.config.sync_mode == SyncMode::EveryWrite {
-            let gs = self
-                .group
-                .lock()
-                .map_err(|_| StorageError::Io(std::io::Error::other("WAL group mutex poisoned")))?;
+            let gs = self.group.lock_or_refuse()?;
             return Ok((self.position_of(gs.next_ticket), take_rows()?));
         }
         let written = {
@@ -725,9 +746,7 @@ impl Wal {
     }
 
     fn lock_rotation(&self) -> Result<std::sync::MutexGuard<'_, RotationState>, StorageError> {
-        self.rotation
-            .lock()
-            .map_err(|_| StorageError::Io(std::io::Error::other("rotation mutex poisoned")))
+        self.rotation.lock_or_refuse().map_err(StorageError::from)
     }
 
     pub fn append(&self, entry: &WalEntry) -> Result<(), StorageError> {
@@ -748,6 +767,13 @@ impl Wal {
     }
 
     pub fn is_fenced(&self) -> bool {
+        if self.file.is_poisoned()
+            || self.group.is_poisoned()
+            || self.rotation.is_poisoned()
+            || self.commit_signal.0.is_poisoned()
+        {
+            self.engage_fence("panic_in_log_write");
+        }
         self.fenced.load(Ordering::Acquire)
     }
 
@@ -782,48 +808,51 @@ impl Wal {
 
         drop(pre_rotate);
 
-        let (am_leader, ticket) = self.enqueue_slot(plaintext, apply)?;
-        Ok(WalDurabilityHandle::Pending { am_leader, ticket })
+        self.enqueue_slot(plaintext, apply)
+            .map(WalDurabilityHandle::Pending)
     }
 
-    fn enqueue_slot<A>(&self, plaintext: Vec<u8>, apply: A) -> Result<(bool, u64), StorageError>
+    fn enqueue_slot<A>(&self, plaintext: Vec<u8>, apply: A) -> Result<CommitTicket, StorageError>
     where
         A: FnOnce() -> Result<(), StorageError>,
     {
-        let mut gs = self
-            .group
-            .lock()
-            .map_err(|_| StorageError::Io(std::io::Error::other("WAL group mutex poisoned")))?;
+        let mut gs = self.group.lock_or_refuse()?;
         apply()?;
         let ticket = gs.next_ticket;
         gs.next_ticket += 1;
         gs.pending.push_back(GroupSlot { plaintext, ticket });
-        let am_leader = !gs.leader_active;
-        gs.leader_active = true;
-        Ok((am_leader, ticket))
+        let leader = self.claim_lead(&mut gs);
+        Ok(CommitTicket { leader, ticket })
+    }
+
+    fn claim_lead(&self, gs: &mut GroupState) -> Option<LeaderGuard> {
+        if std::mem::replace(&mut gs.leader_active, true) {
+            return None;
+        }
+        Some(LeaderGuard {
+            group: Arc::clone(&self.group),
+            signal: Arc::clone(&self.commit_signal),
+            in_flight_from: None,
+            lead: Lead::Claimed,
+        })
     }
 
     pub(crate) fn await_entry_durable<F>(
         &self,
-        handle: &WalDurabilityHandle,
+        CommitTicket { leader, ticket }: CommitTicket,
         pre_rotate: F,
     ) -> Result<(), StorageError>
     where
         F: FnOnce() -> Result<(), StorageError>,
     {
-        let (am_leader, ticket) = match handle {
-            WalDurabilityHandle::Immediate => return Ok(()),
-            WalDurabilityHandle::Pending { am_leader, ticket } => (*am_leader, *ticket),
-        };
-
         #[cfg(feature = "test-hooks")]
         if let Some(ref b) = self.commit_barrier {
             b.wait();
         }
 
         let mut pre_rotate = Some(pre_rotate);
-        if am_leader {
-            self.lead_group_commit(pre_rotate.take())?;
+        if let Some(leader) = leader {
+            self.lead_group_commit(leader, pre_rotate.take())?;
         }
 
         self.await_ticket_or_lead(ticket, &mut pre_rotate)
@@ -858,19 +887,8 @@ impl Wal {
             return self.write_entry_no_sync(&plaintext, apply, pre_rotate);
         }
 
-        let (am_leader, ticket) = self.enqueue_slot(plaintext, apply)?;
-
-        #[cfg(feature = "test-hooks")]
-        if let Some(ref b) = self.commit_barrier {
-            b.wait();
-        }
-
-        let mut pre_rotate = Some(pre_rotate);
-        if am_leader {
-            self.lead_group_commit(pre_rotate.take())?;
-        }
-
-        self.await_ticket_or_lead(ticket, &mut pre_rotate)
+        let ticket = self.enqueue_slot(plaintext, apply)?;
+        self.await_entry_durable(ticket, pre_rotate)
     }
 
     pub(crate) fn await_applied_durable<F>(&self, pre_rotate: F) -> Result<(), StorageError>
@@ -881,10 +899,7 @@ impl Wal {
             return Ok(());
         }
         let newest = {
-            let gs = self
-                .group
-                .lock()
-                .map_err(|_| StorageError::Io(std::io::Error::other("WAL group mutex poisoned")))?;
+            let gs = self.group.lock_or_refuse()?;
             gs.next_ticket.saturating_sub(1)
         };
         if newest == 0 {
@@ -901,12 +916,10 @@ impl Wal {
     where
         F: FnOnce() -> Result<(), StorageError>,
     {
-        let (lock, cv) = &self.commit_signal;
+        let (lock, cv) = &*self.commit_signal;
         loop {
             {
-                let mut sig = lock.lock().map_err(|_| {
-                    StorageError::Io(std::io::Error::other("WAL commit mutex poisoned"))
-                })?;
+                let mut sig = lock.lock_or_refuse()?;
                 while sig.completed < ticket && !sig.leader_vacant {
                     sig = cv.wait(sig).map_err(|_| {
                         StorageError::Io(std::io::Error::other("WAL commit condvar poisoned"))
@@ -923,18 +936,15 @@ impl Wal {
                 sig.leader_vacant = false;
             }
             let claimed = {
-                let mut gs = self.group.lock().map_err(|_| {
-                    StorageError::Io(std::io::Error::other("WAL group mutex poisoned"))
-                })?;
-                if gs.leader_active || gs.pending.is_empty() {
-                    false
+                let mut gs = self.group.lock_or_refuse()?;
+                if gs.pending.is_empty() {
+                    None
                 } else {
-                    gs.leader_active = true;
-                    true
+                    self.claim_lead(&mut gs)
                 }
             };
-            if claimed {
-                self.lead_group_commit(pre_rotate.take())?;
+            if let Some(leader) = claimed {
+                self.lead_group_commit(leader, pre_rotate.take())?;
             }
         }
     }
@@ -949,10 +959,7 @@ impl Wal {
         A: FnOnce() -> Result<(), StorageError>,
         F: FnOnce() -> Result<(), StorageError>,
     {
-        let mut file = self
-            .file
-            .lock()
-            .map_err(|_| StorageError::Io(std::io::Error::other("WAL mutex poisoned")))?;
+        let mut file = self.file.lock_or_refuse()?;
         self.refuse_if_fenced()?;
 
         let file_size = file.seek(SeekFrom::End(0))?;
@@ -1028,16 +1035,15 @@ impl Wal {
         Ok(())
     }
 
-    fn lead_group_commit<F>(&self, pre_rotate: Option<F>) -> Result<(), StorageError>
+    fn lead_group_commit<F>(
+        &self,
+        mut guard: LeaderGuard,
+        pre_rotate: Option<F>,
+    ) -> Result<(), StorageError>
     where
         F: FnOnce() -> Result<(), StorageError>,
     {
-        let mut guard = LeaderGuard {
-            group: &self.group,
-            signal: &self.commit_signal,
-            in_flight_from: None,
-            disarmed: false,
-        };
+        guard.lead = Lead::Committing;
 
         let mut pre_rotate_opt = pre_rotate;
         let mut batch: Vec<GroupSlot>;
@@ -1045,19 +1051,17 @@ impl Wal {
 
         loop {
             {
-                let mut gs = self.group.lock().map_err(|_| {
-                    StorageError::Io(std::io::Error::other("WAL group mutex poisoned"))
-                })?;
+                let mut gs = self.group.lock_or_refuse()?;
                 if gs.pending.is_empty() {
                     gs.leader_active = false;
-                    guard.disarmed = true;
+                    guard.lead = Lead::Done;
                     return Ok(());
                 }
                 if committed >= MAX_LEADER_BATCHES {
                     gs.leader_active = false;
-                    guard.disarmed = true;
+                    guard.lead = Lead::Done;
                     drop(gs);
-                    self.announce_leader_vacancy();
+                    announce_leader_vacancy(&self.commit_signal);
                     return Ok(());
                 }
                 batch = gs.pending.drain(..).collect();
@@ -1070,23 +1074,12 @@ impl Wal {
         }
     }
 
-    fn announce_leader_vacancy(&self) {
-        let (lock, cv) = &self.commit_signal;
-        lock.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .leader_vacant = true;
-        cv.notify_all();
-    }
-
     fn commit_batch<F>(&self, batch: &[GroupSlot], pre_rotate: Option<F>)
     where
         F: FnOnce() -> Result<(), StorageError>,
     {
         let commit_result: Result<(), StorageError> = (|| {
-            let mut file = self
-                .file
-                .lock()
-                .map_err(|_| StorageError::Io(std::io::Error::other("WAL file mutex poisoned")))?;
+            let mut file = self.file.lock_or_refuse()?;
             self.refuse_if_fenced()?;
 
             let file_size = file.seek(SeekFrom::End(0))?;
@@ -1163,11 +1156,9 @@ impl Wal {
         let t_signal = Instant::now();
 
         if let Some(last) = batch.last() {
-            let (lock, cv) = &self.commit_signal;
+            let (lock, cv) = &*self.commit_signal;
             {
-                let mut sig = lock
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut sig = lock.lock_unpoisoned();
                 if let Some(msg) = err_msg {
                     if sig.failed_from.is_none() {
                         sig.failed_from = Some((batch[0].ticket, msg));
@@ -1183,10 +1174,7 @@ impl Wal {
     }
 
     pub fn read_all(&self) -> Result<Vec<WalEntry>, StorageError> {
-        let mut file = self
-            .file
-            .lock()
-            .map_err(|_| StorageError::Io(std::io::Error::other("WAL mutex poisoned")))?;
+        let mut file = self.file.lock_or_refuse()?;
 
         let dek = self.lock_rotation()?.dek.clone_key();
 
@@ -1208,10 +1196,7 @@ impl Wal {
     }
 
     pub fn sync(&self) -> Result<(), StorageError> {
-        let file = self
-            .file
-            .lock()
-            .map_err(|_| StorageError::Io(std::io::Error::other("WAL mutex poisoned")))?;
+        let file = self.file.lock_or_refuse()?;
         file.sync_all()?;
         Ok(())
     }
@@ -1298,7 +1283,10 @@ impl Wal {
 
 impl std::fmt::Debug for Wal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let record_counter = self.rotation.try_lock().map_or(0, |r| r.record_counter);
+        let record_counter = self
+            .rotation
+            .try_lock_unpoisoned()
+            .map_or(0, |r| r.record_counter);
         f.debug_struct("Wal")
             .field("path", &self.path)
             .field("config", &self.config)

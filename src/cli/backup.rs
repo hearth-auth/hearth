@@ -11,6 +11,7 @@ use crate::cli::engines::build_all_engines;
 use crate::cli::engines::build_all_engines_with;
 use crate::cli::engines::cli_storage_config;
 use crate::cli::engines::cli_webhook_engine;
+use crate::cli::engines::refuse_cluster_node_store;
 use crate::cli::keys::resolve_cli_kek;
 use crate::cli::restore_marker;
 
@@ -452,6 +453,7 @@ pub(crate) fn run_backup_restore(
         RealmOutcome, SignatureCheck,
     };
 
+    refuse_cluster_node_store(data_dir, "hearth backup restore", flags.dry_run)?;
     let RestoreFlags {
         dry_run,
         skip_verify,

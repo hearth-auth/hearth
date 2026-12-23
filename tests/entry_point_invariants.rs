@@ -1,6 +1,8 @@
 use hearth_test_support::common;
 
 use hearth_test_support::browser;
+#[path = "entry_point_invariants/admin_routes.rs"]
+mod admin_routes;
 #[path = "entry_point_invariants/drivers.rs"]
 mod drivers;
 #[path = "entry_point_invariants/fixture.rs"]
@@ -377,10 +379,14 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
         &[
             "GET /.well-known/openid-configuration oidc_discovery",
             "GET /.well-known/oauth-protected-resource protected_resource_metadata",
+            "GET /.well-known/oauth-protected-resource/realms/{realm} realm_protected_resource_metadata",
+            "GET /.well-known/oauth-authorization-server/realms/{realm} realm_oidc_discovery",
+            "GET /.well-known/openid-configuration/realms/{realm} realm_oidc_discovery",
             "GET /jwks jwks",
             "GET /certs jwks",
             "GET /.well-known/jwks.json jwks",
             "POST /register register_client_dynamic",
+            "OPTIONS /register preflight",
             "GET /authorize authorize_browser_redirect",
             "POST /as/par pushed_authorization_request",
             "OPTIONS /token preflight",
@@ -405,9 +411,9 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
         "src/protocol/http/session.rs",
         &[
             "GET /end_session end_session",
-            "POST /end_session end_session",
+            "POST /end_session end_session_form",
             "GET /end_session realm_end_session",
-            "POST /end_session realm_end_session",
+            "POST /end_session realm_end_session_form",
         ],
     ),
     (
@@ -525,6 +531,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /admin/reset-password admin_reset_password_submit",
             "GET / dashboard",
             "GET /device device_approve_form",
+            "GET /realms/{realm}/device device_approve_form_scoped",
             "POST /logout logout_submit",
             "GET /account account_index",
             "POST /account/password account_change_password",

@@ -1,9 +1,10 @@
+use crate::core::LockUnpoisoned;
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::net::IpAddr;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -38,7 +39,7 @@ impl PerIpLimiter {
             });
         }
         let bucket = bucket_of(peer);
-        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut counts = self.counts.lock_unpoisoned();
         let count = counts.entry(bucket).or_insert(0);
         if *count >= self.max {
             return None;
@@ -52,7 +53,7 @@ impl PerIpLimiter {
 
     #[cfg(test)]
     fn count(&self, peer: IpAddr) -> usize {
-        let counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let counts = self.counts.lock_unpoisoned();
         counts
             .get(&bucket_of(peer.to_canonical()))
             .copied()
@@ -74,7 +75,7 @@ impl Drop for PerIpGuard {
         let Some(owner) = self.owner.take() else {
             return;
         };
-        let mut counts = owner.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut counts = owner.counts.lock_unpoisoned();
         if let Some(count) = counts.get_mut(&self.bucket) {
             *count = count.saturating_sub(1);
             if *count == 0 {

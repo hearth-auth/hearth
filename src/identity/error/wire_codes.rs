@@ -77,7 +77,9 @@ impl IdentityError {
             Self::OrganizationSuspended => Some("HEARTH_ORG_SUSPENDED"),
             Self::AlreadyMember => Some("HEARTH_ORG_ALREADY_MEMBER"),
             Self::NotAMember => Some("HEARTH_ORG_NOT_MEMBER"),
-            Self::LastOwner => Some("HEARTH_ORG_LAST_OWNER"),
+            Self::LastOwner | Self::OrganizationAdministrator { .. } => {
+                Some("HEARTH_ORG_LAST_OWNER")
+            }
             Self::MemberLimitReached => Some("HEARTH_ORG_MEMBER_LIMIT"),
             Self::DuplicateOrgSlug => Some("HEARTH_ORG_DUPLICATE_SLUG"),
 
@@ -123,6 +125,7 @@ impl IdentityError {
             Self::FederationAlreadyLinked => Some("HEARTH_FEDERATION_ALREADY_LINKED"),
 
             Self::DuplicateScimExternalId => Some("HEARTH_DUPLICATE_SCIM_EXTERNAL_ID"),
+            Self::VersionMismatch => Some("HEARTH_VERSION_MISMATCH"),
 
             Self::Unauthorized => Some("HEARTH_FORBIDDEN"),
             Self::SystemRealmProtected { .. } => Some("HEARTH_SYSTEM_REALM_PROTECTED"),
