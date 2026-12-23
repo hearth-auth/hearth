@@ -615,7 +615,13 @@ async fn jar_authorize_for_a_consent_client_shows_the_consent_prompt() {
 async fn jar_authorize_with_prompt_none_and_no_consent_returns_consent_required() {
     let rig = rig().await;
     let (client, pair) = jar_client(&rig, true);
-    let uri = jar_uri(&rig, &client, &pair, &serde_json::json!({}), "&prompt=none");
+    let uri = jar_uri(
+        &rig,
+        &client,
+        &pair,
+        &serde_json::json!({ "prompt": "none" }),
+        "&prompt=consent",
+    );
     let resp = get(&rig, &uri, &session_cookie(&rig)).await;
     let loc = location(&resp);
     assert!(
@@ -666,8 +672,8 @@ async fn jar_authorize_with_prompt_consent_reprompts_despite_a_recorded_consent(
         &rig,
         &client,
         &pair,
-        &serde_json::json!({}),
-        "&prompt=consent",
+        &serde_json::json!({ "prompt": "consent" }),
+        "&prompt=none",
     );
     let resp = get(&rig, &uri, &session_cookie(&rig)).await;
     assert_consent_prompt(&resp, "JAR prompt=consent");
@@ -712,6 +718,85 @@ async fn jar_consent_approval_keeps_the_jar_response_mode_and_resource() {
     );
     let aud = exchanged_audience(&rig, &client, Some(&pair), code);
     assert!(aud.iter().any(|a| a == RESOURCE), "aud = {aud:?}");
+}
+
+#[tokio::test]
+async fn parameters_beside_a_request_object_are_ignored() {
+    let rig = rig().await;
+    let (client, pair) = jar_client(&rig, true);
+    grant_consent(&rig, &client);
+    let outer = "&prompt=consent&scope=openid%20email&response_mode=fragment&max_age=0\
+                 &organization=nobody&resource=https%3A%2F%2Funknown.example%2F";
+    let uri = jar_uri(&rig, &client, &pair, &serde_json::json!({}), outer);
+    let resp = get(&rig, &uri, &session_cookie(&rig)).await;
+    let loc = location(&resp);
+    assert!(
+        redirect_param(&loc, "code", false).is_some(),
+        "the signed request alone issues a code in the query; got {loc}"
+    );
+}
+
+#[tokio::test]
+async fn a_parameter_missing_from_the_request_object_is_missing() {
+    let rig = rig().await;
+    let (client, pair) = jar_client(&rig, false);
+    for (name, value) in [
+        ("redirect_uri", REDIRECT),
+        ("response_type", "code"),
+        ("state", "outer-state"),
+        ("code_challenge", pkce_challenge().as_str()),
+        ("code_challenge_method", "S256"),
+    ] {
+        let mut overrides = serde_json::Map::new();
+        overrides.insert(name.to_string(), serde_json::Value::Null);
+        let encoded: String = form_urlencoded::byte_serialize(value.as_bytes()).collect();
+        let uri = jar_uri(
+            &rig,
+            &client,
+            &pair,
+            &overrides.into(),
+            &format!("&{name}={encoded}"),
+        );
+        let resp = get(&rig, &uri, &session_cookie(&rig)).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_signed_max_age_makes_the_user_sign_in_again() {
+    let rig = rig().await;
+    let (client, pair) = jar_client(&rig, false);
+    let resp = get(
+        &rig,
+        &jar_uri(
+            &rig,
+            &client,
+            &pair,
+            &serde_json::json!({ "max_age": 0, "prompt": "none" }),
+            "",
+        ),
+        &session_cookie(&rig),
+    )
+    .await;
+    let loc = location(&resp);
+    assert_eq!(
+        redirect_param(&loc, "error", false).as_deref(),
+        Some("login_required"),
+        "got {loc}"
+    );
+}
+
+#[tokio::test]
+async fn request_and_request_uri_together_are_refused() {
+    let rig = rig().await;
+    let (client, pair) = jar_client(&rig, false);
+    let uri = format!(
+        "{}&request={}",
+        push(&rig, &par_request(&client)),
+        jar_jwt(&rig, &client, &pair, &serde_json::json!({}))
+    );
+    let resp = get(&rig, &uri, &session_cookie(&rig)).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

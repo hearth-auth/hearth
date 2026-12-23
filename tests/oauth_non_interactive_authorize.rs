@@ -922,3 +922,97 @@ async fn json_authorize_keeps_a_permission_limited_bearer_limited() {
         assert_eq!(status, expected, "scope '{scope}': {body}");
     }
 }
+
+async fn authorize_a_pushed_prompt(
+    f: &Fixture,
+    client: &ClientId,
+    bearer: &str,
+    prompt: Option<&str>,
+) -> [(StatusCode, serde_json::Value); 2] {
+    let realm_uri = format!("/realms/{}/authorize", f.realm_name);
+    let mut answers = Vec::new();
+    for uri in ["/authorize", realm_uri.as_str()] {
+        let pushed = f
+            .harness
+            .identity()
+            .push_authorization_request(
+                &f.realm,
+                &hearth::identity::PushedAuthorizationRequest {
+                    organization: None,
+                    client_id: client.clone(),
+                    redirect_uri: REDIRECT_URI.into(),
+                    scope: "openid".into(),
+                    state: "pushed-state".into(),
+                    resource: None,
+                    response_type: "code".into(),
+                    code_challenge: Some(PKCE_CHALLENGE.into()),
+                    code_challenge_method: Some(CodeChallengeMethod::S256),
+                    nonce: None,
+                    request: None,
+                    response_mode: None,
+                    prompt: prompt.map(str::to_string),
+                },
+            )
+            .expect("push");
+        let body = serde_json::json!({
+            "client_id": client.as_uuid().to_string(),
+            "request_uri": pushed.request_uri,
+        })
+        .to_string();
+        answers.push(post_authorize(f, uri, bearer, body, None).await);
+    }
+    answers.try_into().expect("two answers")
+}
+
+#[tokio::test]
+async fn json_authorize_refuses_a_pushed_prompt_that_needs_a_page() {
+    let f = setup().await;
+    let client = f.register(ClientTrustLevel::FirstParty, false);
+    for prompt in [None, Some("none")] {
+        for (status, body) in authorize_a_pushed_prompt(&f, &client, &f.token, prompt).await {
+            assert_eq!(status, StatusCode::OK, "{prompt:?}: {body}");
+        }
+    }
+    for (prompt, error) in [
+        ("login", "login_required"),
+        ("consent", "consent_required"),
+        ("select_account", "account_selection_required"),
+        ("consent login", "consent_required"),
+    ] {
+        for (status, body) in authorize_a_pushed_prompt(&f, &client, &f.token, Some(prompt)).await {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{prompt}: {body}");
+            assert_eq!(body["error"], error, "{prompt}");
+            assert!(
+                body.get("code").is_none(),
+                "{prompt}: no code may be issued"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn json_authorize_refuses_a_user_with_a_pending_required_action() {
+    use hearth::identity::{RequiredAction, UpdateUserRequest};
+
+    let f = setup().await;
+    let client = f.register(ClientTrustLevel::FirstParty, false);
+    f.harness
+        .identity()
+        .update_user(
+            &f.realm,
+            &f.user,
+            &UpdateUserRequest {
+                required_actions: Some(vec![RequiredAction::UpdatePassword]),
+                ..Default::default()
+            },
+        )
+        .expect("update user");
+    let realm_uri = format!("/realms/{}/authorize", f.realm_name);
+    for uri in ["/authorize", realm_uri.as_str()] {
+        let (status, body) =
+            post_authorize(&f, uri, &f.token, authorize_body(&client, "openid"), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        assert_eq!(body["error"], "required_actions_pending", "{uri}");
+        assert!(body.get("code").is_none(), "{uri}: no code may be issued");
+    }
+}
