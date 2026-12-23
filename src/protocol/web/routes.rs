@@ -106,6 +106,10 @@ fn sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {
                 .route_layer(cont.clone()),
         )
         .route(
+            "/mfa-recovery",
+            axum::routing::get(handlers::mfa_recovery_form),
+        )
+        .route(
             "/mfa-otp-challenge",
             axum::routing::get(handlers::mfa_otp_challenge_form)
                 .post(handlers::mfa_otp_challenge_submit)

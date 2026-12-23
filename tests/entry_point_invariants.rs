@@ -472,6 +472,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /login login_form",
             "GET /login/passkey-begin passkey_login_begin",
             "GET /mfa-challenge mfa_challenge_form",
+            "GET /mfa-recovery mfa_recovery_form",
             "GET /mfa-otp-challenge mfa_otp_challenge_form",
             "GET /mfa-passkey-challenge mfa_passkey_challenge_form",
             "POST /mfa-passkey-challenge/begin mfa_passkey_challenge_begin",
