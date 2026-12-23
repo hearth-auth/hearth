@@ -150,9 +150,13 @@ OAuth client secrets are never stored in plaintext. How they are hashed depends 
 - **Caller-chosen** secrets (`hearth.yaml` `applications[].client_secret`, migration import) may be low-entropy, so they are stored as
   Argon2id hashes, like passwords. Secrets stored before the SHA-256 format existed are Argon2id
   too and keep verifying. They are never re-hashed automatically — Hearth cannot tell from the hash
-  whether the secret was random. Regenerate the secret to move a client onto the fast format.
-  Authenticating such a client is slower than authenticating any other, which reveals that the
-  client exists to anyone timing the endpoint; prefer Hearth-generated secrets.
+  whether the secret was random. Regenerate the secret to move a client that is not in
+  `hearth.yaml` onto the fast format. A secret in `hearth.yaml` changes only there: use a long
+  random value, for example from `openssl rand -base64 32`.
+  After such a secret has verified once, Hearth keeps a keyed digest of it in memory (never on disk,
+  under a random key made at each start), so the next requests with it skip Argon2id. A changed
+  secret is checked anew. A wrong secret for such a client always takes the slow path, which reveals
+  that the client exists to anyone timing the endpoint.
 
 **The remaining Argon2id cost is an amplification vector, bounded by the KDF gate.** Anyone who
 knows an Argon2id-hashed client's `client_id` can make the server run one Argon2id verification
@@ -164,9 +168,10 @@ behind the same process-wide admission gate as password hashing
 (`security.password.kdf.max_in_flight`), on the blocking pool; when the gate is saturated the
 request is shed with `503` and `Retry-After`, exactly like a login. The gate
 caps the CPU and memory this can consume, but under such a flood legitimate Argon2id clients and
-password logins share the shed. Rotate config-managed and legacy clients to Hearth-generated
-secrets (*Regenerate secret* on the client's page in the admin console), after which their
-verification is one SHA-256, never touches the gate, and cannot be used this way. An unknown or
+password logins share the shed; a client whose secret has verified since the last start does not
+touch the gate. Rotate legacy clients that are not in `hearth.yaml` to Hearth-generated secrets
+(*Regenerate secret* on the client's page in the admin console), after which their verification is
+one SHA-256, never touches the gate, and cannot be used this way. An unknown or
 public `client_id` presenting a secret costs one SHA-256.
 
 Treat client secrets like passwords:

@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use crate::core::{ClientId, RealmId};
 use crate::identity::oidc::{ClientCredentialsRequest, ClientCredentialsResponse};
@@ -124,10 +125,68 @@ fn run_scoped<T>(
     (result, unverified)
 }
 
+struct Remembered {
+    hash: String,
+    secret_mac: [u8; 32],
+}
+
+struct SecretMemory {
+    key: zeroize::Zeroizing<[u8; 64]>,
+    clients: Mutex<HashMap<(RealmId, ClientId), Remembered>>,
+}
+
+static SECRET_MEMORY: LazyLock<SecretMemory> = LazyLock::new(|| {
+    use rand_core::RngCore as _;
+    let mut key = zeroize::Zeroizing::new([0u8; 64]);
+    rand_core::OsRng.fill_bytes(&mut key[..]);
+    SecretMemory {
+        key,
+        clients: Mutex::new(HashMap::new()),
+    }
+});
+
+impl SecretMemory {
+    fn clients(&self) -> MutexGuard<'_, HashMap<(RealmId, ClientId), Remembered>> {
+        self.clients.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn mac(&self, secret: &[u8]) -> [u8; 32] {
+        use hmac::Mac;
+        let mut mac = <hmac::Hmac<sha2::Sha256> as Mac>::new((&*self.key).into());
+        mac.update(secret);
+        mac.finalize().into_bytes().into()
+    }
+
+    fn knows(&self, client: &(RealmId, ClientId), hash: &str, secret_mac: &[u8; 32]) -> bool {
+        self.clients().get(client).is_some_and(|known| {
+            known.hash == hash
+                && bool::from(subtle::ConstantTimeEq::ct_eq(
+                    &known.secret_mac[..],
+                    &secret_mac[..],
+                ))
+        })
+    }
+}
+
+pub(crate) fn forget_client_secret(realm_id: &RealmId, client_id: &ClientId) {
+    SECRET_MEMORY
+        .clients()
+        .remove(&(realm_id.clone(), client_id.clone()));
+}
+
 async fn preverify(
+    client: &(RealmId, ClientId),
     secret: &zeroize::Zeroizing<Vec<u8>>,
     hash: String,
 ) -> Result<PreVerified, IdentityError> {
+    let secret_mac = SECRET_MEMORY.mac(secret);
+    if SECRET_MEMORY.knows(client, &hash, &secret_mac) {
+        return Ok(PreVerified {
+            hash,
+            secret_digest: sha256(secret),
+            matched: true,
+        });
+    }
     let (for_gate, hash_for_gate) = (secret.clone(), hash.clone());
     let matched = match crate::identity::gate()
         .run(move || crate::identity::credentials::verify_raw_secret(&for_gate, &hash_for_gate))
@@ -143,6 +202,15 @@ async fn preverify(
             })
         }
     };
+    if matched {
+        SECRET_MEMORY.clients().insert(
+            client.clone(),
+            Remembered {
+                hash: hash.clone(),
+                secret_mac,
+            },
+        );
+    }
     Ok(PreVerified {
         hash,
         secret_digest: sha256(secret),
@@ -164,19 +232,22 @@ where
         return call(engine.as_ref());
     };
     let secret = zeroize::Zeroizing::new(secret.as_bytes().to_vec());
+    let client = (realm_id.clone(), client_id.clone());
     let stored_argon2 = engine
         .get_client(realm_id, client_id)?
         .and_then(|client| client.client_secret_hash().map(str::to_string))
         .filter(|hash| !crate::identity::credentials::is_fast_client_secret_hash(hash));
-    let mut preverified = match stored_argon2 {
-        Some(hash) => Some(preverify(&secret, hash).await?),
-        None => None,
-    };
+    let mut preverified = None;
+    if let Some(hash) = stored_argon2 {
+        preverified = Some(preverify(&client, &secret, hash).await?);
+    } else {
+        forget_client_secret(realm_id, client_id);
+    }
     for _ in 0..MAX_SECRET_DISPATCHES {
         let (result, unverified) = run_scoped(preverified.take(), || call(engine.as_ref()));
         match unverified {
             None => return result,
-            Some(hash) => preverified = Some(preverify(&secret, hash).await?),
+            Some(hash) => preverified = Some(preverify(&client, &secret, hash).await?),
         }
     }
     Err(IdentityError::KdfOverloaded {
@@ -351,6 +422,126 @@ mod tests {
         assert_eq!(
             inline_argon2, 0,
             "Argon2id must never run inline on the calling (worker) thread"
+        );
+    }
+
+    async fn argon2_runs(
+        engine: &Arc<dyn IdentityEngine>,
+        realm: &RealmId,
+        client: &ClientId,
+        secret: &str,
+    ) -> (bool, u64) {
+        let before = hash_verification_count();
+        let accepted = with_client_secret_gate(engine, realm, client, Some(secret), |e| {
+            e.authenticate_confidential_client(realm, client, Some(secret))
+        })
+        .await
+        .is_ok();
+        (accepted, hash_verification_count() - before)
+    }
+
+    fn declare_secret(
+        engine: &Arc<dyn IdentityEngine>,
+        realm: &RealmId,
+        client: &ClientId,
+        secret: &str,
+    ) {
+        let declared = crate::identity::DeclaredClient {
+            settings: crate::identity::UpdateClientRequest {
+                grant_types: Some(vec!["client_credentials".to_string()]),
+                ..Default::default()
+            },
+            client_secret: Some(secret.to_string()),
+        };
+        engine
+            .update_client_from_config(realm, client, &declared)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_verified_secret_costs_argon2id_once_until_the_stored_hash_changes() {
+        let (_dir, engine, realm) = engine();
+        let client = argon2_client(&engine, &realm);
+        assert_eq!(
+            argon2_runs(&engine, &realm, &client, SECRET).await,
+            (true, 1)
+        );
+        assert_eq!(
+            argon2_runs(&engine, &realm, &client, SECRET).await,
+            (true, 0)
+        );
+        assert_eq!(
+            argon2_runs(&engine, &realm, &client, "wrong").await,
+            (false, 1),
+            "a wrong secret takes the slow path"
+        );
+        assert_eq!(
+            argon2_runs(&engine, &realm, &client, SECRET).await,
+            (true, 0)
+        );
+
+        declare_secret(&engine, &realm, &client, "another-secret-of-the-file");
+        assert_eq!(
+            argon2_runs(&engine, &realm, &client, SECRET).await,
+            (false, 1),
+            "the old secret is refused at once"
+        );
+        assert_eq!(
+            argon2_runs(&engine, &realm, &client, "another-secret-of-the-file").await,
+            (true, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_client_that_is_switched_off_does_not_pass_on_a_remembered_secret() {
+        let (_dir, engine, realm) = engine();
+        let client = argon2_client(&engine, &realm);
+        assert!(argon2_runs(&engine, &realm, &client, SECRET).await.0);
+        let archive = crate::identity::DeclaredClient {
+            settings: crate::identity::UpdateClientRequest {
+                status: Some(crate::identity::ApplicationStatus::Archived),
+                ..Default::default()
+            },
+            client_secret: None,
+        };
+        engine
+            .update_client_from_config(&realm, &client, &archive)
+            .unwrap();
+        assert!(!argon2_runs(&engine, &realm, &client, SECRET).await.0);
+    }
+
+    #[tokio::test]
+    async fn two_realms_do_not_share_a_remembered_secret() {
+        let (_dir, engine, realm) = engine();
+        let client = argon2_client(&engine, &realm);
+        let other = engine
+            .create_realm(&CreateRealmRequest {
+                name: format!("client-auth-{}", uuid::Uuid::new_v4()),
+                config: None,
+            })
+            .unwrap()
+            .id()
+            .clone();
+        engine
+            .import_client(
+                &other,
+                &ImportClientRequest {
+                    id: Some(client.clone()),
+                    client_name: "argon2".to_string(),
+                    client_secret: Some("secret-of-the-other-realm".to_string()),
+                    grant_types: vec!["client_credentials".to_string()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(argon2_runs(&engine, &realm, &client, SECRET).await.0);
+        assert_eq!(
+            argon2_runs(&engine, &other, &client, SECRET).await,
+            (false, 1)
+        );
+        assert_eq!(
+            argon2_runs(&engine, &realm, &client, SECRET).await,
+            (true, 0)
         );
     }
 
