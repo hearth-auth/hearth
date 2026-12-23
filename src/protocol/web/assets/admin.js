@@ -480,13 +480,13 @@ class ConfigEditor {
     this.config = {};
     this.originalConfig = '{}';
     this.csrf = '';
-    this.saving = false;
     this.errors = {};
     this.validating = false;
     this.validationPassed = false;
     this.showingExport = false;
     this.exportCopied = false;
     this.exportYaml = '';
+    this.exportUrl = '';
     this.exportLoading = false;
     this._root = null;
   }
@@ -818,7 +818,6 @@ class ConfigEditor {
       document.getElementById('reset-btn')?.addEventListener('click', () => this.reset());
       document.getElementById('preview-btn')?.addEventListener('click', () => this.preview());
       document.getElementById('validate-btn')?.addEventListener('click', () => this.validate());
-      document.getElementById('apply-btn')?.addEventListener('click', () => this.apply());
       document.getElementById('raw-preview-top')?.addEventListener('click', () => this.preview());
       document.getElementById('raw-preview-bottom')?.addEventListener('click', () => this.preview());
       document.getElementById('raw-reset-bottom')?.addEventListener('click', () => this.resetRawEditor());
@@ -1133,6 +1132,12 @@ class ConfigEditor {
       this.exportLoading = false;
       if (loadingEl) loadingEl.classList.add('hidden');
       if (contentEl) contentEl.classList.remove('hidden');
+      const link = document.getElementById('export-download');
+      if (link) {
+        URL.revokeObjectURL(this.exportUrl);
+        this.exportUrl = URL.createObjectURL(new Blob([this.exportYaml], { type: 'application/x-yaml' }));
+        link.href = this.exportUrl;
+      }
     }
   }
 
@@ -1143,77 +1148,18 @@ class ConfigEditor {
       const copyIcon  = document.getElementById('export-copy-icon');
       const checkIcon = document.getElementById('export-check-icon');
       const label     = document.getElementById('export-copy-label');
-      if (btn) { btn.classList.remove('btn-ember'); btn.classList.add('bg-success/20', 'text-success-fg'); }
+      if (btn) btn.classList.add('bg-success/20', 'text-success-fg');
       copyIcon?.classList.add('hidden');
       checkIcon?.classList.remove('hidden');
       if (label) label.textContent = 'Copied!';
       setTimeout(() => {
         this.exportCopied = false;
-        if (btn) { btn.classList.add('btn-ember'); btn.classList.remove('bg-success/20', 'text-success-fg'); }
+        if (btn) btn.classList.remove('bg-success/20', 'text-success-fg');
         copyIcon?.classList.remove('hidden');
         checkIcon?.classList.add('hidden');
         if (label) label.textContent = 'Copy';
       }, 2000);
     });
-  }
-
-  async apply() {
-    if (this.saving) return;
-    this.saving = true;
-    const applyBtn = document.getElementById('apply-btn');
-    if (applyBtn) { applyBtn.disabled = true; applyBtn.textContent = 'Applying\u2026'; }
-    try {
-      if (this.mode === 'visual') {
-        const valid = await this.validate();
-        if (!valid) return;
-        let resp = await fetch('/ui/admin/settings/editor/visual/apply', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': this.csrf },
-          body: JSON.stringify(this.config),
-        });
-        let result = await resp.json();
-        // Task 21.5: the server refuses an apply whose reload would archive
-        // realms this document does not list. Name them and make the operator
-        // say yes before re-sending with the acknowledgement.
-        if (resp.status === 409 && result.requires_confirmation) {
-          const doomed = (result.would_archive || []).join(', ');
-          const proceed = window.confirm(
-            'This configuration does not list the following realm(s) that exist now:\n\n  ' +
-            doomed +
-            '\n\nApplying it will ARCHIVE them. Their users will not be able to sign in.\n\nApply anyway?'
-          );
-          if (!proceed) {
-            const diff = document.getElementById('diff-output');
-            if (diff) diff.innerHTML = '<div class="rounded-md bg-danger/[0.12] px-6 py-4 text-sm text-danger-fg ring-1 ring-danger/30"><h3 class="font-semibold">Not applied</h3><p class="mt-1 font-mono text-xs">' + escHtml(result.error || '') + '</p></div>';
-            return;
-          }
-          resp = await fetch('/ui/admin/settings/editor/visual/apply?confirm_archive=true', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': this.csrf },
-            body: JSON.stringify(this.config),
-          });
-          result = await resp.json();
-        }
-        if (result.ok) {
-          window.location.href = '/ui/admin/settings/editor?flash=' + encodeURIComponent(result.message || 'Applied') + '&flash_kind=success';
-        } else {
-          if (result.errors) {
-            const newErrors = {};
-            for (const e of result.errors) newErrors[e.field] = e.reason;
-            this.errors = newErrors;
-            this._updateValidationUI();
-            this._switchSection(this.activeSection, this.activeRealm);
-          }
-          const diff = document.getElementById('diff-output');
-          if (diff) diff.innerHTML = '<div class="rounded-md bg-danger/[0.12] px-6 py-4 text-sm text-danger-fg ring-1 ring-danger/30"><h3 class="font-semibold">Error</h3><p class="mt-1 font-mono text-xs">' + escHtml(result.error || '') + '</p></div>';
-        }
-      } else {
-        document.getElementById('apply-form').submit();
-      }
-    } finally {
-      this.saving = false;
-      if (applyBtn) { applyBtn.disabled = false; applyBtn.textContent = 'Apply Changes'; }
-    }
   }
 }
 

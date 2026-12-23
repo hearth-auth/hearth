@@ -891,20 +891,12 @@ fn admin_settings_routes(routes: WebRouter) -> WebRouter {
             axum::routing::post(admin::admin_config_editor_preview),
         )
         .route(
-            "/admin/settings/editor/apply",
-            axum::routing::post(admin::admin_config_editor_apply),
-        )
-        .route(
             "/admin/settings/editor/visual/preview",
             axum::routing::post(admin::admin_config_editor_visual_preview),
         )
         .route(
             "/admin/settings/editor/visual/validate",
             axum::routing::post(admin::admin_config_editor_visual_validate),
-        )
-        .route(
-            "/admin/settings/editor/visual/apply",
-            axum::routing::post(admin::admin_config_editor_visual_apply),
         )
         .route(
             "/admin/settings/editor/visual/export",
