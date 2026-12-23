@@ -6,6 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 
 use crate::core::{ClientId, FormSecret, RealmId, UserId};
+use crate::identity::client_metadata::parse_client_id;
 use crate::identity::IdentityError;
 use crate::protocol::client_info::{extract_client_ip, PeerAddr};
 use crate::protocol::convert::oauth::proto_authorize_to_domain;
@@ -140,11 +141,8 @@ async fn non_interactive_authorization_request(
         };
 
         if !body.client_id.is_empty() {
-            let body_client_id = match uuid::Uuid::parse_str(&body.client_id) {
-                Ok(u) => ClientId::new(u),
-                Err(_) => {
-                    return Err(invalid_request("invalid client_id"));
-                }
+            let Some(body_client_id) = parse_client_id(&body.client_id) else {
+                return Err(invalid_request("invalid client_id"));
             };
             if body_client_id != stored.client_id {
                 return Err(invalid_request(
@@ -359,10 +357,7 @@ async fn verify_par_client(
     else {
         return Err(invalid_client_response());
     };
-    let client_id = raw_id
-        .parse::<uuid::Uuid>()
-        .map(ClientId::new)
-        .map_err(|_| invalid_client_response())?;
+    let client_id = parse_client_id(&raw_id).ok_or_else(invalid_client_response)?;
 
     if let Some(secret) = secret {
         return crate::identity::client_auth::authenticate_confidential_client(

@@ -149,6 +149,8 @@ pub struct RealmConfig {
     pub webauthn_user_verification: Option<String>,
     pub registration_policy: Option<RegistrationPolicy>,
     pub dcr_policy: Option<DcrPolicy>,
+    #[serde(default)]
+    pub client_id_metadata_documents: bool,
     pub federation_link_mode: Option<LinkMode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<PermissionDefinition>,

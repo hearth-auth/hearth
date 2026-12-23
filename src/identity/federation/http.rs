@@ -24,6 +24,7 @@ pub trait FederationHttpTransport: Send + Sync {
 pub struct UreqFederationTransport;
 
 const FED_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const MAX_FED_RESPONSE_BYTES: u64 = 1024 * 1024;
 const FED_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn federation_agent_config() -> ureq::config::Config {
@@ -81,12 +82,15 @@ impl FederationHttpTransport for UreqFederationTransport {
         };
 
         let status: u16 = response.status().into();
-        let body = response.into_body().read_to_string().map_err(|e| {
-            IdentityError::FederationUpstreamError {
+        let body = response
+            .into_body()
+            .into_with_config()
+            .limit(MAX_FED_RESPONSE_BYTES)
+            .read_to_string()
+            .map_err(|e| IdentityError::FederationUpstreamError {
                 provider: "transport".to_string(),
                 reason: format!("failed to read response body: {e}"),
-            }
-        })?;
+            })?;
 
         Ok(FedHttpResponse { status, body })
     }

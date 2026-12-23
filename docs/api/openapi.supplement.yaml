@@ -120,6 +120,51 @@ paths:
         "200":
           description: OpenID Connect discovery metadata (RFC 8414)
 
+  /.well-known/oauth-authorization-server/realms/{realm}:
+    get:
+      summary: Authorization server metadata of a realm (RFC 8414)
+      operationId: realmAuthorizationServerMetadata
+      tags: [OIDC]
+      parameters:
+        - name: realm
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: JSON metadata document
+
+  /.well-known/openid-configuration/realms/{realm}:
+    get:
+      summary: OIDC discovery of a realm at its RFC 8414 address
+      operationId: realmOidcDiscoveryWellKnown
+      tags: [OIDC]
+      parameters:
+        - name: realm
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: JSON metadata document
+
+  /.well-known/oauth-protected-resource/realms/{realm}:
+    get:
+      summary: Protected resource metadata of a realm (RFC 9728)
+      operationId: realmProtectedResourceMetadata
+      tags: [OIDC]
+      parameters:
+        - name: realm
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: JSON metadata document
+
   /jwks:
     get:
       summary: JWKS — public signing keys (alias)

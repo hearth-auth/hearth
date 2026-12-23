@@ -238,6 +238,14 @@ pub struct OAuthClient {
     grant_types_enforced: bool,
     #[serde(default = "default_require_pkce")]
     require_pkce: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metadata_document: Option<MetadataDocument>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct MetadataDocument {
+    pub(crate) url: String,
+    pub(crate) read_at: Timestamp,
 }
 
 fn is_unset<T: Default + PartialEq>(value: &T) -> bool {
@@ -297,6 +305,7 @@ impl OAuthClient {
             mfa_required: MfaSetting::default(),
             grant_types_enforced: true,
             require_pkce: true,
+            metadata_document: None,
         }
     }
 
@@ -335,6 +344,7 @@ impl OAuthClient {
             mfa_required: MfaSetting::default(),
             grant_types_enforced: true,
             require_pkce: true,
+            metadata_document: None,
         }
     }
 
@@ -394,6 +404,27 @@ impl OAuthClient {
 
     pub(crate) fn set_client_name(&mut self, name: String) {
         self.client_name = name;
+    }
+
+    #[must_use]
+    pub fn issued_client_id(&self) -> String {
+        match &self.metadata_document {
+            Some(document) => document.url.clone(),
+            None => self.client_id.as_uuid().to_string(),
+        }
+    }
+
+    #[must_use]
+    pub fn metadata_url(&self) -> Option<&str> {
+        self.metadata_document.as_ref().map(|d| d.url.as_str())
+    }
+
+    pub(crate) fn metadata_document(&self) -> Option<&MetadataDocument> {
+        self.metadata_document.as_ref()
+    }
+
+    pub(crate) fn set_metadata_document(&mut self, document: MetadataDocument) {
+        self.metadata_document = Some(document);
     }
 
     pub(crate) fn set_redirect_uris(&mut self, uris: Vec<String>) {
@@ -609,6 +640,19 @@ pub struct UpdateClientRequest {
 pub struct BackchannelTarget {
     pub uri: String,
     pub logout_token: String,
+}
+
+pub(crate) const NO_CSRF_PROTECTION: &str = "state, nonce or code_challenge is required";
+
+pub(crate) fn has_csrf_protection(
+    state: &str,
+    code_challenge: Option<&str>,
+    nonce: Option<&str>,
+) -> bool {
+    [Some(state), code_challenge, nonce]
+        .into_iter()
+        .flatten()
+        .any(|value| !value.is_empty())
 }
 
 pub(crate) const SIGN_IN_WINDOW_SECS: i64 = 600;
@@ -904,6 +948,8 @@ pub struct OidcDiscoveryDocument {
     pub request_parameter_supported: bool,
     #[serde(default)]
     pub request_uri_parameter_supported: bool,
+    #[serde(default)]
+    pub client_id_metadata_document_supported: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

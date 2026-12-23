@@ -137,6 +137,8 @@ impl RegistrationPolicyYaml {
 pub struct DcrPolicyYaml {
     #[serde(default)]
     pub mode: DcrModeYaml,
+    #[serde(default)]
+    pub client_id_metadata_documents: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]

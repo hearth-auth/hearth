@@ -324,6 +324,19 @@ pub(super) async fn admin_patch_realm_config(
     if let Some(v) = body["email_otp_max_attempts"].as_u64() {
         config.email_otp_max_attempts = Some(u32::try_from(v).unwrap_or(u32::MAX));
     }
+    match body.get("client_id_metadata_documents") {
+        None => {}
+        Some(serde_json::Value::Bool(enabled)) => config.client_id_metadata_documents = *enabled,
+        Some(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "client_id_metadata_documents must be a boolean"
+                })),
+            )
+                .into_response();
+        }
+    }
     if let Err(resp) = apply_dcr_policy(&body, &mut config) {
         return resp;
     }
@@ -355,6 +368,7 @@ fn reject_unknown_realm_config_keys(body: &serde_json::Value) -> Result<(), Resp
         "email_otp_expiry_seconds",
         "email_otp_max_attempts",
         "dcr_policy",
+        "client_id_metadata_documents",
     ];
     if let Some(obj) = body.as_object() {
         if let Some(unknown) = obj.keys().find(|k| !KNOWN_KEYS.contains(&k.as_str())) {

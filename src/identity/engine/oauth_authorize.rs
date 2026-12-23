@@ -1,4 +1,6 @@
-use crate::identity::oidc::{RequestUse, SIGN_IN_WINDOW_SECS};
+use crate::identity::oidc::{
+    has_csrf_protection, RequestUse, NO_CSRF_PROTECTION, SIGN_IN_WINDOW_SECS,
+};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ring::rand::SecureRandom;
@@ -291,9 +293,13 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        if request.state.is_empty() {
+        if !has_csrf_protection(
+            &request.state,
+            request.code_challenge.as_deref(),
+            request.nonce.as_deref(),
+        ) {
             return Err(IdentityError::InvalidGrant {
-                reason: "state parameter is required for CSRF protection".to_string(),
+                reason: NO_CSRF_PROTECTION.to_string(),
             });
         }
 
@@ -612,9 +618,13 @@ impl EmbeddedIdentityEngine {
                 reason: "response_type must be 'code'".to_string(),
             });
         }
-        if effective.state.is_empty() {
+        if !has_csrf_protection(
+            &effective.state,
+            effective.code_challenge.as_deref(),
+            effective.nonce.as_deref(),
+        ) {
             return Err(IdentityError::InvalidInput {
-                reason: "state must not be empty".to_string(),
+                reason: NO_CSRF_PROTECTION.to_string(),
             });
         }
         Self::check_dpop_jkt(effective.dpop_jkt.as_deref())?;

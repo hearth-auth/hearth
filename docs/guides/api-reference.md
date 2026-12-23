@@ -213,6 +213,8 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 |---|---|---|---|
 | Discovery | `GET` | `/health` | Liveness probe |
 | Discovery | `GET` | `/.well-known/openid-configuration` | OIDC Discovery 1.0 metadata |
+| Discovery | `GET` | `/.well-known/oauth-authorization-server/realms/{realm}` | The realm's metadata at its RFC 8414 address (also `/.well-known/openid-configuration/realms/{realm}`) |
+| Discovery | `GET` | `/.well-known/oauth-protected-resource`, `…/realms/{realm}` | RFC 9728 metadata: which issuer to use |
 | Discovery | `GET` | `/jwks` | Per-realm public signing keys (aliases: `/certs`, `/.well-known/jwks.json`) |
 | OAuth/OIDC | `GET`/`POST` | `/authorize` | Authorization request — `GET` is the browser redirect entry point, `POST` the form-post variant |
 | OAuth/OIDC | `POST` | `/token` | Token exchange (code / refresh / client_credentials / device_code). The answer states the real `expires_in` and the granted `scope`; a refresh can send a smaller `scope` |
@@ -427,6 +429,37 @@ Whether DCR is
 open, token-gated, or disabled is controlled by `realms.<name>.auth.dcr.mode` in
 `hearth.yaml` (see [docs/guides/configuration-reference.md — `realms.<name>.auth.dcr`](configuration-reference.md#realmsnameauthdcr))
 or at runtime via `PATCH /admin/realms/{realm_id}/config` with the `dcr_policy` field.
+
+A page in a browser can call `/register` from any origin. The client it registers can read token
+answers from the origins of its `redirect_uris`.
+
+### Client ID Metadata Documents
+
+An app can sign users in without being registered. It publishes a JSON document and uses the `https`
+address of that document as its `client_id`:
+
+```json
+{
+  "client_id": "https://app.example.com/oauth/client.json",
+  "client_name": "Example App",
+  "redirect_uris": ["https://app.example.com/callback"],
+  "token_endpoint_auth_method": "none"
+}
+```
+
+A realm accepts this only when an administrator turns it on, with
+`auth.dcr.client_id_metadata_documents: true` in `hearth.yaml` or with
+`{"client_id_metadata_documents": true}` in `PATCH /admin/realms/{realm_id}/config`. The realm's
+discovery document then says `"client_id_metadata_document_supported": true`.
+
+- Hearth reads the document after the user has signed in, and again after an hour. The user always
+  sees the consent page, which shows the host of the document and of the redirect address.
+- The address has a path, a lowercase host, and no query, fragment or `%` escape. The document is at
+  most 10 KB. Redirects and private network addresses are refused.
+- The app is a public, third-party client: it uses PKCE and names each `scope` it wants. Documents with
+  another `token_endpoint_auth_method` than `none` are refused.
+- To block an app, archive it in the console. A deleted app comes back the next time it is used.
+- An app must start a sign-in with a normal authorization request before it can use `/as/par`.
 
 ### ID-token signing algorithm (`id_token_signed_response_alg`)
 

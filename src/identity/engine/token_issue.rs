@@ -84,7 +84,11 @@ impl TokenEngine for EmbeddedIdentityEngine {
 
         let scope_str: String = resolved.granted_scopes.join(" ");
         if let Some(ref cid) = ctx.client_id {
-            crate::identity::tokens::TokenClaims::insert_client_id(&mut custom, cid);
+            let issued = resolved_client.as_ref().map_or_else(
+                || crate::identity::tokens::issued_client_id(cid),
+                OAuthClient::issued_client_id,
+            );
+            crate::identity::tokens::TokenClaims::insert_client_id(&mut custom, issued);
         }
 
         self.audit_token_issued(realm_id, user_id, session_id, &session)?;

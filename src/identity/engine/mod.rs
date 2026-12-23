@@ -12,6 +12,7 @@ mod audit_metadata;
 mod audit_record;
 mod bulk_import;
 pub(crate) mod client_jwks;
+mod client_metadata;
 mod config;
 mod consent;
 mod construct;

@@ -62,7 +62,6 @@ impl EmbeddedIdentityEngine {
 
         let grant = self.code_grant_claims(
             realm_id,
-            request,
             &stored_code,
             &user,
             &client,
@@ -348,7 +347,6 @@ impl EmbeddedIdentityEngine {
     fn code_grant_claims(
         &self,
         realm_id: &RealmId,
-        request: &TokenExchangeRequest,
         stored_code: &StoredAuthorizationCode,
         user: &User,
         client: &OAuthClient,
@@ -413,7 +411,7 @@ impl EmbeddedIdentityEngine {
             );
         }
 
-        TokenClaims::insert_client_id(&mut access_custom, &request.client_id);
+        TokenClaims::insert_client_id(&mut access_custom, client.issued_client_id());
 
         Ok(CodeGrantClaims {
             scope_value,
@@ -506,10 +504,13 @@ impl EmbeddedIdentityEngine {
             cnf,
             custom: access_claims.custom.clone(),
         };
+        let issued = access_claims
+            .client_id()
+            .map_or_else(|| issued_client_id(&request.client_id), str::to_string);
         let id_token_claims = TokenClaims {
             sub: stored_code.user_id.to_string(),
             iss: self.realm_issuer_url(realm_id),
-            aud: Audience::single(issued_client_id(&request.client_id)),
+            aud: Audience::single(issued.clone()),
             exp: iat + access_ttl_secs,
             iat,
             nbf: None,
@@ -521,7 +522,7 @@ impl EmbeddedIdentityEngine {
             fid: None,
             scope,
             nonce: stored_code.nonce.clone(),
-            azp: Some(issued_client_id(&request.client_id)),
+            azp: Some(issued),
             roles: grant.id_roles,
             groups: grant.id_groups,
             org_groups: Vec::new(),
@@ -933,7 +934,7 @@ impl EmbeddedIdentityEngine {
         dpop_jkt: Option<&str>,
     ) -> TokenClaims {
         let mut custom = CustomClaims::new();
-        TokenClaims::insert_client_id(&mut custom, client_id);
+        TokenClaims::insert_client_id(&mut custom, issued_client_id(client_id));
         TokenClaims {
             sub: crate::core::TokenSubject::Client(client_id.clone()).to_string(),
             iss: self.realm_issuer_url(realm_id),

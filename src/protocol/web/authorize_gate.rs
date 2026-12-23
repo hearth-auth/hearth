@@ -387,7 +387,11 @@ async fn resolve_granted_scopes(
                 realm,
                 error_return,
                 "invalid_scope",
-                "a requested scope is not available",
+                if params.scope.trim().is_empty() {
+                    "the scope parameter is required"
+                } else {
+                    "a requested scope is not available"
+                },
             )
             .await)
         }

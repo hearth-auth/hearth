@@ -235,11 +235,8 @@ impl TokenClaims {
         self.custom.text(CLIENT_ID_CLAIM)
     }
 
-    pub(crate) fn insert_client_id(custom: &mut CustomClaims, client_id: &crate::core::ClientId) {
-        custom.insert(
-            CLIENT_ID_CLAIM,
-            ClaimValue::text(issued_client_id(client_id)),
-        );
+    pub(crate) fn insert_client_id(custom: &mut CustomClaims, issued_client_id: String) {
+        custom.insert(CLIENT_ID_CLAIM, ClaimValue::text(issued_client_id));
     }
 }
 
@@ -250,7 +247,9 @@ pub(crate) fn issued_client_id(client_id: &crate::core::ClientId) -> String {
 
 #[must_use]
 pub(crate) fn parse_issued_client_id(raw: &str) -> Option<crate::core::ClientId> {
-    let uuid = Uuid::parse_str(raw).ok()?;
+    let Ok(uuid) = Uuid::parse_str(raw) else {
+        return crate::identity::client_metadata::client_id_of_url(raw);
+    };
     let client_id = crate::core::ClientId::new(uuid);
     (issued_client_id(&client_id) == raw).then_some(client_id)
 }

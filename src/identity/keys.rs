@@ -102,6 +102,7 @@ const PASSWORD_RESET_RL_PREFIX: &str = "rl:rpwreset:";
 
 const REGISTRATION_EMAIL_RL_PREFIX: &str = "rl:rreg-email:";
 
+const CLIENT_METADATA_READS_PREFIX: &str = "rl:client_metadata:";
 const PROMPT_NONE_TRACKER_PREFIX: &str = "rl:prompt_none:";
 
 const FED_EXT_PREFIX: &str = "fed:ext:";
@@ -1074,6 +1075,10 @@ pub(crate) fn encode_registration_email_rl_tracker(email: &str) -> Vec<u8> {
 
 pub(crate) fn registration_email_rl_scan_prefix() -> Vec<u8> {
     REGISTRATION_EMAIL_RL_PREFIX.as_bytes().to_vec()
+}
+
+pub(crate) fn encode_client_metadata_reads(user_id: &UserId) -> Vec<u8> {
+    format!("{CLIENT_METADATA_READS_PREFIX}{}", user_id.as_uuid()).into_bytes()
 }
 
 pub(crate) fn encode_prompt_none_tracker(user_id: &UserId) -> Vec<u8> {

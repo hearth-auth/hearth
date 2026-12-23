@@ -367,6 +367,12 @@ identity_facade! {
             resource: Option<&str>,
             scope: Option<&str>,
         ) -> Result<TokenPair, IdentityError>;
+        fn client_of_metadata_document(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            url: &str,
+            http: &Arc<dyn federation::FederationHttpTransport>,
+        ) -> Result<OAuthClient, IdentityError>;
         fn register_client(
             realm_id: &RealmId,
             request: &RegisterClientRequest,
