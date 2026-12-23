@@ -1,6 +1,8 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use axum::response::IntoResponse as _;
+
 use crate::core::{rate_limit_key_str, ClientId, ExpiringMap, RealmId, UserId};
 
 pub const LIMITER_CAPACITY: usize = 100_000;
@@ -279,6 +281,17 @@ impl JwksRateLimiter {
 
 pub const REALMS_ARE_YAML_MANAGED: &str =
     "Realms are managed via hearth.yaml. Remove this endpoint from your client.";
+
+pub(crate) fn realms_are_yaml_managed() -> axum::response::Response {
+    (
+        axum::http::StatusCode::METHOD_NOT_ALLOWED,
+        axum::Json(serde_json::json!({
+            "error": "method_not_allowed",
+            "message": REALMS_ARE_YAML_MANAGED
+        })),
+    )
+        .into_response()
+}
 
 pub const SUPERUSER_PERMISSION: &str = "hearth.admin";
 
@@ -953,6 +966,55 @@ pub async fn admin_realm_scope(
          policy governs this realm pair"
     );
     Ok(AdminRealmScope::Permitted)
+}
+
+pub(crate) fn realm_wide_permissions(
+    rbac: &dyn crate::rbac::RbacEngine,
+    realm_id: &RealmId,
+    claims: &crate::identity::TokenClaims,
+) -> Result<Vec<String>, crate::rbac::RbacError> {
+    if claims.oid.is_none() {
+        return Ok(claims.permissions.clone());
+    }
+    let subject = claims.sub.strip_prefix("user_").unwrap_or(&claims.sub);
+    let Ok(user) = subject.parse::<uuid::Uuid>() else {
+        return Ok(Vec::new());
+    };
+    let realm_wide = rbac.realm_wide_permissions(realm_id, &UserId::new(user))?;
+    Ok(claims
+        .permissions
+        .iter()
+        .filter(|p| realm_wide.iter().any(|r| r.as_str() == p.as_str()))
+        .cloned()
+        .collect())
+}
+
+pub(crate) fn refuse_admin_role_in_one_organization(
+    rbac: &dyn crate::rbac::RbacEngine,
+    realm_id: &RealmId,
+    role_id: &crate::rbac::RoleId,
+) -> Result<(), crate::rbac::RbacError> {
+    let conferred = rbac.resolve_role_permissions(realm_id, role_id)?;
+    match conferred
+        .into_iter()
+        .find(crate::rbac::Permission::is_reserved)
+    {
+        None => Ok(()),
+        Some(permission) => Err(crate::rbac::RbacError::AdminRoleNeedsRealmScope {
+            permission: permission.as_str().to_string(),
+        }),
+    }
+}
+
+pub(crate) fn assign_role(
+    rbac: &dyn crate::rbac::RbacEngine,
+    realm_id: &RealmId,
+    req: &crate::rbac::AssignRoleRequest,
+) -> Result<crate::rbac::RoleAssignment, crate::rbac::RbacError> {
+    if matches!(req.scope, crate::rbac::Scope::Org { .. }) {
+        refuse_admin_role_in_one_organization(rbac, realm_id, &req.role_id)?;
+    }
+    rbac.assign_role(realm_id, req)
 }
 
 pub(crate) async fn token_client_may_administer(

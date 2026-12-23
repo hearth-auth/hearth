@@ -441,3 +441,35 @@ async fn user_email_otp_enabled_starts_false_and_set_on_enrollment() {
         "email_otp_enabled must be true after completing the enrollment flow"
     );
 }
+
+#[tokio::test]
+async fn the_code_mail_names_the_configured_lifetime() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    for (name, configured, expected) in [
+        ("ttl-default", None, "expires in 10 minutes."),
+        ("ttl-minute", Some(60), "expires in 1 minute."),
+        ("ttl-seconds", Some(90), "expires in 90 seconds."),
+    ] {
+        let config = RealmConfig {
+            email_otp_expiry_seconds: configured,
+            ..RealmConfig::default()
+        };
+        let realm = harness
+            .identity()
+            .create_realm(&CreateRealmRequest {
+                name: name.to_string(),
+                config: Some(config),
+            })
+            .expect("create realm");
+        let sender = CapturingEmailSender::new();
+        let svc = make_email_service(sender.clone());
+        harness
+            .identity()
+            .issue_email_otp(realm.id(), "t@example.com", HMAC_KEY, &svc, None, 1_000)
+            .expect("issue");
+        let sent = sender.messages.lock().unwrap();
+        let mail = sent.last().expect("one mail");
+        assert!(mail.text_body.contains(expected), "{}", mail.text_body);
+        assert!(mail.html_body.contains(expected), "{}", mail.html_body);
+    }
+}

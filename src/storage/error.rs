@@ -53,6 +53,16 @@ pub enum StorageError {
         supported: u32,
     },
 
+    MissingStoreFormat {
+        data_dir: PathBuf,
+        supported: u32,
+    },
+
+    StoreFilesMismatch {
+        data_dir: PathBuf,
+        reason: String,
+    },
+
     InvalidRange,
 
     ReadOnlySnapshot,
@@ -122,6 +132,68 @@ impl StorageError {
     #[must_use]
     pub fn retry_class_of(err: &(dyn std::error::Error + 'static)) -> Option<RetryClass> {
         err.downcast_ref::<Self>().and_then(Self::retry_class)
+    }
+}
+
+impl StorageError {
+    pub(crate) fn at_start(self, data_dir: &std::path::Path) -> Self {
+        use std::io::ErrorKind;
+
+        let Self::Io(e) = self else {
+            return self;
+        };
+        let advice = match e.kind() {
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+                ". The disk is full: free some space and start again"
+            }
+            ErrorKind::ReadOnlyFilesystem => {
+                ". The file system is read-only: mount it writable and start again"
+            }
+            ErrorKind::PermissionDenied => {
+                ". The user that runs Hearth must be able to read and write it"
+            }
+            _ => "",
+        };
+        Self::Io(std::io::Error::new(
+            e.kind(),
+            format!("data directory '{}': {e}{advice}", data_dir.display()),
+        ))
+    }
+
+    fn fmt_store_format(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedStoreFormat {
+                data_dir,
+                found,
+                supported,
+            } => write!(
+                f,
+                "the FORMAT file of data directory '{}' says {found:?}; this build reads \
+                 store format {supported} and upgrades store format {}. Run the build that wrote it, or see \
+                 docs/guides/upgrading.md",
+                data_dir.display(),
+                supported - 1
+            ),
+            Self::MissingStoreFormat {
+                data_dir,
+                supported,
+            } => write!(
+                f,
+                "data directory '{}' holds store files but no FORMAT file: a build older than \
+                 4.10.0 wrote it, or the FORMAT file was lost. This build reads only store \
+                 format {supported}. See docs/guides/upgrading.md",
+                data_dir.display()
+            ),
+            Self::StoreFilesMismatch { data_dir, reason } => write!(
+                f,
+                "the files of data directory '{}' are not the ones the store wrote last: \
+                 {reason}. Refusing to start, because deleted data could come back or \
+                 acknowledged writes could be missing. See \"Missing or replaced store file\" \
+                 in docs/guides/disaster-recovery.md",
+                data_dir.display()
+            ),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -209,17 +281,9 @@ impl fmt::Display for StorageError {
                 snapshot_id,
                 finish_error,
             } => write_torn_restore(f, marker_path, snapshot_id, finish_error.as_deref()),
-            Self::UnsupportedStoreFormat {
-                data_dir,
-                found,
-                supported,
-            } => write!(
-                f,
-                "the FORMAT file of data directory '{}' says {found:?}; this build reads only \
-                 store format {supported}. Run the build that wrote it, or see \
-                 docs/guides/upgrading.md",
-                data_dir.display()
-            ),
+            Self::UnsupportedStoreFormat { .. }
+            | Self::MissingStoreFormat { .. }
+            | Self::StoreFilesMismatch { .. } => self.fmt_store_format(f),
         }
     }
 }
@@ -271,6 +335,8 @@ impl std::error::Error for StorageError {
             | Self::ClusterWriteOutcomeUnknown { .. }
             | Self::TornSnapshotRestore { .. }
             | Self::UnsupportedStoreFormat { .. }
+            | Self::MissingStoreFormat { .. }
+            | Self::StoreFilesMismatch { .. }
             | Self::WalMidSegmentCorruption { .. } => None,
         }
     }
@@ -336,5 +402,25 @@ mod tests {
             reason: "x".to_string(),
         };
         assert!(lag.to_string().starts_with("cluster unavailable"), "{lag}");
+    }
+
+    #[test]
+    fn a_full_or_read_only_disk_at_the_start_says_what_to_do() {
+        use std::io::ErrorKind;
+
+        for (kind, advice) in [
+            (ErrorKind::StorageFull, "free some space"),
+            (ErrorKind::QuotaExceeded, "free some space"),
+            (ErrorKind::ReadOnlyFilesystem, "mount it writable"),
+            (ErrorKind::PermissionDenied, "read and write it"),
+        ] {
+            let error = StorageError::Io(kind.into()).at_start(std::path::Path::new("/data/h"));
+            let text = error.to_string();
+            assert!(
+                text.contains("'/data/h'") && text.contains(advice),
+                "{text}"
+            );
+            assert!(matches!(error, StorageError::Io(e) if e.kind() == kind));
+        }
     }
 }

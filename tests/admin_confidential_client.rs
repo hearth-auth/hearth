@@ -36,7 +36,7 @@ async fn fixture() -> Fx {
         .expect("create user");
     let role = h
         .rbac()
-        .get_role_by_name(&realm, "hearth.clients.admin")
+        .get_role_by_name(&realm, "realm.admin")
         .expect("lookup role")
         .expect("seed role");
     h.rbac()

@@ -188,7 +188,7 @@ The `rules review (advisory)` check comments on a PR that changes production Rus
 
 ## Security
 
-- **Signing**: Ed25519 for everything Hearth issues and validates. RS256 is permitted only for ID tokens, when a client requests it via `id_token_signed_response_alg` (OIDC Core interop). No HS256, no `alg:none`.
+- **Signing**: Ed25519 for everything Hearth issues and validates. RS256 is permitted only for ID tokens, when a client requests it via `id_token_signed_response_alg` (OIDC Core interop). RSA-SHA256 is permitted for one thing that is not a token: a SAML `AuthnRequest`, when the connector sets `sign_authn_requests`. No HS256, no `alg:none`.
 - **Password hashing**: Argon2id, OWASP parameters. Off hot path.
 - **Crypto**: `ring` or `RustCrypto`. No hand-rolled crypto. Constant-time secret comparisons.
 - **Input validation**: Each layer validates its own invariants. Must not assume upstream validated.

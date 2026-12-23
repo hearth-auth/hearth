@@ -76,7 +76,7 @@
 | SAML 2.0 — SP (inbound federation, strict profile) | ✅ Shipped | `src/identity/federation/saml/sp.rs`; spec [openspec/specs/saml-sp-profile/spec.md](../openspec/specs/saml-sp-profile/spec.md) |
 | SAML 2.0 — IdP (Hearth asserts to third-party SPs) | ❌ Removed in 3.0.0 | `realms.<name>.saml_service_providers` now stops startup (OpenSpec `scope-trim-trusted-core`) |
 | SCIM 2.0 provisioning (Users, Groups, ServiceProviderConfig) | ✅ Shipped | `src/protocol/scim/` |
-| Agent identity — Agent Card, DPoP, delegation, AATs, approvals | ✅ Shipped | `src/protocol/http/agents.rs`, `src/identity/engine/{aat,approval,txn,cross_realm,spiffe}.rs` |
+| Agent identity — Agent Card, DPoP, delegation, AATs, approvals | ✅ Shipped | `src/protocol/http/agents.rs`, `src/identity/engine/{aat,approval,txn,cross_realm}.rs` |
 
 ---
 

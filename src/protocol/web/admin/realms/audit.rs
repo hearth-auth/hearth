@@ -1,4 +1,5 @@
 use super::*;
+use crate::identity::audit_prune::realm_retention;
 
 pub struct AuditRow {
     pub event: crate::audit::AuditEvent,
@@ -680,7 +681,7 @@ pub async fn admin_api_audit_config_get(
     target: TargetRealm,
     AxumPath(_realm_name): AxumPath<String>,
 ) -> Response {
-    match state.audit.get_retention_config(target.id()) {
+    match realm_retention(state.audit.as_ref(), &target.0) {
         Ok(config) => axum::response::Json(config).into_response(),
         Err(e) => {
             tracing::warn!(error = %e, "audit config get failed");
@@ -725,7 +726,7 @@ pub async fn admin_api_audit_prune(
     target: TargetRealm,
     AxumPath(_realm_name): AxumPath<String>,
 ) -> Response {
-    let config = match state.audit.get_retention_config(target.id()) {
+    let config = match realm_retention(state.audit.as_ref(), &target.0) {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!(error = %e, "audit prune: config fetch failed");

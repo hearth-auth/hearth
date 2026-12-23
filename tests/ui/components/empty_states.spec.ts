@@ -1,4 +1,4 @@
-import { test, expect, type Browser } from '@playwright/test';
+import { test, expect } from '@playwright/test';
 import { AUTH_DIR } from '../helpers/actions';
 import { instrumentPage, assertPageClean } from '../helpers/assertions';
 import * as path from 'path';
@@ -7,53 +7,16 @@ const BASE_URL = process.env.HEARTH_URL ?? 'http://127.0.0.1:8420';
 
 test.use({ storageState: path.join(AUTH_DIR, 'admin.json') });
 
-/**
- * Creates a fresh realm via the onboarding wizard UI and returns its name.
- *
- * POST /admin/realms is intentionally disabled (realms are managed via
- * hearth.yaml in production). The wizard form at /ui/admin/onboarding/realm
- * is the correct runtime path for realm creation and works regardless of
- * whether other realms already exist.
- */
-async function createEmptyRealm(browser: Browser, suffix: string): Promise<string> {
-  const realmName = `ui-empty-${suffix}`;
-  const ctx = await browser.newContext({ storageState: path.join(AUTH_DIR, 'admin.json') });
-  const page = await ctx.newPage();
-
-  // Fetch CSRF token from an authenticated page (it's session-bound).
-  await page.goto(`${BASE_URL}/ui/admin/realms`, { waitUntil: 'domcontentloaded' });
-  const csrf = await page.$eval(
-    'meta[name="csrf"]',
-    (el: Element) => (el as HTMLMetaElement).content ?? '',
-  );
-
-  // Submit the realm creation wizard form. The server creates the realm and
-  // redirects to step 2 (/ui/admin/onboarding/app?realm=...).
-  // ctx.request shares the browser context cookies, so the session is intact.
-  const resp = await ctx.request.post(`${BASE_URL}/ui/admin/onboarding/realm`, {
-    form: {
-      _csrf: csrf,
-      realm_name: realmName,
-      display_name: realmName,
-      theme: 'ember',
-    },
-  });
-
-  await ctx.close();
-
-  if (!resp.ok()) {
-    const body = await resp.text();
-    throw new Error(`Failed to create realm ${realmName}: HTTP ${resp.status()} — ${body.slice(0, 200)}`);
-  }
-
-  return realmName;
-}
+/** Declared in tests/ui/hearth.yaml: a realm that no spec writes to. */
+const emptyRealm = 'ui-empty';
 
 test.describe('Empty state partials', () => {
-  let emptyRealm: string;
-
-  test.beforeAll(async ({ browser }) => {
-    emptyRealm = await createEmptyRealm(browser, Date.now().toString());
+  test.beforeAll(async ({ request }) => {
+    const resp = await request.get(`${BASE_URL}/ui/admin/realms/${emptyRealm}/users`);
+    expect(
+      resp.status(),
+      `realm '${emptyRealm}' is missing: start Hearth with --config tests/ui/hearth.yaml`,
+    ).toBe(200);
   });
 
   test.beforeEach(async ({ page }) => {

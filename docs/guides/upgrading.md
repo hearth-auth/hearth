@@ -99,24 +99,38 @@ Work through this list for every upgrade, including patch releases.
 
   ```bash
   cat /var/lib/hearth/data/FORMAT
-  # → hearth-store-format 6
+  # → hearth-store-format 7
   ```
 
-  A Hearth build reads and writes exactly one store format version. At startup it compares
-  `FORMAT` with its own version and refuses a data directory with a different version, before it
-  reads a record:
+  This build writes store format 7. It also reads store format 6, which releases 4.12.0 to
+  4.18 wrote: the first start brings the data directory to format 7 and changes no record. An
+  older build refuses the directory after that. **Take the backup above first: the only way back
+  is to restore it with the old build.** If the first start is interrupted, start again.
+
+  From then on Hearth notices a store file that is missing or was replaced
+  ([Missing or replaced store file](./disaster-recovery.md#missing-or-replaced-store-file)).
+  The first start itself cannot: format 6 keeps no list of its files. It takes the `*.sst` files
+  that are there as the complete store and logs their numbers. It stops at a file that it cannot
+  read and warns when `hearth.wal` is missing, but it does not notice an SST that was lost before
+  the upgrade, or an old one that was copied back. If the directory was ever copied or repaired
+  by hand, check the users and roles after the upgrade. At startup
+  Hearth compares `FORMAT` with the versions it reads and refuses a data directory with a
+  different version, before it reads a record:
 
   ```
   the FORMAT file of data directory '/var/lib/hearth/data' says "hearth-store-format 1"; this
-  build reads only store format 6. Run the build that wrote it, or see docs/guides/upgrading.md
+  build reads store format 7 and upgrades store format 6. Run the build that wrote it, or see
+  docs/guides/upgrading.md
   ```
 
-  A data directory without `FORMAT` (a new directory, or one from a build before this check) gets
-  the version of the build that opens it.
+  An empty data directory gets the version of the build that opens it. A directory that holds
+  store files (`hearth.wal`, `hearth.keys` or `*.sst`) but no `FORMAT` file is refused. A build
+  older than 4.10.0 wrote it, or the file was lost in a copy. For an older store, use the backup
+  steps below. For an incomplete copy, copy the directory again with `FORMAT`.
 
-  **Hearth does not migrate a data directory from one store format version to another.** A
-  release that changes the store format says so in `CHANGELOG.md` with `**Breaking:**`. To move to
-  that release, use the backup archive: it is a logical export of the records, not a copy of the
+  A release that changes the store format says so in `CHANGELOG.md` with `**Breaking:**`. **A data
+  directory of an older version than the ones above is not migrated.** To move it to this
+  release, use the backup archive: it is a logical export of the records, not a copy of the
   store files, so it does not depend on the store format.
 
   1. Take a backup with the old build (the pre-upgrade backup above).
@@ -503,6 +517,19 @@ The check alone cannot tell a split from tampering. So for each realm:
    affected.
 
 ---
+
+### Callback addresses of sign-in providers
+
+The callback address of each OIDC, Google, GitHub, Microsoft or Apple provider now ends in its key:
+`/ui/realms/{realm}/federation/callback/{provider key}`. The older addresses answer `404`. SAML
+providers are not affected.
+
+1. Before the upgrade, add the new address at each provider and leave the old one in place.
+2. Upgrade, and sign in once with each provider.
+3. Remove the old address at each provider.
+
+If a provider takes only one address, change it right after the upgrade. Sign-in through that
+provider may not work between the two steps.
 
 ## Cluster upgrades
 

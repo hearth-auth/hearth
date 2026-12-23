@@ -12,7 +12,7 @@ use super::auth::{verify_csrf_form_field, RequireAdmin, RequireCsrf, TargetRealm
 use super::handlers_common::FriendlyForm;
 use super::templates::{render, Flash};
 use super::WebState;
-use crate::config::{Config, ValidationIssue};
+use crate::config::{check_edited, hide_secrets, Config};
 use crate::core::{ClientId, InvitationId, OrganizationId, RealmId, SessionId};
 use crate::identity::claims_config::ClaimSource;
 use crate::identity::oidc::{ClientTrustLevel, RegisterClientRequest, UpdateClientRequest};

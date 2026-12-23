@@ -147,21 +147,15 @@ Response:
 
 A value of `0` means unlimited retention — events are never automatically pruned.
 
-### Update the retention policy
+### Change the retention policy
 
-`PUT /admin/api/realms/{realm}/audit/config`
+Set it in `hearth.yaml`, then restart or reload Hearth:
 
-```bash
-curl -X PUT https://auth.example.com/admin/api/realms/production/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"retention_days": 365}'
-```
-
-The server responds with the updated config object:
-
-```json
-{ "retention_days": 365 }
+```yaml
+realms:
+  my-realm:
+    audit:
+      retention_days: 365   # 0 = never prune automatically
 ```
 
 **Special values:**
@@ -288,16 +282,12 @@ curl -sf "https://auth.example.com/admin/realms/$REALM/audit/export" \
 
 Each realm has its own retention policy. A multi-tenant deployment might set a short window for dev realms and a longer one for production:
 
-```bash
-# Short retention for dev
-curl -X PUT https://auth.example.com/admin/api/realms/dev/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"retention_days": 14}'
-
-# 1-year retention for production
-curl -X PUT https://auth.example.com/admin/api/realms/production/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"retention_days": 365}'
+```yaml
+realms:
+  dev:
+    audit:
+      retention_days: 14
+  production:
+    audit:
+      retention_days: 365
 ```
