@@ -177,6 +177,16 @@ pub(crate) fn not_found_authed(
     )
 }
 
+pub(crate) fn sign_in_refused(realm_name: &str, detail: &'static str) -> Response {
+    render_status(
+        &ForbiddenTemplate {
+            detail,
+            ..ForbiddenTemplate::refused_network(super::auth::login_url_for_realm(Some(realm_name)))
+        },
+        StatusCode::FORBIDDEN,
+    )
+}
+
 pub(crate) fn bad_request(msg: &str) -> Response {
     render_status(
         &NotFoundTemplate::new(msg.to_string()),
