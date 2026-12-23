@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
 use serde::{Deserialize, Serialize};
@@ -10,10 +10,9 @@ use crate::audit::CreateAuditEvent;
 use crate::identity::email::{validate_email_template, EmailBranding, LocalizedEmailTemplate};
 use crate::identity::UpdateRealmRequest;
 
-use super::super::{
-    extract_admin_auth, identity_error_to_response, require_admin_permission, AppState,
-};
-use super::common::{parse_realm_id, require_realm, scoped_realm};
+use super::super::{identity_error_to_response, AppState};
+use super::common::require_realm;
+use super::gate::{Admin, PathRealm, RealmAdmin};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,25 +33,9 @@ struct RealmBrandingResponse {
 }
 
 pub(super) async fn admin_get_realm_branding(
+    Admin { realm_id, .. }: Admin<RealmAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    let realm_id = match parse_realm_id(&id) {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
     let realm = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
@@ -70,26 +53,10 @@ pub(super) async fn admin_get_realm_branding(
 }
 
 pub(super) async fn admin_patch_realm_branding(
+    Admin { auth, realm_id, .. }: Admin<RealmAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
     Json(body): Json<PatchRealmBrandingRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    let realm_id = match parse_realm_id(&id) {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
     let realm = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
@@ -160,25 +127,9 @@ pub(super) async fn admin_patch_realm_branding(
 }
 
 pub(super) async fn admin_list_realm_email_templates(
+    Admin { realm_id, .. }: Admin<RealmAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    let realm_id = match parse_realm_id(&id) {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
     let realm = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
@@ -187,25 +138,10 @@ pub(super) async fn admin_list_realm_email_templates(
 }
 
 pub(super) async fn admin_get_realm_email_template(
+    Admin { realm_id, .. }: Admin<RealmAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path((id, kind)): Path<(String, String)>,
+    Path((_, kind)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    let realm_id = match parse_realm_id(&id) {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
     let realm = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
@@ -221,27 +157,11 @@ pub(super) async fn admin_get_realm_email_template(
 }
 
 pub(super) async fn admin_put_realm_email_template(
+    Admin { auth, realm_id, .. }: Admin<RealmAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path((id, kind)): Path<(String, String)>,
+    Path((_, kind)): Path<(String, String)>,
     Json(body): Json<LocalizedEmailTemplate>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    let realm_id = match parse_realm_id(&id) {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-
     let fields_to_validate: Vec<(&str, &str)> = {
         let mut v = Vec::new();
         if let Some(ref s) = body.default.subject {
@@ -322,25 +242,10 @@ pub(super) async fn admin_put_realm_email_template(
 }
 
 pub(super) async fn admin_delete_realm_email_template(
+    Admin { auth, realm_id, .. }: Admin<RealmAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path((id, kind)): Path<(String, String)>,
+    Path((_, kind)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    let realm_id = match parse_realm_id(&id) {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
     let realm = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,

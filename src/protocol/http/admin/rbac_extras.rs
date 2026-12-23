@@ -13,9 +13,10 @@ use super::super::{
 use super::{
     audit_role_change, parse_group_id, parse_role_id, parse_user_id_path,
     reject_system_realm_write, require_group_in_realm, require_user_in_realm, resolve_org_scope,
-    role_permission_ceiling_refusal, ChangedRole, PaginationParams,
+    ChangedRole, PaginationParams,
 };
 use crate::audit::{AuditAction, CreateAuditEvent};
+use crate::protocol::role_ceiling::Grant;
 use crate::rbac::{
     AssignRoleRequest, Permission, RoleSubject, Scope, Subject, UserPermissionGrant,
 };
@@ -139,7 +140,7 @@ pub(super) async fn admin_assign_group_role(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    if let Some(refusal) = role_permission_ceiling_refusal(&state, &auth, &role_id) {
+    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [Grant::Role(&role_id)]) {
         return refusal;
     }
     let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
@@ -260,21 +261,8 @@ pub(super) async fn admin_grant_user_permission(
     let Ok(permission) = Permission::new(&body.permission) else {
         return bad_request("invalid permission name");
     };
-    let is_superuser = auth.permissions.iter().any(|p| p == "hearth.admin");
-    if !is_superuser && !auth.permissions.iter().any(|p| p == permission.as_str()) {
-        tracing::warn!(
-            granter = %auth.user_id,
-            realm_id = %auth.realm_id,
-            "permission grant blocked: the granter does not hold the permission"
-        );
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": "forbidden",
-                "error_description": "the caller does not hold the permission it tries to grant"
-            })),
-        )
-            .into_response();
+    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [Grant::Permission(&permission)]) {
+        return refusal;
     }
     let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
         Ok(s) => s,
