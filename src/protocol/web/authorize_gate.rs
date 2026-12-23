@@ -52,6 +52,7 @@ impl AuthorizeParams {
             response_type: "code".to_string(),
             response_mode: self.response_mode.as_ref().map(|m| m.as_str().to_string()),
             prompt: self.prompt.clone(),
+            session_id: self.session_id.clone(),
             mfa_proof: self.mfa_proof,
             sign_in: self.sign_in,
             browser_session_revoked: false,
@@ -76,7 +77,7 @@ impl AuthorizeParams {
             organization: p.organization.clone(),
             mfa_proof: p.mfa_proof,
             sign_in: p.sign_in,
-            session_id: None,
+            session_id: p.session_id.clone(),
         })
     }
 

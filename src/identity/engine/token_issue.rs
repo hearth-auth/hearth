@@ -104,6 +104,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
         let realm_signing_key = self.get_signing_key_or_default(realm_id);
         let family_id = uuid::Uuid::new_v4().to_string();
         let pair = realm_signing_key.issue_token_pair(&IssueTokenRequest {
+            amr: ctx.amr.clone(),
             sub: &user_id.to_string(),
             sid: &session_id.to_string(),
             tid: &realm_id.to_string(),
@@ -188,7 +189,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
         dpop_jkt: Option<&str>,
         bind_ctx: Option<&RefreshBindContext>,
     ) -> Result<TokenPair, IdentityError> {
-        self.refresh_tokens_for_resource(realm_id, refresh_token, dpop_jkt, bind_ctx, None)
+        self.refresh_tokens_for_resource(realm_id, refresh_token, dpop_jkt, bind_ctx, None, None)
     }
 
     fn refresh_tokens_for_resource(
@@ -198,6 +199,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
         dpop_jkt: Option<&str>,
         bind_ctx: Option<&RefreshBindContext>,
         resource: Option<&str>,
+        scope: Option<&str>,
     ) -> Result<TokenPair, IdentityError> {
         self.require_serving_reads()?;
 
@@ -252,6 +254,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
                 dpop_jkt,
                 bind_ctx,
                 resource,
+                scope,
             )
         } else {
             tracing::info!(
@@ -357,7 +360,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
-    fn issuance_scopes(
+    pub(super) fn issuance_scopes(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -481,7 +484,7 @@ impl EmbeddedIdentityEngine {
             ),
             client_id: ctx.client_id.clone(),
             resources: ctx.resource.iter().cloned().collect(),
-            amr_values: Vec::new(),
+            amr_values: ctx.amr.clone(),
             bound_jkt: ctx.dpop_jkt.clone(),
             scope_narrowed,
         };

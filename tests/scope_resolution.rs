@@ -374,9 +374,10 @@ async fn a_refresh_names_another_resource() {
         None,
         None,
         Some("https://other.example.com"),
+        None,
     );
     assert!(matches!(r, Err(IdentityError::InvalidTarget { .. })));
     f.h.identity()
-        .refresh_tokens_for_resource(&f.realm, &refresh, None, None, Some(MCP))
+        .refresh_tokens_for_resource(&f.realm, &refresh, None, None, Some(MCP), None)
         .expect("the grant's own resource is accepted");
 }

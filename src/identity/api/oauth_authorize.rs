@@ -44,6 +44,14 @@ pub trait AuthorizeEngine: Send + Sync {
         request_jwt: &str,
     ) -> Result<JarClaims, IdentityError>;
 
+    fn read_jar(
+        &self,
+        realm_id: &RealmId,
+        client_id: &ClientId,
+        request_jwt: &str,
+        step: oidc::RequestUse,
+    ) -> Result<JarClaims, IdentityError>;
+
     fn push_authorization_request(
         &self,
         realm_id: &RealmId,
@@ -54,6 +62,13 @@ pub trait AuthorizeEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         request_uri: &str,
+    ) -> Result<oidc::StoredPushedAuthorizationRequest, IdentityError>;
+
+    fn read_par(
+        &self,
+        realm_id: &RealmId,
+        request_uri: &str,
+        step: oidc::RequestUse,
     ) -> Result<oidc::StoredPushedAuthorizationRequest, IdentityError>;
 
     fn check_silent_auth_probe(

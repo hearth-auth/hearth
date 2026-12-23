@@ -11,7 +11,8 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::core::{ClientId, RealmId, UserId};
+use crate::core::{ClientId, RealmId, Timestamp, UserId};
+use crate::identity::oidc::RequestUse;
 use crate::identity::{
     canonicalize_scopes, IdentityError, MfaProof, PendingAuthorizationRequest, ResponseMode,
     SignInMethod,
@@ -93,13 +94,20 @@ struct ConsentTemplate {
 
 pub async fn authorize_get(
     State(state): State<Arc<WebState>>,
-    session: UiSession,
+    session: Result<UiSession, Response>,
     headers: axum::http::HeaderMap,
     axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
     Query(q): Query<AuthorizeQuery>,
 ) -> Response {
-    let realm = session.realm_id.clone();
-    authorize_get_impl(&state, &session, &realm, &q, raw_query.as_deref(), &headers).await
+    let (realm, session) = match session {
+        Ok(session) => (session.realm_id.clone(), Some(session)),
+        Err(to_sign_in) => match signed_out_realm(&state, &headers, &q).await {
+            Some(realm) => (realm, None),
+            None => return to_sign_in,
+        },
+    };
+    let raw_query = raw_query.unwrap_or_default();
+    authorize_get_impl(&state, session, &realm, &q, &raw_query, &headers).await
 }
 
 pub async fn authorize_get_scoped(
@@ -110,73 +118,81 @@ pub async fn authorize_get_scoped(
     axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
     Query(q): Query<AuthorizeQuery>,
 ) -> Response {
-    let session = match session {
-        Ok(session) => session,
-        Err(to_sign_in) => {
-            return refuse_silent_without_session(&state, &realm_name, &q)
-                .await
-                .unwrap_or(to_sign_in);
-        }
-    };
     let Ok(Some(realm)) = state.identity.get_realm_by_name(&realm_name).await else {
         return handlers_common::not_found("Realm not found");
     };
-    if realm.id() != &session.realm_id {
-        return handlers_common::not_found("Realm not found");
-    }
-    authorize_get_impl(
-        &state,
-        &session,
-        realm.id(),
-        &q,
-        raw_query.as_deref(),
-        &headers,
-    )
-    .await
+    let session = session.ok().filter(|s| &s.realm_id == realm.id());
+    let raw_query = raw_query.unwrap_or_default();
+    authorize_get_impl(&state, session, realm.id(), &q, &raw_query, &headers).await
 }
 
-async fn refuse_silent_without_session(
+async fn signed_out_realm(
     state: &Arc<WebState>,
-    realm_name: &str,
+    headers: &axum::http::HeaderMap,
     q: &AuthorizeQuery,
-) -> Option<Response> {
-    if q.prompt != "none" || q.request.is_some() || q.request_uri.is_some() {
-        return None;
-    }
-    let Ok(Some(realm)) = state.identity.get_realm_by_name(realm_name).await else {
-        return None;
+) -> Option<RealmId> {
+    let client_id = ClientId::new(uuid::Uuid::parse_str(&q.client_id).ok()?);
+    let last_used = super::auth::cookie_value_from_headers(headers, super::auth::LAST_REALM_COOKIE)
+        .filter(|name| !name.is_empty());
+    let realm = super::realm_resolver::resolve(state, last_used)
+        .await
+        .ok()?;
+    let client = state.identity.get_client(realm.id(), &client_id).await;
+    client.ok()?.map(|_| realm.id().clone())
+}
+
+async fn send_to_sign_in(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    q: &AuthorizeQuery,
+    raw_query: &str,
+    now: Timestamp,
+) -> Response {
+    let peek = RequestUse {
+        presented_at: now,
+        redeem: false,
     };
-    let params = match authorize_params(state, realm.id(), q).await {
+    let params = match authorize_params(state, realm, q, peek).await {
         Ok((params, _)) => params,
-        Err(refusal) => return Some(refusal),
+        Err(refusal) => return refusal,
     };
+    if params.prompt != "none" {
+        return super::reauthentication::sign_in_redirect(state, realm, raw_query, now).await;
+    }
     let error_return = ErrorReturn {
         redirect_uri: &params.redirect_uri,
         state: &params.state,
         response_mode: params.response_mode.as_ref(),
     };
-    Some(
-        authorization_error_redirect(
-            state,
-            realm.id(),
-            &error_return,
-            "login_required",
-            "the user is not signed in",
-        )
-        .await,
+    authorization_error_redirect(
+        state,
+        realm,
+        &error_return,
+        "login_required",
+        "the user is not signed in",
     )
+    .await
 }
 
 async fn authorize_get_impl(
     state: &Arc<WebState>,
-    session: &UiSession,
+    session: Option<UiSession>,
     realm: &RealmId,
     q: &AuthorizeQuery,
-    raw_query: Option<&str>,
+    raw_query: &str,
     headers: &axum::http::HeaderMap,
 ) -> Response {
     let now = state.clock.now();
-    let (mut params, max_age) = match authorize_params(state, realm, q).await {
+    let Some(ref session) = session else {
+        return send_to_sign_in(state, realm, q, raw_query, now).await;
+    };
+    let presented_at =
+        super::reauthentication::first_presented_at(&state.cookie_secret, realm, raw_query, now);
+    let mut step = RequestUse {
+        presented_at,
+        redeem: false,
+    };
+    let (mut params, max_age) = match authorize_params(state, realm, q, step).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -189,17 +205,17 @@ async fn authorize_get_impl(
         return super::reauthentication::invalid_max_age(state, realm, &params).await;
     };
     if let Some(resp) = super::reauthentication::reauthentication_gate(
-        state,
-        realm,
-        session,
-        &params,
-        freshness,
-        raw_query.unwrap_or_default(),
-        now,
+        state, realm, session, &params, freshness, raw_query, now,
     )
     .await
     {
         return resp;
+    }
+    if q.request.is_some() || q.request_uri.is_some() {
+        step.redeem = true;
+        if let Err(resp) = authorize_params(state, realm, q, step).await {
+            return resp;
+        }
     }
     if let Some(refusal) = super::authorize_gate::mfa_use_gate(state, realm, session, &params).await
     {
@@ -222,6 +238,7 @@ async fn authorize_params(
     state: &Arc<WebState>,
     realm: &RealmId,
     q: &AuthorizeQuery,
+    step: RequestUse,
 ) -> Result<(AuthorizeParams, Option<String>), Response> {
     if q.request.is_some() && q.request_uri.is_some() {
         return Err(handlers_common::bad_request(
@@ -229,7 +246,7 @@ async fn authorize_params(
         ));
     }
     if let Some(ref request_uri) = q.request_uri {
-        let params = par_params(state, realm, q, request_uri).await?;
+        let params = par_params(state, realm, q, request_uri, step).await?;
         return Ok((params, None));
     }
 
@@ -247,7 +264,7 @@ async fn authorize_params(
     };
 
     if let Some(ref request_jwt) = q.request {
-        return jar_params(state, realm, &client, request_jwt).await;
+        return jar_params(state, realm, &client, request_jwt, step).await;
     }
     let params = plain_params(state, realm, &client, q).await?;
     Ok((params, q.max_age.clone()))
@@ -268,7 +285,7 @@ async fn plain_params(
             "state parameter is required for CSRF protection",
         ));
     }
-    if !client.redirect_uris().iter().any(|u| u == &q.redirect_uri) {
+    if !client.accepts_redirect_uri(&q.redirect_uri) {
         return Err(handlers_common::bad_request("invalid redirect_uri"));
     }
 
@@ -359,8 +376,9 @@ async fn par_params(
     realm: &RealmId,
     q: &AuthorizeQuery,
     request_uri: &str,
+    step: RequestUse,
 ) -> Result<AuthorizeParams, Response> {
-    let stored = match state.identity.consume_par(realm, request_uri).await {
+    let stored = match state.identity.read_par(realm, request_uri, step).await {
         Ok(s) => s,
         Err(IdentityError::InvalidPushedAuthorizationRequest) => {
             return Err(handlers_common::bad_request(
@@ -368,7 +386,7 @@ async fn par_params(
             ));
         }
         Err(e) => {
-            tracing::warn!(error = %e, "consume_par failed in authorize_get_impl");
+            tracing::warn!(error = %e, "read_par failed in authorize_get_impl");
             return Err(handlers_common::server_error());
         }
     };
@@ -839,11 +857,12 @@ async fn jar_params(
     realm: &RealmId,
     client: &crate::identity::OAuthClient,
     request_jwt: &str,
+    step: RequestUse,
 ) -> Result<(AuthorizeParams, Option<String>), Response> {
     let client_id = client.client_id();
     let verified = state
         .identity
-        .verify_jar(realm, client_id, request_jwt)
+        .read_jar(realm, client_id, request_jwt, step)
         .await
         .and_then(|jar| {
             let max_age = jar.max_age;
@@ -865,7 +884,7 @@ async fn jar_params(
             "state parameter is required for CSRF protection",
         ));
     }
-    if !client.redirect_uris().contains(&signed.redirect_uri) {
+    if !client.accepts_redirect_uri(&signed.redirect_uri) {
         return Err(handlers_common::bad_request("invalid redirect_uri"));
     }
     if signed.code_challenge.is_some() != signed.code_challenge_method.is_some()

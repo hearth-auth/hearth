@@ -328,7 +328,7 @@ It covers `/token`, `/revoke`, `/introspect` and `/device_authorization`, at the
 
 **Symptom:** Authorization request fails with `redirect_uri_mismatch` or the login page shows "Invalid redirect URI".
 
-**Cause:** The `redirect_uri` parameter in the authorization request does not exactly match any URI registered on the OAuth application.
+**Cause:** The `redirect_uri` parameter in the authorization request does not exactly match any URI registered on the OAuth application. (The port is ignored only for a registered `http://127.0.0.1` or `http://[::1]` address.)
 
 **Remediation:**
 

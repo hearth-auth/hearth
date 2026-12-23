@@ -13,6 +13,7 @@ use crate::identity::types::ConsentKey;
 
 use super::{refresh_commit, scope_grant, validate_claim_payload, EmbeddedIdentityEngine};
 
+#[derive(Clone)]
 struct RefreshedClaims {
     scope: Option<String>,
     roles: Vec<String>,
@@ -35,6 +36,7 @@ impl EmbeddedIdentityEngine {
         dpop_jkt: Option<&str>,
         bind_ctx: Option<&RefreshBindContext>,
         resource: Option<&str>,
+        scope: Option<&str>,
     ) -> Result<TokenPair, IdentityError> {
         let rotation_lock = self.grant_family_lock(realm_id, fid);
         // INVARIANT: guard held only across the sync rotation window; no .await in scope.
@@ -69,7 +71,14 @@ impl EmbeddedIdentityEngine {
             family.bound_jkt = dpop_jkt.map(str::to_string);
         }
 
+        let narrower = Self::narrower_grant(claims, scope)?;
         let refreshed = self.refreshed_claims(realm_id, user_id, claims, &family, resource)?;
+        let access = match narrower {
+            Some(ref claims) => {
+                self.refreshed_claims(realm_id, user_id, claims, &family, resource)?
+            }
+            None => refreshed.clone(),
+        };
 
         let signing_key = self.get_signing_key_or_default(realm_id);
         let (access_ttl_secs, refresh_ttl_secs) = self.effective_token_ttl_secs(realm_id);
@@ -83,6 +92,7 @@ impl EmbeddedIdentityEngine {
             &family,
             dpop_jkt,
             (access_ttl_secs, refresh_ttl_secs),
+            access,
             refreshed,
         );
 
@@ -113,6 +123,26 @@ impl EmbeddedIdentityEngine {
         }
 
         Ok(TokenPair::new(new_access, new_refresh))
+    }
+
+    fn narrower_grant(
+        claims: &TokenClaims,
+        scope: Option<&str>,
+    ) -> Result<Option<TokenClaims>, IdentityError> {
+        let requested = scope_grant::scope_list(scope);
+        if requested.is_empty() {
+            return Ok(None);
+        }
+        let granted = scope_grant::scope_list(claims.scope.as_deref());
+        if let Some(extra) = requested.iter().find(|s| !granted.contains(s)) {
+            return Err(IdentityError::InvalidScope {
+                reason: format!("scope '{extra}' is not part of the grant"),
+            });
+        }
+        Ok(Some(TokenClaims {
+            scope: Some(requested.join(" ")),
+            ..claims.clone()
+        }))
     }
 
     fn load_grant_family(
@@ -351,6 +381,7 @@ impl EmbeddedIdentityEngine {
         family: &StoredGrantFamily,
         dpop_jkt: Option<&str>,
         (access_ttl_secs, refresh_ttl_secs): (i64, i64),
+        access: RefreshedClaims,
         refreshed: RefreshedClaims,
     ) -> (TokenClaims, TokenClaims) {
         let aud = if family.resources.is_empty() {
@@ -372,19 +403,19 @@ impl EmbeddedIdentityEngine {
             nbf: None,
             jti: Some(uuid::Uuid::new_v4().to_string()),
             fid: Some(fid.to_string()),
-            scope: refreshed.scope.clone(),
+            scope: access.scope,
             nonce: None,
             azp: None,
-            roles: refreshed.roles.clone(),
-            groups: refreshed.groups.clone(),
-            org_groups: refreshed.org_groups,
-            permissions: refreshed.permissions.clone(),
+            roles: access.roles,
+            groups: access.groups,
+            org_groups: access.org_groups,
+            permissions: access.permissions,
             act: None,
             amr: family.amr_values.clone(),
             cnf: dpop_jkt.map(|jkt| crate::identity::tokens::CnfClaim {
                 jkt: jkt.to_string(),
             }),
-            custom: refreshed.custom.clone(),
+            custom: access.custom,
         };
         let new_refresh_claims = TokenClaims {
             sub: user_id.to_string(),

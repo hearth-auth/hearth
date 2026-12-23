@@ -16,7 +16,7 @@ use super::{handlers_common, WebState};
 
 pub(super) const MARKER_PARAM: &str = "hearth_reauth";
 
-pub(super) const MARKER_TTL_SECS: i64 = 600;
+pub(super) const MARKER_TTL_SECS: i64 = crate::identity::oidc::SIGN_IN_WINDOW_SECS;
 
 const BURN_PREFIX: &str = "reauth:";
 
@@ -79,7 +79,7 @@ pub(super) async fn reauthentication_gate(
     {
         return Some(refusal);
     }
-    Some(sign_in_redirect(state, realm, &binding, now).await)
+    Some(sign_in_redirect(state, realm, raw_query, now).await)
 }
 
 fn split_marker(raw_query: &str) -> (String, Option<String>) {
@@ -126,6 +126,41 @@ fn issue_marker(
     Some(format!("{nonce}.{issued}.{mac}"))
 }
 
+fn verified_issue_time(
+    secret: &CookieSecret,
+    realm: &RealmId,
+    binding: &str,
+    marker: &str,
+    now: Timestamp,
+) -> Option<(String, i64)> {
+    let mut parts = marker.splitn(3, '.');
+    let (nonce, issued, mac) = (parts.next()?, parts.next()?, parts.next()?);
+    let issued = issued.parse::<i64>().ok()?;
+    if nonce.len() != 32 || HEXLOWER.decode(nonce.as_bytes()).is_err() {
+        return None;
+    }
+    let expected = marker_mac(secret, realm, nonce, issued, binding)?;
+    if !bool::from(expected.as_bytes().ct_eq(mac.as_bytes())) {
+        return None;
+    }
+    let expires = issued.saturating_add(MARKER_TTL_SECS * 1_000_000);
+    (issued..=expires)
+        .contains(&now.as_micros())
+        .then(|| (nonce.to_string(), issued))
+}
+
+pub(super) fn first_presented_at(
+    secret: &CookieSecret,
+    realm: &RealmId,
+    raw_query: &str,
+    now: Timestamp,
+) -> Timestamp {
+    let (binding, marker) = split_marker(raw_query);
+    marker
+        .and_then(|marker| verified_issue_time(secret, realm, &binding, &marker, now))
+        .map_or(now, |(_, issued)| Timestamp::from_micros(issued))
+}
+
 async fn admit_marker(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -134,24 +169,12 @@ async fn admit_marker(
     marker: &str,
     now: Timestamp,
 ) -> Result<bool, ()> {
-    let mut parts = marker.splitn(3, '.');
-    let (Some(nonce), Some(issued), Some(mac)) = (parts.next(), parts.next(), parts.next()) else {
+    let Some((nonce, issued)) =
+        verified_issue_time(&state.cookie_secret, realm, binding, marker, now)
+    else {
         return Ok(false);
     };
-    let Ok(issued) = issued.parse::<i64>() else {
-        return Ok(false);
-    };
-    if nonce.len() != 32 || HEXLOWER.decode(nonce.as_bytes()).is_err() {
-        return Ok(false);
-    }
-    let expected = marker_mac(&state.cookie_secret, realm, nonce, issued, binding).ok_or(())?;
-    if !bool::from(expected.as_bytes().ct_eq(mac.as_bytes())) {
-        return Ok(false);
-    }
     let expires = issued.saturating_add(MARKER_TTL_SECS * 1_000_000);
-    if now.as_micros() > expires || issued > now.as_micros() {
-        return Ok(false);
-    }
     if session.authenticated_at.as_micros() < issued {
         return Ok(false);
     }
@@ -169,12 +192,13 @@ async fn admit_marker(
     }
 }
 
-async fn sign_in_redirect(
+pub(super) async fn sign_in_redirect(
     state: &Arc<WebState>,
     realm: &RealmId,
-    binding: &str,
+    raw_query: &str,
     now: Timestamp,
 ) -> Response {
+    let (binding, _) = split_marker(raw_query);
     let realm_name = match state.identity.get_realm(realm).await {
         Ok(Some(r)) => r.name().to_string(),
         Ok(None) => return handlers_common::not_found("Realm not found"),
@@ -183,11 +207,11 @@ async fn sign_in_redirect(
             return handlers_common::server_error();
         }
     };
-    let Some(marker) = issue_marker(&state.cookie_secret, realm, binding, now) else {
+    let Some(marker) = issue_marker(&state.cookie_secret, realm, &binding, now) else {
         tracing::warn!("authorize: the re-authentication marker MAC failed");
         return handlers_common::server_error();
     };
-    let mut resume = form_urlencoded::Serializer::new(binding.to_string());
+    let mut resume = form_urlencoded::Serializer::new(binding);
     resume.append_pair(MARKER_PARAM, &marker);
     let return_to = format!(
         "/ui/realms/{realm_name}/oauth/authorize?{}",

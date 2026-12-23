@@ -1,3 +1,4 @@
+use crate::identity::oidc::{RequestUse, SIGN_IN_WINDOW_SECS};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ring::rand::SecureRandom;
@@ -325,7 +326,7 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::ClientMismatch);
         }
 
-        if !client.redirect_uris().contains(&request.redirect_uri) {
+        if !client.accepts_redirect_uri(&request.redirect_uri) {
             return Err(IdentityError::InvalidRedirectUri);
         }
         Ok(client)
@@ -490,6 +491,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client_id: &ClientId,
         claims: &JarClaims,
+        presented_at: crate::core::Timestamp,
     ) -> Result<(), IdentityError> {
         let issued = issued_client_id(client_id);
         if claims.iss != issued {
@@ -514,7 +516,7 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        let now_secs = self.clock.now().as_micros() / 1_000_000;
+        let now_secs = presented_at.as_micros() / 1_000_000;
         if now_secs >= claims.exp {
             return Err(IdentityError::InvalidJar {
                 reason: "request object has expired".to_string(),
@@ -531,6 +533,12 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
+    fn presented_at(&self, step: RequestUse) -> crate::core::Timestamp {
+        let now = self.clock.now();
+        step.presented_at
+            .clamp(now.add_micros(-SIGN_IN_WINDOW_SECS * 1_000_000), now)
+    }
+
     fn claim_jar_jti(&self, realm_id: &RealmId, claims: &JarClaims) -> Result<(), IdentityError> {
         let jti = claims
             .jti
@@ -539,7 +547,9 @@ impl EmbeddedIdentityEngine {
                 reason: "jti claim is required in signed request objects".to_string(),
             })?;
         let jti_key = keys::encode_jar_jti(jti);
-        let jar_jti_expires_at = claims.exp.saturating_add(CLOCK_SKEW_SECS);
+        let jar_jti_expires_at = claims
+            .exp
+            .saturating_add(CLOCK_SKEW_SECS + SIGN_IN_WINDOW_SECS);
         let fresh = self
             .storage
             .put_if_absent(realm_id, &jti_key, &jar_jti_expires_at.to_le_bytes())
@@ -614,7 +624,7 @@ impl EmbeddedIdentityEngine {
             .ok_or(IdentityError::ClientNotFound)?;
         Self::refuse_inactive_client(&client)?;
 
-        if !client.redirect_uris().contains(&effective.redirect_uri) {
+        if !client.accepts_redirect_uri(&effective.redirect_uri) {
             return Err(IdentityError::InvalidRedirectUri);
         }
 
@@ -653,6 +663,25 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         client_id: &crate::core::ClientId,
         request_jwt: &str,
     ) -> Result<crate::identity::oidc::JarClaims, IdentityError> {
+        let presented_at = self.clock.now();
+        self.read_jar(
+            realm_id,
+            client_id,
+            request_jwt,
+            RequestUse {
+                presented_at,
+                redeem: true,
+            },
+        )
+    }
+
+    fn read_jar(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+        request_jwt: &str,
+        step: RequestUse,
+    ) -> Result<crate::identity::oidc::JarClaims, IdentityError> {
         let parts: Vec<&str> = request_jwt.split('.').collect();
         if parts.len() != 3 {
             return Err(IdentityError::InvalidJar {
@@ -688,8 +717,10 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         .map_err(|reason| IdentityError::InvalidJar { reason })?;
 
         let claims = Self::decode_jar_claims(parts[1])?;
-        self.check_jar_claims(realm_id, client_id, &claims)?;
-        self.claim_jar_jti(realm_id, &claims)?;
+        self.check_jar_claims(realm_id, client_id, &claims, self.presented_at(step))?;
+        if step.redeem {
+            self.claim_jar_jti(realm_id, &claims)?;
+        }
 
         Ok(claims)
     }
@@ -762,6 +793,23 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request_uri: &str,
     ) -> Result<crate::identity::oidc::StoredPushedAuthorizationRequest, IdentityError> {
+        let presented_at = self.clock.now();
+        self.read_par(
+            realm_id,
+            request_uri,
+            RequestUse {
+                presented_at,
+                redeem: true,
+            },
+        )
+    }
+
+    fn read_par(
+        &self,
+        realm_id: &RealmId,
+        request_uri: &str,
+        step: RequestUse,
+    ) -> Result<crate::identity::oidc::StoredPushedAuthorizationRequest, IdentityError> {
         use crate::identity::keys;
 
         const URN_PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
@@ -784,14 +832,18 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
                 reason: format!("failed to deserialize PAR request: {e}"),
             })?;
 
-        let now = self.clock.now();
-        if now >= stored.expires_at {
+        if self.presented_at(step) >= stored.expires_at {
             return Err(IdentityError::InvalidPushedAuthorizationRequest);
+        }
+        if !step.redeem {
+            return Ok(stored);
         }
         if !self.claim_single_use(
             realm_id,
             &keys::encode_consumed_par(request_uri_id),
-            stored.expires_at,
+            stored
+                .expires_at
+                .add_micros(SIGN_IN_WINDOW_SECS * 1_000_000),
         )? {
             return Err(IdentityError::InvalidPushedAuthorizationRequest);
         }

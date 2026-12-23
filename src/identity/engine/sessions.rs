@@ -832,6 +832,7 @@ impl SessionEngine for EmbeddedIdentityEngine {
         session_id: &SessionId,
     ) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
+        let was_live;
         let session = {
             let row_lock = self.session_row_lock(realm_id, session_id);
             // INVARIANT: guard held only across the sync load + revoke + persist; no .await in scope.
@@ -841,6 +842,7 @@ impl SessionEngine for EmbeddedIdentityEngine {
             let mut session = self
                 .load_session_raw(realm_id, session_id)?
                 .ok_or(IdentityError::SessionNotFound)?;
+            was_live = !session.is_revoked();
             session.revoke();
             self.persist_session(realm_id, &session)?;
             session
@@ -894,7 +896,18 @@ impl SessionEngine for EmbeddedIdentityEngine {
         )?;
 
         self.bump_control_epoch();
+        if was_live {
+            self.tell_clients_of_logout(realm_id, session_id, session.user_id());
+        }
 
+        Ok(())
+    }
+
+    fn sign_out(&self, realm_id: &RealmId, session_id: &SessionId) -> Result<(), IdentityError> {
+        self.revoke_session(realm_id, session_id)?;
+        for (sid, user_id) in self.live_token_sessions(realm_id, session_id)? {
+            self.tell_clients_of_logout(realm_id, &sid, &user_id);
+        }
         Ok(())
     }
 

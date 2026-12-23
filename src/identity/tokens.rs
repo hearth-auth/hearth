@@ -575,7 +575,7 @@ impl SigningKey {
             org_groups: org_groups.clone(),
             permissions: request.permissions.to_vec(),
             act: None,
-            amr: Vec::new(),
+            amr: request.amr.clone(),
             custom: request.custom.clone(),
         };
 
@@ -619,6 +619,7 @@ impl SigningKey {
 
 #[derive(Debug)]
 pub struct IssueTokenRequest<'a> {
+    pub amr: Vec<String>,
     pub sub: &'a str,
     pub sid: &'a str,
     pub tid: &'a str,
@@ -739,6 +740,7 @@ pub struct LogoutTokenClaims {
     pub sub: Option<String>,
     pub aud: Audience,
     pub iat: i64,
+    pub exp: i64,
     pub jti: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sid: Option<String>,
@@ -768,12 +770,15 @@ impl LogoutTokenClaims {
             sub: Some(sub),
             aud,
             iat,
+            exp: iat + LOGOUT_TOKEN_TTL_SECS,
             jti,
             sid: Some(sid),
             events: LogoutEvents::default(),
         }
     }
 }
+
+const LOGOUT_TOKEN_TTL_SECS: i64 = 120;
 
 const LOGOUT_TOKEN_TYPE: &str = "logout+JWT";
 

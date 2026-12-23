@@ -354,6 +354,14 @@ impl OAuthClient {
         &self.redirect_uris
     }
 
+    pub fn accepts_redirect_uri(&self, uri: &str) -> bool {
+        use crate::identity::validation::loopback_redirect;
+        let any_port = |uri| loopback_redirect(uri).filter(|(host, _)| *host != "localhost");
+        self.redirect_uris.iter().any(|registered| {
+            registered == uri || any_port(uri).is_some_and(|to| any_port(registered) == Some(to))
+        })
+    }
+
     pub fn created_at(&self) -> Timestamp {
         self.created_at
     }
@@ -603,9 +611,18 @@ pub struct BackchannelTarget {
     pub logout_token: String,
 }
 
+pub(crate) const SIGN_IN_WINDOW_SECS: i64 = 600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestUse {
+    pub presented_at: Timestamp,
+    pub redeem: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct FrontchannelTarget {
     pub uri: String,
+    pub session_id: crate::core::SessionId,
     pub client_id: crate::core::ClientId,
 }
 
@@ -623,7 +640,6 @@ pub struct RpLogoutResult {
     pub issuer: String,
     pub user_id: crate::core::UserId,
     pub session_id: crate::core::SessionId,
-    pub backchannel_targets: Vec<BackchannelTarget>,
     pub frontchannel_targets: Vec<FrontchannelTarget>,
     pub post_logout_redirect_uri: Option<String>,
     pub state: Option<String>,

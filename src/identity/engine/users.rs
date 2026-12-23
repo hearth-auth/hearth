@@ -549,6 +549,9 @@ impl EmbeddedIdentityEngine {
                         keys::encode_live_session(&session_id),
                     ];
                     if let Some(session) = self.load_session_raw(realm_id, &session_id)? {
+                        if session.is_valid(self.clock.now()) {
+                            self.tell_clients_of_logout(realm_id, &session_id, user_id);
+                        }
                         doomed.extend(keys::session_created_keys(
                             &session_id,
                             session.created_at(),

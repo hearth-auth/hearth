@@ -9,9 +9,7 @@ use serde::Deserialize;
 
 use crate::core::FormSecret;
 
-use super::{
-    extract_realm_id, identity_error_response, proto_to_rest_json, resolve_realm_by_name, AppState,
-};
+use super::{extract_realm_id, identity_error_response, resolve_realm_by_name, AppState};
 
 mod authorize;
 mod client_auth;
@@ -226,7 +224,7 @@ async fn exchange_magic_link(
     token: &str,
     client_ip: Option<&str>,
     user_agent: Option<&str>,
-) -> Result<serde_json::Value, crate::identity::IdentityError> {
+) -> Result<crate::identity::TokenPair, crate::identity::IdentityError> {
     state
         .identity
         .check_realm_network_policy(realm_id, client_ip)
@@ -262,12 +260,7 @@ async fn exchange_magic_link(
         .tokens_issued_total
         .with_label_values(&[realm_id.as_uuid().to_string().as_str(), "magic_link"])
         .inc();
-    Ok(serde_json::json!({
-        "access_token": tokens.access_token(),
-        "refresh_token": tokens.refresh_token(),
-        "token_type": "Bearer",
-        "expires_in": 900,
-    }))
+    Ok(tokens)
 }
 
 #[derive(Deserialize)]

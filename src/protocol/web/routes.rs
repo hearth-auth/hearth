@@ -289,6 +289,10 @@ fn admin_sign_in_and_home_routes(routes: WebRouter, shared: &Arc<WebState>) -> W
             "/device",
             axum::routing::get(handlers::device_approve_form).post(handlers::device_approve_submit),
         )
+        .route(
+            "/realms/{realm}/device",
+            axum::routing::get(handlers::device_approve_form_scoped),
+        )
         .route("/logout", axum::routing::post(handlers::logout_submit))
 }
 

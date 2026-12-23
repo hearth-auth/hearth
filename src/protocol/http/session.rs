@@ -10,14 +10,14 @@ use super::{extract_realm_id, identity_error_to_response, resolve_realm_by_name,
 
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::get;
-    axum::Router::new().route("/end_session", get(end_session).post(end_session))
+    axum::Router::new().route("/end_session", get(end_session).post(end_session_form))
 }
 
 pub(super) fn realm_routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::get;
     axum::Router::new().route(
         "/end_session",
-        get(realm_end_session).post(realm_end_session),
+        get(realm_end_session).post(realm_end_session_form),
     )
 }
 
@@ -27,6 +27,37 @@ struct EndSessionParams {
     post_logout_redirect_uri: Option<String>,
     client_id: Option<String>,
     state: Option<String>,
+}
+
+fn posted_params(query: EndSessionParams, body: &[u8]) -> EndSessionParams {
+    let form: EndSessionParams = serde_urlencoded::from_bytes(body).unwrap_or_default();
+    EndSessionParams {
+        id_token_hint: form.id_token_hint.or(query.id_token_hint),
+        post_logout_redirect_uri: form
+            .post_logout_redirect_uri
+            .or(query.post_logout_redirect_uri),
+        client_id: form.client_id.or(query.client_id),
+        state: form.state.or(query.state),
+    }
+}
+
+async fn end_session_form(
+    state: State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<EndSessionParams>,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    end_session(state, headers, Query(posted_params(query, &body))).await
+}
+
+async fn realm_end_session_form(
+    state: State<Arc<AppState>>,
+    realm: Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<EndSessionParams>,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    realm_end_session(state, realm, headers, Query(posted_params(query, &body))).await
 }
 
 async fn realm_end_session(
@@ -111,13 +142,9 @@ async fn end_session(
         Err(e) => return identity_error_to_response(&e).into_response(),
     };
 
-    state.backchannel_logout.send(result.backchannel_targets);
-
     if !result.frontchannel_targets.is_empty() {
-        let sid = result.session_id.to_string();
         let issuer_enc =
             form_urlencoded::byte_serialize(result.issuer.as_bytes()).collect::<String>();
-        let sid_enc = form_urlencoded::byte_serialize(sid.as_bytes()).collect::<String>();
 
         let iframes: Vec<String> = result
             .frontchannel_targets
@@ -129,7 +156,7 @@ async fn end_session(
                     uri = html_escape(&t.uri),
                     sep = sep,
                     issuer = issuer_enc,
-                    sid = sid_enc,
+                    sid = t.session_id,
                 )
             })
             .collect();

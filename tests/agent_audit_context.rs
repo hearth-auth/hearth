@@ -50,6 +50,7 @@ fn user_token(identity: &dyn IdentityEngine, realm: &RealmId, user: &UserId) -> 
             user,
             session.id(),
             &TokenIssuanceContext {
+                amr: Vec::new(),
                 client_id: None,
                 granted_scopes: std::iter::once(SCOPE.to_string()).collect(),
                 oid: None,

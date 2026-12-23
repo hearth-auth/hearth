@@ -684,10 +684,18 @@ async fn conformance_rfc8628_device_authorization() {
         "RFC 8628 §3.2: verification_uri REQUIRED"
     );
 
+    let realm_name = harness
+        .identity()
+        .get_realm(&realm)
+        .expect("lookup")
+        .expect("realm")
+        .name()
+        .to_string();
     assert!(
-        device_resp.verification_uri.ends_with("/ui/device"),
-        "verification_uri must name the routed approval page (`/ui/device`), \
-         not an unrouted path; got {}",
+        device_resp
+            .verification_uri
+            .ends_with(&format!("/ui/realms/{realm_name}/device")),
+        "verification_uri must name the realm's routed approval page; got {}",
         device_resp.verification_uri
     );
 

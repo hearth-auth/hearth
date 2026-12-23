@@ -26,6 +26,8 @@ const SESSION_GRANT_FAMILY_PREFIX: &str = "oauth:session_fam:";
 
 const SESSION_PARENT_PREFIX: &str = "oauth:session_parent:";
 
+const SESSION_CHILD_PREFIX: &str = "oauth:session_child:";
+
 const DEVICE_CODE_PREFIX: &str = "oauth:device:";
 
 const USER_CODE_PREFIX: &str = "oauth:ucode:";
@@ -868,6 +870,26 @@ pub(crate) fn decode_session_parent_key(key: &[u8]) -> Option<SessionId> {
     let rest = key.strip_prefix(SESSION_PARENT_PREFIX.as_bytes())?;
     let uuid = uuid::Uuid::parse_str(std::str::from_utf8(rest).ok()?).ok()?;
     Some(SessionId::new(uuid))
+}
+
+pub(crate) fn encode_session_child_prefix(parent: &SessionId) -> Vec<u8> {
+    format!("{SESSION_CHILD_PREFIX}{}:", parent.as_uuid()).into_bytes()
+}
+
+pub(crate) fn encode_session_child(parent: &SessionId, token_session: &SessionId) -> Vec<u8> {
+    let mut key = encode_session_child_prefix(parent);
+    key.extend_from_slice(token_session.as_uuid().to_string().as_bytes());
+    key
+}
+
+pub(crate) fn session_child_scan_prefix() -> Vec<u8> {
+    SESSION_CHILD_PREFIX.as_bytes().to_vec()
+}
+
+pub(crate) fn decode_session_child_key(key: &[u8]) -> Option<SessionId> {
+    let rest = key.strip_prefix(SESSION_CHILD_PREFIX.as_bytes())?;
+    let (_parent, token_session) = std::str::from_utf8(rest).ok()?.split_once(':')?;
+    Some(SessionId::new(uuid::Uuid::parse_str(token_session).ok()?))
 }
 
 pub(crate) fn decode_session_grant_family_id(key: &[u8]) -> Option<&str> {

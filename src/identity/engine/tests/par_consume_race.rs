@@ -127,11 +127,12 @@ fn a_consumed_par_marker_outlives_the_request_uri_then_is_swept() {
         .expect("get marker")
         .expect("consumption must leave a single-use marker");
     let marker_expiry = i64::from_le_bytes(marker.as_slice().try_into().expect("8-byte expiry"));
-    let par_expiry_secs = stored.expires_at.as_micros() / 1_000_000;
+    let par_expiry_secs =
+        stored.expires_at.as_micros() / 1_000_000 + crate::identity::oidc::SIGN_IN_WINDOW_SECS;
     assert_eq!(
         marker_expiry,
         par_expiry_secs + crate::identity::engine::single_use::CONSUMED_MARKER_GRACE_SECS,
-        "the marker lives for the request_uri's TTL plus the skew grace"
+        "the marker lives as long as a sign-in can still redeem the request_uri, plus the skew grace"
     );
 
     let now_secs = clock.now().as_micros() / 1_000_000;

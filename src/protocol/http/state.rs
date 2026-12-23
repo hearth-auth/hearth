@@ -4,7 +4,6 @@ use crate::abuse::shaper::RequestShaper;
 use crate::audit::AuditEngine;
 use crate::cluster::ClusterEngine;
 use crate::core::Clock;
-use crate::identity::backchannel_logout::BackchannelLogoutDispatcher;
 use crate::identity::IdentityFacade;
 use crate::protocol::admin_auth::{
     AdminRateLimiter, ExportRateLimiter, JwksRateLimiter, TokenRateLimiter,
@@ -43,8 +42,6 @@ pub struct AppState {
     pub public_base_url: String,
 
     pub abuse_guards: Arc<crate::abuse::runtime::AbuseGuards>,
-
-    pub backchannel_logout: BackchannelLogoutDispatcher,
 }
 
 impl AppState {
@@ -85,7 +82,6 @@ impl AppState {
             email: None,
             public_base_url: "http://localhost:8420".to_string(),
             abuse_guards: Arc::new(crate::abuse::runtime::AbuseGuards::disabled()),
-            backchannel_logout: BackchannelLogoutDispatcher::new(),
         }
     }
 
@@ -126,14 +122,7 @@ impl AppState {
             email: None,
             public_base_url: "http://localhost:8420".to_string(),
             abuse_guards: Arc::new(crate::abuse::runtime::AbuseGuards::disabled()),
-            backchannel_logout: BackchannelLogoutDispatcher::new(),
         }
-    }
-
-    #[must_use]
-    pub fn with_backchannel_logout(mut self, dispatcher: BackchannelLogoutDispatcher) -> Self {
-        self.backchannel_logout = dispatcher;
-        self
     }
 
     #[must_use]

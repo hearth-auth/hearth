@@ -411,6 +411,7 @@ impl Env {
                 &self.admin,
                 session.id(),
                 &TokenIssuanceContext {
+                    amr: Vec::new(),
                     client_id: None,
                     granted_scopes: BTreeSet::from(["openid".to_string()]),
                     oid: None,

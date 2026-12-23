@@ -310,6 +310,7 @@ identity_facade! {
             user_id: &UserId,
             context: &SessionContext,
         ) -> Result<Session, IdentityError>;
+        fn sign_out(realm_id: &RealmId, session_id: &SessionId) -> Result<(), IdentityError>;
         fn revoke_session(realm_id: &RealmId, session_id: &SessionId) -> Result<(), IdentityError>;
         fn refresh_session(
             realm_id: &RealmId,
@@ -364,6 +365,7 @@ identity_facade! {
             dpop_jkt: Option<&str>,
             bind_ctx: Option<&RefreshBindContext>,
             resource: Option<&str>,
+            scope: Option<&str>,
         ) -> Result<TokenPair, IdentityError>;
         fn register_client(
             realm_id: &RealmId,
@@ -414,10 +416,11 @@ identity_facade! {
             client_id: &ClientId,
             assertion: &str,
         ) -> Result<(), IdentityError>;
-        fn verify_jar(
+        fn read_jar(
             realm_id: &RealmId,
             client_id: &ClientId,
             request_jwt: &str,
+            step: oidc::RequestUse,
         ) -> Result<JarClaims, IdentityError>;
         fn device_authorize(
             realm_id: &RealmId,
@@ -456,6 +459,11 @@ identity_facade! {
         fn consume_par(
             realm_id: &RealmId,
             request_uri: &str,
+        ) -> Result<oidc::StoredPushedAuthorizationRequest, IdentityError>;
+        fn read_par(
+            realm_id: &RealmId,
+            request_uri: &str,
+            step: oidc::RequestUse,
         ) -> Result<oidc::StoredPushedAuthorizationRequest, IdentityError>;
         fn revoke_token(
             realm_id: &RealmId,

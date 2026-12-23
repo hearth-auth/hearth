@@ -123,6 +123,7 @@ macro_rules! carried_by_value {
 }
 
 carried_by_value!(
+    crate::identity::oidc::RequestUse,
     bool,
     u32,
     u64,

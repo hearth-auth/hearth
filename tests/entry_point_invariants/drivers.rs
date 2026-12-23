@@ -1241,6 +1241,7 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                     fx.uid(),
                     session.id(),
                     &TokenIssuanceContext {
+                        amr: Vec::new(),
                         client_id: None,
                         granted_scopes: BTreeSet::from(["openid".to_string()]),
                         oid: None,

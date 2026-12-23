@@ -8,8 +8,16 @@ const BCL_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub type BackchannelDelivery = dyn Fn(&str, &str) -> Result<(), String> + Send + Sync;
 
+#[derive(Clone)]
 pub struct BackchannelLogoutDispatcher {
     deliver: Arc<BackchannelDelivery>,
+}
+
+impl std::fmt::Debug for BackchannelLogoutDispatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackchannelLogoutDispatcher")
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for BackchannelLogoutDispatcher {
@@ -30,9 +38,16 @@ impl BackchannelLogoutDispatcher {
     }
 
     pub fn send(&self, targets: Vec<BackchannelTarget>) {
+        if targets.is_empty() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!("backchannel logout not sent: no async runtime");
+            return;
+        };
         for target in targets {
             let deliver = Arc::clone(&self.deliver);
-            tokio::spawn(async move {
+            runtime.spawn(async move {
                 let uri = target.uri.clone();
                 let outcome =
                     tokio::task::spawn_blocking(move || deliver(&target.uri, &target.logout_token))

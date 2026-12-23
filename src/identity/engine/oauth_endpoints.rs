@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::audit::AuditAction;
-use crate::core::{ClientId, RealmId, SessionId, Uri};
+use crate::core::{ClientId, RealmId, SessionId, Uri, UserId};
 use crate::identity::claims_config::ClaimTarget;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
@@ -527,12 +527,42 @@ impl EmbeddedIdentityEngine {
             .session_parent(realm_id, authorizing)?
             .unwrap_or_else(|| authorizing.clone());
         self.storage
-            .put(
+            .put_batch(
                 realm_id,
-                &keys::encode_session_parent(token_session),
-                root.as_uuid().to_string().as_bytes(),
+                &[
+                    (
+                        keys::encode_session_parent(token_session),
+                        root.as_uuid().to_string().into_bytes(),
+                    ),
+                    (keys::encode_session_child(&root, token_session), Vec::new()),
+                ],
             )
             .map_err(Self::storage_err)
+    }
+
+    pub(super) fn live_token_sessions(
+        &self,
+        realm_id: &RealmId,
+        parent: &SessionId,
+    ) -> Result<Vec<(SessionId, UserId)>, IdentityError> {
+        let prefix = keys::encode_session_child_prefix(parent);
+        let rows = self
+            .storage
+            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+            .map_err(Self::storage_err)?;
+        let now = self.clock.now();
+        let mut live = Vec::new();
+        for sid in rows
+            .iter()
+            .filter_map(|row| keys::decode_session_child_key(&row.key))
+        {
+            if let Some(session) = self.load_session_raw(realm_id, &sid)? {
+                if session.is_valid(now) {
+                    live.push((sid, session.user_id().clone()));
+                }
+            }
+        }
+        Ok(live)
     }
 
     fn session_parent(
@@ -587,7 +617,7 @@ impl EmbeddedIdentityEngine {
             Err(e) => return Err(e),
         }
         if let Some(parent) = self.session_parent(realm_id, session_id)? {
-            match self.revoke_session(realm_id, &parent) {
+            match self.sign_out(realm_id, &parent) {
                 Ok(()) | Err(IdentityError::SessionNotFound) => {}
                 Err(e) => return Err(e),
             }
@@ -596,6 +626,20 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
         Ok(())
+    }
+
+    pub(super) fn tell_clients_of_logout(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+        user_id: &UserId,
+    ) {
+        match self.logout_targets(realm_id, session_id, user_id) {
+            Ok((targets, _)) => self.config.backchannel_logout.send(targets),
+            Err(e) => {
+                tracing::warn!(error = %e, "backchannel logout not sent");
+            }
+        }
     }
 
     fn logout_targets(
@@ -677,6 +721,7 @@ impl EmbeddedIdentityEngine {
                 {
                     frontchannel_targets.push(FrontchannelTarget {
                         uri: fcl_uri.to_string(),
+                        session_id: session_id.clone(),
                         client_id: client_id.clone(),
                     });
                 }
@@ -894,7 +939,9 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
         let email = custom.text("email").map(str::to_string);
         let name = custom.text("name").map(str::to_string);
         custom.retain(|key| key != "email" && key != "name");
-        let email_verified = email.as_ref().map(|_| user.email_verified());
+        let email_verified = email
+            .as_deref()
+            .map(|email| user.email_verified() && email == user.email());
         Ok(crate::identity::oidc::UserInfoResponse {
             sub: claims.sub.clone(),
             email,
@@ -911,10 +958,15 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
     ) -> Result<RpLogoutResult, IdentityError> {
         let (session_id, user_id, hint_client) = self.logout_subject(realm_id, request)?;
 
+        let mut frontchannel_targets = self.logout_targets(realm_id, &session_id, &user_id)?.1;
+        if let Some(parent) = self.session_parent(realm_id, &session_id)? {
+            for (sid, uid) in self.live_token_sessions(realm_id, &parent)? {
+                if sid != session_id {
+                    frontchannel_targets.extend(self.logout_targets(realm_id, &sid, &uid)?.1);
+                }
+            }
+        }
         self.revoke_logout_sessions(realm_id, &session_id)?;
-
-        let (backchannel_targets, frontchannel_targets) =
-            self.logout_targets(realm_id, &session_id, &user_id)?;
 
         let post_logout_redirect_uri =
             self.post_logout_redirect(realm_id, request, hint_client.as_ref());
@@ -923,7 +975,6 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
             issuer: self.realm_issuer_url(realm_id),
             user_id,
             session_id,
-            backchannel_targets,
             frontchannel_targets,
             post_logout_redirect_uri,
             state: request.state.clone(),
