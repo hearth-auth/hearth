@@ -48,6 +48,9 @@ All notable changes to `hearth-python` are documented here.
   `403`.
 
 ### Security
+- **A DPoP-bound access token is refused** with `401` in every mode, and
+  `verify_token` raises `TokenInvalidError`. The SDK does not check DPoP proofs yet, so it accepted such
+  a token from anyone who held it.
 - **`HearthFastAPIDep` follows its `mode`**: introspection and decision mode ask Hearth on
   every request. The dependency verified the token locally in every mode, so a revoked
   token or a removed permission counted until the token expired.

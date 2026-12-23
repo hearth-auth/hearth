@@ -1,7 +1,7 @@
 import { createLocalJWKSet, jwtVerify, errors as joseErrors } from "jose";
 import type { GetKeyFunction, JWSHeaderParameters, FlattenedJWSInput } from "jose";
 import type { JsonWebKey } from "./types.js";
-import { Claims } from "./claims.js";
+import { Claims, refuseSenderBound } from "./claims.js";
 import {
   ConfigurationError,
   JWKSFetchError,
@@ -179,7 +179,9 @@ export class JwksClient {
       ) {
         throw new TokenNotYetValidError(new Date(payload.iat * 1000));
       }
-      return new Claims(payload as Record<string, unknown>);
+      const claims = new Claims(payload as Record<string, unknown>);
+      refuseSenderBound(claims);
+      return claims;
     };
 
     try {

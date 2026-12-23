@@ -422,3 +422,20 @@ def test_asgi_does_not_block_the_event_loop_while_it_fetches_keys(hearth):
         return longest
 
     assert asyncio.run(main()) < 0.3
+
+
+# ── Sender-bound tokens ──
+
+
+@every_adapter
+@pytest.mark.parametrize("mode", ["embedded", "introspection", "decision"])
+def test_a_dpop_bound_token_is_refused_with_the_reason(run, mode, hearth):
+    introspection_answers(hearth, permissions=["docs.edit"])
+    hearth.post(f"{BASE}/oauth/authorize").respond(json={"allowed": True})
+    client = HearthClient(ISSUER if mode == "embedded" else BASE, "acme", **CREDS)
+    opts = {"mode": mode, **({} if run is run_fastapi else CREDS)}
+    bound = token(permissions=["docs.edit"], cnf={"jkt": "thumbprint"})
+    status, challenge, seen = run(client, bound, **opts)
+    assert (status, seen) == (401, [])
+    assert 'error="invalid_token"' in challenge
+    assert "does not check DPoP proofs" in challenge

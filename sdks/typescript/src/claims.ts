@@ -190,3 +190,17 @@ export class Claims {
     return Object.freeze({ ...this.payload });
   }
 }
+
+/**
+ * Refuse a sender-bound token (`cnf`, RFC 9449): it is only good together with
+ * a proof of its key, and the SDK does not check such proofs yet.
+ *
+ * @internal
+ */
+export function refuseSenderBound(claims: Claims): void {
+  if (claims.get("cnf") != null) {
+    throw new TokenInvalidError(
+      "the token is bound to a DPoP key, and this SDK does not check DPoP proofs",
+    );
+  }
+}
