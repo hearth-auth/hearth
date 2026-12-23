@@ -181,6 +181,7 @@ fn mint_bound_user_token(
         .authorize(
             realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client_id.clone(),
                 redirect_uri: REDIRECT_URI.to_string(),
@@ -281,7 +282,7 @@ async fn userinfo_accepts_bound_token_with_valid_dpop_proof() {
             Request::builder()
                 .method("GET")
                 .uri("/userinfo")
-                .header("Authorization", format!("Bearer {}", f.access_token))
+                .header("Authorization", format!("DPoP {}", f.access_token))
                 .header("X-Realm-ID", f.realm.as_uuid().to_string())
                 .header("DPoP", proof)
                 .body(Body::empty())
@@ -323,7 +324,7 @@ async fn realm_userinfo_accepts_bound_token_with_valid_dpop_proof() {
             Request::builder()
                 .method("GET")
                 .uri(format!("/realms/{}/userinfo", f.realm_name))
-                .header("Authorization", format!("Bearer {}", f.access_token))
+                .header("Authorization", format!("DPoP {}", f.access_token))
                 .header("DPoP", proof)
                 .body(Body::empty())
                 .unwrap(),
@@ -369,7 +370,7 @@ async fn me_permissions_accepts_bound_token_with_valid_dpop_proof() {
             Request::builder()
                 .method("GET")
                 .uri("/v1/me/permissions")
-                .header("Authorization", format!("Bearer {}", f.access_token))
+                .header("Authorization", format!("DPoP {}", f.access_token))
                 .header("X-Realm-ID", f.realm.as_uuid().to_string())
                 .header("DPoP", proof)
                 .body(Body::empty())

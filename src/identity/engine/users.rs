@@ -515,6 +515,9 @@ impl EmbeddedIdentityEngine {
                         keys::encode_live_session(&session_id),
                     ];
                     if let Some(session) = self.load_session_raw(realm_id, &session_id)? {
+                        if session.is_valid(self.clock.now()) {
+                            self.tell_clients_of_logout(realm_id, &session_id, user_id);
+                        }
                         doomed.extend(keys::session_created_keys(
                             &session_id,
                             session.created_at(),
@@ -883,7 +886,13 @@ impl UserEngine for EmbeddedIdentityEngine {
         audit_ctx: &AuditContext,
     ) -> Result<User, IdentityError> {
         self.require_active_realm(realm_id)?;
-        self.update_user_impl(realm_id, user_id, request, Some(audit_ctx))
+        let user = self.update_user_impl(realm_id, user_id, request, Some(audit_ctx))?;
+        if request.status == Some(UserStatus::Active) {
+            self.clear_attempts(realm_id, user_id);
+            self.clear_mfa_attempts(realm_id, user_id);
+            self.release_mfa_guesses(realm_id, user_id);
+        }
+        Ok(user)
     }
 
     fn delete_user_attributed(

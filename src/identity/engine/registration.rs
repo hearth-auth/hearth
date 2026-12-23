@@ -84,14 +84,18 @@ impl EmbeddedIdentityEngine {
                 failed_count: 0,
                 last_failure_micros: now,
             });
-            tracker.failed_count += 1;
-            tracker.last_failure_micros = now;
+            tracker.count_failure(
+                Self::REGISTRATION_EMAIL_MAX_REQUESTS,
+                Self::REGISTRATION_RATE_WINDOW_MICROS,
+                now,
+            );
             tracker.failed_count
         };
         let wal_key = keys::encode_registration_email_rl_tracker(email);
         let blob = RateTrackerBlob {
             failed_count: u64::from(new_count),
             last_failure_micros: now,
+            recent_micros: Vec::new(),
         };
         if let Ok(bytes) = serde_json::to_vec(&blob) {
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
@@ -109,8 +113,11 @@ impl EmbeddedIdentityEngine {
                 failed_count: 0,
                 last_failure_micros: now,
             });
-            tracker.failed_count += 1;
-            tracker.last_failure_micros = now;
+            tracker.count_failure(
+                Self::REGISTRATION_IP_MAX_REQUESTS,
+                Self::REGISTRATION_RATE_WINDOW_MICROS,
+                now,
+            );
         }
     }
 

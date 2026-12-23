@@ -306,8 +306,10 @@ fn log_startup_notices(config: &hearth::config::Config) {
         warn!(vars = ?vars, "config references unset or empty environment variables");
     }
 
-    for warning in hearth::config::deferred_server_warnings(&config.server) {
-        warn!("{warning}");
+    if !config.dev_mode {
+        for warning in hearth::config::deferred_server_warnings(&config.server) {
+            warn!("{warning}");
+        }
     }
     if let Some(warning) = config
         .cluster

@@ -318,6 +318,7 @@ async fn a_code_minted_with_a_bearer_token_links_to_the_browser_session() {
         .authorize_non_interactive(
             &rig.realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: rig.client.client_id().clone(),
                 redirect_uri: CALLBACK.to_string(),
