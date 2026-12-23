@@ -526,7 +526,7 @@ curl -fsS -X POST http://localhost:8420/token -H "X-Realm-ID: $REALM_ID" \
 The access token is signed with your realm's Ed25519 key, and its `permissions` are resolved at issue time — checking them needs no network call (step 4).
 
 :::tip[Browser vs server]
-The TypeScript SDK ships `createHearthAuth` — a **stateful browser facade** that keeps the access token in memory, stores the refresh token in `sessionStorage`, and handles silent refresh. For server code, `HearthClient` in the same package — and every other SDK (Go, Python, PHP) — ships **stateless** `beginLogin`/`completeLogin` helpers: `beginLogin` returns the values you persist in your session, `completeLogin` exchanges the code. See the [`full-stack-demo`](https://github.com/hearth-auth/hearth/tree/main/examples/full-stack-demo) for a complete Vite + React + Go example.
+The TypeScript SDK ships `createHearthAuth` — a **stateful browser facade** that keeps the access token in memory, stores the refresh token in `sessionStorage`, and handles silent refresh. For server code, `HearthClient` in the same package — and every other SDK (Go, Python) — ships **stateless** `beginLogin`/`completeLogin` helpers: `beginLogin` returns the values you persist in your session, `completeLogin` exchanges the code. See the [`full-stack-demo`](https://github.com/hearth-auth/hearth/tree/main/examples/full-stack-demo) for a complete Vite + React + Go example.
 :::
 
 :::note[Node server handling the callback?]
@@ -814,7 +814,7 @@ See the [Django adapter guide](/docs/sdks/python-django) for class-based views a
 </TabItem>
 </Tabs>
 
-The local RBAC checks — `useHasPermission` (TypeScript), `HasPermission` (Go), `has_permission` (Python) — first verify the token's Ed25519 signature against the realm's cached JWKS, together with `exp`, `iss` and `aud`, and then read the `permissions` array embedded in the token at issue time by Hearth's RBAC engine. After the first JWKS fetch they make no network call. A token that does not verify has no permissions. The `verifyToken()` calls (Node.js, PHP) and `hearthMiddleware` perform the same verification.
+The local RBAC checks — `useHasPermission` (TypeScript), `HasPermission` (Go), `has_permission` (Python) — first verify the token's Ed25519 signature against the realm's cached JWKS, together with `exp`, `iss` and `aud`, and then read the `permissions` array embedded in the token at issue time by Hearth's RBAC engine. After the first JWKS fetch they make no network call. A token that does not verify has no permissions. The `verifyToken()` calls (Node.js) and `hearthMiddleware` perform the same verification.
 
 Every SDK checks the access token's `aud` against a configured audience, default `hearth` — the audience Hearth mints when a client names no resource. If your API is registered as a protected resource, set the SDK's audience option to its resource URI; see each [SDK guide](/docs/sdks/overview).
 
