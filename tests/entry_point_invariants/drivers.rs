@@ -930,6 +930,8 @@ async fn saml_acs(fx: &Fx, v: Option<Violation>) -> bool {
         ("RelayState".to_string(), "inv-relay".to_string()),
     ];
     let mut b = fx.browser(None);
+    let bind = compute_federation_state_mac(&COOKIE_SECRET, "inv-relay");
+    b.accept_set_cookie(&format!("hearth_fed_bind={bind}; Path=/"), "/");
     fx.violate(v, None, fx.uid());
     b.post_form(
         &format!("/ui/realms/{}/federation/saml/acs", fx.realm_name),

@@ -6,6 +6,7 @@ use axum::http::Request;
 use hearth::audit::AuditEngine;
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
+use hearth::identity::federation::compute_federation_state_mac;
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CreateRealmRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
@@ -255,6 +256,19 @@ fn post_acs(
     relay_state: &str,
     extra_headers: &[(&str, &str)],
 ) -> axum::http::Response<Body> {
+    let mac = compute_federation_state_mac(&COOKIE_SECRET, relay_state);
+    let cookie = format!("hearth_fed_bind={mac}");
+    let mut headers = vec![("cookie", cookie.as_str())];
+    headers.extend_from_slice(extra_headers);
+    post_acs_from(app, saml_response_b64, relay_state, &headers)
+}
+
+fn post_acs_from(
+    app: &axum::Router,
+    saml_response_b64: &str,
+    relay_state: &str,
+    headers: &[(&str, &str)],
+) -> axum::http::Response<Body> {
     let body = format!(
         "SAMLResponse={}&RelayState={}",
         urlencoding_lite(saml_response_b64),
@@ -264,10 +278,132 @@ fn post_acs(
         .method("POST")
         .uri("/ui/realms/demo/federation/saml/acs")
         .header("content-type", "application/x-www-form-urlencoded");
-    for (k, v) in extra_headers {
+    for (k, v) in headers {
         builder = builder.header(*k, *v);
     }
     send(app, builder.body(Body::from(body)).unwrap())
+}
+
+struct StartedSignIn {
+    app: axum::Router,
+    relay_state: String,
+    response_b64: String,
+    bind_cookie: Option<String>,
+}
+
+fn start_sign_in() -> StartedSignIn {
+    use base64::Engine as _;
+    use std::io::Read as _;
+
+    let (app, identity, realm_id) = build_app_full();
+    let idp_key =
+        hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365, SystemClock.now())
+            .expect("key");
+    register_saml_idp(
+        identity.as_ref(),
+        &realm_id,
+        "corp",
+        "https://corp-idp.example",
+        cert_der_to_pem(idp_key.cert_der()),
+    );
+    let begin = Request::builder()
+        .uri("/ui/realms/demo/federation/saml/begin?idp=corp")
+        .body(Body::empty())
+        .expect("request");
+    let resp = send(&app, begin);
+    assert_eq!(resp.status().as_u16(), 303, "begin redirects to the IdP");
+    let bind_cookie = resp
+        .headers()
+        .get("set-cookie")
+        .map(|v| v.to_str().expect("ascii cookie").to_string());
+    let location = resp.headers()["location"].to_str().expect("ascii location");
+    let uri: axum::http::Uri = location.parse().expect("IdP URL");
+    let axum::extract::Query(query) =
+        axum::extract::Query::<BTreeMap<String, String>>::try_from_uri(&uri).expect("query");
+    let deflated = base64::engine::general_purpose::STANDARD
+        .decode(&query["SAMLRequest"])
+        .expect("base64");
+    let mut request = String::new();
+    flate2::read::DeflateDecoder::new(&deflated[..])
+        .read_to_string(&mut request)
+        .expect("inflate");
+    let request_id = request
+        .split(" ID=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("AuthnRequest ID");
+    let sp = "http://localhost:8420/ui/realms/demo";
+    let response_b64 = signed_saml_response_b64(
+        &idp_key,
+        request_id,
+        &format!("{sp}/federation/saml/acs"),
+        sp,
+        "https://corp-idp.example",
+        "alice@corp.example",
+    );
+    StartedSignIn {
+        relay_state: query["RelayState"].clone(),
+        app,
+        response_b64,
+        bind_cookie,
+    }
+}
+
+fn signs_in(resp: &axum::http::Response<Body>) -> bool {
+    resp.headers().get_all("set-cookie").iter().any(|v| {
+        let cookie = v.to_str().expect("ascii cookie");
+        cookie.starts_with("hearth_ui_session=") && !cookie.contains("Max-Age=0")
+    })
+}
+
+#[test]
+fn a_saml_sign_in_finishes_only_in_the_browser_that_began_it() {
+    let started = start_sign_in();
+    let other_mac = compute_federation_state_mac(&COOKIE_SECRET, "another-sign-in");
+    let other_cookie = format!("hearth_fed_bind={other_mac}");
+    let other_browsers: [&[(&str, &str)]; 2] = [&[], &[("cookie", &other_cookie)]];
+    for headers in other_browsers {
+        let resp = post_acs_from(
+            &started.app,
+            &started.response_b64,
+            &started.relay_state,
+            headers,
+        );
+        assert!(!signs_in(&resp), "another browser was signed in");
+        assert!(
+            resp.headers().get("set-cookie").is_none(),
+            "another browser got a cookie"
+        );
+        assert_saml_refusal(resp, 400, "HEARTH_SAML_INVALID", "another browser");
+    }
+
+    let set_cookie = started.bind_cookie.expect("begin sets a cookie");
+    let pair = set_cookie.split(';').next().expect("cookie pair");
+    let resp = post_acs_from(
+        &started.app,
+        &started.response_b64,
+        &started.relay_state,
+        &[("cookie", "theme=x"), ("cookie", pair)],
+    );
+    assert!(signs_in(&resp), "the browser that began: {}", resp.status());
+}
+
+#[test]
+fn saml_begin_sets_a_cookie_that_a_cross_site_post_carries() {
+    let cookie = start_sign_in().bind_cookie.expect("begin sets a cookie");
+    assert!(cookie.starts_with("hearth_fed_bind="), "{cookie}");
+    for attribute in [
+        "HttpOnly",
+        "Path=/",
+        "SameSite=None",
+        "Secure",
+        "Max-Age=600",
+    ] {
+        assert!(
+            cookie.split("; ").any(|part| part == attribute),
+            "{attribute} missing in {cookie}"
+        );
+    }
 }
 
 #[test]
