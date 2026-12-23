@@ -128,7 +128,7 @@ pub async fn admin_onboarding_realm_post(
     };
 
     match state
-        .identity
+        .identity_as(&session)
         .create_realm(&crate::identity::CreateRealmRequest {
             name: realm_name.clone(),
             config: Some(realm_config),
@@ -342,7 +342,11 @@ pub async fn admin_onboarding_app_post(
 
     let req = wizard_register_client_request(&form, &app_name, &redirect_uri);
 
-    match state.identity.register_client(&realm_id, &req).await {
+    match state
+        .identity_as(&session)
+        .register_client(&realm_id, &req)
+        .await
+    {
         Ok(client) => {
             let client_id = client.client_id().as_uuid().to_string();
             tracing::info!(
@@ -503,6 +507,7 @@ fn grant_onboarding_realm_admin(
 
 async fn send_onboarding_invitation(
     state: &WebState,
+    session: &super::auth::UiSession,
     realm_id: &RealmId,
     realm_name: &str,
     email: &str,
@@ -513,7 +518,11 @@ async fn send_onboarding_invitation(
         .and_then(|c| c.onboarding.base_url.as_deref())
         .unwrap_or("http://localhost:8420");
 
-    if let Ok(Some(token)) = state.identity.request_password_reset(realm_id, email).await {
+    if let Ok(Some(token)) = state
+        .identity_as(session)
+        .request_password_reset(realm_id, email)
+        .await
+    {
         let reset_url = format!(
             "{}/ui/realms/{}/reset-password?token={}",
             base_url.trim_end_matches('/'),
@@ -588,7 +597,7 @@ pub async fn admin_onboarding_invite_post(
     };
 
     let user = match state
-        .identity
+        .identity_as(&session)
         .create_user(
             &realm_id,
             &crate::identity::CreateUserRequest {
@@ -626,7 +635,7 @@ pub async fn admin_onboarding_invite_post(
         }
     }
 
-    send_onboarding_invitation(&state, &realm_id, &realm_name, &email).await;
+    send_onboarding_invitation(&state, &session, &realm_id, &realm_name, &email).await;
 
     Redirect::to(&format!(
         "/ui/admin/onboarding/email?realm={}&invited={}&client_id={}&app={}",

@@ -73,6 +73,11 @@ pub(super) fn resolve_public_origin(issuer: Option<&str>, is_secure: bool, host:
 
 impl WebState {
     #[must_use]
+    pub fn identity_as(&self, admin: &super::auth::UiSession) -> IdentityFacade {
+        self.identity.acting_as(admin.as_admin())
+    }
+
+    #[must_use]
     pub fn allowed_return_to_origins(&self) -> &[String] {
         self.config
             .as_ref()

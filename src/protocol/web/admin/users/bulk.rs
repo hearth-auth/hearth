@@ -5,6 +5,7 @@ use super::{
 
 pub(super) async fn bulk_deactivate_users(
     state: &Arc<WebState>,
+    session: &crate::protocol::web::auth::UiSession,
     realm_id: &RealmId,
     realm_name: &str,
     user_ids: &[crate::core::UserId],
@@ -20,7 +21,11 @@ pub(super) async fn bulk_deactivate_users(
         email_otp_enabled: None,
     };
     for uid in user_ids {
-        if let Err(e) = state.identity.update_user(realm_id, uid, &req).await {
+        if let Err(e) = state
+            .identity_as(session)
+            .update_user(realm_id, uid, &req)
+            .await
+        {
             tracing::warn!(error = %e, user_id = %uid.as_uuid(), "bulk deactivate failed");
         }
     }

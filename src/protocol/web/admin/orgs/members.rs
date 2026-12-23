@@ -44,7 +44,7 @@ pub async fn admin_org_add_member(
     let role = parse_org_role(&form.role);
 
     match state
-        .identity
+        .identity_as(&session)
         .add_member(target.id(), &org_id, &user_id, role)
         .await
     {
@@ -205,7 +205,7 @@ pub async fn admin_org_remove_member(
         .map(|m| m.role());
 
     match state
-        .identity
+        .identity_as(&session)
         .remove_member(target.id(), &org_id, &user_id)
         .await
     {
@@ -296,7 +296,7 @@ pub async fn admin_org_update_role(
         .map(|m| m.role());
 
     match state
-        .identity
+        .identity_as(&session)
         .update_member_role(target.id(), &org_id, &user_id, new_role)
         .await
     {

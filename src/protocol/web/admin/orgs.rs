@@ -565,7 +565,7 @@ pub async fn admin_org_edit_submit(
         .collect();
 
     match state
-        .identity
+        .identity_as(&session)
         .update_organization(
             target.id(),
             &org_id,
@@ -579,15 +579,12 @@ pub async fn admin_org_edit_submit(
         )
         .await
     {
-        Ok(_) => {
-            audit_org_event(&state, &session, &target.0, &org_id, "update");
-            Redirect::to(&format!(
-                "/ui/admin/realms/{}/organizations/{}",
-                realm_name,
-                org_id.as_uuid()
-            ))
-            .into_response()
-        }
+        Ok(_) => Redirect::to(&format!(
+            "/ui/admin/realms/{}/organizations/{}",
+            realm_name,
+            org_id.as_uuid()
+        ))
+        .into_response(),
         Err(IdentityError::OrganizationNotFound) => {
             super::handlers_common::not_found("Organization not found")
         }
@@ -617,12 +614,11 @@ pub async fn admin_org_delete(
     let realm_name = target.0.name().to_string();
 
     match state
-        .identity
+        .identity_as(&session)
         .delete_organization(target.id(), &org_id)
         .await
     {
         Ok(()) => {
-            audit_org_event(&state, &session, &target.0, &org_id, "delete");
             Redirect::to(&format!("/ui/admin/realms/{realm_name}/organizations")).into_response()
         }
         Err(IdentityError::OrganizationNotFound) => {
@@ -665,12 +661,11 @@ pub async fn admin_orgs_bulk_delete(
         };
         let org_id = OrganizationId::new(uuid);
         match state
-            .identity
+            .identity_as(&session)
             .delete_organization(target.id(), &org_id)
             .await
         {
-            Ok(()) => audit_org_event(&state, &session, &target.0, &org_id, "delete"),
-            Err(IdentityError::OrganizationNotFound) => {}
+            Ok(()) | Err(IdentityError::OrganizationNotFound) => {}
             Err(e) => {
                 tracing::warn!(error = %e, org_id = %org_id.as_uuid(), "bulk delete_organization failed");
             }
@@ -787,8 +782,13 @@ pub async fn admin_org_status_toggle(
         }
     };
 
+    let mut who = session.as_admin();
+    who.metadata = who
+        .metadata
+        .map(|m| m.with(&serde_json::json!({ "op": "status_change", "status": form.status })));
     match state
         .identity
+        .acting_as(who)
         .update_organization(
             target.id(),
             &org_id,
@@ -803,14 +803,6 @@ pub async fn admin_org_status_toggle(
         .await
     {
         Ok(_) => {
-            audit_org_event_with(
-                &state,
-                &session,
-                &target.0,
-                &org_id,
-                "status_change",
-                Some(serde_json::json!({ "status": form.status })),
-            );
             let label = match new_status {
                 OrganizationStatus::Active => "Organization resumed",
                 OrganizationStatus::Suspended => "Organization suspended",
@@ -880,54 +872,6 @@ fn parse_org_role(s: &str) -> OrganizationRole {
         "Owner" => OrganizationRole::Owner,
         "Admin" => OrganizationRole::Admin,
         _ => OrganizationRole::Member,
-    }
-}
-
-fn audit_org_event(
-    state: &Arc<WebState>,
-    session: &super::auth::UiSession,
-    target_realm: &Realm,
-    org_id: &OrganizationId,
-    op: &'static str,
-) {
-    audit_org_event_with(state, session, target_realm, org_id, op, None);
-}
-
-fn audit_org_event_with(
-    state: &Arc<WebState>,
-    session: &super::auth::UiSession,
-    target_realm: &Realm,
-    org_id: &OrganizationId,
-    op: &'static str,
-    extra: Option<serde_json::Value>,
-) {
-    use crate::audit::{AuditAction, CreateAuditEvent};
-    let action = match op {
-        "create" => AuditAction::OrgCreated,
-        "update" | "status_change" => AuditAction::OrgUpdated,
-        "delete" => AuditAction::OrgDeleted,
-        other => {
-            tracing::warn!(op = %other, "org admin audit: unmapped operation, event dropped");
-            return;
-        }
-    };
-    let mut metadata = serde_json::json!({ "via": "ui", "op": op });
-    if let (Some(serde_json::Value::Object(fields)), Some(target)) =
-        (extra, metadata.as_object_mut())
-    {
-        for (k, v) in fields {
-            target.insert(k, v);
-        }
-    }
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: target_realm.id().clone(),
-        actor: session.user_id.as_uuid().to_string(),
-        action,
-        resource_type: "organization".to_string(),
-        resource_id: org_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
-    }) {
-        tracing::warn!(error = %e, "org admin audit append failed");
     }
 }
 

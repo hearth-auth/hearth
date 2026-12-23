@@ -206,17 +206,20 @@ async fn finish_user_create(
 ) -> Response {
     let pw = CleartextPassword::new(password.as_bytes().to_vec());
     if let Err(e) = state
-        .identity
+        .identity_as(session)
         .set_password(target.id(), user.id(), pw)
         .await
     {
         tracing::warn!(error = %e, "set initial password after create_user failed");
-        let _ = state.identity.delete_user(target.id(), user.id()).await;
+        let _ = state
+            .identity_as(session)
+            .delete_user(target.id(), user.id())
+            .await;
         return render_error(format!("Password error: {e}"));
     }
 
     let _ = state
-        .identity
+        .identity_as(session)
         .update_user(
             target.id(),
             user.id(),
@@ -235,7 +238,6 @@ async fn finish_user_create(
         }
     }
 
-    audit_user_event(state, session, &target.0, user.id(), "create");
     Redirect::to(&format!(
         "/ui/admin/realms/{}/users/{}",
         target.0.name(),
@@ -327,9 +329,12 @@ pub async fn admin_user_create_submit(
 
     let is_system = crate::identity::keys::is_system_realm(target.id());
     let create_result = if is_system {
-        state.identity.create_admin_user(&req).await
+        state.identity_as(&session).create_admin_user(&req).await
     } else {
-        state.identity.create_user(target.id(), &req).await
+        state
+            .identity_as(&session)
+            .create_user(target.id(), &req)
+            .await
     };
 
     match create_result {
