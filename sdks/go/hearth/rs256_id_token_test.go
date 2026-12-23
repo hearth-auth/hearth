@@ -97,7 +97,7 @@ func TestVerifyToken_JWKSWithAnRS256IDTokenKeyStillVerifiesEdDSA(t *testing.T) {
 	issuer := "http://localhost:8420"
 	client := mixedJWKSClient(t, &rsaKey.PublicKey, x, "ed-1", issuer)
 
-	token := signJWT(t, priv, map[string]any{"alg": "EdDSA", "kid": "ed-1"}, validPayload(issuer))
+	token := signJWT(t, priv, map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": "ed-1"}, validPayload(issuer))
 	claims, err := client.VerifyToken(context.Background(), token)
 	if err != nil {
 		t.Fatalf("VerifyToken(EdDSA access token): %v", err)

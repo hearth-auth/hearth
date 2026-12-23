@@ -97,7 +97,7 @@ func (ti *testIssuer) sign(t *testing.T, claims map[string]any) string {
 		delete(body, "aud")
 	}
 
-	hb, err := json.Marshal(map[string]string{"alg": "EdDSA", "typ": "JWT", "kid": ti.kid})
+	hb, err := json.Marshal(map[string]string{"alg": "EdDSA", "typ": "at+jwt", "kid": ti.kid})
 	if err != nil {
 		t.Fatalf("marshal header: %v", err)
 	}

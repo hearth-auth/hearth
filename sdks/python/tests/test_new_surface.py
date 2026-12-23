@@ -51,7 +51,9 @@ def _sign_jwt(private_key, payload: dict, kid: str) -> str:
     """Sign a JWT with an Ed25519 private key via PyJWT."""
     import jwt as pyjwt
 
-    return pyjwt.encode(payload, private_key, algorithm="EdDSA", headers={"kid": kid})
+    return pyjwt.encode(
+        payload, private_key, algorithm="EdDSA", headers={"typ": "at+jwt", "kid": kid}
+    )
 
 
 def _valid_payload(issuer: str = "http://localhost:8420") -> dict:

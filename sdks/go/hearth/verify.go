@@ -155,6 +155,7 @@ func (c *Client) fetchDiscovery(ctx context.Context) error {
 // The aud claim must always contain the expected audience (step 4): the
 // optional audience argument when given and non-empty, else the client's
 // audience (WithAudience, default DefaultAudience).
+// Only an access token (header typ at+jwt, RFC 9068) is accepted.
 // A sender-bound token (cnf, RFC 9449) is refused with *TokenInvalidError: the
 // SDK does not check DPoP proofs yet.
 // Returns a typed Claims on success, or one of the §5 typed errors on failure.
@@ -174,6 +175,12 @@ func (c *Client) VerifyToken(ctx context.Context, token string, audience ...stri
 	}
 	if len(jws.Headers) != 1 {
 		return nil, &TokenInvalidError{Reason: "expected exactly one signature"}
+	}
+
+	// RFC 9068 §4: a refresh or ID token is signed with a key of the same realm.
+	typ, _ := jws.Headers[0].ExtraHeaders[jose.HeaderType].(string)
+	if t := strings.ToLower(typ); t != "at+jwt" && t != "application/at+jwt" {
+		return nil, &TokenInvalidError{Reason: fmt.Sprintf("not an access token: the header typ is %q, not \"at+jwt\" (Hearth before v5.0.0 does not send it)", typ)}
 	}
 
 	// 2. Look up the signing key by kid from the JWKS cache.

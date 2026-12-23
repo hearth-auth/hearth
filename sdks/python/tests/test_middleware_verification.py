@@ -81,7 +81,9 @@ def _payload(permissions: list | None = None, **extra) -> dict:
 def _sign(private_key, payload: dict, kid: str) -> str:
     import jwt as pyjwt
 
-    return pyjwt.encode(payload, private_key, algorithm="EdDSA", headers={"kid": kid})
+    return pyjwt.encode(
+        payload, private_key, algorithm="EdDSA", headers={"typ": "at+jwt", "kid": kid}
+    )
 
 
 def _b64(obj: dict) -> str:

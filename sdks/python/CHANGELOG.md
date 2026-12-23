@@ -78,6 +78,9 @@ All notable changes to `hearth-python` are documented here.
   `403`.
 
 ### Security
+- **Breaking: `verify_token` accepts only access tokens.** A token whose header `typ` is not
+  `at+jwt` (RFC 9068) is refused with `TokenInvalidError`, so a refresh token or an ID token never
+  works as an access token. Hearth sends this header from v5.0.0; upgrade the server first.
 - **Admin calls refuse an id that would change the route** — an empty id, `.` or `..` now
   fails with `ValueError` before a request is sent. The HTTP library resolved it as a
   path step, so the call could reach another object.

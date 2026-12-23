@@ -17,7 +17,7 @@ import (
 // Use testIssuer.sign for a token the middleware should accept.
 func forgeJWT(t *testing.T, claims map[string]any) string {
 	t.Helper()
-	header := map[string]string{"alg": "EdDSA", "typ": "JWT"}
+	header := map[string]string{"alg": "EdDSA", "typ": "at+jwt"}
 	hb, err := json.Marshal(header)
 	if err != nil {
 		t.Fatalf("forge JWT header: %v", err)

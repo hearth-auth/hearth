@@ -12,7 +12,7 @@ let fetches: number;
 
 const token = (kid: string) =>
   new SignJWT({ sub: "u" })
-    .setProtectedHeader({ alg: "EdDSA", kid })
+    .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid })
     .setIssuer(ISSUER)
     .setAudience("hearth")
     .setExpirationTime("1h")

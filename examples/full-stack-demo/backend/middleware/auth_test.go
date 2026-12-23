@@ -37,7 +37,7 @@ func TestAuth_JunkTokensDoNotFetchKeysEachTime(t *testing.T) {
 
 	b64 := base64.RawURLEncoding.EncodeToString
 	for i := range 20 {
-		token := b64(fmt.Appendf(nil, `{"alg":"EdDSA","kid":"junk-%d"}`, i)) + "." + b64([]byte(`{}`)) + "." + b64(make([]byte, 64))
+		token := b64(fmt.Appendf(nil, `{"alg":"EdDSA","typ":"at+jwt","kid":"junk-%d"}`, i)) + "." + b64([]byte(`{}`)) + "." + b64(make([]byte, 64))
 		req := httptest.NewRequest(http.MethodGet, "/", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()

@@ -313,8 +313,8 @@ endpoint itself failed.
 
 ### ID tokens
 
-The SDK does not verify ID tokens. `verifyToken` is for access tokens; it refuses an ID token, whose
-`aud` is your client ID.
+The SDK does not verify ID tokens. `verifyToken` accepts only access tokens: the header `typ` must be
+`at+jwt` (RFC 9068), so it refuses an ID token and a refresh token.
 To read who signed in, call the userinfo endpoint with the access token. If you need the
 claims of the ID token itself, verify it with an OpenID Connect library: signature, `iss`,
 `aud` (your client ID), `exp` and `nonce`.

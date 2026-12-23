@@ -5,6 +5,9 @@ All notable changes to `hearth-go` are documented here.
 ## [Unreleased]
 
 ### Security
+- **Breaking: `VerifyToken` accepts only access tokens.** A token whose header `typ` is not
+  `at+jwt` (RFC 9068) is refused with `*TokenInvalidError`, so a refresh token or an ID token never
+  works as an access token. Hearth sends this header from v5.0.0; upgrade the server first.
 - **Claim names are read exactly** — a signed custom claim such as `Permissions` no longer
   replaces `permissions`.
 - **Admin calls refuse an id that would change the route** — an empty id, `.` or `..` now
