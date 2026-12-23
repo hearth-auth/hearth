@@ -20,8 +20,8 @@
 #     containers), no nextest integration, slower overall.
 #
 # This job is intentionally NOT wired into required-summary in ci.yml — a
-# coverage failure must never block a PR merge. continue-on-error: true at
-# the job level enforces that even if the coverage run itself faults.
+# coverage failure must never block a PR merge. It has no pull_request
+# trigger, so a failed run is red on main and blocks nothing.
 #
 # Ratcheting (threshold gate) is tracked in HEA-2159 and will land in a
 # follow-up once the baseline shape is understood.
@@ -51,8 +51,6 @@ jobs:
   coverage:
     name: coverage (llvm-cov — report only, no gate)
     runs-on: ubuntu-latest
-    # Report-only: a failure here MUST NOT block a PR merge (HEA-2159).
-    continue-on-error: true
     timeout-minutes: 45
 
     steps:

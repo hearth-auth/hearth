@@ -82,6 +82,7 @@ cd frontend
 cp .env.example .env
 # Edit .env — paste the realm UUID printed by demo.sh into VITE_REALM_ID.
 npm install
+npm install --prefix ../../../sdks/typescript   # the app uses the SDK's sources
 npm run dev     # http://localhost:5173
 ```
 

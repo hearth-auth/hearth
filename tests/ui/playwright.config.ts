@@ -1,5 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 
+// The nightly run sets it to test in Firefox and WebKit.
+const device =
+  { firefox: devices['Desktop Firefox'], webkit: devices['Desktop Safari'] }[
+    process.env.UI_BROWSER ?? ''
+  ] ?? devices['Desktop Chrome'];
+
 export default defineConfig({
   testDir: '.',
   globalSetup: './globalSetup.ts',
@@ -38,13 +44,13 @@ export default defineConfig({
     {
       name: 'smoke',
       testMatch: 'smoke/**/*.spec.ts',
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...device },
     },
     // Flows: multi-step user flow tests (onboarding wizard, MFA TOTP, email)
     {
       name: 'flows',
       testMatch: 'flows/**/*.spec.ts',
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...device },
     },
     // Regression: form and flow tests — parallelised, no destructive mutations
     {
@@ -52,14 +58,14 @@ export default defineConfig({
       testMatch: 'regression/**/*.spec.ts',
       testIgnore: '**/visual_baseline.spec.ts',
       grepInvert: /@destructive/,
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...device },
     },
     // Components: HTMX and UI component interaction tests — parallelised
     {
       name: 'components',
       testMatch: 'components/**/*.spec.ts',
       grepInvert: /@destructive/,
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...device },
     },
     // Destructive: tests that mutate shared state run sequentially to avoid races
     {
@@ -68,25 +74,25 @@ export default defineConfig({
       testIgnore: '**/visual_baseline.spec.ts',
       grep: /@destructive/,
       workers: 1,
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...device },
     },
     // Accessibility: axe-core scans — critical/serious violations = FAIL, minor/moderate = WARN
     {
       name: 'accessibility',
       testMatch: 'accessibility/**/*.spec.ts',
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...device },
     },
-    // Exploratory: deep crawl with pagination discovery — non-blocking, separate CI job
+    // Exploratory: deep crawl with pagination discovery — ui-nightly.yml
     {
       name: 'exploratory',
       testMatch: 'exploratory/**/*.spec.ts',
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...device },
     },
     // Visual: pixel-perfect screenshot baselines — run with --update-snapshots to lock
     {
       name: 'visual',
       testMatch: 'regression/visual_baseline.spec.ts',
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...device },
     },
     // Integration: drives the examples/full-stack-demo SPA end-to-end against a
     // real Hearth + Go backend + Vite (HEA-2056). Booted by run-integration.sh
