@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::core::{OrganizationId, RealmId, Uri, UserId};
 
@@ -215,6 +215,15 @@ impl LifecycleEngine for EmbeddedRbacEngine {
             }
         }
         Ok(())
+    }
+
+    fn holders_over_a_token_limit(
+        &self,
+        realm_id: &RealmId,
+        roles: &[RoleId],
+        max_holders: usize,
+    ) -> Result<BTreeMap<(String, usize), usize>, RbacError> {
+        self.count_holders_over_a_limit(realm_id, roles, max_holders)
     }
 
     fn reconcile_roles(&self, realm_id: &RealmId, specs: &[RoleSpec]) -> Result<(), RbacError> {

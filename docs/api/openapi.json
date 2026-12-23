@@ -1336,7 +1336,7 @@
             "description": "The role assignment"
           },
           "403": {
-            "description": "The role holds permissions the caller lacks"
+            "description": "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"
           },
           "404": {
             "description": "No such group or organization"
@@ -1563,7 +1563,7 @@
             "description": "Added"
           },
           "403": {
-            "description": "The role holds permissions the caller lacks"
+            "description": "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"
           },
           "404": {
             "description": "No such organization, user or role"
@@ -2142,6 +2142,9 @@
           "400": {
             "description": "Invalid field, or `cycle_detected`: the role would inherit from itself"
           },
+          "403": {
+            "description": "The role would hold permissions the caller lacks, or the change takes an admin permission from somebody who outranks the caller, or takes such a holder over a token limit"
+          },
           "404": {
             "description": "No such role in the realm"
           },
@@ -2565,7 +2568,7 @@
             "description": "The grant"
           },
           "403": {
-            "description": "The caller does not hold the permission"
+            "description": "The caller does not hold the permission, or the user holds admin permissions the caller lacks"
           },
           "404": {
             "description": "No such user or organization"
@@ -2678,7 +2681,7 @@
             }
           },
           "403": {
-            "description": "The role holds permissions the caller lacks"
+            "description": "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"
           },
           "404": {
             "description": "No such user or role in the realm"
