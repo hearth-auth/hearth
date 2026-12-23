@@ -75,10 +75,6 @@ impl EmbeddedIdentityEngine {
             stored,
         };
         self.spending_rows(realm_id, &link)?;
-        let user = self
-            .get_user(realm_id, &link.user_id)?
-            .ok_or(IdentityError::VerificationTokenInvalid)?;
-        link.stored.check_address(&user)?;
         Ok(link)
     }
 

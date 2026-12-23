@@ -256,18 +256,13 @@ fn a_link_sets_a_password_only_for_an_account_that_still_waits() {
         choose(&w, &provider_mail, CHOSEN),
         Err(IdentityError::VerificationTokenInvalid)
     ));
-    let token = mail(&w);
-    let user = w.user.id().clone();
+    let (token, other) = (mail(&w), mail(&w));
     w.f.after_reading(
         keys::encode_credential_key(w.user.id()),
         move |engine, realm| {
-            let active = UpdateUserRequest {
-                status: Some(UserStatus::Active),
-                ..UpdateUserRequest::default()
-            };
             engine
-                .update_user(realm, &user, &active)
-                .expect("an administrator activates the account");
+                .verify_email_token_from(realm, &other, VerificationOrigin::SameBrowser)
+                .expect("the browser that registered activates the account");
         },
     );
     assert!(matches!(
@@ -281,6 +276,7 @@ fn a_link_sets_a_password_only_for_an_account_that_still_waits() {
         Err(IdentityError::VerificationTokenInvalid)
     ));
     assert!(!w.password_works(CHOSEN));
+    assert!(w.password_works(STRANGERS));
 }
 
 #[test]
