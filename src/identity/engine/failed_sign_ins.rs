@@ -116,6 +116,7 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(super) fn admit_failed_sign_in(&self, realm_id: &RealmId) -> Option<Option<u64>> {
+        crate::metrics::metrics().count_sign_in(realm_id, "failure");
         self.failed_sign_ins
             .admit(realm_id, self.clock.now().as_micros())
             .map(|left_out| (left_out > 0).then_some(left_out))

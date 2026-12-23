@@ -557,6 +557,9 @@ impl EmbeddedIdentityEngine {
             let admission = self.enforce_session_limit(realm_id, user_id)?;
             let session = self.new_session(realm_id, user_id, context);
             if self.persist_new_session(realm_id, user_id, context, &session, admission.as_ref())? {
+                if context.sign_in.label().is_some() {
+                    crate::metrics::metrics().count_sign_in(realm_id, "success");
+                }
                 return Ok(session);
             }
         }
@@ -1043,6 +1046,23 @@ impl SessionEngine for EmbeddedIdentityEngine {
             page.offset,
             page.limit,
         ))
+    }
+
+    fn count_live_sessions(&self) -> Result<u64, IdentityError> {
+        let mut realms: std::collections::BTreeSet<RealmId> =
+            super::control::ControlPlane::scan_realms(&*self.storage)?
+                .iter()
+                .map(|realm| realm.id().clone())
+                .collect();
+        realms.insert(keys::system_realm_id());
+        let mut total = 0;
+        for realm_id in realms {
+            total += self
+                .storage
+                .count_prefix(&realm_id, &keys::live_session_scan_prefix(), 0)
+                .map_err(Self::storage_err)?;
+        }
+        Ok(total)
     }
 
     fn list_sessions_by_realm(

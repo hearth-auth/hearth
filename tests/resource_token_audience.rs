@@ -520,3 +520,45 @@ async fn an_exchange_names_one_target() {
     let same = both(API, API).expect("one target, named twice");
     assert_eq!(audience(&same.access_token), Audience::single(API));
 }
+
+#[tokio::test]
+async fn an_exchange_refuses_a_token_type_that_hearth_does_not_issue() {
+    let f = setup().await;
+    let own = f.token(None);
+    let asking_for = |kind: &str| {
+        f.h.identity().rfc8693_token_exchange(
+            &f.realm,
+            &Rfc8693Request {
+                client_id: f.server.clone(),
+                subject_token: own.clone(),
+                subject_token_type: "urn:ietf:params:oauth:token-type:access_token".into(),
+                actor_token: None,
+                actor_token_type: None,
+                requested_token_type: Some(kind.into()),
+                scope: Some("openid".into()),
+                resource: Some(API.into()),
+                audience: None,
+                dpop_jkt: None,
+                dpop_jti: None,
+            },
+        )
+    };
+    for kind in ["refresh_token", "id_token", "jwt", "saml2"] {
+        let answer = asking_for(&format!("urn:ietf:params:oauth:token-type:{kind}"));
+        assert!(
+            matches!(
+                answer,
+                Err(IdentityError::TokenExchangeRejected {
+                    oauth_error: "invalid_request",
+                    ..
+                })
+            ),
+            "{kind}: {answer:?}"
+        );
+    }
+    let answer = asking_for("urn:ietf:params:oauth:token-type:access_token").expect("exchange");
+    assert_eq!(
+        answer.issued_token_type,
+        "urn:ietf:params:oauth:token-type:access_token"
+    );
+}
