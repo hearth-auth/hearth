@@ -5,6 +5,10 @@ All notable changes to `hearth-python` are documented here.
 ## [Unreleased]
 
 ### Changed
+- **Breaking: a plaintext `http` base URL on a non-loopback host is refused.** `HearthClient(...)`
+  and `AdminClient(...)` raise `ConfigurationError` unless `base_url` is `https`; plaintext `http`
+  is allowed only for a loopback host. If your backend uses an internal address such as
+  `http://hearth:8420`, set the public issuer URL instead.
 - **Breaking: `AdminClient.list_realms()` is paginated.** It takes `cursor` and `limit` and
   returns a `PageResponse[Realm]` (was a plain `list[Realm]`), so a long realm list is no longer
   silently truncated to the first page. Read `.items` and follow `.next_cursor`.

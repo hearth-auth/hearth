@@ -16,6 +16,10 @@ All notable changes to `hearth-go` are documented here.
   included) or take JWKS keys from there. A caller-supplied `*http.Client` is copied, not
   mutated. A trailing slash on the base URL is trimmed, so discovery no longer relies on a
   redirect to the clean path.
+- **Breaking: plaintext `http` to a non-loopback host is refused.** Every request, and the login
+  URL `BeginLogin` builds, now requires `https` unless the host is loopback
+  (`localhost`/`127.0.0.1`); otherwise the call fails with `*ConfigurationError`. If your backend
+  uses an internal address such as `http://hearth:8420`, set the public issuer URL instead.
 - An empty organization on a permission check no longer fails open. A `CheckPermissionRequest`
   with an empty `OrganizationID` was sent with no `organization_id`, so Hearth answered for no
   organization (an unscoped decision) instead of refusing it. The field is now a `*string`

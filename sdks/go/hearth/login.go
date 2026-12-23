@@ -46,6 +46,9 @@ func (c *Client) BeginLogin(ctx context.Context, redirectURI string, scopes ...s
 	if err != nil {
 		return BeginLoginResult{}, fmt.Errorf("invalid base_url: %w", err)
 	}
+	if err := requireSecureURL(authURL); err != nil {
+		return BeginLoginResult{}, err
+	}
 	q := authURL.Query()
 	q.Set("response_type", "code")
 	q.Set("client_id", c.clientID)

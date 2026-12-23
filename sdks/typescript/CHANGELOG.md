@@ -18,6 +18,10 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   `HearthContext`, `useHasPermission`, `useHasRole`, `useInGroup` and `useInOrg`. The main
   entry point no longer loads React, so it works in a service without React and in Next.js
   server code. Change the import path; nothing else changes.
+- **BREAKING: a plaintext `http` issuer on a non-loopback host is refused.** `new HearthClient({
+  issuerUrl })` throws `ConfigurationError` unless the URL is `https`; plaintext `http` is
+  allowed only for a loopback host such as `localhost`. If your backend uses an internal address
+  such as `http://hearth:8420`, set the public issuer URL instead.
 
 ### Removed
 - **BREAKING: session-version tracking**, together with the server feature — the

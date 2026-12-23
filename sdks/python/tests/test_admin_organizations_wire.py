@@ -160,12 +160,12 @@ def test_update_user_sends_status_as_proto_enum_name(respx_mock):
 
 
 def test_base_url_path_prefix_is_kept(respx_mock):
-    route = respx_mock.get("http://gw.example/hearth/admin/users/u-1").mock(
+    route = respx_mock.get("https://gw.example/hearth/admin/users/u-1").mock(
         return_value=httpx.Response(
             200, json={"id": "u-1", "email": "u@x.test", "status": "USER_STATUS_ACTIVE"}
         )
     )
 
-    AdminClient("http://gw.example/hearth/", "t", "r").get_user("u-1")
+    AdminClient("https://gw.example/hearth/", "t", "r").get_user("u-1")
 
     assert route.called

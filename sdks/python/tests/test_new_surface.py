@@ -879,3 +879,19 @@ def test_http_clients_refuse_redirects():
 
     cache = JwksCache("https://auth.example.com/realms/acme/.well-known/jwks.json")
     assert cache._http.follow_redirects is False
+
+
+def test_client_refuses_plaintext_non_loopback_base():
+    from hearth.admin import AdminClient
+    from hearth.client import HearthClient
+    from hearth.errors import ConfigurationError
+
+    for build in (
+        lambda u: HearthClient(u, "acme"),
+        lambda u: AdminClient(u, "token", "acme"),
+    ):
+        with pytest.raises(ConfigurationError):
+            build("http://auth.example.com")
+    # loopback http and https are accepted at construction
+    HearthClient("http://127.0.0.1:8420", "acme")
+    HearthClient("https://auth.example.com", "acme")

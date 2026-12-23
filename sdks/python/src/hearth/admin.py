@@ -108,6 +108,9 @@ class AdminClient:
     def __init__(
         self, base_url: str, admin_token: str, realm_id: str, timeout: float = 30.0
     ):
+        from .client import _require_secure_base
+
+        _require_secure_base(base_url.rstrip("/"))
         self._realm = realm_id
         self._generated = _GeneratedClient(
             base_url=base_url.rstrip("/"),

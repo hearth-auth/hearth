@@ -62,7 +62,7 @@ func NewJwksCache(url string, httpClient *http.Client, ttl time.Duration) *JwksC
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
-	httpClient = noRedirect(httpClient)
+	httpClient = guardedClient(httpClient)
 	if ttl == 0 {
 		ttl = jwksDefaultTTL
 	}

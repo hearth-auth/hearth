@@ -89,6 +89,7 @@ class HearthClient:
                 'audience must not be empty; omit it for the default "hearth"'
             )
         self._base = base_url.rstrip("/")
+        _require_secure_base(self._base)
         self._realm = realm_id
         self._token = access_token
         self._audience = audience
@@ -878,6 +879,15 @@ class HearthClient:
 
     def __exit__(self, *args):
         self.close()
+
+
+def _require_secure_base(base_url: str) -> None:
+    parsed = urlsplit(base_url)
+    if parsed.scheme != "https" and not _is_loopback(parsed.hostname):
+        raise ConfigurationError(
+            f'base_url "{base_url}" must use https; '
+            "plaintext http is allowed only for a loopback host"
+        )
 
 
 def _is_loopback(host: str | None) -> bool:

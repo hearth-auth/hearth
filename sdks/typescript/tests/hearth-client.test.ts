@@ -76,13 +76,10 @@ describe("HearthClient — OIDC discovery", () => {
     await expect(client.discover()).rejects.toThrow(DiscoveryError);
   });
 
-  it("rejects discovery endpoints served over plaintext http on a non-loopback host", async () => {
-    mockFetch({
-      issuer: "http://auth.example.com",
-      jwks_uri: "http://auth.example.com/jwks",
-    });
-    const client = new HearthClient({ issuerUrl: "http://auth.example.com" });
-    await expect(client.discover()).rejects.toThrow(DiscoveryError);
+  it("refuses to construct a client with a plaintext http issuer on a non-loopback host", () => {
+    expect(() => new HearthClient({ issuerUrl: "http://auth.example.com" })).toThrow(
+      ConfigurationError,
+    );
   });
 
   it("treats an explicit :443 and a mixed-case host as the same origin", async () => {

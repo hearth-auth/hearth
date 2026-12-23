@@ -147,10 +147,16 @@ export class HearthClient {
     if (!config.issuerUrl) {
       throw new ConfigurationError("issuerUrl is required");
     }
+    let parsedIssuer: URL;
     try {
-      new URL(config.issuerUrl);
+      parsedIssuer = new URL(config.issuerUrl);
     } catch {
       throw new ConfigurationError(`issuerUrl "${config.issuerUrl}" is not a valid URL`);
+    }
+    if (parsedIssuer.protocol !== "https:" && !isLoopbackHost(parsedIssuer.hostname)) {
+      throw new ConfigurationError(
+        `issuerUrl "${config.issuerUrl}" must use https; plaintext http is allowed only for a loopback host`,
+      );
     }
 
     this.issuerUrl = config.issuerUrl.replace(/\/$/, "");

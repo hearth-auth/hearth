@@ -42,7 +42,7 @@ from hearth.middleware import (
 
 from .signing import _PRIVATE_KEY, _PUBLIC_KEY, TEST_KID, sign_jwt, unsigned_jwt
 
-BASE = "http://hearth.test"
+BASE = "https://hearth.test"
 ISSUER = f"{BASE}/realms/acme"
 JWKS = {"keys": [{**OKPAlgorithm.to_jwk(_PUBLIC_KEY, as_dict=True), "kid": TEST_KID}]}
 CREDS = {"client_id": "rs", "client_secret": "s"}

@@ -144,7 +144,7 @@ func NewClient(baseURL, realmID string, opts ...ClientOption) *Client {
 	c := &Client{
 		baseURL:  strings.TrimRight(baseURL, "/"),
 		realmID:  realmID,
-		http:     noRedirect(&http.Client{Timeout: DefaultHTTPTimeout}),
+		http:     guardedClient(&http.Client{Timeout: DefaultHTTPTimeout}),
 		audience: DefaultAudience,
 	}
 	for _, opt := range opts {
@@ -162,7 +162,7 @@ func Bootstrap(ctx context.Context, baseURL string) (*BootstrapResponse, error) 
 		return nil, err
 	}
 	var result BootstrapResponse
-	if err := doRequest(noRedirect(&http.Client{Timeout: DefaultHTTPTimeout}), req, &result); err != nil {
+	if err := doRequest(guardedClient(&http.Client{Timeout: DefaultHTTPTimeout}), req, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -497,16 +497,52 @@ func (c *Client) postWithToken(ctx context.Context, path string, body, result an
 
 var errNoRedirect = errors.New("hearth: refusing to follow an HTTP redirect")
 
-// noRedirect returns a copy of c that refuses HTTP redirects, so a 3xx from a
-// Hearth endpoint becomes an error instead of a silent hop to another host
-// (which would resend the request body, a client secret included). The
-// caller's client is never mutated.
-func noRedirect(c *http.Client) *http.Client {
+// guardedClient returns a copy of c that (1) refuses HTTP redirects, so a 3xx
+// from a Hearth endpoint becomes an error instead of a silent hop to another
+// host (which would resend the request body, a client secret included), and
+// (2) refuses to send any request over plaintext http to a non-loopback host.
+// The caller's client and transport are never mutated.
+func guardedClient(c *http.Client) *http.Client {
 	clone := *c
 	clone.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return errNoRedirect
 	}
+	clone.Transport = schemeGuard{base: clone.Transport}
 	return &clone
+}
+
+type schemeGuard struct{ base http.RoundTripper }
+
+func (g schemeGuard) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := requireSecureURL(req.URL); err != nil {
+		return nil, err
+	}
+	base := g.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(req)
+}
+
+// requireSecureURL accepts only https, or http to a loopback host. Every other
+// scheme or host, and a missing one, is a configuration error. It is the single
+// gate for both the transport above and the URL-only builders (BeginLogin).
+func requireSecureURL(u *url.URL) error {
+	if u == nil || u.Host == "" {
+		return &ConfigurationError{Field: "baseURL", Message: "must be an absolute http(s) URL"}
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if isLoopbackHost(u.Hostname()) {
+			return nil
+		}
+	}
+	return &ConfigurationError{
+		Field:   "baseURL",
+		Message: "plaintext http is allowed only to a loopback host; use https for " + u.Host,
+	}
 }
 
 func doRequest(client *http.Client, req *http.Request, result any) error {
