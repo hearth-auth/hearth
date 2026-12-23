@@ -10,7 +10,7 @@ use axum::Json;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::RealmId;
-use crate::identity::IdentityFacade;
+use crate::identity::{keys::is_system_realm, IdentityFacade};
 use crate::protocol::admin_auth::{
     check_group_admin_ceiling, check_member_admin_ceiling, check_role_change_admin_ceiling,
     check_user_admin_ceiling, RoleChange, UserCeilingError,
@@ -32,6 +32,20 @@ pub(crate) struct RealmAdmin;
 
 impl AdminPermission for RealmAdmin {
     const ACCEPTED: &'static [&'static str] = &["hearth.realm.admin"];
+}
+
+#[derive(Debug)]
+pub(crate) struct UsersAdmin;
+
+impl AdminPermission for UsersAdmin {
+    const ACCEPTED: &'static [&'static str] = &["hearth.users.admin"];
+}
+
+#[derive(Debug)]
+pub(crate) struct ClientsAdmin;
+
+impl AdminPermission for ClientsAdmin {
+    const ACCEPTED: &'static [&'static str] = &["hearth.clients.admin"];
 }
 
 #[derive(Debug)]
@@ -77,13 +91,37 @@ impl RealmRule for PathRealm {
         state: &AppState,
         auth: &AdminAuth,
     ) -> Result<RealmId, Response> {
-        let params = RawPathParams::from_request_parts(parts, state)
-            .await
-            .map_err(IntoResponse::into_response)?;
-        let first = params.iter().next().map_or("", |(_, value)| value);
-        let requested = parse_realm_id(first)?;
+        let requested = realm_in_path(parts, state).await?;
         scoped_realm(state, auth, requested).await
     }
+}
+
+#[derive(Debug)]
+pub(crate) struct RecoveryRealm;
+
+impl RealmRule for RecoveryRealm {
+    async fn target(
+        parts: &mut Parts,
+        state: &AppState,
+        auth: &AdminAuth,
+    ) -> Result<RealmId, Response> {
+        let requested = realm_in_path(parts, state).await?;
+        if auth.realm_id == requested || is_system_realm(&auth.realm_id) {
+            return Ok(requested);
+        }
+        Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "forbidden"})),
+        )
+            .into_response())
+    }
+}
+
+async fn realm_in_path(parts: &mut Parts, state: &AppState) -> Result<RealmId, Response> {
+    let params = RawPathParams::from_request_parts(parts, state)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    parse_realm_id(params.iter().next().map_or("", |(_, value)| value))
 }
 
 #[derive(Debug)]
