@@ -1928,7 +1928,7 @@ Three fields trigger one-shot realm data migrations during startup reconciliatio
 | Field | Type | Description |
 |-------|------|-------------|
 | `migrate_from` | string | Slug of the source realm to migrate from. After migration, the source is **archived** (orphan-detection treats the slug as resolved). Use when decommissioning the source realm. |
-| `copy_from` | string | Like `migrate_from` but with copy semantics — the source realm is **left intact** after users are copied to the destination. Use when duplicating a realm for staging or A/B purposes. Two realms cannot take their users from the same source. |
+| `copy_from` | string | Like `migrate_from` but with copy semantics — the source realm is **left intact** after users are copied to the destination. Use when duplicating a realm for staging or A/B purposes. Two realms cannot take their users from the same source at the same start. |
 | `migrate` | object | Fine-grained migration options. Only meaningful when `migrate_from` or `copy_from` is set. All fields have defaults and the block may be omitted entirely. |
 
 #### `realms.<name>.migrate`

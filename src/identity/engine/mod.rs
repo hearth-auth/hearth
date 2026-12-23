@@ -90,7 +90,7 @@ mod write_if;
 
 use account_email::{StoredEmailReservation, EMAIL_RESERVED_MICROS};
 use audit_record::AuditGap;
-use bulk_import::{IMPORT_PIPELINE_DEPTH, RESTORE_PIPELINE_DEPTH};
+use bulk_import::RESTORE_PIPELINE_DEPTH;
 pub use config::{IdentityConfig, RateLimitConfig, SessionConfig, TokenIssuanceContext};
 use encoding::{hex_encode, StackKeyBuf};
 use epochs::REALM_EPOCH_WINDOWS;

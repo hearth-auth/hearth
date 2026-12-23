@@ -81,17 +81,23 @@ pub(crate) fn unfinished_moves(
     engine: &dyn IdentityEngine,
     storage: &dyn StorageEngine,
 ) -> Option<String> {
-    let is_unfinished = |source: &str| {
-        !matches!(engine.get_realm_by_name(source), Ok(None))
-            && !matches!(migration_completed(storage, source), Ok(true))
+    let is_unfinished = |name: &str, source: &str, move_semantics: bool| {
+        if let Ok(None) = engine.get_realm_by_name(source) {
+            return false;
+        }
+        let Ok(Some(destination)) = engine.get_realm_by_name(name) else {
+            return true;
+        };
+        let completed = migration_completed(storage, source, destination.id(), move_semantics);
+        !matches!(completed, Ok(true))
     };
     let mut moves: Vec<String> = config
         .realms
         .iter()
         .flatten()
-        .filter_map(|(name, realm)| Some((name, migration_source(realm)?.0)))
-        .filter(|(_, source)| is_unfinished(source))
-        .map(|(name, source)| format!("from '{source}' to '{name}'"))
+        .filter_map(|(name, realm)| Some((name, migration_source(realm)?)))
+        .filter(|(name, (source, kind))| is_unfinished(name, source, *kind))
+        .map(|(name, (source, _))| format!("from '{source}' to '{name}'"))
         .collect();
     if moves.is_empty() {
         return None;

@@ -6,16 +6,20 @@ use serde::Deserialize;
 use crate::core::{ClientId, OrganizationId, RealmId, UserId};
 use crate::identity::migration::auth0_credentials::parse_auth0_credential;
 use crate::identity::migration::error::MigrationError;
+use crate::identity::migration::left_out::{left_out_notes, Entries};
 use crate::identity::migration::restrictions::{
-    first_party_note, imported_realm_config, realm_mfa_note, third_party_note,
+    client_settings_note, first_party_note, pkce_note, realm_mfa_note, third_party_note,
 };
+use crate::identity::migration::target::{
+    finish_realm, renamed_role_notes, role_names, start_realm,
+};
+use crate::identity::oidc::{GRANT_AUTHORIZATION_CODE, GRANT_DEVICE_CODE, GRANT_REFRESH_TOKEN};
 use crate::identity::{
-    ClientTrustLevel, CreateOrganizationRequest, CreateRealmRequest, IdentityEngine,
-    ImportClientRequest, ImportUserRequest, MigrationReport, OAuthClient, OrganizationRole,
-    RawCredential, RequiredAction, RestoredUserState, UserStatus,
+    ClientTrustLevel, CreateOrganizationRequest, IdentityEngine, IdentityError,
+    ImportClientRequest, ImportUserRequest, ImportedApplication, MigrationReport, OAuthClient,
+    OrganizationRole, RawCredential, RequiredAction, RestoredUserState, UserStatus,
 };
 use crate::rbac::{AssignRoleRequest, CreateRoleRequest, RbacEngine, RoleId, Scope, Subject};
-use std::collections::HashMap as StdHashMap;
 
 #[derive(Debug, Deserialize)]
 pub struct Auth0Bundle {
@@ -28,6 +32,8 @@ pub struct Auth0Bundle {
     pub organizations: Vec<Auth0Organization>,
     #[serde(default)]
     pub roles: Vec<Auth0Role>,
+    #[serde(default)]
+    pub connections: Entries,
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,6 +64,14 @@ pub struct Auth0User {
     pub custom_password_hash: Option<Auth0PasswordHash>,
     #[serde(default)]
     pub created_at: Option<String>,
+    #[serde(default)]
+    pub user_metadata: Entries,
+    #[serde(default)]
+    pub app_metadata: Entries,
+    #[serde(default)]
+    pub multifactor: Entries,
+    #[serde(default)]
+    pub identities: Entries,
 }
 
 #[derive(Debug, Deserialize)]
@@ -86,6 +100,12 @@ pub struct Auth0Client {
     pub app_type: Option<String>,
     #[serde(default)]
     pub is_first_party: bool,
+    #[serde(default)]
+    pub web_origins: Entries,
+    #[serde(default)]
+    pub allowed_origins: Entries,
+    #[serde(default)]
+    pub allowed_logout_urls: Entries,
 }
 
 #[derive(Debug, Deserialize)]
@@ -146,14 +166,8 @@ impl Auth0Importer {
                 .map(RealmId::new)
         });
 
-        let realm_request = CreateRealmRequest {
-            name: bundle.tenant.name.clone(),
-            config: Some(imported_realm_config()),
-        };
-        let realm = self
-            .identity
-            .import_realm(&realm_request, realm_id_hint, None, None)?;
-        let realm_id = realm.id().clone();
+        let names = role_names(bundle.roles.iter().map(|role| role.name.as_str()))?;
+        let realm_id = start_realm(self.identity.as_ref(), &bundle.tenant.name, realm_id_hint)?;
         report.realm_id = Some(realm_id.clone());
         report.warnings.push(realm_mfa_note(&bundle.tenant.name));
 
@@ -171,7 +185,7 @@ impl Auth0Importer {
                     user_map.insert(au.user_id.clone(), outcome.user_id);
                 }
                 Err(e) => {
-                    report.warnings.push(format!(
+                    report.fail(format!(
                         "failed to import user #{idx} ({}): {e}",
                         au.user_id
                     ));
@@ -184,14 +198,23 @@ impl Auth0Importer {
             match self.import_single_client(&realm_id, ac) {
                 Ok(client) => {
                     report.clients_imported += 1;
-                    let named = match client.trust_level() {
+                    let listed = match client.trust_level() {
                         ClientTrustLevel::FirstParty => &mut first_party,
                         ClientTrustLevel::ThirdParty => &mut third_party,
                     };
-                    named.push(client.client_name().to_string());
+                    listed.push(client.client_name().to_string());
+                    report.warnings.extend(client_settings_note(
+                        client.client_name(),
+                        &settings_left_out(ac),
+                    ));
+                    report.applications.push(ImportedApplication {
+                        name: client.client_name().to_string(),
+                        source_client_id: ac.client_id.clone(),
+                        client_id: client.client_id().clone(),
+                    });
                 }
                 Err(e) => {
-                    report.warnings.push(format!(
+                    report.fail(format!(
                         "failed to import client #{idx} ('{}'): {e}",
                         ac.client_id
                     ));
@@ -201,17 +224,21 @@ impl Auth0Importer {
 
         report.warnings.extend(third_party_note(&third_party));
         report.warnings.extend(first_party_note(&first_party));
+        report.warnings.extend(pkce_note(&report.applications));
 
         for (idx, ao) in bundle.organizations.iter().enumerate() {
             if let Err(e) = self.import_single_organization(&realm_id, ao, &user_map, &mut report) {
-                report.warnings.push(format!(
+                report.fail(format!(
                     "failed to import organization #{idx} ({}): {e}",
                     ao.name
                 ));
             }
         }
 
-        self.emit_role_assignments(&realm_id, &bundle.roles, &user_map, &mut report)?;
+        self.emit_role_assignments(&realm_id, &bundle.roles, &names, &user_map, &mut report);
+        report.warnings.extend(renamed_role_notes(&names));
+        report.warnings.extend(left_out_notes(&families(bundle)));
+        finish_realm(self.identity.as_ref(), &realm_id, &bundle.tenant.name)?;
 
         Ok(report)
     }
@@ -331,8 +358,14 @@ impl Auth0Importer {
         let grant_types = if ac.grant_types.is_empty() {
             crate::identity::oidc::default_grant_types()
         } else {
-            ac.grant_types.clone()
+            let imported = |grant: &&String| IMPORTED_GRANTS.contains(&grant.as_str());
+            ac.grant_types.iter().filter(imported).cloned().collect()
         };
+        if grant_types.is_empty() {
+            return Err(MigrationError::Identity(IdentityError::InvalidInput {
+                reason: "Hearth has none of its grant types".to_string(),
+            }));
+        }
 
         let request = ImportClientRequest {
             id,
@@ -387,22 +420,23 @@ impl Auth0Importer {
 
         for m in &ao.members {
             let Some(user_id) = user_map.get(&m.user_id) else {
-                report.warnings.push(format!(
+                report.fail(format!(
                     "organization '{slug}': member {} not found in user map; skipped",
                     m.user_id
                 ));
                 continue;
             };
-            let role = map_org_role(&m.roles);
-            if role.is_none() && !m.roles.is_empty() {
+            if !m.roles.is_empty() {
                 report.warnings.push(format!(
-                    "organization '{slug}': unknown role(s) {:?} for user {}, defaulting to Member",
-                    m.roles, m.user_id
+                    "organization '{slug}': user {} is a member without the role(s) {} of the \
+                     source; give the roles again in Hearth",
+                    m.user_id,
+                    m.roles.join(", ")
                 ));
             }
-            let role = role.unwrap_or(OrganizationRole::Member);
+            let role = OrganizationRole::Member;
             if let Err(e) = self.identity.add_member(realm_id, &org_id, user_id, role) {
-                report.warnings.push(format!(
+                report.fail(format!(
                     "organization '{slug}': failed to add member {}: {e}",
                     m.user_id
                 ));
@@ -416,39 +450,36 @@ impl Auth0Importer {
         &self,
         realm_id: &RealmId,
         roles: &[Auth0Role],
+        names: &BTreeMap<String, String>,
         user_map: &HashMap<String, UserId>,
         report: &mut MigrationReport,
-    ) -> Result<(), MigrationError> {
-        let mut role_ids: StdHashMap<String, RoleId> = StdHashMap::new();
-        for role in roles {
-            let id = if let Some(r) = self.rbac.get_role_by_name(realm_id, &role.name)? {
-                r.id
-            } else {
-                let created = self.rbac.create_role(
-                    realm_id,
-                    &CreateRoleRequest {
-                        name: role.name.clone(),
-                        description: role.description.clone(),
-                        permissions: Vec::new(),
-                        parent_roles: Vec::new(),
-                        scope_kind: crate::rbac::RoleScopeKind::Realm,
-                    },
-                )?;
-                created.id
+    ) {
+        let mut role_ids: HashMap<&str, RoleId> = HashMap::new();
+        for (source, name) in names {
+            let declared = roles.iter().find(|role| &role.name == source);
+            let request = CreateRoleRequest {
+                name: name.clone(),
+                description: declared.and_then(|role| role.description.clone()),
+                ..CreateRoleRequest::default()
             };
-            role_ids.insert(role.name.clone(), id);
+            match self.rbac.create_role(realm_id, &request) {
+                Ok(role) => {
+                    role_ids.insert(source, role.id);
+                }
+                Err(e) => report.fail(format!("failed to import role '{source}': {e}")),
+            }
         }
 
         let mut seen: HashSet<(String, String)> = HashSet::new();
         let mut written = 0usize;
 
         for role in roles {
-            let Some(role_id) = role_ids.get(&role.name) else {
+            let Some(role_id) = role_ids.get(role.name.as_str()) else {
                 continue;
             };
             for assignment in &role.assignments {
                 let Some(user_id) = user_map.get(assignment) else {
-                    report.warnings.push(format!(
+                    report.fail(format!(
                         "role '{}': assignment for unknown user {assignment} skipped",
                         role.name
                     ));
@@ -469,7 +500,7 @@ impl Auth0Importer {
                 ) {
                     Ok(_) => written += 1,
                     Err(e) => {
-                        report.warnings.push(format!(
+                        report.fail(format!(
                             "failed to assign role '{}' to user {user_id}: {e}",
                             role.name
                         ));
@@ -478,7 +509,6 @@ impl Auth0Importer {
             }
         }
         report.role_assignments_written = written;
-        Ok(())
     }
 }
 
@@ -567,21 +597,41 @@ fn slugify(raw: &str) -> String {
     }
 }
 
-fn map_org_role(roles: &[String]) -> Option<OrganizationRole> {
-    if roles.is_empty() {
-        return Some(OrganizationRole::Member);
+fn settings_left_out(ac: &Auth0Client) -> Vec<&str> {
+    let mut left_out: Vec<&str> = ac
+        .grant_types
+        .iter()
+        .map(String::as_str)
+        .filter(|grant| !IMPORTED_GRANTS.contains(grant))
+        .collect();
+    if ac.web_origins.0 + ac.allowed_origins.0 > 0 {
+        left_out.push("web origins (CORS)");
     }
-    let lowered: Vec<String> = roles.iter().map(|r| r.to_ascii_lowercase()).collect();
-    if lowered.iter().any(|r| r == "owner") {
-        return Some(OrganizationRole::Owner);
+    if ac.allowed_logout_urls.0 > 0 {
+        left_out.push("logout addresses");
     }
-    if lowered.iter().any(|r| r == "admin") {
-        return Some(OrganizationRole::Admin);
-    }
-    if lowered.iter().any(|r| r == "member") {
-        return Some(OrganizationRole::Member);
-    }
-    None
+    left_out
+}
+
+const IMPORTED_GRANTS: [&str; 4] = [
+    GRANT_AUTHORIZATION_CODE,
+    GRANT_REFRESH_TOKEN,
+    GRANT_DEVICE_CODE,
+    "client_credentials",
+];
+
+fn families(bundle: &Auth0Bundle) -> [(&'static str, usize); 5] {
+    let users = |has: fn(&&Auth0User) -> bool| bundle.users.iter().filter(has).count();
+    [
+        ("users with user_metadata", users(|u| u.user_metadata.0 > 0)),
+        ("users with app_metadata", users(|u| u.app_metadata.0 > 0)),
+        ("users with a second factor", users(|u| u.multifactor.0 > 0)),
+        (
+            "users with a second linked identity",
+            users(|u| u.identities.0 > 1),
+        ),
+        ("connections", bundle.connections.0),
+    ]
 }
 
 #[cfg(test)]
@@ -670,36 +720,6 @@ mod tests {
     }
 
     #[test]
-    fn map_org_role_prefers_owner_over_admin() {
-        assert_eq!(
-            map_org_role(&["admin".to_string(), "owner".to_string()]),
-            Some(OrganizationRole::Owner)
-        );
-    }
-
-    #[test]
-    fn map_org_role_recognises_case_insensitive() {
-        assert_eq!(
-            map_org_role(&["Admin".to_string()]),
-            Some(OrganizationRole::Admin)
-        );
-        assert_eq!(
-            map_org_role(&["OWNER".to_string()]),
-            Some(OrganizationRole::Owner)
-        );
-    }
-
-    #[test]
-    fn map_org_role_empty_list_is_member() {
-        assert_eq!(map_org_role(&[]), Some(OrganizationRole::Member));
-    }
-
-    #[test]
-    fn map_org_role_unknown_names_returns_none() {
-        assert_eq!(map_org_role(&["custom-role".to_string()]), None);
-    }
-
-    #[test]
     fn resolve_names_uses_given_and_family_when_present() {
         let au = Auth0User {
             user_id: "auth0|a".to_string(),
@@ -712,6 +732,10 @@ mod tests {
             nickname: None,
             custom_password_hash: None,
             created_at: None,
+            user_metadata: Entries::default(),
+            app_metadata: Entries::default(),
+            multifactor: Entries::default(),
+            identities: Entries::default(),
         };
         let (f, l, d) = resolve_names(&au, "alice@x");
         assert_eq!(f, "Alice");
@@ -732,6 +756,10 @@ mod tests {
             nickname: None,
             custom_password_hash: None,
             created_at: None,
+            user_metadata: Entries::default(),
+            app_metadata: Entries::default(),
+            multifactor: Entries::default(),
+            identities: Entries::default(),
         };
         let (f, l, d) = resolve_names(&au, "gh@x");
         assert_eq!(f, "Grace");
@@ -752,6 +780,10 @@ mod tests {
             nickname: None,
             custom_password_hash: None,
             created_at: None,
+            user_metadata: Entries::default(),
+            app_metadata: Entries::default(),
+            multifactor: Entries::default(),
+            identities: Entries::default(),
         };
         let (f, l, d) = resolve_names(&au, "alice@acme.test");
         assert_eq!(f, "");

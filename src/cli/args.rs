@@ -328,6 +328,13 @@ pub(crate) enum MigrateSource {
 
         #[arg(
             long,
+            short,
+            help = "Path to `hearth.yaml`, read for `security.key_encryption_key`. `HEARTH_KEK` takes precedence"
+        )]
+        config: Option<PathBuf>,
+
+        #[arg(
+            long,
             help = "Optional realm UUID to import into. When omitted, the realm `id` field from the export is used; if that is also missing or malformed, a fresh UUID is generated"
         )]
         realm: Option<String>,
@@ -351,6 +358,13 @@ pub(crate) enum MigrateSource {
             help = "Data directory of the target Hearth store. Required unless `--dry-run` is set; the store will be created if it does not exist"
         )]
         data_dir: Option<PathBuf>,
+
+        #[arg(
+            long,
+            short,
+            help = "Path to `hearth.yaml`, read for `security.key_encryption_key`. `HEARTH_KEK` takes precedence"
+        )]
+        config: Option<PathBuf>,
 
         #[arg(
             long,
