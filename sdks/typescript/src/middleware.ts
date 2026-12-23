@@ -426,8 +426,18 @@ export function hearthFastifyHook(opts: HearthMiddlewareOptions) {
     reply: FastifyReplyLike,
     done: (err?: Error) => void,
   ): void => {
-    mayProceed(request, reply).then((proceed) => {
-      if (proceed) done();
-    }, done);
+    // Without `done` the caller could not learn of a refusal, and would go on.
+    if (typeof done !== "function") {
+      throw new TypeError(
+        "hearthFastifyHook: pass the hook to addHook, or call it with Fastify's done callback",
+      );
+    }
+    mayProceed(request, reply).then(
+      (proceed) => {
+        if (proceed) done();
+      },
+      // Fastify reads done(undefined) as "go on".
+      (err?: Error) => done(err ?? new Error("the token check failed")),
+    );
   };
 }
