@@ -16,7 +16,7 @@ use crate::storage::wal::{
     BatchEntry, Wal, WalConfig, WalDurabilityHandle, WalEntry, WalOperation,
 };
 use crate::storage::{
-    ScanEntry, StorageDurabilityHandle, StorageDurabilityHandleKind, StorageEngine,
+    Precondition, ScanEntry, StorageDurabilityHandle, StorageDurabilityHandleKind, StorageEngine,
 };
 
 fn record_sst_readers(readers: &[Arc<SstReader>]) {
@@ -495,6 +495,99 @@ impl EmbeddedStorageEngine {
         self.wal.engage_fence("test_fault");
     }
 
+    fn enqueue_applying(
+        &self,
+        realm_id: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+        check: impl FnOnce() -> Result<(), StorageError>,
+    ) -> Result<StorageDurabilityHandle, StorageError> {
+        if let Some((puts, deletes)) = key_count::without_counter_keys(puts, deletes) {
+            return self.enqueue_applying(realm_id, &puts, &deletes, check);
+        }
+
+        let wal_entry = self.batch_entry(realm_id, puts, deletes)?;
+        let wal_handle = self.wal.enqueue_entry(
+            &wal_entry,
+            || {
+                check()?;
+                self.apply_to_memtable(realm_id, puts, deletes)?;
+                for key in puts.iter().map(|(key, _)| key).chain(deletes) {
+                    self.hot_tier.invalidate(realm_id, key);
+                }
+                Ok(())
+            },
+            || self.trigger_flush(),
+        )?;
+
+        #[cfg(feature = "test-hooks")]
+        Self::run_hook(&self.post_enqueue_hook);
+
+        match wal_handle {
+            WalDurabilityHandle::Immediate => {
+                self.flush_after_write()?;
+                Ok(StorageDurabilityHandle(
+                    StorageDurabilityHandleKind::Immediate,
+                ))
+            }
+            WalDurabilityHandle::Pending { am_leader, ticket } => Ok(StorageDurabilityHandle(
+                StorageDurabilityHandleKind::Pending(PendingBatchHandle { am_leader, ticket }),
+            )),
+        }
+    }
+
+    fn enqueue_checked(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        let mut unmet = false;
+        let enqueued = self.enqueue_applying(realm_id, puts, deletes, || {
+            for condition in conditions {
+                let stored = self.get_uncached(realm_id, &condition.key)?;
+                if !condition.holds(stored.as_deref()) {
+                    unmet = true;
+                    return Err(StorageError::Io(std::io::Error::other(
+                        "a precondition of the batch does not hold",
+                    )));
+                }
+            }
+            Ok(())
+        });
+        if unmet {
+            return Ok(None);
+        }
+        enqueued.map(Some)
+    }
+
+    fn batch_entry(
+        &self,
+        realm_id: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<WalEntry, StorageError> {
+        let puts = puts.iter().map(|(key, value)| BatchEntry {
+            operation: WalOperation::Put,
+            key: key.clone(),
+            value: value.clone(),
+        });
+        let deletes = deletes.iter().map(|key| BatchEntry {
+            operation: WalOperation::Delete,
+            key: key.clone(),
+            value: Vec::new(),
+        });
+        let sub_entries: Vec<BatchEntry> = puts.chain(deletes).collect();
+        Ok(WalEntry {
+            timestamp: self.clock.now(),
+            realm_id: realm_id.clone(),
+            operation: WalOperation::Batch,
+            key: Vec::new(),
+            value: crate::storage::wal::encode_batch_payload(&sub_entries)?,
+        })
+    }
+
     fn apply_to_memtable(
         &self,
         realm_id: &RealmId,
@@ -530,20 +623,6 @@ impl EmbeddedStorageEngine {
     pub fn wal_commit_profile(&self) -> crate::storage::wal::CommitProfileSnapshot {
         self.wal.commit_profile()
     }
-}
-
-fn batch_entries(puts: &[(Vec<u8>, Vec<u8>)], deletes: &[Vec<u8>]) -> Vec<BatchEntry> {
-    let puts = puts.iter().map(|(k, v)| BatchEntry {
-        operation: WalOperation::Put,
-        key: k.clone(),
-        value: v.clone(),
-    });
-    let deletes = deletes.iter().map(|k| BatchEntry {
-        operation: WalOperation::Delete,
-        key: k.clone(),
-        value: Vec::new(),
-    });
-    puts.chain(deletes).collect()
 }
 
 impl StorageEngine for EmbeddedStorageEngine {
@@ -742,22 +821,7 @@ impl StorageEngine for EmbeddedStorageEngine {
             .with_label_values(&["put_batch"])
             .start_timer();
 
-        let sub_entries: Vec<BatchEntry> = entries
-            .iter()
-            .map(|(k, v)| BatchEntry {
-                operation: WalOperation::Put,
-                key: k.clone(),
-                value: v.clone(),
-            })
-            .collect();
-        let payload = crate::storage::wal::encode_batch_payload(&sub_entries)?;
-        let wal_entry = WalEntry {
-            timestamp: self.clock.now(),
-            realm_id: realm_id.clone(),
-            operation: WalOperation::Batch,
-            key: Vec::new(),
-            value: payload,
-        };
+        let wal_entry = self.batch_entry(realm_id, entries, &[])?;
         #[cfg(any(test, feature = "test-hooks"))]
         Self::run_hook(&self.pre_wal_hook);
 
@@ -800,46 +864,7 @@ impl StorageEngine for EmbeddedStorageEngine {
                 StorageDurabilityHandleKind::Immediate,
             ));
         }
-        if let Some((puts, deletes)) = key_count::without_counter_keys(puts, deletes) {
-            return self.enqueue_write_batch(realm_id, &puts, &deletes);
-        }
-
-        let sub_entries = batch_entries(puts, deletes);
-        let payload = crate::storage::wal::encode_batch_payload(&sub_entries)?;
-        let wal_entry = WalEntry {
-            timestamp: self.clock.now(),
-            realm_id: realm_id.clone(),
-            operation: WalOperation::Batch,
-            key: Vec::new(),
-            value: payload,
-        };
-
-        let wal_handle = self.wal.enqueue_entry(
-            &wal_entry,
-            || {
-                self.apply_to_memtable(realm_id, puts, deletes)?;
-                for key in puts.iter().map(|(key, _)| key).chain(deletes) {
-                    self.hot_tier.invalidate(realm_id, key);
-                }
-                Ok(())
-            },
-            || self.trigger_flush(),
-        )?;
-
-        #[cfg(feature = "test-hooks")]
-        Self::run_hook(&self.post_enqueue_hook);
-
-        match wal_handle {
-            WalDurabilityHandle::Immediate => {
-                self.flush_after_write()?;
-                Ok(StorageDurabilityHandle(
-                    StorageDurabilityHandleKind::Immediate,
-                ))
-            }
-            WalDurabilityHandle::Pending { am_leader, ticket } => Ok(StorageDurabilityHandle(
-                StorageDurabilityHandleKind::Pending(PendingBatchHandle { am_leader, ticket }),
-            )),
-        }
+        self.enqueue_applying(realm_id, puts, deletes, || Ok(()))
     }
 
     fn await_batch_durable(&self, handle: StorageDurabilityHandle) -> Result<(), StorageError> {
@@ -897,16 +922,45 @@ impl StorageEngine for EmbeddedStorageEngine {
         self.enqueue_batch(realm_id, &batch).map(Some)
     }
 
+    fn enqueue_write_batch_if(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        let Ok(_guard) = self.put_if_absent_lock.lock() else {
+            return Err(StorageError::Io(std::io::Error::other(
+                "put_if_absent mutex poisoned",
+            )));
+        };
+        #[cfg(any(test, feature = "test-hooks"))]
+        Self::run_hook(&self.pre_wal_hook);
+
+        self.enqueue_checked(realm_id, conditions, puts, deletes)
+    }
+
     fn increment_u64(&self, realm_id: &RealmId, key: &[u8]) -> Result<u64, StorageError> {
         let Ok(_guard) = self.counter_lock.lock() else {
             return Err(StorageError::Io(std::io::Error::other(
                 "increment_u64 mutex poisoned",
             )));
         };
-        let next =
-            super::decode_u64_counter(self.get(realm_id, key)?.as_deref())?.saturating_add(1);
-        self.put(realm_id, key, &next.to_le_bytes())?;
-        Ok(next)
+        loop {
+            let expected = self.get_uncached(realm_id, key)?;
+            let next = super::decode_u64_counter(expected.as_deref())?.saturating_add(1);
+            #[cfg(any(test, feature = "test-hooks"))]
+            Self::run_hook(&self.pre_wal_hook);
+            let condition = Precondition {
+                key: key.to_vec(),
+                expected,
+            };
+            let row = (key.to_vec(), next.to_le_bytes().to_vec());
+            if let Some(handle) = self.enqueue_checked(realm_id, &[condition], &[row], &[])? {
+                self.await_batch_durable(handle)?;
+                return Ok(next);
+            }
+        }
     }
 
     fn write_batch(
@@ -927,15 +981,7 @@ impl StorageEngine for EmbeddedStorageEngine {
             .with_label_values(&["write_batch"])
             .start_timer();
 
-        let sub_entries = batch_entries(puts, deletes);
-        let payload = crate::storage::wal::encode_batch_payload(&sub_entries)?;
-        let wal_entry = WalEntry {
-            timestamp: self.clock.now(),
-            realm_id: realm_id.clone(),
-            operation: WalOperation::Batch,
-            key: Vec::new(),
-            value: payload,
-        };
+        let wal_entry = self.batch_entry(realm_id, puts, deletes)?;
         #[cfg(any(test, feature = "test-hooks"))]
         Self::run_hook(&self.pre_wal_hook);
 

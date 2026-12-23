@@ -2,6 +2,7 @@ pub mod abuse_rig;
 pub mod browser;
 pub mod cluster_fixture;
 pub mod common;
+pub mod hooked_storage;
 pub mod hostenv;
 pub mod poll;
 pub mod server_output;

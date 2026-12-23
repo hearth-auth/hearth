@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use openraft::storage::{RaftSnapshotBuilder as _, RaftStateMachine as _};
@@ -21,6 +21,7 @@ struct PhaseStorage {
     gate: Arc<ReadGate>,
     seen_between_phases: Mutex<Vec<bool>>,
     fail_phase_two: AtomicBool,
+    scans: AtomicUsize,
 }
 
 impl StorageEngine for PhaseStorage {
@@ -42,6 +43,7 @@ impl StorageEngine for PhaseStorage {
         start: &[u8],
         end: &[u8],
     ) -> Result<Vec<ScanEntry>, StorageError> {
+        self.scans.fetch_add(1, Ordering::SeqCst);
         self.inner.scan(realm_id, start, end)
     }
 
@@ -168,6 +170,7 @@ async fn fixture() -> Fixture {
         gate: Arc::clone(&gate),
         seen_between_phases: Mutex::new(Vec::new()),
         fail_phase_two: AtomicBool::new(false),
+        scans: AtomicUsize::new(0),
     });
     sm.engine = Arc::clone(&storage) as Arc<dyn StorageEngine>;
     sm.apply([put_entry(1, b"old")]).await.expect("apply");
@@ -198,7 +201,10 @@ fn put_entry(index: u64, key: &[u8]) -> Entry<HearthRaftConfig> {
 async fn snapshot_from(dir: &std::path::Path) -> Snapshot<HearthRaftConfig> {
     let engine = EmbeddedStorageEngine::open(StorageConfig::dev(dir.to_path_buf())).expect("open");
     let mut source = HearthStateMachine::new(Arc::new(engine)).expect("state machine");
-    source.apply([put_entry(9, b"new")]).await.expect("apply");
+    source
+        .apply([claim_entry(8), put_entry(9, b"new")])
+        .await
+        .expect("apply");
     source
         .get_snapshot_builder()
         .await
@@ -281,4 +287,66 @@ async fn a_failed_cache_rebuild_fails_the_install_and_leaves_the_gate_closed() {
         f.gate.refusal_at(f.gate.now_ms()),
         Some(Refusal::InstallingSnapshot)
     );
+}
+
+fn claim_entry(index: u64) -> Entry<HearthRaftConfig> {
+    Entry {
+        log_id: LogId::new(CommittedLeaderId::new(1, 0), index),
+        payload: EntryPayload::Normal(RaftCommand::PutIfAbsent {
+            leader_timestamp: 0,
+            realm: RealmId::new(Uuid::from_u128(7)),
+            key: format!("claim:{index}").into_bytes(),
+            value: b"v".to_vec(),
+        }),
+    }
+}
+
+impl Fixture {
+    async fn claim_reading_older_markers(&mut self, index: u64) -> usize {
+        let before = self.storage.scans.load(Ordering::SeqCst);
+        let answers = self.sm.apply([claim_entry(index)]).await.expect("apply");
+        assert!(answers[0].success);
+        self.storage.scans.load(Ordering::SeqCst) - before
+    }
+
+    fn marker_rows(&self) -> usize {
+        let realm = RealmId::new(Uuid::from_u128(7));
+        self.sm
+            .engine
+            .scan_keys(&realm, b"\0raft:cond:", b"\0raft:cond;")
+            .expect("markers")
+            .len()
+    }
+}
+
+#[tokio::test]
+async fn a_conditional_entry_does_not_read_the_older_markers_again() {
+    let mut f = fixture().await;
+
+    f.claim_reading_older_markers(2).await;
+    for index in 3..200 {
+        assert_eq!(f.claim_reading_older_markers(index).await, 0, "{index}");
+    }
+    assert_eq!(f.marker_rows(), 1);
+
+    let snap = snapshot_from(f.dirs[1].path()).await;
+    let snap = super::tests::transfer(&mut f.sm, snap).await;
+    f.sm.install_snapshot(&snap.meta, snap.snapshot)
+        .await
+        .expect("install");
+    assert_eq!(f.claim_reading_older_markers(200).await, 1);
+    assert_eq!(f.claim_reading_older_markers(201).await, 0);
+    assert_eq!(f.marker_rows(), 1, "the marker of the snapshot is gone");
+}
+
+#[tokio::test]
+async fn a_restarted_node_removes_the_marker_it_left_behind() {
+    let mut f = fixture().await;
+    f.claim_reading_older_markers(2).await;
+
+    f.sm.newest_markers = Arc::default();
+
+    assert_eq!(f.claim_reading_older_markers(3).await, 1);
+    assert_eq!(f.claim_reading_older_markers(4).await, 0);
+    assert_eq!(f.marker_rows(), 1);
 }

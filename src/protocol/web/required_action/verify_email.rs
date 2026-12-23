@@ -31,7 +31,6 @@ pub(super) async fn auto_clear_verified_email(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
-    user: &User,
 ) {
     if let Err(e) = state
         .identity
@@ -39,13 +38,7 @@ pub(super) async fn auto_clear_verified_email(
             realm,
             user_id,
             &UpdateUserRequest {
-                required_actions: Some(
-                    user.required_actions()
-                        .iter()
-                        .filter(|&&a| a != RequiredAction::VerifyEmail)
-                        .copied()
-                        .collect(),
-                ),
+                remove_required_actions: vec![RequiredAction::VerifyEmail],
                 ..Default::default()
             },
         )
@@ -140,30 +133,22 @@ pub(super) async fn record_email_verified(
     realm: &RealmId,
     user_id: &UserId,
 ) {
-    if let Ok(Some(user)) = state.identity.get_user(realm, user_id) {
-        let updated: Vec<RequiredAction> = user
-            .required_actions()
-            .iter()
-            .filter(|&&a| a != RequiredAction::VerifyEmail)
-            .copied()
-            .collect();
-        if let Err(e) = state
-            .identity
-            .update_user(
-                realm,
-                user_id,
-                &UpdateUserRequest {
-                    required_actions: Some(updated),
-                    ..Default::default()
-                },
-            )
-            .await
-        {
-            tracing::warn!(
-                error = %e,
-                "verify_email_confirm: failed to clear VERIFY_EMAIL from user record"
-            );
-        }
+    if let Err(e) = state
+        .identity
+        .update_user(
+            realm,
+            user_id,
+            &UpdateUserRequest {
+                remove_required_actions: vec![RequiredAction::VerifyEmail],
+                ..Default::default()
+            },
+        )
+        .await
+    {
+        tracing::warn!(
+            error = %e,
+            "verify_email_confirm: failed to clear VERIFY_EMAIL from user record"
+        );
     }
 
     if let Err(e) = state.audit.append(&CreateAuditEvent {
