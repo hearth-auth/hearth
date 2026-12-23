@@ -161,6 +161,7 @@ async fn make_session_cookie_header(state: &WebState) -> String {
             realm.id(),
             user.id(),
             &SessionContext {
+                limit_address: None,
                 ip_address: None,
                 user_agent_raw: None,
                 device_label: None,
