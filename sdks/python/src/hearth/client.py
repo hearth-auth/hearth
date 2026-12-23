@@ -18,6 +18,7 @@ from .errors import (
     TokenIssuerError,
     TokenNotYetValidError,
 )
+from .jwks import JwksCache
 from .types import (
     AuthorizeResponse,
     BootstrapResponse,
@@ -93,8 +94,9 @@ class HearthClient:
         self._audience = audience
         self._client_id = client_id
         self._client_secret = client_secret
-        self._jwks_ttl = jwks_ttl
-        self._jwks_cache: Any | None = None  # JwksCache, lazily initialised
+        self._jwks_cache = JwksCache(
+            f"{self._base}/.well-known/jwks.json", ttl=jwks_ttl, timeout=timeout
+        )
         self._realm_metadata: dict[str, Any] | None = None  # realm discovery, cached
         self._http = httpx.Client(
             headers={"X-Realm-ID": realm_id},
@@ -609,7 +611,7 @@ class HearthClient:
         :raises TokenIssuerError: ``iss`` does not match.
         :raises TokenAudienceError: ``aud`` does not include the expected value.
         :raises TokenNotYetValidError: ``nbf`` or ``iat`` is more than 5 s in the future.
-        :raises TokenInvalidError: also when the token's ``kid`` is not published.
+        :raises TokenInvalidError: also when the token has no ``kid``, or an unpublished one.
         :raises JWKSFetchError: JWKS endpoint unreachable or invalid.
         """
         try:
@@ -624,16 +626,11 @@ class HearthClient:
         if alg != "EdDSA":
             raise TokenInvalidError(f"unsupported algorithm: {alg!r}")
 
-        # Lazy-init JWKS cache.
-        if self._jwks_cache is None:
-            from .jwks import JwksCache
+        kid = header.get("kid")
+        if not kid:
+            raise TokenInvalidError("header has no kid")
 
-            self._jwks_cache = JwksCache(
-                f"{self._base}/.well-known/jwks.json",
-                ttl=self._jwks_ttl,
-            )
-
-        key = self._jwks_cache.get_key(str(header.get("kid") or ""))
+        key = self._jwks_cache.get_key(kid)
         expected_iss = (issuer_url or self._base).rstrip("/")
         expected_aud = audience or self._audience
 

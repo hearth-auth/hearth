@@ -45,18 +45,24 @@ tokens are checked against a client ID (OIDC Core). An empty `audience` raises
 Hearth supports three permission delivery modes controlled by the `access_token_authorization`
 field on the OAuth client registration. The Python SDK exposes all three via explicit middleware
 and client methods. **Mode is always configured explicitly — the SDK never auto-detects it from
-JWT claim presence.**
+JWT claim presence.** An unknown mode raises `ConfigurationError`.
+
+The ASGI, WSGI, FastAPI and Django adapters share one check. In every mode it refuses a token
+for another audience; in `introspection` and `decision` mode it leaves the signature to Hearth.
+A handler reads the checked claims from `request.state.hearth_claims` (Starlette),
+`environ["hearth.claims"]` (WSGI), `request.hearth_claims` (Django) or the injected
+`VerifiedClaims` (FastAPI). With `organization_id` or `resource` set, a token from another
+organization, or for another resource, gets `403`.
+
+The Django middleware and `@require_permission` both read the `HEARTH_*` settings.
 
 ### embedded (default)
 
 Permissions are embedded in the JWT at issuance. The middleware verifies the
 token's Ed25519 signature against the realm's cached JWKS — plus `exp`, `nbf`,
 `iss` and `aud` — before reading the `permissions` claim, so there is no per-request
-network call once the JWKS is warm. A token that does not verify is denied.
-
-Embedded mode therefore requires a `HearthClient` (it is what holds the JWKS
-cache); the Django decorator and middleware fall back to `settings.HEARTH_CLIENT`
-and deny when none is configured.
+network call once the JWKS is warm. A token that does not verify gets `401`. When the
+keys cannot be fetched, the answer is `503`.
 
 ```python
 from hearth.middleware import WsgiPermissionMiddleware
@@ -126,7 +132,7 @@ resp = client.introspect(access_token, client_id="<cid>", client_secret="<sec>")
 if not resp.active:
     raise PermissionError("inactive token")
 if resp.mode != "introspection":
-    raise AuthorizationModeMismatchError("introspection", resp.mode or "embedded")
+    raise AuthorizationModeMismatchError("introspection", resp.mode or "")
 if "docs.write" not in (resp.permissions or []):
     raise PermissionError("forbidden")
 ```
