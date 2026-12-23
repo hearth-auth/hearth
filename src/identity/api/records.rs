@@ -7,7 +7,7 @@ use crate::identity::{
 };
 
 pub trait RecordEngine: Send + Sync {
-    fn has_password_pepper(&self) -> bool;
+    fn password_pepper_versions(&self) -> Vec<u32>;
 
     fn import_organization(
         &self,

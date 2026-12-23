@@ -2,6 +2,8 @@ use super::*;
 
 const BATCH_REALM: &str = "00000000-0000-0000-0000-000000000896";
 
+const AUDITOR_ROLE: &str = "00000000-0000-0000-0000-0000000000a0";
+
 const LARGE_MEMBERS: &[&str] = &[
     "mfa_factors.ndjson",
     "groups.ndjson",
@@ -109,7 +111,8 @@ fn large_member_record(member: &str, i: u32) -> serde_json::Value {
         "organization_roles.ndjson" => json!({
             "org_id": test_uuid(0x0003, i % 5),
             "user_id": user,
-            "role_name": "billing"
+            "role_name": "auditor",
+            "role_id": AUDITOR_ROLE
         }),
         "consents.ndjson" => {
             let client = test_uuid(0x0006, i % 3);
@@ -223,7 +226,22 @@ fn restore_members(
 ) -> (ImportReport, u64) {
     let archive_dir = TempDir::new().expect("archive tmpdir");
     let slug = "batched-members";
-    let archive_path = make_archive(&archive_dir, slug, BATCH_REALM, "", extra, &[]);
+    let auditor = serde_json::json!({
+        "id": AUDITOR_ROLE,
+        "realm_id": BATCH_REALM,
+        "name": "auditor",
+        "description": null,
+        "permissions": [],
+        "parent_roles": [],
+        "created_at": 1,
+        "updated_at": 1
+    })
+    .to_string();
+    let mut members = extra.to_vec();
+    if extra.iter().any(|(m, _)| *m == ORGANIZATION_ROLES_MEMBER) {
+        members.push(("roles.ndjson", &auditor));
+    }
+    let archive_path = make_archive(&archive_dir, slug, BATCH_REALM, "", &members, &[]);
     let reader = BackupArchive::open(&archive_path).expect("open");
     let opts = ImportOptions {
         mode,
@@ -418,5 +436,38 @@ fn every_large_member_round_trips_through_a_restore() {
             restored == archived,
             "{member}: the export of the restored realm differs from the archive"
         );
+    }
+}
+
+#[test]
+fn a_restored_passkey_does_not_take_the_id_of_another_users_passkey() {
+    for mode in [RestoreMode::Skip, RestoreMode::Merge] {
+        let rig = make_rig();
+        let mut line = large_member_record("mfa_factors.ndjson", 1);
+        restore_members(
+            &rig,
+            &[("mfa_factors.ndjson", &line.to_string())],
+            RestoreMode::Skip,
+        );
+        let realm = RealmId::new(BATCH_REALM.parse().expect("uuid"));
+        let rows = |rig: &TestRig| {
+            rig.storage
+                .scan(&realm, b"webauthn", b"webauthp")
+                .expect("scan")
+                .into_iter()
+                .map(|row| (row.key, row.value))
+                .collect::<Vec<_>>()
+        };
+        let before = rows(&rig);
+        assert_ne!(before.len(), 0);
+
+        line["user_id"] = test_uuid(0x0001, 77).into();
+        let (report, _) = restore_members(&rig, &[("mfa_factors.ndjson", &line.to_string())], mode);
+
+        assert_eq!(
+            (report.mfa_factors.created, report.mfa_factors.errored),
+            (0, 1)
+        );
+        assert_eq!(rows(&rig), before);
     }
 }

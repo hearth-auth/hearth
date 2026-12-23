@@ -10,7 +10,7 @@ use crate::identity::{
 };
 use crate::rbac::{
     AssignRoleRequest, CreateGroupRequest, CreateRoleRequest, GroupMember, Permission, Scope,
-    Subject, UserPermissionGrant,
+    Subject, UpdateRoleRequest, UserPermissionGrant,
 };
 use crate::storage::wal::SyncMode;
 
@@ -364,5 +364,114 @@ fn a_restore_writes_the_roles_before_the_rows_that_name_them() {
         ORGANIZATION_ROLES_MEMBER,
     ] {
         assert!(position("roles.ndjson") < position(member), "{member}");
+    }
+}
+
+#[test]
+fn an_additional_role_is_not_restored_when_its_name_belongs_to_another_role() {
+    for mode in [RestoreMode::Skip, RestoreMode::Merge] {
+        let source = make_rig();
+        let (realm, user) = realm_with_user(&source);
+        let role = |rig: &TestRig, permission: &str| {
+            rig.rbac
+                .create_role(
+                    &realm,
+                    &CreateRoleRequest {
+                        name: "billing".to_string(),
+                        permissions: vec![Permission::new(permission).expect("permission")],
+                        ..CreateRoleRequest::default()
+                    },
+                )
+                .expect("role")
+                .id
+        };
+        let archived_role = role(&source, "invoice.read");
+        grant_in_an_organization(&source, &realm, &user);
+        let target = make_rig();
+        restored(&source, &realm, &target);
+        let org = target
+            .identity
+            .get_organization_by_slug(&realm, "acme")
+            .expect("read")
+            .expect("organization");
+        target
+            .rbac
+            .remove_additional_role(&realm, org.id(), &user, "billing")
+            .expect("remove");
+        target
+            .rbac
+            .update_role(
+                &realm,
+                &archived_role,
+                &UpdateRoleRequest {
+                    name: Some("finance".to_string()),
+                    ..UpdateRoleRequest::default()
+                },
+            )
+            .expect("rename");
+        role(&target, "docs.delete");
+
+        let report = restored_as(&source, &realm, &target, mode.clone());
+
+        let rows = authorization_rows(&target, &realm);
+        assert!(
+            !rows.keys().any(|key| key.starts_with("rba:org_role:")),
+            "{mode:?}: {rows:?}"
+        );
+        assert_eq!(
+            (
+                report.organization_roles.skipped,
+                report.organization_roles.errored
+            ),
+            (1, 0)
+        );
+        let listed: Vec<&str> = report
+            .conflicts
+            .iter()
+            .filter(|c| c.entity_type == "organization_role")
+            .map(|c| c.identifier.as_str())
+            .collect();
+        assert_eq!(listed.len(), 1, "{mode:?}: {:?}", report.conflicts);
+        assert!(listed[0].starts_with("billing of user"), "{listed:?}");
+    }
+}
+
+#[test]
+fn a_new_archive_without_direct_grants_is_not_called_an_old_one() {
+    let source = rig_with_pepper(Some(pepper(3)));
+    let (realm, _) = realm_with_user(&source);
+    let target = rig_with_pepper(Some(pepper(3)));
+    let log = capture_info_logs(|| {
+        restored(&source, &realm, &target);
+    });
+    assert!(!log.contains("older Hearth"), "{log}");
+}
+
+#[test]
+fn a_restore_lists_the_passwords_whose_pepper_the_server_does_not_have() {
+    let source = rig_with_pepper(Some(pepper(3)));
+    let (realm, user) = realm_with_user(&source);
+    source
+        .identity
+        .set_password(&realm, &user, &password(PASSWORD))
+        .expect("password");
+    let rotated = PepperConfig {
+        previous_version: Some(3),
+        previous_key: pepper(3).active_key.into(),
+        ..pepper(4)
+    };
+    for (target, listed) in [
+        (None, 1),
+        (Some(pepper(4)), 1),
+        (Some(pepper(3)), 0),
+        (Some(rotated), 0),
+    ] {
+        let report = restored(&source, &realm, &rig_with_pepper(target));
+        let found = report
+            .conflicts
+            .iter()
+            .filter(|c| c.entity_type == "password_pepper")
+            .count();
+        assert_eq!(found, listed, "{:?}", report.conflicts);
     }
 }

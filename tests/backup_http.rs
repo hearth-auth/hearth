@@ -571,6 +571,7 @@ fn make_test_archive(harness: &common::TestHarness, realm_id: &RealmId) -> Vec<u
             slug: realm_slug.clone(),
             record_counts: RecordCounts::default(),
             audit_chain_included: false,
+            direct_grants_included: false,
         }],
         SystemClock.now(),
     );
