@@ -229,7 +229,7 @@ Evidence:
   `refresh_session` write on the condition that the session row still has the bytes they read
   (`tests/cluster_refresh_revocation.rs`).
 - Access tokens already issued stay valid until they expire. That is the normal JWT trade-off
-  and is outside V1 — see the `rbac-token-claims` spec ([openspec/specs/rbac-token-claims/spec.md](../../openspec/specs/rbac-token-claims/spec.md)) and the [session-version guide](../guides/session-version-revocation.md).
+  and is outside V1 — see the `rbac-token-claims` spec ([openspec/specs/rbac-token-claims/spec.md](../../openspec/specs/rbac-token-claims/spec.md)).
 
 ---
 

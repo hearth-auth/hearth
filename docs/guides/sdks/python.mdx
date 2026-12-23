@@ -15,7 +15,7 @@ Add token verification and permission checks to a Python service in under 5 minu
 `hearth-sdk` ships dedicated adapters for **FastAPI** and **Django** that integrate with each framework's native conventions. This page covers the core `HearthClient` API and shows how to wire it into Flask, FastAPI, and Django.
 
 - [FastAPI adapter](./python-fastapi.md) — `Depends()` injection, `VerifiedClaims`, `require_permission()` type alias
-- [Django adapter](./python-django.md) — `MIDDLEWARE` list integration, `request.hearth_token`, `@require_permission` decorator
+- [Django adapter](./python-django.md) — `MIDDLEWARE` list integration, `request.hearth_claims`, `@require_permission` decorator
 :::
 
 ## Install
@@ -23,6 +23,8 @@ Add token verification and permission checks to a Python service in under 5 minu
 ```bash
 pip install hearth-sdk
 ```
+
+Needs Python 3.11 or later.
 
 ## Start Hearth locally
 
@@ -68,7 +70,8 @@ def login():
 
 @app.route("/callback")
 def callback():
-    if request.args["state"] != session["oauth_state"]:
+    state = session.pop("oauth_state", None)
+    if not state or request.args.get("state") != state:
         return "state mismatch", 400
     tokens = client.complete_login(
         code=request.args["code"],
@@ -86,8 +89,10 @@ def callback():
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, JSONResponse
 from hearth import HearthClient
+from starlette.middleware.sessions import SessionMiddleware  # needs itsdangerous
 
 app = FastAPI()
+app.add_middleware(SessionMiddleware, secret_key="your-secret-key")
 client = HearthClient(
     base_url="https://hearth.example.com",
     realm_id="<realm_id>",
@@ -96,7 +101,7 @@ client = HearthClient(
 )
 
 @app.get("/login")
-async def login(request: Request):
+def login(request: Request):
     result = client.begin_login(
         redirect_uri="https://myapp.example.com/callback",
         scopes="openid profile email",
@@ -106,8 +111,8 @@ async def login(request: Request):
     return RedirectResponse(result.authorization_url)
 
 @app.get("/callback")
-async def callback(request: Request, code: str, state: str):
-    if state != request.session.get("oauth_state"):
+def callback(request: Request, code: str, state: str):
+    if not state or state != request.session.pop("oauth_state", None):
         return JSONResponse({"error": "state mismatch"}, status_code=400)
     tokens = client.complete_login(
         code=code,
@@ -145,7 +150,8 @@ def login(request):
     return redirect(result.authorization_url)
 
 def callback(request):
-    if request.GET.get("state") != request.session.get("oauth_state"):
+    state = request.session.pop("oauth_state", None)
+    if not state or request.GET.get("state") != state:
         return JsonResponse({"error": "state mismatch"}, status=400)
     tokens = client.complete_login(
         code=request.GET["code"],
@@ -155,7 +161,7 @@ def callback(request):
     return JsonResponse({"access_token": tokens.access_token})
 ```
 
-See the [Django adapter guide](./python-django.md) for `MIDDLEWARE` wiring, `request.hearth_token`, and `@require_permission` view decorator.
+See the [Django adapter guide](./python-django.md) for `MIDDLEWARE` wiring, `request.hearth_claims`, and `@require_permission` view decorator.
 
 </TabItem>
 </Tabs>
@@ -195,6 +201,14 @@ except TokenExpiredError:
 except TokenInvalidError:
     pass  # 401 — reject the request
 ```
+
+### ID tokens
+
+The SDK does not verify ID tokens. `verify_token` accepts only access tokens: the header `typ` must be
+`at+jwt` (RFC 9068), so it refuses an ID token and a refresh token.
+To read who signed in, call the userinfo endpoint with the access token. If you need the
+claims of the ID token itself, verify it with an OpenID Connect library: signature, `iss`,
+`aud` (your client ID), `exp` and `nonce`.
 
 ### Audience
 
@@ -253,7 +267,7 @@ if client.has_permission(token, "docs.write"):
 
 ## Middleware
 
-Apply token verification to incoming requests using the middleware layer for your framework. All adapters return `401` on a missing or invalid token and `403` on a permission failure.
+Apply token verification to incoming requests using the middleware layer for your framework. All adapters return `401` on a missing or invalid token and `403` on a permission failure. In `embedded` mode they return `503` when the keys to verify a token cannot be fetched.
 
 <Tabs groupId="framework">
 <TabItem value="flask" label="Flask (WSGI)" default>
@@ -261,7 +275,7 @@ Apply token verification to incoming requests using the middleware layer for you
 Use `WsgiPermissionMiddleware` to protect a Flask app. It wraps the WSGI callable, extracts the Bearer token, and enforces a permission before the request reaches your view functions.
 
 ```python
-from flask import Flask
+from flask import Flask, request
 from hearth import HearthClient
 from hearth.middleware import WsgiPermissionMiddleware
 
@@ -282,7 +296,8 @@ app.wsgi_app = WsgiPermissionMiddleware(
 
 @app.route("/docs", methods=["POST"])
 def create_doc():
-    return {"created": True}
+    claims = request.environ["hearth.claims"]  # the checked token's claims
+    return {"created": True, "by": claims.subject()}
 ```
 
 To enforce different permissions on different routes, instantiate the middleware per blueprint or create a per-route decorator using `client.verify_token()` directly.
@@ -304,7 +319,7 @@ client = HearthClient(
 )
 
 app = FastAPI()
-auth = HearthFastAPIDep(client=client)
+auth = HearthFastAPIDep(client=client, mode="embedded")
 
 # Per-route permission guard via type alias
 AdminOnly = require_permission("admin.write", dep=auth)
@@ -346,11 +361,11 @@ from django.http import JsonResponse
 
 @require_permission("docs.write")
 def create_doc(request):
-    return JsonResponse({"created": True, "by": request.hearth_token.sub})
+    return JsonResponse({"created": True, "by": request.hearth_claims.subject()})
 
 @require_permission("admin.write")
 def admin_users(request):
-    return JsonResponse({"user": request.hearth_token.sub})
+    return JsonResponse({"user": request.hearth_claims.subject()})
 ```
 
 See the [Django adapter guide](./python-django.md) for class-based views, optional-auth patterns, and all three permission delivery modes.
@@ -373,7 +388,8 @@ client = HearthClient(
 )
 
 async def homepage(request):
-    return JSONResponse({"ok": True})
+    claims = request.state.hearth_claims  # the checked token's claims
+    return JSONResponse({"user": claims.subject()})
 
 app = Starlette(routes=[Route("/", homepage)])
 
@@ -416,7 +432,7 @@ resp = client.introspect(access_token, client_id="<cid>", client_secret="<sec>")
 if not resp.active:
     raise PermissionError("inactive token")
 if resp.mode != "introspection":
-    raise AuthorizationModeMismatchError("introspection", resp.mode or "embedded")
+    raise AuthorizationModeMismatchError("introspection", resp.mode or "")
 if "docs.write" not in (resp.permissions or []):
     raise PermissionError("forbidden")
 ```
@@ -456,7 +472,7 @@ tokens = None
 while True:
     time.sleep(interval)
     try:
-        result = client.poll_device_token(resp.device_code, interval)
+        result = client.poll_device_token(resp.device_code)
         if result is not None:
             tokens = result
             break
@@ -499,8 +515,8 @@ generated from `docs/api/openapi.json` by `openapi-python-client`
 
 `sdks/python/conformance/run.sh` runs the shared SDK scenarios
 (`sdks/conformance/scenarios.yaml`) through this SDK's public API. `make
-sdk-conformance` runs it against live servers, next to the TypeScript, Go and
-PHP runners, and fails when an SDK gives a different answer.
+sdk-conformance` runs it against live servers, next to the other SDKs'
+runners, and fails when an SDK gives a different answer.
 
 ## Error types
 

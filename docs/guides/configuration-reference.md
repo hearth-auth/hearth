@@ -155,7 +155,7 @@ Network binding and TLS configuration.
 | `trusted_proxies` | list of strings | `[]` | Trusted reverse proxies, each a single IP address (`10.0.0.7`, `2001:db8::7`) or a CIDR range (`10.42.0.0/16`, `2001:db8:42::/48`) — use a range when proxy addresses change, e.g. Kubernetes ingress-controller pods. When non-empty, the real client IP is extracted from `X-Forwarded-For` using the rightmost-non-trusted algorithm (a hop inside any listed range counts as trusted), `X-Forwarded-Proto` is honoured from a peer inside the list, and such peers are exempt from `operational.max_connections_per_ip`. When empty (the default), the peer socket address is used and both headers are ignored — the safe default for direct-to-internet deployments. Every entry is checked the same way by `hearth config validate` and at start-up; one bad entry refuses the whole config (nothing is silently dropped). Refused: anything that is not an address or `address/prefix`; a range with **host bits set** (`10.0.0.7/8` — write `10.0.0.0/8` for the range or `10.0.0.7` for the address; Hearth refuses rather than guess which you meant); the unspecified address or a range starting at it (`0.0.0.0`, `::`, `0.0.0.0/0`, `::/0`); and a range broader than `/8` (IPv4) or `/16` (IPv6), which would trust a large share of the internet. A loopback entry is refused on a non-loopback `bind_address`. An IPv4-mapped IPv6 entry (`::ffff:10.0.0.7`) is treated as its IPv4 form. |
 | `trust_forwarded_proto` | bool | `false` | Trust the `X-Forwarded-Proto: https` header when deciding whether a request arrived over HTTPS (session cookies carry `Secure`, HSTS is sent, the login Origin check). The header is honoured **only when the connection's TCP peer is listed in `trusted_proxies`**; from any other peer it is removed before the request is handled. **Requires a non-empty `trusted_proxies`** — setting it to `true` with an empty proxy list is refused at start-up and by `hearth config validate`, because the flag would then have no effect. |
 
-When TLS is enabled, Hearth also spawns an HTTP → HTTPS redirect listener on `port - 1` (or port 80 when `port: 443`). Send `SIGHUP` to hot-reload the certificate and key without downtime.
+When TLS is enabled, Hearth also spawns an HTTP → HTTPS redirect listener on `port - 1` (or port 80 when `port: 443`). Hearth looks at the certificate and key files once a minute and uses a renewed pair without downtime; send `SIGHUP` to load it at once. A key that does not belong to the certificate is refused: at start-up Hearth stops, later it keeps the pair in use and logs an error.
 
 ```yaml
 server:
@@ -603,7 +603,7 @@ JWT issuance parameters.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `issuer` | string | `oidc.issuer` | The `iss` claim value. Defaults to `oidc.issuer` when omitted. Set this only if your token issuer differs from the OIDC issuer. |
-| `audience` | string | `"hearth"` | The `aud` claim of an access token when the client names no `resource`. Every SDK checks `hearth` by default. To give an API its own audience, register it as a protected resource; its clients then request tokens with `resource=<its URI>`. |
+| `audience` | string | `"hearth"` | The `aud` claim of an access token when the client names no `resource`. Every SDK checks `hearth` by default. To give an API its own audience, register it as a protected resource; its clients then request tokens with `resource=<its URI>`. Such a token names that API alone and works there only: Hearth's own APIs, UserInfo included, answer it with `401`. A client that needs both asks for two tokens. |
 | `access_token_ttl` | duration | `"15m"` | Access token lifetime. |
 | `refresh_token_ttl` | duration | `"7d"` | Refresh token lifetime. |
 | `signing_key_rotation_grace_period` | duration | longest refresh-token TTL in the config (`"7d"` unless overridden) | How long a **config-driven** rotation (`realms.<name>.rotate_signing_key: true`, applied at startup) keeps the outgoing Ed25519 key in JWKS and accepts tokens signed with it. Defaulting to the refresh-token lifetime stops a planned rotation invalidating refresh tokens that have not reached their own `exp`; a shorter explicit value is honoured but logs a startup warning. Maximum `30d`. `"0s"` drops the outgoing key at once. Does **not** apply to `POST /admin/realms/{id}/rotate-signing-key`, whose default is `0` — a revoking rotation, the remedy for a leaked key. |
@@ -694,7 +694,7 @@ First-run setup flow configuration.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | bool | `true` | When `true`, the `/ui/setup` flow is available until the first admin is created. Set to `false` to permanently disable. |
-| `base_url` | string | — | Public base URL for verification-email links (e.g. `https://auth.example.com`). Falls back to the request `Host` header when unset. |
+| `base_url` | string | — | Public base URL for the links that Hearth mails and for federation callback URLs (e.g. `https://auth.example.com`). When unset, Hearth uses `oidc.issuer`, and without an issuer the listener address. The `Host` header of a request is never used. |
 | `notification_email` | string | — | Email address that receives the setup URL on first boot (requires a working email transport). |
 
 ```yaml
@@ -715,7 +715,7 @@ Global security hardening options.
 | `allowed_hosts` | list of strings | the `oidc.issuer` host | Allowlist of `Host` header values the server will accept (A-40). Requests with a `Host` not in this list are rejected with `400 Bad Request`. The match ignores case and port on both sides, so `"auth.example.com"` admits `auth.example.com:8443`. When unset, the list is the host of `oidc.issuer` (required outside `--dev`); under `--dev` with no issuer, only loopback hosts are admitted. **A reverse proxy or load balancer that rewrites `Host` must set this list** to the hostnames it forwards. `/healthz` and `/readyz` skip the check so orchestrator probes addressed to a pod IP work; `/health` and `/metrics` do not skip it. **Applies to the browser surface too** — the admin console (`/ui/*`), the hosted login and recovery pages, and the SAML front channel — so list every hostname a browser uses to reach them, not just the API hostname. Under `--dev` a loopback `Host` (`localhost`, `127.0.0.1`, `[::1]`, any port) is always admitted so the dev console stays reachable. |
 | `allowed_return_to_origins` | list of strings | `[]` | Absolute origins permitted as `return_to` redirect targets (A-52). Relative paths (`/ui/…`) are always accepted. Absolute URLs are only accepted when their `scheme://host[:port]` matches an entry here. |
 | `jwks_rps_limit` | integer | `60` | Maximum JWKS / discovery requests per source IP per second (A-10). Applies to all unauthenticated key-discovery endpoints. Requests beyond this limit receive `429 Too Many Requests`. |
-| `reserved_slugs` | list of strings | 26-item built-in list | Slug names that may never be used as a realm or organization slug (case-insensitive). Setting this key **replaces** the built-in list entirely — include all names you still want reserved. The built-in default includes: `admin`, `api`, `support`, `www`, `mail`, `help`, `status`, `blog`, `app`, `auth`, `login`, `logout`, `signup`, `register`, `account`, `profile`, `settings`, `dashboard`, `billing`, `security`, `webhook`, `callback`, `oauth`, `oidc`, `saml`, `scim`. |
+| `reserved_slugs` | list of strings | 26-item built-in list | Slug names that may never be used as a realm or organization slug (case-insensitive). `hearth config validate` and the start refuse a realm of `hearth.yaml` with such a name. Setting this key **replaces** the built-in list entirely — include all names you still want reserved. The built-in default includes: `admin`, `api`, `support`, `www`, `mail`, `help`, `status`, `blog`, `app`, `auth`, `login`, `logout`, `signup`, `register`, `account`, `profile`, `settings`, `dashboard`, `billing`, `security`, `webhook`, `callback`, `oauth`, `oidc`, `saml`, `scim`. |
 | `slug_cooldown_days` | integer | `30` | Days a slug is held in reserve after its realm or organization is deleted, before it may be reused. |
 | `max_act_chain_depth` | integer | `3` | The deepest RFC 8693 `act` delegation chain a token may carry (A-38). Token validation refuses a token with a deeper chain (`invalid_token`), and token exchange refuses to build one (`invalid_grant`). An agent's `max_delegation_depth` must be from `1` to this value; if you lower it below a stored agent depth, the lower value applies. Range `1`–`32`; a value outside it fails config load. RFC 8693 sets no number. The upper bound of `32` is a token-size limit, not a policy: each link adds an `act` object to the token, and past about 32 links a delegated token can exceed common 8 KB request-header limits. Raise it only when your agents really delegate that deep. |
 | `key_encryption_key` | string | — | **Required in production** (see [Mandatory in Production](#mandatory-in-production)). 64-character lowercase hex string (32 bytes, `openssl rand -hex 32`) used to encrypt realm signing keys at rest. Prefer the `HEARTH_KEK` environment variable — either one satisfies the gate; setting neither is a hard startup error outside `--dev`. Without it, Ed25519 realm signing keys are stored in plaintext. |
@@ -1254,7 +1254,7 @@ realms:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `retention_days` | integer | `90` | The daily prune deletes audit events older than this. `0` keeps events for ever. `quotas.max_audit_rows` still applies. |
+| `retention_days` | integer | `90` | The daily prune deletes audit events older than this. `0` keeps events for ever. At most `36500`. `quotas.max_audit_rows` still applies. |
 
 ### `realms.<name>.security`
 
@@ -1446,21 +1446,35 @@ Declarative OAuth 2.0 client definitions. Keyed by a **slug** (used to derive a 
 | `name` | string | *required* | Human-readable application name. |
 | `redirect_uris` | list | `[]` | Allowed OAuth 2.0 redirect URIs. |
 | `post_logout_redirect_uris` | list | `[]` | Allowed OIDC RP-initiated logout targets. A `post_logout_redirect_uri` passed to the logout endpoint is only honored when it appears here; an empty list permits no post-logout redirect. |
-| `grant_types` | list | `["authorization_code"]` | Allowed grant types: `authorization_code`, `client_credentials`, `refresh_token`, `device_code`. |
+| `grant_types` | list | `["authorization_code", "refresh_token"]` | Allowed grant types: `authorization_code`, `client_credentials`, `refresh_token`, `device_code`. Hearth enforces the list that you write: without `refresh_token` in it, the client gets no refresh token. |
 | `confidential` | bool | `false` | Whether this is a confidential client (has a client secret). |
-| `client_secret` | string | — | Client secret. Supports `${ENV_VAR}` substitution. **Required** when `confidential: true`. Hashed with Argon2id before storage: a configured secret is caller-chosen, so its entropy is unknown (Hearth-generated secrets use a fast SHA-256 format instead; see `docs/guides/security-hardening.md`). |
-| `access_token_authorization` | *not a YAML key* | `embedded` | **Admin API / admin UI only — not settable in `hearth.yaml`.** Controls how resource servers resolve RBAC permissions for tokens issued to this client. One of: `embedded`, `introspection`, `decision`. Set it via `POST /admin/applications` / `PATCH /admin/applications/{id}` or the client edit form. Putting it under `applications.<slug>` in a config file is rejected at startup by `deny_unknown_fields`. See [Token Authorization Modes](rbac.mdx#token-authorization-modes). |
-| `require_consent` | bool | `true` | Whether users must approve the OAuth consent screen before tokens are issued. Set `false` only for first-party clients you control. |
+| `client_secret` | string | — | Client secret. Supports `${ENV_VAR}` substitution. **Required** when `confidential: true`. Use a long random secret, for example from `openssl rand -base64 32`. Stored as an Argon2id hash. After the first successful check Hearth remembers the secret in memory until the next start or change, so later requests do not pay for the hash. |
+| `trust_level` | string | `third_party` | `third_party`: the user approves the application on the consent screen, its tokens carry only what the granted scopes allow, and every token request must name a scope. `first_party`: no consent screen; only for applications that you control. |
+| `require_consent` | bool | follows `trust_level` | Without `trust_level`, `false` means `first_party`. Next to `trust_level`, it must agree with it: `third_party` with `false`, or `first_party` with `true`, fails `hearth config validate` and startup. |
+| `declared_scopes` | list | `[]` | Scopes that the client may request, in addition to the OpenID Connect scopes. An empty list sets no limit. |
+| `consent_spans_orgs` | bool | `false` | Whether one approval counts in every organization of the user. With `false`, the user approves once per organization. |
+| `slug` | string | the key | Short name of the application in the console and the API. It does not change the `client_id`. |
+| `client_logo_url` | string | — | Logo on the consent screen. |
 | `jwks` | mapping or string | — | The client's public JWK Set (RFC 7517), inline: a YAML mapping `{keys: [...]}` or the same object as a JSON string. Its keys verify the client's `private_key_jwt` assertions and signed request objects (JAR). Public keys only. YAML is authoritative: removing the key removes the client's JWKS on the next reconcile — unless that would leave the client with no credential at all (no secret, no JWKS), which would make it a public client: that change is refused with a warning, reported in the reconcile report, and the application is left unchanged. The REST admin API refuses runtime changes to `jwks`, `assertion_public_key` and `dpop_bound_access_tokens` of a YAML-declared application (`409`). |
-| `access_token_authorization` | string | `embedded` | How the client's tokens deliver RBAC data: `embedded`, `introspection` or `decision` (see [Token Authorization Modes](rbac.mdx#token-authorization-modes)). A client in `introspection` or `decision` mode is a declared resource server: it may introspect every user-session token of the realm that has no `azp`, such as the access tokens an SPA gets from the authorization-code flow. Config load refuses any other value, including the admin API's upper-case spelling. YAML is authoritative: every reconcile applies the value, and an omitted key sets `embedded`. The REST admin API refuses a different mode for a YAML-declared application (`409`). |
+| `access_token_authorization` | string | `embedded` | How the client's tokens deliver RBAC data: `embedded`, `introspection` or `decision` (see [Token Authorization Modes](rbac.mdx#token-authorization-modes)). A client in `introspection` or `decision` mode is a declared resource server: it may introspect every user-session token for Hearth (`aud` `hearth`) of the realm that has no `azp`, such as the access tokens an SPA gets from the authorization-code flow. A token issued for a protected resource is visible to that resource's `introspection_client` (see `protected_resources`). Config load refuses any other value, including the admin API's upper-case spelling. YAML is authoritative: every reconcile applies the value, and an omitted key sets `embedded`. The REST admin API refuses a different mode for a YAML-declared application (`409`). |
 | `require_pkce` | bool | `true` | Whether every authorization request from this client must carry a PKCE `code_challenge` (S256). Set `false` only for a confidential client (`confidential: true` or `jwks`) that cannot send PKCE; for any other client, `false` fails `hearth config validate` and startup. A public client always needs PKCE. With `false`, a request that does carry `code_challenge` is still checked, and a token request that sends `code_verifier` for a code issued without `code_challenge` is refused (`invalid_grant`). YAML is authoritative: the value is re-applied on every reconcile, and the REST admin API refuses a runtime change of a YAML-declared application (`409`). |
-| `dpop_bound_access_tokens` | bool | `false` | RFC 9449 §5.2 client metadata. When `true`, every token request from this client — `authorization_code`, `refresh_token`, `client_credentials`, `jwt-bearer` and `device_code` — must carry a `DPoP` proof, or it is refused with `invalid_dpop_proof`; the issued tokens are bound to the proof key (`cnf.jkt`, `token_type: DPoP`). YAML is authoritative: the value is re-applied on every reconcile. |
+| `dpop_bound_access_tokens` | bool | `false` | RFC 9449 §5.2 client metadata. When `true`, every token request from this client — `authorization_code`, `refresh_token`, `client_credentials`, `jwt-bearer` and `device_code` — must carry a `DPoP` proof, or it is refused with `invalid_dpop_proof`; the issued tokens are bound to the proof key (`cnf.jkt`, `token_type: DPoP`). The Hearth SDKs do not check DPoP proofs yet and refuse a bound token with `401`. YAML is authoritative: the value is re-applied on every reconcile. |
 | `id_token_signed_response_alg` | string | `"EdDSA"` | Algorithm this client's **ID tokens** are signed with: `"EdDSA"` or `"RS256"` (case-sensitive; anything else fails `hearth config validate` and startup). `RS256` is for relying parties that only verify the OpenID Connect default; it creates the realm's RSA-3072 ID-token key on first use and publishes it in the realm JWKS. Access and refresh tokens are always EdDSA. Clients registered through Dynamic Client Registration default to `RS256` instead — see [openspec/specs/oidc-provider/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/oidc-provider/spec.md). |
+| `backchannel_logout_uri` | string | — | Where Hearth sends the logout token when a user's session ends (OIDC Back-Channel Logout). |
+| `frontchannel_logout_uri` | string | — | Page that the browser loads in a hidden frame at logout (OIDC Front-Channel Logout). |
+| `mfa_required` | bool | inherits the realm | `true` requires a second factor for a sign-in to this application. `false` does not free the application from a rule of the realm. |
+| `cors_origins` | list | `[]` | Origins whose pages may call Hearth for this client, written as a browser sends them, for example `https://app.example.com`: lower case, the port only if it is not the default, no path and no `*`. |
 
 Reconciliation:
 - New slug → client **created** with deterministic UUID
-- Existing slug → `name`, `redirect_uris`, `post_logout_redirect_uris`, `grant_types`, `id_token_signed_response_alg`, `dpop_bound_access_tokens`, `require_pkce` **updated** if changed
-- Removed slug → client **archived**
+- Existing slug → every field above **follows the file**: a changed value is applied, also `client_secret` and `confidential`, and a key that you remove goes back to its default. The log names each key that changed, never its value
+- The old secret stops working when Hearth applies the new one
+- A confidential client that the file leaves without a secret and without `jwks` becomes public only when you write `confidential: false`. Without that line Hearth keeps the client as it is and logs a warning
+- The admin API and the console refuse to change, delete or give a new secret to a declared application (`409`): change it in `hearth.yaml`
+- A suspended realm takes the settings of the file too
+- Removed slug, or the whole `applications:` block removed → client **archived**: it cannot sign anyone in, and its grants end. It is then an ordinary application that an admin can delete
+- Hearth goes through all realms, also after one of them failed. If a part of the file could not be applied, the log names every such realm and part; a single server then does not start, and a reload logs an error
+- A realm that is stuck in its deletion, and a realm that was deleted less than `security.slug_cooldown_days` ago, are skipped with a line in the log; they do not stop the start
 
 ```yaml
 realms:
@@ -1468,6 +1482,7 @@ realms:
     applications:
       dashboard:
         name: "Dashboard"
+        trust_level: first_party
         redirect_uris:
           - "https://app.example.com/callback"
         grant_types:
@@ -1481,7 +1496,7 @@ realms:
         client_secret: "${API_CLIENT_SECRET}"
         grant_types:
           - client_credentials
-        # `access_token_authorization` is NOT a YAML key — set it via the admin API.
+        access_token_authorization: introspection
 ```
 
 ### `realms.<name>.federation`
@@ -1534,8 +1549,11 @@ Each entry under `providers` declares one external identity provider. The `type`
 The `redirect_uri` Hearth sends upstream names the realm and the provider key:
 
 ```
-{onboarding.base_url}/ui/realms/{realm}/federation/callback/{provider key}
+{base URL}/ui/realms/{realm}/federation/callback/{provider key}
 ```
+
+The base URL is `onboarding.base_url`. Without it, Hearth uses `oidc.issuer`, and without
+both the address of the listener.
 
 Register that exact string at each upstream provider. The admin Identity
 Provider detail page (`/ui/admin/realms/{realm}/identity-providers/{id}`)
@@ -1671,7 +1689,7 @@ Declarative role, permission, group, and scope setup for the realm's RBAC model.
 | `protected_resources[].resource_uri` | string | *required* | URI of the protected resource and its identifier. Stored in **canonical form** — scheme and host lowercased, the scheme's default port and trailing slashes dropped, path and query case kept (`HTTPS://MCP.Example.com:443/api/` → `https://mcp.example.com/api`). The canonical form is the token `aud` claim, and an RFC 8693 token exchange may name any spelling of it as `audience` or `resource`; RBAC's resource scope lookup uses the same form. MUST be an absolute URI with a scheme and host, no userinfo, no fragment and no surrounding whitespace, unique within the realm after canonicalization, and — unless the server runs with `--dev` — `https` (loopback included). Config load refuses anything else, naming `protected_resources[i].resource_uri`. |
 | `protected_resources[].display_name` | string | *required* | Shown on consent screens. |
 | `protected_resources[].scopes` | array of scope bundle | `[]` | Resource-local scope bundles. Same shape as the realm-level `scopes` entries. Looked up only when a token request includes `resource = <this URI>`; the realm-level `scopes` block is NOT consulted under a resource. A bundle name starting `mcp:` MUST be `mcp:{category}:{action}` (openspec/specs/mcp-authorization/spec.md), else config load refuses `protected_resources[i].scopes`. |
-| `protected_resources[].introspection_client` | string | *none* | Key of an application (under `applications` / `oauth_clients`) in the same realm that this resource server authenticates as at the introspection endpoint. That client may introspect any access token whose `aud` names this resource — including a token exchanged with `audience=` only, which no other caller can introspect. Config load refuses a key that names no application of the realm (`protected_resources[i].introspection_client`). See `openspec/specs/mcp-authorization/spec.md`. |
+| `protected_resources[].introspection_client` | string | *none* | Key of an application (under `applications` / `oauth_clients`) in the same realm that this resource server authenticates as at the introspection endpoint. That client may introspect any access token whose `aud` names this resource, also one from a token exchange. Config load refuses a key that names no application of the realm (`protected_resources[i].introspection_client`). See `openspec/specs/mcp-authorization/spec.md`. |
 | `oauth_clients[].slug` | string | the client's YAML key | Realm-unique handle that `allowed_clients` gates name. Config load refuses two clients with one slug. Runtime-registered (DCR) clients cannot be named in a gate. |
 
 > **Unknown keys under a mapping are refused at boot.** A misspelled release gate (`first_party_onlyy`, `required_scope`) used to be discarded in silence, leaving the claim on the permissive default and emitting it to every client. The server now refuses to start and names the offending key.
@@ -1911,78 +1929,6 @@ realms:
           enum_values: [free, pro, enterprise]
           required: true
 ```
-
----
-
-### `realms.<name>.pre_token_webhook`
-
-> **Not settable in `hearth.yaml`, and not settable via the admin API.** The realm
-> YAML schema has no `pre_token_webhook` key — a config file containing one is rejected
-> at startup by `deny_unknown_fields`. The feature is real and enforced at runtime, but
-> the only way to populate it today is programmatically, by constructing `RealmConfig`
-> in-process (embedded use and tests). The YAML block below is **illustrative of the
-> shape only**. See `tests/docs_config_snippets.rs`.
-
-Call an external HTTP endpoint immediately before issuing an access token. The endpoint
-receives user and session context and may return `extra_claims` that are merged into the
-token. This is the minimal escape hatch for claim-enrichment logic that must run outside
-Hearth (equivalent to Auth0 Actions / Keycloak Token Mappers via HTTP).
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `url` | string | *required* | HTTPS endpoint to POST to. Hearth rejects non-HTTPS URLs in production. |
-| `timeout_ms` | integer | `1000` | Request timeout in milliseconds. Exceeded requests are treated as errors and handled per `on_error`. |
-| `on_error` | string | `fail_closed` | `fail_closed` — token issuance is rejected with an error. `fail_open` — token issuance continues without the extra claims, and a warning is logged. |
-| `hmac_secret` | string | — | HMAC-SHA256 signing key. When set, the request body is signed and `X-Hearth-Signature-256: sha256=<hex>` is added so the endpoint can verify the request is authentic. |
-
-**Security requirements:**
-
-- `hmac_secret` **MUST** be set in production. Without it, any party that can reach your webhook endpoint can forge enrichment responses and inject arbitrary claims into issued tokens.
-- `on_error` defaults to `fail_closed`: a webhook failure stops token issuance. Set `on_error: fail_open` only when a token without the extra claims is acceptable.
-- Supply `hmac_secret` via an environment variable — never commit a plaintext secret.
-- The webhook cannot overwrite reserved JWT claims. Keys silently dropped from `extra_claims`: `sub`, `iss`, `aud`, `exp`, `iat`, `nbf`, `jti`, `sid`, `nonce`, `roles`, `permissions`, `required_actions`, `amr`, `cnf`, `sv`, `oid`, `act`, `azp`, `client_id`, `auth_time`, `acr`. The `act`, `azp`, and `client_id` keys are blocked specifically to prevent a compromised enrichment endpoint from injecting a delegation chain or misrepresenting the authorized party.
-
-```yaml
-realms:
-  corp:
-    pre_token_webhook:
-      url: "https://claims.internal.example.com/enrich"
-      timeout_ms: 500
-      on_error: fail_closed
-      hmac_secret: "${HEARTH_REALM_CORP_WEBHOOK_SECRET}"
-```
-
-**Webhook request body** (POSTed as JSON):
-
-```json
-{
-  "event": "pre_token",
-  "realm_id": "<realm-id>",
-  "user_id": "<user-uuid>",
-  "client_id": "<oauth-client-id>",
-  "grant_type": "authorization_code",
-  "scope": "openid profile",
-  "session_id": "<session-uuid>",
-  "existing_claims": {
-    "roles": ["viewer"],
-    "groups": ["engineering"],
-    "permissions": ["read:reports"]
-  }
-}
-```
-
-**Webhook response** (return JSON with an `extra_claims` object):
-
-```json
-{
-  "extra_claims": {
-    "cost_center": "eng-42",
-    "feature_flags": ["beta_dashboard"]
-  }
-}
-```
-
-Return `2xx` with no body (or `{}`) to issue the token without extra claims. Any non-2xx response is treated as an error and handled per `on_error`.
 
 ---
 

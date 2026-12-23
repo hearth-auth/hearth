@@ -1178,10 +1178,16 @@
             }
           },
           "400": {
-            "description": "Invalid member type or id"
+            "description": "Invalid member type or id, or `cycle_detected`: the group would contain itself"
+          },
+          "403": {
+            "description": "The group holds permissions the caller lacks, or the member holds admin permissions the caller lacks"
           },
           "404": {
             "description": "No such group in the realm"
+          },
+          "413": {
+            "description": "`resource_exhausted`: the nested groups would be more than 10 levels deep"
           }
         }
       }
@@ -1881,30 +1887,6 @@
         }
       }
     },
-    "/admin/realms/{realm_id}/sv-bump-all": {
-      "post": {
-        "summary": "Bump all session versions in a realm",
-        "operationId": "adminSvBumpAll",
-        "tags": [
-          "Admin"
-        ],
-        "parameters": [
-          {
-            "name": "realm_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "All session versions bumped"
-          }
-        }
-      }
-    },
     "/admin/realms/{realm_id}/users/{user_id}/required-actions": {
       "patch": {
         "summary": "Patch required actions for a user",
@@ -2017,6 +1999,9 @@
           },
           "409": {
             "description": "A role with this name exists"
+          },
+          "413": {
+            "description": "`resource_exhausted`: the chain of parent roles would be more than 10 levels deep"
           }
         }
       }
@@ -2082,8 +2067,14 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid field, or `cycle_detected`: the role would inherit from itself"
+          },
           "404": {
             "description": "No such role in the realm"
+          },
+          "413": {
+            "description": "`resource_exhausted`: the chain of parent roles would be more than 10 levels deep"
           }
         }
       },
@@ -2151,30 +2142,6 @@
         "responses": {
           "200": {
             "description": "`{items: [{subject_type, subject_id}], next_cursor}`"
-          }
-        }
-      }
-    },
-    "/admin/sessions/{session_id}/sv-bump": {
-      "post": {
-        "summary": "Bump session version (invalidates existing tokens)",
-        "operationId": "adminSvBumpSession",
-        "tags": [
-          "Admin"
-        ],
-        "parameters": [
-          {
-            "name": "session_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Session version bumped"
           }
         }
       }
@@ -3367,34 +3334,6 @@
         "responses": {
           "204": {
             "description": "Consent revoked"
-          }
-        }
-      }
-    },
-    "/oauth/session-versions": {
-      "get": {
-        "summary": "Session-version delta feed",
-        "operationId": "oauthSvDeltaFeed",
-        "tags": [
-          "OAuth"
-        ],
-        "responses": {
-          "200": {
-            "description": "Delta feed of session-version changes"
-          }
-        }
-      }
-    },
-    "/oauth/session-versions/snapshot": {
-      "get": {
-        "summary": "Session-version snapshot",
-        "operationId": "oauthSvSnapshot",
-        "tags": [
-          "OAuth"
-        ],
-        "responses": {
-          "200": {
-            "description": "Full session-version snapshot"
           }
         }
       }
@@ -4714,7 +4653,7 @@
     },
     "/webauthn/auth/complete": {
       "post": {
-        "summary": "Complete WebAuthn authentication ceremony",
+        "summary": "Check a WebAuthn assertion and name its user",
         "operationId": "webauthnAuthComplete",
         "tags": [
           "Auth"
@@ -4763,7 +4702,32 @@
         },
         "responses": {
           "200": {
-            "description": "Tokens issued"
+            "description": "The assertion is valid. The answer names the user. It carries no token and starts no session.\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "credential_id",
+                    "user_id",
+                    "sign_count"
+                  ],
+                  "properties": {
+                    "credential_id": {
+                      "type": "string",
+                      "description": "Base64url of the credential ID."
+                    },
+                    "user_id": {
+                      "type": "string"
+                    },
+                    "sign_count": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  }
+                }
+              }
+            }
           },
           "403": {
             "description": "The caller is challenged: resend with a solved `captcha_token`. `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`.\n"

@@ -94,7 +94,8 @@ that Hearth removed stops startup with an error that names it (`src/config/remov
 
 ### SDK public API
 
-Hearth ships four SDKs under `sdks/`: `go`, `php`, `python` and `typescript`. Their public
+Hearth ships three SDKs under `sdks/`: `go`, `python` and `typescript` (the code in `sdks/php` gets no
+releases). Their public
 types, method signatures and exported symbols are the stability surface. Removing or renaming
 one is breaking. Each SDK's own `CHANGELOG.md` records its removals in sync with the server
 release.

@@ -170,7 +170,6 @@ case $tool in
       *"date +%s"*) date +%s ;;
       *"/v1/metrics"*) exit 7 ;;
       *"/admin/bootstrap"*) echo 404 ;;
-      *"prepare.json"*"api_secrets"*) echo STRESS_API_SECRET=dry-not-a-secret ;;
       *"cat /opt/stress/out/"*"/k6.exit"*) echo 0 ;;
       *"journalctl -u stress-"*)
         unit=${cmd#*journalctl -u }

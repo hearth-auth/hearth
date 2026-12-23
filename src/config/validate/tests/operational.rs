@@ -141,3 +141,24 @@ fn the_connection_budgets_have_safe_defaults() {
     assert_eq!(config.operational.max_connections_per_ip, 64);
     assert_eq!(config.operational.http2_keepalive_interval_secs, 30);
 }
+
+#[test]
+fn an_audit_retention_of_more_than_a_hundred_years_is_refused() {
+    let check = |days: u32| {
+        let yaml = format!("acme:\n  audit:\n    retention_days: {days}\n");
+        let mut config = Config::dev();
+        config.realms = serde_norway::from_str(&yaml).expect("yaml");
+        config
+            .validate_all()
+            .into_iter()
+            .filter(|issue| issue.field == "realms.acme.audit.retention_days")
+            .map(|issue| issue.reason)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(check(0), Vec::<String>::new());
+    assert_eq!(check(36_500), Vec::<String>::new());
+    for days in [36_501, u32::MAX] {
+        let reason = format!("must be at most 36500, got {days}; 0 keeps audit events for ever");
+        assert_eq!(check(days), vec![reason]);
+    }
+}

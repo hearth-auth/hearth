@@ -1114,7 +1114,7 @@ async fn count_org_owners(
 fn build_org_available_roles(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableRole> {
     state
         .rbac
-        .list_roles(realm_id, None, 200)
+        .list_roles(realm_id, None, usize::MAX)
         .map(|p| p.items)
         .unwrap_or_default()
         .into_iter()

@@ -122,15 +122,10 @@ describe("HearthApiClient WebAuthn helpers (C-21)", () => {
     expect(body.user_id).toBe("user_42");
   });
 
-  // ── Authentication complete → tokens ────────────────────────────────────
-  it("finishWebAuthnAuthentication POSTs assertion and returns a TokenResponse", async () => {
-    mockFetch({
-      access_token: "at",
-      id_token: "it",
-      token_type: "Bearer",
-      expires_in: 3600,
-      refresh_token: "rt",
-    });
+  // ── Authentication complete → the user ───────────────────────────────────
+  it("finishWebAuthnAuthentication POSTs the assertion and names the user", async () => {
+    const answer = { credential_id: "cred-1", user_id: "user_42", sign_count: 7 };
+    mockFetch(answer);
     const client = makeClient();
 
     const res = await client.finishWebAuthnAuthentication({
@@ -147,7 +142,7 @@ describe("HearthApiClient WebAuthn helpers (C-21)", () => {
     const body = JSON.parse(init.body as string);
     expect(body.credential_id).toBe("cred-1");
     expect(body.signature).toBe("sig");
-    expect(res.access_token).toBe("at");
-    expect(res.token_type).toBe("Bearer");
+    const { user_id, sign_count } = res;
+    expect({ user_id, sign_count }).toEqual({ user_id: "user_42", sign_count: 7 });
   });
 });

@@ -14,8 +14,7 @@ PR merged to main, then the daily release run
         │                                  ─▶ helm.yml      (Helm OCI chart)
         ├─▶ sdks/typescript → tag sdk-ts-vX.Y.Z ─▶ sdk-publish-typescript.yml
         ├─▶ sdks/go      → tag sdks/go/vX.Y.Z  ─▶ sdk-publish-go.yml
-        ├─▶ sdks/python  → tag sdk-python-vX.Y.Z ─▶ sdk-publish-python.yml
-        └─▶ sdks/php     → tag sdk-php-vX.Y.Z  ─▶ sdk-publish-php.yml
+        └─▶ sdks/python  → tag sdk-python-vX.Y.Z ─▶ sdk-publish-python.yml
 ```
 
 Packages with no releasable commits since their last tag are silently skipped.
@@ -89,7 +88,7 @@ To check the computed next version and tag names without a release:
 # On any branch that has commits since the last release tag:
 GITHUB_TOKEN=<pat> npx multi-semantic-release \
   --dry-run \
-  --packages sdks/typescript sdks/go sdks/python sdks/php .
+  --packages sdks/typescript sdks/go sdks/python .
 ```
 
 Check that each emitted `tagFormat` exactly matches the trigger pattern in the corresponding publish workflow:
@@ -100,7 +99,6 @@ Check that each emitted `tagFormat` exactly matches the trigger pattern in the c
 | TS SDK | `sdk-ts-vX.Y.Z` | `sdk-ts-v*` in `sdk-publish-typescript.yml` |
 | Go SDK | `sdks/go/vX.Y.Z` | `sdks/go/v*` in `sdk-publish-go.yml` |
 | Python SDK | `sdk-python-vX.Y.Z` | `sdk-python-v*` in `sdk-publish-python.yml` |
-| PHP SDK | `sdk-php-vX.Y.Z` | `sdk-php-v*` in `sdk-publish-php.yml` |
 
 ## Branch protection requirements (merge gate = release gate)
 

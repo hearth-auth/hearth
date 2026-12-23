@@ -1239,11 +1239,10 @@ fn a_streamed_import_takes_the_events_one_chunk_at_a_time() {
     clock.set(Timestamp::from_micros(9_000_000));
     let n = i64::try_from(2 * IMPORT_CHUNK + 7).expect("small");
     let archived = archived_events(&realm_id, 1_000, n);
-    let plan = crate::audit::AuditImportPlan::of(&archived);
     let mut taken = 0usize;
     let mut stream = archived.iter().cloned().inspect(|_| taken += 1);
     let outcome = engine
-        .import_event_stream(&realm_id, &plan, &mut stream)
+        .import_event_stream(&realm_id, &mut stream)
         .expect("import");
     assert_eq!(
         taken,
@@ -1264,45 +1263,32 @@ fn a_streamed_import_takes_the_events_one_chunk_at_a_time() {
 }
 
 #[test]
-fn a_stream_that_breaks_its_plan_keeps_the_chain_in_order() {
+fn an_import_keeps_times_that_are_out_of_order() {
     let (engine, realm_id, clock) = setup_with_clock();
     clock.set(Timestamp::from_micros(9_000_000));
     let n = i64::try_from(IMPORT_CHUNK + 3).expect("small");
     let mut archived = archived_events(&realm_id, 1_000, n);
-    let plan = crate::audit::AuditImportPlan::of(&archived);
     archived.swap(IMPORT_CHUNK, IMPORT_CHUNK + 1);
     let outcome = engine
-        .import_event_stream(&realm_id, &plan, &mut archived.iter().cloned())
+        .import_event_stream(&realm_id, &mut archived.iter().cloned())
         .expect("import");
     assert_eq!(outcome.imported, archived.len() as u64);
-    assert!(outcome.restamped, "the rest of the run is re-stamped");
-    let events = all_events(&engine, &realm_id);
-    assert_eq!(events.len(), archived.len());
-    assert!(
-        events.windows(2).all(|w| w[0].timestamp <= w[1].timestamp),
-        "storage order stays time order"
-    );
-    let ids: Vec<_> = events.iter().map(|e| e.id.clone()).collect();
-    let want: Vec<_> = archived.iter().map(|e| e.id.clone()).collect();
-    assert_eq!(ids, want, "chain order is the stream order");
+    assert!(!outcome.restamped);
+    let mut exported = Vec::new();
+    engine
+        .export_events(&realm_id, &mut |event| {
+            exported.push((event.id, event.timestamp));
+            std::ops::ControlFlow::Continue(())
+        })
+        .expect("export");
+    let want: Vec<_> = archived
+        .iter()
+        .map(|e| (e.id.clone(), e.timestamp))
+        .collect();
+    assert_eq!(exported, want, "order and times are those of the stream");
     assert!(engine
         .verify_integrity(&realm_id, None, None)
         .expect("verify"));
-}
-
-#[test]
-fn the_import_plan_sees_the_order_and_the_newest_time() {
-    let realm_id = RealmId::generate();
-    let events = archived_events(&realm_id, 1_000, 3);
-    let plan = crate::audit::AuditImportPlan::of(&events);
-    assert!(plan.ascending());
-    assert_eq!(plan.newest(), Some(Timestamp::from_micros(1_002)));
-    let mut reversed = events.clone();
-    reversed.reverse();
-    let plan = crate::audit::AuditImportPlan::of(&reversed);
-    assert!(!plan.ascending());
-    assert_eq!(plan.newest(), Some(Timestamp::from_micros(1_002)));
-    assert_eq!(crate::audit::AuditImportPlan::of(&[]).newest(), None);
 }
 
 #[test]
@@ -1376,8 +1362,7 @@ fn finished_imports_do_not_keep_one_import_lock_per_realm() {
 
 #[test]
 fn a_tampered_imported_event_is_detected() {
-    let (engine, realm_id, clock) = setup_with_clock();
-    clock.set(Timestamp::from_micros(5_000_000));
+    let (engine, _, realm_id, _dir) = two_engines_over_one_store();
     append_n(&engine, &realm_id, 2);
     engine
         .import_events(&realm_id, &archived_events(&realm_id, 1_000, 3))
@@ -1407,4 +1392,40 @@ fn a_tampered_imported_event_is_detected() {
             .expect("verify"),
         "an edited imported event must fail verification"
     );
+}
+
+#[test]
+fn a_time_before_1970_sorts_before_every_event() {
+    let (engine, realm_id, clock) = setup_with_clock();
+    clock.advance(-6_000_000);
+    for _ in 0..3 {
+        engine
+            .append(&CreateAuditEvent {
+                realm_id: realm_id.clone(),
+                actor: "actor".to_string(),
+                action: AuditAction::UserCreated,
+                resource_type: "user".to_string(),
+                resource_id: "u".to_string(),
+                metadata: None,
+            })
+            .expect("append");
+        clock.advance(10_000_000);
+    }
+
+    let long_ago = Timestamp::from_micros(-1);
+    let since = AuditQuery {
+        start_time: Some(long_ago),
+        ..AuditQuery::for_realm(realm_id.clone())
+    };
+    assert_eq!(engine.query(&since).expect("query").len(), 3);
+    let until = AuditQuery {
+        end_time: Some(long_ago),
+        ..AuditQuery::for_realm(realm_id.clone())
+    };
+    assert_eq!(engine.query(&until).expect("query").len(), 0);
+    clock.advance(-20_000_000);
+    assert_eq!(engine.prune_before(&realm_id, long_ago).expect("prune"), 0);
+    assert!(engine
+        .verify_integrity(&realm_id, None, None)
+        .expect("verify"));
 }

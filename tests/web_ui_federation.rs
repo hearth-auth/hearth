@@ -473,6 +473,35 @@ fn callback_auto_links_existing_user_on_verified_email() {
 }
 
 #[test]
+fn callback_reads_the_state_cookie_from_any_cookie_field() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    seed_state(&rig, "state-h2", "nonce-h2");
+    stub_successful_oidc_callback(
+        &stub,
+        "code-h2",
+        "nonce-h2",
+        "ext-h2",
+        "h2@example.com",
+        true,
+    );
+
+    let resp = send(
+        &rig.app,
+        Request::builder()
+            .header("cookie", "hearth_ui_csrf=from-the-login-page")
+            .header("cookie", fed_bind_cookie("state-h2"))
+            .uri("/ui/realms/demo/federation/callback/upstream?state=state-h2&code=code-h2")
+            .body(Body::empty())
+            .unwrap(),
+    );
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/ui/account"
+    );
+}
+
+#[test]
 fn callback_revokes_the_prior_session_and_issues_a_new_one() {
     use hearth::protocol::web::auth::{issue_auth_cookies, SESSION_COOKIE};
 
@@ -2139,4 +2168,37 @@ fn a_blocked_person_gets_the_sign_in_page_with_a_message() {
     let resp = answer(&rig, &stub, "c", "q-1", "q@example.com");
     assert!(location(&resp).starts_with(BLOCKED), "{}", location(&resp));
     assert_eq!(users(&rig), 1);
+}
+
+#[test]
+fn a_provider_sign_in_ends_only_in_the_browser_that_began_it() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    let begin = || {
+        let resp = get(&rig, "/ui/realms/demo/federation/begin?idp=upstream", "");
+        let to = location(&resp);
+        let parameter = |name: &str| {
+            let (_, value) = to.split_once(&format!("{name}=")).expect("parameter");
+            value.split('&').next().unwrap_or_default().to_string()
+        };
+        (
+            parameter("&state"),
+            parameter("&nonce"),
+            bind_cookie_header(&resp),
+        )
+    };
+    let (token, nonce, own) = begin();
+    let (_, _, other) = begin();
+    stub_successful_oidc_callback(&stub, "code", &nonce, "b-1", "b@example.com", true);
+    let uri = format!("/ui/realms/demo/federation/callback/upstream?state={token}&code=code");
+
+    for (browser, cookie) in [("no cookie", ""), ("another sign-in", other.as_str())] {
+        let resp = get(&rig, &uri, cookie);
+        assert!(location(&resp).starts_with(NOT_FINISHED), "{browser}");
+        assert_eq!(linked(&rig, "b-1"), None, "{browser}");
+        assert_eq!(users(&rig), 0, "{browser}");
+    }
+
+    assert_eq!(location(&get(&rig, &uri, &own)), "/ui/account");
+    assert!(linked(&rig, "b-1").is_some());
 }

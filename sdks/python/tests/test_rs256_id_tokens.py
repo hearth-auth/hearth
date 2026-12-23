@@ -98,7 +98,10 @@ def test_eddsa_access_token_still_verifies_against_a_jwks_with_an_rsa_key(
         return_value=httpx.Response(200, json=_mixed_jwks(ed_private, rsa_private))
     )
     token = pyjwt.encode(
-        _payload(), ed_private, algorithm="EdDSA", headers={"kid": ED_KID}
+        _payload(),
+        ed_private,
+        algorithm="EdDSA",
+        headers={"typ": "at+jwt", "kid": ED_KID},
     )
 
     claims = _client().verify_token(token)

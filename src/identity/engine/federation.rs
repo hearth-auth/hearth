@@ -253,7 +253,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_realm_to_configure(realm_id)?;
         self.remove_idp_links(realm_id, idp_id)?;
         self.record_audit(
             realm_id,

@@ -277,6 +277,7 @@ fn jwt_bearer_accepts_an_assertion_lifetime_of_exactly_600_seconds() {
                 assertion,
                 scope: Some("read".to_string()),
                 dpop_jkt: None,
+                resource: None,
             },
         )
     };

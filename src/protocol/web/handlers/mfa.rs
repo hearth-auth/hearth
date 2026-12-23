@@ -75,6 +75,7 @@ impl MfaEnrollRequiredTemplate {
 #[derive(Template)]
 #[template(path = "ui/mfa_challenge.html")]
 struct MfaChallengeTemplate {
+    recovery: bool,
     error: Option<String>,
     form_action: String,
     recovery_code_url: String,
@@ -101,6 +102,7 @@ impl MfaChallengeTemplate {
         return_to: Option<String>,
     ) -> Self {
         Self {
+            recovery: false,
             error,
             form_action: "/ui/mfa-challenge".to_string(),
             recovery_code_url: "/ui/mfa-recovery".to_string(),
@@ -132,7 +134,15 @@ pub async fn mfa_challenge_form(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
+    challenge_page(&state, &headers, false)
+}
+
+pub async fn mfa_recovery_form(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
+    challenge_page(&state, &headers, true)
+}
+
+fn challenge_page(state: &WebState, headers: &HeaderMap, recovery: bool) -> Response {
+    let Some(raw) = cookie_value_from_headers(headers, MFA_PENDING_COOKIE) else {
         return Redirect::to("/ui/login").into_response();
     };
     let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now())
@@ -140,9 +150,9 @@ pub async fn mfa_challenge_form(
         return Redirect::to("/ui/login").into_response();
     };
 
-    let secure = state.is_secure_request(&headers);
+    let secure = state.is_secure_request(headers);
     let (csrf_value, fresh_cookie) =
-        if let Some(existing) = super::auth::csrf_cookie_value_from_headers(&headers) {
+        if let Some(existing) = super::auth::csrf_cookie_value_from_headers(headers) {
             (existing.to_string(), None)
         } else {
             let (val, cookie) = super::auth::fresh_csrf_cookie(secure);
@@ -155,6 +165,7 @@ pub async fn mfa_challenge_form(
         state.logo_url.clone(),
         pending.return_to,
     );
+    tmpl.recovery = recovery;
     tmpl.csrf = Some(csrf_value);
 
     let mut resp = render(&tmpl);
@@ -193,7 +204,13 @@ pub async fn mfa_challenge_submit(
         Err(response) => return response,
     };
     if let Err(e) = verify_result {
-        return challenge_failure_response(&state, pending.return_to.clone(), e);
+        return challenge_failure_response(
+            &state,
+            &headers,
+            pending.return_to.clone(),
+            !is_totp_code(code),
+            e,
+        );
     }
 
     {
@@ -246,14 +263,17 @@ fn challenge_csrf_expired_response(
     resp
 }
 
+fn is_totp_code(code: &str) -> bool {
+    code.len() == 6 && code.chars().all(|c| c.is_ascii_digit())
+}
+
 async fn verify_challenge_code(
     state: &Arc<WebState>,
     headers: &HeaderMap,
     pending: &super::auth::MfaPending,
     code: &str,
 ) -> Result<Result<(), IdentityError>, Response> {
-    let is_totp = code.len() == 6 && code.chars().all(|c| c.is_ascii_digit());
-    if is_totp {
+    if is_totp_code(code) {
         return Ok(state
             .identity
             .verify_totp(&pending.realm_id, &pending.user_id, code)
@@ -285,7 +305,9 @@ async fn verify_challenge_code(
 
 fn challenge_failure_response(
     state: &WebState,
+    headers: &HeaderMap,
     return_to: Option<String>,
+    recovery: bool,
     error: IdentityError,
 ) -> Response {
     let (message, status) = match error {
@@ -301,12 +323,14 @@ fn challenge_failure_response(
             ("Invalid code. Please try again.", StatusCode::UNAUTHORIZED)
         }
     };
-    let tmpl = MfaChallengeTemplate::new(
+    let mut tmpl = MfaChallengeTemplate::new(
         Some(message.to_string()),
         state.product_name.clone(),
         state.logo_url.clone(),
         return_to,
     );
+    tmpl.recovery = recovery;
+    tmpl.csrf = super::auth::csrf_cookie_value_from_headers(headers).map(str::to_string);
     render_status(&tmpl, status)
 }
 
