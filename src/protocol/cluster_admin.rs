@@ -197,7 +197,11 @@ pub(crate) async fn admin_cluster_transfer_leadership(
             .into_response();
     };
 
-    match cluster.transfer_leadership().await {
+    step_down_answer(cluster.transfer_leadership().await)
+}
+
+fn step_down_answer(outcome: Result<u64, ClusterError>) -> Response {
+    match outcome {
         Ok(new_leader_id) => (StatusCode::OK, Json(step_down_body(new_leader_id))).into_response(),
         Err(ClusterError::NotLeader { .. }) => (
             StatusCode::CONFLICT,
@@ -591,6 +595,14 @@ fn not_ready_reason(reason: NotReady) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_step_down_call_answers_409() {
+        let answer = step_down_answer(Err(ClusterError::StepDownInProgress));
+        assert_eq!(answer.status(), StatusCode::CONFLICT);
+        let failed = step_down_answer(Err(ClusterError::Raft("no replacement".to_string())));
+        assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
 
     #[test]
     fn step_down_body_keeps_the_documented_exact_target_field() {

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hearth::cluster::{serve, ClusterEngine, HearthNode, PeerFaults};
+use hearth::cluster::{serve, ClusterEngine, ClusterError, HearthNode, PeerFaults};
 use hearth::config::ClusterConfig;
 use hearth::core::RealmId;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
@@ -722,6 +722,29 @@ async fn a_step_down_finishes_while_every_node_keeps_writing() {
             "{key:?} was acknowledged"
         );
     }
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_second_step_down_is_refused_while_the_first_one_runs() {
+    let (cluster, leader, _) = cluster_with_committed_baseline(None, 2).await;
+    let engine = cluster.engine_for(leader);
+    let mut first = Box::pin(engine.transfer_leadership());
+    let started = tokio::time::timeout(Duration::from_millis(100), first.as_mut()).await;
+    assert!(
+        matches!(started, Err(tokio::time::error::Elapsed { .. })),
+        "the first step-down was still running"
+    );
+
+    let second = engine.transfer_leadership().await;
+    assert!(
+        matches!(second, Err(ClusterError::StepDownInProgress)),
+        "{second:?}"
+    );
+
+    let new_leader = first.as_mut().await.expect("the first step-down goes on");
+    assert_ne!(new_leader, leader);
+    drop(first);
     cluster.shutdown();
 }
 
