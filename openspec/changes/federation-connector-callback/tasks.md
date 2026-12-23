@@ -1,0 +1,3 @@
+- [x] 1.1 Test first: an answer at another connector's address, and a POST with another issuer, reach no token endpoint (`tests/web_ui_federation.rs`).
+- [x] 1.2 One callback address per connector, sent upstream and shown on the admin page.
+- [x] 1.3 Update the federation guide and the example.

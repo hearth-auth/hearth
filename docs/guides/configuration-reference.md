@@ -1531,10 +1531,10 @@ Each entry under `providers` declares one external identity provider. The `type`
 
 #### Callback URL
 
-The `redirect_uri` Hearth sends upstream is **realm-scoped**:
+The `redirect_uri` Hearth sends upstream names the realm and the provider key:
 
 ```
-{onboarding.base_url}/ui/realms/{realm}/federation/callback
+{onboarding.base_url}/ui/realms/{realm}/federation/callback/{provider key}
 ```
 
 Register that exact string at each upstream provider. The admin Identity

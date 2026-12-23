@@ -260,6 +260,7 @@ async fn reconcile_federation_wires_claim_mappings_to_idp() {
             sso_url: None,
             slo_url: None,
             idp_certificate_pem: None,
+            portal_sign_in: None,
             sign_authn_requests: None,
             want_assertions_signed: None,
             trust_asserted_email: None,
@@ -300,7 +301,7 @@ async fn reconcile_federation_wires_claim_mappings_to_idp() {
 }
 
 #[tokio::test]
-async fn reconcile_saml_federation_wires_want_assertions_signed_to_idp() {
+async fn reconcile_saml_federation_wires_the_connector_switches_to_idp() {
     use hearth::config::{FederationProviderYaml, FederationYamlConfig};
 
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -318,6 +319,8 @@ async fn reconcile_saml_federation_wires_want_assertions_signed_to_idp() {
                 "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----".to_string(),
             ),
             want_assertions_signed: Some(true),
+            sign_authn_requests: Some(true),
+            portal_sign_in: Some(true),
             ..FederationProviderYaml::default_oidc()
         },
     );
@@ -365,12 +368,15 @@ async fn reconcile_saml_federation_wires_want_assertions_signed_to_idp() {
         strict.want_assertions_signed,
         "want_assertions_signed: true must survive reconcile"
     );
+    assert!(strict.sign_authn_requests, "sign_authn_requests is applied");
+    assert!(strict.portal_sign_in, "portal_sign_in is applied");
 
     let lax = idps.iter().find(|c| c.name == "lax").expect("lax idp");
     assert!(
         !lax.want_assertions_signed,
         "omitted want_assertions_signed must default to false"
     );
+    assert!(!lax.sign_authn_requests && !lax.portal_sign_in);
 }
 
 #[tokio::test]

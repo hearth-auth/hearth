@@ -298,6 +298,7 @@ Hearth's internal hot path validates tokens via **session lookup**, not signatur
 **Signing:**
 
 - Token signing MUST use asymmetric algorithms only. **Ed25519 (EdDSA)** signs everything Hearth issues and validates. The one exception is RS256 for the **ID tokens** of a client that registered `id_token_signed_response_alg: RS256` (OIDC Core §15.1 interop; see [openspec/specs/oidc-provider/spec.md](../../openspec/specs/oidc-provider/spec.md)). RS256 MUST NOT be accepted by any path that validates an access, refresh, logout or required-action token.
+- A SAML `AuthnRequest` is not a token. Hearth signs it with RSA-SHA256 and the realm's SAML key when the connector sets `sign_authn_requests`, because SAML identity providers do not verify Ed25519 (see [openspec/specs/saml-sp-profile/spec.md](../../openspec/specs/saml-sp-profile/spec.md)). That key signs nothing else.
 - Symmetric signing algorithms (HS256, HS384, HS512) MUST NOT be supported. This eliminates the class of vulnerabilities where a verification key can forge tokens.
 - `alg: none` MUST be rejected unconditionally.
 - Hearth MUST manage its own signing key lifecycle: generation, rotation, and JWKS endpoint for external consumers. Operators MUST NOT need to manually generate or distribute keys in the default configuration.
