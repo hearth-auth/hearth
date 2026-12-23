@@ -236,6 +236,9 @@ Value: { "normalized_email": "...", "deleted_at": <timestamp>, "expires_at": <ti
 `expires_at` is set to **90 days after `deleted_at`**.  During this window,
 any attempt to register a new account with the same email address is rejected.
 
+Deleting a user also withdraws the open invitations to that address (audited as
+`InvitationRevoked`). Invitations that the user sent to other people stay valid.
+
 ### Purpose (Abuse Prevention)
 
 The tombstone exists to prevent account-cycling abuse:

@@ -608,6 +608,40 @@ impl EmbeddedIdentityEngine {
         invitation_id: &InvitationId,
     ) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
+        self.withdraw_invitation(realm_id, invitation_id)
+    }
+
+    pub(super) fn withdraw_invitations_to(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+    ) -> Result<(), IdentityError> {
+        let prefix = keys::invitation_org_email_prefix();
+        let open = self
+            .storage
+            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+            .map_err(Self::storage_err)?;
+        for entry in open {
+            if !keys::is_invitation_to(&entry.key, email) {
+                continue;
+            }
+            let id =
+                uuid::Uuid::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
+                    reason: format!("invalid stored invitation id: {e}"),
+                })?;
+            match self.withdraw_invitation(realm_id, &InvitationId::new(id)) {
+                Ok(()) | Err(IdentityError::InvitationInvalid) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    fn withdraw_invitation(
+        &self,
+        realm_id: &RealmId,
+        invitation_id: &InvitationId,
+    ) -> Result<(), IdentityError> {
         let inv_key = keys::encode_invitation_id(invitation_id);
         let inv_bytes = self
             .storage

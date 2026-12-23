@@ -5,8 +5,8 @@ use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CleartextPassword, CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest,
-    CreateUserRequest, IdentityError, InvitationAcceptor, OrganizationRole, RealmConfig,
-    RegisterUserRequest, RegisterUserResponse, RegistrationPolicy, SessionContext,
+    CreateUserRequest, IdentityError, InvitationAcceptor, InvitationStatus, OrganizationRole,
+    RealmConfig, RegisterUserRequest, RegisterUserResponse, RegistrationPolicy, SessionContext,
     UpdateUserRequest, User, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
@@ -343,4 +343,48 @@ async fn an_expired_invitation_lets_nobody_register() {
         "{refused:?}"
     );
     assert!(rig.invitee().is_none());
+}
+
+#[tokio::test]
+async fn deleting_a_user_withdraws_the_invitations_to_their_address() {
+    let rig = Rig::new(RegistrationPolicy::InviteOnly).await;
+    let identity = rig.h.identity();
+    let invitee = rig.active_user(INVITEE);
+    let request = |email: &str| CreateInvitationRequest {
+        org_id: rig.org.clone(),
+        email: email.to_string(),
+        role: OrganizationRole::Member,
+        invited_by: invitee.clone(),
+    };
+    let sent = identity.create_invitation(&rig.realm, &request("friend@example.com"));
+    let (_, sent) = sent.expect("an invitation that the user sent");
+
+    identity
+        .delete_user(&rig.realm, &invitee)
+        .expect("delete the user");
+
+    let withdrawn = identity.invitation_details(&rig.realm, &rig.token);
+    assert!(
+        matches!(withdrawn, Err(IdentityError::InvitationInvalid)),
+        "{withdrawn:?}"
+    );
+    let page = identity.list_invitations(&rig.realm, &rig.org, None, 10);
+    let mut listed: Vec<(String, InvitationStatus)> = page
+        .expect("list the invitations")
+        .items
+        .iter()
+        .map(|invitation| (invitation.email().to_string(), invitation.status()))
+        .collect();
+    listed.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let expected = [
+        ("friend@example.com".to_string(), InvitationStatus::Pending),
+        (INVITEE.to_string(), InvitationStatus::Revoked),
+    ];
+    assert_eq!(listed, expected);
+    identity
+        .invitation_details(&rig.realm, &sent)
+        .expect("an invitation that the user sent stays open");
+    identity
+        .create_invitation(&rig.realm, &request(INVITEE))
+        .expect("the address can be invited again");
 }

@@ -188,6 +188,7 @@ impl EmbeddedIdentityEngine {
                 return Ok(false);
             };
             self.cascade_user_rows(realm_id, user_id)?;
+            self.withdraw_invitations_to(realm_id, user.email())?;
 
             let (mut puts, mut deletes) = index_writes(Some(&user), None);
             deletes.extend([
@@ -213,6 +214,7 @@ impl EmbeddedIdentityEngine {
             }
             if self.write_if(realm_id, &conditions, &puts, &deletes)? {
                 self.cascade_user_rows(realm_id, user_id)?;
+                self.withdraw_invitations_to(realm_id, user.email())?;
                 self.delete_second_factors(realm_id, user_id)?;
                 return Ok(true);
             }

@@ -3,8 +3,10 @@ use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, CleartextPassword};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::magic_link::StoredMagicLink;
 use crate::identity::prelude::*;
 use crate::identity::types::{User, UserStatus, VerificationOrigin};
+use crate::identity::user_index::index_writes;
 use crate::storage::Precondition;
 
 use super::access_cut::RowChange;
@@ -28,6 +30,9 @@ pub(super) enum Proof {
     RegisteredPassword(Precondition),
     NewPassword(Vec<u8>),
 }
+
+pub(super) const RESET_LINK_USED: &str = "password_reset_link_used";
+const MAGIC_LINK_USED: &str = "magic_link_used";
 
 fn never_proved(user: &User) -> bool {
     !user.email_verified() && user.status() != UserStatus::Active
@@ -206,6 +211,70 @@ impl EmbeddedIdentityEngine {
         .ok_or(IdentityError::VerificationTokenInvalid)?;
         self.record_removed_sign_in(realm_id, &link.user_id)?;
         Ok(link.user_id)
+    }
+
+    pub(super) fn waiting_account_rows(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        reason: &str,
+    ) -> Result<Option<RowChange>, IdentityError> {
+        let Some((before, unchanged)) = self.load_user_row(realm_id, user_id)? else {
+            return Ok(None);
+        };
+        if before.status() != UserStatus::PendingVerification {
+            return Ok(None);
+        }
+        let mut after = before.clone();
+        after.set_status(UserStatus::Active);
+        after.set_email_verified(true);
+        after.set_updated_at(self.clock.now());
+
+        let mut rows = if never_proved(&before) && !keys::is_system_realm(realm_id) {
+            self.sign_in_removal_rows(realm_id, user_id, None, reason, Actor::System)?
+        } else {
+            RowChange::default()
+        };
+        let (puts, deletes) = index_writes(Some(&before), Some(&after));
+        rows.conditions.push(unchanged);
+        rows.puts.extend(puts);
+        rows.deletes.extend(deletes);
+        rows.puts.extend([
+            (keys::encode_user_id(user_id), Self::serialize_user(&after)?),
+            Self::new_link_mark(user_id),
+        ]);
+        Ok(Some(rows))
+    }
+
+    pub(super) fn sign_in_through_magic_link(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        stored: &StoredMagicLink,
+    ) -> Result<uuid::Uuid, IdentityError> {
+        loop {
+            let (generation, access) = self.access_generation_rows(realm_id, user_id)?;
+            let mark = self.row_as_seen(realm_id, keys::encode_link_mark(user_id))?;
+            let rows = self.waiting_account_rows(realm_id, user_id, MAGIC_LINK_USED)?;
+            let user = self.get_user(realm_id, user_id)?;
+            if user.is_none_or(|user| user.email() != stored.email)
+                || Self::parse_link_mark(mark.expected.as_deref())? != stored.link_mark
+            {
+                return Err(IdentityError::MagicLinkTokenInvalid);
+            }
+            let Some(mut rows) = rows else {
+                return Ok(stored.access_generation);
+            };
+            if generation != stored.access_generation {
+                return Err(IdentityError::MagicLinkTokenInvalid);
+            }
+            rows.conditions.push(mark);
+            rows.conditions.extend(access);
+            if let Some(ended) = self.write_and_end_access(realm_id, user_id, None, &rows)? {
+                self.record_removed_sign_in(realm_id, user_id)?;
+                return Ok(ended.access_generation);
+            }
+        }
     }
 
     pub(super) fn activate_with_registered_password(
