@@ -164,6 +164,7 @@ async fn confirm_link_ticket_cannot_be_replayed() {
             first_name: String::new(),
             last_name: String::new(),
         },
+        return_to: "/ui/account".to_string(),
         expires_at: Timestamp::from_micros(i64::MAX),
     };
     h.identity().put_confirm_link_ticket(&ticket).unwrap();

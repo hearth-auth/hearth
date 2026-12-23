@@ -692,6 +692,7 @@ async fn saml_confirm_link_is_reachable_only_when_the_asserted_email_is_trusted(
                 realm.id(),
                 identity,
                 LinkMode::Confirm,
+                "/ui/account",
                 Timestamp::from_micros(1_700_000_000 * 1_000_000),
             )
             .expect("resolve identity");

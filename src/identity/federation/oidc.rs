@@ -402,10 +402,18 @@ pub(crate) fn audience_contains(aud: Option<&IdpAudience>, client_id: &str) -> b
 }
 
 fn apply_claim_mappings(payload: &mut CustomClaims, cfg: &IdpConfig) {
+    let own_email = payload.text("email").map(str::to_owned);
     for (target, source) in &cfg.claim_mappings {
         if let Some(value) = payload.get(source).cloned() {
             payload.insert(target.clone(), value);
         }
+    }
+    let same_email = match (&own_email, payload.text("email")) {
+        (Some(own), Some(mapped)) => own.eq_ignore_ascii_case(mapped),
+        (own, mapped) => own.as_deref() == mapped,
+    };
+    if !same_email && !cfg.claim_mappings.contains_key("email_verified") {
+        payload.remove("email_verified");
     }
 }
 

@@ -396,6 +396,7 @@ async fn confirm_link_ticket_is_single_use() {
             first_name: String::new(),
             last_name: String::new(),
         },
+        return_to: "/ui/account".to_string(),
         expires_at: Timestamp::from_micros(i64::MAX),
     };
     h.identity().put_confirm_link_ticket(&ticket).unwrap();
@@ -563,4 +564,87 @@ fn unverified_or_missing_email_identity_is_not_linkable_by_email() {
         !empty_verified.is_linkable_by_email(),
         "empty email string must not be treated as a valid link target"
     );
+}
+
+#[tokio::test]
+async fn one_account_holds_one_subject_of_a_connector() {
+    let h = TestHarness::in_process().await.expect("harness");
+    let realm = setup_realm(&h);
+    let idp = IdpId::generate();
+    let identity = h.identity();
+    identity
+        .register_idp(&oidc_config(&realm, &idp, "corp"))
+        .unwrap();
+    let request = CreateUserRequest {
+        email: "alice@example.com".to_string(),
+        display_name: "Alice".to_string(),
+        first_name: String::new(),
+        last_name: String::new(),
+        attributes: BTreeMap::new(),
+    };
+    let alice = identity.create_user(&realm, &request).unwrap();
+    let link = |sub: &str| identity.link_external_identity(&realm, alice.id(), &idp, sub);
+    let owner = |sub: &str| {
+        identity
+            .find_user_by_external_identity(&realm, &idp, sub)
+            .unwrap()
+    };
+
+    link("sub-a").unwrap();
+    link("sub-a").expect("the same link again changes nothing");
+    let second = link("sub-b");
+    assert!(
+        matches!(second, Err(IdentityError::FederationAlreadyLinked)),
+        "{second:?}"
+    );
+    assert_eq!(owner("sub-a"), Some(alice.id().clone()));
+    assert_eq!(owner("sub-b"), None);
+
+    identity
+        .unlink_external_identity(&realm, alice.id(), &idp)
+        .unwrap();
+    assert_eq!(owner("sub-a"), None);
+    link("sub-b").expect("free again after the unlink");
+}
+
+#[tokio::test]
+async fn a_connector_name_with_another_issuer_starts_without_links() {
+    let h = TestHarness::in_process().await.expect("harness");
+    let realm = setup_realm(&h);
+    let idp = IdpId::generate();
+    let identity = h.identity();
+    let mut config = oidc_config(&realm, &idp, "corp");
+    identity.register_idp(&config).unwrap();
+    let request = CreateUserRequest {
+        email: "alice@example.com".to_string(),
+        display_name: "Alice".to_string(),
+        first_name: String::new(),
+        last_name: String::new(),
+        attributes: BTreeMap::new(),
+    };
+    let alice = identity.create_user(&realm, &request).unwrap();
+    identity
+        .link_external_identity(&realm, alice.id(), &idp, "1042")
+        .unwrap();
+    let owner = || {
+        identity
+            .find_user_by_external_identity(&realm, &idp, "1042")
+            .unwrap()
+    };
+
+    config.display_name = "Renamed".to_string();
+    config.client_id = "rotated".to_string();
+    identity.register_idp(&config).unwrap();
+    assert_eq!(owner(), Some(alice.id().clone()), "same issuer, same links");
+
+    config.issuer = "https://other-issuer.example".to_string();
+    identity.register_idp(&config).unwrap();
+    assert_eq!(
+        owner(),
+        None,
+        "the same number at another issuer is another person"
+    );
+    identity
+        .link_external_identity(&realm, alice.id(), &idp, "7")
+        .expect("no leftover on the user's side");
 }

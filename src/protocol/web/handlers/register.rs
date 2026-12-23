@@ -43,6 +43,9 @@ struct RegisterTemplate {
     realm_theme_url: Option<String>,
     inline_theme_css: Option<String>,
     captcha_widget_html: String,
+    federation_buttons: Vec<super::login::FederationButton>,
+    or_continue_with_label: &'static str,
+    sign_in_with_label: &'static str,
 }
 
 impl RegisterTemplate {
@@ -77,6 +80,9 @@ impl RegisterTemplate {
             realm_theme_url: None,
             inline_theme_css: None,
             captcha_widget_html,
+            federation_buttons: Vec::new(),
+            or_continue_with_label: "or continue with",
+            sign_in_with_label: "Continue with",
         }
     }
 }
@@ -207,6 +213,10 @@ async fn register_form_impl(
     );
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
+    if !disabled && !invite_only {
+        tmpl.federation_buttons =
+            super::login::federation_buttons_for(&state, realm.id(), &action_prefix, None).await;
+    }
 
     let secure = state.is_secure_request(headers);
     let (csrf_value, fresh_cookie) =

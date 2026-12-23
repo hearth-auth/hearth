@@ -49,12 +49,49 @@ impl EmbeddedIdentityEngine {
     }
 }
 
+impl EmbeddedIdentityEngine {
+    fn remove_idp_links(
+        &self,
+        realm_id: &RealmId,
+        idp_id: &crate::core::IdpId,
+    ) -> Result<usize, IdentityError> {
+        let prefix = keys::encode_federation_ext_prefix_for_idp(idp_id);
+        let entries = self
+            .storage
+            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+            .map_err(Self::storage_err)?;
+        for entry in &entries {
+            if let Ok(user) = <[u8; 16]>::try_from(entry.value.as_slice()) {
+                let user_id = UserId::new(uuid::Uuid::from_bytes(user));
+                let fwd_key = keys::encode_federation_ext_fwd_key(&user_id, idp_id);
+                self.storage
+                    .delete(realm_id, &fwd_key)
+                    .map_err(Self::storage_err)?;
+            }
+            self.storage
+                .delete(realm_id, &entry.key)
+                .map_err(Self::storage_err)?;
+        }
+        Ok(entries.len())
+    }
+}
+
 impl FederationEngine for EmbeddedIdentityEngine {
     fn register_idp(
         &self,
         config: &crate::identity::federation::IdpConfig,
     ) -> Result<(), IdentityError> {
         let key = keys::encode_idp_key(&config.id);
+        if let Some(before) = self.get_idp(&config.realm_id, &config.id)? {
+            if before.issuer != config.issuer || before.kind != config.kind {
+                let removed = self.remove_idp_links(&config.realm_id, &config.id)?;
+                tracing::warn!(
+                    idp = %config.name,
+                    removed,
+                    "the connector points at another issuer: its links to accounts were removed"
+                );
+            }
+        }
         let bytes = serde_json::to_vec(config).map_err(|e| IdentityError::Serialization {
             reason: e.to_string(),
         })?;
@@ -140,26 +177,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
-        let ext_prefix = keys::encode_federation_ext_prefix_for_idp(idp_id);
-        let ext_end = keys::prefix_end(&ext_prefix);
-        let ext_entries = self
-            .storage
-            .scan(realm_id, &ext_prefix, &ext_end)
-            .map_err(Self::storage_err)?;
-        for entry in &ext_entries {
-            if entry.value.len() == 16 {
-                let mut b = [0u8; 16];
-                b.copy_from_slice(&entry.value);
-                let user_id = UserId::new(uuid::Uuid::from_bytes(b));
-                let fwd_key = keys::encode_federation_ext_fwd_key(&user_id, idp_id);
-                self.storage
-                    .delete(realm_id, &fwd_key)
-                    .map_err(Self::storage_err)?;
-            }
-            self.storage
-                .delete(realm_id, &entry.key)
-                .map_err(Self::storage_err)?;
-        }
+        self.remove_idp_links(realm_id, idp_id)?;
         self.record_audit(
             realm_id,
             None,
@@ -171,6 +189,23 @@ impl FederationEngine for EmbeddedIdentityEngine {
         self.storage
             .delete(realm_id, &key)
             .map_err(Self::storage_err)
+    }
+
+    fn is_administrator(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<bool, IdentityError> {
+        let resolved = self
+            .rbac
+            .resolve_permissions(user_id, realm_id, None, None)
+            .map_err(|e| IdentityError::Internal {
+                reason: format!("rbac resolve failed: {e}"),
+            })?;
+        Ok(resolved.permissions.iter().any(|permission| {
+            let name = permission.as_str();
+            name.starts_with("hearth.") || name.rsplit('.').next() == Some("admin")
+        }))
     }
 
     fn put_federation_state(
@@ -278,6 +313,13 @@ impl FederationEngine for EmbeddedIdentityEngine {
             }
         }
         let forward_key = keys::encode_federation_ext_fwd_key(user_id, idp_id);
+        let held = self
+            .storage
+            .get(realm_id, &forward_key)
+            .map_err(Self::storage_err)?;
+        if held.is_some_and(|sub| sub != external_sub.as_bytes()) {
+            return Err(IdentityError::FederationAlreadyLinked);
+        }
         self.storage
             .put(realm_id, &reverse_key, user_id.as_uuid().as_bytes())
             .map_err(Self::storage_err)?;

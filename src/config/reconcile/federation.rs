@@ -40,6 +40,9 @@ pub(crate) fn reconcile_federation_for_realm(
     Ok(())
 }
 
+pub(crate) const MICROSOFT_REFUSAL: &str = "`type: microsoft` is not supported yet. Use \
+     `type: oidc` with the endpoints of your own tenant";
+
 #[must_use]
 pub fn cap_federation_leeway(requested: Option<u32>) -> u32 {
     requested.map_or_else(
@@ -65,11 +68,16 @@ fn build_idp_config(
     let kind = match (preset, provider.kind.as_str()) {
         (Some(p), _) => p.kind,
         (None, "oidc") => IdpKind::Oidc,
+        (None, "microsoft") => {
+            return Err(IdentityError::InvalidInput {
+                reason: MICROSOFT_REFUSAL.to_string(),
+            });
+        }
         (None, other) => {
             return Err(IdentityError::InvalidInput {
                 reason: format!(
                     "unknown federation provider type '{other}' \
-                     (expected: oidc|google|microsoft|apple|github|saml)"
+                     (expected: oidc|google|apple|github|saml)"
                 ),
             });
         }

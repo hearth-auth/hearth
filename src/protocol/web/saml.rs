@@ -128,6 +128,15 @@ pub async fn sp_acs(
             return saml_refusal(SamlError::UnknownIdp);
         }
 
+        if let Ok(false) = parse_response(&xml).map(|answer| answer.is_success()) {
+            audit_saml_failure(&state, &realm, "status");
+            return super::federation::login_error(
+                &realm_name,
+                "federation_denied",
+                bag.return_to.as_deref(),
+            );
+        }
+
         let saml_idp = saml_idp_config(&idp_cfg);
 
         let Some(realm_url) = realm_base_url_from_headers(&state, &headers, &realm_name) else {
@@ -227,7 +236,7 @@ async fn accept_saml_assertion(
         _ => crate::identity::federation::LinkMode::Confirm,
     };
     let external_sub = identity.external_sub.clone();
-    let fed_outcome = match service.resolve_identity(realm, identity, link_mode, now) {
+    let fed_outcome = match service.resolve_identity(realm, identity, link_mode, &return_to, now) {
         Ok(o) => o,
         Err(e) => {
             tracing::warn!(error = %e, "SAML identity resolution failed");
@@ -244,7 +253,8 @@ async fn accept_saml_assertion(
                     )),
                 },
             );
-            return (StatusCode::INTERNAL_SERVER_ERROR, "SAML login failed").into_response();
+            let code = super::federation::link_error_code(&e);
+            return super::federation::login_error(realm_name, code, Some(&return_to));
         }
     };
 
@@ -354,12 +364,7 @@ fn audit_saml_acs_result(
     }
 }
 
-fn reject_saml_response(state: &WebState, realm: &RealmId, error: &IdentityError) -> Response {
-    let reason = match &error {
-        crate::identity::IdentityError::Saml(ref e) => e.category(),
-        _ => "parse",
-    };
-    tracing::warn!(%reason, error = %error, "SAML response rejected");
+fn audit_saml_failure(state: &WebState, realm: &RealmId, reason: &str) {
     crate::protocol::audit_log::record(
         state.audit.as_ref(),
         &CreateAuditEvent {
@@ -373,6 +378,15 @@ fn reject_saml_response(state: &WebState, realm: &RealmId, error: &IdentityError
             )),
         },
     );
+}
+
+fn reject_saml_response(state: &WebState, realm: &RealmId, error: &IdentityError) -> Response {
+    let reason = match &error {
+        crate::identity::IdentityError::Saml(ref e) => e.category(),
+        _ => "parse",
+    };
+    tracing::warn!(%reason, error = %error, "SAML response rejected");
+    audit_saml_failure(state, realm, reason);
     if matches!(error, IdentityError::Saml(_)) {
         saml_endpoint_error(error)
     } else {
@@ -481,7 +495,7 @@ async fn portal_connector(
     }
 }
 
-async fn begin_sign_in(
+pub(super) async fn begin_sign_in(
     state: &WebState,
     headers: &axum::http::HeaderMap,
     realm: &RealmId,

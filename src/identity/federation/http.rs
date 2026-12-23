@@ -143,7 +143,7 @@ impl FederationHttpTransport for StubFederationTransport {
     fn send(&self, request: &FedHttpRequest) -> Result<FedHttpResponse, IdentityError> {
         self.recorded.lock().expect("lock").push(request.clone());
         let stubs = self.stubs.lock().expect("lock");
-        for s in stubs.iter() {
+        for s in stubs.iter().rev() {
             if s.method == request.method && s.url == request.url {
                 return Ok(FedHttpResponse {
                     status: s.status,

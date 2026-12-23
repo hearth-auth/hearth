@@ -1,6 +1,6 @@
 # Social Login & Federation — Examples 13–18
 
-`hearth.yaml` snippets for configuring federated identity providers (Google, GitHub, Microsoft,
+`hearth.yaml` snippets for configuring federated identity providers (Google, GitHub,
 Apple, and generic OIDC connectors).
 Return to the [example index](./index.md) for a full list of all examples.
 
@@ -79,33 +79,11 @@ realms:
 
 ---
 
-## Example 15 — Microsoft Azure AD (tenant-specific)
+## Example 15 — Microsoft Entra ID
 
-**Audience:** operators authenticating Microsoft 365 / Entra ID users from a specific tenant.
-
-```yaml
-oidc:
-  issuer: "https://auth.example.com"
-
-realms:
-  default:
-    federation:
-      link_existing_accounts: confirm
-      providers:
-        azure:
-          type: microsoft
-          display_name: "Microsoft (Contoso)"
-          # Pin to your tenant to prevent cross-tenant token acceptance.
-          # Replace {tenant-id} with your Azure AD tenant GUID or domain.
-          issuer: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/v2.0"
-          client_id:     "${AZURE_CLIENT_ID}"
-          client_secret: "${AZURE_CLIENT_SECRET}"
-```
-
-- Without `issuer`, the `microsoft` preset accepts tokens from *any* Azure AD tenant — a
-  security risk for single-tenant applications. Always set `issuer` in production.
-- Azure maps the user's UPN to the `email` claim differently than standard OIDC. If email is
-  not populated, add `claim_mappings: { email: "upn" }` to the provider block.
+`type: microsoft` is refused until sign-in with Microsoft is tested. See
+[Microsoft Entra ID](../federation.md#microsoft-entra-id-azure-ad) for a `type: oidc` provider with
+your own tenant's endpoints.
 
 ---
 
@@ -177,7 +155,7 @@ add a `claim_mappings` block:
 ```
 
 - `type: oidc` requires all four endpoint fields (`issuer`, `authorization_endpoint`,
-  `token_endpoint`, `jwks_uri`). For presets (`google`, `microsoft`, etc.) these are inferred.
+  `token_endpoint`, `jwks_uri`). For presets (`google`, `github`, etc.) these are inferred.
 - The optional `userinfo_endpoint` may be added for IdPs that return richer profile data there.
 
 ---
@@ -209,11 +187,11 @@ realms:
 | Value | Behavior |
 |-------|----------|
 | `disabled` | Never link — always JIT-provision a new account |
-| `confirm` | Require local credential re-auth before linking (default; Keycloak-equivalent) |
+| `confirm` | Require a sign-in to the local account before linking (default; Keycloak-equivalent) |
 | `auto` | Link immediately on verified email match — no re-auth step |
 
-- Use `auto` only when you trust the upstream provider to verify email addresses (Google and
-  Microsoft do; GitHub does not verify by default).
+- Use `auto` only when you trust the upstream provider to verify email addresses (Google
+  does; GitHub does not verify by default).
 - `auto` removes the phishing-protection gate. A compromised upstream account can silently
   access the linked local account.
 

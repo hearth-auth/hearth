@@ -28,7 +28,7 @@ Understanding the terminology difference is the first step. Hearth borrows the "
 | **Role mapping** | **Role assignment** | The RBAC engine stores the same subject → role relationship. |
 | **User** | **User** | Email, name, and status fields map directly. |
 | **Group** | **Organization** (B2B) or **Group** (RBAC) | Keycloak groups used for access control become RBAC groups; groups used for B2B tenancy become Organizations. |
-| **Identity provider (IdP federation)** | **Federation provider** (`realms.<name>.federation.providers`) | Google, GitHub, Microsoft (Entra ID), Apple, any OIDC provider, and SAML 2.0 IdPs (Hearth as SP). Providers are declared in `hearth.yaml`, not imported — see [How to Configure Federation](federation.md). LDAP user federation is not available. |
+| **Identity provider (IdP federation)** | **Federation provider** (`realms.<name>.federation.providers`) | Google, GitHub, Apple, any OIDC provider, and SAML 2.0 IdPs (Hearth as SP). Providers are declared in `hearth.yaml`, not imported — see [How to Configure Federation](federation.md). LDAP user federation is not available. |
 | **Authentication flow** | **Auth policy** (per-realm) | Hearth supports password, passkey, TOTP, and magic-link; custom SPI flows do not migrate. |
 | **Client scope** | **Scope bundle** | Scope bundles are configured in `hearth.yaml`; they are not imported from Keycloak. |
 | **Session** | **Session** | Existing sessions are not migrated — users must log in again after migration. |

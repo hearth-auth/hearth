@@ -16,8 +16,6 @@ use crate::identity::{IdentityEngine, IdentityError};
 
 const FED_STATE_TTL_MICROS: i64 = 10 * 60 * 1_000_000;
 
-const FED_CONFIRM_TTL_MICROS: i64 = 10 * 60 * 1_000_000;
-
 #[derive(Clone)]
 pub struct FederationService {
     engine: Arc<dyn IdentityEngine>,
@@ -120,17 +118,23 @@ impl FederationService {
             reason: "connector task panicked".to_string(),
         })??;
 
-        let outcome = self.resolve_identity(realm_id, identity, link_mode, now)?;
+        let outcome = self.resolve_identity(realm_id, identity, link_mode, &bag.return_to, now)?;
         Ok((bag, outcome))
     }
 
     pub fn resolve_identity(
         &self,
         realm_id: &RealmId,
-        identity: ExternalIdentity,
+        mut identity: ExternalIdentity,
         link_mode: LinkMode,
+        return_to: &str,
         now: Timestamp,
     ) -> Result<FederationOutcome, IdentityError> {
+        if crate::identity::validation::validate_email(&identity.email).is_err() {
+            identity.email.clear();
+            identity.email_verified = false;
+        }
+
         if let Some(user_id) = self.engine.find_user_by_external_identity(
             realm_id,
             &identity.idp_id,
@@ -141,9 +145,10 @@ impl FederationService {
 
         if identity.is_linkable_by_email() {
             if let Some(existing) = self.engine.get_user_by_email(realm_id, &identity.email)? {
+                let administers = || self.engine.is_administrator(realm_id, existing.id());
                 match link_mode {
                     LinkMode::Disabled => {}
-                    LinkMode::Auto => {
+                    LinkMode::Auto if !administers()? => {
                         self.engine.link_external_identity(
                             realm_id,
                             existing.id(),
@@ -152,16 +157,14 @@ impl FederationService {
                         )?;
                         return Ok(FederationOutcome::AutoLinked(existing.id().clone()));
                     }
-                    LinkMode::Confirm => {
-                        let ticket = ConfirmLinkTicket {
-                            ticket: crate::core::random_secret_hex(),
-                            realm_id: realm_id.clone(),
-                            user_id: existing.id().clone(),
-                            identity: identity.clone(),
-                            expires_at: Timestamp::from_micros(
-                                now.as_micros() + FED_CONFIRM_TTL_MICROS,
-                            ),
-                        };
+                    LinkMode::Auto | LinkMode::Confirm => {
+                        let ticket = ConfirmLinkTicket::issue(
+                            realm_id.clone(),
+                            existing.id().clone(),
+                            identity.clone(),
+                            return_to.to_string(),
+                            now,
+                        );
                         self.engine.put_confirm_link_ticket(&ticket)?;
                         return Ok(FederationOutcome::ConfirmLinkRequired(ticket));
                     }

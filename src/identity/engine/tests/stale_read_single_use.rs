@@ -326,6 +326,7 @@ fn a_confirm_link_ticket_is_taken_once_despite_a_stale_read() {
                 last_name: String::new(),
                 picture_url: None,
             },
+            return_to: "/ui/account".to_string(),
             expires_at: f.engine.clock.now().add_micros(600_000_000),
         })
         .expect("put ticket");
