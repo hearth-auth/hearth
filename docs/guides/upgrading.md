@@ -15,6 +15,13 @@ Hearth is a single-binary server with an embedded storage engine. Upgrading mean
 Work through this list for every upgrade, including patch releases.
 
 - [ ] **Read the CHANGELOG.** Check `CHANGELOG.md` for your target version. Look for `### Changed`, `### Removed`, and `### Security` entries that affect your configuration or integration. Breaking changes are prefixed `**Breaking:**`.
+- [ ] **Check your file with the new version, before you stop the old server.** Put the new binary beside the old one and run it on your file, with the server's environment variables. It writes nothing. Fix what it names and run it again until it passes:
+
+  ```bash
+  ./hearth-<version>-linux-x86_64 config validate /etc/hearth/hearth.yaml
+  ```
+
+  A file with your fixes may not load in the old version, so keep the old file until the new version runs.
 - [ ] **Copy the data directory.** This copy is your way back ([rollback](#rollback-procedure)). Stop the
   server first (step 1 of the [upgrade procedure](#upgrade-procedure)), then copy the whole directory,
   with owners and permissions:
@@ -699,6 +706,72 @@ cannot sign in until the move is complete.
 
 [Moving users between realms](config-migration.md#cross-realm-user-migration) has the details. A
 cluster does not run a move by itself: follow [A move in a cluster](config-migration.md#a-move-in-a-cluster).
+
+### Roles, permissions and connectors in `hearth.yaml`
+
+What the file no longer names is now switched off on each start and reload, also when a whole
+`roles`, `permissions` or `federation` block is gone. Before the upgrade:
+
+1. If a role, permission or connector came from the file and still counts for your users, put it back
+   into the file. Compare the console's roles, permissions and identity providers pages with it.
+2. Run `hearth config validate`. It now refuses a role with an unknown parent, a role that is
+   declared twice, a role with a `hearth.*` permission and an unknown `scope_kind`. Such a role was
+   left out before, with a line in the log. It also refuses a role with the name of a built-in role,
+   such as `realm.admin`: such an entry replaced the permissions of that role, so administrators
+   could lose their access. Declare a role of your own, with the built-in one as its parent. A
+   built-in role that an earlier file changed gets its permissions back at the first start.
+
+### `hearth.yaml` in a cluster
+
+Only the leader now applies the file, and a node whose file differs from the applied one is not
+ready. Before the upgrade, make `realms`, `auth` and `email.branding` the same in the file of every
+node. See [Changing `hearth.yaml` in a cluster](./clustering.md#changing-hearthyaml-in-a-cluster).
+
+### The issuer and the pepper in a cluster
+
+A cluster node whose issuer or password pepper does not fit the other nodes is not ready. Make them
+the same on every node before the upgrade. While you change the issuer later, a rollout that waits for
+each node to be ready (a Kubernetes StatefulSet does) stops at the first node: restart the others by
+hand. A pepper can change with every node ready. See
+[Settings that every node must share](./clustering.md#settings-that-every-node-must-share).
+
+### One-time actions are commands
+
+`archive_drop`, `rotate_signing_key` and `token.signing_key_rotation_grace_period` left
+`hearth.yaml`, and a file with one of them is refused. Remove them. To delete a realm for good,
+remove it from the file, reload, and run `hearth realm delete <name>`. To rotate a signing key, run
+`hearth realm rotate-signing-key <name> --grace-period 7d`. A rotation that the file asked for
+before the upgrade is not repeated. See
+[Config-Driven Data Migration](./config-migration.md#signing-key-rotation).
+
+### What the file check refuses
+
+`hearth config validate` now uses the same check as the start, and both refuse more. Run it with the
+new version before you upgrade. New refusals:
+
+- a name that is written twice at one place, for example two realms with the same name;
+- `applications` and `oauth_clients` in one realm: move everything under `applications`;
+- an identity provider without `client_id`, `client_secret`, an endpoint or `jwks_uri` that its type
+  needs;
+- `type: microsoft`, which accepted every Microsoft tenant. Use `type: oidc` with your tenant, as in
+  the [federation guide](./federation.md). The issuer changes with it, so the links of your users
+  end, and each user links the provider again;
+- a provider whose `client_id` is empty, whose endpoint is not an `http` or `https` URL, or whose
+  Microsoft endpoint names `common`, `organizations` or `consumers` instead of your tenant;
+- a role name with a character other than letters, digits, `.`, `_` and `-`, a group without a name,
+  and two groups with the same slug. Without a `slug` it comes from the name: `Ops Team` and
+  `ops team` are the same;
+- a seed user whose address, name, password or role is not accepted. The start left out such a user
+  before, with a line in the log;
+- a claim mapping that fills `roles` or `groups` from a constant, an attribute or another list. Put
+  such a value into a claim with another name;
+- the keys `oidc.enforce_nonces` and `oidc.require_pkce_for_confidential_clients`, which had no
+  effect: remove them;
+- a `server.bind_address` that is a name and not an IP address, a `server.default_realm` that the
+  file does not declare (without a `realms` block only `default` is accepted), and a `security.dpop_nonce_secret` or `security.key_encryption_key` that is
+  not 64 hex characters;
+- a `max_age_days` above `36500`, and a session timeout, a duration or an Argon2 cost above its
+  limit. If passwords must never expire, leave `max_age_days` out.
 
 ## Cluster upgrades
 

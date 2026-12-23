@@ -573,14 +573,8 @@ async fn apply_diff_config_only_returns_ok() {
     let diffs = compute_diff(&loaded, &config_v2);
     assert!(!diffs.is_empty(), "expected some diffs");
 
-    apply_diff(
-        &diffs,
-        &config_v2,
-        harness.identity(),
-        harness.rbac(),
-        harness.audit(),
-    )
-    .expect("apply_diff must not fail for config-only variants");
+    apply_diff(&diffs, &config_v2, harness.identity(), harness.rbac())
+        .expect("apply_diff must not fail for config-only variants");
 }
 
 #[tokio::test]
@@ -616,7 +610,6 @@ async fn apply_diff_role_added_creates_role_in_storage() {
         &config_with_role,
         harness.identity(),
         harness.rbac(),
-        harness.audit(),
     )
     .expect("apply_diff");
 
@@ -659,7 +652,6 @@ async fn apply_diff_group_added_creates_group_in_storage() {
         &config_with_group,
         harness.identity(),
         harness.rbac(),
-        harness.audit(),
     )
     .expect("apply_diff");
 

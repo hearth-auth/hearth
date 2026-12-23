@@ -89,6 +89,19 @@ impl EmbeddedRbacEngine {
         Ok(())
     }
 
+    pub(crate) fn check_declared_role_name(name: &str) -> Result<(), RbacError> {
+        Self::validate_role_name(name)?;
+        if crate::rbac::is_seed_role(name) {
+            return Err(RbacError::InvalidRoleName {
+                reason: format!(
+                    "'{name}' is a built-in role, which hearth.yaml cannot change; declare a role \
+                     of your own, with '{name}' as its parent if it needs the same permissions"
+                ),
+            });
+        }
+        Ok(())
+    }
+
     pub(super) fn validate_group_slug(slug: &str) -> Result<(), RbacError> {
         if slug.is_empty() {
             return Err(RbacError::InvalidGroupSlug {

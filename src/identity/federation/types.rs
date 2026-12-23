@@ -111,6 +111,8 @@ pub struct IdpConfig {
     pub allow_new_users: bool,
     #[serde(default)]
     pub apple: Option<AppleConfig>,
+    #[serde(default)]
+    pub disabled: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -333,6 +335,7 @@ mod tests {
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            disabled: false,
             allow_new_users: false,
             apple: None,
             created_at: Timestamp::from_micros(1),

@@ -148,6 +148,7 @@ fn build_rig_with_mail(stub: Arc<StubFederationTransport>, mail: Arc<EmailServic
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            disabled: false,
             allow_new_users: true,
             apple: None,
             created_at: hearth::core::Timestamp::from_micros(0),
@@ -446,8 +447,8 @@ fn login_page_omits_federation_section_when_no_connectors() {
     let stub = Arc::new(StubFederationTransport::new());
     let rig = build_rig(stub);
     rig.identity
-        .delete_idp(&rig.realm_id, &rig.idp_id)
-        .expect("delete idp");
+        .disable_idp(&rig.realm_id, &rig.idp_id)
+        .expect("disable idp");
     let resp = send(
         &rig.app,
         Request::builder()
@@ -1052,6 +1053,7 @@ fn register_apple_idp(rig: &Rig) {
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            disabled: false,
             allow_new_users: true,
             apple: Some(AppleConfig {
                 team_id: "A1B2C3D4E5".to_string(),
@@ -1880,7 +1882,7 @@ fn a_link_offered_before_the_provider_changed_or_went_is_not_made() {
             rig.identity.register_idp(&config).expect("update");
         }
         if change == "removed" {
-            let removed = rig.identity.delete_idp(&rig.realm_id, &rig.idp_id);
+            let removed = rig.identity.disable_idp(&rig.realm_id, &rig.idp_id);
             removed.expect("remove");
         }
         let resp = send(&rig.app, request);

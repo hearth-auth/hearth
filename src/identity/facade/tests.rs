@@ -13,6 +13,7 @@ use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const NOT_ON_FACADE: &[&str] = &[
     "create_agent",
+    "create_declared_user",
     "create_session",
     "export_all_consents",
     "export_all_credentials",

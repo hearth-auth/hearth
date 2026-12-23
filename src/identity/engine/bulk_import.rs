@@ -462,6 +462,7 @@ impl EmbeddedIdentityEngine {
                 operation: "import_client",
             });
         }
+        self.require_realm_to_configure(realm_id)?;
         if let Some(id) = &request.id {
             if self
                 .storage

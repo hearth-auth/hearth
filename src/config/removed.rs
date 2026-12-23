@@ -23,6 +23,28 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
         ),
     },
     RemovedKey {
+        path: "realms.*.archive_drop",
+        feature: "deleting a realm through the file",
+        removed_in: V5,
+        replacement: Some(
+            "remove the realm from the file, reload, then run `hearth realm delete <name>`",
+        ),
+    },
+    RemovedKey {
+        path: "realms.*.rotate_signing_key",
+        feature: "rotating a signing key through the file",
+        removed_in: V5,
+        replacement: Some("run `hearth realm rotate-signing-key <name> --grace-period 7d`"),
+    },
+    RemovedKey {
+        path: "token.signing_key_rotation_grace_period",
+        feature: "the grace period of a rotation through the file",
+        removed_in: V5,
+        replacement: Some(
+            "give it to the command: `hearth realm rotate-signing-key <name> --grace-period 7d`",
+        ),
+    },
+    RemovedKey {
         path: "realms.*.migrate.users",
         feature: "a realm move without users (the key had no effect)",
         removed_in: V5,
@@ -157,6 +179,21 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
              (security.captcha)",
         ),
     },
+    RemovedKey {
+        path: "oidc.enforce_nonces",
+        feature: "the nonce switch, which had no effect",
+        removed_in: V5,
+        replacement: Some("remove the key"),
+    },
+    RemovedKey {
+        path: "oidc.require_pkce_for_confidential_clients",
+        feature: "the global PKCE switch",
+        removed_in: V5,
+        replacement: Some(
+            "remove the key: PKCE is always required. For one confidential application, set \
+             require_pkce: false on it",
+        ),
+    },
 ];
 
 pub(crate) fn removed_key_issue(yaml: &str, table: &[RemovedKey]) -> Option<ConfigError> {
@@ -164,20 +201,33 @@ pub(crate) fn removed_key_issue(yaml: &str, table: &[RemovedKey]) -> Option<Conf
         return None;
     }
     let root: serde_norway::Value = serde_norway::from_str(yaml).ok()?;
-    table.iter().find_map(|removed| {
+    let mut found = Vec::new();
+    for removed in table {
         let segments: Vec<&str> = removed.path.split('.').collect();
-        find_path(&root, &segments, String::new()).map(|key| ConfigError::RemovedKey {
+        let mut keys = Vec::new();
+        find_paths(&root, &segments, String::new(), &mut keys);
+        found.extend(keys.into_iter().map(|key| ConfigError::RemovedKey {
             key,
             feature: removed.feature,
             removed_in: removed.removed_in,
             replacement: removed.replacement,
-        })
-    })
+        }));
+    }
+    if found.len() > 1 {
+        return Some(ConfigError::RemovedKeys(found));
+    }
+    found.pop()
 }
 
-fn find_path(value: &serde_norway::Value, segments: &[&str], prefix: String) -> Option<String> {
+fn find_paths(
+    value: &serde_norway::Value,
+    segments: &[&str],
+    prefix: String,
+    found: &mut Vec<String>,
+) {
     let Some((head, rest)) = segments.split_first() else {
-        return Some(prefix);
+        found.push(prefix);
+        return;
     };
     let join = |name: &str| {
         if prefix.is_empty() {
@@ -187,17 +237,19 @@ fn find_path(value: &serde_norway::Value, segments: &[&str], prefix: String) -> 
         }
     };
     match value {
-        serde_norway::Value::Mapping(map) => map.iter().find_map(|(k, v)| {
-            let name = k.as_str()?;
-            (*head == "*" || *head == name)
-                .then(|| find_path(v, rest, join(name)))
-                .flatten()
-        }),
-        serde_norway::Value::Sequence(items) if *head == "*" => items
-            .iter()
-            .enumerate()
-            .find_map(|(i, v)| find_path(v, rest, join(&i.to_string()))),
-        _ => None,
+        serde_norway::Value::Mapping(map) => {
+            for (k, v) in map {
+                if let Some(name) = k.as_str().filter(|name| *head == "*" || head == name) {
+                    find_paths(v, rest, join(name), found);
+                }
+            }
+        }
+        serde_norway::Value::Sequence(items) if *head == "*" => {
+            for (i, v) in items.iter().enumerate() {
+                find_paths(v, rest, join(&i.to_string()), found);
+            }
+        }
+        _ => {}
     }
 }
 

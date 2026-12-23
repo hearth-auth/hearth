@@ -145,16 +145,21 @@ impl LifecycleEngine for EmbeddedRbacEngine {
             let Ok(mut record) = Self::de::<PermissionRecord>(&entry.value) else {
                 continue;
             };
-            if record.status != PermissionStatus::Active {
-                continue;
-            }
             let perm_name = record.name.as_str();
             if perm_name.starts_with("hearth.") {
                 continue;
             }
-            if !yaml_names.contains(perm_name) {
-                record.status = PermissionStatus::Archived;
+            let seeded = seed::SEED_PERMISSIONS
+                .iter()
+                .any(|(name, _)| *name == perm_name);
+            let wanted = if seeded || yaml_names.contains(perm_name) {
+                PermissionStatus::Active
+            } else {
+                PermissionStatus::Archived
+            };
+            if record.status != wanted {
                 let key = keys::encode_permission(realm_id, perm_name);
+                record.status = wanted;
                 self.store.put(realm_id, &key, &Self::ser(&record)?)?;
             }
         }
@@ -202,7 +207,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
 
     fn reconcile_roles(&self, realm_id: &RealmId, specs: &[RoleSpec]) -> Result<(), RbacError> {
         for spec in specs {
-            Self::validate_role_name(&spec.name)?;
+            Self::check_declared_role_name(&spec.name)?;
 
             let permissions: Vec<Permission> = spec
                 .permissions
@@ -403,7 +408,7 @@ impl EmbeddedRbacEngine {
         permissions: &[Permission],
         parent_roles: &[RoleId],
     ) -> Result<bool, RbacError> {
-        if stored.yaml_managed || seed::is_seed_role(&stored.name) {
+        if stored.yaml_managed {
             return Ok(true);
         }
         Ok(stored.scope_kind == spec.scope_kind

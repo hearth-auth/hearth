@@ -201,6 +201,8 @@ pub enum IdentityError {
         realm_name: String,
         errors: Vec<crate::rbac::RegistryError>,
     },
+    #[error("{}", .parts.join("; "))]
+    ConfigNotApplied { parts: Vec<String> },
     #[error("storage error: {0}")]
     Storage(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("serialization error: {reason}")]

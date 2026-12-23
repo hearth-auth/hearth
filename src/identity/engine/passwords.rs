@@ -21,6 +21,10 @@ pub(super) struct PasswordRows {
     watermark: Precondition,
 }
 
+fn is_older_than_days(created_at: i64, now: i64, days: u32) -> bool {
+    now.saturating_sub(created_at) > i64::from(days).saturating_mul(86_400_000_000)
+}
+
 impl EmbeddedIdentityEngine {
     pub(super) fn refuse_breached_password(
         &self,
@@ -172,6 +176,26 @@ impl EmbeddedIdentityEngine {
         let _ = credentials::verify_hash(password, &dummy);
     }
 
+    pub(super) fn check_password_policy(
+        &self,
+        realm_id: &RealmId,
+        password: &CleartextPassword,
+        (display_name, email): (&str, &str),
+    ) -> Result<Option<crate::identity::PasswordPolicy>, IdentityError> {
+        validation::validate_password_length(password.as_bytes())?;
+        validation::validate_password_floor(password.as_bytes())?;
+        let policy = self.password_policy_for_realm(realm_id)?;
+        if let Some(policy) = policy.as_ref() {
+            validation::validate_password_against_policy(
+                password.as_bytes(),
+                policy,
+                Some(display_name),
+                Some(email),
+            )?;
+        }
+        Ok(policy)
+    }
+
     pub(super) fn check_password_rules(
         &self,
         realm_id: &RealmId,
@@ -202,17 +226,7 @@ impl EmbeddedIdentityEngine {
         account: &str,
     ) -> Result<usize, IdentityError> {
         self.require_active_realm(realm_id)?;
-        validation::validate_password_length(password.as_bytes())?;
-        validation::validate_password_floor(password.as_bytes())?;
-        let policy = self.password_policy_for_realm(realm_id)?;
-        if let Some(policy) = policy.as_ref() {
-            validation::validate_password_against_policy(
-                password.as_bytes(),
-                policy,
-                Some(display_name),
-                Some(email),
-            )?;
-        }
+        let policy = self.check_password_policy(realm_id, password, (display_name, email))?;
         self.refuse_breached_password(realm_id, password, subject, account)?;
         Ok(policy.as_ref().and_then(|p| p.history_depth).unwrap_or(0))
     }
@@ -551,8 +565,11 @@ impl CredentialEngine for EmbeddedIdentityEngine {
             return Ok(false);
         };
         let set_at = Self::deserialize_credential(&credential)?.created_at;
-        let age = self.clock.now().as_micros().saturating_sub(set_at);
-        Ok(age > i64::from(days).saturating_mul(86_400_000_000))
+        Ok(is_older_than_days(
+            set_at,
+            self.clock.now().as_micros(),
+            days,
+        ))
     }
 
     fn change_password(
@@ -655,5 +672,18 @@ impl CredentialEngine for EmbeddedIdentityEngine {
     fn ip_login_retry_after_secs(&self, realm_id: &RealmId, ip: &str) -> u64 {
         let micros = self.ip_login_retry_after_micros(realm_id, ip);
         u64::try_from(micros).unwrap_or(0).div_ceil(1_000_000)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_older_than_days;
+
+    #[test]
+    fn a_stored_password_age_of_any_size_does_not_overflow() {
+        let day = 86_400_000_000;
+        assert!(!is_older_than_days(0, 30 * day, 30));
+        assert!(is_older_than_days(0, 30 * day + 1, 30));
+        assert!(!is_older_than_days(i64::MIN, i64::MAX, u32::MAX));
     }
 }

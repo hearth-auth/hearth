@@ -685,6 +685,7 @@ fn provider(realm: &RealmId, idp: &IdpId) -> IdpConfig {
         updated_at: SystemClock.now(),
         portal_sign_in: false,
         sign_authn_requests: false,
+        disabled: false,
     }
 }
 

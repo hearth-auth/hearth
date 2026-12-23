@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::cluster_cli;
+use crate::realm_cli::RealmAction;
 
 #[derive(Parser)]
 #[command(name = "hearth", version, about)]
@@ -397,16 +398,10 @@ pub(crate) enum MigrateSource {
 }
 
 #[derive(Subcommand)]
-pub(crate) enum RealmAction {
-    #[command(about = "Create a new realm (generates a UUID)")]
-    Create,
-}
-
-#[derive(Subcommand)]
 pub(crate) enum ConfigAction {
     #[command(
         about = "Ask the running server to reload its configuration",
-        long_about = "Ask the running server on this machine to reload its configuration.\n\nChecks the file like `hearth config validate`, then sends SIGHUP to the process in `hearth.pid`, which Hearth keeps in its data directory. A file that does not pass the check sends no signal and exits 1. The signal has no answer: the server's log says whether the new configuration was applied."
+        long_about = "Ask the running server on this machine to reload its configuration.\n\nChecks the file like `hearth config validate`, then sends SIGHUP to the process in `hearth.pid`, which Hearth keeps in its data directory. A file that does not pass the check sends no signal and exits 1. Then waits up to a minute for the server's answer and prints it. Exits 1 if the server did not load the file, or could not apply a part of it."
     )]
     Reload {
         #[arg(

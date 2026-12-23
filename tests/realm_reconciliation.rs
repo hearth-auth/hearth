@@ -964,7 +964,7 @@ async fn nothing_in_the_file_uses_a_role_of_the_same_name_that_was_made_by_hand(
         };
         harness.rbac().create_role(&realm, &request).unwrap()
     };
-    let (viewer, _) = (by_hand("viewer"), by_hand("auditor"));
+    let viewer = by_hand("viewer");
     let named = |name: &str| harness.rbac().get_role_by_name(&realm, name).unwrap();
     let editor = named("editor");
     let file = || {
@@ -972,7 +972,7 @@ async fn nothing_in_the_file_uses_a_role_of_the_same_name_that_was_made_by_hand(
             role("chief", &["editor"]),
             role("editor", &["viewer"]),
             role("viewer", &[]),
-            role("inspector", &["auditor"]),
+            role("inspector", &["realm.member"]),
         ]
     };
 
@@ -993,7 +993,7 @@ async fn nothing_in_the_file_uses_a_role_of_the_same_name_that_was_made_by_hand(
     assert_eq!(named("chief"), None, "and so does a grandchild");
     assert!(
         named("inspector").is_some(),
-        "a parent that only exists by hand is one that the file means"
+        "a built-in parent needs no entry in the file"
     );
     let clerk = || {
         harness

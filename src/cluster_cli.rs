@@ -129,7 +129,7 @@ pub(crate) struct Endpoint {
     pub(crate) ca_cert: Option<PathBuf>,
 }
 
-fn parse_wait(s: &str) -> Result<Duration, String> {
+pub(crate) fn parse_wait(s: &str) -> Result<Duration, String> {
     let micros = hearth::config::parse_duration_to_micros(s)?;
     u64::try_from(micros)
         .map(Duration::from_micros)

@@ -22,6 +22,7 @@ pub struct HookedStorage {
     inner: Arc<dyn StorageEngine>,
     hook: Mutex<Option<Hook>>,
     lose_answer: Mutex<Option<Vec<u8>>>,
+    outage: Mutex<std::ops::Range<usize>>,
 }
 
 impl HookedStorage {
@@ -31,6 +32,7 @@ impl HookedStorage {
             inner,
             hook: Mutex::new(None),
             lose_answer: Mutex::new(None),
+            outage: Mutex::new(0..0),
         }
     }
 
@@ -48,6 +50,29 @@ impl HookedStorage {
 
     pub fn lose_answer_of_next_conditional_write(&self, prefix: &str) {
         *self.lose_answer.lock().expect("lose_answer") = Some(prefix.as_bytes().to_vec());
+    }
+
+    pub fn refuse_writes(&self, numbers: std::ops::Range<usize>) {
+        *self.outage.lock().expect("outage") = numbers;
+    }
+
+    #[must_use]
+    pub fn end_outage(&self) -> bool {
+        let left = std::mem::take(&mut *self.outage.lock().expect("outage"));
+        left.start == 0
+    }
+
+    fn write_or_refuse(&self) -> Result<(), StorageError> {
+        let mut outage = self.outage.lock().expect("outage");
+        let refused = outage.start == 0 && outage.end > 0;
+        outage.start = outage.start.saturating_sub(1);
+        outage.end = outage.end.saturating_sub(1);
+        if refused {
+            return Err(StorageError::Io(std::io::Error::other(
+                "test: this write is refused",
+            )));
+        }
+        Ok(())
     }
 
     fn arm(&self, moment: Moment, prefix: &str, act: impl FnOnce() + Send + 'static) {
@@ -85,6 +110,7 @@ impl StorageEngine for HookedStorage {
     }
 
     fn put(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
+        self.write_or_refuse()?;
         self.run_hook(Moment::BeforeWrite, key);
         let done = self.inner.put(realm_id, key, value);
         if done.is_ok() {
@@ -94,6 +120,7 @@ impl StorageEngine for HookedStorage {
     }
 
     fn delete(&self, realm_id: &RealmId, key: &[u8]) -> Result<(), StorageError> {
+        self.write_or_refuse()?;
         self.run_hook(Moment::BeforeWrite, key);
         let done = self.inner.delete(realm_id, key);
         if done.is_ok() {
@@ -116,6 +143,7 @@ impl StorageEngine for HookedStorage {
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<(), StorageError> {
+        self.write_or_refuse()?;
         for (key, _) in entries {
             self.run_hook(Moment::BeforeWrite, key);
         }
@@ -133,6 +161,7 @@ impl StorageEngine for HookedStorage {
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<StorageDurabilityHandle, StorageError> {
+        self.write_or_refuse()?;
         for (key, _) in entries {
             self.run_hook(Moment::BeforeWrite, key);
         }
@@ -155,6 +184,7 @@ impl StorageEngine for HookedStorage {
         puts: &[(Vec<u8>, Vec<u8>)],
         deletes: &[Vec<u8>],
     ) -> Result<(), StorageError> {
+        self.write_or_refuse()?;
         for key in puts.iter().map(|(key, _)| key).chain(deletes) {
             self.run_hook(Moment::BeforeWrite, key);
         }
@@ -174,6 +204,7 @@ impl StorageEngine for HookedStorage {
         puts: &[(Vec<u8>, Vec<u8>)],
         deletes: &[Vec<u8>],
     ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        self.write_or_refuse()?;
         for key in puts.iter().map(|(key, _)| key).chain(deletes) {
             self.run_hook(Moment::BeforeWrite, key);
         }

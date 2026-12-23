@@ -179,6 +179,7 @@ fn open_provider(h: &common::TestHarness, realm: &hearth::core::RealmId) -> IdpI
             apple: None,
             created_at: Timestamp::from_micros(0),
             updated_at: Timestamp::from_micros(0),
+            disabled: false,
         })
         .expect("provider");
     id

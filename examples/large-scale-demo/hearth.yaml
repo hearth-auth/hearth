@@ -61,6 +61,9 @@ email:
 realms:
   # ── Acme — 500,000 users ────────────────────────────────────────────────────
   acme:
+    auth:
+      password_policy:
+        breach_check: false   # the demo passwords are public; never do this in production
     applications:
       acme-portal:
         name: "Acme Portal"
@@ -101,6 +104,9 @@ realms:
 
   # ── Globex — 400,000 users ──────────────────────────────────────────────────
   globex:
+    auth:
+      password_policy:
+        breach_check: false   # the demo passwords are public; never do this in production
     applications:
       globex-app:
         name: "Globex App"

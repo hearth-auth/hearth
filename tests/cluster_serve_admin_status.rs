@@ -2,7 +2,7 @@ use hearth_test_support::poll;
 use hearth_test_support::server_output::ServerOutput;
 
 use std::fmt::Write as _;
-use std::hash::{BuildHasher, RandomState};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -19,7 +19,10 @@ use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
     IdentityConfig, OidcConfig, RealmStatus, SessionContext, TokenConfig,
 };
-use hearth::rbac::{prelude::*, AssignRoleRequest, EmbeddedRbacEngine, Scope, Subject};
+use hearth::rbac::{
+    prelude::*, AssignRoleRequest, CreateRoleRequest, EmbeddedRbacEngine, Permission, Scope,
+    Subject,
+};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const MASTER_KEY: &str = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4";
@@ -71,8 +74,10 @@ fn next_ports(count: u16) -> u16 {
         "fewer than 1,000 ports below the ephemeral range"
     );
     let next = NEXT.get_or_init(|| {
-        let start = RandomState::new().hash_one(std::process::id()) % u64::from(span);
-        AtomicU32::new(u32::try_from(start).expect("start is below span"))
+        let run = std::env::var("NEXTEST_RUN_ID").unwrap_or_default();
+        let slot = std::env::var("NEXTEST_TEST_GLOBAL_SLOT")
+            .map_or(0, |slot| slot.parse().expect("a slot number"));
+        AtomicU32::new(first_port_offset(&run, slot, span))
     });
     loop {
         let offset = next.fetch_add(u32::from(count), Ordering::Relaxed) % span;
@@ -80,6 +85,27 @@ fn next_ports(count: u16) -> u16 {
             return LOWEST_TEST_PORT + u16::try_from(offset).expect("offset is below span");
         }
     }
+}
+
+const PORTS_PER_TEST: u32 = 100;
+
+fn first_port_offset(run: &str, slot: u32, span: u32) -> u32 {
+    let mut hasher = DefaultHasher::new();
+    run.hash(&mut hasher);
+    let blocks = span / PORTS_PER_TEST;
+    let first = u32::try_from(hasher.finish() % u64::from(blocks)).expect("a block number");
+    (first + slot) % blocks * PORTS_PER_TEST
+}
+
+#[test]
+fn tests_that_run_together_take_their_ports_from_different_blocks() {
+    let span = 12_768;
+    let mut offsets: Vec<u32> = (0..64).map(|s| first_port_offset("run", s, span)).collect();
+    offsets.sort_unstable();
+    for pair in offsets.windows(2) {
+        assert!(pair[1] - pair[0] >= PORTS_PER_TEST, "{offsets:?}");
+    }
+    assert!(offsets[63] + PORTS_PER_TEST <= span, "{offsets:?}");
 }
 
 fn ephemeral_low() -> u16 {
@@ -140,7 +166,7 @@ fn write_certs(dir: &Path) -> String {
     ca.pem()
 }
 
-fn open_seed(data_dir: &Path) -> (Arc<EmbeddedRbacEngine>, EmbeddedIdentityEngine) {
+fn open_seed(data_dir: &Path) -> (EmbeddedIdentityEngine, Arc<EmbeddedRbacEngine>) {
     std::env::set_var("HEARTH_MASTER_KEY", MASTER_KEY);
     std::env::remove_var("HEARTH_KEK");
     let storage: Arc<dyn StorageEngine> = Arc::new(
@@ -169,6 +195,7 @@ fn open_seed(data_dir: &Path) -> (Arc<EmbeddedRbacEngine>, EmbeddedIdentityEngin
         clock,
         IdentityConfig {
             credential: CredentialConfig::fast_for_testing(),
+            key_encryption_key: Some(StorageKek::new(kek)),
             token: TokenConfig {
                 issuer: ISSUER.to_string(),
                 ..TokenConfig::default()
@@ -177,18 +204,76 @@ fn open_seed(data_dir: &Path) -> (Arc<EmbeddedRbacEngine>, EmbeddedIdentityEngin
                 issuer: ISSUER.to_string(),
                 ..OidcConfig::default()
             },
-            key_encryption_key: Some(StorageKek::new(kek)),
             ..IdentityConfig::default()
         },
         Arc::clone(&rbac) as Arc<dyn RbacEngine>,
         audit as Arc<dyn AuditEngine>,
     )
     .expect("identity engine");
-    (rbac, identity)
+    (identity, rbac)
+}
+
+struct RoleByHand {
+    realm: String,
+    role: String,
+    token: String,
+}
+
+fn seed_role_by_hand(data_dir: &Path) -> RoleByHand {
+    let (identity, rbac) = open_seed(data_dir);
+    let realm = identity
+        .create_realm(&CreateRealmRequest {
+            name: "acme".into(),
+            config: None,
+        })
+        .expect("realm");
+    rbac.seed_realm(realm.id()).expect("seed the realm roles");
+    let role = rbac
+        .create_role(
+            realm.id(),
+            &CreateRoleRequest {
+                name: "clerk".into(),
+                permissions: vec![Permission::new("till.close").expect("permission")],
+                ..Default::default()
+            },
+        )
+        .expect("role made by hand");
+    let admin = rbac.get_role_by_name(realm.id(), "realm.admin");
+    let user = identity
+        .create_user(
+            realm.id(),
+            &CreateUserRequest {
+                email: "admin@acme.example".into(),
+                display_name: "Admin".into(),
+                ..Default::default()
+            },
+        )
+        .expect("user");
+    rbac.assign_role(
+        realm.id(),
+        &AssignRoleRequest {
+            subject: Subject::User(user.id().clone()),
+            role_id: admin.expect("read").expect("realm.admin").id,
+            scope: Scope::Realm,
+            assigned_by: None,
+        },
+    )
+    .expect("grant realm.admin");
+    let session = identity
+        .create_session(realm.id(), user.id(), &SessionContext::default())
+        .expect("session");
+    let tokens = identity
+        .issue_tokens(realm.id(), user.id(), session.id())
+        .expect("tokens");
+    RoleByHand {
+        realm: realm.id().as_uuid().to_string(),
+        role: role.id.as_uuid().to_string(),
+        token: tokens.access_token().to_string(),
+    }
 }
 
 fn seed_operator(data_dir: &Path) {
-    let (rbac, identity) = open_seed(data_dir);
+    let (identity, rbac) = open_seed(data_dir);
     let sys = RealmId::new(uuid::Uuid::nil());
     rbac.seed_realm(&sys).expect("seed system realm roles");
     let role = rbac
@@ -215,7 +300,7 @@ fn seed_operator(data_dir: &Path) {
 }
 
 fn seed_realm_admin(data_dir: &Path) -> (String, String) {
-    let (rbac, identity) = open_seed(data_dir);
+    let (identity, rbac) = open_seed(data_dir);
     let realm = identity
         .create_realm(&CreateRealmRequest {
             name: "busy".to_string(),
@@ -1177,6 +1262,790 @@ async fn the_cli_replaces_a_dead_voter_end_to_end() {
     }
 }
 
+fn declare(config: &Path, realms: &str) {
+    let yaml = std::fs::read_to_string(config).expect("read config");
+    let unlimited = "security:\n  rate_limiting: { admin_per_minute: 0 }\n";
+    let yaml = if yaml.contains(unlimited) {
+        yaml
+    } else {
+        yaml.replace("security:\n", unlimited)
+    };
+    let shared = yaml.split("realms:\n").next().expect("a first part");
+    std::fs::write(config, format!("{shared}realms:\n{realms}")).expect("write config");
+}
+
+impl FourNodes {
+    async fn await_all(&self, nodes: &[NodeSpec], answer: (u16, &str)) {
+        for node in nodes {
+            await_readyz(&self.client, node.port, answer, 40, || self.logs()).await;
+        }
+    }
+
+    async fn realms(&self, node: &NodeSpec, token: &str) -> Vec<(String, String)> {
+        let url = node_url(node, "/admin/realms");
+        let (status, body) =
+            admin_json(&self.client, reqwest::Method::GET, &url, token, None).await;
+        assert_eq!(status, 200, "GET {url}: {body}");
+        let text = |realm: &serde_json::Value, key: &str| {
+            realm[key].as_str().unwrap_or_default().to_string()
+        };
+        let mut realms: Vec<(String, String)> = body["items"]
+            .as_array()
+            .expect("a page of realms")
+            .iter()
+            .map(|realm| (text(realm, "name"), text(realm, "status")))
+            .filter(|(name, _)| ["acme", "late", "newer"].contains(&name.as_str()))
+            .collect();
+        realms.sort();
+        realms
+    }
+
+    async fn await_realms(&self, node: &NodeSpec, token: &str, names: &[&str]) {
+        poll::eventually(Duration::from_secs(30), async || {
+            let realms = self.realms(node, token).await;
+            let seen: Vec<&str> = realms.iter().map(|(name, _)| name.as_str()).collect();
+            if seen == names && realms.iter().all(|r| r.1 == realms[0].1) {
+                Ok(())
+            } else {
+                Err(Diagnosis(move || format!("{realms:?}\n{}", self.logs())))
+            }
+        })
+        .await;
+    }
+
+    async fn leader(&self, nodes: &[NodeSpec], token: &str) -> usize {
+        poll::eventually(Duration::from_secs(20), async || {
+            for (i, node) in nodes.iter().enumerate() {
+                let url = node_url(node, "/admin/cluster/status");
+                let get = reqwest::Method::GET;
+                let (_, body) = admin_json(&self.client, get, &url, token, None).await;
+                if body["role"] == "leader" {
+                    return Ok(i);
+                }
+            }
+            Err(Diagnosis(|| self.logs()))
+        })
+        .await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nodes_that_start_or_reload_together_create_a_new_realm_once() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+
+    let (servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    for node in nodes {
+        f.await_realms(node, &token, &["acme"]).await;
+    }
+
+    for config in &configs {
+        declare(config, "  acme: {}\n  late: {}\n");
+    }
+    for server in &servers {
+        ask_for_a_reload(server);
+    }
+    f.await_realms(&nodes[0], &token, &["acme", "late"]).await;
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    f.await_realms(&nodes[2], &token, &["acme", "late"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_with_another_file_changes_nothing_and_is_not_ready() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    let before = f.realms(&nodes[0], &token).await;
+
+    let leader = f.leader(nodes, &token).await;
+    let follower = (leader + 1) % 3;
+    let mut others = nodes.to_vec();
+    others.remove(follower);
+    drop(servers.remove(follower));
+    declare(&configs[follower], "  newer: {}\n");
+    let (_restarted, _) = spawn_node(f.path(), &nodes[follower], &configs[follower]);
+
+    f.await_all(&nodes[follower..=follower], (503, "config_differs"))
+        .await;
+    let way_out = (503, "run `hearth config reload` on the leader");
+    f.await_all(&nodes[follower..=follower], way_out).await;
+    f.await_all(&others, (200, "\"ready\"")).await;
+    assert_eq!(f.realms(&nodes[leader], &token).await, before);
+    let log = f.log_of(nodes[follower].id);
+    assert!(
+        log.contains("differs from the file that the cluster applied: put the same hearth.yaml"),
+        "{log}"
+    );
+
+    declare(&configs[follower], "  acme: {}\n");
+    f.await_all(nodes, (200, "\"ready\"")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_leader_applies_a_new_file_and_never_an_old_one() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let leader = f.leader(nodes, &token).await;
+    let mut servers: Vec<Option<Server>> = servers.drain(..).map(Some).collect();
+    let followers: Vec<usize> = (0..3).filter(|i| *i != leader).collect();
+    for &i in &followers {
+        servers[i] = None;
+        declare(&configs[i], "  acme: {}\n  late: {}\n");
+        servers[i] = Some(spawn_node(f.path(), &nodes[i], &configs[i]).0);
+        f.await_all(&nodes[i..=i], (503, "config_differs")).await;
+    }
+    servers[leader] = None;
+    let serving: Vec<NodeSpec> = followers.iter().map(|&i| nodes[i].clone()).collect();
+    f.await_all(&serving, (200, "\"ready\"")).await;
+    f.await_realms(&serving[0], &token, &["acme", "late"]).await;
+
+    servers[leader] = Some(spawn_node(f.path(), &nodes[leader], &configs[leader]).0);
+    f.await_all(&nodes[leader..=leader], (503, "config_differs"))
+        .await;
+    let ahead = f.leader(&serving, &token).await;
+    servers[followers[ahead]] = None;
+    f.await_all(&serving[1 - ahead..=1 - ahead], (200, "\"ready\""))
+        .await;
+    f.await_realms(&serving[1 - ahead], &token, &["acme", "late"])
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_of_each_node_in_turn_brings_a_new_file_in_once() {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+    let (servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let mut restarted = Vec::new();
+    for ((server, node), config) in servers.into_iter().zip(nodes).zip(&configs) {
+        drop(server);
+        declare(config, "  acme: {}\n  late: {}\n");
+        restarted.push(spawn_node(f.path(), node, config).0);
+        poll::eventually(Duration::from_secs(40), async || {
+            match readyz_of(&f.client, node.port).await {
+                Some((200, _)) => Ok(()),
+                Some((503, body)) if body.contains("config_differs") => Ok(()),
+                other => Err(Diagnosis(move || format!("{other:?}\n{}", f.logs()))),
+            }
+        })
+        .await;
+    }
+
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    for node in nodes {
+        f.await_realms(node, &token, &["acme", "late"]).await;
+    }
+    let applied: usize = nodes
+        .iter()
+        .map(|n| {
+            f.log_of(n.id)
+                .matches("the cluster applied hearth.yaml")
+                .count()
+        })
+        .sum();
+    assert_eq!(applied, 1, "{}", f.logs());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_issuer_on_one_node_after_the_other_ends_with_every_node_ready() {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let differs = (503, "\"settings\":[\"oidc.issuer\"]");
+    let ready = (200, "\"ready\"");
+    for (changed, answers) in [[differs, ready, ready], [ready, ready, differs], [ready; 3]]
+        .into_iter()
+        .enumerate()
+    {
+        replace_in(&configs[changed], ISSUER, "https://new.hearth.example");
+        servers.remove(0);
+        servers.push(spawn_node(f.path(), &nodes[changed], &configs[changed]).0);
+        for (node, answer) in nodes.iter().zip(answers) {
+            f.await_all(std::slice::from_ref(node), answer).await;
+        }
+    }
+
+    let logs = f.logs();
+    assert!(
+        logs.contains("because it has another value than the cluster"),
+        "{logs}"
+    );
+    for node in nodes {
+        let (_, body) = readyz_of(&f.client, node.port).await.expect("an answer");
+        assert!(!body.contains("hearth.example"), "{body}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pepper_that_the_other_nodes_cannot_read_makes_its_node_not_ready() {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let old = format!("version: 1, key_hex: \"{}\"", "11".repeat(32));
+    let previous = format!(
+        ", previous_version: 1, previous_key_hex: \"{}\"",
+        "11".repeat(32)
+    );
+    let new = format!("version: 2, key_hex: \"{}\"{previous}", "22".repeat(32));
+    for config in &configs {
+        let pepper = format!("security:\n  password: {{ pepper: {{ {old} }} }}\n");
+        replace_in(config, "security:\n", &pepper);
+    }
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    drop(servers.remove(0));
+    replace_in(&configs[0], &old, &new);
+    servers.push(spawn_node(f.path(), &nodes[0], &configs[0]).0);
+
+    let differs = (503, "\"settings\":[\"security.password.pepper\"]");
+    f.await_all(&nodes[..1], differs).await;
+    f.await_all(&nodes[1..], (200, "\"ready\"")).await;
+}
+
+fn with_pepper(config: &Path, byte: &str) {
+    let key = byte.repeat(32);
+    let pepper =
+        format!("security:\n  password: {{ pepper: {{ version: 1, key_hex: \"{key}\" }} }}\n");
+    replace_in(config, "security:\n", &pepper);
+}
+
+const PEPPER_DIFFERS: (u16, &str) = (503, "\"settings\":[\"security.password.pepper\"]");
+
+impl FourNodes {
+    async fn never_answers(&self, node: &NodeSpec, answer: (u16, &str), during: Duration) {
+        poll::throughout(during, || async move {
+            match readyz_of(&self.client, node.port).await {
+                Some((status, body)) if status == answer.0 && body.contains(answer.1) => {
+                    let id = node.id;
+                    Err(Diagnosis(move || {
+                        format!("node {id}: {status} {body}\n{}", self.logs())
+                    }))
+                }
+                _ => Ok(()),
+            }
+        })
+        .await;
+    }
+}
+
+async fn start_together_with_a_wrong_pepper_on(wrong: usize) {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    for (i, config) in configs.iter().enumerate() {
+        with_pepper(config, if i == wrong { "22" } else { "11" });
+    }
+    let (_servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+
+    f.never_answers(&nodes[wrong], (200, ""), Duration::from_secs(20))
+        .await;
+    for (i, node) in nodes.iter().enumerate() {
+        let answer = if i == wrong {
+            PEPPER_DIFFERS
+        } else {
+            (200, "\"ready\"")
+        };
+        f.await_all(std::slice::from_ref(node), answer).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_with_a_wrong_pepper_is_never_ready_when_all_nodes_start_together() {
+    tokio::join!(
+        start_together_with_a_wrong_pepper_on(0),
+        start_together_with_a_wrong_pepper_on(2)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_with_a_wrong_pepper_stays_not_ready_when_it_leads_and_another_one_restarts() {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    for (i, config) in configs.iter().enumerate() {
+        with_pepper(config, if i == 0 { "22" } else { "11" });
+    }
+    let token = mint_token(&f.seed, &configs[1]);
+    let (servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    let mut servers: Vec<Option<Server>> = servers.into_iter().map(Some).collect();
+    let all_known = async || {
+        f.await_all(&nodes[..1], PEPPER_DIFFERS).await;
+        f.await_all(&nodes[1..], (200, "\"ready\"")).await;
+    };
+    all_known().await;
+
+    let mut stopped = 1;
+    for _ in 0..20 {
+        let leader = f.leader(nodes, &token).await;
+        if leader == 0 {
+            break;
+        }
+        stopped = leader;
+        servers[leader] = None;
+        let serving = [nodes[0].clone(), nodes[3 - leader].clone()];
+        if f.leader(&serving, &token).await == 0 {
+            break;
+        }
+        servers[leader] = Some(spawn_node(f.path(), &nodes[leader], &configs[leader]).0);
+        all_known().await;
+    }
+    servers[stopped] = None;
+    assert_eq!(f.leader(&nodes[..1], &token).await, 0);
+
+    let during = Duration::from_secs(15);
+    tokio::join!(
+        f.never_answers(&nodes[0], (200, ""), during),
+        f.never_answers(&nodes[3 - stopped], PEPPER_DIFFERS, during)
+    );
+    servers[stopped] = Some(spawn_node(f.path(), &nodes[stopped], &configs[stopped]).0);
+    all_known().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_setting_that_differs_is_named_and_its_node_stays_ready() {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let follower = (f.leader(nodes, &token).await + 1) % 3;
+    drop(servers.remove(follower));
+    replace_in(
+        &configs[follower],
+        "storage:\n",
+        "token: { access_token_ttl: 7m }\nstorage:\n  max_writes_in_flight: 77\n",
+    );
+    servers.push(spawn_node(f.path(), &nodes[follower], &configs[follower]).0);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let url = node_url(&nodes[follower], "/admin/cluster/status");
+    let (status, body) = admin_json(&f.client, reqwest::Method::GET, &url, &token, None).await;
+    assert_eq!(status, 200, "{body}");
+    let named = serde_json::json!(["token.access_token_ttl"]);
+    assert_eq!(body["settings_differ"], named, "{}", f.logs());
+    assert_eq!(body["settings_not_ready"], serde_json::json!([]));
+    let log = f.log_of(nodes[follower].id);
+    assert!(log.contains("token.access_token_ttl"), "{log}");
+}
+
+fn replace_in(config: &Path, from: &str, to: &str) {
+    let yaml = std::fs::read_to_string(config).expect("read config");
+    assert!(yaml.contains(from), "{from}");
+    std::fs::write(config, yaml.replace(from, to)).expect("write config");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_leader_does_not_apply_a_file_that_changed_after_its_start() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+    let (servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let leader = f.leader(nodes, &token).await;
+    let mut servers: Vec<Option<Server>> = servers.into_iter().map(Some).collect();
+    let followers: Vec<usize> = (0..3).filter(|i| *i != leader).collect();
+    for &i in &followers {
+        servers[i] = None;
+        declare(&configs[i], "  acme: {}\n  late: {}\n");
+        servers[i] = Some(spawn_node(f.path(), &nodes[i], &configs[i]).0);
+        f.await_all(&nodes[i..=i], (503, "config_differs")).await;
+        declare(&configs[i], "  acme: {}\n  newer: {}\n");
+    }
+    servers[leader] = None;
+    let serving: Vec<NodeSpec> = followers.iter().map(|&i| nodes[i].clone()).collect();
+    let ahead = f.leader(&serving, &token).await;
+    poll::eventually(Duration::from_secs(15), async || {
+        let log = f.log_of(serving[ahead].id);
+        if log.contains("changed on the disk after this node read it") {
+            return Ok(());
+        }
+        Err(Diagnosis(move || log.clone()))
+    })
+    .await;
+    f.await_all(&serving, (503, "config_differs")).await;
+    f.await_realms(&serving[ahead], &token, &["acme"]).await;
+
+    ask_for_a_reload(servers[followers[ahead]].as_ref().expect("the new leader"));
+    f.await_realms(&serving[ahead], &token, &["acme", "newer"])
+        .await;
+    f.await_all(&serving, (200, "\"ready\"")).await;
+}
+
+fn ask_for_a_reload(server: &Server) {
+    let sent = Command::new("kill")
+        .args(["-HUP", &server.0.id().to_string()])
+        .status()
+        .expect("run kill");
+    assert!(sent.success());
+}
+
+async fn a_reload_without_the_leader(reload_reaches_the_leader: bool) {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let leader = f.leader(nodes, &token).await;
+    for config in &configs {
+        declare(config, "  acme: {}\n  late: {}\n");
+    }
+    let old_leader = servers.remove(leader);
+    if reload_reaches_the_leader {
+        ask_for_a_reload(&old_leader);
+    }
+    drop(old_leader);
+    for server in &servers {
+        ask_for_a_reload(server);
+    }
+
+    let mut serving = nodes.to_vec();
+    serving.remove(leader);
+    f.leader(&serving, &token).await;
+    f.await_all(&serving, (200, "\"ready\"")).await;
+    for node in &serving {
+        f.await_realms(node, &token, &["acme", "late"]).await;
+    }
+
+    let (_back, _) = spawn_node(f.path(), &nodes[leader], &configs[leader]);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    f.await_realms(&nodes[leader], &token, &["acme", "late"])
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_during_an_election_is_applied_once_by_the_new_leader() {
+    a_reload_without_the_leader(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_whose_leader_dies_is_finished_by_the_new_leader() {
+    a_reload_without_the_leader(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_refuses_the_applied_file_is_not_ready_until_it_can_load_it() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+    let (servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let leader = f.leader(nodes, &token).await;
+    let follower = (leader + 1) % 3;
+    let css = f.path().join("late.css");
+    for (i, config) in configs.iter().enumerate() {
+        let web = if i == follower {
+            format!("web: {{ custom_css: \"{}\" }}", css.display())
+        } else {
+            String::new()
+        };
+        declare(config, &format!("  acme: {{}}\n  late: {{ {web} }}\n"));
+    }
+    ask_for_a_reload(&servers[follower]);
+    ask_for_a_reload(&servers[leader]);
+    f.await_realms(&nodes[leader], &token, &["acme", "late"])
+        .await;
+    f.await_all(&nodes[follower..=follower], (503, "config_differs"))
+        .await;
+    let mut others = nodes.to_vec();
+    others.remove(follower);
+    f.await_all(&others, (200, "\"ready\"")).await;
+    let log = f.log_of(nodes[follower].id);
+    assert!(log.contains("hearth.yaml was not loaded"), "{log}");
+
+    std::fs::write(&css, "body { color: red; }").expect("write the style sheet");
+    ask_for_a_reload(&servers[follower]);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    f.await_realms(&nodes[follower], &token, &["acme", "late"])
+        .await;
+}
+
+impl FourNodes {
+    async fn not_applied(&self, node: &NodeSpec, token: &str) -> String {
+        let url = node_url(node, "/admin/cluster/status");
+        let (_, body) = admin_json(&self.client, reqwest::Method::GET, &url, token, None).await;
+        body["config_not_applied"].to_string()
+    }
+
+    async fn await_applied(&self, nodes: &[NodeSpec], token: &str) {
+        self.await_all(nodes, (200, "\"ready\"")).await;
+        for node in nodes {
+            poll::eventually(Duration::from_secs(90), async || {
+                match self.not_applied(node, token).await {
+                    parts if parts == "[]" => Ok(()),
+                    parts => Err(Diagnosis(move || format!("{parts}\n{}", self.logs()))),
+                }
+            })
+            .await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_that_failed_is_named_on_every_node_and_tried_again_until_it_works() {
+    let f = FourNodes::new();
+    let by_hand = seed_role_by_hand(&f.seed);
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n  late: {}\n");
+    }
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_applied(nodes, &token).await;
+    let leader = f.leader(nodes, &token).await;
+    for config in &configs {
+        declare(
+            config,
+            "  acme:\n    permissions: [{ name: till.open, display_name: Open }]\n    roles: \
+             [{ name: clerk, permissions: [till.open] }]\n",
+        );
+    }
+    let reload = hearth()
+        .args(["config", "reload", "--config"])
+        .arg(&configs[leader])
+        .output()
+        .expect("run hearth config reload");
+
+    let said = String::from_utf8_lossy(&reload.stderr).into_owned();
+    assert_eq!(reload.status.code(), Some(1), "{said}");
+    assert!(said.contains("realm 'acme', roles.clerk"), "{said}");
+    f.await_all(nodes, (200, "\"config\":\"not_applied\""))
+        .await;
+    for node in nodes {
+        let parts = f.not_applied(node, &token).await;
+        assert!(parts.contains("realm 'acme', roles.clerk"), "{parts}");
+        let (_, public) = readyz_of(&f.client, node.port).await.expect("readyz");
+        assert!(!public.contains("acme"), "{public}");
+    }
+    let realms = f.realms(&nodes[leader], &token).await;
+    assert_eq!(realms[0], ("acme".into(), "REALM_STATUS_ACTIVE".into()));
+    assert_eq!(realms[1], ("late".into(), "REALM_STATUS_SUSPENDED".into()));
+
+    drop(servers.remove(leader));
+    let (_back, _) = spawn_node(f.path(), &nodes[leader], &configs[leader]);
+    f.await_all(nodes, (200, "\"config\":\"not_applied\""))
+        .await;
+
+    let node = &nodes[f.leader(nodes, &token).await];
+    let deleted = f
+        .client
+        .delete(node_url(node, &format!("/admin/roles/{}", by_hand.role)))
+        .bearer_auth(&by_hand.token)
+        .header("X-Realm-ID", &by_hand.realm)
+        .send()
+        .await
+        .expect("delete the role made by hand");
+    assert!(deleted.status().is_success(), "{deleted:?}");
+    f.await_applied(nodes, &token).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_the_leader_applies_without_a_majority_is_applied_completely_later() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+    let (servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_applied(nodes, &token).await;
+    let leader = f.leader(nodes, &token).await;
+    let apps = (0..20)
+        .map(|i| format!("      app{i}: {{ name: App, redirect_uris: [\"https://a.test/{i}\"] }}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for config in &configs {
+        declare(
+            config,
+            &format!("  acme:\n    applications:\n{apps}\n  late:\n    applications:\n{apps}\n"),
+        );
+    }
+    let signal = |name: &str| {
+        for (_, server) in servers.iter().enumerate().filter(|(i, _)| *i != leader) {
+            let sent = Command::new("kill")
+                .args([name, &server.0.id().to_string()])
+                .status()
+                .expect("run kill");
+            assert!(sent.success());
+        }
+    };
+
+    signal("-STOP");
+    let reload = hearth()
+        .args(["config", "reload", "--config"])
+        .arg(&configs[leader])
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run hearth config reload");
+    f.await_all(&nodes[leader..=leader], (503, "not_ready"))
+        .await;
+    signal("-CONT");
+    let reload = reload.wait_with_output().expect("the answer");
+    for (_, server) in servers.iter().enumerate().filter(|(i, _)| *i != leader) {
+        ask_for_a_reload(server);
+    }
+
+    let said = String::from_utf8_lossy(&reload.stderr).into_owned();
+    assert!(
+        reload.status.success() || said.contains("hearth.yaml could not be applied"),
+        "{said}"
+    );
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    for node in nodes {
+        f.await_realms(node, &token, &["acme", "late"]).await;
+    }
+    f.await_applied(nodes, &token).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_with_an_earlier_file_names_the_way_out_and_that_way_works() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    let declare_all = |realms: &str| configs.iter().for_each(|config| declare(config, realms));
+    declare_all("  acme: {}\n");
+    let (servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_applied(nodes, &token).await;
+    declare_all("  acme: {}\n  late: {}\n");
+    for server in &servers {
+        ask_for_a_reload(server);
+    }
+    f.await_realms(&nodes[0], &token, &["acme", "late"]).await;
+    f.await_applied(nodes, &token).await;
+
+    drop(servers);
+    declare_all("  acme: {}\n");
+    let _restarted: Vec<Server> = nodes
+        .iter()
+        .zip(&configs)
+        .map(|(node, config)| spawn_node(f.path(), node, config).0)
+        .collect();
+
+    let way_out = "put the same hearth.yaml on every node, then run `hearth config reload` on the \
+                   leader";
+    f.await_all(nodes, (503, way_out)).await;
+    let get = reqwest::Method::GET;
+    for node in nodes {
+        let url = node_url(node, "/admin/cluster/status");
+        let (_, status) = admin_json(&f.client, get.clone(), &url, &token, None).await;
+        assert!(
+            status["config_differs"].to_string().contains(way_out),
+            "{status}"
+        );
+        assert!(f.log_of(node.id).contains(way_out), "{}", f.log_of(node.id));
+    }
+
+    let leader = f.leader(nodes, &token).await;
+    let reload = hearth()
+        .args(["config", "reload", "--config"])
+        .arg(&configs[leader])
+        .output()
+        .expect("run hearth config reload");
+    assert!(reload.status.success(), "{reload:?}");
+    let said = String::from_utf8_lossy(&reload.stdout).into_owned();
+    assert!(
+        said.contains("a node that does not have this file yet is not ready"),
+        "{said}"
+    );
+    f.await_applied(nodes, &token).await;
+    let realms = f.realms(&nodes[leader], &token).await;
+    assert_eq!(realms[1], ("late".into(), "REALM_STATUS_SUSPENDED".into()));
+}
+
 #[cfg(target_os = "linux")]
 fn hearth_that_survives_a_full_file() -> Command {
     let mut cmd = Command::new("sh");
@@ -1314,6 +2183,28 @@ fn assert_legacy_realm_untouched(engine: &EmbeddedIdentityEngine, users: u64) {
     assert!(portal.is_none(), "nothing of the file was applied");
 }
 
+fn create_legacy_realm(seed: &Path, users: u64) {
+    let (_storage, engine) = open_store(seed);
+    let legacy = engine
+        .create_realm(&CreateRealmRequest {
+            name: "legacy".into(),
+            config: None,
+        })
+        .expect("create realm");
+    for n in 0..users {
+        engine
+            .create_user(
+                legacy.id(),
+                &CreateUserRequest {
+                    email: format!("user{n}@example.com"),
+                    display_name: "User".into(),
+                    ..Default::default()
+                },
+            )
+            .expect("create user");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cluster_moves_no_realm_and_one_server_alone_moves_all_users() {
     const USERS: u64 = 60;
@@ -1328,27 +2219,7 @@ async fn a_cluster_moves_no_realm_and_one_server_alone_moves_all_users() {
         .collect();
     let seed = dir.path().join("seed");
     seed_operator(&seed);
-    {
-        let (_storage, engine) = open_store(&seed);
-        let legacy = engine
-            .create_realm(&CreateRealmRequest {
-                name: "legacy".into(),
-                config: None,
-            })
-            .expect("create realm");
-        for n in 0..USERS {
-            engine
-                .create_user(
-                    legacy.id(),
-                    &CreateUserRequest {
-                        email: format!("user{n}@example.com"),
-                        display_name: "User".into(),
-                        ..Default::default()
-                    },
-                )
-                .expect("create user");
-        }
-    }
+    create_legacy_realm(&seed, USERS);
     let before = "realms:\n  legacy: {}\n";
     let renamed = "realms:\n  portal:\n    migrate_from: legacy\n";
     let configs: Vec<PathBuf> = cluster
@@ -1372,18 +2243,31 @@ async fn a_cluster_moves_no_realm_and_one_server_alone_moves_all_users() {
         await_readyz(&client, node.port, (200, ""), 60, || log_of(log)).await;
     }
 
-    drop(servers.remove(0));
-    let yaml = std::fs::read_to_string(&configs[0]).expect("read config");
-    std::fs::write(&configs[0], yaml.replace(before, renamed)).expect("write config");
-    let (restarted, log) = spawn_node(dir.path(), &cluster[0], &configs[0]);
-    await_readyz(&client, cluster[0].port, (200, ""), 60, || log_of(&log)).await;
-    let text = log_of(&log);
-    assert!(
-        text.contains("a cluster does not move or copy the users of a realm"),
-        "{text}"
-    );
+    let told = "a cluster does not move or copy the users of a realm";
+    for config in &configs {
+        let yaml = std::fs::read_to_string(config).expect("read config");
+        std::fs::write(config, yaml.replace(before, renamed)).expect("write config");
+    }
+    for server in &servers {
+        ask_for_a_reload(server);
+    }
+    let is_told = || {
+        let logs: String = logs.iter().map(log_of).collect();
+        logs.contains(told).then_some(()).ok_or(logs)
+    };
+    poll::eventually(Duration::from_secs(60), async || is_told()).await;
+    servers.clear();
+
+    let restarted: Vec<_> = cluster
+        .iter()
+        .zip(&configs)
+        .map(|(node, config)| spawn_node(dir.path(), node, config))
+        .collect();
+    poll::eventually(Duration::from_secs(60), async || is_told()).await;
+    for (node, (_, log)) in cluster.iter().zip(&restarted) {
+        await_readyz(&client, node.port, (200, ""), 60, || log_of(log)).await;
+    }
     drop(restarted);
-    drop(servers);
 
     for node in &cluster {
         let (_storage, engine) = open_store(&dir.path().join(format!("data{}", node.id)));

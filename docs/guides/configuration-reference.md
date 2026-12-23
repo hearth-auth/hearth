@@ -107,6 +107,33 @@ The editor (**Settings → Config Editor**) opens a copy of `hearth.yaml`. You c
 - The check uses the server's environment variables, but its answer never holds their values. When a value from the environment is not valid, the answer names the key only. Run `hearth config validate` on the server for the details.
 - If the edited file does not declare a realm that exists, the check names it. Hearth archives such a realm when you apply the file, and its users are signed out.
 
+## Applying a Changed File
+
+`hearth config reload` checks the file, asks the running server to load it, waits up to one minute for
+the result and prints it. It exits with `1` if the server did not load the file or could not apply a
+part of it. `SIGHUP` does the same without an answer. The answer also names the changed settings that
+need a restart.
+
+A file that `hearth config validate` refuses changes nothing: a start stops, and a reload keeps the
+earlier settings.
+
+### When a part of the file cannot be applied
+
+The check does not see the stored data, so a file that passes it can still meet something in the store,
+for example a role with the same name that was made by hand. One rule holds for a start, for a reload and
+for the leader of a cluster: Hearth applies every part that it can, goes on with what is stored for the
+rest, and says so until everything is applied:
+
+- the log names each realm and part, and so do `hearth config reload` and, in a cluster,
+  `config_not_applied` in `GET /admin/cluster/status`;
+- `/readyz` answers `200` with `"config": "not_applied"`, without names, because it has no login;
+- the metric `hearth_config_not_applied` is `1`.
+
+A part that is not applied keeps its earlier state, **also where the file wants less**. A role keeps
+its earlier permissions, and a realm, application or connector that the file no longer names stays
+active if it could not be switched off. Realms that left the file are switched off first. Fix the
+cause and reload; the leader of a cluster tries again by itself.
+
 ## Strict Key Validation
 
 All configuration structs reject **unknown keys** at startup. A misspelled or removed key in `hearth.yaml` is a hard parse error — Hearth will refuse to start rather than silently ignoring it.
@@ -134,7 +161,7 @@ Duration fields accept human-readable strings with a single suffix:
 
 No spaces between the number and suffix. Fractional values are not supported — use a smaller unit instead (e.g. `"90s"` not `"1.5m"`).
 
-A duration is more than zero and at most 100 years. Hearth refuses to load a file with a zero, a negative or an unreadable duration. The one exception is `token.signing_key_rotation_grace_period`, which accepts `"0s"`. To turn a protection off, use its own switch, for example `enabled: false`.
+A duration is more than zero and at most 100 years. Hearth refuses to load a file with a zero, a negative or an unreadable duration. To turn a protection off, use its own switch, for example `enabled: false`.
 
 ---
 
@@ -396,6 +423,8 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | `hearth_storage_writes_in_flight` | gauge | — | Single-node storage writes in progress: running, or waiting for an `fsync`. Each one holds a thread (#596) |
 | `hearth_storage_write_permits` | gauge | — | Configured maximum single-node storage writes in progress (`storage.max_writes_in_flight`) |
 | `hearth_storage_writes_shed_total` | counter | — | Single-node storage writes refused (`503`/`Retry-After`) because `storage.max_writes_in_flight` writes were already in progress |
+| `hearth_config_not_applied` | gauge | — | `1` while a part of `hearth.yaml` could not be applied, else `0`. Alert on it: such a server is ready and serves |
+| `hearth_cluster_settings_differ` | gauge | — | Cluster mode: how many settings of this node's `hearth.yaml` differ from the other nodes. See the [clustering guide](./clustering.md#settings-that-every-node-must-share) |
 | `hearth_cluster_forwarded_writes_total` | counter | `outcome` | Cluster mode: writes this node forwarded to the Raft leader, by outcome (`too_late` is counted by the leader that refused the write) — a fixed set: `committed`, `not_applied_locally`, `not_leader`, `too_late`, `unreachable`, `busy`, `rejected`, `outcome_unknown` (all present at 0). See the clustering guide (H-3) |
 
 ### `observability`
@@ -590,14 +619,11 @@ OIDC Discovery metadata and authorization code behavior.
 |-------|------|---------|-------------|
 | `issuer` | string | — | The `iss` claim in ID tokens and the `issuer` in the discovery document. Must be a valid HTTPS URL. **Required in production — no safe default exists.** Also used as the WebAuthn relying-party origin (scheme + host); passkey credentials registered under this origin will be unusable if the issuer URL later changes. |
 | `authorization_code_ttl` | duration | `"10m"` | How long an authorization code is valid after issuance. |
-| `enforce_nonces` | bool | `true` | When `true`, authorization requests must include a unique `nonce` parameter. Disable only for legacy clients that cannot supply a nonce. |
-| `require_pkce_for_confidential_clients` | bool | `true` | Removed opt-out. Only `true` is accepted: `false` fails `hearth config validate` and startup. To let one confidential client send authorization requests without PKCE, set `require_pkce: false` on that application (see the `applications` table). |
 
 ```yaml
 oidc:
   issuer: "https://auth.example.com"
   authorization_code_ttl: "5m"
-  enforce_nonces: true
 ```
 
 ### `token`
@@ -610,7 +636,6 @@ JWT issuance parameters.
 | `audience` | string | `"hearth"` | The `aud` claim of an access token when the client names no `resource`. Every SDK checks `hearth` by default. To give an API its own audience, register it as a protected resource; its clients then request tokens with `resource=<its URI>`. Such a token names that API alone and works there only: Hearth's own APIs, UserInfo included, answer it with `401`. A client that needs both asks for two tokens. |
 | `access_token_ttl` | duration | `"15m"` | Access token lifetime. |
 | `refresh_token_ttl` | duration | `"7d"` | Refresh token lifetime. |
-| `signing_key_rotation_grace_period` | duration | longest refresh-token TTL in the config (`"7d"` unless overridden) | How long a **config-driven** rotation (`realms.<name>.rotate_signing_key: true`, applied at startup) keeps the outgoing Ed25519 key in JWKS and accepts tokens signed with it. Defaulting to the refresh-token lifetime stops a planned rotation invalidating refresh tokens that have not reached their own `exp`; a shorter explicit value is honoured but logs a startup warning. Maximum `30d`. `"0s"` drops the outgoing key at once. Does **not** apply to `POST /admin/realms/{id}/rotate-signing-key`, whose default is `0` — a revoking rotation, the remedy for a leaked key. |
 | `claims_cache_max` | integer | `65536` | Maximum entries in the in-process token-claims cache on the `validate_token` hot path. A cache hit skips the Ed25519 verify + JSON parse. The cache is TTL-aware and evicts expired, then soonest-to-expire, entries once full (rather than refusing inserts), so the fast path stays reachable in steady state. Size this to the expected number of distinct access tokens validated concurrently; values are clamped to at least `1`. |
 
 ```yaml
@@ -772,7 +797,8 @@ security:
 restart, then run `hearth migrate rotate-pepper --data-dir <dir>` to monitor how
 many credentials remain on the old pepper. Re-hashing happens lazily on each user's
 next successful login. Once the report reaches zero (or the grace window ends),
-drop the `previous_*` fields.
+drop the `previous_*` fields. In a cluster, use the
+[three steps](./clustering.md#settings-that-every-node-must-share) instead.
 
 #### `security.password.kdf`
 
@@ -1205,7 +1231,8 @@ The `realms` key is a map of **slug → configuration**. When present, Hearth ma
 | YAML entry not in storage | **Created** as an Active realm |
 | YAML entry exists in storage | Config **updated** if changed |
 | Storage realm not in YAML | **Archived** (soft-deleted) |
-| `realms` key omitted entirely | No realms → auto-create `"default"`; existing realms left untouched |
+| `realms` key omitted entirely, or `realms:` with nothing behind it | No realms → auto-create `"default"`; existing realms left untouched |
+| `realms: {}` | **Every** realm of the storage is archived |
 
 Archived realms appear in the Admin UI with an "Archived" badge and can be permanently deleted from there.
 
@@ -1241,7 +1268,7 @@ Each template holds `subject`, `html_body` and `text_body`. A part that you leav
 |------|--------------|---------------------|
 | `verification` | `{{verification_url}}` | `{{verification_url}}` |
 | `password_reset` | `{{reset_url}}` | `{{reset_url}}` |
-| `welcome` | `{{user_email}}`, `{{set_password_url}}` | — |
+| `welcome` | `{{user_email}}`, `{{set_password_url}}` | `{{set_password_url}}` |
 | `invitation` | `{{accept_url}}`, `{{org_name}}`, `{{inviter_email}}` | `{{accept_url}}` |
 
 Every kind also has `{{product_name}}`, `{{support_email}}` and `{{custom_footer_text}}`. An unknown kind, an unknown placeholder, or a body without its link stops startup, and `hearth config validate` reports it.
@@ -1396,7 +1423,7 @@ warning per realm at startup with the names of these organizations and applicati
 | `require_uppercase` | bool | — | Require at least one uppercase letter. |
 | `require_number` | bool | — | Require at least one digit. |
 | `require_special` | bool | — | Require at least one special character. |
-| `max_age_days` | integer | — | A password older than this must be changed at the next sign-in. At most `36500` (100 years). |
+| `max_age_days` | integer | never | A password older than this must be changed at the next sign-in. At most `36500` (100 years). Leave the key out if passwords never expire. |
 | `breach_check` | bool | `true` | Refuse a new password that is in the Have I Been Pwned list. Only the first 5 characters of the password's SHA-1 hash leave the server. If the service does not answer, the password is accepted and Hearth writes a `breach_check_unavailable` audit event. Set `false` on a server without internet access. |
 
 #### `realms.<name>.auth.token`
@@ -1533,7 +1560,7 @@ Reconciliation:
 - The admin API and the console refuse to change, delete or give a new secret to a declared application (`409`): change it in `hearth.yaml`
 - A suspended realm takes the settings of the file too
 - Removed slug, or the whole `applications:` block removed → client **archived**: it cannot sign anyone in, and its grants end. It is then an ordinary application that an admin can delete
-- Hearth goes through all realms, also after one of them failed. If a part of the file could not be applied, the log names every such realm and part; a single server then does not start, and a reload logs an error
+- Hearth goes through all realms, also after one of them failed. If a part of the file could not be applied, the log names every such realm and part; a single server then does not start. A reload logs an error, and the permission names that you declared stay as they were before it until a reload applies the whole file
 - A realm that is stuck in its deletion, and a realm that was deleted less than `security.slug_cooldown_days` ago, are skipped with a line in the log; they do not stop the start
 
 ```yaml
@@ -1561,7 +1588,7 @@ realms:
 
 ### `realms.<name>.federation`
 
-Declarative external IdP connector configuration. Reconciled with storage at startup; connectors not represented in YAML are removed.
+Declarative external IdP connector configuration, applied at startup and on reload. A connector that leaves the file, or the whole `federation` block, is switched off: nobody can sign in with it, and the sessions that began through it end. The links between it and your users stay, so they work again when the connector returns under the same key. A renamed key is a new connector without links; to change only the name that users see, change `display_name`.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1710,9 +1737,9 @@ configuration key 'security.tarpit' is no longer supported: the A-17 login tarpi
 > are declared directly under `realms.<name>`. A config file that wraps them in `rbac:`
 > is rejected at startup by `deny_unknown_fields`.
 
-Declarative role, permission, group, and scope setup for the realm's RBAC model. See [`openspec/specs/rbac-model/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/rbac-model/spec.md) for the semantic model and [`openspec/specs/custom-permissions/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/custom-permissions/spec.md) for the full registry, scope-bundle, and claim-profile surfaces.
+Declarative role, permission, group, and scope setup for the realm's RBAC model. A role, permission or scope that leaves the file is switched off, also when its whole block leaves: it grants nothing in new tokens. The built-in roles and permissions stay. A group that leaves the file keeps its members and roles and can then be changed in the console. See [`openspec/specs/rbac-model/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/rbac-model/spec.md) for the semantic model and [`openspec/specs/custom-permissions/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/custom-permissions/spec.md) for the full registry, scope-bundle, and claim-profile surfaces.
 
-**Authoring model:** permissions, roles, and scope bundles are YAML-only. The admin UI displays them read-only. Runtime data (group memberships, user role assignments, user extras, OAuth consents) is admin-UI-managed. A YAML reload hot-swaps the registry via `ArcSwap`; dangling references are handled lazily (fail-closed at resolution).
+**Authoring model:** permissions, roles, and scope bundles are YAML-only. The admin UI displays them read-only. Runtime data (group memberships, user role assignments, user extras, OAuth consents) is admin-UI-managed. A reload applies them without a restart; a reference to something that is switched off grants nothing.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1722,14 +1749,14 @@ Declarative role, permission, group, and scope setup for the realm's RBAC model.
 | `permissions[].description` | string | — | Optional longer explanation. |
 | `permissions[].category` | string | — | Optional tag for admin UI grouping. |
 | `roles` | array of role | `[]` | Role definitions. |
-| `roles[].name` | string | *required* | Role identifier, unique per realm. If a role with this name was made by hand, the file takes it over only when both grant the same permissions, parents included, and have the same `scope_kind`. Otherwise the start or reload names the role as a failure: declare it as it is, or leave it out of the file until you have renamed or deleted it. Roles of the file that have it as a parent, and new seed users that get it, wait and are named too. |
+| `roles[].name` | string | *required* | Role identifier, unique per realm: letters, digits, `.`, `_` and `-`, ≤128 chars. The name of a built-in role is refused; use that role as a parent instead. If a role with this name was made by hand, the file takes it over only when both grant the same permissions, parents included, and have the same `scope_kind`. Otherwise the role is [not applied](#when-a-part-of-the-file-cannot-be-applied), and the log names it: declare it as it is, or leave it out of the file until you have renamed or deleted it. Roles of the file that have it as a parent, and new seed users that get it, wait and are named too. |
 | `roles[].scope_kind` | `realm` \| `organization` \| `any` | `realm` | Controls where this role may be assigned. Realm-kind roles cannot be assigned at org scope and vice versa; `any` accepts either. |
 | `roles[].permissions` | array of strings | `[]` | Permission names granted by this role. All must be declared in the realm's `permissions` list. |
-| `roles[].parents` | array of strings | `[]` | Parent role names. Resolution unions parent permissions (composition depth capped at 10, cycle-detected). |
+| `roles[].parents` | array of strings | `[]` | Parent role names: roles of this file, in any order, or built-in roles. An unknown name is refused. Resolution unions parent permissions (composition depth capped at 10, cycle-detected). |
 | `roles[].description` | string | — | Optional description for admin UI display. |
 | `groups` | array of group | `[]` | Group definitions. **A list, not a map.** Group memberships are runtime data (admin-UI-managed). |
-| `groups[].name` | string | *required* | Human-readable name. |
-| `groups[].slug` | string | derived from `name` | Optional realm-unique handle. |
+| `groups[].name` | string | *required* | Human-readable name, not empty. |
+| `groups[].slug` | string | derived from `name` | Realm-unique handle. Two groups with the same slug are refused. |
 | `groups[].description` | string | — | Optional description. |
 | `scopes` | array of scope bundle | `[]` | OPTIONAL coarse-grained consent bundles. When a token request specifies `scope=<name>`, the user's effective permissions are intersected with the bundle's permissions (per AUTHZ_EXPANSION). A client may also request individual permission names directly as scopes without needing a bundle. |
 | `scopes[].name` | string | *required* | Bundle identifier. Must contain `:`, must not contain `.`. Pattern: `^[A-Za-z0-9_\-]+(:[A-Za-z0-9_\-]+)+$`. ≤128 chars. Single-word names rejected. |
@@ -1739,7 +1766,7 @@ Declarative role, permission, group, and scope setup for the realm's RBAC model.
 | `claims` | object | *(defaults)* | OPTIONAL override of the realm's token claim profile. Absent → default profile emits `roles`, `groups`, `permissions`, `oid` with their standard shapes. Note: under the layered profile model in [`openspec/specs/custom-permissions/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/custom-permissions/spec.md), `roles`, `groups`, AND `permissions` are gated `first_party_only: true` by default. The access token of a third-party client carries only the tool permissions of the scopes that the user agreed to. |
 | `claims.mappings` | array of mapping | `[]` | Ordered list of claim mappings appended after the built-in defaults and evaluated under the **layered gate-aware fallback model** per (claim-name, token-target) tuple. NOT last-wins replacement — when a YAML override's release gates fail for a given context, evaluation falls back to the default mapping for the same (claim, target) rather than suppressing the claim entirely. See `openspec/specs/custom-permissions/spec.md` §"Evaluation and merge model" for the authoritative rule. |
 | `claims.mappings[].claim` | string | *required* | Target JWT claim name. Tier 1 claims (JWT-registered, identity, authorization, tenant-routing, OIDC flow, token-binding, client-identity, proof-of-possession, delegation-attestation, and verification-attestation claims, and the token fields `token_type`, `fid` and `org_groups`) rejected at config load. See `openspec/specs/custom-permissions/spec.md` §"Claim name tiers" for the full Tier 1 list. |
-| `claims.mappings[].source` | enum | *required* | One of: `roles_from_assignments`, `groups_from_memberships`, `effective_permissions`, `org_context`, `canonical_user_field` (with `field` — closed enum of OIDC standard fields), `user_attribute` (with `attribute` — `User.attributes` map lookup, **disjoint from canonical**), `role_subset` (with `prefix`), `constant` (with `value`), `omit`. |
+| `claims.mappings[].source` | mapping | *required* | Holds the key `source` and the keys of that kind, for example `source: { source: role_subset, prefix: "my-app." }`. For the claim `roles` only `roles_from_assignments`, `role_subset` and `omit` are allowed, for `groups` only `groups_from_memberships` and `omit`. One of: `roles_from_assignments`, `groups_from_memberships`, `effective_permissions`, `org_context`, `canonical_user_field` (with `field` — closed enum of OIDC standard fields), `user_attribute` (with `attribute` — `User.attributes` map lookup, **disjoint from canonical**), `role_subset` (with `prefix`), `constant` (with `value`), `omit`. |
 | `claims.mappings[].include_in_access_token` | bool | `true` | Whether this claim appears in access tokens. |
 | `claims.mappings[].include_in_id_token` | bool | `true` | Whether this claim appears in ID tokens. |
 | `claims.mappings[].include_in_userinfo` | bool | `false` | Whether this claim is emitted by the `/userinfo` endpoint. The merge model evaluates per (claim, token-target) — a YAML override gated for ID tokens does NOT suppress the default's UserInfo emission. |
@@ -1926,7 +1953,6 @@ Three fields trigger one-shot realm data migrations during startup reconciliatio
 | `migrate_from` | string | Slug of the source realm to migrate from. After migration, the source is **archived** (orphan-detection treats the slug as resolved). Use when decommissioning the source realm. |
 | `copy_from` | string | Like `migrate_from` but with copy semantics — the source realm is **left intact** after users are copied to the destination. Use when duplicating a realm for staging or A/B purposes. Two realms cannot take their users from the same source. |
 | `migrate` | object | Fine-grained migration options. Only meaningful when `migrate_from` or `copy_from` is set. All fields have defaults and the block may be omitted entirely. |
-| `rotate_signing_key` | bool | `false` | Rotate this realm's Ed25519 signing key on the next boot. The outgoing key stays in JWKS for `token.signing_key_rotation_grace_period`, and the rotation is written to the realm's audit log. This flag is **not** cleared from the stored snapshot: it is left matching the YAML so the next boot sees `true → true`, which is not a transition and does not re-rotate. Remove the key from `hearth.yaml` once applied. For a *compromised* key use `POST /admin/realms/{id}/rotate-signing-key`, which revokes the old key instead of granting it a window. |
 
 #### `realms.<name>.migrate`
 
@@ -2177,8 +2203,6 @@ Every field's default value at a glance.
 | `storage` | `max_writes_in_flight` | `32` |
 | `storage` | `hot_tier_per_realm_metrics` | `true` |
 | `oidc` | `authorization_code_ttl` | `"10m"` |
-| `oidc` | `enforce_nonces` | `true` |
-| `oidc` | `require_pkce_for_confidential_clients` | `true` |
 | `token` | `issuer` | same as `oidc.issuer` |
 | `token` | `audience` | `"hearth"` |
 | `token` | `access_token_ttl` | `"15m"` |
