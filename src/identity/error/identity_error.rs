@@ -249,8 +249,6 @@ pub enum IdentityError {
     AgentRateLimitExceeded,
     #[error("agent credential not found")]
     AgentCredentialNotFound,
-    #[error("pre-token webhook failed: {reason}")]
-    PreTokenWebhookFailed { reason: String },
     #[error(transparent)]
     Saml(SamlError),
     #[error("protected resource not found")]

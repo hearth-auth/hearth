@@ -141,8 +141,6 @@ impl IdentityError {
             Self::AgentRateLimitExceeded => Some("agent_rate_limit_exceeded"),
             Self::AgentCredentialNotFound => Some("agent_credential_not_found"),
 
-            Self::PreTokenWebhookFailed { .. } => Some("HEARTH_PRE_TOKEN_WEBHOOK_FAILED"),
-
             Self::Saml(e) => e.wire_error_code(),
 
             Self::ProtectedResourceNotFound => Some("protected_resource_not_found"),

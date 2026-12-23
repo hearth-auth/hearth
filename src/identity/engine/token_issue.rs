@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::{ClientId, CustomClaims, RealmId, SessionId, UserId};
+use crate::core::{ClientId, RealmId, SessionId, UserId};
 use crate::identity::claims_config::ClaimTarget;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
@@ -71,7 +71,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
         };
         let empty_perm_strs: Vec<String> = Vec::new();
 
-        let (roles, groups, permissions, custom) = self.apply_claim_profile(
+        let (roles, groups, permissions, mut custom) = self.apply_claim_profile(
             realm_id,
             &user,
             effective_client,
@@ -83,15 +83,9 @@ impl TokenEngine for EmbeddedIdentityEngine {
         validate_claim_payload(ClaimTarget::AccessToken, &roles, &groups, &permissions)?;
 
         let scope_str: String = resolved.granted_scopes.join(" ");
-        let custom = self.issuance_custom_claims(
-            realm_id,
-            user_id,
-            session_id,
-            ctx,
-            &scope_str,
-            (&roles, &groups, &permissions),
-            custom,
-        )?;
+        if let Some(ref cid) = ctx.client_id {
+            crate::identity::tokens::TokenClaims::insert_client_id(&mut custom, cid);
+        }
 
         self.audit_token_issued(realm_id, user_id, session_id, &session)?;
         let (access_ttl_secs, refresh_ttl_secs) = self.effective_token_ttl_secs(realm_id);
@@ -438,45 +432,6 @@ impl EmbeddedIdentityEngine {
         } else {
             None
         })
-    }
-
-    fn issuance_custom_claims(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        session_id: &SessionId,
-        ctx: &TokenIssuanceContext,
-        scope_str: &str,
-        (roles, groups, permissions): (&[String], &[String], &[String]),
-        custom: CustomClaims,
-    ) -> Result<CustomClaims, IdentityError> {
-        let client_id_str = ctx
-            .client_id
-            .as_ref()
-            .map(crate::identity::tokens::issued_client_id)
-            .unwrap_or_default();
-        let extra_claims = self.fire_pre_token_webhook(
-            realm_id,
-            &user_id.to_string(),
-            &client_id_str,
-            "password",
-            if scope_str.is_empty() {
-                None
-            } else {
-                Some(scope_str)
-            },
-            Some(&session_id.as_uuid().to_string()),
-            roles,
-            groups,
-            permissions,
-            &custom,
-        )?;
-        let mut custom =
-            crate::identity::pre_token_webhook::merge_extra_claims(custom, extra_claims);
-        if let Some(ref cid) = ctx.client_id {
-            crate::identity::tokens::TokenClaims::insert_client_id(&mut custom, cid);
-        }
-        Ok(custom)
     }
 
     fn audit_token_issued(

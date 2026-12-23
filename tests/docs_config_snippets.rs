@@ -17,11 +17,6 @@ const KNOWN_BROKEN_SNIPPETS: &[(&str, &str, &str)] = &[
         "breach_check:",
         "breach_check has no realm YAML key (src/config/types/realm_conversion.rs maps it to ::default())",
     ),
-    (
-        "docs/guides/configuration-reference.md",
-        "pre_token_webhook:",
-        "pre_token_webhook has no realm YAML key (src/config/types/realm_conversion.rs maps it to None)",
-    ),
 ];
 
 struct Snippet {
