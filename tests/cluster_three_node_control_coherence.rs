@@ -2631,7 +2631,8 @@ async fn sign_in_repeatedly(
     until: Instant,
 ) -> SignIns {
     tokio::task::spawn_blocking(move || {
-        let password = CleartextPassword::from_string("correct horse battery staple".to_string());
+        let password =
+            CleartextPassword::from_string("quartz lantern 4717 meadow orbit".to_string());
         let mut seen = SignIns::default();
         while Instant::now() < until {
             let session = identity
@@ -2679,7 +2680,8 @@ async fn sign_ins_on_every_node_at_once_write_one_audit_chain() {
                 },
             )
             .unwrap();
-        let password = CleartextPassword::from_string("correct horse battery staple".to_string());
+        let password =
+            CleartextPassword::from_string("quartz lantern 4717 meadow orbit".to_string());
         leader.set_password(&realm, user.id(), &password).unwrap();
         users.push(user.id().clone());
     }
