@@ -78,6 +78,29 @@ impl EmbeddedIdentityEngine {
         Ok(Precondition { key, expected })
     }
 
+    pub(super) fn new_user_rows(
+        &self,
+        realm_id: &RealmId,
+        user: &User,
+        reuse_reserved_email: bool,
+    ) -> Result<LinkedRows, IdentityError> {
+        let (address, _) = self.email_index_row(realm_id, user.email())?;
+        if address.expected.is_some() {
+            return Err(IdentityError::DuplicateEmail);
+        }
+        let reservation = self.unreserved_email(realm_id, user.email(), reuse_reserved_email)?;
+        let mut puts = index_writes(None, Some(user)).0;
+        puts.extend([
+            (address.key.clone(), keys::encode_user_id_value(user.id())),
+            (keys::encode_user_id(user.id()), Self::serialize_user(user)?),
+        ]);
+        Ok(LinkedRows {
+            deletes: vec![reservation.key.clone()],
+            conditions: vec![address, reservation],
+            puts,
+        })
+    }
+
     pub(super) fn insert_user(
         &self,
         realm_id: &RealmId,
@@ -85,28 +108,12 @@ impl EmbeddedIdentityEngine {
         reuse_reserved_email: bool,
         linked: impl Fn() -> Result<LinkedRows, IdentityError>,
     ) -> Result<(), IdentityError> {
-        let email_key = keys::encode_user_email(user.email());
-        let mut puts = index_writes(None, Some(user)).0;
-        puts.extend([
-            (email_key.clone(), keys::encode_user_id_value(user.id())),
-            (keys::encode_user_id(user.id()), Self::serialize_user(user)?),
-        ]);
         loop {
-            if self
-                .email_index_row(realm_id, user.email())?
-                .0
-                .expected
-                .is_some()
-            {
-                return Err(IdentityError::DuplicateEmail);
-            }
-            let reservation =
-                self.unreserved_email(realm_id, user.email(), reuse_reserved_email)?;
-            let mut rows = linked()?;
-            rows.deletes.push(reservation.key.clone());
-            rows.conditions
-                .extend([Precondition::absent(email_key.clone()), reservation]);
-            rows.puts.extend(puts.clone());
+            let mut rows = self.new_user_rows(realm_id, user, reuse_reserved_email)?;
+            let linked = linked()?;
+            rows.conditions.extend(linked.conditions);
+            rows.puts.extend(linked.puts);
+            rows.deletes.extend(linked.deletes);
             if self.write_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)? {
                 return Ok(());
             }

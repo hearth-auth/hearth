@@ -76,6 +76,33 @@ impl EmbeddedIdentityEngine {
         new: &NewUser<'_>,
         audit_ctx: Option<&AuditContext>,
     ) -> Result<User, IdentityError> {
+        let user = self.new_user(realm_id, request, new)?;
+        let user_id = user.id().clone();
+        let password = self.password_row(realm_id, &user_id, new.password)?;
+        self.insert_user(realm_id, &user, new.reuse_reserved_email, || {
+            let subject = ScimSubject::User(&user_id);
+            let mut rows = self.external_id_rows(realm_id, subject, &new.external_id)?;
+            rows.puts.extend(password.clone());
+            Ok(rows)
+        })?;
+
+        self.record_audit(
+            realm_id,
+            audit_ctx,
+            AuditAction::UserCreated,
+            "user",
+            &user_id.as_uuid().to_string(),
+        )?;
+
+        Ok(user)
+    }
+
+    pub(super) fn new_user(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateUserRequest,
+        new: &NewUser<'_>,
+    ) -> Result<User, IdentityError> {
         let email = validation::validate_email(&request.email)?;
         let first_name = validation::validate_name_part(&request.first_name, "First name")?;
         let last_name = validation::validate_name_part(&request.last_name, "Last name")?;
@@ -91,7 +118,6 @@ impl EmbeddedIdentityEngine {
             validation::validate_display_name(&request.display_name)?
         };
 
-        let user_id = UserId::generate();
         let now = self.clock.now();
 
         let realm_config = self
@@ -102,8 +128,8 @@ impl EmbeddedIdentityEngine {
         let required_actions = realm_config.default_required_actions.clone();
 
         let mut user = User::new(
-            user_id.clone(),
-            email.clone(),
+            UserId::generate(),
+            email,
             display_name,
             first_name,
             last_name,
@@ -124,27 +150,10 @@ impl EmbeddedIdentityEngine {
         if new.email_verified {
             user.set_email_verified(true);
         }
-
-        let password = self.password_row(realm_id, &user_id, new.password)?;
-        self.insert_user(realm_id, &user, new.reuse_reserved_email, || {
-            let subject = ScimSubject::User(&user_id);
-            let mut rows = self.external_id_rows(realm_id, subject, &new.external_id)?;
-            rows.puts.extend(password.clone());
-            Ok(rows)
-        })?;
-
-        self.record_audit(
-            realm_id,
-            audit_ctx,
-            AuditAction::UserCreated,
-            "user",
-            &user_id.as_uuid().to_string(),
-        )?;
-
         Ok(user)
     }
 
-    fn password_row(
+    pub(super) fn password_row(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,

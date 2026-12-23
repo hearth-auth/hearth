@@ -128,7 +128,6 @@ impl EmbeddedIdentityEngine {
             // INVARIANT: guard held for entire sync realm lifecycle op; released when method returns.
             realm_ops_lock: Mutex::new(()),
             // INVARIANT: guard held for entire sync org write op; released when method returns.
-            org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
             approval_client: Arc::new(
@@ -220,7 +219,6 @@ impl EmbeddedIdentityEngine {
             // INVARIANT: guard held for entire sync realm lifecycle op; released when method returns.
             realm_ops_lock: Mutex::new(()),
             // INVARIANT: guard held for entire sync org write op; released when method returns.
-            org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
             approval_client: Arc::new(

@@ -132,9 +132,15 @@ impl Rig {
             )
             .expect("register");
         let user = registered.user_id;
-        self.issued("e-mail verification token", &registered.verification_token);
+        self.issued(
+            "e-mail verification token",
+            registered.verification_token.as_deref().expect("token"),
+        );
         self.identity
-            .verify_email_token(&self.realm, &registered.verification_token)
+            .verify_email_token(
+                &self.realm,
+                registered.verification_token.as_deref().expect("token"),
+            )
             .expect("verify e-mail");
         self.identity
             .change_password(&self.realm, &user, &password(0), &password(1))
@@ -338,7 +344,7 @@ impl Rig {
                 &self.realm,
                 &CreateInvitationRequest {
                     org_id: org.id().clone(),
-                    email: "new@example.com".to_string(),
+                    email: "invited@example.com".to_string(),
                     role: OrganizationRole::Member,
                     invited_by: user.clone(),
                 },
@@ -346,7 +352,11 @@ impl Rig {
             .expect("invitation");
         self.issued("invitation token", &invitation);
         self.identity
-            .accept_invitation(&self.realm, &invitation)
+            .accept_invitation(
+                &self.realm,
+                &invitation,
+                &hearth_test_support::common::new_member(),
+            )
             .expect("accept");
     }
 

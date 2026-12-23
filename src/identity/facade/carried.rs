@@ -2,8 +2,8 @@ use std::borrow::Borrow;
 
 use crate::identity::{
     ra_token, types, CleartextPassword, CodeChallengeMethod, CompleteAuthenticationParams,
-    MfaProof, OrganizationId, OrganizationRole, RealmId, RegisterUserRequest, RequiredAction,
-    ResponseMode, SignInMethod, SignedIn, Timestamp, VerificationOrigin,
+    InvitationAcceptor, MfaProof, OrganizationId, OrganizationRole, RealmId, RegisterUserRequest,
+    RequiredAction, ResponseMode, SignInMethod, SignedIn, Timestamp, VerificationOrigin,
 };
 
 pub(super) trait Carried {
@@ -64,7 +64,7 @@ macro_rules! carried_by_move {
     };
 }
 
-carried_by_move!(CleartextPassword, RegisterUserRequest);
+carried_by_move!(CleartextPassword, InvitationAcceptor, RegisterUserRequest);
 
 pub(super) struct OwnedAuthenticationParams {
     credential_id: Vec<u8>,

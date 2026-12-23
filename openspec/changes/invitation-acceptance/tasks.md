@@ -1,0 +1,5 @@
+- [x] 1.1 Test first: `tests/invitations.rs` walks through the invitation page and the registration form as a browser and through the engine.
+- [x] 1.2 Store the account, the membership and the spent invitation in one conditional write.
+- [x] 1.3 Ask an existing user to sign in and a new person for a password.
+- [x] 1.4 Accept the invitation token in the registration form of an invite-only realm.
+- [x] 1.5 Send both invitation mails through one function, with the link of the realm.

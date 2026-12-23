@@ -1,8 +1,9 @@
 use crate::core::{InvitationId, OrganizationId, PageRequest, PagedResult, RealmId, UserId};
 use crate::identity::{
-    CreateInvitationRequest, CreateOrganizationRequest, IdentityError, Organization,
-    OrganizationInvitation, OrganizationMembership, OrganizationRole, Page, ScimMembersStored,
-    UpdateOrganizationRequest, UpdateScimOrganizationRequest,
+    CreateInvitationRequest, CreateOrganizationRequest, IdentityError, InvitationAcceptor,
+    InvitationDetails, Organization, OrganizationInvitation, OrganizationMembership,
+    OrganizationRole, Page, ScimMembersStored, UpdateOrganizationRequest,
+    UpdateScimOrganizationRequest,
 };
 
 pub trait OrganizationEngine: Send + Sync {
@@ -121,7 +122,14 @@ pub trait OrganizationEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         token: &str,
+        acceptor: &InvitationAcceptor,
     ) -> Result<OrganizationMembership, IdentityError>;
+
+    fn invitation_details(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<InvitationDetails, IdentityError>;
 
     fn revoke_invitation(
         &self,

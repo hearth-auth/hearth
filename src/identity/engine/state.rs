@@ -73,7 +73,6 @@ pub struct EmbeddedIdentityEngine {
     // INVARIANT: guard held for the entire sync realm lifecycle operation; released when the method returns.
     pub(super) realm_ops_lock: Mutex<()>,
     // INVARIANT: guard held for the entire sync org write operation; released when the method returns.
-    pub(super) org_write_lock: Mutex<()>,
     pub(super) search_merge_lock: Mutex<std::collections::HashMap<RealmId, Vec<u8>>>,
     pub(super) hibp: Arc<crate::identity::hibp::HibpClient>,
     pub(super) approval_client: Arc<crate::identity::approval_notifier::ApprovalWebhookClient>,

@@ -156,6 +156,7 @@ whose target state already holds is not refused: it answers success.
 | Code | Meaning |
 |------|---------|
 | `HEARTH_INVITATION_INVALID` | Invitation is invalid, expired, or already used. |
+| `HEARTH_INVITATION_REQUIRES_SIGN_IN` | The invited address has an account. Sign in to that account, then open the invitation link. |
 | `HEARTH_INVITATION_DUPLICATE` | An invitation for this email already exists. |
 
 ### Self-Service Registration

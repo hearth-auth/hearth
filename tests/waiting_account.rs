@@ -63,7 +63,10 @@ impl Rig {
                 },
             )
             .expect("register");
-        (registered.user_id, registered.verification_token)
+        (
+            registered.user_id,
+            registered.verification_token.expect("token"),
+        )
     }
 
     fn create(&self, email: &str) -> UserId {

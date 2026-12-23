@@ -284,7 +284,10 @@ async fn login_does_not_walk_realms() {
         )
         .expect("register_user");
     rig.identity
-        .verify_email_token(beta.id(), &user.verification_token)
+        .verify_email_token(
+            beta.id(),
+            user.verification_token.as_deref().expect("token"),
+        )
         .expect("verify");
 
     let status = post_form(
@@ -331,7 +334,7 @@ async fn verify_email_respects_path_realm() {
     let (status, _) = confirm_with_link_token(
         &rig.app,
         "/ui/realms/beta/verify-email",
-        &resp.verification_token,
+        resp.verification_token.as_deref().expect("token"),
     )
     .await;
     assert!(
@@ -342,7 +345,7 @@ async fn verify_email_respects_path_realm() {
     let (status, _) = confirm_with_link_token(
         &rig.app,
         "/ui/realms/alpha/verify-email",
-        &resp.verification_token,
+        resp.verification_token.as_deref().expect("token"),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "alpha verify should succeed");

@@ -10,11 +10,12 @@ use super::{
     CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest, CreateScimUserRequest,
     CreateUserRequest, CreateWebhookRequest, DemoSeedOutcome, DemoSeedSpec,
     DeviceAuthorizationRequest, DeviceAuthorizationResponse, FederationLinkExport, IdentityError,
-    ImportClientRequest, ImportOutcome, ImportUserRequest, IntrospectionResponse, InvitationId,
-    JarClaims, JwksDocument, JwtBearerRequest, MagicLinkResponse, MfaFactorExport, MfaProof,
-    OAuthClient, OidcDiscoveryDocument, OidcTokenResponse, OperatorToken, OperatorTokenIssuer,
-    Organization, OrganizationId, OrganizationInvitation, OrganizationMembership, OrganizationRole,
-    Page, PageRequest, PagedResult, PasswordEmail, PasswordEmailKind, PendingAuthorizationRequest,
+    ImportClientRequest, ImportOutcome, ImportUserRequest, IntrospectionResponse,
+    InvitationAcceptor, InvitationDetails, InvitationId, JarClaims, JwksDocument, JwtBearerRequest,
+    MagicLinkResponse, MfaFactorExport, MfaProof, OAuthClient, OidcDiscoveryDocument,
+    OidcTokenResponse, OperatorToken, OperatorTokenIssuer, Organization, OrganizationId,
+    OrganizationInvitation, OrganizationMembership, OrganizationRole, Page, PageRequest,
+    PagedResult, PasswordEmail, PasswordEmailKind, PendingAuthorizationRequest,
     PushedAuthorizationRequest, PushedAuthorizationResponse, Realm, RealmId, RealmStatus,
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
@@ -892,7 +893,12 @@ identity_facade! {
         fn accept_invitation(
             realm_id: &RealmId,
             token: &str,
+            acceptor: InvitationAcceptor,
         ) -> Result<OrganizationMembership, IdentityError>;
+        fn invitation_details(
+            realm_id: &RealmId,
+            token: &str,
+        ) -> Result<InvitationDetails, IdentityError>;
         fn revoke_invitation(
             realm_id: &RealmId,
             invitation_id: &InvitationId,

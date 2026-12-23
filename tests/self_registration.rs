@@ -46,7 +46,9 @@ async fn full_signup_verify_login_flow() {
         .register_user(&realm, &default_request(&email))
         .expect("register_user");
     assert!(
-        !resp.verification_token.is_empty(),
+        resp.verification_token
+            .as_deref()
+            .is_some_and(|t| !t.is_empty()),
         "token must be returned"
     );
 
@@ -68,7 +70,7 @@ async fn full_signup_verify_login_flow() {
 
     let verified_user_id = harness
         .identity()
-        .verify_email_token(&realm, &resp.verification_token)
+        .verify_email_token(&realm, resp.verification_token.as_deref().expect("token"))
         .expect("verify token");
     assert_eq!(verified_user_id, resp.user_id);
 
@@ -160,17 +162,17 @@ async fn signup_duplicate_email_returns_generic_success() {
         .identity()
         .register_user(&realm, &default_request(&email))
         .expect("second register must not error");
-    assert_ne!(second.verification_token, "");
+    assert_ne!(second.verification_token.as_deref(), Some(""));
     let verify_fake = harness
         .identity()
-        .verify_email_token(&realm, &second.verification_token);
+        .verify_email_token(&realm, second.verification_token.as_deref().expect("token"));
     assert!(
         matches!(verify_fake, Err(IdentityError::VerificationTokenInvalid)),
         "fake token from duplicate signup must not verify, got: {verify_fake:?}"
     );
     let verified = harness
         .identity()
-        .verify_email_token(&realm, &first.verification_token)
+        .verify_email_token(&realm, first.verification_token.as_deref().expect("token"))
         .expect("first token must verify");
     assert_eq!(verified, first.user_id);
 }
@@ -187,12 +189,12 @@ async fn verification_link_single_use() {
 
     harness
         .identity()
-        .verify_email_token(&realm, &resp.verification_token)
+        .verify_email_token(&realm, resp.verification_token.as_deref().expect("token"))
         .expect("first verify");
 
     let second = harness
         .identity()
-        .verify_email_token(&realm, &resp.verification_token);
+        .verify_email_token(&realm, resp.verification_token.as_deref().expect("token"));
     assert!(
         matches!(second, Err(IdentityError::VerificationTokenInvalid)),
         "second verify must fail, got: {second:?}"
@@ -300,7 +302,9 @@ async fn blank_display_name_synthesized_from_first_last() {
         .register_user(&realm, &req)
         .expect("blank display_name with first+last must succeed");
     assert!(
-        !resp.verification_token.is_empty(),
+        resp.verification_token
+            .as_deref()
+            .is_some_and(|t| !t.is_empty()),
         "verification token must be issued"
     );
 

@@ -599,13 +599,16 @@ async fn invitation_get_confirms_and_post_accepts_once() {
     confirm_page(&rig.app, path, &link, &token).await;
     let page = confirm_page(&rig.app, path, &link, &token).await;
 
-    let ok = post_form(&rig.app, path, Some(&page.cookie), &page.body).await;
+    let account =
+        "first_name=Ada&last_name=Acme&password=quiet-harbour-77&password_confirm=quiet-harbour-77";
+    let body = format!("{}&{account}", page.body);
+    let ok = post_form(&rig.app, path, Some(&page.cookie), &body).await;
     assert_eq!(ok.status(), StatusCode::OK);
     assert!(link_cookie_line(ok.headers()).is_some_and(|c| c.contains("Max-Age=0")));
     let html = body_text(ok).await;
     assert!(html.contains("joined acme-org"), "the POST accepts: {html}");
 
-    let replay = post_form(&rig.app, path, Some(&page.cookie), &page.body).await;
+    let replay = post_form(&rig.app, path, Some(&page.cookie), &body).await;
     let html = body_text(replay).await;
     assert!(
         html.contains("expired or is invalid"),

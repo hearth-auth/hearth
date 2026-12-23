@@ -41,6 +41,7 @@ struct Rig {
     org_realm_id: RealmId,
     audit: Arc<dyn hearth::audit::AuditEngine>,
     rbac: Arc<dyn RbacEngine>,
+    identity: Arc<dyn IdentityEngine>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -204,6 +205,7 @@ fn build_rig_with_email(email: Option<Arc<EmailService>>) -> Rig {
         org_realm_id: realm.id().clone(),
         audit,
         rbac: authz,
+        identity,
     }
 }
 
@@ -722,6 +724,65 @@ async fn invite_reports_failure_when_the_transport_refuses_the_message() {
         message.contains("could not be delivered"),
         "the flash must say what actually happened: {message}"
     );
+}
+
+#[derive(Clone, Default)]
+struct Outbox(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl hearth::identity::email::EmailSender for Outbox {
+    fn send(
+        &self,
+        message: &hearth::identity::email::EmailMessage,
+    ) -> Result<(), hearth::identity::email::EmailError> {
+        self.0
+            .lock()
+            .expect("outbox")
+            .push(message.text_body.clone());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn both_invitation_mails_link_to_the_page_of_their_realm() {
+    let outbox = Outbox::default();
+    let service = EmailService::new(
+        Arc::new(outbox.clone()),
+        "Hearth".to_string(),
+        None,
+        EmailBranding::default(),
+        String::new(),
+        None,
+    );
+    let rig = build_rig_with_email(Some(Arc::new(service.expect("email service"))));
+    let resp = post_invite(&rig, "invitee%40acme.test").await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let invited = rig
+        .identity
+        .list_invitations(&rig.org_realm_id, &rig.org_id, None, 10)
+        .expect("invitations");
+    let resend = format!(
+        "/ui/admin/realms/acme/organizations/{}/invitations/{}/resend",
+        rig.org_id.as_uuid(),
+        invited.items[0].id().as_uuid()
+    );
+    let request = Request::builder()
+        .method("POST")
+        .uri(resend)
+        .header(header::COOKIE, admin_cookie(&rig, "csrf-invite"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("_csrf=csrf-invite"))
+        .expect("request");
+    let resp = rig.app.clone().oneshot(request).await.expect("response");
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+
+    let mails = outbox.0.lock().expect("outbox");
+    assert_eq!(mails.len(), 2);
+    for mail in mails.iter() {
+        assert!(
+            mail.contains("/ui/realms/acme/accept-invitation?token="),
+            "{mail}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -232,6 +232,10 @@ fn register_error_message(err: &IdentityError) -> String {
         IdentityError::RegistrationRequiresInvitation => {
             "A valid invitation is required to register in this realm.".to_string()
         }
+        IdentityError::InvitationRequiresSignIn => {
+            "You already have an account. Sign in, then open the link in the invitation mail."
+                .to_string()
+        }
         IdentityError::RegistrationDisabled => {
             "Registration is not enabled for this realm.".to_string()
         }
@@ -511,11 +515,14 @@ async fn register_submit_impl(
         }
     };
 
+    let Some(verification_token) = response.verification_token else {
+        return Redirect::to(&format!("{action_prefix}/login")).into_response();
+    };
     send_verification_email_off_path(
         &state,
         &realm,
         form.email.clone(),
-        &response.verification_token,
+        &verification_token,
         &action_prefix,
     );
 
