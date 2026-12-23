@@ -464,6 +464,8 @@ mod tests {
             client_secret: FederationSecret::new("sekret".to_string()),
             claim_mappings: BTreeMap::new(),
             leeway_seconds: IdpConfig::default_leeway_seconds(),
+            sign_authn_requests: false,
+            portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
             apple: None,

@@ -761,6 +761,8 @@ fn register_upstream(fx: &Fx, kind: IdpKind, trust_asserted_email: bool) -> IdpI
             }),
             claim_mappings,
             leeway_seconds: IdpConfig::default_leeway_seconds(),
+            sign_authn_requests: false,
+            portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email,
             apple: None,
