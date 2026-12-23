@@ -337,11 +337,6 @@ fn body_cases(realm: &RealmId) -> Vec<(&'static str, String, &'static str)> {
         ),
         (
             "POST",
-            "/v1/spiffe-mappings".to_string(),
-            r#""spiffe_id":"spiffe://x/y""#,
-        ),
-        (
-            "POST",
             "/v1/cross-realm-policies".to_string(),
             r#""allowed_capabilities":[]"#,
         ),

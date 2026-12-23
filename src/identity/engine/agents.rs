@@ -387,22 +387,6 @@ impl AgentEngine for EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
 
-        let spiffe_index_key = keys::encode_spiffe_agent_index(agent_id);
-        if let Some(spiffe_id_bytes) = self
-            .storage
-            .get(realm_id, &spiffe_index_key)
-            .map_err(Self::storage_err)?
-        {
-            if let Ok(spiffe_id) = std::str::from_utf8(&spiffe_id_bytes) {
-                self.storage
-                    .delete(realm_id, &keys::encode_spiffe_mapping(spiffe_id))
-                    .map_err(Self::storage_err)?;
-            }
-            self.storage
-                .delete(realm_id, &spiffe_index_key)
-                .map_err(Self::storage_err)?;
-        }
-
         let agent_subject_id = UserId::new(*agent_id.as_uuid());
         self.rbac
             .purge_user_from_realm(realm_id, &agent_subject_id)
@@ -846,39 +830,5 @@ impl AgentEngine for EmbeddedIdentityEngine {
             }
         }
         Ok(false)
-    }
-
-    fn register_spiffe_mapping(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::types::RegisterSpiffeIdRequest,
-    ) -> Result<crate::identity::types::SpiffeIdentityMapping, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        self.store_spiffe_mapping(realm_id, request)
-    }
-
-    fn lookup_agent_by_spiffe_id(
-        &self,
-        realm_id: &RealmId,
-        spiffe_id: &str,
-    ) -> Result<Option<AgentId>, IdentityError> {
-        self.load_spiffe_agent(realm_id, spiffe_id)
-    }
-
-    fn delete_spiffe_mapping(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-    ) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
-        self.remove_spiffe_mapping(realm_id, agent_id)
-    }
-
-    fn validate_spiffe_svid(
-        &self,
-        realm_id: &RealmId,
-        der_cert: &[u8],
-    ) -> Result<AgentId, IdentityError> {
-        self.verify_spiffe_svid(realm_id, der_cert)
     }
 }

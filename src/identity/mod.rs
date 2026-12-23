@@ -133,9 +133,9 @@ pub use types::{
     CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest, CrossRealmTrustPolicy,
     DelegationGrantEntry, DeriveAatRequest, IssueAatRequest, ListAgentsQuery, PlaintextApiKey,
     ProtectedResource, ProtectedResourceReconcileReport, RegisterProtectedResourceRequest,
-    RegisterSpiffeIdRequest, RetiringSigningKeyExport, RevocationExport, Rfc8693Request,
-    Rfc8693Response, SpiffeIdentityMapping, StoredDelegationGrant, TransactionTokenClaims,
-    TransactionTokenResponse, UpdateAgentRequest, UpdateProtectedResourceRequest,
+    RetiringSigningKeyExport, RevocationExport, Rfc8693Request, Rfc8693Response,
+    StoredDelegationGrant, TransactionTokenClaims, TransactionTokenResponse, UpdateAgentRequest,
+    UpdateProtectedResourceRequest,
 };
 pub use user_create_gate::{
     init_user_create_gate, user_create_gate, UserCreateGate, UserCreateGateConfig,
