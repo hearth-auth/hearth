@@ -97,6 +97,7 @@ fn other_presets_keep_their_kinds() {
         let y = FederationProviderYaml {
             kind: kind.to_string(),
             client_id: Some("cid".to_string()),
+            client_secret: Some(crate::core::FormSecret::new("secret".to_string())),
             ..FederationProviderYaml::default_oidc()
         };
         let cfg = build(&y).unwrap_or_else(|e| panic!("{kind} config: {e}"));

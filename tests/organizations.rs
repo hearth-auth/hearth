@@ -252,7 +252,11 @@ async fn invitation_e2e_flow() {
     assert_eq!(invitations.items.len(), 1);
 
     let membership = identity
-        .accept_invitation(&realm_id, &token)
+        .accept_invitation(
+            &realm_id,
+            &token,
+            &hearth_test_support::common::new_member(),
+        )
         .expect("accept invitation");
     assert_eq!(membership.org_id(), org.id());
     assert_eq!(membership.role(), OrganizationRole::Member);
@@ -269,7 +273,11 @@ async fn invitation_e2e_flow() {
         .expect("membership should exist");
     assert_eq!(m.role(), OrganizationRole::Member);
 
-    let reuse_result = identity.accept_invitation(&realm_id, &token);
+    let reuse_result = identity.accept_invitation(
+        &realm_id,
+        &token,
+        &hearth_test_support::common::new_member(),
+    );
     assert!(
         matches!(
             reuse_result,
@@ -638,7 +646,11 @@ async fn invitation_revocation() {
         .revoke_invitation(&realm_id, invitation.id())
         .expect("revoke invitation");
 
-    let result = identity.accept_invitation(&realm_id, &token);
+    let result = identity.accept_invitation(
+        &realm_id,
+        &token,
+        &hearth_test_support::common::new_member(),
+    );
     assert!(
         matches!(&result, Err(IdentityError::InvitationInvalid)),
         "revoked invitation must return InvitationInvalid"
@@ -832,7 +844,11 @@ async fn token_enumeration_resistance() {
     let realm_id = setup_realm(identity);
 
     let fake_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    let result = identity.accept_invitation(&realm_id, fake_token);
+    let result = identity.accept_invitation(
+        &realm_id,
+        fake_token,
+        &hearth_test_support::common::new_member(),
+    );
     assert!(
         matches!(
             result,
@@ -841,7 +857,8 @@ async fn token_enumeration_resistance() {
         "fake token should return InvitationInvalid, got: {result:?}"
     );
 
-    let result = identity.accept_invitation(&realm_id, "");
+    let result =
+        identity.accept_invitation(&realm_id, "", &hearth_test_support::common::new_member());
     assert!(
         matches!(
             result,
@@ -851,7 +868,11 @@ async fn token_enumeration_resistance() {
     );
 
     let long_token = "a".repeat(1024);
-    let result = identity.accept_invitation(&realm_id, &long_token);
+    let result = identity.accept_invitation(
+        &realm_id,
+        &long_token,
+        &hearth_test_support::common::new_member(),
+    );
     assert!(
         matches!(
             result,

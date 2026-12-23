@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::{Timestamp, UserId};
 use crate::identity::credentials::CleartextPassword;
+use crate::identity::error::IdentityError;
 
 pub use crate::core::Page;
 
@@ -254,6 +255,14 @@ pub(crate) struct UserStorageRecord {
     pub(crate) updated_at: Timestamp,
 }
 
+pub type BeforeUserWrite<'a> = dyn Fn(&UserId) -> Result<(), IdentityError> + 'a;
+
+pub struct DeclaredUser<'a> {
+    pub user: CreateUserRequest,
+    pub password: &'a CleartextPassword,
+    pub email_verified: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CreateUserRequest {
     pub email: String,
@@ -274,10 +283,18 @@ pub struct RegisterUserRequest {
     pub invitation_token: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistrationMail {
+    VerificationLink,
+    AccountExists,
+    Nothing,
+}
+
 #[derive(Debug)]
 pub struct RegisterUserResponse {
     pub user_id: UserId,
-    pub verification_token: String,
+    pub verification_token: Option<String>,
+    pub mail: RegistrationMail,
 }
 
 #[derive(Clone, Debug, Default)]

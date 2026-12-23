@@ -575,11 +575,14 @@ async fn verify_email_resend_with_ra_cookie_dispatches_transport_call() {
         "resend page must show email-sent confirmation: snippet = {body:.200}"
     );
 
-    assert!(
-        rig.email_sender.sent_count() > sent_before,
-        "resend must dispatch a transport call (sent_before={sent_before}, now={})",
-        rig.email_sender.sent_count()
-    );
+    let arrived = async {
+        while rig.email_sender.sent_count() == sent_before {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), arrived)
+        .await
+        .expect("the page must dispatch a transport call");
 }
 
 #[tokio::test]
@@ -598,7 +601,7 @@ async fn login_with_no_required_actions_issues_session_immediately() {
         "session cookie must be set for clean user: {cookies:?}"
     );
     assert!(
-        find_cookie(&cookies, "hearth_ra_session").is_none(),
-        "RA cookie must NOT be set for clean user: {cookies:?}"
+        find_cookie(&cookies, "hearth_ra_session").is_none_or(|value| value.is_empty()),
+        "a clean user gets no RA token, at most the removal of an old one: {cookies:?}"
     );
 }

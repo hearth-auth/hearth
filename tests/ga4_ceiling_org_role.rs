@@ -1504,7 +1504,11 @@ async fn an_invited_organization_owner_opens_no_admin_route() {
             .expect("invitation");
     let invited =
         f.h.identity()
-            .accept_invitation(&f.realm, &invitation.1)
+            .accept_invitation(
+                &f.realm,
+                &invitation.1,
+                &hearth_test_support::common::new_member(),
+            )
             .expect("membership");
     assert_eq!(
         f.rest(

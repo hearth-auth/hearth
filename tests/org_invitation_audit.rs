@@ -149,7 +149,7 @@ async fn accept_invitation_is_audited_with_the_user_it_provisioned() {
 
     let membership = h
         .identity()
-        .accept_invitation(&realm, &token)
+        .accept_invitation(&realm, &token, &hearth_test_support::common::new_member())
         .expect("accept invitation");
 
     let events = events_for(&h, &realm, AuditAction::InvitationAccepted);

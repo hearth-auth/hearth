@@ -300,6 +300,8 @@ Creates one user for each entry in `users`: at least one entry and at most 10,00
 }
 ```
 
+**Rules of the realm.** An imported user follows the same rules as a user created with `POST /admin/users`: the user quota of the realm (`quotas.max_users`), the 90 days in which the address of a deleted user is reserved, the attribute definitions, and the default required actions. An entry that breaks a rule fails with an error in `results`, and the other entries are imported. The audit log names the administrator who sent the import.
+
 **Password hashes.** `password_hash` is a PHC string in a format that sign-in verifies: bcrypt (`$2a$`, `$2b$`, `$2y$`), `$argon2id$`, `$scrypt$` or `$pbkdf2-sha256$`. Hearth stores the hash as it is, so the user signs in with their existing password. The first successful sign-in replaces it with an Argon2id hash. An entry without `password_hash` gets no password: send the user a password email (`POST /admin/users/{id}/password-email`).
 
 The import refuses an entry when its hash:
@@ -663,7 +665,7 @@ declared in `hearth.yaml` answers `409` and does not change: edit the file inste
 | `client_name` | New display name |
 | `redirect_uris` | Replacement redirect URI list. An empty list is refused with `400` for a client whose grant types need a redirect URI. |
 | `grant_types` | Replacement grant-type list. An empty list is refused with `400`. |
-| `backchannel_logout_uri` | Back-channel logout URI; `null` clears it. The client gets a signed logout token there each time one of its sessions ends: a sign-out, an administrator revoking it, or the user being disabled or deleted. Suspending a realm sends none, and neither does ending a browser session on the console or account page |
+| `backchannel_logout_uri` | Back-channel logout URI; `null` clears it. The client gets a signed logout token there each time one of its sessions ends: a sign-out, an administrator revoking it, or the user being disabled or deleted. When a sign-in ends, every app that the user opened from it is signed out and gets its token. Suspending a realm sends none |
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |
 | `post_logout_redirect_uris` | Replacement post-logout redirect list |
 | `token_exchange_clients` | Replacement list of the `client_id` values that may exchange a token of this client. Empty by default; the client itself may always do so. An agent is listed by its agent ID |

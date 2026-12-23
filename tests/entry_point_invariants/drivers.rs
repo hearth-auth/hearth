@@ -557,10 +557,9 @@ async fn ra_verify_email_confirm(fx: &Fx, v: Option<Violation>) -> bool {
     let (mut b, page) = login_with_actions(fx, vec![RequiredAction::VerifyEmail], None).await;
     assert_eq!(page, "/required-action/VERIFY_EMAIL");
     open(&mut b, &page).await;
-    let mail = fx.outbox.last();
-    let start = mail
-        .find(&format!("{CONFIRM}?token="))
-        .expect("a confirm link in the email");
+    let marker = format!("{CONFIRM}?token=");
+    let mail = fx.outbox.wait_for(&marker).await;
+    let start = mail.find(&marker).expect("a confirm link in the email");
     let link: String = mail[start..]
         .chars()
         .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '<')
@@ -767,6 +766,7 @@ fn register_upstream(fx: &Fx, kind: IdpKind, trust_asserted_email: bool) -> IdpI
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email,
+            disabled: false,
             allow_new_users: true,
             apple: None,
             created_at: Timestamp::from_micros(0),

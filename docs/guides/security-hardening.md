@@ -108,9 +108,9 @@ is not a fit.
 
 ### SAML ACS URL validation
 
-Hearth validates that the `AssertionConsumerServiceURL` in incoming `AuthnRequest` messages
-matches a pre-registered ACS URL. Do not configure wildcard ACS URLs; always register the
-exact endpoint URL.
+Hearth receives no `AuthnRequest` messages: it sends them, and each one names the realm's own ACS
+URL. An answer whose `Destination` or `Recipient` is another address is refused. At the IdP,
+register exactly the ACS URL from the SP metadata, without wildcards.
 
 ---
 

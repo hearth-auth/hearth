@@ -62,7 +62,11 @@ impl SamlSpService {
             return Err(IdentityError::Saml(SamlError::Signature));
         }
 
-        if count_elements(xml, ns::SAML, "Assertion")? != 1 {
+        let assertions = count_elements(xml, ns::SAML, "Assertion")?;
+        if assertions == 0 {
+            parse_response(xml)?.assertions_of_success()?;
+        }
+        if assertions != 1 {
             return Err(IdentityError::Saml(SamlError::Signature));
         }
 

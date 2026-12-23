@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use super::failures::Failures;
 use crate::config::{FederationProviderYaml, FederationYamlConfig};
-use crate::core::{IdpId, RealmId};
+use crate::core::{IdpId, RealmId, Uri};
 use crate::identity::error::IdentityError;
 use crate::identity::{IdentityEngine, RegistrationPolicy};
 
@@ -11,31 +11,49 @@ pub(super) fn reconcile_federation_for_realm(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
     realm_name: &str,
-    fed: &FederationYamlConfig,
+    fed: Option<&FederationYamlConfig>,
     failures: &mut Failures,
 ) {
     let ns = Uuid::new_v5(&Uuid::NAMESPACE_OID, b"hearth.federation.connector.id");
     let mut yaml_ids: std::collections::HashSet<IdpId> = std::collections::HashSet::new();
 
-    for (idp_name, provider) in &fed.providers {
+    for (idp_name, provider) in fed.iter().flat_map(|fed| &fed.providers) {
         let seed = format!("{realm_name}:{idp_name}");
         let idp_id = IdpId::new(Uuid::new_v5(&ns, seed.as_bytes()));
         yaml_ids.insert(idp_id.clone());
 
-        let applied = build_idp_config(realm_id, &idp_id, idp_name, provider)
-            .and_then(|cfg| engine.register_idp(&cfg).map(|()| cfg));
+        let applied = apply_connector(engine, realm_id, &idp_id, idp_name, provider);
         let what = format!("federation.providers.{idp_name}");
-        if let Some(cfg) = failures.keep(realm_name, &what, applied) {
+        if let Some((cfg, changed)) = failures.keep(realm_name, &what, applied) {
             warn_about_certificates(realm_name, &cfg);
-            info!(realm = %realm_name, idp = %idp_name, "reconciled federation connector");
+            if changed {
+                info!(realm = %realm_name, idp = %idp_name, "applied federation connector");
+            }
         }
     }
 
-    let told = warn_of_closed_providers(engine, realm_id, realm_name, fed);
-    failures.keep(realm_name, "federation", told);
+    if let Some(fed) = fed {
+        let told = warn_of_closed_providers(engine, realm_id, realm_name, fed);
+        failures.keep(realm_name, "federation", told);
+    }
 
-    let removed = remove_undeclared_idps(engine, realm_id, realm_name, &yaml_ids);
-    failures.keep(realm_name, "federation", removed);
+    let disabled = disable_undeclared_idps(engine, realm_id, realm_name, &yaml_ids);
+    failures.keep(realm_name, "federation", disabled);
+}
+
+fn apply_connector(
+    engine: &dyn IdentityEngine,
+    realm_id: &RealmId,
+    idp_id: &IdpId,
+    idp_name: &str,
+    provider: &FederationProviderYaml,
+) -> Result<(crate::identity::federation::IdpConfig, bool), IdentityError> {
+    let cfg = build_idp_config(realm_id, idp_id, idp_name, provider)?;
+    let changed = engine.get_idp(realm_id, idp_id)?.as_ref() != Some(&cfg);
+    if changed {
+        engine.register_idp(&cfg)?;
+    }
+    Ok((cfg, changed))
 }
 
 fn warn_of_closed_providers(
@@ -59,7 +77,7 @@ fn warn_of_closed_providers(
     Ok(())
 }
 
-fn remove_undeclared_idps(
+fn disable_undeclared_idps(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
     realm_name: &str,
@@ -67,8 +85,8 @@ fn remove_undeclared_idps(
 ) -> Result<(), IdentityError> {
     for cfg in engine.list_idps(realm_id)? {
         if !yaml_ids.contains(&cfg.id) {
-            engine.delete_idp(realm_id, &cfg.id)?;
-            info!(realm = %realm_name, idp = %cfg.name, "removed federation connector no longer in YAML");
+            engine.disable_idp(realm_id, &cfg.id)?;
+            info!(realm = %realm_name, idp = %cfg.name, "federation connector is no longer in hearth.yaml; switched off, the links of its users stay");
         }
     }
     Ok(())
@@ -125,13 +143,86 @@ pub(super) fn check_provider(
     .map(|_| ())
 }
 
-fn missing_setting(idp_name: &str, setting: &str) -> IdentityError {
-    IdentityError::InvalidInput {
-        reason: format!("federation connector '{idp_name}' is missing `{setting}`"),
+fn build_idp_config(
+    realm_id: &RealmId,
+    idp_id: &IdpId,
+    idp_name: &str,
+    provider: &FederationProviderYaml,
+) -> Result<crate::identity::federation::IdpConfig, IdentityError> {
+    let config = read_idp_config(realm_id, idp_id, idp_name, provider)?;
+    refuse_unusable(&config)?;
+    Ok(config)
+}
+
+fn refuse_unusable(config: &crate::identity::federation::IdpConfig) -> Result<(), IdentityError> {
+    use crate::identity::federation::IdpKind;
+
+    let refused = |key: &str, reason: &str| {
+        Err(IdentityError::InvalidInput {
+            reason: format!("federation connector '{}': `{key}` {reason}", config.name),
+        })
+    };
+    let saml = config.kind == IdpKind::Saml;
+    if !saml && config.client_id.trim().is_empty() {
+        return refused("client_id", "must not be empty");
+    }
+    let (sign_in, other) = if saml {
+        ("sso_url", "slo_url")
+    } else {
+        ("authorization_endpoint", "userinfo_endpoint")
+    };
+    let endpoints = [
+        (sign_in, Some(&config.authorization_endpoint)),
+        ("token_endpoint", (!saml).then_some(&config.token_endpoint)),
+        (other, config.userinfo_endpoint.as_ref()),
+        ("jwks_uri", config.jwks_uri.as_ref()),
+    ];
+    for (key, url) in endpoints {
+        let Some(url) = url else { continue };
+        let web = url.starts_with("https://") || url.starts_with("http://");
+        if !web || url.contains(char::is_whitespace) || Uri::try_from(url.clone()).is_err() {
+            return refused(key, "must be an http or https URL");
+        }
+    }
+    let shared = ["common", "organizations", "consumers"]
+        .map(|tenant| format!("https://login.microsoftonline.com/{tenant}/"));
+    for (key, url) in [
+        ("issuer", &config.issuer),
+        ("authorization_endpoint", &config.authorization_endpoint),
+        ("token_endpoint", &config.token_endpoint),
+    ] {
+        if shared.iter().any(|prefix| url.starts_with(prefix)) {
+            return refused(
+                key,
+                "must name one Microsoft tenant; Hearth does not accept the sign-ins of every \
+                 tenant",
+            );
+        }
+    }
+    Ok(())
+}
+
+fn provider_kind(kind: &str) -> Result<crate::identity::federation::IdpKind, IdentityError> {
+    use crate::identity::federation::{preset_lookup, IdpKind};
+
+    if let Some(preset) = preset_lookup(kind) {
+        return Ok(preset.kind);
+    }
+    match kind {
+        "oidc" => Ok(IdpKind::Oidc),
+        "microsoft" => Err(IdentityError::InvalidInput {
+            reason: MICROSOFT_REFUSAL.to_string(),
+        }),
+        other => Err(IdentityError::InvalidInput {
+            reason: format!(
+                "unknown federation provider type '{other}' \
+                 (expected: oidc|google|apple|github|saml)"
+            ),
+        }),
     }
 }
 
-fn build_idp_config(
+fn read_idp_config(
     realm_id: &RealmId,
     idp_id: &IdpId,
     idp_name: &str,
@@ -145,23 +236,7 @@ fn build_idp_config(
     }
 
     let preset = preset_lookup(&provider.kind);
-    let kind = match (preset, provider.kind.as_str()) {
-        (Some(p), _) => p.kind,
-        (None, "oidc") => IdpKind::Oidc,
-        (None, "microsoft") => {
-            return Err(IdentityError::InvalidInput {
-                reason: MICROSOFT_REFUSAL.to_string(),
-            });
-        }
-        (None, other) => {
-            return Err(IdentityError::InvalidInput {
-                reason: format!(
-                    "unknown federation provider type '{other}' \
-                     (expected: oidc|google|apple|github|saml)"
-                ),
-            });
-        }
-    };
+    let kind = provider_kind(&provider.kind)?;
 
     let display_name = provider
         .display_name
@@ -169,21 +244,25 @@ fn build_idp_config(
         .or_else(|| preset.map(|p| p.display_name.to_string()))
         .unwrap_or_else(|| idp_name.to_string());
 
-    let issuer = provider
-        .issuer
-        .clone()
-        .or_else(|| preset.map(|p| p.issuer.to_string()))
-        .ok_or_else(|| missing_setting(idp_name, "issuer"))?;
-    let authorization_endpoint = provider
-        .authorization_endpoint
-        .clone()
-        .or_else(|| preset.map(|p| p.authorization_endpoint.to_string()))
-        .ok_or_else(|| missing_setting(idp_name, "authorization_endpoint"))?;
-    let token_endpoint = provider
-        .token_endpoint
-        .clone()
-        .or_else(|| preset.map(|p| p.token_endpoint.to_string()))
-        .ok_or_else(|| missing_setting(idp_name, "token_endpoint"))?;
+    let required = |key: &str, value: &Option<String>, default: Option<&str>| {
+        value
+            .clone()
+            .or_else(|| default.map(str::to_string))
+            .ok_or_else(|| IdentityError::InvalidInput {
+                reason: format!("federation connector '{idp_name}' is missing `{key}`"),
+            })
+    };
+    let issuer = required("issuer", &provider.issuer, preset.map(|p| p.issuer))?;
+    let authorization_endpoint = required(
+        "authorization_endpoint",
+        &provider.authorization_endpoint,
+        preset.map(|p| p.authorization_endpoint),
+    )?;
+    let token_endpoint = required(
+        "token_endpoint",
+        &provider.token_endpoint,
+        preset.map(|p| p.token_endpoint),
+    )?;
     let userinfo_endpoint = provider
         .userinfo_endpoint
         .clone()
@@ -192,18 +271,19 @@ fn build_idp_config(
         .jwks_uri
         .clone()
         .or_else(|| preset.and_then(|p| p.jwks_uri.map(str::to_string)));
+    if kind == IdpKind::Oidc {
+        required("jwks_uri", &jwks_uri, None)?;
+    }
+    let client_id = required("client_id", &provider.client_id, None)?;
+    if kind != IdpKind::Apple && provider.client_secret.is_none() {
+        required("client_secret", &None, None)?;
+    }
 
     let scopes = provider
         .scopes
         .clone()
         .or_else(|| preset.map(|p| p.default_scopes.iter().map(|s| (*s).to_string()).collect()))
-        .unwrap_or_else(|| {
-            vec![
-                "openid".to_string(),
-                "email".to_string(),
-                "profile".to_string(),
-            ]
-        });
+        .unwrap_or_else(|| ["openid", "email", "profile"].map(str::to_string).to_vec());
 
     let apple_cfg = if kind == IdpKind::Apple {
         build_apple_config(idp_name, provider)?
@@ -223,7 +303,7 @@ fn build_idp_config(
         userinfo_endpoint,
         jwks_uri,
         scopes,
-        client_id: provider.client_id.clone().unwrap_or_default(),
+        client_id,
         client_secret: FederationSecret::new(
             provider
                 .client_secret
@@ -234,6 +314,7 @@ fn build_idp_config(
         leeway_seconds: cap_federation_leeway(provider.leeway_seconds),
         sign_authn_requests: false,
         portal_sign_in: false,
+        disabled: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
         allow_new_users: provider.allow_new_users,
@@ -339,6 +420,7 @@ fn build_saml_idp_config(
         leeway_seconds: crate::identity::federation::IdpConfig::default_leeway_seconds(),
         sign_authn_requests: provider.sign_authn_requests.unwrap_or(false),
         portal_sign_in: provider.portal_sign_in.unwrap_or(false),
+        disabled: false,
         want_assertions_signed: provider.want_assertions_signed.unwrap_or(false),
         trust_asserted_email: provider.trust_asserted_email.unwrap_or(false),
         allow_new_users: provider.allow_new_users,

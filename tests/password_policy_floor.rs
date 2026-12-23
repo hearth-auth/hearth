@@ -15,6 +15,7 @@ fn plain_session_context() -> SessionContext {
         device_label: None,
         mfa_proof: hearth::identity::MfaProof::None,
         sign_in: hearth::identity::SignInMethod::Unknown,
+        ..SessionContext::default()
     }
 }
 

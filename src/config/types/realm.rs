@@ -482,6 +482,20 @@ pub struct GroupYamlConfig {
     pub description: Option<String>,
 }
 
+impl GroupYamlConfig {
+    pub(crate) fn slug(&self) -> String {
+        self.slug.clone().unwrap_or_else(|| {
+            let mut slug = self.name.to_lowercase().replace(' ', "-");
+            let mut end = slug.len().min(63);
+            while !slug.is_char_boundary(end) {
+                end -= 1;
+            }
+            slug.truncate(end);
+            slug
+        })
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RealmMigrateYaml {
@@ -644,10 +658,6 @@ pub struct RealmYamlConfig {
     pub migrate: Option<RealmMigrateYaml>,
     #[serde(default)]
     pub attribute_definitions: Option<AttributeDefinitionsYaml>,
-    #[serde(default)]
-    pub archive_drop: Option<bool>,
-    #[serde(default)]
-    pub rotate_signing_key: Option<bool>,
     #[serde(default)]
     pub seed_users: Option<Vec<SeedUserYamlConfig>>,
     #[serde(default)]

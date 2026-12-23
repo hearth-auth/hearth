@@ -1,4 +1,6 @@
 use super::*;
+use crate::audit::{Actor, AuditContext};
+use crate::identity::engine::bulk_import::IMPORT_PIPELINE_DEPTH;
 
 fn durable_engine() -> (
     tempfile::TempDir,
@@ -28,7 +30,7 @@ fn durable_engine() -> (
     (dir, engine, storage, audit)
 }
 
-fn import_request(email: &str) -> ImportUserRequest {
+pub(super) fn import_request(email: &str) -> ImportUserRequest {
     ImportUserRequest {
         id: None,
         email: email.to_string(),
@@ -53,7 +55,7 @@ fn a_bulk_import_commits_many_users_with_each_fsync() {
     requests.push(import_request("bulk00010@example.com"));
     let before = storage.wal_sync_count();
 
-    let results = engine.import_users(&realm, &requests);
+    let results = engine.import_users(&realm, &requests, &import_context());
 
     let syncs = storage.wal_sync_count() - before;
     assert_eq!(results.len(), n + 1);
@@ -106,7 +108,7 @@ fn concurrent_bulk_imports_all_finish() {
             let requests: Vec<ImportUserRequest> = (0..per_thread)
                 .map(|i| import_request(&format!("t{t}-{i:05}@example.com")))
                 .collect();
-            let results = engine.import_users(&realm, &requests);
+            let results = engine.import_users(&realm, &requests, &import_context());
             let imported = results.iter().filter(|result| result.is_ok()).count();
             done.send(imported).expect("send");
         });
@@ -155,7 +157,7 @@ fn a_restore_commits_more_users_with_each_fsync_than_a_live_import() {
         .map(|i| import_request(&format!("live{i:05}@example.com")))
         .collect();
     let before = storage.wal_sync_count();
-    let results = engine.import_users(&realm, &live);
+    let results = engine.import_users(&realm, &live, &import_context());
     let live_syncs = storage.wal_sync_count() - before;
     assert!(results.iter().all(Result::is_ok), "every live user imports");
     assert!(
@@ -184,7 +186,7 @@ fn concurrent_restores_and_live_imports_all_finish() {
             let results = if t % 2 == 0 {
                 engine.restore_users(&realm, &requests)
             } else {
-                engine.import_users(&realm, &requests)
+                engine.import_users(&realm, &requests, &import_context())
             };
             let imported = results.iter().filter(|result| result.is_ok()).count();
             done.send(imported).expect("send");
@@ -342,7 +344,7 @@ fn a_bulk_import_imports_one_by_one_the_users_without_a_merged_write() {
         .map(|i| import_request(&format!("mixed{i:03}@example.com")))
         .collect();
 
-    let results = engine.import_users(&realm, &requests);
+    let results = engine.import_users(&realm, &requests, &import_context());
 
     assert_eq!(results.len(), n);
     for (i, result) in results.iter().enumerate() {
@@ -357,6 +359,13 @@ fn a_bulk_import_imports_one_by_one_the_users_without_a_merged_write() {
         n,
         "one UserCreated event per imported user"
     );
+}
+
+pub(super) fn import_context() -> AuditContext {
+    AuditContext {
+        actor: Actor::System,
+        metadata: None,
+    }
 }
 
 #[test]
@@ -388,21 +397,22 @@ fn an_imported_password_with_an_impossible_date_still_gets_too_old() {
             created_at_micros: Some(created_at),
             pepper_version: None,
         });
-        let imported = engine.import_users(realm.id(), &[request]).remove(0);
+        let imported = engine
+            .import_users(realm.id(), &[request], &import_context())
+            .remove(0);
         imported.expect("import").id().clone()
     };
     let past = import("past@example.com", i64::MIN);
     let future = import("future@example.com", i64::MAX);
-    let sign_in = |user: &UserId| engine.verify_password(realm.id(), user, &password);
+    let expired = |user: &UserId| {
+        let right = engine.verify_password(realm.id(), user, &password);
+        assert!(right.expect("verify"));
+        let expired = engine.password_has_expired(realm.id(), user);
+        expired.expect("password age")
+    };
 
-    assert!(matches!(
-        sign_in(&past),
-        Err(IdentityError::PasswordExpired)
-    ));
-    assert!(matches!(sign_in(&future), Ok(true)));
+    assert!(expired(&past));
+    assert!(!expired(&future));
     clock.advance(2 * 86_400_000_000);
-    assert!(matches!(
-        sign_in(&future),
-        Err(IdentityError::PasswordExpired)
-    ));
+    assert!(expired(&future));
 }

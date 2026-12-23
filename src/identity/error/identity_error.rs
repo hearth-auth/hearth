@@ -122,6 +122,8 @@ pub enum IdentityError {
     MemberLimitReached,
     #[error("invalid or expired invitation")]
     InvitationInvalid,
+    #[error("the invited address has an account; sign in to it to accept the invitation")]
+    InvitationRequiresSignIn,
     #[error("an invitation for this email already exists")]
     DuplicateInvitation,
     #[error("name or slug '{slug}' is reserved and cannot be used")]
@@ -199,6 +201,8 @@ pub enum IdentityError {
         realm_name: String,
         errors: Vec<crate::rbac::RegistryError>,
     },
+    #[error("{}", .parts.join("; "))]
+    ConfigNotApplied { parts: Vec<String> },
     #[error("storage error: {0}")]
     Storage(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("serialization error: {reason}")]

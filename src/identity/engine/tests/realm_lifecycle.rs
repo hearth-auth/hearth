@@ -878,3 +878,57 @@ async fn a_realm_stays_untouched_when_its_deletion_cannot_be_recorded() {
         "nothing was deleted"
     );
 }
+
+#[test]
+fn a_realm_in_its_deletion_takes_no_client_from_the_file() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = engine
+        .create_realm(&CreateRealmRequest {
+            name: "acme-corp".to_string(),
+            config: None,
+        })
+        .expect("create realm");
+    let import = |id: ClientId| {
+        engine.import_client(
+            realm.id(),
+            &ImportClientRequest {
+                id: Some(id),
+                client_name: "Web".to_string(),
+                redirect_uris: vec!["https://web.example.com/cb".to_string()],
+                ..Default::default()
+            },
+        )
+    };
+    let stored = ClientId::generate();
+    import(stored.clone()).expect("import into an active realm");
+    let set_status = |status| {
+        let request = UpdateRealmRequest {
+            status: Some(status),
+            ..Default::default()
+        };
+        engine
+            .update_realm(realm.id(), &request)
+            .expect("set the status")
+    };
+    let declared = crate::identity::DeclaredClient::default();
+
+    set_status(RealmStatus::Suspended);
+    engine
+        .mark_client_declared(realm.id(), &stored)
+        .expect("a suspended realm takes the file");
+
+    set_status(RealmStatus::DeletingInProgress);
+    let refused = [
+        import(ClientId::generate()).map(drop),
+        engine.mark_client_declared(realm.id(), &stored),
+        engine
+            .update_client_from_config(realm.id(), &stored, &declared)
+            .map(drop),
+    ];
+    for result in refused {
+        assert!(
+            matches!(result, Err(IdentityError::RealmSuspended)),
+            "{result:?}"
+        );
+    }
+}

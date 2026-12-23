@@ -84,6 +84,7 @@ impl IdentityError {
             Self::DuplicateOrgSlug => Some("HEARTH_ORG_DUPLICATE_SLUG"),
 
             Self::InvitationInvalid => Some("HEARTH_INVITATION_INVALID"),
+            Self::InvitationRequiresSignIn => Some("HEARTH_INVITATION_REQUIRES_SIGN_IN"),
             Self::DuplicateInvitation => Some("HEARTH_INVITATION_DUPLICATE"),
 
             Self::ReservedSlug { .. } => Some("HEARTH_RESERVED_SLUG"),
@@ -191,6 +192,7 @@ impl IdentityError {
             | Self::Serialization { .. }
             | Self::Internal { .. }
             | Self::ConfigInvalid { .. }
+            | Self::ConfigNotApplied { .. }
             | Self::AuditFailure { .. } => None,
         }
     }

@@ -8,11 +8,13 @@ use hearth::identity::onboarding::{
     SETUP_TOKEN_FILENAME,
 };
 use hearth::identity::{
-    CleartextPassword, CreateRealmRequest, CredentialConfig, EmbeddedIdentityEngine,
-    IdentityConfig, IdentityEngine, Realm, UserStatus,
+    CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, IdentityError, Realm,
+    UpdateUserRequest, UserStatus,
 };
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth_test_support::hooked_storage::HookedStorage;
 
 #[derive(Default)]
 struct RecordingEmailSender {
@@ -51,6 +53,8 @@ struct TestEnv {
     authz: Arc<dyn RbacEngine>,
     email: Arc<RecordingEmailSender>,
     service: Arc<OnboardingService>,
+    email_service: Arc<EmailService>,
+    storage: Arc<HookedStorage>,
     temp: tempfile::TempDir,
 }
 
@@ -62,7 +66,9 @@ impl TestEnv {
     fn with_email_sender(email: Arc<RecordingEmailSender>) -> Self {
         let temp = tempfile::tempdir().expect("tempdir");
         let storage_cfg = StorageConfig::dev(temp.path().to_path_buf());
-        let storage = Arc::new(EmbeddedStorageEngine::open(storage_cfg).expect("open storage"));
+        let storage = Arc::new(HookedStorage::new(Arc::new(
+            EmbeddedStorageEngine::open(storage_cfg).expect("open storage"),
+        )));
         let storage_dyn: Arc<dyn StorageEngine> = Arc::clone(&storage) as _;
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let authz: Arc<dyn RbacEngine> = Arc::new(EmbeddedRbacEngine::new(
@@ -100,7 +106,7 @@ impl TestEnv {
         let service = Arc::new(OnboardingService::new(
             Arc::clone(&identity),
             Arc::clone(&authz),
-            email_service,
+            Arc::clone(&email_service),
             temp.path().to_path_buf(),
         ));
         Self {
@@ -108,8 +114,24 @@ impl TestEnv {
             authz,
             email,
             service,
+            email_service,
+            storage,
             temp,
         }
+    }
+
+    fn node(&self, data_dir: &std::path::Path) -> OnboardingService {
+        OnboardingService::new(
+            Arc::clone(&self.identity),
+            Arc::clone(&self.authz),
+            Arc::clone(&self.email_service),
+            data_dir.to_path_buf(),
+        )
+    }
+
+    fn start(&self, data_dir: &std::path::Path) -> Option<String> {
+        let (identity, authz) = (self.identity.as_ref(), self.authz.as_ref());
+        ensure_setup_token(identity, authz, data_dir, None, None, None, false).expect("start")
     }
 
     fn data_dir(&self) -> &std::path::Path {
@@ -150,6 +172,7 @@ fn ensure_setup_token_creates_file_on_first_run() {
     let env = TestEnv::new();
     let token = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         Some("https://auth.example.com"),
         None,
@@ -168,6 +191,7 @@ fn ensure_setup_token_is_idempotent_on_restart() {
     let env = TestEnv::new();
     let a = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         None,
         None,
@@ -178,6 +202,7 @@ fn ensure_setup_token_is_idempotent_on_restart() {
     .expect("token");
     let b = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         None,
         None,
@@ -203,6 +228,7 @@ fn ensure_setup_token_preserves_file_when_realms_exist() {
 
     let token = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         None,
         None,
@@ -224,6 +250,7 @@ fn consume_setup_token_accepts_matching_token() {
     let env = TestEnv::new();
     let token = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         None,
         None,
@@ -241,6 +268,7 @@ fn consume_setup_token_rejects_mismatch() {
     let env = TestEnv::new();
     let _ = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         None,
         None,
@@ -268,6 +296,7 @@ fn consume_setup_token_accepts_when_realms_exist_and_file_present() {
     let env = TestEnv::new();
     let token = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         None,
         None,
@@ -293,6 +322,7 @@ fn setup_token_survives_realm_reconciliation() {
     let env = TestEnv::new();
     let token = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         None,
         None,
@@ -311,6 +341,7 @@ fn setup_token_survives_realm_reconciliation() {
 
     let token2 = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         None,
         None,
@@ -331,6 +362,7 @@ fn complete_setup_creates_admin_and_sends_email() {
     let env = TestEnv::new();
     let _ = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         None,
         None,
@@ -341,7 +373,7 @@ fn complete_setup_creates_admin_and_sends_email() {
     .expect("token");
     let _ignored = env.seed_realm("hearth-prod");
 
-    let pw = CleartextPassword::new(b"correct-horse-battery-staple".to_vec());
+    let pw = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
     let outcome = env
         .service
         .complete_setup(
@@ -402,6 +434,7 @@ fn session_creation_blocked_for_pending_verification_user() {
     let env = TestEnv::new();
     let _ = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         None,
         None,
@@ -439,6 +472,7 @@ fn verify_email_token_activates_user_and_unblocks_session() {
     let env = TestEnv::new();
     let _ = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         None,
         None,
@@ -493,6 +527,7 @@ fn verify_email_token_rejects_reuse() {
     let env = TestEnv::new();
     let _ = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         None,
         None,
@@ -567,10 +602,85 @@ fn complete_setup_refuses_when_setup_token_absent() {
 }
 
 #[test]
+fn a_refused_password_leaves_setup_open_for_the_same_address() {
+    let env = TestEnv::new();
+    ensure_setup_token(
+        env.identity.as_ref(),
+        env.authz.as_ref(),
+        env.data_dir(),
+        None,
+        None,
+        None,
+        false,
+    )
+    .expect("ensure");
+    let complete = |password: &str| {
+        let password = CleartextPassword::from_string(password.to_string());
+        let address = "admin@example.com";
+        env.service
+            .complete_setup(address, "Admin", &password, "http://localhost:8420")
+    };
+
+    let refused = complete("short");
+    assert!(
+        matches!(
+            refused,
+            Err(OnboardingError::Identity(
+                IdentityError::InvalidInput { .. }
+            ))
+        ),
+        "{refused:?}"
+    );
+    complete("quartz lantern 4717 meadow orbit").expect("the next try works");
+}
+
+#[test]
+fn setup_is_closed_once_an_administrator_is_active() {
+    let env = TestEnv::new();
+    let ensure = || {
+        ensure_setup_token(
+            env.identity.as_ref(),
+            env.authz.as_ref(),
+            env.data_dir(),
+            None,
+            None,
+            None,
+            false,
+        )
+        .expect("ensure")
+    };
+    let token = ensure().expect("token");
+    env.service.verify_setup_token(&token).expect("open");
+    let password = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
+    let system = hearth::core::RealmId::new(uuid::Uuid::nil());
+    env.identity
+        .create_user_with_password(
+            &system,
+            &CreateUserRequest {
+                email: "admin@example.com".to_string(),
+                display_name: "Admin".to_string(),
+                ..Default::default()
+            },
+            &password,
+            UserStatus::Active,
+        )
+        .expect("administrator");
+
+    let closed = env.service.verify_setup_token(&token);
+    assert!(
+        matches!(closed, Err(OnboardingError::AlreadyConfigured)),
+        "{closed:?}"
+    );
+    assert!(ensure().is_none(), "no new token at the next start");
+    assert!(!env.setup_token_path().exists());
+}
+
+#[test]
 fn complete_setup_succeeds_without_app_realms() {
     let env = TestEnv::new();
     let _ = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         None,
         None,
@@ -580,7 +690,7 @@ fn complete_setup_succeeds_without_app_realms() {
     .expect("ensure")
     .expect("token");
 
-    let pw = CleartextPassword::new(b"correct-horse-battery-staple".to_vec());
+    let pw = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
     let outcome = env
         .service
         .complete_setup("admin@example.com", "Admin", &pw, "http://localhost:8420")
@@ -640,9 +750,17 @@ fn complete_setup_surfaces_email_delivery_failure() {
         temp.path().to_path_buf(),
     );
 
-    let _ = ensure_setup_token(identity.as_ref(), temp.path(), None, None, None, false)
-        .expect("ensure")
-        .expect("token");
+    let _ = ensure_setup_token(
+        identity.as_ref(),
+        authz.as_ref(),
+        temp.path(),
+        None,
+        None,
+        None,
+        false,
+    )
+    .expect("ensure")
+    .expect("token");
 
     identity
         .create_realm(&CreateRealmRequest {
@@ -660,9 +778,34 @@ fn complete_setup_surfaces_email_delivery_failure() {
         "expected Email(_), got {err:?}"
     );
     assert!(
-        !temp.path().join(SETUP_TOKEN_FILENAME).exists(),
-        "setup token must be removed even when email delivery fails"
+        temp.path().join(SETUP_TOKEN_FILENAME).exists(),
+        "the setup token stays until the mail is accepted, so that the form works again"
     );
+
+    let mails = Arc::new(RecordingEmailSender::default());
+    let working = EmailService::new(
+        Arc::clone(&mails) as hearth::identity::SharedEmailSender,
+        "Hearth".to_string(),
+        None,
+        EmailBranding::default(),
+        String::new(),
+        None,
+    );
+    let service = OnboardingService::new(
+        Arc::clone(&identity),
+        Arc::clone(&authz),
+        Arc::new(working.expect("email service")),
+        temp.path().to_path_buf(),
+    );
+    let pw = CleartextPassword::new(b"another-password-2".to_vec());
+    let outcome = service
+        .complete_setup("boom@example.com", "B", &pw, "http://localhost:8420")
+        .expect("the same address works after the mail settings are fixed");
+    assert_eq!(mails.count(), 1);
+    assert!(identity
+        .verify_password(&outcome.realm_id, &outcome.admin_user_id, &pw)
+        .expect("verify"));
+    assert!(!temp.path().join(SETUP_TOKEN_FILENAME).exists());
 }
 
 #[test]
@@ -681,6 +824,7 @@ fn ensure_setup_token_sends_notification_email_when_configured() {
 
     let token = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         Some("https://auth.example.com"),
         Some(&email_service),
@@ -720,6 +864,7 @@ fn ensure_setup_token_absolute_url_when_base_url_absent() {
 
     ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         None,
         Some(&email_service),
@@ -742,6 +887,7 @@ fn ensure_setup_token_no_email_when_sender_absent() {
     let env = TestEnv::new();
     let token = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         Some("https://auth.example.com"),
         None,
@@ -769,6 +915,7 @@ fn ensure_setup_token_failing_email_is_non_fatal() {
 
     let token = ensure_setup_token(
         env.identity.as_ref(),
+        env.authz.as_ref(),
         env.data_dir(),
         Some("https://auth.example.com"),
         Some(&email_service),
@@ -783,4 +930,170 @@ fn ensure_setup_token_failing_email_is_non_fatal() {
         43,
         "token still generated despite email failure"
     );
+}
+
+fn submit(env: &TestEnv, service: &OnboardingService, email: &str) -> Result<(), OnboardingError> {
+    let password = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
+    let done = service.complete_setup(email, "Admin", &password, "http://localhost:8420")?;
+    let access = env
+        .authz
+        .resolve_permissions(&done.admin_user_id, &done.realm_id, None, None)
+        .expect("permissions");
+    assert!(access
+        .permissions
+        .iter()
+        .any(|p| p.as_str() == "hearth.admin"));
+    Ok(())
+}
+
+fn system_users(env: &TestEnv) -> Vec<String> {
+    let system = hearth::core::RealmId::new(uuid::Uuid::nil());
+    let page = hearth::core::PageRequest::new(0, 10);
+    let users = env
+        .identity
+        .list_users(&system, &page)
+        .expect("users")
+        .items;
+    users.iter().map(|u| u.email().to_string()).collect()
+}
+
+#[test]
+fn a_setup_that_finishes_during_another_leaves_one_administrator() {
+    let env = Arc::new(TestEnv::new());
+    env.start(env.data_dir())
+        .expect("the first start opens setup");
+
+    let other = Arc::clone(&env);
+    env.storage
+        .before_next_write("rba:first_administrator", move || {
+            submit(&other, &other.service, "there@example.com").expect("the other submit");
+        });
+    let late = submit(&env, &env.service, "here@example.com");
+    env.storage.assert_hook_ran();
+
+    assert!(
+        matches!(late, Err(OnboardingError::AlreadyConfigured)),
+        "one setup token makes one administrator: {late:?}"
+    );
+    assert_eq!(system_users(&env), ["there@example.com"]);
+}
+
+#[test]
+fn only_the_waiting_administrator_can_repeat_the_setup_on_any_node() {
+    let env = TestEnv::new();
+    let other_dir = tempfile::tempdir().expect("tempdir");
+    let other_node = env.node(other_dir.path());
+    env.start(env.data_dir())
+        .expect("the first start opens setup");
+    let token = env.start(other_dir.path()).expect("on both nodes");
+    let password = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
+    let first = env
+        .service
+        .complete_setup("admin@example.com", "Admin", &password, "http://x")
+        .expect("setup");
+
+    let second = submit(&env, &other_node, "second@example.com");
+    assert!(
+        matches!(second, Err(OnboardingError::AlreadyConfigured)),
+        "{second:?}"
+    );
+    assert_eq!(system_users(&env), ["admin@example.com"]);
+    submit(&env, &other_node, "admin@example.com").expect("the same address asks for a new link");
+    assert_eq!(system_users(&env), ["admin@example.com"]);
+
+    let verified = UpdateUserRequest {
+        status: Some(UserStatus::Active),
+        ..UpdateUserRequest::default()
+    };
+    env.identity
+        .update_user(&first.realm_id, &first.admin_user_id, &verified)
+        .expect("the link was opened");
+    assert_eq!(env.start(env.data_dir()), None, "closed after a restart");
+    let checked = other_node.verify_setup_token(&token);
+    assert!(
+        matches!(checked, Err(OnboardingError::AlreadyConfigured)),
+        "the other node's page stays open: {checked:?}"
+    );
+}
+
+#[test]
+fn setup_stays_closed_after_the_administrator_was_deleted() {
+    let env = TestEnv::new();
+    env.start(env.data_dir()).expect("open");
+    let password = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
+    let request = CreateUserRequest {
+        email: "admin@example.com".to_string(),
+        display_name: "Admin".to_string(),
+        ..CreateUserRequest::default()
+    };
+    let system = hearth::core::RealmId::new(uuid::Uuid::nil());
+    let admin = env
+        .identity
+        .create_user_with_password(&system, &request, &password, UserStatus::Active)
+        .expect("an administrator of an older version");
+    let closed = submit(&env, &env.service, "new@example.com");
+    assert!(
+        matches!(closed, Err(OnboardingError::AlreadyConfigured)),
+        "{closed:?}"
+    );
+
+    env.identity
+        .delete_user(&system, admin.id())
+        .expect("delete");
+    let late = submit(&env, &env.service, "new@example.com");
+    assert!(
+        matches!(late, Err(OnboardingError::AlreadyConfigured)),
+        "a page that was open all the time: {late:?}"
+    );
+    assert_eq!(env.start(env.data_dir()), None, "setup opens only once");
+}
+
+#[test]
+fn setup_stays_closed_after_the_administrator_that_it_made_was_deleted() {
+    let env = TestEnv::new();
+    env.start(env.data_dir()).expect("open");
+    submit(&env, &env.service, "admin@example.com").expect("setup");
+    let system = hearth::core::RealmId::new(uuid::Uuid::nil());
+    let admin = env
+        .identity
+        .get_user_by_email(&system, "admin@example.com")
+        .expect("read")
+        .expect("administrator");
+    env.identity
+        .delete_user(&system, admin.id())
+        .expect("delete");
+    assert_eq!(env.start(env.data_dir()), None, "setup opens only once");
+}
+
+#[test]
+fn an_administrator_made_on_the_host_closes_a_setup_that_never_finished() {
+    let env = TestEnv::new();
+    env.start(env.data_dir()).expect("setup is open");
+    env.storage
+        .lose_answer_of_next_conditional_write("rba:first_administrator");
+    let stuck = submit(&env, &env.service, "waiting@example.com");
+    assert!(matches!(stuck, Err(OnboardingError::Authz(_))), "{stuck:?}");
+    env.start(env.data_dir())
+        .expect("the same address can finish the setup");
+
+    let request = CreateUserRequest {
+        email: "host@example.com".to_string(),
+        display_name: "Host".to_string(),
+        ..CreateUserRequest::default()
+    };
+    let password = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
+    env.identity
+        .create_user_with_password(
+            &hearth::core::RealmId::new(uuid::Uuid::nil()),
+            &request,
+            &password,
+            UserStatus::Active,
+        )
+        .expect("the administrator from the host");
+
+    assert_eq!(env.start(env.data_dir()), None);
+    assert!(matches!(
+        submit(&env, &env.service, "waiting@example.com"),
+        Err(OnboardingError::InvalidSetupToken | OnboardingError::AlreadyConfigured)
+    ));
 }

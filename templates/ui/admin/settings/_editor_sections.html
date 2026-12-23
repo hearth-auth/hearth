@@ -380,15 +380,6 @@
       <p class="mt-0.5 text-xs text-ht-content-muted">Authorization code lifetime (e.g. 10m). Default: 10m.</p>
       <input type="text" data-bind="oidc.authorization_code_ttl" class="mt-1.5 input">
     </div>
-    <div>
-      <label class="block text-sm font-medium text-ht-content-secondary">Enforce Nonces</label>
-      <p class="mt-0.5 text-xs text-ht-content-muted">Require nonce uniqueness in authorization requests.</p>
-      <select data-bind-bool="oidc.enforce_nonces" class="mt-1.5 input">
-        <option value="">— not set —</option>
-        <option value="true">Enabled</option>
-        <option value="false">Disabled</option>
-      </select>
-    </div>
   </div>
 </div>
 

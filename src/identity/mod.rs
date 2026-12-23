@@ -32,6 +32,7 @@ pub(crate) mod otp;
 mod paging;
 pub mod prelude;
 pub mod ra_token;
+mod realm_limits;
 pub mod search;
 pub(crate) mod search_index;
 pub mod second_factors;
@@ -44,7 +45,7 @@ mod types;
 pub mod user_code;
 pub mod user_create_gate;
 pub(crate) mod user_index;
-mod validation;
+pub(crate) mod validation;
 pub(crate) mod webauthn;
 
 pub use crate::storage::kek as key_encryption;
@@ -115,17 +116,18 @@ pub use tokens::{
 pub use totp::{is_totp_code, RecoveryCodes, TotpEnrollment};
 pub use types::{
     canonicalize_scopes, AttributeDefinition, AttributeDefinitions, AttributeType,
-    AuthorizationScopes, BreachCheckConfig, BulkResult, CidrPolicy, ConsentDecision,
-    ConsentDisclosure, ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry, ConsentPreview,
-    ConsentRecord, ConsentState, ConsentSurface, CreateInvitationRequest,
+    AuthorizationScopes, BeforeUserWrite, BreachCheckConfig, BulkResult, CidrPolicy,
+    ConsentDecision, ConsentDisclosure, ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry,
+    ConsentPreview, ConsentRecord, ConsentState, ConsentSurface, CreateInvitationRequest,
     CreateOrganizationRequest, CreateRealmRequest, CreateScimUserRequest, CreateUserRequest,
-    CreateWebhookRequest, CredentialExport, DcrPolicy, DemoSeedOutcome, DemoSeedSpec,
+    CreateWebhookRequest, CredentialExport, DcrPolicy, DeclaredUser, DemoSeedOutcome, DemoSeedSpec,
     ExternalIdChange, FederationLinkExport, ImportClientRequest, ImportRecords, ImportUserRequest,
-    InvitationStatus, MfaFactorExport, MfaProof, MigrationReport, Organization, OrganizationConfig,
-    OrganizationInvitation, OrganizationMembership, OrganizationRole, OrganizationStatus, Page,
-    PasswordEmail, PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest, ProviderSignIn,
-    RawCredential, Realm, RealmConfig, RealmQuotaConfig, RealmStatus, RegisterUserRequest,
-    RegisterUserResponse, RegistrationPolicy, RequiredAction, RestoredUserState, SamlKeyStep,
+    ImportedApplication, InvitationAcceptor, InvitationDetails, InvitationStatus, MfaFactorExport,
+    MfaProof, MigrationReport, NewMember, Organization, OrganizationConfig, OrganizationInvitation,
+    OrganizationMembership, OrganizationRole, OrganizationStatus, Page, PasswordEmail,
+    PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest, ProviderSignIn, RawCredential,
+    Realm, RealmConfig, RealmQuotaConfig, RealmStatus, RegisterUserRequest, RegisterUserResponse,
+    RegistrationMail, RegistrationPolicy, RequiredAction, RestoredUserState, SamlKeyStep,
     ScimMappingExport, ScimMappingKind, ScimMembersStored, ScopesByResource, Session,
     SessionContext, SessionLimitPolicy, SignInMethod, UpdateOrganizationRequest,
     UpdateRealmRequest, UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest,

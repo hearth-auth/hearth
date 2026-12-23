@@ -588,6 +588,9 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
             (StatusCode::UNPROCESSABLE_ENTITY, "member limit reached")
         }
         IdentityError::InvitationInvalid => (StatusCode::BAD_REQUEST, "invalid invitation"),
+        IdentityError::InvitationRequiresSignIn => {
+            (StatusCode::CONFLICT, "sign in to accept the invitation")
+        }
         IdentityError::DuplicateInvitation => (StatusCode::CONFLICT, "duplicate invitation"),
         IdentityError::ReservedSlug { .. } => (StatusCode::CONFLICT, "slug_reserved"),
         IdentityError::SlugInCooldown { .. } => (StatusCode::CONFLICT, "slug_cooldown"),
@@ -671,7 +674,8 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         | IdentityError::Storage(_)
         | IdentityError::Serialization { .. }
         | IdentityError::Internal { .. }
-        | IdentityError::ConfigInvalid { .. } => {
+        | IdentityError::ConfigInvalid { .. }
+        | IdentityError::ConfigNotApplied { .. } => {
             (StatusCode::INTERNAL_SERVER_ERROR, "internal error")
         }
         IdentityError::TokenTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, "token too large"),

@@ -38,8 +38,6 @@ Verified with `hearth config validate <file>`; see [§6](#6-verifying-your-confi
 
 The full recipe, behavior breakdown, Keycloak-importer gap, and known limitations are below.
 
-> **Note on the nested `source:` shape.** Some shorthand examples in the spec docs ([`openspec/specs/custom-permissions/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/custom-permissions/spec.md), [`docs/guides/configuration-reference.md`](configuration-reference.md)) show the source variant flattened onto the mapping (`source: role_subset, prefix: "..."`). The current implementation rejects that form — `ClaimMapping.source` deserializes as a nested `ClaimSource` value with `source` as its discriminator. Use the nested shape above. The spec docs need a follow-up correction; this guide reflects what `hearth config validate` accepts today.
-
 ---
 
 ## 1. Concept
@@ -101,7 +99,7 @@ realms:
           permissions: [my-app.docs.read]
           description: "Read-only access for the my-app client"
 
-    oauth_clients:
+    applications:
       my-app:
         name: "My App"
         slug: my-app                # used by allowed_clients below

@@ -94,6 +94,7 @@ impl EmbeddedIdentityEngine {
                 .map(|_| AtomicI64::new(0))
                 .collect(),
             realm_status_cache: Arc::clone(&caches.realm_status),
+            session_limits_cache: Arc::clone(&caches.session_limits),
             // INVARIANT: guard released in scoped block before I/O in get_or_create_saml_signing_key.
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             attempt_trackers: Mutex::new(HashMap::new()),
@@ -126,7 +127,6 @@ impl EmbeddedIdentityEngine {
             running_realm_deletes: Arc::default(),
             running_realm_restores: std::sync::Mutex::default(),
             // INVARIANT: guard held for entire sync org write op; released when method returns.
-            org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
             session_cache: Arc::clone(&caches.sessions),
@@ -180,6 +180,7 @@ impl EmbeddedIdentityEngine {
                 .map(|_| AtomicI64::new(0))
                 .collect(),
             realm_status_cache: Arc::clone(&caches.realm_status),
+            session_limits_cache: Arc::clone(&caches.session_limits),
             // INVARIANT: guard released in scoped block before I/O in get_or_create_saml_signing_key.
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             attempt_trackers: Mutex::new(HashMap::new()),
@@ -212,7 +213,6 @@ impl EmbeddedIdentityEngine {
             running_realm_deletes: Arc::default(),
             running_realm_restores: std::sync::Mutex::default(),
             // INVARIANT: guard held for entire sync org write op; released when method returns.
-            org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
             session_cache: Arc::clone(&caches.sessions),

@@ -8,6 +8,7 @@ pub mod error;
 mod logo;
 pub mod reconcile;
 pub mod removed;
+mod restart;
 mod security_keys;
 mod types;
 pub mod validate;
@@ -26,6 +27,7 @@ pub use editor::{check_edited, declared_realm_names, hide_secrets};
 pub use env::{EnvVarWarning, EnvVarWarningKind};
 pub use error::ConfigError;
 pub use logo::{load_logo_file, MAX_LOGO_BYTES};
+pub use restart::{shared_digest, RestartSettings};
 pub use security_keys::{registered_security_key_paths, security_key_liveness_issues};
 pub use types::parse_duration_to_micros;
 pub use types::BackupSecurityYaml;
@@ -47,4 +49,6 @@ pub use types::{
 };
 pub use types::{AgentAuthCapabilities, AgentAuthConfig, AgentCapabilitySwitches};
 pub use types::{Config, ValidationIssue};
-pub use validate::{check_mfa_methods, cluster_join_existing_warning, deferred_server_warnings};
+pub use validate::{
+    check_mfa_methods, cluster_join_existing_warning, deferred_server_warnings, parse_key_32,
+};

@@ -178,7 +178,7 @@ impl EmbeddedIdentityEngine {
         keep: Option<&ProviderSubject>,
         found: &mut SignInRows,
     ) -> Result<(), IdentityError> {
-        let known = self.list_idps(realm_id)?.into_iter().map(|idp| idp.id);
+        let known = self.stored_idps(realm_id)?.into_iter().map(|idp| idp.id);
         let linked = self.list_external_identities_for_user(realm_id, user_id)?;
         let providers: HashSet<IdpId> = known.chain(linked.into_iter().map(|(id, _)| id)).collect();
         for idp_id in providers {

@@ -21,6 +21,7 @@ mod applications;
 mod config_checks;
 mod email;
 mod realm_auth;
+mod startup;
 
 use applications::validate_realm_applications_all;
 use email::validate_email_all;
@@ -31,6 +32,8 @@ struct DevModeYaml {
     #[serde(default)]
     dev_mode: bool,
 }
+
+pub use startup::parse_key_32;
 
 pub fn yaml_declares_dev_mode(yaml: &str) -> bool {
     serde_norway::from_str::<DevModeYaml>(yaml).is_ok_and(|dm| dm.dev_mode)
@@ -123,6 +126,8 @@ impl Config {
         {
             return Err(err);
         }
+        serde_norway::from_str::<serde_norway::Value>(&substituted)
+            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
         if yaml_declares_dev_mode(&substituted) {
             return Err(ConfigError::ValidationError {
                 field: "dev_mode".to_string(),
@@ -224,6 +229,8 @@ impl Config {
         {
             return Err(err);
         }
+        serde_norway::from_str::<serde_norway::Value>(&substituted)
+            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
         let mut config: Self = serde_norway::from_str(&substituted)
             .map_err(|e| ConfigError::ParseError(e.to_string()))?;
         config.config_warnings = warnings;
@@ -280,6 +287,7 @@ impl Config {
 
         self.validate_onboarding_and_security(&mut issues);
         validate_agent_auth_all(&self.agent_auth, self.dev_mode, &mut issues);
+        startup::validate_startup_all(self, &mut issues);
 
         if !self.dev_mode {
             let mut env_issues = Vec::new();
@@ -364,6 +372,17 @@ impl SecurityYaml {
                 "must be >= 1 (a bound of 0 would shed every admin login); \
                  omit the key to default to the small reserved admin pool",
             ));
+        }
+        for (field, bound) in [
+            ("max_in_flight", self.password.kdf.max_in_flight),
+            ("admin_max_in_flight", self.password.kdf.admin_max_in_flight),
+        ] {
+            if bound.is_some_and(|bound| bound > tokio::sync::Semaphore::MAX_PERMITS) {
+                return Err(invalid(
+                    &format!("security.password.kdf.{field}"),
+                    "is larger than the server can count",
+                ));
+            }
         }
         if self.password.kdf.max_queue_wait_ms == 0 {
             return Err(invalid(
@@ -530,47 +549,21 @@ fn validate_auth_password_costs(auth: &AuthConfig, issues: &mut Vec<ValidationIs
     }
 }
 
-fn validate_argon2_ceilings(
-    auth: &AuthConfig,
-    realms: Option<&HashMap<String, RealmYamlConfig>>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let mut check = |field: String, memory: Option<u32>, time: Option<u32>| {
-        if let Some(m) = memory.filter(|m| *m > crate::identity::ARGON2_MAX_MEMORY_KIB) {
-            issues.push(ValidationIssue {
-                field: format!("{field}.password_memory_cost"),
-                reason: format!(
-                    "{m} KiB is above the Argon2 memory ceiling of {} KiB (1 GiB) that every \
-                     stored-hash verifier enforces: credentials hashed with it could never be \
-                     verified",
-                    crate::identity::ARGON2_MAX_MEMORY_KIB
-                ),
-            });
-        }
-        if let Some(t) = time.filter(|t| *t > crate::identity::ARGON2_MAX_TIME_COST) {
-            issues.push(ValidationIssue {
-                field: format!("{field}.password_time_cost"),
-                reason: format!(
-                    "{t} is above the Argon2 time-cost ceiling of {} passes that every \
-                     stored-hash verifier enforces: credentials hashed with it could never be \
-                     verified",
-                    crate::identity::ARGON2_MAX_TIME_COST
-                ),
-            });
-        }
+fn validate_argon2_ceilings(auth: &AuthConfig, issues: &mut Vec<ValidationIssue>) {
+    let ceilings = crate::identity::RealmConfig {
+        password_memory_cost: auth.password_memory_cost,
+        password_time_cost: auth.password_time_cost,
+        ..crate::identity::RealmConfig::default()
     };
-    check(
-        "auth".to_string(),
-        auth.password_memory_cost,
-        auth.password_time_cost,
+    issues.extend(
+        ceilings
+            .exceeded_limits()
+            .into_iter()
+            .map(|limit| ValidationIssue {
+                field: format!("auth.{}", limit.setting),
+                reason: limit.reason,
+            }),
     );
-    for (name, realm) in realms.into_iter().flatten() {
-        check(
-            format!("realms.{name}"),
-            realm.password_memory_cost,
-            realm.password_time_cost,
-        );
-    }
 }
 
 #[must_use]
@@ -899,7 +892,7 @@ fn check_realm_name(name: &str, config: &Config) -> Result<(), crate::identity::
 
 fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue>) {
     for (name, realm) in config.realms.iter().flatten() {
-        if name == "system" || realm.archive_drop.unwrap_or(false) {
+        if name == "system" {
             continue;
         }
         if let Err(e) = check_realm_name(name, config) {
@@ -920,11 +913,20 @@ fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue
             }
         }
         let converted = realm.to_realm_config(name, &config.auth, config.email.branding.as_ref());
-        for error in converted.err().into_iter().flatten() {
-            issues.push(ValidationIssue {
+        match converted {
+            Ok(converted) => {
+                issues.extend(super::reconcile::check_seed_users(name, realm, &converted));
+                issues.extend(converted.exceeded_limits().into_iter().map(|limit| {
+                    ValidationIssue {
+                        field: format!("realms.{name}.{}", limit.setting),
+                        reason: limit.reason,
+                    }
+                }));
+            }
+            Err(errors) => issues.extend(errors.iter().map(|error| ValidationIssue {
                 field: format!("realms.{name}"),
                 reason: error.to_string(),
-            });
+            })),
         }
     }
 }
@@ -1065,22 +1067,6 @@ fn validate_oidc_all(oidc: &OidcYamlConfig, dev_mode: bool, issues: &mut Vec<Val
             });
         }
     }
-    if oidc.enforce_nonces == Some(false) {
-        issues.push(ValidationIssue {
-            field: "oidc.enforce_nonces".to_string(),
-            reason: "this opt-out has been removed (HEA-SEC-29). Nonce replay protection is \
-                     now unconditional per OIDC Core §3.1.2.1. Remove the key from your config."
-                .to_string(),
-        });
-    }
-    if oidc.require_pkce_for_confidential_clients == Some(false) {
-        issues.push(ValidationIssue {
-            field: "oidc.require_pkce_for_confidential_clients".to_string(),
-            reason: "this opt-out has been removed (HEA-SEC-29). PKCE is now unconditional \
-                     for all clients per RFC 9700 §2.1.1. Remove the key from your config."
-                .to_string(),
-        });
-    }
 }
 
 fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>) {
@@ -1121,17 +1107,6 @@ fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>
                     "refresh token TTL exceeds 24 hours; consider enabling rotation (HEA-SEC-27)"
                 );
             }
-            _ => {}
-        }
-    }
-    if let Some(grace) = &token.signing_key_rotation_grace_period {
-        match parse_duration_to_micros(grace) {
-            Ok(micros) if micros > REFRESH_TOKEN_TTL_MAX_MICROS => issues.push(ValidationIssue {
-                field: "token.signing_key_rotation_grace_period".to_string(),
-                reason: "signing-key rotation grace period must not exceed 30 days; \
-                         the retired key stays trusted for the whole window"
-                    .to_string(),
-            }),
             _ => {}
         }
     }
@@ -1217,8 +1192,8 @@ fn validate_migration_sources(
                 field: format!("realms.{second}"),
                 reason: format!(
                     "the realms '{first}' and '{second}' both take their users from the realm \
-                     '{source}'; a source realm is migrated once, so the second one would get \
-                     no users. Remove `migrate_from` or `copy_from` from one of them"
+                     '{source}', and one start does that for one realm. Remove `migrate_from` or \
+                     `copy_from` from one of them; a copy can follow at a later start"
                 ),
             });
         }

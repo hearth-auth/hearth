@@ -1,8 +1,6 @@
 use super::types::{parse_duration_to_micros, ValidationIssue};
 use super::Config;
 
-const ZERO_IS_ALLOWED: &[&str] = &["token.signing_key_rotation_grace_period"];
-
 pub(crate) fn positive_duration_micros(text: &str) -> Result<i64, String> {
     match parse_duration_to_micros(text)? {
         micros if micros > 0 => Ok(micros),
@@ -13,11 +11,7 @@ pub(crate) fn positive_duration_micros(text: &str) -> Result<i64, String> {
 
 pub(super) fn validate_durations(config: &Config, issues: &mut Vec<ValidationIssue>) {
     for (field, text) in duration_settings(config) {
-        let checked = match parse_duration_to_micros(text) {
-            Ok(0) if ZERO_IS_ALLOWED.contains(&field.as_str()) => continue,
-            _ => positive_duration_micros(text),
-        };
-        if let Err(reason) = checked {
+        if let Err(reason) = positive_duration_micros(text) {
             issues.push(ValidationIssue { field, reason });
         }
     }
@@ -39,10 +33,6 @@ fn duration_settings(config: &Config) -> Vec<(String, &str)> {
         ),
         ("token.access_token_ttl", token.access_token_ttl.as_ref()),
         ("token.refresh_token_ttl", token.refresh_token_ttl.as_ref()),
-        (
-            "token.signing_key_rotation_grace_period",
-            token.signing_key_rotation_grace_period.as_ref(),
-        ),
         ("auth.session_ttl", auth.session_ttl.as_ref()),
         (
             "security.distributed_attack_detector.window",
@@ -180,9 +170,6 @@ mod tests {
     fn a_duration_that_cannot_be_applied_is_refused_for_every_key() {
         for field in durations_in_the_file(&mut maximal()) {
             for bad in ["soon", "", "-5m", "0s", "36501d", "999999999999d"] {
-                if bad == "0s" && ZERO_IS_ALLOWED.contains(&field.as_str()) {
-                    continue;
-                }
                 let mut doc = maximal();
                 for_each_duration(&mut doc, "", &mut |path, value| {
                     if path == field {
@@ -196,16 +183,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn a_zero_grace_period_is_accepted() {
-        let config = parse(
-            &serde_norway::from_str("token: { signing_key_rotation_grace_period: 0s }")
-                .expect("YAML"),
-        );
-        let mut issues = Vec::new();
-        validate_durations(&config, &mut issues);
-        assert!(issues.is_empty(), "{issues:?}");
     }
 }

@@ -5,11 +5,21 @@ use std::sync::Arc;
 
 use tracing::{error, info, warn};
 
-use hearth::config::{Config, RealmYamlConfig, ValidationIssue};
+use hearth::config::reconcile::{
+    failed_parts, reconcile_realms, AppReconcileAction, Applied, ConfigStatus, ReloadAnswer,
+};
+use hearth::config::{Config, RealmYamlConfig, RestartSettings, ValidationIssue};
 use hearth::identity::migration::cross_realm::migration_completed;
 use hearth::identity::IdentityEngine;
 use hearth::rbac::RbacEngine;
 use hearth::storage::StorageEngine;
+
+use crate::cli::serve::{not_applied, ClusterFile};
+
+#[cfg(unix)]
+const RELOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+#[cfg(unix)]
+const RELOAD_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 pub(crate) fn effective_config_path(config_path: Option<&std::path::Path>) -> Option<PathBuf> {
     if let Some(path) = config_path {
@@ -71,17 +81,23 @@ pub(crate) fn unfinished_moves(
     engine: &dyn IdentityEngine,
     storage: &dyn StorageEngine,
 ) -> Option<String> {
-    let is_unfinished = |source: &str| {
-        !matches!(engine.get_realm_by_name(source), Ok(None))
-            && !matches!(migration_completed(storage, source), Ok(true))
+    let is_unfinished = |name: &str, source: &str, move_semantics: bool| {
+        if let Ok(None) = engine.get_realm_by_name(source) {
+            return false;
+        }
+        let Ok(Some(destination)) = engine.get_realm_by_name(name) else {
+            return true;
+        };
+        let completed = migration_completed(storage, source, destination.id(), move_semantics);
+        !matches!(completed, Ok(true))
     };
     let mut moves: Vec<String> = config
         .realms
         .iter()
         .flatten()
-        .filter_map(|(name, realm)| Some((name, migration_source(realm)?.0)))
-        .filter(|(_, source)| is_unfinished(source))
-        .map(|(name, source)| format!("from '{source}' to '{name}'"))
+        .filter_map(|(name, realm)| Some((name, migration_source(realm)?)))
+        .filter(|(name, (source, kind))| is_unfinished(name, source, *kind))
+        .map(|(name, (source, _))| format!("from '{source}' to '{name}'"))
         .collect();
     if moves.is_empty() {
         return None;
@@ -104,115 +120,111 @@ pub(crate) fn unfinished_moves(
     })
 }
 
-pub(crate) fn run_config_reconciliation(
-    engine: &dyn IdentityEngine,
-    rbac: &dyn RbacEngine,
-    storage: &dyn StorageEngine,
-    config_path: Option<&std::path::Path>,
-    dev: bool,
-    registry: &hearth::core::SwapCell<hearth::rbac::registry::PermissionRegistry>,
-) {
-    let config = match load_config(dev, config_path) {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            error!(error = %e, "config reload failed: could not parse config file");
-            return;
-        }
-    };
-
-    if let Some(moves) = unfinished_moves(&config, engine, storage) {
-        error!("the configuration was not reloaded, nothing was changed: {moves}");
-        return;
-    }
-
-    match hearth::config::reconcile::reconcile_realms(engine, rbac, &config) {
-        Ok(report) => {
-            let app_created = report
-                .applications
-                .iter()
-                .filter(|e| e.action == hearth::config::reconcile::AppReconcileAction::Created)
-                .count();
-            let app_updated = report
-                .applications
-                .iter()
-                .filter(|e| e.action == hearth::config::reconcile::AppReconcileAction::Updated)
-                .count();
-            let app_archived = report
-                .applications
-                .iter()
-                .filter(|e| e.action == hearth::config::reconcile::AppReconcileAction::Archived)
-                .count();
-            let app_refused = report
-                .applications
-                .iter()
-                .filter(|e| {
-                    matches!(
-                        e.action,
-                        hearth::config::reconcile::AppReconcileAction::Refused { .. }
-                    )
-                })
-                .count();
-            info!(
-                realms_created = report.created.len(),
-                realms_updated = report.updated.len(),
-                realms_archived = report.archived.len(),
-                realms_unarchived = report.unarchived.len(),
-                apps_created = app_created,
-                apps_updated = app_updated,
-                apps_archived = app_archived,
-                apps_refused = app_refused,
-                "configuration reconciliation complete"
-            );
-        }
-        Err(e) => {
-            error!(error = %e, "configuration reconciliation failed");
-            return;
-        }
-    }
-
-    let new_registry = build_permission_registry(&config);
-    registry.store(Arc::new(new_registry));
-    crate::cli::serve::reconcile::warn_about_unmet_mfa(engine);
-    info!("PermissionRegistry hot-swapped");
+pub(crate) struct Reloader {
+    pub(crate) engine: Arc<dyn IdentityEngine>,
+    pub(crate) rbac: Arc<dyn RbacEngine>,
+    pub(crate) storage: Arc<dyn StorageEngine>,
+    pub(crate) config_path: Option<PathBuf>,
+    pub(crate) dev: bool,
+    pub(crate) running: RestartSettings,
+    pub(crate) cluster: Option<ClusterFile>,
+    pub(crate) status: Arc<ConfigStatus>,
+    pub(crate) answer_file: PathBuf,
 }
 
-pub(crate) fn build_permission_registry(
-    config: &Config,
-) -> hearth::rbac::registry::PermissionRegistry {
-    use hearth::rbac::registry::PermissionRegistry;
+impl Reloader {
+    pub(crate) fn run(&self) {
+        let started_us = ReloadAnswer::now_us();
+        let result = self.reload();
+        match &result {
+            Ok(message) => info!("{message}"),
+            Err(message) => error!("{message}"),
+        }
+        let answer = ReloadAnswer {
+            started_us,
+            applied: result.is_ok(),
+            message: result.unwrap_or_else(|e| e),
+        };
+        if let Err(e) = answer.write(&self.answer_file) {
+            warn!(error = %e, "`hearth config reload` gets no answer");
+        }
+        self.status.answer(answer);
+    }
 
-    let mut registry = PermissionRegistry::default();
-    if let Some(realms) = &config.realms {
-        for (realm_name, realm_yaml) in realms {
-            match realm_yaml.to_realm_config(
-                realm_name,
-                &config.auth,
-                config.email.branding.as_ref(),
-            ) {
-                Ok(realm_config) => {
-                    let realm_registry = hearth::rbac::registry::RealmPermissionRegistry {
-                        permissions: realm_config.permissions,
-                        roles: realm_config.roles,
-                        scopes: realm_config.scopes,
-                        protected_resources: realm_config.protected_resources,
-                        claim_profile: realm_config.claim_profile,
-                    };
-                    let _ = realm_name;
-                    let realm_id = hearth::core::RealmId::new(uuid::Uuid::new_v5(
-                        &uuid::Uuid::NAMESPACE_URL,
-                        realm_name.as_bytes(),
-                    ));
-                    registry.realms.insert(realm_id, realm_registry);
-                }
-                Err(errs) => {
-                    for e in &errs {
-                        warn!(realm = %realm_name, error = %e, "registry validation error during hot-swap");
-                    }
-                }
-            }
+    fn reload(&self) -> Result<String, String> {
+        let config = self.checked()?;
+        let mut result = if let Some(file) = &self.cluster {
+            file.reload(|| self.apply())
+        } else {
+            let applied = self.apply_config(&config);
+            self.status
+                .set(applied.as_ref().err().map_or(&[], Vec::as_slice));
+            applied
+                .map(|()| "hearth.yaml is applied".to_string())
+                .map_err(|parts| not_applied(&parts))
+        };
+        let settings = self.config_path.as_deref().map_or_else(Vec::new, |path| {
+            RestartSettings::read(path).changed_since(&self.running)
+        });
+        if !settings.is_empty() {
+            let (Ok(message) | Err(message)) = &mut result;
+            let _ = write!(
+                message,
+                ". These changed settings of hearth.yaml are NOT in force; restart Hearth to \
+                 apply them: {}",
+                settings.join(", ")
+            );
+        }
+        result
+    }
+
+    pub(crate) fn follow_cluster(&self) {
+        if let Some(file) = &self.cluster {
+            file.follow(|| self.apply(), || self.adopt());
         }
     }
-    registry
+
+    fn apply(&self) -> Applied {
+        self.apply_config(&self.checked().map_err(|e| vec![e])?)
+    }
+
+    fn checked(&self) -> Result<Config, String> {
+        load_config(self.dev, self.config_path.as_deref())
+            .map_err(|e| format!("hearth.yaml was not loaded; the earlier settings stay: {e}"))
+    }
+
+    fn adopt(&self) -> bool {
+        self.checked().inspect_err(|e| error!("{e}")).is_ok()
+    }
+
+    fn apply_config(&self, config: &Config) -> Applied {
+        if let Some(moves) = unfinished_moves(config, self.engine.as_ref(), self.storage.as_ref()) {
+            return Err(vec![format!("nothing was changed: {moves}")]);
+        }
+        let report = reconcile_realms(self.engine.as_ref(), self.rbac.as_ref(), config)
+            .map_err(failed_parts)?;
+        let apps = |wanted: fn(&AppReconcileAction) -> bool| {
+            let apps = report.applications.iter();
+            apps.filter(|app| wanted(&app.action)).count()
+        };
+        info!(
+            realms_created = report.created.len(),
+            realms_updated = report.updated.len(),
+            realms_archived = report.archived.len(),
+            realms_unarchived = report.unarchived.len(),
+            apps_created = apps(|a| *a == AppReconcileAction::Created),
+            apps_updated = apps(|a| *a == AppReconcileAction::Updated),
+            apps_archived = apps(|a| *a == AppReconcileAction::Archived),
+            apps_refused = apps(|a| matches!(a, AppReconcileAction::Refused { .. })),
+            "configuration reconciliation complete"
+        );
+        crate::cli::serve::reconcile::warn_about_unmet_mfa(self.engine.as_ref());
+        if report.left_out.is_empty() {
+            Ok(())
+        } else {
+            Err(report.left_out)
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -243,10 +255,13 @@ pub(crate) fn run_config_reload(
             pid_path.display()
         )
     })?;
-    let pid: u32 = pid_str
+    let pid = pid_str
         .trim()
         .parse()
-        .map_err(|e| format!("invalid PID in '{}': {e}", pid_path.display()))?;
+        .ok()
+        .filter(|pid| *pid > 0)
+        .and_then(rustix::process::Pid::from_raw)
+        .ok_or_else(|| format!("'{}' holds no process number", pid_path.display()))?;
     if !server_holds_data_dir(&pid_path)? {
         return Err(format!(
             "no server is running: '{}' is left over from one that did not stop cleanly",
@@ -254,19 +269,39 @@ pub(crate) fn run_config_reload(
         )
         .into());
     }
-    let status = std::process::Command::new("kill")
-        .args(["-HUP", &pid.to_string()])
-        .status()
-        .map_err(|e| format!("failed to execute kill: {e}"))?;
-    if !status.success() {
-        return Err(format!("failed to send SIGHUP to process {pid}").into());
-    }
+    let asked_us = ReloadAnswer::now_us();
+    rustix::process::kill_process(pid, rustix::process::Signal::HUP)
+        .map_err(|e| format!("could not send SIGHUP to process {pid}: {e}"))?;
     writeln!(
         std::io::stdout().lock(),
-        "Asked Hearth (process {pid}) to reload. Its log says whether the new configuration \
-         was applied."
+        "Asked Hearth (process {pid}) to reload."
     )?;
+    let answer = reload_answer(&pid_path, asked_us)?;
+    if !answer.applied {
+        return Err(answer.message.into());
+    }
+    writeln!(std::io::stdout().lock(), "{}", answer.message)?;
     Ok(())
+}
+
+#[cfg(unix)]
+fn reload_answer(pid_path: &std::path::Path, asked_us: i64) -> Result<ReloadAnswer, String> {
+    let path = pid_path.with_file_name(ReloadAnswer::FILE);
+    let deadline = std::time::Instant::now() + RELOAD_WAIT;
+    while std::time::Instant::now() < deadline {
+        let answer = ReloadAnswer::read(&path);
+        if let Some(answer) = answer.filter(|a| a.started_us >= asked_us) {
+            return Ok(answer);
+        }
+        if !server_holds_data_dir(pid_path)? {
+            return Err("the server stopped before it answered: its log says why".to_string());
+        }
+        std::thread::sleep(RELOAD_POLL);
+    }
+    Err(format!(
+        "no answer from the server within {} seconds: its log says whether hearth.yaml was applied",
+        RELOAD_WAIT.as_secs()
+    ))
 }
 
 #[cfg(not(unix))]
@@ -279,12 +314,14 @@ pub(crate) fn run_config_reload(
 }
 
 #[cfg(unix)]
-fn server_holds_data_dir(pid_path: &std::path::Path) -> std::io::Result<bool> {
-    let lock = match std::fs::File::open(pid_path.with_file_name("LOCK")) {
-        Ok(lock) => lock,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-        Err(e) => return Err(e),
-    };
+fn server_holds_data_dir(pid_path: &std::path::Path) -> Result<bool, String> {
+    let lock = std::fs::File::open(pid_path.with_file_name("LOCK")).map_err(|e| {
+        format!(
+            "no `LOCK` of a running server beside '{}' ({e}), so no signal was sent. Name the \
+             `hearth.pid` in the server's data directory",
+            pid_path.display()
+        )
+    })?;
     Ok(fs2::FileExt::try_lock_exclusive(&lock).is_err())
 }
 
@@ -482,6 +519,14 @@ fn config_validate_hint(field: &str, reason: &str) -> Option<String> {
     {
         return Some(
             "both server.tls_cert_path and server.tls_key_path must be set together".to_string(),
+        );
+    }
+    if field.starts_with("realms.") && reason.contains("reserved") {
+        return Some(
+            "give the realm another name. For a realm that exists: if the name is in \
+             security.reserved_slugs, set that list without it; else declare a realm with \
+             another name and move the users with migrate_from"
+                .to_string(),
         );
     }
     if reason.contains("file not found") {

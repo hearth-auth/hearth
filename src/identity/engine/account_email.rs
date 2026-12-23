@@ -11,12 +11,15 @@ use crate::identity::magic_link::{
     self, MagicLinkResponse, MagicLinkSignIn, NewestMagicLink, StoredMagicLink,
 };
 use crate::identity::prelude::*;
-use crate::identity::types::{RegisterUserRequest, RegisterUserResponse, User, VerificationOrigin};
+use crate::identity::types::{
+    RegisterUserRequest, RegisterUserResponse, User, UserStatus, VerificationOrigin,
+};
 use crate::identity::validation;
 
 use super::address_proof::Proof;
 use super::failed_sign_ins::{Account, Step};
 use super::unproven_sign_in::ProviderSubject;
+use super::users::NewUser;
 use super::EmbeddedIdentityEngine;
 
 pub(super) const EMAIL_VERIFY_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
@@ -247,6 +250,25 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
         self.store_verification_token(realm_id, &user, None)
+    }
+
+    fn request_verification_link(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        asked: bool,
+    ) -> Result<Option<String>, IdentityError> {
+        let user = self
+            .get_user(realm_id, user_id)?
+            .ok_or(IdentityError::UserNotFound)?;
+        let counted = format!("verify|{}", user.email());
+        if !asked && self.registration_mail_was_recent(realm_id, &counted) {
+            return Ok(None);
+        }
+        self.check_registration_rate_limit(realm_id, &counted, None)?;
+        self.record_registration_attempt(realm_id, &counted, None);
+        self.store_verification_token(realm_id, &user, None)
+            .map(Some)
     }
 
     fn issue_provider_verification_token(
@@ -534,15 +556,9 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         if let Some(user_id) = named {
-            let user = self.get_user(realm_id, user_id)?;
-            if user.is_none_or(|user| user.email() != stored.email)
-                || self.link_mark(realm_id, user_id)? != stored.link_mark
-            {
-                return Err(IdentityError::MagicLinkTokenInvalid);
-            }
             Ok(MagicLinkSignIn {
                 user_id: user_id.clone(),
-                access_generation: stored.access_generation,
+                access_generation: self.sign_in_through_magic_link(realm_id, user_id, &stored)?,
             })
         } else {
             self.require_jit_registration_allowed(realm_id, &stored.email)?;
@@ -551,7 +567,12 @@ impl EmbeddedIdentityEngine {
                 display_name: stored.email.clone(),
                 ..Default::default()
             };
-            let user = self.create_user(realm_id, &request)?;
+            self.check_user_creation(realm_id, "redeem_magic_link")?;
+            let proven = NewUser {
+                email_verified: true,
+                ..NewUser::with_status(UserStatus::Active)
+            };
+            let user = self.create_user_record(realm_id, &request, &proven, None)?;
             Ok(MagicLinkSignIn {
                 access_generation: self.access_generation(realm_id, user.id())?,
                 user_id: user.id().clone(),

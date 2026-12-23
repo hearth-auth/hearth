@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 mod filtered_lists;
+mod import_resume;
 mod refresh_races;
 
 mod aat_chain_links;
@@ -115,15 +116,20 @@ impl HibpTransport for NeverPwnedStub {
 }
 
 fn setup_engine() -> (tempfile::TempDir, EmbeddedIdentityEngine, Arc<FakeClock>) {
+    setup_engine_with(IdentityConfig {
+        credential: CredentialConfig::fast_for_testing(),
+        ..IdentityConfig::default()
+    })
+}
+
+fn setup_engine_with(
+    identity_config: IdentityConfig,
+) -> (tempfile::TempDir, EmbeddedIdentityEngine, Arc<FakeClock>) {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = StorageConfig::dev(dir.path().to_path_buf());
     let storage =
         Arc::new(EmbeddedStorageEngine::open(config).expect("open")) as Arc<dyn StorageEngine>;
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
-    let identity_config = IdentityConfig {
-        credential: CredentialConfig::fast_for_testing(),
-        ..IdentityConfig::default()
-    };
     let audit = Arc::new(EmbeddedAuditEngine::new(
         Arc::clone(&storage),
         Arc::clone(&clock) as Arc<dyn Clock>,

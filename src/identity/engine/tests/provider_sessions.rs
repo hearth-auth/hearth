@@ -31,6 +31,7 @@ fn linked_connector(engine: &EmbeddedIdentityEngine, realm: &RealmId, user: &Use
             trust_asserted_email: false,
             allow_new_users: false,
             apple: None,
+            disabled: false,
             created_at: Timestamp::from_micros(0),
             updated_at: Timestamp::from_micros(0),
         })
@@ -96,8 +97,8 @@ fn a_session_ends_when_the_providers_session_ends() {
 fn a_session_ends_with_the_connector_it_began_through() {
     type End = fn(&EmbeddedIdentityEngine, &RealmId, &IdpId);
     let ends: [(&str, End); 3] = [
-        ("connector removed", |engine, realm, idp| {
-            engine.delete_idp(realm, idp).expect("delete");
+        ("connector switched off", |engine, realm, idp| {
+            engine.disable_idp(realm, idp).expect("switch off");
         }),
         ("other issuer", |engine, realm, idp| {
             let mut config = engine.get_idp(realm, idp).expect("read").expect("idp");
@@ -128,6 +129,21 @@ fn a_session_ends_with_the_connector_it_began_through() {
             begin(&through(&other, None)),
             begin(&SessionContext::default()),
         ];
+        let app_of = |sign_in: &Session| {
+            engine
+                .create_derived_session(
+                    &realm,
+                    user.id(),
+                    crate::identity::MfaProof::None,
+                    sign_in.signed_in_at(),
+                    engine.access_generation(&realm, user.id()).expect("access"),
+                    Some(sign_in.id()),
+                    None,
+                )
+                .expect("app")
+        };
+        let ended_app = app_of(&ended);
+        let kept_app = app_of(&kept[0]);
 
         end(&engine, &realm, &connector);
 
@@ -138,7 +154,11 @@ fn a_session_ends_with_the_connector_it_began_through() {
                 .is_some()
         };
         assert!(!lives(&ended), "{name}: began through the connector");
+        assert!(!lives(&ended_app), "{name}: an app opened from it");
+        let again = engine.create_session(&realm, user.id(), &through(&connector, None));
+        assert!(again.is_err(), "{name}: {again:?}");
         let suspended = name.ends_with("suspended");
+        assert_eq!(lives(&kept_app), !suspended, "{name}: another app");
         assert_eq!(kept.iter().all(lives), !suspended, "{name}: other sessions");
     }
 }

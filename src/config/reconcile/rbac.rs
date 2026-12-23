@@ -5,7 +5,7 @@ use crate::core::{RealmId, Timestamp};
 use crate::identity::error::IdentityError;
 use crate::rbac::{
     Group, GroupId, Permission, ProtectedResource, RbacEngine, RbacError, RoleId, RoleScopeKind,
-    RoleSpec, RoleStatus, ScopeBundle,
+    RoleSpec, RoleStatus, ScopeBundle, ScopeSpec,
 };
 
 use super::failures::Failures;
@@ -19,74 +19,61 @@ pub(super) fn reconcile_rbac_for_realm(
     yaml_cfg: &RealmYamlConfig,
     failures: &mut Failures,
 ) -> HashSet<String> {
-    let perm_count = yaml_cfg.permissions.as_ref().map_or(0, Vec::len);
-    let role_count = yaml_cfg.roles.as_ref().map_or(0, Vec::len);
-    let scope_count = yaml_cfg.scopes.as_ref().map_or(0, Vec::len);
-    tracing::info!(
-        realm = realm_name,
-        permissions = perm_count,
-        roles = role_count,
-        scopes = scope_count,
-        "reconciling YAML RBAC"
-    );
+    let permissions = replace_permissions(rbac, realm_id, yaml_cfg);
+    failures.keep(realm_name, "permissions", refusal(permissions));
 
-    reconcile_yaml_permissions(rbac, realm_id, realm_name, yaml_cfg);
-    let not_applied = reconcile_yaml_roles(rbac, realm_id, realm_name, yaml_cfg, failures);
-    reconcile_yaml_scopes(rbac, realm_id, realm_name, yaml_cfg);
-    reconcile_yaml_protected_resources(rbac, realm_id, realm_name, yaml_cfg);
-    reconcile_yaml_groups(rbac, realm_id, realm_name, yaml_cfg);
+    let before = role_definitions(rbac, realm_id);
+    let specs = role_specs(yaml_cfg);
+    let not_applied = apply_role_specs(rbac, realm_id, realm_name, &specs, failures);
+    let names = specs.into_iter().map(|spec| spec.name).collect();
+    let archived = rbac.archive_removed_roles(realm_id, &names);
+    failures.keep(realm_name, "roles", refusal(archived));
+    warn_about_holders_without_tokens(rbac, realm_id, realm_name, &before);
+
+    let scopes: Vec<ScopeSpec> = yaml_cfg
+        .scopes
+        .iter()
+        .flatten()
+        .map(|s| ScopeSpec {
+            name: s.name.clone(),
+            permissions: Some(s.permissions.clone()),
+        })
+        .collect();
+    let scopes = rbac.reconcile_scopes(realm_id, &scopes);
+    failures.keep(realm_name, "scopes", refusal(scopes));
+    let resources = rbac.reconcile_protected_resources(realm_id, &protected_resources(yaml_cfg));
+    failures.keep(realm_name, "protected_resources", refusal(resources));
+    let groups = rbac.reconcile_groups(realm_id, &groups(realm_id, yaml_cfg));
+    failures.keep(realm_name, "groups", refusal(groups));
     not_applied
 }
 
-fn reconcile_yaml_permissions(
-    rbac: &dyn RbacEngine,
-    realm_id: &RealmId,
-    realm_name: &str,
-    yaml_cfg: &RealmYamlConfig,
-) {
-    let yaml_perm_names: std::collections::HashSet<String> = yaml_cfg
-        .permissions
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .map(|p| p.name.clone())
-        .collect();
-
-    if let Some(perms) = yaml_cfg.permissions.as_ref() {
-        let names: Vec<String> = perms.iter().map(|p| p.name.clone()).collect();
-        if let Err(e) = rbac.reconcile_permissions(realm_id, &names) {
-            tracing::warn!(
-                realm = realm_name,
-                error = %e,
-                "failed to reconcile YAML permissions"
-            );
-        }
-    }
-
-    if yaml_cfg.permissions.is_some() {
-        if let Err(e) = rbac.archive_removed_permissions(realm_id, &yaml_perm_names) {
-            tracing::warn!(
-                realm = realm_name,
-                error = %e,
-                "failed to archive removed permissions"
-            );
-        }
-    }
+fn refusal(result: Result<(), RbacError>) -> Result<(), IdentityError> {
+    result.map_err(|e| IdentityError::InvalidInput {
+        reason: e.to_string(),
+    })
 }
 
-fn reconcile_yaml_roles(
+fn replace_permissions(
     rbac: &dyn RbacEngine,
     realm_id: &RealmId,
-    realm_name: &str,
     yaml_cfg: &RealmYamlConfig,
-    failures: &mut Failures,
-) -> HashSet<String> {
-    let Some(roles) = yaml_cfg.roles.as_ref() else {
-        return HashSet::new();
-    };
-    let before = role_definitions(rbac, realm_id);
-    let specs: Vec<RoleSpec> = roles
+) -> Result<(), RbacError> {
+    let permissions: Vec<String> = yaml_cfg
+        .permissions
         .iter()
+        .flatten()
+        .map(|p| p.name.clone())
+        .collect();
+    rbac.reconcile_permissions(realm_id, &permissions)?;
+    rbac.archive_removed_permissions(realm_id, &permissions.into_iter().collect())
+}
+
+fn role_specs(yaml_cfg: &RealmYamlConfig) -> Vec<RoleSpec> {
+    yaml_cfg
+        .roles
+        .iter()
+        .flatten()
         .map(|r| RoleSpec {
             name: r.name.clone(),
             description: r.description.clone(),
@@ -98,19 +85,7 @@ fn reconcile_yaml_roles(
                 _ => RoleScopeKind::Realm,
             },
         })
-        .collect();
-    let not_applied = apply_role_specs(rbac, realm_id, realm_name, &specs, failures);
-
-    let names = specs.into_iter().map(|spec| spec.name).collect();
-    if let Err(e) = rbac.archive_removed_roles(realm_id, &names) {
-        tracing::warn!(
-            realm = realm_name,
-            error = %e,
-            "failed to archive removed roles"
-        );
-    }
-    warn_about_holders_without_tokens(rbac, realm_id, realm_name, &before);
-    not_applied
+        .collect()
 }
 
 enum NotApplied<'a> {
@@ -149,23 +124,15 @@ fn apply_role_specs(
         pending = left.into_iter().map(|(spec, _)| spec).collect();
     };
     for (spec, reason) in left {
-        let reason = match reason {
-            NotApplied::WaitsFor(parent) => {
-                format!("the file also declares its parent '{parent}', which is not applied")
-            }
-            NotApplied::Refused(e @ RbacError::RoleMadeByHand { .. }) => e.to_string(),
-            NotApplied::Refused(e) => {
-                tracing::warn!(
-                    realm = realm_name,
-                    role = %spec.name,
-                    error = %e,
-                    "failed to reconcile YAML role"
-                );
-                continue;
-            }
+        let refused = match reason {
+            NotApplied::WaitsFor(parent) => Err(IdentityError::InvalidInput {
+                reason: format!(
+                    "the file also declares its parent '{parent}', which is not applied"
+                ),
+            }),
+            NotApplied::Refused(e) => refusal(Err(e)),
         };
         let what = format!("roles.{}", spec.name);
-        let refused = Err(IdentityError::InvalidInput { reason });
         failures.keep::<()>(realm_name, &what, refused);
     }
     waiting.into_iter().map(str::to_string).collect()
@@ -218,38 +185,8 @@ fn warn_about_holders_without_tokens(
     }
 }
 
-fn reconcile_yaml_scopes(
-    rbac: &dyn RbacEngine,
-    realm_id: &RealmId,
-    realm_name: &str,
-    yaml_cfg: &RealmYamlConfig,
-) {
-    let specs: Vec<crate::rbac::ScopeSpec> = yaml_cfg
-        .scopes
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .map(|s| crate::rbac::ScopeSpec {
-            name: s.name.clone(),
-            permissions: Some(s.permissions.clone()),
-        })
-        .collect();
-    if let Err(e) = rbac.reconcile_scopes(realm_id, &specs) {
-        tracing::warn!(
-            realm = realm_name,
-            error = %e,
-            "failed to reconcile YAML scope bundles"
-        );
-    }
-}
-
-fn reconcile_yaml_protected_resources(
-    rbac: &dyn RbacEngine,
-    realm_id: &RealmId,
-    realm_name: &str,
-    yaml_cfg: &RealmYamlConfig,
-) {
-    let domain_resources: Vec<ProtectedResource> = yaml_cfg
+fn protected_resources(yaml_cfg: &RealmYamlConfig) -> Vec<ProtectedResource> {
+    yaml_cfg
         .protected_resources
         .as_deref()
         .unwrap_or_default()
@@ -272,50 +209,23 @@ fn reconcile_yaml_protected_resources(
                 })
                 .collect(),
         })
-        .collect();
-    if let Err(e) = rbac.reconcile_protected_resources(realm_id, &domain_resources) {
-        tracing::warn!(
-            realm = realm_name,
-            error = %e,
-            "failed to reconcile YAML protected resources"
-        );
-    }
+        .collect()
 }
 
-fn reconcile_yaml_groups(
-    rbac: &dyn RbacEngine,
-    realm_id: &RealmId,
-    realm_name: &str,
-    yaml_cfg: &RealmYamlConfig,
-) {
-    if let Some(groups) = yaml_cfg.groups.as_ref() {
-        let domain_groups: Vec<Group> = groups
-            .iter()
-            .map(|g| Group {
-                id: GroupId::generate(),
-                realm_id: realm_id.clone(),
-                name: g.name.clone(),
-                slug: g.slug.clone().unwrap_or_else(|| {
-                    g.name
-                        .to_lowercase()
-                        .replace(' ', "-")
-                        .char_indices()
-                        .take_while(|(start, c)| start + c.len_utf8() <= 63)
-                        .map(|(_, c)| c)
-                        .collect()
-                }),
-                description: g.description.clone(),
-                created_at: Timestamp::from_micros(0),
-                updated_at: Timestamp::from_micros(0),
-                yaml_managed: true,
-            })
-            .collect();
-        if let Err(e) = rbac.reconcile_groups(realm_id, &domain_groups) {
-            tracing::warn!(
-                realm = realm_name,
-                error = %e,
-                "failed to reconcile YAML groups"
-            );
-        }
-    }
+fn groups(realm_id: &RealmId, yaml_cfg: &RealmYamlConfig) -> Vec<Group> {
+    yaml_cfg
+        .groups
+        .iter()
+        .flatten()
+        .map(|g| Group {
+            id: GroupId::generate(),
+            realm_id: realm_id.clone(),
+            name: g.name.clone(),
+            slug: g.slug(),
+            description: g.description.clone(),
+            created_at: Timestamp::from_micros(0),
+            updated_at: Timestamp::from_micros(0),
+            yaml_managed: true,
+        })
+        .collect()
 }

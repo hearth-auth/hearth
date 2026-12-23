@@ -9,9 +9,9 @@ use axum::Form;
 use crate::core::{FormSecret, UserId};
 use crate::identity::SessionContext;
 use crate::identity::{IdentityError, Realm};
-use crate::protocol::client_info::{build_session_context, PeerAddr};
+use crate::protocol::client_info::PeerAddr;
 
-use super::super::auth::{issue_auth_cookies, revoke_prior_session_cookie, IssuedCookies};
+use super::super::auth::issue_auth_cookies;
 use super::super::link_token;
 use super::super::templates::render_status;
 use super::super::WebState;
@@ -161,7 +161,7 @@ async fn magic_link_redeem_impl(
 
     let session_ctx = SessionContext {
         sign_in: crate::identity::SignInMethod::Inbox,
-        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
+        ..super::required_action::client_context(&state, headers, peer_addr)
     };
     let identity = state.identity_for(&session_ctx);
     let crate::identity::MagicLinkSignIn {
@@ -225,8 +225,6 @@ async fn magic_link_redeem_impl(
         return ra_response;
     }
 
-    revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
-
     match start_magic_link_session(
         &state,
         &realm,
@@ -260,15 +258,11 @@ async fn start_magic_link_session(
         .start_session(realm.id(), user_id, access_generation, session_ctx)
         .await?;
 
-    let IssuedCookies {
-        session_cookie,
-        csrf_cookie,
-    } = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
+    let cookies = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
     state.set_current_realm(realm.id().clone());
 
     let mut response = Redirect::to(return_to).into_response();
-    append_cookie(&mut response, &session_cookie);
-    append_cookie(&mut response, &csrf_cookie);
+    cookies.append_to(&mut response, secure);
     append_cookie(
         &mut response,
         &super::auth::last_realm_cookie(

@@ -729,6 +729,7 @@ async fn saml_confirm_link_is_reachable_only_when_the_asserted_email_is_trusted(
 
         h.identity()
             .register_idp(&hearth::identity::federation::IdpConfig {
+                disabled: false,
                 id: identity.idp_id.clone(),
                 realm_id: realm.id().clone(),
                 name: format!("corp-{trust}"),
@@ -1569,11 +1570,63 @@ fn sp_rejects_encrypted_assertion_only() {
     let unsigned = response.replace(&assertion, ENCRYPTED_ASSERTION);
     let xml = String::from_utf8(sign_element(unsigned.as_bytes(), "_r1", &idp_key).expect("sign"))
         .expect("utf8");
-    assert_rejected_with(&idp_cfg, &xml, "encrypted assertion only", |e| {
-        matches!(
-            e,
-            IdentityError::Saml(SamlError::Signature | SamlError::Parse { .. })
-        )
+    for xml in [&unsigned, &xml] {
+        assert_rejected_with(&idp_cfg, xml, "encrypted assertion only", |e| {
+            e.to_string().contains("encrypted")
+        });
+    }
+}
+
+fn answer_without_assertion(status: &str) -> String {
+    let response = xsw_response_for_mallory(&BTreeMap::new());
+    let bare = response.replace(&extract_assertion(&response), "");
+    let start = bare.find("<samlp:Status>").expect("status");
+    let end = bare.find("</samlp:Response>").expect("end");
+    let (before, after) = (&bare[..start], &bare[end..]);
+    format!("{before}<samlp:Status>{status}</samlp:Status>{after}")
+}
+
+#[test]
+fn a_refusal_of_the_provider_is_reported_with_its_status() {
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
+    let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
+    let code = |value: &str| format!(r#"<samlp:StatusCode Value="{value}"/>"#);
+    let requester = r#"<samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Requester">"#;
+    let policy = code("urn:oasis:names:tc:SAML:2.0:status:InvalidNameIDPolicy");
+    let long = format!("urn:oasis:names:tc:SAML:2.0:status:{}", "a".repeat(41));
+    let cases = [
+        (
+            code("urn:oasis:names:tc:SAML:2.0:status:Responder"),
+            "Responder",
+        ),
+        (
+            format!("{requester}{policy}</samlp:StatusCode>"),
+            "Requester, InvalidNameIDPolicy",
+        ),
+        (
+            code("urn:oasis:names:tc:SAML:2.0:status:a&#10;b"),
+            "unknown status",
+        ),
+        (code("urn:other:Requester"), "unknown status"),
+        (code(&long), "unknown status"),
+    ];
+    for (status, reported) in cases {
+        let xml = answer_without_assertion(&status);
+        let SamlSpOutcome::Rejected { error } = xsw_complete(&idp_cfg, &xml) else {
+            panic!("accepted: {xml}");
+        };
+        let IdentityError::Saml(error) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(error.category(), "provider_refused", "{error:?}");
+        let expected = format!("the identity provider refused the sign-in: {reported}");
+        assert_eq!(error.to_string(), expected);
+    }
+
+    let success = code("urn:oasis:names:tc:SAML:2.0:status:Success");
+    let xml = answer_without_assertion(&success);
+    assert_rejected_with(&idp_cfg, &xml, "success without an assertion", |e| {
+        e.to_string().contains("no assertion")
     });
 }
 

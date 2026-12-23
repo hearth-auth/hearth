@@ -4,6 +4,14 @@ use crate::rbac::{
 };
 
 pub trait AssignmentEngine: Send + Sync {
+    fn claim_first_administrator(
+        &self,
+        system_realm: &RealmId,
+        user_id: &UserId,
+    ) -> Result<UserId, RbacError>;
+
+    fn first_administrator(&self, system_realm: &RealmId) -> Result<Option<UserId>, RbacError>;
+
     fn assign_role(
         &self,
         realm_id: &RealmId,

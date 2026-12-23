@@ -6,7 +6,7 @@ use crate::audit::AuditEngine;
 use crate::core::{Clock, EpochCell, LockUnpoisoned, RealmId};
 use crate::identity::keys;
 use crate::identity::tokens::{self, SigningKey};
-use crate::identity::types::{RealmStatus, RestoreRunId};
+use crate::identity::types::{RealmStatus, RestoreRunId, SessionLimits};
 use crate::storage::StorageEngine;
 
 use super::{
@@ -39,6 +39,7 @@ pub struct EmbeddedIdentityEngine {
     pub(super) epoch_sync_after: AtomicI64,
     pub(super) realm_epoch_due: Box<[AtomicI64]>,
     pub(super) realm_status_cache: Arc<EpochCell<HashMap<RealmId, RealmStatus>>>,
+    pub(super) session_limits_cache: Arc<EpochCell<HashMap<RealmId, SessionLimits>>>,
     // INVARIANT: guard is always released inside a scoped block before any I/O or storage call.
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) attempt_trackers: Mutex<HashMap<String, AttemptTracker>>,
@@ -70,7 +71,6 @@ pub struct EmbeddedIdentityEngine {
     // INVARIANT: guard held only while a run is added, removed or looked up; a run is in the set from before its claim is written until it ends.
     pub(super) running_realm_restores: Mutex<std::collections::HashSet<RestoreRunId>>,
     // INVARIANT: guard held for the entire sync org write operation; released when the method returns.
-    pub(super) org_write_lock: Mutex<()>,
     pub(super) search_merge_lock: Mutex<std::collections::HashMap<RealmId, Vec<u8>>>,
     pub(super) hibp: Arc<crate::identity::hibp::HibpClient>,
     pub(super) session_cache: Arc<control::SessionCache>,
