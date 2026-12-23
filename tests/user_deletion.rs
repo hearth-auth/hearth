@@ -6,7 +6,7 @@ use hearth::identity::prelude::*;
 use hearth::identity::{
     CleartextPassword, CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest,
     CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityError, OrganizationRole,
-    SessionContext, UpdateUserRequest, UserStatus,
+    SessionContext, TokenRevocationRequest, UpdateUserRequest, UserStatus,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use hearth_test_support::hooked_storage::HookedStorage;
@@ -14,7 +14,7 @@ use hearth_test_support::hooked_storage::HookedStorage;
 const FAMILY_ROW: &str = "oauth:family:";
 
 struct Rig {
-    engine: EmbeddedIdentityEngine,
+    engine: Arc<EmbeddedIdentityEngine>,
     storage: Arc<HookedStorage>,
     realm: RealmId,
     user: UserId,
@@ -24,6 +24,22 @@ struct Rig {
 struct SignIn {
     session: SessionId,
     refresh_token: String,
+}
+
+fn rows_in(storage: &HookedStorage, realm: &RealmId, prefix: &str) -> Vec<(String, String)> {
+    let mut end = prefix.as_bytes().to_vec();
+    end.push(0xff);
+    storage
+        .scan(realm, prefix.as_bytes(), &end)
+        .expect("scan")
+        .into_iter()
+        .map(|row| {
+            (
+                String::from_utf8_lossy(&row.key).into_owned(),
+                String::from_utf8_lossy(&row.value).into_owned(),
+            )
+        })
+        .collect()
 }
 
 impl Rig {
@@ -57,7 +73,7 @@ impl Rig {
             .id()
             .clone();
         Self {
-            engine,
+            engine: Arc::new(engine),
             storage,
             realm,
             user,
@@ -81,19 +97,7 @@ impl Rig {
     }
 
     fn rows(&self, prefix: &str) -> Vec<(String, String)> {
-        let mut end = prefix.as_bytes().to_vec();
-        end.push(0xff);
-        self.storage
-            .scan(&self.realm, prefix.as_bytes(), &end)
-            .expect("scan")
-            .into_iter()
-            .map(|row| {
-                (
-                    String::from_utf8_lossy(&row.key).into_owned(),
-                    String::from_utf8_lossy(&row.value).into_owned(),
-                )
-            })
-            .collect()
+        rows_in(&self.storage, &self.realm, prefix)
     }
 
     fn live_families(&self) -> usize {
@@ -207,4 +211,37 @@ fn a_grant_that_could_not_be_ended_does_not_keep_the_others_alive() {
         "{refused:?}"
     );
     assert_eq!(rig.live_families(), 1);
+}
+
+#[test]
+fn a_revocation_during_a_refresh_spends_the_newest_token() {
+    let rig = Rig::new();
+    let signed_in = rig.sign_in();
+    let engine = Arc::clone(&rig.engine);
+    let storage = Arc::clone(&rig.storage);
+    let (realm, first) = (rig.realm.clone(), signed_in.refresh_token.clone());
+    let (sender, newest) = std::sync::mpsc::channel();
+    rig.storage
+        .before_next_write("oauth:family-revoked:", move || {
+            engine
+                .refresh_tokens(&realm, &first, None, None)
+                .expect("the refresh is first");
+            let row = rows_in(&storage, &realm, FAMILY_ROW).remove(0).1;
+            sender.send(row).expect("send");
+        });
+
+    let revocation = TokenRevocationRequest {
+        token: signed_in.refresh_token,
+        token_type_hint: Some("refresh_token".to_string()),
+        revoking_client_id: None,
+    };
+    rig.engine
+        .revoke_token(&rig.realm, &revocation)
+        .expect("revoke");
+    rig.storage.assert_hook_ran();
+
+    let refreshed = newest.recv().expect("the row after the refresh");
+    let revoked = refreshed.replace("\"revoked\":false", "\"revoked\":true");
+    assert_ne!(refreshed, revoked);
+    assert_eq!(rig.rows(FAMILY_ROW)[0].1, revoked);
 }
