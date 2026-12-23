@@ -8,6 +8,7 @@ use crate::rbac::types::{
     AssignRoleRequest, AssignmentId, GroupId, Page, RoleAssignment, RoleId, RoleStatus,
     RoleSubject, Subject,
 };
+use crate::storage::Precondition;
 
 use super::EmbeddedRbacEngine;
 
@@ -17,25 +18,32 @@ impl AssignmentEngine for EmbeddedRbacEngine {
         realm_id: &RealmId,
         req: &AssignRoleRequest,
     ) -> Result<RoleAssignment, RbacError> {
-        match self.load_role(realm_id, &req.role_id)? {
-            None => return Err(RbacError::RoleNotFound),
-            Some(role) if role.status != RoleStatus::Active => {
+        let id = Self::assignment_id(realm_id, req)?;
+        let assignment = RoleAssignment {
+            id: id.clone(),
+            realm_id: realm_id.clone(),
+            subject: req.subject.clone(),
+            role_id: req.role_id.clone(),
+            scope: req.scope.clone(),
+            assigned_at: self.clock.now(),
+            assigned_by: req.assigned_by.clone(),
+        };
+        let [primary, subject_idx, role_idx] = Self::assignment_keys(&assignment);
+        let rows = [
+            (primary.clone(), Self::ser(&assignment)?),
+            (subject_idx, Self::ser(&id)?),
+            (role_idx, Self::ser(&id)?),
+            Self::mark_role_used(&req.role_id),
+        ];
+        loop {
+            let (role, role_unchanged) = self.load_role_row(realm_id, &req.role_id)?;
+            if role.status != RoleStatus::Active {
                 return Err(RbacError::RoleArchived);
             }
-            Some(_) => {}
-        }
-        if let Subject::Group(g) = &req.subject {
-            if self.load_group(realm_id, g)?.is_none() {
-                return Err(RbacError::GroupNotFound);
+            let mut conditions = vec![role_unchanged, Precondition::absent(primary.clone())];
+            if let Subject::Group(g) = &req.subject {
+                conditions.push(self.load_group_row(realm_id, g)?.1);
             }
-        }
-
-        let assignment = {
-            let _guard = self
-                .assign_write_lock
-                .lock()
-                .expect("assign write lock poisoned");
-
             let existing = self
                 .subject_assignments(realm_id, &req.subject)?
                 .into_iter()
@@ -43,37 +51,13 @@ impl AssignmentEngine for EmbeddedRbacEngine {
             if let Some(existing) = existing {
                 return Ok(existing);
             }
-
-            let now = self.clock.now();
-            let id = AssignmentId::generate();
-            let assignment = RoleAssignment {
-                id: id.clone(),
-                realm_id: realm_id.clone(),
-                subject: req.subject.clone(),
-                role_id: req.role_id.clone(),
-                scope: req.scope.clone(),
-                assigned_at: now,
-                assigned_by: req.assigned_by.clone(),
-            };
-
-            let pri = keys::encode_assignment(&id);
-            let subject_idx = match &assignment.subject {
-                Subject::User(u) => keys::encode_assign_user(u, &id),
-                Subject::Group(g) => keys::encode_assign_group(g, &id),
-            };
-            let role_idx = keys::encode_assign_role(&assignment.role_id, &id);
-
-            self.store.put_batch(
-                realm_id,
-                &[
-                    (pri, Self::ser(&assignment)?),
-                    (subject_idx, Self::ser(&id)?),
-                    (role_idx, Self::ser(&id)?),
-                ],
-            )?;
-
-            assignment
-        };
+            if self
+                .store
+                .write_batch_if(realm_id, &conditions, &rows, &[])?
+            {
+                break;
+            }
+        }
 
         match &assignment.subject {
             Subject::User(uid) => self.bump_sv_for_user(realm_id, uid),
@@ -93,16 +77,7 @@ impl AssignmentEngine for EmbeddedRbacEngine {
         };
 
         self.store
-            .delete(realm_id, &keys::encode_assignment(assignment_id))?;
-        let subject_idx = match &a.subject {
-            Subject::User(u) => keys::encode_assign_user(u, assignment_id),
-            Subject::Group(g) => keys::encode_assign_group(g, assignment_id),
-        };
-        self.store.delete(realm_id, &subject_idx)?;
-        self.store.delete(
-            realm_id,
-            &keys::encode_assign_role(&a.role_id, assignment_id),
-        )?;
+            .write_batch(realm_id, &[], &Self::assignment_keys(&a))?;
 
         match &a.subject {
             Subject::User(uid) => self.bump_sv_for_user(realm_id, uid),

@@ -20,7 +20,6 @@ impl EmbeddedRbacEngine {
             store: RbacStore::new(storage),
             clock,
             sv_bumper: OnceLock::new(),
-            assign_write_lock: std::sync::Mutex::new(()),
         }
     }
 
@@ -156,10 +155,10 @@ impl EmbeddedRbacEngine {
         let mut children = Vec::new();
         for e in self.store.scan(realm_id, &name_prefix, &name_end)? {
             let id: RoleId = Self::de(&e.value)?;
-            if let Some(r) = self.load_role(realm_id, &id)? {
-                if r.parent_roles.contains(&role.id) {
-                    children.push(r);
-                }
+            match self.load_role_row(realm_id, &id) {
+                Ok(child) if child.0.parent_roles.contains(&role.id) => children.push(child),
+                Ok(_) | Err(RbacError::RoleNotFound) => {}
+                Err(e) => return Err(e),
             }
         }
         let org_prefix = keys::org_extra_role_realm_scan_prefix(realm_id);

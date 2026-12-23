@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::core::{ImportOutcome, OrganizationId, RealmId, UserId};
 use crate::storage::write_pipeline::WritePipeline;
-use crate::storage::{EntryVisitor, ScanEntry, StorageEngine, StorageError};
+use crate::storage::{EntryVisitor, Precondition, ScanEntry, StorageEngine, StorageError};
 
 use super::error::RbacError;
 use super::keys;
@@ -85,6 +85,19 @@ impl RbacStore {
     ) -> Result<(), StorageError> {
         self.write_then_invalidate(realm_id, || {
             self.storage.write_batch(realm_id, puts, deletes)
+        })
+    }
+
+    pub(super) fn write_batch_if(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<bool, StorageError> {
+        self.write_then_invalidate(realm_id, || {
+            self.storage
+                .write_batch_if(realm_id, conditions, puts, deletes)
         })
     }
 

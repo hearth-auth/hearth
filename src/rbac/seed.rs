@@ -3,6 +3,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::core::{Clock, RealmId, Timestamp};
+use crate::storage::Precondition;
 
 use super::error::RbacError;
 use super::keys;
@@ -271,7 +272,12 @@ fn seed_roles(
                     serde_json::to_vec(&role).map_err(|e| RbacError::Serialization {
                         reason: e.to_string(),
                     })?;
-                store.put(realm_id, &role_key, &role_bytes)?;
+                store.write_batch_if(
+                    realm_id,
+                    &[Precondition::unchanged(role_key.clone(), raw)],
+                    &[(role_key, role_bytes)],
+                    &[],
+                )?;
             }
             continue;
         }
@@ -321,7 +327,12 @@ fn seed_roles(
             reason: e.to_string(),
         })?;
 
-        store.put_batch(realm_id, &[(role_key, role_bytes), (name_key, id_bytes)])?;
+        store.write_batch_if(
+            realm_id,
+            &[Precondition::absent(name_key.clone())],
+            &[(role_key, role_bytes), (name_key, id_bytes)],
+            &[],
+        )?;
     }
 
     Ok(())

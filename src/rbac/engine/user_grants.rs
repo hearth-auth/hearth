@@ -67,8 +67,7 @@ impl UserGrantEngine for EmbeddedRbacEngine {
         let primary = keys::encode_user_permission(realm_id, user_id, scope, permission.as_str());
         let reverse =
             keys::encode_user_permission_by_perm(realm_id, permission.as_str(), scope, user_id);
-        self.store.delete(realm_id, &primary)?;
-        self.store.delete(realm_id, &reverse)?;
+        self.store.write_batch(realm_id, &[], &[primary, reverse])?;
         tracing::info!(
             realm_id = %realm_id,
             user_id = %user_id,
@@ -104,12 +103,21 @@ impl UserGrantEngine for EmbeddedRbacEngine {
                 reason: "role name must not be empty".to_string(),
             });
         }
-        if self.get_role_by_name(realm_id, role_name)?.is_none() {
-            return Err(RbacError::RoleNotFound);
-        }
         let key = keys::encode_org_extra_role(realm_id, org_id, user_id, role_name);
         let value = Self::ser(&role_name)?;
-        self.store.put(realm_id, &key, &value)?;
+        loop {
+            let Some(role_id) = self.load_role_id_by_name(realm_id, role_name)? else {
+                return Err(RbacError::RoleNotFound);
+            };
+            let (_, unchanged) = self.load_role_row(realm_id, &role_id)?;
+            let rows = [(key.clone(), value.clone()), Self::mark_role_used(&role_id)];
+            if self
+                .store
+                .write_batch_if(realm_id, &[unchanged], &rows, &[])?
+            {
+                break;
+            }
+        }
         tracing::info!(
             realm_id = %realm_id,
             org_id = %org_id,

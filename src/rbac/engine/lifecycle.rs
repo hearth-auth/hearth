@@ -8,8 +8,8 @@ use crate::rbac::prelude::*;
 use crate::rbac::registry::{classify_scope_string, ScopeKind};
 use crate::rbac::seed;
 use crate::rbac::types::{
-    AssignmentId, Group, GroupId, GroupMember, Permission, PermissionRecord, PermissionStatus,
-    ProtectedResource, Role, RoleId, RoleSpec, RoleStatus, ScopeSpec,
+    Group, GroupId, GroupMember, Permission, PermissionRecord, PermissionStatus, ProtectedResource,
+    Role, RoleId, RoleSpec, RoleStatus, ScopeSpec,
 };
 
 use super::EmbeddedRbacEngine;
@@ -35,18 +35,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
     }
 
     fn purge_user_from_realm(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), RbacError> {
-        let asgn_prefix = keys::assign_user_scan_prefix(user_id);
-        let asgn_end = keys::prefix_end(&asgn_prefix);
-        for e in self.store.scan(realm_id, &asgn_prefix, &asgn_end)? {
-            let aid: AssignmentId = Self::de(&e.value)?;
-            if let Some(a) = self.load_assignment(realm_id, &aid)? {
-                self.store
-                    .delete(realm_id, &keys::encode_assignment(&aid))?;
-                self.store
-                    .delete(realm_id, &keys::encode_assign_role(&a.role_id, &aid))?;
-            }
-            self.store.delete(realm_id, &e.key)?;
-        }
+        self.remove_subject_assignments(realm_id, &keys::assign_user_scan_prefix(user_id))?;
 
         let member = GroupMember::User(user_id.clone());
         let gm_prefix = keys::gm_reverse_scan_prefix(&member);
@@ -136,17 +125,18 @@ impl LifecycleEngine for EmbeddedRbacEngine {
             let Ok(id) = Self::de::<RoleId>(&entry.value) else {
                 continue;
             };
-            let Some(mut role) = self.load_role(realm_id, &id)? else {
+            let Some(role) = self.load_role(realm_id, &id)? else {
                 continue;
             };
             if !role.yaml_managed || role.status == RoleStatus::Archived {
                 continue;
             }
             if !yaml_names.contains(&role.name) {
-                role.status = RoleStatus::Archived;
-                role.updated_at = now;
-                let role_key = keys::encode_role(&role.id);
-                self.store.put(realm_id, &role_key, &Self::ser(&role)?)?;
+                self.modify_role(realm_id, &id, |role| {
+                    role.status = RoleStatus::Archived;
+                    role.updated_at = now;
+                    Ok(())
+                })?;
             }
         }
         Ok(())
@@ -183,29 +173,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                 }
             }
 
-            if let Some(existing_id) = self.load_role_id_by_name(realm_id, &spec.name)? {
-                let Some(mut role) = self.load_role(realm_id, &existing_id)? else {
-                    continue;
-                };
-                let was_archived = role.status == RoleStatus::Archived;
-                let drift = role.description != spec.description
-                    || role.permissions != permissions
-                    || role.parent_roles != parent_roles
-                    || role.scope_kind != spec.scope_kind
-                    || was_archived
-                    || !role.yaml_managed;
-                if drift {
-                    role.description.clone_from(&spec.description);
-                    role.permissions = permissions;
-                    role.parent_roles = parent_roles;
-                    role.scope_kind = spec.scope_kind;
-                    role.status = RoleStatus::Active;
-                    role.yaml_managed = true;
-                    role.updated_at = now;
-                    self.check_role_parents_no_cycle(realm_id, &role.id, &role.parent_roles)?;
-                    let role_key = keys::encode_role(&role.id);
-                    self.store.put(realm_id, &role_key, &Self::ser(&role)?)?;
-                }
+            if self.reconcile_stored_role(realm_id, spec, &permissions, &parent_roles)? {
                 continue;
             }
 
@@ -214,24 +182,20 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                 realm_id: realm_id.clone(),
                 name: spec.name.clone(),
                 description: spec.description.clone(),
-                permissions,
-                parent_roles,
+                permissions: permissions.clone(),
+                parent_roles: parent_roles.clone(),
                 scope_kind: spec.scope_kind,
                 status: RoleStatus::Active,
                 yaml_managed: true,
                 created_at: now,
                 updated_at: now,
             };
-            self.check_role_parents_no_cycle(realm_id, &role.id, &role.parent_roles)?;
-            let role_key = keys::encode_role(&role.id);
-            let name_key = keys::encode_role_name(realm_id, &role.name);
-            self.store.put_batch(
-                realm_id,
-                &[
-                    (role_key, Self::ser(&role)?),
-                    (name_key, Self::ser(&role.id)?),
-                ],
-            )?;
+            match self.insert_role(realm_id, &role) {
+                Err(RbacError::DuplicateRoleName) => {
+                    self.reconcile_stored_role(realm_id, spec, &permissions, &parent_roles)?;
+                }
+                other => other?,
+            }
         }
         Ok(())
     }
@@ -326,22 +290,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
             };
             declared.insert(slug.clone());
 
-            if let Some(gid) = self.load_group_id_by_slug(realm_id, slug)? {
-                if let Some(mut existing) = self.load_group(realm_id, &gid)? {
-                    let drift = existing.name != group.name
-                        || existing.description != group.description
-                        || !existing.yaml_managed;
-                    if drift {
-                        existing.name.clone_from(&group.name);
-                        existing.description.clone_from(&group.description);
-                        existing.yaml_managed = true;
-                        existing.updated_at = now;
-                        let group_key = keys::encode_group(&existing.id);
-                        self.store
-                            .put(realm_id, &group_key, &Self::ser(&existing)?)?;
-                    }
-                }
-            } else {
+            if !self.reconcile_stored_group(realm_id, group)? {
                 let new_group = Group {
                     id: GroupId::generate(),
                     realm_id: realm_id.clone(),
@@ -352,15 +301,12 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                     updated_at: now,
                     yaml_managed: true,
                 };
-                let group_key = keys::encode_group(&new_group.id);
-                let slug_key = keys::encode_group_slug(realm_id, slug);
-                self.store.put_batch(
-                    realm_id,
-                    &[
-                        (group_key, Self::ser(&new_group)?),
-                        (slug_key, Self::ser(&new_group.id)?),
-                    ],
-                )?;
+                match self.insert_group(realm_id, &new_group) {
+                    Err(RbacError::DuplicateGroupSlug) => {
+                        self.reconcile_stored_group(realm_id, group)?;
+                    }
+                    other => other?,
+                }
             }
         }
 
@@ -370,17 +316,74 @@ impl LifecycleEngine for EmbeddedRbacEngine {
             let Ok(gid) = Self::de::<GroupId>(&entry.value) else {
                 continue;
             };
-            let Some(mut existing) = self.load_group(realm_id, &gid)? else {
+            let Some(existing) = self.load_group(realm_id, &gid)? else {
                 continue;
             };
             if existing.yaml_managed && !declared.contains(&existing.slug) {
-                existing.yaml_managed = false;
-                existing.updated_at = now;
-                let group_key = keys::encode_group(&existing.id);
-                self.store
-                    .put(realm_id, &group_key, &Self::ser(&existing)?)?;
+                self.modify_group(realm_id, &gid, |group| {
+                    group.yaml_managed = false;
+                    group.updated_at = now;
+                    Ok(())
+                })?;
             }
         }
         Ok(())
+    }
+}
+
+impl EmbeddedRbacEngine {
+    fn reconcile_stored_role(
+        &self,
+        realm_id: &RealmId,
+        spec: &RoleSpec,
+        permissions: &[Permission],
+        parent_roles: &[RoleId],
+    ) -> Result<bool, RbacError> {
+        let Some(id) = self.load_role_id_by_name(realm_id, &spec.name)? else {
+            return Ok(false);
+        };
+        if self.load_role(realm_id, &id)?.is_none() {
+            return Ok(true);
+        }
+        let now = self.clock.now();
+        self.modify_role(realm_id, &id, |role| {
+            let before = role.clone();
+            role.description.clone_from(&spec.description);
+            role.permissions = permissions.to_vec();
+            role.parent_roles = parent_roles.to_vec();
+            role.scope_kind = spec.scope_kind;
+            role.status = RoleStatus::Active;
+            role.yaml_managed = true;
+            if *role != before {
+                role.updated_at = now;
+            }
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
+    fn reconcile_stored_group(
+        &self,
+        realm_id: &RealmId,
+        declared: &Group,
+    ) -> Result<bool, RbacError> {
+        let Some(id) = self.load_group_id_by_slug(realm_id, &declared.slug)? else {
+            return Ok(false);
+        };
+        if self.load_group(realm_id, &id)?.is_none() {
+            return Ok(true);
+        }
+        let now = self.clock.now();
+        self.modify_group(realm_id, &id, |group| {
+            let before = group.clone();
+            group.name.clone_from(&declared.name);
+            group.description.clone_from(&declared.description);
+            group.yaml_managed = true;
+            if *group != before {
+                group.updated_at = now;
+            }
+            Ok(())
+        })?;
+        Ok(true)
     }
 }
