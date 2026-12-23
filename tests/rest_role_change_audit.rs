@@ -332,10 +332,15 @@ async fn adding_and_removing_an_extra_org_role_write_audit_events() {
     }
 }
 
-#[tokio::test]
-async fn every_change_of_a_group_role_webhook_or_password_mail_names_the_admin() {
-    let f = Fixture::new().await;
-    let user = f.user("target").as_uuid().to_string();
+type Change = (
+    &'static str,
+    &'static str,
+    Option<serde_json::Value>,
+    AuditAction,
+    &'static str,
+);
+
+fn changes(user: &str) -> Vec<Change> {
     let member = json!({ "type": "user", "id": user });
     let webhook = json!({
         "url": "https://1.1.1.1/hook",
@@ -347,25 +352,25 @@ async fn every_change_of_a_group_role_webhook_or_password_mail_names_the_admin()
     let renamed = json!({ "name": "Renamed" });
     let role_change = json!({ "permissions": ["reports.write"] });
     let enabled = json!({ "enabled": true });
-    let rows = [
+    vec![
         (
             "POST",
             "/groups",
-            Some(&named),
+            Some(named),
             AuditAction::GroupCreated,
             "group",
         ),
         (
             "PATCH",
             "/groups/{id}",
-            Some(&renamed),
+            Some(renamed),
             AuditAction::GroupUpdated,
             "group",
         ),
         (
             "POST",
             "/groups/{id}/members",
-            Some(&member),
+            Some(member),
             AuditAction::GroupMemberAdded,
             "group",
         ),
@@ -386,14 +391,14 @@ async fn every_change_of_a_group_role_webhook_or_password_mail_names_the_admin()
         (
             "POST",
             "/roles",
-            Some(&role),
+            Some(role),
             AuditAction::RoleCreated,
             "role",
         ),
         (
             "PATCH",
             "/roles/{id}",
-            Some(&role_change),
+            Some(role_change),
             AuditAction::RoleUpdated,
             "role",
         ),
@@ -407,14 +412,14 @@ async fn every_change_of_a_group_role_webhook_or_password_mail_names_the_admin()
         (
             "POST",
             "/webhooks",
-            Some(&webhook),
+            Some(webhook),
             AuditAction::WebhookCreated,
             "webhook",
         ),
         (
             "PUT",
             "/webhooks/{id}",
-            Some(&enabled),
+            Some(enabled),
             AuditAction::WebhookUpdated,
             "webhook",
         ),
@@ -432,14 +437,20 @@ async fn every_change_of_a_group_role_webhook_or_password_mail_names_the_admin()
             AuditAction::PasswordEmailRequested,
             "user",
         ),
-    ];
+    ]
+}
+
+#[tokio::test]
+async fn every_change_of_a_group_role_webhook_or_password_mail_names_the_admin() {
+    let f = Fixture::new().await;
+    let user = f.user("target").as_uuid().to_string();
     let mut id = String::new();
     let mut missing = Vec::new();
-    for (method, path, body, action, kind) in rows {
+    for (method, path, body, action, kind) in changes(&user) {
         let uri = format!("/admin{path}")
             .replace("{id}", &id)
             .replace("{user}", &user);
-        let (status, answer) = f.call(method, &uri, body).await;
+        let (status, answer) = f.call(method, &uri, body.as_ref()).await;
         assert!(status.is_success(), "{method} {uri}: {status} {answer}");
         if method == "POST" && path.matches('/').count() == 1 {
             let created = answer["id"].as_str().expect("id");
