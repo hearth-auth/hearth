@@ -742,21 +742,12 @@ ramp_setup() {
   if [ "$p" = hearth ]; then
     # The seed's bundle (its config and keys go with its store), pointed at
     # this server; deploy installs Hearth on a fresh store, then the restore
-    # swaps in the seeded one and the generators get its api secrets.
+    # swaps in the seeded one.
     [ -d "$state/hearth-bundle" ] || cdie "no Hearth seed bundle in $state"
     cp -a "$state/hearth-bundle" "$run/bundle"
     sed -i "s/^STRESS_SERVER_IP=.*/STRESS_SERVER_IP=$SERVER_PRIVATE/" "$run/bundle/generator.env"
     "$live/cloud.sh" deploy >&2
     load_run
-    # deploy gave the fresh store's api client a new secret; the seeded store
-    # (restored below) knows the seed's.
-    local secrets i
-    secrets=$(grep '^STRESS_API_SECRET' "$state/hearth-bundle/generator.env")
-    [ -n "$secrets" ] || cdie "the Hearth seed bundle has no api secret"
-    for i in $(seq 1 "$GEN_COUNT"); do
-      ssh_to "$(gen_public "$i")" "sed -i '/^STRESS_API_SECRET\(_[0-9][0-9]*\)\?=/d' /opt/stress/generator.env && \
-        cat >> /opt/stress/generator.env" <<< "$secrets"
-    done
     restore hearth > /dev/null
   else
     rsrv install-docker >&2

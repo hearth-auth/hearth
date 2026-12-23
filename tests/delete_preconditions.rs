@@ -1,6 +1,6 @@
 use hearth_test_support::common;
 
-use hearth::core::{ClientId, RealmId};
+use hearth::core::RealmId;
 use hearth::identity::{
     ClientTrustLevel, CreateRealmRequest, IdentityError, ImportClientRequest, RealmStatus,
     RegisterClientRequest, UpdateRealmRequest,
@@ -112,16 +112,12 @@ async fn deleting_a_yaml_managed_application_is_refused_by_the_engine() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = create_realm(&h, "gate-yaml-app");
 
-    let managed_id = ClientId::new(uuid::Uuid::new_v5(
-        &uuid::Uuid::NAMESPACE_URL,
-        b"gate-yaml-app/managed",
-    ));
     let client = h
         .identity()
         .import_client(
             &realm,
             &ImportClientRequest {
-                id: Some(managed_id),
+                id: None,
                 client_name: "Managed App".to_string(),
                 redirect_uris: vec!["https://app.test/callback".to_string()],
                 client_secret: None,
@@ -131,10 +127,11 @@ async fn deleting_a_yaml_managed_application_is_refused_by_the_engine() {
                 declared_scopes: Vec::new(),
                 consent_spans_orgs: false,
                 id_token_signed_response_alg: None,
+                yaml_managed: true,
                 ..Default::default()
             },
         )
-        .expect("import client under a YAML-shaped ID");
+        .expect("import a declared client");
     assert!(
         client.is_yaml_managed(),
         "precondition: the imported client must read as YAML-managed"

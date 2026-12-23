@@ -349,6 +349,10 @@ realms:
         declared_scopes: [openid, profile, email, billing:manage]
         consent_spans_orgs: false
         id_token_signed_response_alg: RS256 # EdDSA (default) | RS256 — ID tokens only
+        backchannel_logout_uri: "https://app.customer.example.com/logout/back"
+        frontchannel_logout_uri: "https://app.customer.example.com/logout/front"
+        mfa_required: true                  # default: what the realm requires
+        cors_origins: ["https://app.customer.example.com"]
       mobile-app:
         name: "Customer Mobile App"
         slug: mobile-app
@@ -405,7 +409,7 @@ realms:
           source: { source: groups_from_memberships }
           include_in_access_token: true
           include_in_id_token: true
-        - claim: permissions
+        - claim: effective_permissions
           source: { source: effective_permissions }
           include_in_access_token: true
           include_in_id_token: false

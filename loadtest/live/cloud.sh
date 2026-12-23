@@ -42,7 +42,7 @@
 #   LOGIN_USERS      1000  (users with a password; seeded at first start)
 #   REALMS           1     (realms, for deploy: gen-config.sh declares stress,
 #                    stress2 ... stress<N>, each with the clients, the admin and
-#                    LOGIN_USERS; prepare.js gives each api client a secret;
+#                    LOGIN_USERS; each api client has the declared secret;
 #                    import splits its users evenly over the realms; each k6 VU
 #                    works in one realm, VU v in realm (v - 1) % N. Later
 #                    commands read N from the bundle's generator.env)
@@ -422,18 +422,6 @@ EOF
     --resolve hearth.stress.test:8443:$SERVER_PRIVATE https://hearth.stress.test:8443/admin/bootstrap")
   [ "$code" = 404 ] || die "POST /admin/bootstrap answered $code: not a production build"
 
-  log "preparing the api client (regenerated secret)"
-  k6_on_generator "PREPARE_CLIENTS=1 PREPARE_OUT=/opt/stress/prepare.json" run -q prepare.js > /dev/null
-  # One line per realm: STRESS_API_SECRET=..., then STRESS_API_SECRET_<k>=...
-  local secrets
-  secrets=$(ssh_to "$GEN_PUBLIC" "python3 -c 'import json
-for k, v in json.load(open(\"/opt/stress/prepare.json\"))[\"api_secrets\"].items(): print(k + \"=\" + v)'")
-  [ "$(grep -c '^STRESS_API_SECRET' <<< "$secrets")" = "$realms" ] \
-    || die "prepare.js gave $(grep -c '^STRESS_API_SECRET' <<< "$secrets") api secrets for $realms realms"
-  for i in $(seq 1 "$GEN_COUNT"); do
-    ssh_to "$(gen_public "$i")" "sed -i '/^STRESS_API_SECRET\(_[0-9][0-9]*\)\?=/d' /opt/stress/generator.env && \
-      cat >> /opt/stress/generator.env" <<< "$secrets"
-  done
   record_inventory
   log "deployed. Next: cloud.sh fill <from> <to>, or cloud.sh ramp <name> <journey> <start> <step> <steps>"
 }

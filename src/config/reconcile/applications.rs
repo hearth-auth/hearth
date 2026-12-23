@@ -6,20 +6,20 @@ use crate::config::ApplicationYamlConfig;
 use crate::core::{ClientId, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::oidc::{ApplicationStatus, UpdateClientRequest};
-use crate::identity::{AccessTokenAuthorization, IdentityEngine, ImportClientRequest, OAuthClient};
-
-use super::{
-    deterministic_client_id, is_deterministic_id, AppReconcileAction, AppReconcileEntry,
-    ReconcileReport,
+use crate::identity::{
+    AccessTokenAuthorization, ClientTrustLevel, DeclaredClient, IdentityEngine,
+    ImportClientRequest, OAuthClient,
 };
+use crate::storage::existing_or_created;
+
+use super::{deterministic_client_id, AppReconcileAction, AppReconcileEntry, ReconcileReport};
 
 pub(super) struct DesiredApp<'a> {
     app_key: &'a str,
     app_cfg: &'a ApplicationYamlConfig,
     client_id: ClientId,
-    grant_types: Vec<String>,
+    grant_types: Option<Vec<String>>,
     redirect_uris: Vec<String>,
-    cfg_require_consent: bool,
     cfg_logo: Option<String>,
     cfg_post_logout: Vec<String>,
     cfg_id_token_alg: String,
@@ -27,6 +27,8 @@ pub(super) struct DesiredApp<'a> {
     cfg_dpop: bool,
     cfg_require_pkce: bool,
     cfg_mode: AccessTokenAuthorization,
+    trust_level: ClientTrustLevel,
+    secret: Option<String>,
 }
 
 impl<'a> DesiredApp<'a> {
@@ -36,13 +38,9 @@ impl<'a> DesiredApp<'a> {
         app_cfg: &'a ApplicationYamlConfig,
     ) -> Self {
         let client_id = deterministic_client_id(realm_name, app_key);
-        let grant_types = app_cfg
-            .grant_types
-            .clone()
-            .unwrap_or_else(crate::identity::oidc::default_grant_types);
+        let grant_types = app_cfg.grant_types.clone();
         let redirect_uris = app_cfg.redirect_uris.clone().unwrap_or_default();
 
-        let cfg_require_consent = app_cfg.require_consent.unwrap_or(true);
         let cfg_logo = app_cfg.client_logo_url.clone();
         let cfg_post_logout = app_cfg
             .post_logout_redirect_uris
@@ -60,13 +58,27 @@ impl<'a> DesiredApp<'a> {
         let cfg_dpop = app_cfg.dpop_bound_access_tokens.unwrap_or(false);
         let cfg_require_pkce = app_cfg.require_pkce.unwrap_or(true);
         let cfg_mode = app_cfg.access_token_authorization.unwrap_or_default();
+        let trust_level = app_cfg.trust_level.unwrap_or({
+            if app_cfg.require_consent == Some(false) {
+                ClientTrustLevel::FirstParty
+            } else {
+                ClientTrustLevel::ThirdParty
+            }
+        });
+        let secret = (app_cfg.confidential == Some(true))
+            .then(|| {
+                app_cfg
+                    .client_secret
+                    .as_ref()
+                    .map(|s| s.expose().to_string())
+            })
+            .flatten();
         Self {
             app_key,
             app_cfg,
             client_id,
             grant_types,
             redirect_uris,
-            cfg_require_consent,
             cfg_logo,
             cfg_post_logout,
             cfg_id_token_alg,
@@ -74,6 +86,8 @@ impl<'a> DesiredApp<'a> {
             cfg_dpop,
             cfg_require_pkce,
             cfg_mode,
+            trust_level,
+            secret,
         }
     }
 
@@ -84,7 +98,6 @@ impl<'a> DesiredApp<'a> {
             client_id,
             grant_types,
             redirect_uris,
-            cfg_require_consent,
             cfg_logo,
             cfg_post_logout,
             cfg_id_token_alg,
@@ -92,111 +105,93 @@ impl<'a> DesiredApp<'a> {
             cfg_dpop,
             cfg_require_pkce,
             cfg_mode,
+            trust_level,
+            secret,
         } = self;
-        let secret = if app_cfg.confidential.unwrap_or(false) {
-            app_cfg.client_secret.clone()
-        } else {
-            None
-        };
-
-        let needs_consent_override = !cfg_require_consent
-            || cfg_logo.is_some()
-            || cfg_dpop
-            || cfg_jwks.is_some()
-            || !cfg_post_logout.is_empty();
         ImportClientRequest {
             id: Some(client_id.clone()),
             client_name: app_cfg.name.clone(),
             redirect_uris,
             client_secret: secret,
-            grant_types,
+            grant_types: grant_types.unwrap_or_default(),
             slug: Some(app_cfg.slug.clone().unwrap_or_else(|| app_key.to_string())),
-            trust_level: app_cfg
-                .trust_level
-                .unwrap_or(crate::identity::ClientTrustLevel::FirstParty),
+            trust_level,
             declared_scopes: app_cfg.declared_scopes.clone().unwrap_or_default(),
             consent_spans_orgs: app_cfg.consent_spans_orgs.unwrap_or(false),
             id_token_signed_response_alg: Some(cfg_id_token_alg.clone()),
-            require_consent: (needs_consent_override && app_cfg.trust_level.is_none())
-                .then_some(cfg_require_consent),
             client_logo_url: cfg_logo.clone(),
             dpop_bound_access_tokens: cfg_dpop,
             access_token_authorization: cfg_mode,
             jwks: cfg_jwks.clone(),
             post_logout_redirect_uris: cfg_post_logout.clone(),
             require_pkce: Some(cfg_require_pkce),
+            backchannel_logout_uri: app_cfg.backchannel_logout_uri.clone(),
+            frontchannel_logout_uri: app_cfg.frontchannel_logout_uri.clone(),
+            mfa_required: app_cfg.mfa_required,
+            cors_origins: app_cfg.cors_origins.clone().unwrap_or_default(),
+            yaml_managed: true,
             ..Default::default()
         }
     }
 
-    pub(super) fn client_id(&self) -> &ClientId {
-        &self.client_id
-    }
-}
-
-struct AppChanges {
-    was_archived: bool,
-    name_changed: bool,
-    uris_changed: bool,
-    grants_changed: bool,
-    consent_changed: bool,
-    logo_changed: bool,
-    dpop_changed: bool,
-    pkce_changed: bool,
-    mode_changed: bool,
-    jwks_changed: bool,
-    post_logout_changed: bool,
-    id_token_alg_changed: bool,
-}
-
-impl AppChanges {
-    fn of(existing: &OAuthClient, desired: &DesiredApp<'_>) -> Self {
-        let was_archived = existing.status() == ApplicationStatus::Archived;
-        let name_changed = existing.client_name() != desired.app_cfg.name;
-        let uris_changed = existing.redirect_uris() != desired.redirect_uris;
-        let grants_changed = existing.grant_types() != desired.grant_types;
-        let consent_changed = existing.require_consent() != desired.cfg_require_consent;
-        let logo_changed = existing.client_logo_url() != desired.cfg_logo.as_deref();
-        let dpop_changed = existing.dpop_bound_access_tokens() != desired.cfg_dpop;
-        let pkce_changed = existing.require_pkce() != desired.cfg_require_pkce;
-        let mode_changed = existing.access_token_authorization() != desired.cfg_mode;
-        let jwks_changed = existing.jwks() != desired.cfg_jwks.as_deref();
-        let post_logout_changed = existing.post_logout_redirect_uris() != desired.cfg_post_logout;
-        let id_token_alg_changed =
-            existing.id_token_signed_response_alg().as_str() != desired.cfg_id_token_alg;
-        Self {
-            was_archived,
-            name_changed,
-            uris_changed,
-            grants_changed,
-            consent_changed,
-            logo_changed,
-            dpop_changed,
-            pkce_changed,
-            mode_changed,
-            jwks_changed,
-            post_logout_changed,
-            id_token_alg_changed,
+    pub(super) fn declared_client(self) -> DeclaredClient {
+        let app_cfg = self.app_cfg;
+        let settings = UpdateClientRequest {
+            client_name: Some(app_cfg.name.clone()),
+            redirect_uris: Some(self.redirect_uris),
+            grant_types: self.grant_types,
+            require_consent: None,
+            client_logo_url: Some(self.cfg_logo),
+            dpop_bound_access_tokens: Some(self.cfg_dpop),
+            require_pkce: Some(self.cfg_require_pkce),
+            access_token_authorization: Some(self.cfg_mode),
+            jwks: Some(self.cfg_jwks),
+            post_logout_redirect_uris: Some(self.cfg_post_logout),
+            id_token_signed_response_alg: Some(self.cfg_id_token_alg),
+            slug: Some(
+                app_cfg
+                    .slug
+                    .clone()
+                    .unwrap_or_else(|| self.app_key.to_string()),
+            ),
+            trust_level: Some(self.trust_level),
+            declared_scopes: Some(app_cfg.declared_scopes.clone().unwrap_or_default()),
+            consent_spans_orgs: Some(app_cfg.consent_spans_orgs.unwrap_or(false)),
+            backchannel_logout_uri: Some(app_cfg.backchannel_logout_uri.clone()),
+            frontchannel_logout_uri: Some(app_cfg.frontchannel_logout_uri.clone()),
+            mfa_required: Some(app_cfg.mfa_required),
+            cors_origins: Some(app_cfg.cors_origins.clone().unwrap_or_default()),
+            status: Some(ApplicationStatus::Active),
+            assertion_public_key: None,
+        };
+        DeclaredClient {
+            settings,
+            client_secret: self.secret,
         }
     }
-
-    fn any(&self) -> bool {
-        self.was_archived
-            || self.name_changed
-            || self.uris_changed
-            || self.grants_changed
-            || self.consent_changed
-            || self.logo_changed
-            || self.dpop_changed
-            || self.pkce_changed
-            || self.mode_changed
-            || self.jwks_changed
-            || self.post_logout_changed
-            || self.id_token_alg_changed
-    }
 }
 
-pub(super) fn update_existing_application(
+pub(super) fn apply_application(
+    engine: &dyn IdentityEngine,
+    realm_id: &RealmId,
+    realm_name: &str,
+    (app_key, app_cfg): (&str, &ApplicationYamlConfig),
+    report: &mut ReconcileReport,
+) -> Result<(), IdentityError> {
+    let desired = || DesiredApp::new(realm_name, app_key, app_cfg);
+    let client_id = deterministic_client_id(realm_name, app_key);
+    let (client, created) = existing_or_created(
+        || engine.get_client(realm_id, &client_id),
+        || create_application(engine, realm_id, realm_name, desired(), report),
+    )?;
+    if created {
+        return Ok(());
+    }
+    engine.mark_client_declared(realm_id, &client_id)?;
+    update_existing_application(engine, realm_id, realm_name, desired(), &client, report)
+}
+
+fn update_existing_application(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
     realm_name: &str,
@@ -204,18 +199,26 @@ pub(super) fn update_existing_application(
     existing: &OAuthClient,
     report: &mut ReconcileReport,
 ) -> Result<(), IdentityError> {
-    let changes = AppChanges::of(existing, &desired);
-    if refuses_publicizing_change(realm_name, &desired, &changes, existing, report) {
-        return Ok(());
-    }
-    if !changes.any() {
+    if refuses_publicizing_change(realm_name, &desired, existing, report) {
         return Ok(());
     }
     let app_key = desired.app_key;
     let client_id = desired.client_id.clone();
-    let was_archived = changes.was_archived;
-    engine.update_client_from_config(realm_id, &client_id, &update_request(desired, &changes))?;
-    if was_archived {
+    let updated =
+        engine.update_client_from_config(realm_id, &client_id, &desired.declared_client())?;
+    let changed = updated.changed_keys(existing);
+    if changed.is_empty() {
+        return Ok(());
+    }
+    for key in changed {
+        info!(
+            realm = realm_name,
+            app = app_key,
+            key,
+            "a setting of the application now follows hearth.yaml"
+        );
+    }
+    if existing.status() == ApplicationStatus::Archived {
         info!(
             realm = realm_name,
             app = app_key,
@@ -244,26 +247,18 @@ pub(super) fn update_existing_application(
 fn refuses_publicizing_change(
     realm_name: &str,
     desired: &DesiredApp<'_>,
-    changes: &AppChanges,
     existing: &OAuthClient,
     report: &mut ReconcileReport,
 ) -> bool {
     let app_key = desired.app_key;
-    let cfg_jwks = &desired.cfg_jwks;
-    let jwks_changed = changes.jwks_changed;
-    let jwks_after = if jwks_changed {
-        cfg_jwks.as_deref()
-    } else {
-        existing.jwks()
-    };
-    let public_after = existing.client_secret_hash().is_none()
-        && existing.assertion_public_key().is_none()
+    let public_after = existing.assertion_public_key().is_none()
         && existing.jwks_uri().is_none()
-        && jwks_after.is_none();
-    if !existing.is_public() && public_after {
+        && desired.cfg_jwks.is_none()
+        && desired.secret.is_none();
+    if !existing.is_public() && public_after && desired.app_cfg.confidential != Some(false) {
         let reason = "the change would remove the client's last credential \
-                      (its jwks) and make it a public client; \
-                      declare the jwks again, or give it a secret"
+                      and make it a public client; declare its secret or jwks \
+                      again, or write confidential: false"
             .to_string();
         warn!(
             realm = realm_name,
@@ -280,94 +275,15 @@ fn refuses_publicizing_change(
     false
 }
 
-fn update_request(desired: DesiredApp<'_>, changes: &AppChanges) -> UpdateClientRequest {
-    let DesiredApp {
-        app_key,
-        app_cfg,
-        client_id: _,
-        grant_types,
-        redirect_uris,
-        cfg_require_consent,
-        cfg_logo,
-        cfg_post_logout,
-        cfg_id_token_alg,
-        cfg_jwks,
-        cfg_dpop,
-        cfg_require_pkce,
-        cfg_mode,
-    } = desired;
-    let AppChanges {
-        was_archived,
-        name_changed,
-        uris_changed,
-        grants_changed,
-        consent_changed,
-        logo_changed,
-        dpop_changed,
-        pkce_changed,
-        mode_changed,
-        jwks_changed,
-        post_logout_changed,
-        id_token_alg_changed,
-    } = *changes;
-    UpdateClientRequest {
-        client_name: if name_changed {
-            Some(app_cfg.name.clone())
-        } else {
-            None
-        },
-        redirect_uris: if uris_changed {
-            Some(redirect_uris)
-        } else {
-            None
-        },
-        grant_types: if grants_changed {
-            Some(grant_types)
-        } else {
-            None
-        },
-        require_consent: if consent_changed {
-            Some(cfg_require_consent)
-        } else {
-            None
-        },
-        client_logo_url: if logo_changed {
-            Some(cfg_logo.clone())
-        } else {
-            None
-        },
-        dpop_bound_access_tokens: dpop_changed.then_some(cfg_dpop),
-        require_pkce: pkce_changed.then_some(cfg_require_pkce),
-        access_token_authorization: mode_changed.then_some(cfg_mode),
-        jwks: jwks_changed.then(|| cfg_jwks.clone()),
-        post_logout_redirect_uris: if post_logout_changed {
-            Some(cfg_post_logout.clone())
-        } else {
-            None
-        },
-        id_token_signed_response_alg: id_token_alg_changed.then(|| cfg_id_token_alg.clone()),
-        slug: Some(app_cfg.slug.clone().unwrap_or_else(|| app_key.to_string())),
-        trust_level: app_cfg.trust_level,
-        declared_scopes: app_cfg.declared_scopes.clone(),
-        consent_spans_orgs: app_cfg.consent_spans_orgs,
-        status: if was_archived {
-            Some(ApplicationStatus::Active)
-        } else {
-            None
-        },
-        ..Default::default()
-    }
-}
-
-pub(super) fn create_application(
+fn create_application(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
     realm_name: &str,
     desired: DesiredApp<'_>,
     report: &mut ReconcileReport,
-) -> Result<(), IdentityError> {
+) -> Result<OAuthClient, IdentityError> {
     let app_key = desired.app_key;
-    engine.import_client(realm_id, &desired.import_request())?;
+    let client = engine.import_client(realm_id, &desired.import_request())?;
     info!(
         realm = realm_name,
         app = app_key,
@@ -378,7 +294,7 @@ pub(super) fn create_application(
         app_key: app_key.to_string(),
         action: AppReconcileAction::Created,
     });
-    Ok(())
+    Ok(client)
 }
 
 pub(super) fn archive_removed_applications(
@@ -386,6 +302,7 @@ pub(super) fn archive_removed_applications(
     realm_id: &RealmId,
     realm_name: &str,
     apps: &HashMap<String, ApplicationYamlConfig>,
+    removed: &[ClientId],
     report: &mut ReconcileReport,
 ) -> Result<(), IdentityError> {
     let yaml_client_ids: std::collections::HashSet<ClientId> = apps
@@ -403,7 +320,7 @@ pub(super) fn archive_removed_applications(
             for client in &page.items {
                 let cid = client.client_id().clone();
                 if yaml_client_ids.contains(&cid)
-                    || !is_deterministic_id(realm_name, &cid)
+                    || !(client.is_yaml_managed() || removed.contains(&cid))
                     || client.status() == ApplicationStatus::Archived
                 {
                     continue;
@@ -411,9 +328,12 @@ pub(super) fn archive_removed_applications(
                 engine.update_client_from_config(
                     realm_id,
                     &cid,
-                    &UpdateClientRequest {
-                        status: Some(ApplicationStatus::Archived),
-                        ..Default::default()
+                    &DeclaredClient {
+                        settings: UpdateClientRequest {
+                            status: Some(ApplicationStatus::Archived),
+                            ..Default::default()
+                        },
+                        client_secret: None,
                     },
                 )?;
                 info!(

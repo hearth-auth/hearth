@@ -565,7 +565,8 @@ pub async fn replace_user(
             UserStatus::Disabled
         }),
         attributes: None,
-        required_actions: None,
+        add_required_actions: Vec::new(),
+        remove_required_actions: Vec::new(),
         email_otp_enabled: None,
     };
 
@@ -707,7 +708,8 @@ fn patched_user_update(scim: &ScimUser, existing: &User) -> UpdateUserRequest {
         last_name: Some(last_name),
         status: Some(status),
         attributes: None,
-        required_actions: None,
+        add_required_actions: Vec::new(),
+        remove_required_actions: Vec::new(),
         email_otp_enabled: None,
     };
     let display_name_final = req

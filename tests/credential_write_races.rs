@@ -1,0 +1,733 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use hearth::audit::{AuditAction, AuditEngine, AuditQuery, EmbeddedAuditEngine};
+use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
+use hearth::identity::prelude::*;
+use hearth::identity::{
+    AuthenticationOptions, CleartextPassword, ClientExtensionResults, CompleteAuthenticationParams,
+    CreateRealmRequest, CreateUserRequest, CredentialConfig, EmailBranding, EmailError,
+    EmailMessage, EmailSender, EmailService, EmbeddedIdentityEngine, IdentityConfig, IdentityError,
+    ImportUserRequest, PasswordPolicy, RawCredential, RealmConfig, RegistrationOptions,
+    UpdateRealmRequest, UserStatus,
+};
+use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth_test_support::hooked_storage::HookedStorage;
+use hearth_test_support::webauthn_helper::TestAuthenticator;
+
+const OLD: &str = "correct-horse-battery-staple";
+const NEW: &str = "another-long-passphrase-here";
+const MEANWHILE: &str = "a-third-passphrase-in-between";
+const ORIGIN: &str = "https://example.com";
+const RP_ID: &str = "example.com";
+const NOW_SECS: u64 = 1_800_000_000;
+
+struct Fixture {
+    storage: Arc<HookedStorage>,
+    engine: Arc<EmbeddedIdentityEngine>,
+    realm: RealmId,
+    user: UserId,
+    clock: Arc<FakeClock>,
+    _dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Arc::new(HookedStorage::new(Arc::new(
+            EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf())).unwrap(),
+        )));
+        let shared = Arc::clone(&storage) as Arc<dyn StorageEngine>;
+        let fake_clock = Arc::new(FakeClock::new(Timestamp::from_micros(
+            i64::try_from(NOW_SECS).unwrap() * 1_000_000,
+        )));
+        let clock = Arc::clone(&fake_clock) as Arc<dyn Clock>;
+        let audit = Arc::new(EmbeddedAuditEngine::new(
+            Arc::clone(&shared),
+            Arc::clone(&clock),
+        ));
+        let engine = Arc::new(
+            EmbeddedIdentityEngine::new(
+                shared,
+                clock,
+                IdentityConfig {
+                    credential: CredentialConfig::fast_for_testing(),
+                    ..IdentityConfig::default()
+                },
+                audit as Arc<dyn AuditEngine>,
+            )
+            .unwrap(),
+        );
+        let realm = engine
+            .create_realm(&CreateRealmRequest {
+                name: "credentials".to_string(),
+                config: None,
+            })
+            .unwrap()
+            .id()
+            .clone();
+        let user = engine
+            .import_user(
+                &realm,
+                &ImportUserRequest {
+                    id: None,
+                    email: "owner@example.com".to_string(),
+                    display_name: "Owner".to_string(),
+                    first_name: String::new(),
+                    last_name: String::new(),
+                    status: UserStatus::Active,
+                    credential: Some(RawCredential {
+                        phc_string: bcrypt::hash(OLD, 4).unwrap(),
+                        created_at_micros: None,
+                    }),
+                    attributes: BTreeMap::new(),
+                    restored: None,
+                },
+            )
+            .unwrap()
+            .id()
+            .clone();
+        Self {
+            storage,
+            engine,
+            realm,
+            user,
+            clock: fake_clock,
+            _dir: dir,
+        }
+    }
+
+    fn during_next_read(
+        &self,
+        prefix: &str,
+        act: impl FnOnce(&EmbeddedIdentityEngine, &RealmId, &UserId) + Send + 'static,
+    ) {
+        let (engine, realm, user) = (
+            Arc::clone(&self.engine),
+            self.realm.clone(),
+            self.user.clone(),
+        );
+        self.storage
+            .after_next_read(prefix, move || act(&engine, &realm, &user));
+    }
+
+    fn before_next_write(
+        &self,
+        prefix: &str,
+        act: impl FnOnce(&EmbeddedIdentityEngine, &RealmId, &UserId) + Send + 'static,
+    ) {
+        let (engine, realm, user) = (
+            Arc::clone(&self.engine),
+            self.realm.clone(),
+            self.user.clone(),
+        );
+        self.storage
+            .before_next_write(prefix, move || act(&engine, &realm, &user));
+    }
+
+    fn accepts(&self, password: &str) -> bool {
+        self.engine
+            .verify_password(
+                &self.realm,
+                &self.user,
+                &CleartextPassword::from_string(password.to_string()),
+            )
+            .unwrap()
+    }
+
+    fn another_user(&self) -> UserId {
+        self.engine
+            .create_user(
+                &self.realm,
+                &CreateUserRequest {
+                    email: format!("{}@example.com", uuid::Uuid::new_v4()),
+                    display_name: "Another".to_string(),
+                    ..CreateUserRequest::default()
+                },
+            )
+            .unwrap()
+            .id()
+            .clone()
+    }
+
+    fn enroll_passkey(&self, user: &UserId, key: &TestAuthenticator) -> Result<(), IdentityError> {
+        let challenge = self.engine.start_webauthn_registration(
+            &self.realm,
+            user,
+            &RegistrationOptions {
+                rp_id: RP_ID.to_string(),
+                discoverable: true,
+            },
+        )?;
+        let (client_data, attestation) = key.build_registration_response(&challenge, ORIGIN);
+        self.engine
+            .complete_webauthn_registration(
+                &self.realm,
+                user,
+                &client_data,
+                &attestation,
+                ORIGIN,
+                true,
+                &ClientExtensionResults::default(),
+            )
+            .map(|_| ())
+    }
+
+    fn passkey_sign_in(
+        &self,
+        named: Option<&UserId>,
+        owner: &UserId,
+        key: &TestAuthenticator,
+        count: u32,
+    ) -> Result<UserId, IdentityError> {
+        let challenge = self.engine.start_webauthn_authentication(
+            &self.realm,
+            named,
+            &AuthenticationOptions {
+                rp_id: RP_ID.to_string(),
+            },
+        )?;
+        let handle = owner.as_uuid().to_string();
+        let (client_data, auth_data, signature, _) =
+            key.build_authentication_response(&challenge, ORIGIN, count, Some(&handle));
+        self.engine
+            .complete_webauthn_authentication(
+                &self.realm,
+                CompleteAuthenticationParams {
+                    credential_id: &key.credential_id,
+                    client_data_json: &client_data,
+                    authenticator_data: &auth_data,
+                    signature: &signature,
+                    user_handle: Some(handle.as_bytes()),
+                    origin: ORIGIN,
+                },
+            )
+            .map(|result| result.user_id().clone())
+    }
+
+    fn enable_totp(&self) -> (String, Vec<String>) {
+        let enrollment = self.engine.enroll_totp(&self.realm, &self.user).unwrap();
+        self.engine
+            .verify_totp_enrollment(
+                &self.realm,
+                &self.user,
+                &totp_code(&enrollment.secret_base32, NOW_SECS),
+            )
+            .unwrap();
+        let codes = enrollment.recovery_codes.as_slice().to_vec();
+        (enrollment.secret_base32.clone(), codes)
+    }
+
+    fn disable_totp_during_next_read(&self) {
+        self.during_next_read("mfa:totp:", |engine, realm, user| {
+            engine.disable_mfa(realm, user).unwrap();
+        });
+    }
+
+    fn assert_totp_stays_disabled(&self, answer: &Result<(), IdentityError>) {
+        self.storage.assert_hook_ran();
+        assert!(matches!(answer, Err(IdentityError::MfaNotEnabled)));
+        assert!(!self.engine.mfa_enabled(&self.realm, &self.user).unwrap());
+    }
+}
+
+fn totp_code(secret_base32: &str, unix_secs: u64) -> String {
+    let secret = data_encoding::BASE32_NOPAD
+        .decode(secret_base32.as_bytes())
+        .unwrap();
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+    let tag = ring::hmac::sign(&key, &(unix_secs / 30).to_be_bytes());
+    let h = tag.as_ref();
+    let o = usize::from(h[h.len() - 1] & 0x0f);
+    let n = u32::from_be_bytes([h[o] & 0x7f, h[o + 1], h[o + 2], h[o + 3]]);
+    format!("{:06}", n % 1_000_000)
+}
+
+#[test]
+fn a_password_change_during_a_hash_upgrade_is_kept() {
+    let f = Fixture::new();
+    f.during_next_read("cred:user:", |engine, realm, user| {
+        engine
+            .set_password(
+                realm,
+                user,
+                &CleartextPassword::from_string(NEW.to_string()),
+            )
+            .unwrap();
+    });
+
+    let signed_in = f.accepts(OLD);
+
+    f.storage.assert_hook_ran();
+    assert!(!signed_in, "the old password was replaced meanwhile");
+    assert!(f.accepts(NEW));
+    assert!(!f.accepts(OLD));
+}
+
+#[test]
+fn two_sign_ins_that_upgrade_the_same_hash_both_succeed() {
+    let f = Fixture::new();
+    f.during_next_read("cred:user:", |engine, realm, user| {
+        assert!(engine
+            .verify_password(
+                realm,
+                user,
+                &CleartextPassword::from_string(OLD.to_string()),
+            )
+            .unwrap());
+    });
+
+    assert!(f.accepts(OLD));
+    f.storage.assert_hook_ran();
+    assert!(f.accepts(OLD));
+}
+
+#[test]
+fn two_password_changes_at_once_both_enter_the_history() {
+    let f = Fixture::new();
+    f.engine
+        .update_realm(
+            &f.realm,
+            &UpdateRealmRequest {
+                config: Some(RealmConfig {
+                    password_policy: Some(PasswordPolicy {
+                        history_depth: Some(5),
+                        ..PasswordPolicy::default()
+                    }),
+                    ..RealmConfig::default()
+                }),
+                ..UpdateRealmRequest::default()
+            },
+        )
+        .unwrap();
+    f.storage.before_next_write("cred:history:", {
+        let (engine, realm, user) = (Arc::clone(&f.engine), f.realm.clone(), f.user.clone());
+        move || {
+            engine
+                .set_password(
+                    &realm,
+                    &user,
+                    &CleartextPassword::from_string(MEANWHILE.to_string()),
+                )
+                .unwrap();
+        }
+    });
+    let set = |password: &str| {
+        f.engine.set_password(
+            &f.realm,
+            &f.user,
+            &CleartextPassword::from_string(password.to_string()),
+        )
+    };
+
+    set(NEW).unwrap();
+
+    f.storage.assert_hook_ran();
+    for used in [OLD, MEANWHILE, NEW] {
+        assert!(matches!(set(used), Err(IdentityError::PasswordReused)));
+    }
+}
+
+#[test]
+fn a_passkey_belongs_to_one_user() {
+    let f = Fixture::new();
+    let key = TestAuthenticator::new(RP_ID);
+    f.enroll_passkey(&f.user, &key).unwrap();
+    let other = f.another_user();
+    let mut copy = TestAuthenticator::new(RP_ID);
+    copy.credential_id.clone_from(&key.credential_id);
+
+    let refused = f.enroll_passkey(&other, &copy);
+
+    assert!(matches!(
+        refused,
+        Err(IdentityError::WebAuthnRegistrationFailed { .. })
+    ));
+    assert_eq!(f.passkey_sign_in(None, &f.user, &key, 1).unwrap(), f.user);
+    assert!(f
+        .engine
+        .list_webauthn_credentials(&f.realm, &other)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn a_passkey_registered_twice_at_once_belongs_to_the_first() {
+    let f = Fixture::new();
+    let key = TestAuthenticator::new(RP_ID);
+    let other = f.another_user();
+    let mut copy = TestAuthenticator::new(RP_ID);
+    copy.credential_id.clone_from(&key.credential_id);
+    let disc_key = format!(
+        "webauthn:disc:{}",
+        URL_SAFE_NO_PAD.encode(&key.credential_id)
+    );
+    let (engine, realm, owner) = (Arc::clone(&f.engine), f.realm.clone(), f.user.clone());
+    let challenge = engine
+        .start_webauthn_registration(
+            &realm,
+            &owner,
+            &RegistrationOptions {
+                rp_id: RP_ID.to_string(),
+                discoverable: true,
+            },
+        )
+        .unwrap();
+    let (client_data, attestation) = key.build_registration_response(&challenge, ORIGIN);
+    f.storage.before_next_write(&disc_key, move || {
+        engine
+            .complete_webauthn_registration(
+                &realm,
+                &owner,
+                &client_data,
+                &attestation,
+                ORIGIN,
+                true,
+                &ClientExtensionResults::default(),
+            )
+            .unwrap();
+    });
+
+    let refused = f.enroll_passkey(&other, &copy);
+
+    f.storage.assert_hook_ran();
+    assert!(matches!(
+        refused,
+        Err(IdentityError::WebAuthnRegistrationFailed { .. })
+    ));
+    assert_eq!(f.passkey_sign_in(None, &f.user, &key, 1).unwrap(), f.user);
+}
+
+#[test]
+fn removing_a_passkey_or_its_user_keeps_the_index_row_of_another_owner() {
+    let f = Fixture::new();
+    for delete_user in [false, true] {
+        let other = f.another_user();
+        let key = TestAuthenticator::new(RP_ID);
+        f.enroll_passkey(&other, &key).unwrap();
+        let disc_key = format!(
+            "webauthn:disc:{}",
+            URL_SAFE_NO_PAD.encode(&key.credential_id)
+        )
+        .into_bytes();
+        let owner = f.user.as_uuid().to_string().into_bytes();
+        f.storage.put(&f.realm, &disc_key, &owner).unwrap();
+
+        if delete_user {
+            f.engine.delete_user(&f.realm, &other).unwrap();
+        } else {
+            f.engine
+                .revoke_webauthn_credential(&f.realm, &other, &key.credential_id)
+                .unwrap();
+        }
+
+        assert_eq!(f.storage.get(&f.realm, &disc_key).unwrap(), Some(owner));
+    }
+}
+
+#[test]
+fn a_passkey_removed_during_a_sign_in_or_a_rename_stays_removed() {
+    for rename in [false, true] {
+        let f = Fixture::new();
+        let key = TestAuthenticator::new(RP_ID);
+        f.enroll_passkey(&f.user, &key).unwrap();
+        let id = key.credential_id.clone();
+        f.during_next_read("webauthn:cred:", move |engine, realm, user| {
+            engine.revoke_webauthn_credential(realm, user, &id).unwrap();
+        });
+
+        let answer = if rename {
+            f.engine
+                .rename_webauthn_credential(&f.realm, &f.user, &key.credential_id, "Laptop")
+        } else {
+            f.passkey_sign_in(Some(&f.user), &f.user, &key, 1)
+                .map(|_| ())
+        };
+
+        f.storage.assert_hook_ran();
+        assert!(matches!(
+            answer,
+            Err(IdentityError::WebAuthnCredentialNotFound)
+        ));
+        assert!(f
+            .engine
+            .list_webauthn_credentials(&f.realm, &f.user)
+            .unwrap()
+            .is_empty());
+        assert!(matches!(
+            f.passkey_sign_in(Some(&f.user), &f.user, &key, 2),
+            Err(IdentityError::WebAuthnCredentialNotFound)
+        ));
+    }
+}
+
+#[test]
+fn a_passkey_rename_and_a_sign_in_at_once_keep_both_changes() {
+    let f = Fixture::new();
+    let key = TestAuthenticator::new(RP_ID);
+    f.enroll_passkey(&f.user, &key).unwrap();
+    let id = key.credential_id.clone();
+    f.during_next_read("webauthn:cred:", move |engine, realm, user| {
+        engine
+            .rename_webauthn_credential(realm, user, &id, "Laptop")
+            .unwrap();
+    });
+
+    f.passkey_sign_in(Some(&f.user), &f.user, &key, 5).unwrap();
+
+    f.storage.assert_hook_ran();
+    let listed = f
+        .engine
+        .list_webauthn_credentials(&f.realm, &f.user)
+        .unwrap();
+    assert_eq!(listed[0].name(), Some("Laptop"));
+    assert!(
+        f.passkey_sign_in(Some(&f.user), &f.user, &key, 5).is_err(),
+        "the signature counter of the first sign-in was kept"
+    );
+}
+
+#[test]
+fn turning_totp_off_during_a_code_check_is_kept() {
+    let f = Fixture::new();
+    let (secret, _) = f.enable_totp();
+    f.disable_totp_during_next_read();
+    let answer = f
+        .engine
+        .verify_totp(&f.realm, &f.user, &totp_code(&secret, NOW_SECS + 30));
+    f.assert_totp_stays_disabled(&answer);
+}
+
+#[test]
+fn turning_totp_off_during_a_recovery_code_check_is_kept() {
+    let f = Fixture::new();
+    let (_, codes) = f.enable_totp();
+    f.disable_totp_during_next_read();
+    let answer = f.engine.verify_recovery_code(&f.realm, &f.user, &codes[0]);
+    f.assert_totp_stays_disabled(&answer);
+}
+
+#[test]
+fn turning_totp_off_while_new_recovery_codes_are_made_is_kept() {
+    let f = Fixture::new();
+    f.enable_totp();
+    f.disable_totp_during_next_read();
+    let answer = f
+        .engine
+        .regenerate_recovery_codes(&f.realm, &f.user)
+        .map(|_| ());
+    f.assert_totp_stays_disabled(&answer);
+}
+
+#[test]
+fn a_second_enrolment_does_not_turn_a_confirmed_one_off() {
+    let f = Fixture::new();
+    let first = f.engine.enroll_totp(&f.realm, &f.user).unwrap();
+    let code = totp_code(&first.secret_base32, NOW_SECS);
+    f.during_next_read("mfa:totp:", move |engine, realm, user| {
+        engine.verify_totp_enrollment(realm, user, &code).unwrap();
+    });
+
+    let second = f.engine.enroll_totp(&f.realm, &f.user).map(|_| ());
+
+    f.storage.assert_hook_ran();
+    assert!(matches!(second, Err(IdentityError::MfaAlreadyEnabled)));
+    assert!(f.engine.mfa_enabled(&f.realm, &f.user).unwrap());
+}
+
+struct NoMail;
+
+impl EmailSender for NoMail {
+    fn send(&self, _message: &EmailMessage) -> Result<(), EmailError> {
+        Ok(())
+    }
+}
+
+fn send_code(engine: &EmbeddedIdentityEngine, realm: &RealmId) -> Result<String, IdentityError> {
+    let service = EmailService::new(
+        Arc::new(NoMail),
+        "Hearth".to_string(),
+        None,
+        EmailBranding::default(),
+        String::new(),
+        None,
+    )
+    .unwrap();
+    engine.issue_email_otp(
+        realm,
+        "owner@example.com",
+        b"a-key-for-this-test-only",
+        &service,
+        None,
+        NOW_SECS,
+    )
+}
+
+#[test]
+fn two_requests_at_once_cannot_share_the_last_email_code() {
+    let f = Fixture::new();
+    for _ in 0..4 {
+        send_code(&f.engine, &f.realm).unwrap();
+    }
+    f.during_next_read("email:resend_count:", |engine, realm, _| {
+        send_code(engine, realm).unwrap();
+    });
+
+    let sixth = send_code(&f.engine, &f.realm);
+
+    f.storage.assert_hook_ran();
+    assert!(matches!(sixth, Err(IdentityError::RateLimited)));
+}
+
+fn password(text: &str) -> CleartextPassword {
+    CleartextPassword::from_string(text.to_string())
+}
+
+#[test]
+fn a_password_change_is_refused_when_the_checked_password_was_replaced() {
+    let f = Fixture::new();
+    assert!(f.accepts(OLD));
+    f.before_next_write("cred:user:", |engine, realm, user| {
+        engine
+            .change_password(realm, user, &password(OLD), &password(MEANWHILE))
+            .unwrap();
+    });
+
+    let changed = f
+        .engine
+        .change_password(&f.realm, &f.user, &password(OLD), &password(NEW));
+
+    f.storage.assert_hook_ran();
+    assert!(matches!(
+        changed,
+        Err(IdentityError::InvalidCredential { .. })
+    ));
+    assert!(f.accepts(MEANWHILE));
+}
+
+#[test]
+fn a_reset_link_is_refused_when_the_password_was_changed_meanwhile() {
+    let f = Fixture::new();
+    let link = f
+        .engine
+        .request_password_reset(&f.realm, "owner@example.com")
+        .unwrap()
+        .unwrap();
+    f.clock.advance(1_000_000);
+    f.before_next_write("cred:user:", |engine, realm, user| {
+        engine
+            .set_password(realm, user, &password(MEANWHILE))
+            .unwrap();
+    });
+
+    let reset = f
+        .engine
+        .reset_password_with_token(&f.realm, &link, &password(NEW));
+
+    f.storage.assert_hook_ran();
+    assert!(matches!(
+        reset,
+        Err(IdentityError::PasswordResetTokenInvalid)
+    ));
+    assert!(f.accepts(MEANWHILE));
+}
+
+type Request = fn(&Fixture) -> Result<(), IdentityError>;
+
+const SECRET_WRITERS: [(&str, Request); 4] = [
+    ("cred:user:", |f| {
+        f.engine
+            .change_password(&f.realm, &f.user, &password(OLD), &password(NEW))
+    }),
+    ("cred:user:", |f| {
+        f.engine.set_password(&f.realm, &f.user, &password(NEW))
+    }),
+    ("mfa:totp:", |f| {
+        f.engine.enroll_totp(&f.realm, &f.user).map(|_| ())
+    }),
+    ("webauthn:", |f| {
+        f.enroll_passkey(&f.user, &TestAuthenticator::new(RP_ID))
+    }),
+];
+
+impl Fixture {
+    fn assert_no_secret_is_stored(&self, case: &str) {
+        for prefix in ["cred:", "mfa:totp:", "webauthn:"] {
+            let end = [prefix.as_bytes(), &[0xff]].concat();
+            let left = self
+                .storage
+                .scan(&self.realm, prefix.as_bytes(), &end)
+                .unwrap();
+            assert_eq!(left.len(), 0, "{prefix} after {case}");
+        }
+    }
+}
+
+#[test]
+fn a_user_deleted_meanwhile_leaves_no_secret_behind() {
+    for (secret, request) in SECRET_WRITERS {
+        let f = Fixture::new();
+        assert!(f.accepts(OLD));
+        f.before_next_write(secret, |engine, realm, user| {
+            engine.delete_user(realm, user).unwrap();
+        });
+
+        let answer = request(&f);
+
+        f.storage.assert_hook_ran();
+        assert!(
+            matches!(
+                answer,
+                Err(IdentityError::UserNotFound | IdentityError::InvalidCredential { .. })
+            ),
+            "{secret}"
+        );
+        f.assert_no_secret_is_stored(secret);
+    }
+}
+
+#[test]
+fn a_secret_stored_during_a_deletion_is_deleted_too() {
+    for (secret, request) in SECRET_WRITERS.into_iter().skip(1) {
+        let f = Arc::new(Fixture::new());
+        assert!(f.accepts(OLD));
+        let during = Arc::clone(&f);
+        f.storage
+            .after_next_read("usr:email:", move || request(&during).unwrap());
+
+        f.engine.delete_user(&f.realm, &f.user).unwrap();
+
+        f.storage.assert_hook_ran();
+        f.assert_no_secret_is_stored(secret);
+    }
+}
+
+#[test]
+fn a_refused_password_change_is_not_recorded_as_a_change() {
+    let f = Fixture::new();
+    let clock = Arc::clone(&f.clock) as Arc<dyn Clock>;
+    let audit = EmbeddedAuditEngine::new(Arc::clone(&f.storage) as _, clock);
+    let changes = || {
+        let events = audit
+            .query(&AuditQuery::for_realm(f.realm.clone()))
+            .unwrap();
+        events
+            .iter()
+            .filter(|event| event.action == AuditAction::CredentialChanged)
+            .count()
+    };
+    let before = changes();
+
+    let refused = f
+        .engine
+        .change_password(&f.realm, &f.user, &password(OLD), &password("short"));
+
+    assert!(matches!(refused, Err(IdentityError::InvalidInput { .. })));
+    assert_eq!(changes(), before);
+    f.engine
+        .change_password(&f.realm, &f.user, &password(OLD), &password(NEW))
+        .unwrap();
+    assert_eq!(changes(), before + 1, "the test sees a recorded change");
+}

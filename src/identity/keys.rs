@@ -132,6 +132,8 @@ const CONFIG_SNAPSHOT_KEY: &str = "config:snapshot:v1";
 
 const SESSION_USER_PREFIX: &str = "ses:user:";
 
+const SESSION_LATEST_PREFIX: &str = "ses:latest:";
+
 const SESSION_LIVE_PREFIX: &str = "ses:live:";
 
 const SESSION_CREATED_PREFIX: &str = "ses:ct:";
@@ -199,6 +201,10 @@ pub(crate) fn encode_user_session(user_id: &UserId, session_id: &SessionId) -> V
         session_id.as_uuid()
     )
     .into_bytes()
+}
+
+pub(crate) fn encode_latest_session(user_id: &UserId) -> Vec<u8> {
+    format!("{SESSION_LATEST_PREFIX}{}", user_id.as_uuid()).into_bytes()
 }
 
 pub(crate) fn encode_user_sessions_prefix(user_id: &UserId) -> Vec<u8> {
@@ -1183,6 +1189,10 @@ pub(crate) fn encode_consumed_ra_flow(flow_hash: &str) -> Vec<u8> {
 
 pub(crate) fn encode_ra_generation(user_id: &UserId) -> Vec<u8> {
     format!("ra:gen:{}", user_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn encode_address_change_sessions(user_id: &UserId) -> Vec<u8> {
+    format!("ses:end_for_address:{}", user_id.as_uuid()).into_bytes()
 }
 
 pub(crate) const RA_CONSUMED_KINDS: [&str; 2] = ["ra-flow", "ra-password"];
