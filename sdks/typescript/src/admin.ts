@@ -1,5 +1,5 @@
 import createClient, { type Client } from "openapi-fetch";
-import { HearthError } from "./client.js";
+import { DEFAULT_HTTP_TIMEOUT_MS, HearthError } from "./client.js";
 import { ConfigurationError } from "./errors.js";
 import type { components, paths } from "./generated/admin/schema.js";
 import type {
@@ -96,16 +96,22 @@ export class AdminClient {
    * @param baseUrl - Root URL of the Hearth instance.
    * @param realmId - Realm to administer; sent as `X-Realm-ID`.
    * @param accessToken - Token whose subject holds the admin role in that realm.
+   * @param httpTimeout - Time limit of each HTTP request in milliseconds.
    * @throws {@link ConfigurationError} when any argument is empty.
    */
-  constructor(baseUrl: string, realmId: string, accessToken: string) {
+  constructor(
+    baseUrl: string,
+    realmId: string,
+    accessToken: string,
+    httpTimeout = DEFAULT_HTTP_TIMEOUT_MS,
+  ) {
     if (!baseUrl) throw new ConfigurationError("AdminClient: baseUrl is required");
     if (!realmId) throw new ConfigurationError("AdminClient: realmId is required");
     if (!accessToken) throw new ConfigurationError("AdminClient: accessToken is required");
     this.api = createClient<paths>({
       baseUrl: baseUrl.replace(/\/$/, ""),
       headers: { "X-Realm-ID": realmId, Authorization: `Bearer ${accessToken}` },
-      fetch: forwardToGlobalFetch,
+      fetch: (request) => forwardToGlobalFetch(request, httpTimeout),
     });
     // A URL parser resolves "." and "..", also percent-encoded, so such an id
     // would send the call to another route.
@@ -455,11 +461,12 @@ async function unwrap<T>(
  * `(url, init)`, read at call time, so the SDK keeps one transport shape and a
  * stubbed global `fetch` sees every admin call.
  */
-async function forwardToGlobalFetch(request: Request): Promise<Response> {
+async function forwardToGlobalFetch(request: Request, httpTimeout: number): Promise<Response> {
   const body = request.body === null ? undefined : await request.text();
   return globalThis.fetch(request.url, {
     method: request.method,
     headers: request.headers,
     body,
+    signal: AbortSignal.timeout(httpTimeout),
   });
 }

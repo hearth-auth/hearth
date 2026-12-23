@@ -134,7 +134,9 @@ await auth.startLogin();
 auth.getAccessToken(); // also getRefreshToken(), getIdToken(), isAuthenticated(), clearTokens()
 ```
 
-The access token stays in memory. The refresh token, ID token and the PKCE verifier and `state` of a login in flight go to the configured `storage`, `sessionStorage` by default (scoped to one tab, cleared when it closes). `"memory"` does not survive the login redirect. At creation the facade removes `hearth_refresh_token` and `hearth_id_token` from `localStorage` unless `localStorage` is the configured store.
+The access token stays in memory. The refresh token, ID token and the PKCE verifier and `state` of a login in flight go to the configured `storage`, `sessionStorage` by default (scoped to one tab, cleared when it closes). `"memory"` does not survive the login redirect. Login and logout go to the realm that `hearthUrl` and `realmSlug` name.
+
+The facade refreshes the access token before it expires, and tries again when that fails. When Hearth refuses the refresh token, it drops every token and `isAuthenticated()` returns `false`. Tabs that share a session (a duplicated tab, or `"localStorage"`) refresh one at a time, and pass the new tokens to each other over a `BroadcastChannel`; `logout()` in one tab ends the session in all of them. At creation the facade removes `hearth_refresh_token` and `hearth_id_token` from `localStorage` unless `localStorage` is the configured store.
 
 ---
 

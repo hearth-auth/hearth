@@ -88,6 +88,18 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   (HEA-2171).
 
 ### Fixed
+- **Browser logout ends the Hearth session** — `createHearthAuth` sends the browser to the
+  login and logout pages of the realm (`hearthUrl` plus `realmSlug`), whatever address its
+  `HearthApiClient` has. With the server root, logout answered `400` and ended nothing.
+- **A duplicated tab no longer signs the user out** — tabs that share a session take turns
+  to refresh, and share the new tokens and the logout, with `sessionStorage` and
+  `localStorage`.
+- **A scheduled refresh that fails is tried again**, first after 5 s, then with a growing
+  pause of up to 60 s. When Hearth refuses the refresh token (`invalid_grant`), the facade
+  drops every token and `isAuthenticated()` turns `false`.
+- **`HearthApiClient` and `AdminClient` requests end after 10 s** — new `httpTimeout`
+  option (the fourth argument of `AdminClient`). An error page that is not JSON is a
+  `HearthError` with a `null` body.
 - **Device sign-in works for a client with a secret** — `startDeviceFlow` and `pollDeviceToken`
   send `clientSecret` when it is set. These two and `clientCredentials` throw
   `ConfigurationError` when the client has no credentials, before any request.
