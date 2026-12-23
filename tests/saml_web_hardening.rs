@@ -191,6 +191,7 @@ fn register_saml_idp_trusting(
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email,
+            allow_new_users: true,
             apple: None,
             created_at: now,
             updated_at: now,
@@ -482,6 +483,55 @@ fn sp_acs_valid_assertion_creates_a_session() {
             .is_some(),
         "the asserted subject must be provisioned as a real user"
     );
+}
+
+#[test]
+fn sp_acs_refuses_a_new_user_that_the_realm_does_not_admit() {
+    let (app, identity, realm_id) = build_app_full();
+    let idp_key =
+        hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365, SystemClock.now())
+            .expect("key");
+    let idp_id = register_saml_idp(
+        identity.as_ref(),
+        &realm_id,
+        "corp",
+        "https://corp-idp.example",
+        cert_der_to_pem(idp_key.cert_der()),
+    );
+    let connector = identity
+        .get_idp(&realm_id, &idp_id)
+        .expect("look up connector")
+        .expect("connector exists");
+    identity
+        .register_idp(&hearth::identity::federation::IdpConfig {
+            allow_new_users: false,
+            ..connector
+        })
+        .expect("update connector");
+    seed_saml_state(
+        identity.as_ref(),
+        &realm_id,
+        &idp_id,
+        "relay-join",
+        "_req_join",
+    );
+    let sp_entity_id = "http://localhost:8420/ui/realms/demo";
+    let b64 = signed_saml_response_b64(
+        &idp_key,
+        "_req_join",
+        &format!("{sp_entity_id}/federation/saml/acs"),
+        sp_entity_id,
+        "https://corp-idp.example",
+        "new@corp.example",
+    );
+
+    let resp = post_acs(&app, &b64, "relay-join", &[]);
+
+    assert_eq!(resp.status().as_u16(), 403);
+    assert!(identity
+        .get_user_by_email(&realm_id, "new@corp.example")
+        .expect("lookup")
+        .is_none());
 }
 
 #[test]
@@ -1175,7 +1225,7 @@ fn the_login_page_button_of_a_saml_connector_reaches_the_provider() {
 }
 
 #[test]
-fn a_saml_name_that_cannot_be_a_new_address_gets_its_own_account() {
+fn a_saml_name_that_is_no_address_gets_its_own_account() {
     for name_id in ["alice@corp.example", "opaque-id-1", "f:1:alice"] {
         let corp = corp_with(|idp| idp.trust_asserted_email = false);
         let id = corp.identity.list_idps(&corp.realm_id).expect("list")[0]
@@ -1203,9 +1253,13 @@ fn a_saml_name_that_cannot_be_a_new_address_gets_its_own_account() {
         let user = corp
             .identity
             .find_user_by_external_identity(&corp.realm_id, &id, name_id)
-            .expect("lookup")
-            .expect("linked");
-        assert_ne!(&user, local.id(), "{name_id}");
+            .expect("lookup");
+        if name_id.contains('@') {
+            assert_eq!(user, None, "{name_id}");
+            assert_eq!(location_of(&resp), "/ui/realms/demo/register/sent");
+        } else {
+            assert_ne!(&user.expect("linked"), local.id(), "{name_id}");
+        }
     }
 }
 

@@ -708,6 +708,7 @@ async fn saml_confirm_link_is_reachable_only_when_the_asserted_email_is_trusted(
                 portal_sign_in: false,
                 want_assertions_signed: false,
                 trust_asserted_email: trust,
+                allow_new_users: true,
                 apple: None,
                 created_at: Timestamp::from_micros(0),
                 updated_at: Timestamp::from_micros(0),

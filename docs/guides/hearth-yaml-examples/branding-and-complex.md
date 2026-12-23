@@ -271,6 +271,7 @@ realms:
       providers:
         google:
           type: google
+          allow_new_users: true    # staff get an account at their first sign-in
           display_name: "Google (Acme)"
           client_id: "${GOOGLE_CLIENT_ID}"
           client_secret: "${GOOGLE_CLIENT_SECRET}"

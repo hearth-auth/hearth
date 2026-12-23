@@ -9,8 +9,21 @@ use crate::storage::Precondition;
 
 use super::{EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICROS};
 
+#[derive(Default)]
+pub(super) struct LinkedRows {
+    pub(super) conditions: Vec<Precondition>,
+    pub(super) puts: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(super) deletes: Vec<Vec<u8>>,
+}
+
+impl LinkedRows {
+    fn is_empty(&self) -> bool {
+        self.puts.is_empty() && self.deletes.is_empty()
+    }
+}
+
 impl EmbeddedIdentityEngine {
-    fn load_user_row(
+    pub(super) fn load_user_row(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -85,19 +98,15 @@ impl EmbeddedIdentityEngine {
                 return Err(IdentityError::DuplicateEmail);
             }
             let reservation = self.unreserved_email(realm_id, user.email())?;
-            let deletes = [reservation.key.clone()];
+            let mut deletes = vec![reservation.key.clone()];
             let mut conditions = vec![Precondition::absent(email_key.clone()), reservation];
             let mut puts = puts.clone();
             if let Some(ext) = link {
-                let (held, rows) = self.link_write(
-                    realm_id,
-                    user.id(),
-                    &ext.idp_id,
-                    &ext.issuer,
-                    &ext.external_sub,
-                )?;
-                conditions.extend(held);
-                puts.extend(rows);
+                let link =
+                    self.link_write(realm_id, user, &ext.idp_id, &ext.issuer, &ext.external_sub)?;
+                conditions.extend(link.conditions);
+                puts.extend(link.puts);
+                deletes.extend(link.deletes);
             }
             if self.write_if(realm_id, &conditions, &puts, &deletes)? {
                 return Ok(());
@@ -134,16 +143,22 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         change: impl Fn(&mut User) -> Result<(), IdentityError>,
     ) -> Result<Option<(User, User)>, IdentityError> {
+        self.modify_user_and(realm_id, user_id, change, |_, _| Ok(LinkedRows::default()))
+    }
+
+    pub(super) fn modify_user_and(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        change: impl Fn(&mut User) -> Result<(), IdentityError>,
+        linked: impl Fn(&User, &User) -> Result<LinkedRows, IdentityError>,
+    ) -> Result<Option<(User, User)>, IdentityError> {
         loop {
             let Some((before, unchanged)) = self.load_user_row(realm_id, user_id)? else {
                 return Ok(None);
             };
             let mut user = before.clone();
             change(&mut user)?;
-            if user == before {
-                return Ok(Some((before, user)));
-            }
-
             let mut conditions = vec![unchanged];
             let (mut puts, mut deletes) = index_writes(Some(&before), Some(&user));
             puts.push((keys::encode_user_id(user_id), Self::serialize_user(&user)?));
@@ -166,6 +181,13 @@ impl EmbeddedIdentityEngine {
                     deletes.push(old_row.key);
                 }
             }
+            let linked = linked(&before, &user)?;
+            if user == before && linked.is_empty() {
+                return Ok(Some((before, user)));
+            }
+            conditions.extend(linked.conditions);
+            puts.extend(linked.puts);
+            deletes.extend(linked.deletes);
             if self.write_if(realm_id, &conditions, &puts, &deletes)? {
                 return Ok(Some((before, user)));
             }

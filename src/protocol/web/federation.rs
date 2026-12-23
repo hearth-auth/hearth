@@ -29,6 +29,9 @@ use crate::abuse::redirect::validate_return_to;
 
 const CONFIRM_LINK_COOKIE: &str = "hearth_ui_fed_confirm";
 
+const MAILED_LINK_COPY: &str = "Open the link in the same browser where you started to sign in. \
+     It works once, for 10 minutes. To get a new link, sign in with your provider again.";
+
 const FED_BIND_COOKIE: &str = "hearth_fed_bind";
 const FED_BIND_COOKIE_HTTPS: &str = "__Host-hearth_fed_bind";
 
@@ -49,6 +52,8 @@ fn cleared_bind_cookie(state: &WebState, headers: &HeaderMap) -> String {
     };
     format!("{name}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0{secure}")
 }
+const REFUSED_COPY: &str = "This sign-in could not be completed. If you already have an account \
+     here, sign in the way you did before. If not, ask an administrator to add you.";
 pub(super) const SAME_SITE_CROSS_SITE_POST: &str = "None; Secure";
 
 #[derive(Debug, Deserialize)]
@@ -342,7 +347,9 @@ pub(super) fn login_error(realm_name: &str, code: &str, return_to: Option<&str>)
 pub(super) fn link_error_code(error: &IdentityError) -> &'static str {
     match error {
         IdentityError::FederationAlreadyLinked => "fed_already_linked",
-        IdentityError::Unauthorized | IdentityError::RealmSuspended => "federation_account_blocked",
+        IdentityError::Unauthorized
+        | IdentityError::RealmSuspended
+        | IdentityError::UserNotVerified => "federation_account_blocked",
         _ => "federation_failed",
     }
 }
@@ -368,14 +375,26 @@ pub(super) async fn complete_federation_outcome(
         return login_error(realm_name, "fed_link_failed", None);
     }
     match outcome {
-        FederationOutcome::ExistingUser(user_id) => {
-            audit_federation_completed(state, realm_id, bag_idp_id, &user_id, false);
-            complete_login(state, headers, peer_addr, realm_id, &user_id, return_to).await
+        FederationOutcome::ExistingUser(user_id, identity) => {
+            sign_in_linked_user(
+                state, headers, peer_addr, realm_id, realm_name, &user_id, &identity, None,
+                return_to,
+            )
+            .await
         }
-        FederationOutcome::AutoLinked(user_id) => {
-            audit_federation_linked(state, realm_id, bag_idp_id, &user_id, "auto");
-            audit_federation_completed(state, realm_id, bag_idp_id, &user_id, true);
-            complete_login(state, headers, peer_addr, realm_id, &user_id, return_to).await
+        FederationOutcome::AutoLinked(user_id, identity) => {
+            sign_in_linked_user(
+                state,
+                headers,
+                peer_addr,
+                realm_id,
+                realm_name,
+                &user_id,
+                &identity,
+                Some("auto"),
+                return_to,
+            )
+            .await
         }
         FederationOutcome::JitProvision(identity) => {
             provision_jit_user_and_login(
@@ -384,9 +403,34 @@ pub(super) async fn complete_federation_outcome(
             .await
         }
         FederationOutcome::ConfirmLinkRequired(ticket) => {
-            confirm_link_redirect(state, realm_name, &ticket, secure)
+            confirm_link_redirect(state, realm_name, &ticket, secure).await
         }
     }
+}
+
+async fn sign_in_linked_user(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    peer_addr: SocketAddr,
+    realm_id: &RealmId,
+    realm_name: &str,
+    user_id: &UserId,
+    identity: &ExternalIdentity,
+    just_linked: Option<&str>,
+    return_to: &str,
+) -> Response {
+    if let Some(how) = just_linked {
+        audit_federation_linked(state, realm_id, &identity.idp_id, user_id, how);
+    }
+    if let Some(user) = waiting_user(state, realm_id, user_id) {
+        return verify_address_first(
+            state, headers, realm_id, realm_name, &user, identity, return_to,
+        )
+        .await;
+    }
+    let first_time = just_linked.is_some();
+    audit_federation_completed(state, realm_id, &identity.idp_id, user_id, first_time);
+    complete_login(state, headers, peer_addr, realm_id, user_id, return_to).await
 }
 
 async fn provision_jit_user_and_login(
@@ -399,17 +443,16 @@ async fn provision_jit_user_and_login(
     identity: &ExternalIdentity,
     return_to: &str,
 ) -> Response {
-    let email_taken = if identity.email.is_empty() {
-        false
-    } else {
+    let email_taken = if identity.is_linkable_by_email() {
         match state.identity.get_user_by_email(realm_id, &identity.email) {
-            Ok(Some(_)) => true,
-            Ok(None) => false,
+            Ok(existing) => existing.is_some(),
             Err(e) => {
                 tracing::warn!(error = %e, "federation email collision lookup failed");
                 return handlers_common::server_error();
             }
         }
+    } else {
+        false
     };
     let synthetic = identity.email.is_empty() || email_taken;
     let email = if synthetic {
@@ -437,23 +480,32 @@ async fn provision_jit_user_and_login(
     let new_user = match created {
         Ok(u) => u,
         Err(e) => {
-            tracing::warn!(error = %e, "no new account for a provider sign-in");
-            let linked = state
-                .identity
-                .find_user_by_external_identity(realm_id, &identity.idp_id, &identity.external_sub)
-                .await;
-            let Ok(Some(user_id)) = linked else {
-                return login_error(realm_name, link_error_code(&e), Some(return_to));
+            let linked = build_service(state, realm_name).linked_user(realm_id, identity);
+            let user_id = match linked {
+                Ok(Some(user_id)) => user_id,
+                Ok(None) => {
+                    return refused_first_sign_in(
+                        state, headers, realm_id, realm_name, identity, return_to, &e,
+                    )
+                    .await
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "federation: no link to sign in with");
+                    return login_error(realm_name, link_error_code(&e), Some(return_to));
+                }
             };
-            audit_federation_completed(state, realm_id, bag_idp_id, &user_id, false);
-            return complete_login(state, headers, peer_addr, realm_id, &user_id, return_to).await;
+            return sign_in_linked_user(
+                state, headers, peer_addr, realm_id, realm_name, &user_id, identity, None,
+                return_to,
+            )
+            .await;
         }
     };
     audit_federation_jit(state, realm_id, &identity.idp_id, new_user.id());
     audit_federation_linked(state, realm_id, &identity.idp_id, new_user.id(), "initial");
     if new_user.status() == UserStatus::PendingVerification {
-        return await_email_verification(
-            state, headers, realm_id, realm_name, &new_user, return_to,
+        return verify_address_first(
+            state, headers, realm_id, realm_name, &new_user, identity, return_to,
         )
         .await;
     }
@@ -469,6 +521,87 @@ async fn provision_jit_user_and_login(
     .await
 }
 
+async fn refused_first_sign_in(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    realm_id: &RealmId,
+    realm_name: &str,
+    identity: &ExternalIdentity,
+    return_to: &str,
+    refusal: &IdentityError,
+) -> Response {
+    let idp = &identity.idp_id;
+    let unverified = !identity.email.is_empty() && !identity.email_verified;
+    match refusal {
+        IdentityError::RegistrationDisabled
+        | IdentityError::RegistrationRequiresInvitation
+        | IdentityError::RegistrationDomainNotAllowed { .. } => {
+            let has_account = !identity.email.is_empty()
+                && matches!(
+                    state.identity.get_user_by_email(realm_id, &identity.email),
+                    Ok(Some(_))
+                );
+            tracing::warn!(
+                %idp,
+                realm = realm_name,
+                reason = %refusal,
+                "federation: first sign-in refused: {}",
+                refusal_hint(has_account, unverified)
+            );
+            handlers_common::forbidden(REFUSED_COPY)
+        }
+        IdentityError::DuplicateEmail | IdentityError::EmailReserved if unverified => {
+            let hint = if matches!(refusal, IdentityError::DuplicateEmail) {
+                refusal_hint(true, true)
+            } else {
+                "an account with this address was deleted, and the address stays blocked for 90 days"
+            };
+            tracing::warn!(
+                %idp,
+                realm = realm_name,
+                reason = %refusal,
+                "federation: no account created: {hint}"
+            );
+            let token = may_mail(state, realm_id, &identity.email, false)
+                .await
+                .then(crate::core::random_secret_hex);
+            await_email_verification(
+                state,
+                headers,
+                realm_id,
+                realm_name,
+                &identity.email,
+                token.as_deref(),
+                return_to,
+            )
+            .await
+        }
+        IdentityError::DuplicateEmail | IdentityError::EmailReserved => {
+            tracing::warn!(%idp, realm = realm_name, reason = %refusal, "federation: no account created");
+            handlers_common::forbidden(REFUSED_COPY)
+        }
+        e => {
+            tracing::warn!(error = %e, "JIT user create failed");
+            login_error(realm_name, link_error_code(e), Some(return_to))
+        }
+    }
+}
+
+fn refusal_hint(has_account: bool, unverified: bool) -> &'static str {
+    match (has_account, unverified) {
+        (true, true) => {
+            "an account has this address, but the provider did not say that the address is \
+             verified. For a SAML provider that you trust, set `trust_asserted_email: true`; an \
+             OIDC provider has to send `email_verified: true`"
+        }
+        (true, false) => "an account has this address, but `link_existing_accounts` is `disabled`",
+        (false, _) => {
+            "no account has this address. To let this provider's users in, set \
+             `allow_new_users: true` on it, or change `auth.registration`"
+        }
+    }
+}
+
 fn jit_display_name(identity: &ExternalIdentity) -> String {
     let local_part = identity.email.split('@').next().unwrap_or_default();
     [&identity.display_name, local_part]
@@ -478,12 +611,95 @@ fn jit_display_name(identity: &ExternalIdentity) -> String {
         .to_string()
 }
 
-fn confirm_link_redirect(
+enum AccountProof {
+    Password,
+    MailedLink { recipient: String, token: String },
+}
+
+async fn required_proof(
+    state: &WebState,
+    ticket: &ConfirmLinkTicket,
+) -> Result<AccountProof, IdentityError> {
+    let (realm_id, user_id) = (&ticket.realm_id, &ticket.user_id);
+    let user = state
+        .identity
+        .get_user(realm_id, user_id)?
+        .ok_or(IdentityError::UserNotFound)?;
+    let signs_in_here = state
+        .identity
+        .has_password_credential(realm_id, user_id)
+        .await?
+        || !state
+            .identity
+            .list_webauthn_credentials(realm_id, user_id)
+            .await?
+            .is_empty();
+    if signs_in_here || user.status() != UserStatus::Active {
+        return Ok(AccountProof::Password);
+    }
+    let token = super::link_token::keyed_binding(
+        &state.cookie_secret,
+        "hearth-provider-link",
+        &format!("{}|{}", ticket.ticket, user.email()),
+    );
+    Ok(AccountProof::MailedLink {
+        recipient: user.email().to_string(),
+        token,
+    })
+}
+
+fn holds_mailed_link(headers: &HeaderMap, token: &str) -> bool {
+    super::link_token::read(headers)
+        .is_some_and(|held| crate::core::ct_eq_secret_str(token, held.expose()))
+}
+
+async fn mail_provider_link(
+    state: &Arc<WebState>,
+    realm_name: &str,
+    ticket: &ConfirmLinkTicket,
+) -> Result<(), IdentityError> {
+    let AccountProof::MailedLink { recipient, token } = required_proof(state, ticket).await? else {
+        return Ok(());
+    };
+    let realm = state
+        .identity
+        .get_realm(&ticket.realm_id)
+        .await?
+        .ok_or(IdentityError::RealmNotFound)?;
+    let Some(email_service) = state.email.clone() else {
+        tracing::warn!("provider link email: no email transport configured");
+        return Ok(());
+    };
+    if !may_mail(state, &ticket.realm_id, &recipient, true).await {
+        return Ok(());
+    }
+    let base = state.public_base_url();
+    email_service.send_provider_link_off_request_path(
+        crate::identity::email::OutboundCheck {
+            guards: Arc::clone(&state.abuse_guards),
+            audit: Arc::clone(&state.audit),
+            realm_id: ticket.realm_id.clone(),
+        },
+        crate::identity::email::LinkEmail {
+            recipient,
+            url: format!("{base}/ui/realms/{realm_name}/federation/confirm-link?token={token}"),
+            branding: realm.config().email_branding.clone(),
+            stored: None,
+        },
+    );
+    Ok(())
+}
+
+async fn confirm_link_redirect(
     state: &Arc<WebState>,
     realm_name: &str,
     ticket: &ConfirmLinkTicket,
     secure: bool,
 ) -> Response {
+    if let Err(e) = mail_provider_link(state, realm_name, ticket).await {
+        tracing::warn!(error = %e, "federation: could not prepare the account link");
+        return handlers_common::server_error();
+    }
     let tag = compute_confirm_ticket_mac(cookie_secret_32(state), &ticket.user_id, &ticket.ticket);
     let secure_flag = if secure { "; Secure" } else { "" };
     let cookie = format!(
@@ -523,6 +739,8 @@ struct ConfirmLinkPage {
     sign_in_url: String,
     external_email: String,
     idp_display_name: String,
+    proven_by_mail: bool,
+    awaits_mail: bool,
     chrome: bool,
     active: &'static str,
     narrow: bool,
@@ -579,7 +797,22 @@ async fn confirm_link_page_impl(
         None => None,
     };
     let Some((realm_id, _, ticket_rec)) = offered else {
+        if super::link_token::read(&headers).is_some() {
+            return super::link_token::mark_spent(handlers_common::bad_request(MAILED_LINK_COPY));
+        }
         return Redirect::to(&login_url).into_response();
+    };
+    let signed_in = signed_in_since(&state, &headers, &ticket_rec);
+    let (proven_by_mail, awaits_mail) = match required_proof(&state, &ticket_rec).await {
+        Ok(AccountProof::Password) => (false, false),
+        Ok(AccountProof::MailedLink { token, .. }) => {
+            let held = holds_mailed_link(&headers, &token);
+            (held, !signed_in && !held)
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "federation: could not read the account to link");
+            return handlers_common::server_error();
+        }
     };
     let idp = state
         .identity
@@ -604,12 +837,14 @@ async fn confirm_link_page_impl(
     let tmpl = ConfirmLinkPage {
         ticket: ticket_rec.ticket.clone(),
         form_action,
-        signed_in: signed_in_since(&state, &headers, &ticket_rec),
+        signed_in,
         has_password,
         login_url,
         sign_in_url,
         external_email: ticket_rec.identity.email.clone(),
         idp_display_name: idp.map_or_else(|| "external IdP".to_string(), |c| c.display_name),
+        proven_by_mail,
+        awaits_mail,
         chrome: false,
         active: "login",
         narrow: true,
@@ -646,6 +881,27 @@ pub async fn confirm_link_submit(
     Form(form): Form<ConfirmLinkForm>,
 ) -> Response {
     confirm_link_submit_impl(state, None, headers, peer_addr, form).await
+}
+
+async fn prove_account(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    realm_name: &str,
+    ticket: &ConfirmLinkTicket,
+    password: &FormSecret,
+) -> Result<(), Response> {
+    match required_proof(state, ticket).await {
+        Ok(AccountProof::Password) => {
+            let (realm_id, user_id) = (&ticket.realm_id, &ticket.user_id);
+            verify_link_password(state, headers, realm_id, realm_name, user_id, password).await
+        }
+        Ok(AccountProof::MailedLink { token, .. }) if holds_mailed_link(headers, &token) => Ok(()),
+        Ok(AccountProof::MailedLink { .. }) => Err(handlers_common::bad_request(MAILED_LINK_COPY)),
+        Err(e) => {
+            tracing::warn!(error = %e, "federation: could not read the account to link");
+            Err(handlers_common::server_error())
+        }
+    }
 }
 
 async fn verify_link_password(
@@ -761,10 +1017,19 @@ async fn confirm_link_submit_impl(
     {
         return login_error(&realm, "fed_link_failed", None);
     }
-    let signed_in = signed_in_since(&state, &headers, &ticket_rec);
-    if !signed_in && form.password.is_empty() {
-        return Redirect::to(&format!("/ui/realms/{realm}/federation/confirm-link"))
-            .into_response();
+    if form.password.is_empty() && !signed_in_since(&state, &headers, &ticket_rec) {
+        let mailed = match required_proof(&state, &ticket_rec).await {
+            Ok(AccountProof::Password) => false,
+            Ok(AccountProof::MailedLink { token, .. }) => holds_mailed_link(&headers, &token),
+            Err(e) => {
+                tracing::warn!(error = %e, "federation: could not read the account to link");
+                return handlers_common::server_error();
+            }
+        };
+        if !mailed {
+            let confirm_page = format!("/ui/realms/{realm}/federation/confirm-link");
+            return Redirect::to(&confirm_page).into_response();
+        }
     }
     let Ok(ticket_rec) = state
         .identity
@@ -773,17 +1038,10 @@ async fn confirm_link_submit_impl(
     else {
         return Redirect::to(&login_url).into_response();
     };
+    let signed_in = signed_in_since(&state, &headers, &ticket_rec);
     if !signed_in {
-        if let Err(refusal) = verify_link_password(
-            &state,
-            &headers,
-            &realm_id,
-            &realm,
-            &ticket_rec.user_id,
-            &form.password,
-        )
-        .await
-        {
+        let password = &form.password;
+        if let Err(refusal) = prove_account(&state, &headers, &realm, &ticket_rec, password).await {
             return refusal;
         }
     }
@@ -816,17 +1074,19 @@ async fn confirm_link_submit_impl(
         true,
     );
     if signed_in {
-        return Redirect::to(&ticket_rec.return_to).into_response();
+        return super::link_token::mark_spent(Redirect::to(&ticket_rec.return_to).into_response());
     }
-    complete_login(
-        &state,
-        &headers,
-        peer_addr,
-        &realm_id,
-        &ticket_rec.user_id,
-        &ticket_rec.return_to,
+    super::link_token::mark_spent(
+        complete_login(
+            &state,
+            &headers,
+            peer_addr,
+            &realm_id,
+            &ticket_rec.user_id,
+            &ticket_rec.return_to,
+        )
+        .await,
     )
-    .await
 }
 
 pub(super) fn build_service(state: &WebState, realm_name: &str) -> FederationService {
@@ -920,7 +1180,10 @@ async fn complete_login(
         Ok(s) => s,
         Err(e) => {
             tracing::warn!(error = %e, "create_session after federation failed");
-            return handlers_common::server_error();
+            return match e {
+                IdentityError::Storage { .. } => handlers_common::server_error(),
+                refusal => login_error(realm.name(), link_error_code(&refusal), None),
+            };
         }
     };
     let auth::IssuedCookies {
@@ -935,12 +1198,79 @@ async fn complete_login(
     response
 }
 
-async fn await_email_verification(
+fn waiting_user(
+    state: &WebState,
+    realm_id: &RealmId,
+    user_id: &UserId,
+) -> Option<crate::identity::User> {
+    state
+        .identity
+        .get_user(realm_id, user_id)
+        .ok()
+        .flatten()
+        .filter(|user| user.status() == UserStatus::PendingVerification)
+}
+
+async fn verify_address_first(
     state: &Arc<WebState>,
     headers: &HeaderMap,
     realm_id: &RealmId,
     realm_name: &str,
     user: &crate::identity::User,
+    identity: &ExternalIdentity,
+    return_to: &str,
+) -> Response {
+    let mut token = None;
+    if may_mail(
+        state,
+        realm_id,
+        user.email(),
+        identity.vouches_for(user.email()),
+    )
+    .await
+    {
+        match state
+            .identity
+            .issue_provider_verification_token(realm_id, user, identity)
+            .await
+        {
+            Ok(issued) => token = Some(issued),
+            Err(e) => {
+                tracing::warn!(error = %e, "federation: verification token issue failed");
+                return handlers_common::server_error();
+            }
+        }
+    }
+    await_email_verification(
+        state,
+        headers,
+        realm_id,
+        realm_name,
+        user.email(),
+        token.as_deref(),
+        return_to,
+    )
+    .await
+}
+
+async fn may_mail(state: &WebState, realm_id: &RealmId, recipient: &str, vouched: bool) -> bool {
+    let admitted = state
+        .identity
+        .admit_provider_mail(realm_id, recipient, vouched)
+        .await;
+    if let Err(e) = &admitted {
+        tracing::warn!(reason = %e, "federation: no mail sent");
+    }
+    admitted.is_ok()
+}
+
+async fn await_email_verification(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    realm_id: &RealmId,
+    realm_name: &str,
+    recipient: &str,
+    token: Option<&str>,
     return_to: &str,
 ) -> Response {
     let clear_bind = cleared_bind_cookie(state, headers);
@@ -948,35 +1278,26 @@ async fn await_email_verification(
         tracing::warn!("federation: realm lookup failed after JIT provisioning");
         return handlers_common::server_error();
     };
-    let token = match state
-        .identity
-        .issue_email_verification_token(realm_id, user.id())
-        .await
-    {
-        Ok(t) => t,
-        Err(e) => {
-            tracing::warn!(error = %e, "federation: verification token issue failed");
-            return handlers_common::server_error();
-        }
-    };
     let action_prefix = format!("/ui/realms/{realm_name}");
-    super::handlers::send_verification_email_off_path(
-        state,
-        &realm,
-        user.email().to_string(),
-        &token,
-        &action_prefix,
-    );
     let mut response = Redirect::to(&format!("{action_prefix}/register/sent")).into_response();
     super::handlers::append_cookie(&mut response, &clear_bind);
-    super::handlers::append_cookie(
-        &mut response,
-        &super::link_token::federated_origin_cookie(
-            &state.cookie_secret,
-            &token,
-            state.is_secure_request(headers),
-        ),
-    );
+    if let Some(token) = token {
+        super::handlers::send_verification_email_off_path(
+            state,
+            &realm,
+            recipient.to_string(),
+            token,
+            &action_prefix,
+        );
+        super::handlers::append_cookie(
+            &mut response,
+            &super::link_token::federated_origin_cookie(
+                &state.cookie_secret,
+                token,
+                state.is_secure_request(headers),
+            ),
+        );
+    }
     super::handlers::append_cookie(
         &mut response,
         &super::link_token::federated_return_cookie(return_to, state.is_secure_request(headers)),

@@ -389,6 +389,8 @@ impl EmbeddedIdentityEngine {
             keys::encode_credential_history_key(user_id),
             keys::encode_password_reset_watermark(user_id),
             keys::encode_address_change_sessions(user_id),
+            keys::encode_links_ended(user_id),
+            keys::encode_sign_in_removal(user_id),
             keys::encode_latest_session(user_id),
         ] {
             if self
@@ -637,6 +639,12 @@ impl UserEngine for EmbeddedIdentityEngine {
         address: FederatedAddress,
     ) -> Result<User, IdentityError> {
         self.check_user_creation(realm_id, "provision_federated_user")?;
+        let connector = self
+            .get_idp(realm_id, &identity.idp_id)?
+            .ok_or(IdentityError::FederationUnknownConnector)?;
+        if !connector.allow_new_users {
+            self.require_jit_registration_allowed(realm_id, &request.email)?;
+        }
         let status = match address {
             FederatedAddress::Verified | FederatedAddress::Placeholder => {
                 self.config.default_status

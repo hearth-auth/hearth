@@ -173,6 +173,7 @@ it is not tested with Entra ID either:
 ```yaml
         azure:
           type: oidc
+          allow_new_users: true    # staff get an account at their first sign-in
           display_name: "Microsoft (Contoso)"
           issuer: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/v2.0"
           authorization_endpoint: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/authorize"
@@ -273,6 +274,7 @@ realms:
         okta:
           type: oidc
           display_name: "Okta"
+          allow_new_users: true    # staff get an account at their first sign-in
           issuer:                 "https://your-domain.okta.com"
           authorization_endpoint: "https://your-domain.okta.com/oauth2/v1/authorize"
           token_endpoint:         "https://your-domain.okta.com/oauth2/v1/token"
@@ -351,6 +353,7 @@ realms:
         corp-saml:
           type: saml
           display_name: "Corporate SSO"
+          allow_new_users: true    # staff get an account at their first sign-in
           entity_id: "https://idp.corp.example/saml2"      # IdP entity ID
           sso_url:   "https://idp.corp.example/saml2/sso"  # IdP SSO URL (HTTP-Redirect)
           # Paste the IdP signing certificate PEM inline.
@@ -431,6 +434,47 @@ operator-focused summary of all SAML enforcement behaviors.
 
 ---
 
+## Who may join through a provider
+
+A person's first sign-in through a provider creates their Hearth account only if the realm lets
+them join. By default it does not: registration is closed, so the sign-in is refused with a page
+that says to ask an administrator. Choose one:
+
+- **The provider knows your users** (your company's Okta, Entra ID or Keycloak): set
+  `allow_new_users: true` on that provider. Everybody it signs in gets an account, whatever
+  `auth.registration` says.
+- **Anybody can have an account at the provider** (Google, GitHub, Apple): leave
+  `allow_new_users` out, and let [`auth.registration`](configuration-reference.md#realmsnameauthregistration)
+  decide. With `open`, everybody may join. With `domain_restricted`, only addresses in
+  `allowed_domains` may; a sign-in that brings no usable address is refused. With `invite_only`
+  or `disabled`, nobody joins this way.
+
+```yaml
+realms:
+  default:
+    federation:
+      providers:
+        okta:
+          type: oidc
+          allow_new_users: true    # staff get an account at their first sign-in
+          # …
+        google:
+          type: google             # existing users only, while registration is closed
+          # …
+```
+
+A user whose account is already linked to the provider signs in either way.
+
+When Hearth starts or reloads, it logs a warning that names the providers which sign in existing
+users only, because registration is closed and `allow_new_users` is not set.
+
+The page of a refused sign-in does not say whether an account exists. The reason, and the setting
+that would change it, are in the server's log (`federation: first sign-in refused`). A frequent
+one: the person has an account, but the provider did not say that the address is verified, so
+Hearth cannot offer to connect the two.
+
+---
+
 ## Account-linking policy
 
 `link_existing_accounts` controls what happens when a federated identity asserts an email
@@ -445,9 +489,29 @@ realms:
 
 | Value | Behavior | When to use |
 |---|---|---|
-| `disabled` | Never link — always JIT-provision a new account, even if the email matches | Strict isolation; users get separate accounts per IdP |
-| `confirm` | Ask the user to prove that the local account is theirs: with its password, or by signing in to it with a passkey, a magic link or a provider that is already linked **(default; Keycloak-equivalent safety posture)** | Any public-facing realm |
+| `disabled` | Never link — a new account, even if a verified email matches | Strict isolation; users get separate accounts per IdP |
+| `confirm` | Ask the user to prove that the local account is theirs: with its password, or by signing in to it with a passkey, a magic link or a provider that is already linked. An account without a password or passkey, for example that of an invited person, also gets a link by email **(default; Keycloak-equivalent safety posture)** | Any public-facing realm |
 | `auto` | Silently link on verified email match — no re-auth step, except for the account of an administrator of the realm or of an organization, which always asks as `confirm` does | Single high-trust IdP where the IdP verifies email (such as Google) — **account-takeover risk otherwise** |
+
+**An account without a password or passkey confirms by email.** Hearth sends a link to the
+account's own address. It works once, for 10 minutes, and only in the browser where the person
+started to sign in: the link alone connects nothing, and neither does that browser without it.
+
+Each server sends one address at most three mails an hour for sign-ins through a provider. The page
+stays the same when no further mail is sent; the server log says so. For an account that is waiting
+to be connected, a new sign-in in the same browser replaces the earlier one, so after the third mail
+wait for the hour to pass.
+
+**Whoever proves an address takes over a waiting account.** If somebody registered an address and
+never verified it, and its owner then signs in through a provider that verified the address, Hearth
+mails a link to the address, with `confirm` as with `auto`, and asks for no password. Links mailed to
+that account before stop working. When the owner opens the new link, the account becomes theirs: the
+password, passkeys, second factor, sessions and provider links set before are removed.
+
+**An unverified address never opens or connects an account that exists.** When the provider does
+not say that the address is verified, and an account already has that address, or had it until it
+was deleted less than 90 days ago, Hearth creates nothing and shows the same "check your email"
+page as for a new account.
 
 **A new account on an address the upstream did not verify waits for that address.** When a
 federated login provisions a user just in time, the upstream's email is taken as verified only
@@ -602,6 +666,7 @@ need to be specified unless you want to override a default.
 |---|---|---|---|
 | `type` | string | — | **Required.** One of: `google`, `apple`, `github`, `oidc`, `saml` |
 | `display_name` | string | optional | Button label shown on the login page |
+| `allow_new_users` | bool | — | Whether somebody without an account here gets one at their first sign-in, whatever `auth.registration` says (default: false). See [Who may join through a provider](#who-may-join-through-a-provider) |
 | `client_id` | string | required | OAuth client ID registered at the upstream IdP |
 | `client_secret` | string | required | OAuth client secret (use env var: `"${MY_SECRET}"`) |
 | `issuer` | string | preset-inferred | OIDC issuer URL. Required for `type: oidc`. |
@@ -618,4 +683,5 @@ need to be specified unless you want to override a default.
 | `sign_authn_requests` | bool | — | **SAML only.** Sign outbound AuthnRequests (default: false) |
 | `portal_sign_in` | bool | — | **SAML only.** Let users start from the IdP's portal (default: false) |
 | `want_assertions_signed` | bool | — | **SAML only.** Reject unsigned assertions (default: false) |
+| `trust_asserted_email` | bool | — | **SAML only.** Treat the asserted address as verified (default: false) |
 | `attribute_map` | map | — | **SAML only.** Maps Hearth field names to SAML attribute URIs |

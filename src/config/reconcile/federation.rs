@@ -1,11 +1,11 @@
-use tracing::info;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use super::failures::Failures;
 use crate::config::{FederationProviderYaml, FederationYamlConfig};
 use crate::core::{IdpId, RealmId};
 use crate::identity::error::IdentityError;
-use crate::identity::IdentityEngine;
+use crate::identity::{IdentityEngine, RegistrationPolicy};
 
 pub(super) fn reconcile_federation_for_realm(
     engine: &dyn IdentityEngine,
@@ -30,8 +30,32 @@ pub(super) fn reconcile_federation_for_realm(
         }
     }
 
+    let told = warn_of_closed_providers(engine, realm_id, realm_name, fed);
+    failures.keep(realm_name, "federation", told);
+
     let removed = remove_undeclared_idps(engine, realm_id, realm_name, &yaml_ids);
     failures.keep(realm_name, "federation", removed);
+}
+
+fn warn_of_closed_providers(
+    engine: &dyn IdentityEngine,
+    realm_id: &RealmId,
+    realm_name: &str,
+    fed: &FederationYamlConfig,
+) -> Result<(), IdentityError> {
+    let policy = engine
+        .get_realm(realm_id)?
+        .and_then(|realm| realm.config().registration_policy.clone());
+    let closed = providers_closed_to_new_users(policy.as_ref(), fed);
+    if !closed.is_empty() {
+        warn!(
+            realm = %realm_name,
+            providers = closed.join(", "),
+            "registration is closed, so these providers sign in existing users only; to let new \
+             users in, set `allow_new_users: true` on the provider or change `auth.registration`"
+        );
+    }
+    Ok(())
 }
 
 fn remove_undeclared_idps(
@@ -53,6 +77,20 @@ const MICROSOFT_REFUSAL: &str = "`type: microsoft` is not supported yet. Use \
      `type: oidc` with the endpoints of your own tenant";
 
 #[must_use]
+fn providers_closed_to_new_users<'a>(
+    policy: Option<&RegistrationPolicy>,
+    fed: &'a FederationYamlConfig,
+) -> Vec<&'a str> {
+    if let Some(RegistrationPolicy::Open | RegistrationPolicy::DomainRestricted(_)) = policy {
+        return Vec::new();
+    }
+    fed.providers
+        .iter()
+        .filter(|(_, provider)| !provider.allow_new_users)
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
 pub fn cap_federation_leeway(requested: Option<u32>) -> u32 {
     requested.map_or_else(
         crate::identity::federation::IdpConfig::default_leeway_seconds,
@@ -159,8 +197,6 @@ fn build_idp_config(
         None
     };
 
-    let now = Timestamp::from_micros(0);
-
     Ok(IdpConfig {
         id: idp_id.clone(),
         realm_id: realm_id.clone(),
@@ -186,9 +222,10 @@ fn build_idp_config(
         portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
+        allow_new_users: provider.allow_new_users,
         apple: apple_cfg,
-        created_at: now,
-        updated_at: now,
+        created_at: Timestamp::from_micros(0),
+        updated_at: Timestamp::from_micros(0),
     })
 }
 
@@ -290,6 +327,7 @@ fn build_saml_idp_config(
         portal_sign_in: provider.portal_sign_in.unwrap_or(false),
         want_assertions_signed: provider.want_assertions_signed.unwrap_or(false),
         trust_asserted_email: provider.trust_asserted_email.unwrap_or(false),
+        allow_new_users: provider.allow_new_users,
         apple: None,
         created_at: now,
         updated_at: now,
@@ -298,3 +336,36 @@ fn build_saml_idp_config(
 
 #[cfg(test)]
 mod apple_connector_tests;
+
+#[cfg(test)]
+mod new_user_tests {
+    use super::{providers_closed_to_new_users, FederationProviderYaml, FederationYamlConfig};
+    use crate::identity::RegistrationPolicy;
+
+    #[test]
+    fn a_closed_realm_names_the_providers_that_let_nobody_new_in() {
+        let mut fed = FederationYamlConfig::default();
+        fed.providers
+            .insert("google".to_string(), FederationProviderYaml::default_oidc());
+        fed.providers.insert(
+            "okta".to_string(),
+            FederationProviderYaml {
+                allow_new_users: true,
+                ..FederationProviderYaml::default_oidc()
+            },
+        );
+        for closed in [
+            None,
+            Some(RegistrationPolicy::Disabled),
+            Some(RegistrationPolicy::InviteOnly),
+        ] {
+            assert_eq!(
+                providers_closed_to_new_users(closed.as_ref(), &fed),
+                ["google"],
+                "{closed:?}"
+            );
+        }
+        let open = providers_closed_to_new_users(Some(&RegistrationPolicy::Open), &fed);
+        assert!(open.is_empty(), "{open:?}");
+    }
+}

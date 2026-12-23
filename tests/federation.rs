@@ -33,6 +33,7 @@ fn oidc_config(realm_id: &hearth::core::RealmId, idp_id: &IdpId, name: &str) -> 
         portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
+        allow_new_users: false,
         apple: None,
         created_at: Timestamp::from_micros(0),
         updated_at: Timestamp::from_micros(0),
@@ -695,7 +696,7 @@ async fn an_answer_of_the_former_issuer_does_not_sign_in_the_same_number_at_the_
     };
     let current = answered(ISSUER);
     assert!(
-        matches!(&current, Ok(hearth::identity::federation::FederationOutcome::ExistingUser(user)) if user == bob.id()),
+        matches!(&current, Ok(hearth::identity::federation::FederationOutcome::ExistingUser(user, _)) if user == bob.id()),
         "{current:?}"
     );
     let former = answered("https://former-issuer.example");

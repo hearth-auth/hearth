@@ -20,18 +20,18 @@ When the provider refuses, the user cancels, or the answer cannot be used, the s
 - **THEN** the realm's login page shows a message and still knows where the user was going
 
 ### Requirement: Confirming a link
-In `confirm` mode the server SHALL link the outside identity only after the user proves that the local account is theirs, with its password or with a session of that account that began after the link was offered. In `auto` mode the server SHALL ask in the same way when the local account holds an administrative permission in the realm, or is owner or administrator of an organization. A magic link SHALL lead back to the confirm page while a link waits for that account.
+In `confirm` mode the server SHALL link the outside identity only after the user proves that the local account is theirs, with its password, with a session of that account that began after the link was offered, or with the link mailed to an account that has neither a password nor a passkey. A form sent without such a proof SHALL NOT use up the offer. In `auto` mode the server SHALL ask in the same way when the local account holds an administrative permission in the realm, or is owner or administrator of an organization. A magic link SHALL lead back to the confirm page while a link waits for that account.
 
 #### Scenario: An account without a password
 - **WHEN** the local account has no password
-- **THEN** the page offers a sign-in to the account, and after it the link can be made
+- **THEN** the page asks for no password and offers a sign-in to the account, and after it the link can be made
 
 #### Scenario: An older session, or another user's
 - **WHEN** the session began before the link was offered, or belongs to another account
 - **THEN** no link is made
 
 ### Requirement: One identity of each provider
-An account SHALL hold at most one identity of each connector, also when two are linked at the same time. A second one SHALL be refused until the first is unlinked. Both rows of a link SHALL be written together or not at all.
+An account SHALL hold at most one identity of each connector, also when two are linked at the same time. A second one SHALL be refused until the first is unlinked. An account that still waits for its first proof of the address SHALL take the new identity in place of the earlier one. Both rows of a link SHALL be written together or not at all.
 
 #### Scenario: The address moved to another person
 - **WHEN** another user of the same connector arrives with the address of an account that is already linked
@@ -88,10 +88,10 @@ The server SHALL write a new account and its link to the provider in one step, o
 - **THEN** no account is made, and the next sign-in works
 
 ### Requirement: Answers that sign nobody in
-The server SHALL refuse a provider's answer with an empty user ID, also when the user ID comes from another claim or attribute. It SHALL refuse an answer whose address belongs to a disabled account, in every link mode, and make no other account. A refused answer, a disabled account and a suspended realm SHALL lead to the realm's login page with a message.
+The server SHALL refuse a provider's answer with an empty user ID, also when the user ID comes from another claim or attribute. An answer whose address belongs to a disabled account SHALL make no other account, in every link mode; when the provider did not verify that address, it SHALL get the same page as every unverified address. An account disabled while its user signs in SHALL get no session. A refused answer, a disabled account and a suspended realm SHALL lead to the realm's login page with a message.
 
 #### Scenario: A disabled account
-- **WHEN** a provider sends the address of a disabled account and links are switched off
+- **WHEN** a provider sends the verified address of a disabled account and links are switched off
 - **THEN** no account is made and the login page shows a message
 
 #### Scenario: An empty user ID
