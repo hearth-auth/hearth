@@ -257,6 +257,17 @@ impl EmbeddedIdentityEngine {
                         reason: "passkey credential_id_b64 is not valid base64url".into(),
                     });
                 }
+                let owner = user_id.as_uuid().to_string().into_bytes();
+                let owner_key = keys::encode_webauthn_discoverable(&stored.credential_id_b64);
+                let current = self
+                    .storage
+                    .get(realm_id, &owner_key)
+                    .map_err(Self::storage_err)?;
+                if current.is_some_and(|current| current != owner) {
+                    return Err(IdentityError::InvalidInput {
+                        reason: "the passkey id belongs to another user of this realm".into(),
+                    });
+                }
                 let key = keys::encode_webauthn_credential(user_id, &stored.credential_id_b64);
                 let exists = self.row_exists(realm_id, &key)?;
                 if exists && !overwrite {
@@ -265,10 +276,7 @@ impl EmbeddedIdentityEngine {
                 let bytes = serde_json::to_vec(&stored).map_err(|e| serialization(&e))?;
                 let mut rows = vec![(key, bytes)];
                 if stored.discoverable {
-                    rows.push((
-                        keys::encode_webauthn_discoverable(&stored.credential_id_b64),
-                        user_id.as_uuid().to_string().into_bytes(),
-                    ));
+                    rows.push((owner_key, owner));
                 }
                 Ok(Staged::rows(rows, exists))
             }

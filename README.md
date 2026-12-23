@@ -397,7 +397,8 @@ hearth config reload [--config <path>] [--pid-file <path>]   # hot reload: SIGHU
 hearth backup create  [-o <archive>] [--realm <name|uuid>] [--include-audit] [--encrypt] [--sign-key <key.pem>]
                       [--data-dir <path>] [--config <hearth.yaml>]
 hearth backup restore -i <archive> [--realm <slug>] [--mode skip|overwrite|merge] [--dry-run]
-                      [--allow-missing-signing-key] [--verify-key <base64url>] [--allow-unsigned]
+                      [--allow-missing-signing-key] [--accept-broken-audit-chain]
+                      [--verify-key <base64url>] [--allow-unsigned]
                       [--data-dir <path>] [--config <hearth.yaml>]
 hearth backup verify  -i <archive>
 hearth backup inspect -i <archive>

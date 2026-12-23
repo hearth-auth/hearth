@@ -2,6 +2,8 @@ use super::*;
 
 const BATCH_REALM: &str = "00000000-0000-0000-0000-000000000896";
 
+const AUDITOR_ROLE: &str = "00000000-0000-0000-0000-0000000000a0";
+
 const LARGE_MEMBERS: &[&str] = &[
     "mfa_factors.ndjson",
     "groups.ndjson",
@@ -9,6 +11,8 @@ const LARGE_MEMBERS: &[&str] = &[
     "assignments.ndjson",
     "group_memberships.ndjson",
     "organization_memberships.ndjson",
+    "user_permissions.ndjson",
+    "organization_roles.ndjson",
     "consents.ndjson",
     "agents.ndjson",
     "federation_links.ndjson",
@@ -95,6 +99,20 @@ fn large_member_record(member: &str, i: u32) -> serde_json::Value {
             "role": "Member",
             "joined_at": 1,
             "invited_by": null
+        }),
+        "user_permissions.ndjson" => json!({
+            "realm_id": BATCH_REALM,
+            "user_id": user,
+            "permission": "invoice.read",
+            "scope": { "type": "realm" },
+            "granted_at": 1,
+            "granted_by": null
+        }),
+        "organization_roles.ndjson" => json!({
+            "org_id": test_uuid(0x0003, i % 5),
+            "user_id": user,
+            "role_name": "auditor",
+            "role_id": AUDITOR_ROLE
         }),
         "consents.ndjson" => {
             let client = test_uuid(0x0006, i % 3);
@@ -189,6 +207,8 @@ fn member_counts<'r>(report: &'r ImportReport, member: &str) -> &'r EntityCounts
         "assignments.ndjson" => &report.assignments,
         "group_memberships.ndjson" => &report.group_memberships,
         "organization_memberships.ndjson" => &report.organization_memberships,
+        "user_permissions.ndjson" => &report.user_permissions,
+        "organization_roles.ndjson" => &report.organization_roles,
         "consents.ndjson" => &report.consents,
         "agents.ndjson" => &report.agents,
         "federation_links.ndjson" => &report.federation_links,
@@ -206,7 +226,22 @@ fn restore_members(
 ) -> (ImportReport, u64) {
     let archive_dir = TempDir::new().expect("archive tmpdir");
     let slug = "batched-members";
-    let archive_path = make_archive(&archive_dir, slug, BATCH_REALM, "", extra, &[]);
+    let auditor = serde_json::json!({
+        "id": AUDITOR_ROLE,
+        "realm_id": BATCH_REALM,
+        "name": "auditor",
+        "description": null,
+        "permissions": [],
+        "parent_roles": [],
+        "created_at": 1,
+        "updated_at": 1
+    })
+    .to_string();
+    let mut members = extra.to_vec();
+    if extra.iter().any(|(m, _)| *m == ORGANIZATION_ROLES_MEMBER) {
+        members.push(("roles.ndjson", &auditor));
+    }
+    let archive_path = make_archive(&archive_dir, slug, BATCH_REALM, "", &members, &[]);
     let reader = BackupArchive::open(&archive_path).expect("open");
     let opts = ImportOptions {
         mode,
@@ -243,30 +278,31 @@ fn a_restore_shares_each_durable_write_among_many_records_of_every_large_member(
 }
 
 #[test]
-fn a_repeated_record_in_the_archive_is_overwritten_in_overwrite_mode() {
+fn a_repeated_record_in_the_archive_is_restored_once_in_every_mode() {
     let n: u32 = 20;
-    for member in LARGE_MEMBERS {
-        let rig = make_rig();
-        let lines = large_member_lines(member, n).repeat(2);
+    for mode in [
+        RestoreMode::Skip,
+        RestoreMode::Merge,
+        RestoreMode::Overwrite,
+    ] {
+        for member in LARGE_MEMBERS {
+            let rig = make_rig();
+            let lines = large_member_lines(member, n).repeat(2);
 
-        let (report, _) = restore_members(&rig, &[(member, &lines)], RestoreMode::Overwrite);
+            let (report, _) = restore_members(&rig, &[(member, &lines)], mode.clone());
 
-        let counts = member_counts(&report, member);
-        let expected = if *member == "revocations.ndjson" {
-            (u64::from(n), u64::from(n) * 2 / 5, u64::from(n) * 3 / 5, 0)
-        } else {
-            (u64::from(n), 0, u64::from(n), 0)
-        };
-        assert_eq!(
-            (
-                counts.created,
-                counts.skipped,
-                counts.overwritten,
-                counts.errored
-            ),
-            expected,
-            "{member}: created, skipped, overwritten, errored"
-        );
+            let counts = member_counts(&report, member);
+            assert_eq!(
+                (
+                    counts.created,
+                    counts.skipped,
+                    counts.overwritten,
+                    counts.errored
+                ),
+                (u64::from(n), u64::from(n), 0, 0),
+                "{mode:?} {member}: created, skipped, overwritten, errored"
+            );
+        }
     }
 }
 
@@ -401,5 +437,38 @@ fn every_large_member_round_trips_through_a_restore() {
             restored == archived,
             "{member}: the export of the restored realm differs from the archive"
         );
+    }
+}
+
+#[test]
+fn a_restored_passkey_does_not_take_the_id_of_another_users_passkey() {
+    for mode in [RestoreMode::Skip, RestoreMode::Merge] {
+        let rig = make_rig();
+        let mut line = large_member_record("mfa_factors.ndjson", 1);
+        restore_members(
+            &rig,
+            &[("mfa_factors.ndjson", &line.to_string())],
+            RestoreMode::Skip,
+        );
+        let realm = RealmId::new(BATCH_REALM.parse().expect("uuid"));
+        let rows = |rig: &TestRig| {
+            rig.storage
+                .scan(&realm, b"webauthn", b"webauthp")
+                .expect("scan")
+                .into_iter()
+                .map(|row| (row.key, row.value))
+                .collect::<Vec<_>>()
+        };
+        let before = rows(&rig);
+        assert_ne!(before.len(), 0);
+
+        line["user_id"] = test_uuid(0x0001, 77).into();
+        let (report, _) = restore_members(&rig, &[("mfa_factors.ndjson", &line.to_string())], mode);
+
+        assert_eq!(
+            (report.mfa_factors.created, report.mfa_factors.errored),
+            (0, 1)
+        );
+        assert_eq!(rows(&rig), before);
     }
 }

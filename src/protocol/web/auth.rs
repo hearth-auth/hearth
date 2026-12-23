@@ -1300,24 +1300,24 @@ mod tests {
     #[test]
     fn mfa_pending_cookie_rejects_expired() {
         let secret = CookieSecret::from_bytes([8u8; 32]);
-        let uid = UserId::generate();
-        let tid = RealmId::generate();
+        let (uid, tid) = (UserId::generate(), RealmId::generate());
+        let issued = SystemClock.now();
+        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false, issued);
+        let value = full
+            .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
+            .and_then(|rest| rest.split(';').next())
+            .expect("value");
+        let after = |secs: u64| {
+            let micros = i64::try_from(secs * 1_000_000).expect("small");
+            parse_mfa_pending_cookie(
+                &secret,
+                value,
+                Timestamp::from_micros(issued.as_micros() + micros),
+            )
+        };
 
-        let now = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
-        let expired = now.saturating_sub(10);
-        let return_to_b64 = "";
-        let nonce = "test-nonce";
-        let mac = compute_mfa_pending_mac(&secret, &uid, &tid, expired, return_to_b64, nonce, "c");
-        let value = format!(
-            "{}.{}.{expired}.{return_to_b64}.{nonce}.c.{mac}",
-            uid.as_uuid(),
-            tid.as_uuid(),
-        );
-
-        assert!(
-            parse_mfa_pending_cookie(&secret, &value, SystemClock.now()).is_none(),
-            "expired cookie should be rejected"
-        );
+        assert!(after(MFA_PENDING_TTL_SECS - 2).is_some(), "still valid");
+        assert!(after(MFA_PENDING_TTL_SECS + 2).is_none(), "expired");
     }
 
     fn pending_value(set_cookie: &str) -> &str {
