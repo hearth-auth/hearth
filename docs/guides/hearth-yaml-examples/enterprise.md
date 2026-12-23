@@ -67,51 +67,47 @@ realms:
       mappings:
         # Embed assigned roles as a JSON array
         - claim: roles
-          source: roles_from_assignments
+          source: { source: roles_from_assignments }
 
         # Embed all effective permissions
-        - claim: permissions
-          source: effective_permissions
+        - claim: effective_permissions
+          source: { source: effective_permissions }
 
         # Map a canonical user field to a custom claim name
         - claim: preferred_username
-          source: canonical_user_field
-          field: preferred_username
+          source: { source: canonical_user_field, field: preferred_username }
 
         # Expose a profile attribute stored on the user record
         - claim: department
-          source: user_attribute
-          attribute: department
+          source: { source: user_attribute, attribute: department }
           include_in_access_token: true
           include_in_id_token: true
           include_in_userinfo: true
 
         # Inject a static constant for all tokens issued by this realm
         - claim: iss_env
-          source: constant
-          value: "production"
+          source: { source: constant, value: "production" }
           include_in_access_token: true
           include_in_id_token: false
           include_in_userinfo: false
 
         # Gate a sensitive claim to requests that include a specific scope
         - claim: billing_account_id
-          source: user_attribute
-          attribute: billing_account_id
+          source: { source: user_attribute, attribute: billing_account_id }
           required_scopes:
             - billing
           include_in_userinfo: true
 ```
 
-- `source` is a YAML inline tag: simple sources (`roles_from_assignments`,
-  `effective_permissions`, `org_context`) need no additional fields. Structured sources
-  (`canonical_user_field`, `user_attribute`, `constant`) require their companion key (`field`,
-  `attribute`, `value`) at the same YAML indentation level.
+- `source` is a map whose `source` key names the kind. `roles_from_assignments`,
+  `effective_permissions` and `org_context` need nothing more. `canonical_user_field`,
+  `user_attribute` and `constant` also need their companion key (`field`, `attribute`, `value`)
+  in the same map.
 - `include_in_access_token` and `include_in_id_token` default to `true`. `include_in_userinfo`
   defaults to `false`. Set them explicitly when the defaults are wrong for your use case.
 - `required_scopes` is an OR gate: the claim is included if the token has _any_ of the listed
   scopes. Use `allowed_clients` to restrict to specific client slugs.
-- Tier-1 reserved claim names (`sub`, `iss`, `aud`, `exp`, `iat`, `jti`) cannot be mapped.
+- Tier-1 reserved claim names (`sub`, `iss`, `aud`, `exp`, `iat`, `jti`, `permissions` and others) cannot be mapped.
   Hearth rejects the configuration with an error on startup.
 
 ---
@@ -137,6 +133,7 @@ metrics:
 
 onboarding:
   notification_email: "ops@example.com"   # emailed the setup URL on first boot
+  base_url: "https://auth.example.com"    # required with notification_email: the link in the email
 ```
 
 - `observability.otlp` ships OpenTelemetry spans to any OTLP-compatible collector

@@ -6,8 +6,8 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use super::{
-    etag_for_bytes, is_not_modified, WebState, ADMIN_API_TOKENS_JS, ADMIN_ATTR_ROWS_JS, ADMIN_JS,
-    ADMIN_RBAC_DEBUG_JS, ADMIN_SLUG_SYNC_JS, ADMIN_USERS_IMPORT_JS, ADMIN_USERS_LIST_JS,
+    etag_for_bytes, is_not_modified, CustomLogo, WebState, ADMIN_API_TOKENS_JS, ADMIN_ATTR_ROWS_JS,
+    ADMIN_JS, ADMIN_RBAC_DEBUG_JS, ADMIN_SLUG_SYNC_JS, ADMIN_USERS_IMPORT_JS, ADMIN_USERS_LIST_JS,
     ADMIN_USERS_NEW_JS, ADMIN_WEBHOOKS_NEW_JS, COMPONENTS_JS, DEV_CONSOLE_JS, DEV_MAIL_DETAIL_JS,
     FAVICON_SVG, FONT_FRAUNCES, FONT_FRAUNCES_ITALIC, FONT_JETBRAINS_MONO, FONT_MANROPE,
     HEARTH_ICON_SVG, HEARTH_WIDE_SVG, HTMX_JS, PASSKEY_JS,
@@ -51,19 +51,30 @@ pub(super) async fn serve_static(
 
     if file == "custom-logo" {
         if let Some(logo) = &state.custom_logo {
-            return Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, logo.content_type)
-                .header(
-                    header::CACHE_CONTROL,
-                    HeaderValue::from_static("public, max-age=3600"),
-                )
-                .body(Body::from(logo.bytes.clone()))
-                .unwrap_or_else(|_| Response::new(Body::empty()));
+            return serve_logo(logo);
         }
     }
 
+    if let Some(logo) = file
+        .strip_prefix("realm-logo/")
+        .and_then(|id| state.realm_logos.get(id))
+    {
+        return serve_logo(logo);
+    }
+
     not_found()
+}
+
+fn serve_logo(logo: &CustomLogo) -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, logo.content_type)
+        .header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=3600"),
+        )
+        .body(Body::from(logo.bytes.clone()))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
 fn serve_realm_theme(headers: &HeaderMap, state: &WebState, id: &str) -> Response {

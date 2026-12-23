@@ -154,6 +154,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
 
     fn reconcile_roles(&self, realm_id: &RealmId, specs: &[RoleSpec]) -> Result<(), RbacError> {
         let now = self.clock.now();
+        let _guard = self.lock_writes();
 
         for spec in specs {
             Self::validate_role_name(&spec.name)?;
@@ -223,15 +224,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                 updated_at: now,
             };
             self.check_role_parents_no_cycle(realm_id, &role.id, &role.parent_roles)?;
-            let role_key = keys::encode_role(&role.id);
-            let name_key = keys::encode_role_name(realm_id, &role.name);
-            self.store.put_batch(
-                realm_id,
-                &[
-                    (role_key, Self::ser(&role)?),
-                    (name_key, Self::ser(&role.id)?),
-                ],
-            )?;
+            self.store_named_role(realm_id, &role)?;
         }
         Ok(())
     }

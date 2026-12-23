@@ -8,7 +8,7 @@
            class="row-check h-4 w-4 rounded border-divider bg-ht-surface-elevated">
   </td>
   <td class="px-4 py-3">
-    <a href="{{ user_base_url }}/{{ user.id().as_uuid() }}{{ user_detail_qs }}" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">{{ user.email() }}</a>
+    <a href="{{ user_base_url }}/{{ user.id().as_uuid() }}" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">{{ user.email() }}</a>
   </td>
   <td class="px-4 py-3 text-sm text-ht-content-secondary">{{ user.display_name() }}</td>
   <td class="px-4 py-3">
@@ -21,7 +21,7 @@
     {% endif %}
   </td>
   <td class="px-4 py-3 text-right">
-    <a href="{{ user_base_url }}/{{ user.id().as_uuid() }}/edit{{ user_detail_qs }}" class="text-sm text-ht-content-muted hover:text-ht-content-secondary">Edit</a>
+    <a href="{{ user_base_url }}/{{ user.id().as_uuid() }}/edit" class="text-sm text-ht-content-muted hover:text-ht-content-secondary">Edit</a>
   </td>
 </tr>
 {% endfor %}

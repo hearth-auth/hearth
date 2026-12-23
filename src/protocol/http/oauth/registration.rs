@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::audit::CreateAuditEvent;
 use crate::core::RealmId;
@@ -12,7 +12,7 @@ use crate::protocol::proto::identity::v1 as pb;
 
 use super::super::{
     extract_bearer_token, extract_realm_id, identity_error_to_response, proto_to_rest_json,
-    resolve_realm_by_name, validate_user_token_with_dpop, AppState,
+    validate_user_token_with_dpop, AppState,
 };
 
 #[derive(Default)]
@@ -71,6 +71,26 @@ fn split_registration_body(
     ))
 }
 
+pub(crate) fn parse_trust_level(
+    name: &str,
+) -> Result<crate::identity::ClientTrustLevel, (StatusCode, Json<serde_json::Value>)> {
+    match name {
+        "first_party" | "CLIENT_TRUST_LEVEL_FIRST_PARTY" => {
+            Ok(crate::identity::ClientTrustLevel::FirstParty)
+        }
+        "third_party" | "CLIENT_TRUST_LEVEL_THIRD_PARTY" => {
+            Ok(crate::identity::ClientTrustLevel::ThirdParty)
+        }
+        _ => Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "invalid_request",
+                "error_description": "trust_level must be first_party or third_party"
+            })),
+        )),
+    }
+}
+
 pub(crate) fn admin_registration_request(
     raw: serde_json::Value,
 ) -> Result<crate::identity::RegisterClientRequest, Response> {
@@ -82,6 +102,17 @@ pub(crate) fn admin_registration_request(
             .into_response()
     };
     let mut raw = raw;
+    let trust_level = match raw.as_object_mut().and_then(|m| m.remove("trust_level")) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => {
+            let name = match value.as_u64() {
+                Some(1) => "third_party",
+                Some(2) => "first_party",
+                _ => value.as_str().unwrap_or_default(),
+            };
+            Some(parse_trust_level(name).map_err(IntoResponse::into_response)?)
+        }
+    };
     let require_pkce = match raw.as_object_mut().and_then(|m| m.remove("require_pkce")) {
         None | Some(serde_json::Value::Null) => true,
         Some(serde_json::Value::Bool(b)) => b,
@@ -101,6 +132,9 @@ pub(crate) fn admin_registration_request(
     request.jwks_uri = extras.jwks_uri;
     request.dpop_bound_access_tokens = extras.dpop_bound_access_tokens;
     request.require_pkce = require_pkce;
+    if let Some(trust_level) = trust_level {
+        request.trust_level = trust_level;
+    }
     request
         .apply_token_endpoint_auth_method(extras.token_endpoint_auth_method.as_deref())
         .map_err(|e| match e {
@@ -147,22 +181,22 @@ impl DcrAuthMethod {
 }
 
 fn resolve_dcr_auth_method(
-    extras: &RegistrationExtras,
-    default: DcrAuthMethod,
+    metadata: &DynamicRegistration,
+    jwks: Option<&str>,
 ) -> Result<DcrAuthMethod, Response> {
-    if extras.jwks.is_some() && extras.jwks_uri.is_some() {
+    if jwks.is_some() && metadata.jwks_uri.is_some() {
         return Err(dcr_invalid_metadata(
             "jwks and jwks_uri must not both be present",
         ));
     }
-    if let Some(jwks) = extras.jwks.as_deref() {
+    if let Some(jwks) = jwks {
         if let Err(reason) = crate::identity::validate_client_jwks(jwks) {
             return Err(dcr_invalid_metadata(&format!("invalid jwks: {reason}")));
         }
     }
-    let method = match extras.token_endpoint_auth_method.as_deref() {
-        None if extras.jwks.is_some() => DcrAuthMethod::PrivateKeyJwt,
-        None => default,
+    let method = match metadata.token_endpoint_auth_method.as_deref() {
+        None if jwks.is_some() => DcrAuthMethod::PrivateKeyJwt,
+        None => DcrAuthMethod::SecretBasic,
         Some("client_secret_basic") => DcrAuthMethod::SecretBasic,
         Some("client_secret_post") => DcrAuthMethod::SecretPost,
         Some("private_key_jwt") => DcrAuthMethod::PrivateKeyJwt,
@@ -174,7 +208,7 @@ fn resolve_dcr_auth_method(
             ))
         }
     };
-    if method == DcrAuthMethod::PrivateKeyJwt && extras.jwks.is_none() {
+    if method == DcrAuthMethod::PrivateKeyJwt && jwks.is_none() {
         return Err(dcr_invalid_metadata(
             "private_key_jwt requires the client's public keys inline in jwks; \
              jwks_uri is not fetched",
@@ -207,6 +241,9 @@ pub(super) async fn register_client(
         Ok(r) => r,
         Err(resp) => return resp,
     };
+    if let Err(e) = super::require_app_admin(&auth, request.trust_level) {
+        return e.into_response();
+    }
 
     match state
         .identity
@@ -235,6 +272,83 @@ pub(super) async fn register_client(
         }
         Err(e) => admin_client_error(&e),
     }
+}
+
+#[derive(Deserialize)]
+struct DynamicRegistration {
+    client_name: Option<String>,
+    #[serde(default)]
+    redirect_uris: Vec<String>,
+    grant_types: Option<Vec<String>>,
+    response_types: Option<Vec<String>>,
+    token_endpoint_auth_method: Option<String>,
+    id_token_signed_response_alg: Option<String>,
+    jwks: Option<serde_json::Value>,
+    jwks_uri: Option<String>,
+    dpop_bound_access_tokens: Option<bool>,
+}
+
+fn dcr_jwks(jwks: Option<serde_json::Value>) -> Result<Option<String>, Response> {
+    match jwks {
+        None => Ok(None),
+        Some(serde_json::Value::String(s)) => Ok(Some(s)),
+        Some(object @ serde_json::Value::Object(_)) => Ok(Some(object.to_string())),
+        Some(_) => Err(dcr_invalid_metadata(
+            "jwks must be a JSON Web Key Set object",
+        )),
+    }
+}
+
+const ADMIN_REGISTERED_GRANTS: [&str; 3] = [
+    "client_credentials",
+    "urn:ietf:params:oauth:grant-type:jwt-bearer",
+    "urn:ietf:params:oauth:grant-type:token-exchange",
+];
+
+const ADMIN_ONLY_METADATA: [&str; 8] = [
+    "access_token_authorization",
+    "consent_spans_orgs",
+    "cors_origins",
+    "declared_scopes",
+    "mfa_required",
+    "require_consent",
+    "require_pkce",
+    "trust_level",
+];
+
+async fn dcr_grant_types(
+    state: &AppState,
+    requested: Option<Vec<String>>,
+) -> Result<Vec<String>, Response> {
+    let Some(requested) = requested else {
+        return Ok(vec![
+            crate::identity::oidc::GRANT_AUTHORIZATION_CODE.to_string()
+        ]);
+    };
+    if requested.is_empty() {
+        return Err(dcr_invalid_metadata("grant_types must not be empty"));
+    }
+    let supported = match state.identity.oidc_discovery().await {
+        Ok(discovery) => discovery.grant_types_supported,
+        Err(e) => return Err(identity_error_to_response(&e).into_response()),
+    };
+    let mut grant_types = Vec::with_capacity(requested.len());
+    for name in requested {
+        if !supported.contains(&name) {
+            return Err(dcr_invalid_metadata(&format!(
+                "grant_type '{name}' is not supported by this authorization server"
+            )));
+        }
+        if ADMIN_REGISTERED_GRANTS.contains(&name.as_str()) {
+            return Err(dcr_invalid_metadata(&format!(
+                "grant_type '{name}' needs a client that an administrator registers"
+            )));
+        }
+        if !grant_types.contains(&name) {
+            grant_types.push(name);
+        }
+    }
+    Ok(grant_types)
 }
 
 #[derive(Debug, Serialize)]
@@ -274,8 +388,10 @@ async fn require_dcr_initial_access(
     realm_id: &RealmId,
     claims: &crate::identity::TokenClaims,
 ) -> Result<(), Response> {
-    if claims
-        .permissions
+    let permissions =
+        crate::protocol::admin_auth::realm_wide_permissions(state.rbac.as_ref(), realm_id, claims)
+            .map_err(|e| super::auth::rbac_error_to_response(&e).into_response())?;
+    if permissions
         .iter()
         .any(|p| p == "hearth.admin" || p == DCR_INITIAL_ACCESS_PERMISSION)
         && crate::protocol::admin_auth::token_client_may_administer(
@@ -377,7 +493,7 @@ async fn authorize_dynamic_registration(
 pub(super) async fn register_client_dynamic(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
-    uri: axum::http::Uri,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
@@ -392,46 +508,24 @@ pub(super) async fn register_client_dynamic(
         return resp;
     }
 
-    let (body, extras) = match split_registration_body(body) {
-        Ok(split) => split,
-        Err(description) => return dcr_invalid_metadata(&description),
+    if let Some(field) = ADMIN_ONLY_METADATA
+        .iter()
+        .find(|field| body.get(field).is_some())
+    {
+        return dcr_invalid_metadata(&format!("{field} is set by an administrator"));
+    }
+    let metadata: DynamicRegistration = match serde_json::from_value(body) {
+        Ok(metadata) => metadata,
+        Err(e) => return dcr_invalid_metadata(&format!("invalid registration metadata: {e}")),
     };
-    let auth_method = match resolve_dcr_auth_method(&extras, DcrAuthMethod::SecretBasic) {
-        Ok(m) => m,
+    let (auth_method, request) = match dcr_client_request(&state, &realm_id, metadata).await {
+        Ok(request) => request,
         Err(resp) => return resp,
     };
-
-    let grant_types_omitted = body.grant_types.is_empty();
-    let mut request = crate::identity::RegisterClientRequest::from(body);
-    if grant_types_omitted {
-        request.grant_types = vec![crate::identity::oidc::GRANT_AUTHORIZATION_CODE.to_string()];
-    }
-    request.client_secret = None;
-    request.trust_level = crate::identity::ClientTrustLevel::ThirdParty;
-    request.jwks = extras.jwks.clone();
-    request.jwks_uri = extras.jwks_uri.clone();
-    request.dpop_bound_access_tokens = extras.dpop_bound_access_tokens;
-
-    match resolve_dcr_id_token_alg(request.id_token_signed_response_alg.as_deref()) {
-        Ok(alg) => request.id_token_signed_response_alg = Some(alg),
-        Err(description) => return dcr_invalid_metadata(description),
-    }
-
-    let generated_secret = if auth_method.mints_secret() {
-        let generated = crate::identity::GeneratedClientSecret::generate();
-        let exposed = generated.expose().to_string();
-        request.generated_client_secret = Some(generated);
-        Some(exposed)
-    } else {
-        None
-    };
-
-    request.trust_level = crate::identity::ClientTrustLevel::ThirdParty;
-    request.require_consent = true;
-
-    let base_slug = request.client_name.to_lowercase().replace(' ', "-");
-    let slug = generate_unique_slug(state.clone(), &realm_id, &base_slug).await;
-    request.slug = Some(slug);
+    let generated_secret = request
+        .generated_client_secret
+        .as_ref()
+        .map(|generated| generated.expose().to_string());
 
     match state.identity.register_client(&realm_id, &request).await {
         Ok(client) => {
@@ -476,6 +570,53 @@ pub(super) async fn register_client_dynamic(
     }
 }
 
+async fn dcr_client_request(
+    state: &Arc<AppState>,
+    realm_id: &RealmId,
+    mut metadata: DynamicRegistration,
+) -> Result<(DcrAuthMethod, crate::identity::RegisterClientRequest), Response> {
+    let only_code = metadata
+        .response_types
+        .iter()
+        .flatten()
+        .all(|response_type| response_type == "code");
+    if !only_code {
+        return Err(dcr_invalid_metadata("response_types must be [\"code\"]"));
+    }
+    let jwks = dcr_jwks(metadata.jwks.take())?;
+    let auth_method = resolve_dcr_auth_method(&metadata, jwks.as_deref())?;
+    let id_token_signed_response_alg =
+        resolve_dcr_id_token_alg(metadata.id_token_signed_response_alg.as_deref())
+            .map_err(dcr_invalid_metadata)?;
+    let grant_types = dcr_grant_types(state, metadata.grant_types).await?;
+    let client_name = metadata
+        .client_name
+        .unwrap_or_else(|| "Dynamic Client".to_string());
+    let base_slug = client_name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect::<String>();
+    let slug = generate_unique_slug(Arc::clone(state), realm_id, &base_slug).await;
+    let request = crate::identity::RegisterClientRequest {
+        client_name,
+        redirect_uris: metadata.redirect_uris,
+        generated_client_secret: auth_method
+            .mints_secret()
+            .then(crate::identity::GeneratedClientSecret::generate),
+        grant_types,
+        require_consent: true,
+        slug: Some(slug),
+        trust_level: crate::identity::ClientTrustLevel::ThirdParty,
+        jwks,
+        jwks_uri: metadata.jwks_uri,
+        id_token_signed_response_alg: Some(id_token_signed_response_alg),
+        dpop_bound_access_tokens: metadata.dpop_bound_access_tokens.unwrap_or_default(),
+        ..crate::identity::RegisterClientRequest::default()
+    };
+    Ok((auth_method, request))
+}
+
 async fn generate_unique_slug(state: Arc<AppState>, realm_id: &RealmId, base: &str) -> String {
     for _ in 0..5 {
         let suffix = uuid::Uuid::new_v4().to_string();
@@ -514,183 +655,4 @@ fn dcr_invalid_metadata(description: &str) -> Response {
         })),
     )
         .into_response()
-}
-
-pub(super) async fn realm_register_client_dynamic(
-    State(state): State<Arc<AppState>>,
-    Path(realm_name): Path<String>,
-    method: axum::http::Method,
-    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
-    headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
-) -> impl IntoResponse {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
-        Ok(id) => id,
-        Err(e) => return e,
-    };
-    if let Err(resp) =
-        authorize_dynamic_registration(&state, &realm_id, &method, &uri, &headers).await
-    {
-        return resp;
-    }
-    let mut body = body;
-    let extras = match realm_dcr_extras(&mut body) {
-        Ok(extras) => extras,
-        Err(resp) => return resp,
-    };
-    let auth_method = match resolve_dcr_auth_method(&extras, DcrAuthMethod::None) {
-        Ok(m) => m,
-        Err(resp) => return resp,
-    };
-    let generated = auth_method
-        .mints_secret()
-        .then(crate::identity::GeneratedClientSecret::generate);
-    let generated_secret = generated.as_ref().map(|g| g.expose().to_string());
-    let client_name = body
-        .get("client_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("Dynamic Client")
-        .to_string();
-    let redirect_uris: Vec<String> = body
-        .get("redirect_uris")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let grant_types = match requested_dcr_grant_types(&state, &body).await {
-        Ok(grant_types) => grant_types,
-        Err(resp) => return resp,
-    };
-    let requested_id_token_alg = match body.get("id_token_signed_response_alg") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(alg)) => Some(alg.as_str()),
-        Some(_) => return dcr_invalid_metadata(DCR_UNSUPPORTED_ID_TOKEN_ALG),
-    };
-    let id_token_signed_response_alg = match resolve_dcr_id_token_alg(requested_id_token_alg) {
-        Ok(alg) => alg,
-        Err(description) => return dcr_invalid_metadata(description),
-    };
-    let base_slug = client_name
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '-' })
-        .collect::<String>();
-    let slug = generate_unique_slug(state.clone(), &realm_id, &base_slug).await;
-    let request = crate::identity::RegisterClientRequest {
-        client_name,
-        redirect_uris,
-        cors_origins: Vec::new(),
-        client_secret: None,
-        generated_client_secret: generated,
-        grant_types,
-        require_consent: true,
-        client_logo_url: None,
-        slug: Some(slug),
-        trust_level: crate::identity::ClientTrustLevel::ThirdParty,
-        declared_scopes: vec![
-            "openid".to_string(),
-            "profile".to_string(),
-            "email".to_string(),
-        ],
-        consent_spans_orgs: false,
-        access_token_authorization: crate::identity::AccessTokenAuthorization::Embedded,
-        jwks: extras.jwks.clone(),
-        jwks_uri: extras.jwks_uri.clone(),
-        id_token_signed_response_alg: Some(id_token_signed_response_alg),
-        dpop_bound_access_tokens: extras.dpop_bound_access_tokens,
-        mfa_required: None,
-        require_pkce: true,
-    };
-    match state.identity.register_client(&realm_id, &request).await {
-        Ok(client) => realm_dcr_response(&client, auth_method, generated_secret),
-        Err(e) => dcr_engine_refusal(&e),
-    }
-}
-
-fn realm_dcr_extras(body: &mut serde_json::Value) -> Result<RegistrationExtras, Response> {
-    let mut keys_only = serde_json::Map::new();
-    if let serde_json::Value::Object(map) = body {
-        for field in [
-            "jwks",
-            "jwks_uri",
-            "token_endpoint_auth_method",
-            "dpop_bound_access_tokens",
-        ] {
-            if let Some(v) = map.remove(field) {
-                keys_only.insert(field.to_string(), v);
-            }
-        }
-    }
-    match split_registration_body(serde_json::Value::Object(keys_only)) {
-        Ok((_, extras)) => Ok(extras),
-        Err(description) => Err(dcr_invalid_metadata(&description)),
-    }
-}
-
-async fn requested_dcr_grant_types(
-    state: &AppState,
-    body: &serde_json::Value,
-) -> Result<Vec<String>, Response> {
-    match body.get("grant_types") {
-        None | Some(serde_json::Value::Null) => Ok(vec!["authorization_code".to_string()]),
-        Some(serde_json::Value::Array(items)) => {
-            let supported = match state.identity.oidc_discovery().await {
-                Ok(discovery) => discovery.grant_types_supported,
-                Err(e) => return Err(identity_error_to_response(&e).into_response()),
-            };
-            let mut requested = Vec::with_capacity(items.len());
-            for item in items {
-                let Some(name) = item.as_str() else {
-                    return Err(dcr_invalid_metadata("grant_types entries must be strings"));
-                };
-                if !supported.iter().any(|s| s == name) {
-                    return Err(dcr_invalid_metadata(&format!(
-                        "grant_type '{name}' is not supported by this authorization server"
-                    )));
-                }
-                if !requested.iter().any(|g: &String| g == name) {
-                    requested.push(name.to_string());
-                }
-            }
-            if requested.is_empty() {
-                return Err(dcr_invalid_metadata("grant_types must not be empty"));
-            }
-            Ok(requested)
-        }
-        Some(_) => Err(dcr_invalid_metadata(
-            "grant_types must be an array of strings",
-        )),
-    }
-}
-
-fn realm_dcr_response(
-    client: &crate::identity::OAuthClient,
-    auth_method: DcrAuthMethod,
-    generated_secret: Option<String>,
-) -> Response {
-    let mut resp = serde_json::json!({
-        "client_id": client.client_id().as_uuid().to_string(),
-        "client_name": client.client_name(),
-        "redirect_uris": client.redirect_uris(),
-        "grant_types": client.grant_types(),
-        "id_token_signed_response_alg": client.id_token_signed_response_alg().as_str(),
-        "token_endpoint_auth_method": auth_method.as_str(),
-    });
-    if let Some(secret) = generated_secret {
-        resp["client_secret"] = serde_json::json!(secret);
-        resp["client_secret_expires_at"] = serde_json::json!(0);
-    }
-    if client.dpop_bound_access_tokens() {
-        resp["dpop_bound_access_tokens"] = serde_json::json!(true);
-    }
-    if let Some(jwks) = client
-        .jwks()
-        .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
-    {
-        resp["jwks"] = jwks;
-    }
-    (StatusCode::CREATED, Json(resp)).into_response()
 }

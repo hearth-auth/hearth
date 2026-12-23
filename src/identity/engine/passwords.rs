@@ -7,6 +7,7 @@ use crate::identity::error::IdentityError;
 use crate::identity::prelude::*;
 use crate::identity::{keys, validation};
 
+use super::failed_sign_ins::{Account, Step};
 use super::{remaining_lockout, AuditGap, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
@@ -424,10 +425,6 @@ impl CredentialEngine for EmbeddedIdentityEngine {
             &user_id.as_uuid().to_string(),
         )?;
         self.set_password(realm_id, user_id, new_password)?;
-        let retention = self.sv_retention_secs(realm_id);
-        if let Err(e) = self.bump_user_sv_inner(realm_id, user_id, retention) {
-            tracing::warn!(realm=%realm_id, user=%user_id.as_uuid(), error=%e, "sv bump on password change failed");
-        }
         Ok(())
     }
 
@@ -482,6 +479,16 @@ impl CredentialEngine for EmbeddedIdentityEngine {
 
     fn check_ip_login_rate_limit(&self, realm_id: &RealmId, ip: &str) -> Result<(), IdentityError> {
         self.enforce_ip_login_limit(realm_id, ip)
+    }
+
+    fn record_failed_sign_in(&self, realm_id: &RealmId, method: &str, reason: &str) {
+        self.audit_failed_sign_in(
+            realm_id,
+            Account::Unknown,
+            Step::First(method),
+            reason,
+            None,
+        );
     }
 
     fn record_ip_login_attempt(&self, realm_id: &RealmId, ip: &str) {

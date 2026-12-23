@@ -134,10 +134,10 @@ pub async fn verify_step_up(
             };
             match identity
                 .engine
-                .complete_webauthn_authentication(realm_id, params)
+                .complete_webauthn_second_factor(realm_id, user_id, params)
             {
-                Ok(result) if result.user_id() == user_id => Ok(()),
-                _ => Err(StepUpError::Required),
+                Ok(_) => Ok(()),
+                Err(_) => Err(StepUpError::Required),
             }
         }
         StepUpProof::None => {
@@ -206,9 +206,9 @@ pub async fn verify_operator_step_up(
             };
             match identity
                 .engine
-                .complete_webauthn_authentication(realm_id, params)
+                .complete_webauthn_second_factor(realm_id, user_id, params)
             {
-                Ok(result) if result.user_id() == user_id && result.user_verified() => Ok(()),
+                Ok(result) if result.user_verified() => Ok(()),
                 _ => Err(StepUpError::Required),
             }
         }

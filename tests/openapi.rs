@@ -221,3 +221,17 @@ fn client_create_routes_document_201_and_regeneration_200() {
         "{regen}"
     );
 }
+
+#[test]
+fn passkey_completion_names_the_user_and_promises_no_token() {
+    let v = merged();
+    let ok = &v["paths"]["/webauthn/auth/complete"]["post"]["responses"]["200"];
+    let mut fields: Vec<&str> = ok["content"]["application/json"]["schema"]["properties"]
+        .as_object()
+        .expect("the 200 answer has a schema")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["credential_id", "sign_count", "user_id"]);
+}

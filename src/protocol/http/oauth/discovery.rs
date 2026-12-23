@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 
 use crate::protocol::client_info::{extract_client_ip, PeerAddr};
@@ -72,10 +72,13 @@ pub(super) async fn jwks(
         )
             .into_response();
     }
-    let doc = match state.identity.jwks().await {
-        Ok(doc) => doc,
-        Err(e) => return identity_error_to_response(&e).into_response(),
-    };
+    match state.identity.jwks().await {
+        Ok(doc) => cacheable_jwks(doc),
+        Err(e) => identity_error_to_response(&e).into_response(),
+    }
+}
+
+fn cacheable_jwks<T: serde::Serialize>(doc: T) -> Response {
     (
         StatusCode::OK,
         [(
@@ -134,7 +137,7 @@ pub(super) async fn realm_jwks(
         Err(e) => return e,
     };
     match state.identity.realm_jwks(&realm_id).await {
-        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Ok(doc) => cacheable_jwks(doc),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }

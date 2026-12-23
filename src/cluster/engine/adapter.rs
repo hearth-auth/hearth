@@ -345,6 +345,23 @@ impl StorageEngine for ClusterStorageAdapter {
         ))
     }
 
+    fn enqueue_write_batch(
+        &self,
+        realm_id: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<crate::storage::StorageDurabilityHandle, crate::storage::StorageError> {
+        if let Some(done) =
+            self.single_node_write(|inner| inner.enqueue_write_batch(realm_id, puts, deletes))
+        {
+            return done;
+        }
+        self.write_batch(realm_id, puts, deletes)?;
+        Ok(crate::storage::StorageDurabilityHandle(
+            crate::storage::StorageDurabilityHandleKind::Immediate,
+        ))
+    }
+
     fn enqueue_audit_batch(
         &self,
         realm_id: &RealmId,

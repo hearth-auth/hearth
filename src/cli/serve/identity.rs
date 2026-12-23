@@ -7,8 +7,10 @@ use hearth::config::{Config, GlobalRateLimitYaml};
 use hearth::identity::{
     EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RateLimitConfig, StartUpWindow,
 };
-use hearth::rbac::{EmbeddedRbacEngine, RbacEngine, SvBumper};
+use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::StorageEngine;
+use hearth::webhook::dispatcher::AuditEventReceiver;
+use hearth::webhook::NotifyingAuditEngine;
 
 use super::storage::NodeStorage;
 use crate::cli::config_cmd::build_permission_registry;
@@ -22,7 +24,6 @@ pub(super) struct Engines<'a> {
     pub(super) identity: Arc<dyn IdentityEngine>,
     pub(super) rbac: Arc<dyn RbacEngine>,
     pub(super) audit: Arc<dyn AuditEngine>,
-    pub(super) audit_kek: Option<[u8; 32]>,
     pub(super) cleanup_enabled: bool,
     pub(super) cleanup_interval_secs: u64,
     pub(super) window: StartUpWindow<'a>,
@@ -34,7 +35,7 @@ pub(super) async fn load_identity<'a>(
     node: &NodeStorage,
     joined: &'a dyn Fn() -> bool,
     add_command: Option<&'a str>,
-) -> Result<Engines<'a>, Box<dyn std::error::Error>> {
+) -> Result<(Engines<'a>, AuditEventReceiver), Box<dyn std::error::Error>> {
     let identity_config = identity_config(config, node)?;
 
     let cleanup_enabled = identity_config.cleanup.enabled;
@@ -50,14 +51,18 @@ pub(super) async fn load_identity<'a>(
     ));
     let rbac_engine: Arc<dyn RbacEngine> = Arc::clone(&raw_rbac_engine) as Arc<dyn RbacEngine>;
 
-    let audit_engine: Arc<dyn AuditEngine> = Arc::new(
-        EmbeddedAuditEngine::new(
-            Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
-            Arc::clone(&node.clock),
-        )
-        .with_kek(audit_kek)
-        .with_known_realms_only(),
-    );
+    let (webhook_tx, webhook_rx) = hearth::webhook::dispatcher::audit_event_channel();
+    let audit_engine: Arc<dyn AuditEngine> = Arc::new(NotifyingAuditEngine::new(
+        Arc::new(
+            EmbeddedAuditEngine::new(
+                Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
+                Arc::clone(&node.clock),
+            )
+            .with_kek(audit_kek)
+            .with_known_realms_only(),
+        ),
+        webhook_tx,
+    ));
 
     let mut window = match (config.cluster.as_ref(), add_command) {
         (Some(_), Some(add_command)) => StartUpWindow::join(add_command, joined),
@@ -85,7 +90,6 @@ pub(super) async fn load_identity<'a>(
         elapsed_ms = identity_started.elapsed().as_millis(),
         "identity engine loaded"
     );
-    raw_rbac_engine.init_sv_bumper(&(Arc::clone(&raw_identity_engine) as Arc<dyn SvBumper>));
     node.cluster.set_replicated_write_observer(
         &(Arc::clone(&raw_identity_engine) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>),
     );
@@ -94,16 +98,16 @@ pub(super) async fn load_identity<'a>(
         build_permission_registry(config),
     ));
 
-    Ok(Engines {
+    let engines = Engines {
         identity: raw_identity_engine,
         rbac: rbac_engine,
         audit: audit_engine,
-        audit_kek,
         cleanup_enabled,
         cleanup_interval_secs,
         window,
         permission_registry,
-    })
+    };
+    Ok((engines, webhook_rx))
 }
 
 fn identity_config(

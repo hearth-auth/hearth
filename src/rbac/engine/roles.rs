@@ -14,6 +14,7 @@ impl RoleEngine for EmbeddedRbacEngine {
         Self::validate_role_name(&req.name)?;
         Self::validate_permissions_for_operator(&req.permissions)?;
 
+        let _guard = self.lock_writes();
         if self.load_role_id_by_name(realm_id, &req.name)?.is_some() {
             return Err(RbacError::DuplicateRoleName);
         }
@@ -41,15 +42,7 @@ impl RoleEngine for EmbeddedRbacEngine {
 
         self.check_role_parents_no_cycle(realm_id, &role.id, &role.parent_roles)?;
 
-        let role_key = keys::encode_role(&role.id);
-        let name_key = keys::encode_role_name(realm_id, &role.name);
-        self.store.put_batch(
-            realm_id,
-            &[
-                (role_key, Self::ser(&role)?),
-                (name_key, Self::ser(&role.id)?),
-            ],
-        )?;
+        self.store_named_role(realm_id, &role)?;
 
         Ok(role)
     }
@@ -71,23 +64,21 @@ impl RoleEngine for EmbeddedRbacEngine {
         role_id: &RoleId,
         req: &UpdateRoleRequest,
     ) -> Result<Role, RbacError> {
+        let _guard = self.lock_writes();
         let Some(mut role) = self.load_role(realm_id, role_id)? else {
             return Err(RbacError::RoleNotFound);
         };
         Self::refuse_yaml_managed_role(&role)?;
 
-        let mut rename: Option<(Vec<u8>, Vec<u8>)> = None;
+        let mut renamed = false;
         if let Some(new_name) = &req.name {
             Self::validate_role_name(new_name)?;
             if new_name != &role.name {
                 if self.load_role_id_by_name(realm_id, new_name)?.is_some() {
                     return Err(RbacError::DuplicateRoleName);
                 }
-                rename = Some((
-                    keys::encode_role_name(realm_id, &role.name),
-                    keys::encode_role_name(realm_id, new_name),
-                ));
                 role.name.clone_from(new_name);
+                renamed = true;
             }
         }
 
@@ -120,15 +111,11 @@ impl RoleEngine for EmbeddedRbacEngine {
 
         role.updated_at = self.clock.now();
 
-        let role_key = keys::encode_role(&role.id);
-        let mut writes: Vec<(Vec<u8>, Vec<u8>)> = vec![(role_key, Self::ser(&role)?)];
-        if let Some((_old, new)) = &rename {
-            writes.push((new.clone(), Self::ser(&role.id)?));
-        }
-        self.store.put_batch(realm_id, &writes)?;
-
-        if let Some((old, _)) = rename {
-            self.store.delete(realm_id, &old)?;
+        if renamed {
+            self.store_named_role(realm_id, &role)?;
+        } else {
+            self.store
+                .put(realm_id, &keys::encode_role(&role.id), &Self::ser(&role)?)?;
         }
 
         Ok(role)
@@ -140,6 +127,7 @@ impl RoleEngine for EmbeddedRbacEngine {
         role_id: &RoleId,
         cascade: bool,
     ) -> Result<(), RbacError> {
+        let guard = self.lock_writes();
         let Some(role) = self.load_role(realm_id, role_id)? else {
             return Err(RbacError::RoleNotFound);
         };
@@ -166,7 +154,6 @@ impl RoleEngine for EmbeddedRbacEngine {
             puts.push((keys::encode_role(&child.id), Self::ser(&child)?));
         }
         let mut deletes = org_rows;
-        let mut subjects = Vec::new();
         for (role_idx, assignment, aid) in assignments {
             deletes.push(role_idx);
             deletes.push(keys::encode_assignment(&aid));
@@ -175,19 +162,13 @@ impl RoleEngine for EmbeddedRbacEngine {
                     Subject::User(u) => keys::encode_assign_user(u, &aid),
                     Subject::Group(g) => keys::encode_assign_group(g, &aid),
                 });
-                subjects.push(a.subject);
             }
         }
         deletes.push(keys::encode_role(role_id));
         deletes.push(keys::encode_role_name(realm_id, &role.name));
         self.store.write_batch(realm_id, &puts, &deletes)?;
+        drop(guard);
 
-        for subject in &subjects {
-            match subject {
-                Subject::User(uid) => self.bump_sv_for_user(realm_id, uid),
-                Subject::Group(gid) => self.bump_sv_for_group_members(realm_id, gid),
-            }
-        }
         Ok(())
     }
 

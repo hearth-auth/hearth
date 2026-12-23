@@ -202,7 +202,7 @@ value your applications have hard-coded or discovered previously.
 
 Keycloak's client admin URL is no longer relevant. For each OAuth application, confirm that the redirect URIs configured on the application in Hearth match what your app sends. Edit via:
 - Admin UI: `/ui/admin/applications/<client-id>/edit`
-- Or update `hearth.yaml` under `realms.<name>.clients` and run `hearth config reload`
+- Or update `hearth.yaml` under `realms.<name>.applications` and run `hearth config reload`
 
 ### Rotate signing keys (recommended)
 
@@ -242,7 +242,7 @@ If your Keycloak deployment uses SAML — either as a Service Provider consuming
 | **Assertion expiry required** | Configurable; assertions without `NotOnOrAfter` are accepted by default | Enforced: assertions without `NotOnOrAfter` are rejected unconditionally. |
 | **Audience/destination validation** | Validated against the `Host` request header (attacker-controllable) | Validated against `onboarding.base_url`. **Operators must set this in production** (see below). |
 | **`want_assertions_signed`** | Configurable per IdP; enforcement is optional | Configurable per IdP connector (`want_assertions_signed: true`). When set to `true`, assertion-level signatures are required and the connector rejects unsigned assertions even if the outer `<Response>` is signed. |
-| **SAML SSO session gate** | N/A — Hearth is acting as SP here | SAML SSO endpoints (`/federation/saml/begin`) require an authenticated Hearth session; unauthenticated requests are redirected to the Hearth login page rather than forwarded to the upstream IdP. |
+| **Sign-in from the IdP's portal** | An unsolicited response is accepted | Off unless the connector sets `portal_sign_in: true`. Hearth then starts a sign-in of its own and never accepts the portal's message. |
 
 ### Operator action required: set `onboarding.base_url`
 

@@ -3,11 +3,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use super::{etag_for, etag_for_bytes, secret_reveal, CookieSecret, APP_CSS_FALLBACK};
-use crate::audit::AuditEngine;
+use crate::audit::{Actor, AuditEngine};
 use crate::config::{Config, EnvVarWarning};
 use crate::core::RealmId;
 use crate::identity::onboarding::OnboardingService;
-use crate::identity::{EmailService, IdentityFacade};
+use crate::identity::{EmailService, IdentityFacade, SessionContext};
+use crate::protocol::audit_log::signing_in;
 use crate::rbac::RbacEngine;
 
 pub const DEFAULT_LOGO_URL: &str = "/ui/static/img/hearth-wide-web.svg";
@@ -33,6 +34,7 @@ pub struct WebState {
     pub theme_css: String,
     pub realm_themes: HashMap<String, String>,
     pub realm_product_names: HashMap<String, String>,
+    pub realm_logos: HashMap<String, CustomLogo>,
     pub theme_css_etag: String,
     pub realm_theme_etags: HashMap<String, String>,
     pub trusted_proxies: crate::core::TrustedProxies,
@@ -73,6 +75,12 @@ pub(super) fn resolve_public_origin(issuer: Option<&str>, is_secure: bool, host:
 
 impl WebState {
     #[must_use]
+    pub(crate) fn identity_for(&self, client: &SessionContext) -> IdentityFacade {
+        self.identity
+            .acting_as(signing_in(Actor::Anonymous, client.ip_address.as_deref()))
+    }
+
+    #[must_use]
     pub fn allowed_return_to_origins(&self) -> &[String] {
         self.config
             .as_ref()
@@ -109,6 +117,7 @@ impl WebState {
             theme_css: String::new(),
             realm_themes: HashMap::new(),
             realm_product_names: HashMap::new(),
+            realm_logos: HashMap::new(),
             theme_css_etag: etag_for(""),
             realm_theme_etags: HashMap::new(),
             trusted_proxies: crate::core::TrustedProxies::default(),
@@ -244,6 +253,12 @@ impl WebState {
     }
 
     #[must_use]
+    pub fn with_realm_logos(mut self, map: HashMap<String, CustomLogo>) -> Self {
+        self.realm_logos = map;
+        self
+    }
+
+    #[must_use]
     pub fn with_reload_notify(mut self, notify: Arc<tokio::sync::Notify>) -> Self {
         self.reload_notify = Some(notify);
         self
@@ -328,7 +343,9 @@ impl WebState {
     #[must_use]
     pub fn realm_theme_url_for(&self, realm_id: &RealmId) -> Option<String> {
         let id = realm_id.as_uuid().to_string();
-        self.realm_themes.get(&id).cloned()
+        self.realm_themes
+            .contains_key(&id)
+            .then(|| format!("/ui/static/realm-theme/{id}"))
     }
 
     #[must_use]
@@ -385,12 +402,6 @@ impl WebState {
 
     #[must_use]
     pub fn realm_theme_url(&self) -> Option<String> {
-        let realm_id = self.current_realm()?;
-        let id = realm_id.as_uuid().to_string();
-        if self.realm_themes.contains_key(&id) {
-            Some(format!("/ui/static/realm-theme/{id}"))
-        } else {
-            None
-        }
+        self.realm_theme_url_for(&self.current_realm()?)
     }
 }

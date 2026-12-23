@@ -1,10 +1,11 @@
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use super::RealmWebYaml;
-use crate::identity::claims_config::ClaimMapping;
-use crate::identity::email::EmailBranding;
+use crate::core::ClaimValue;
+use crate::identity::claims_config::{CanonicalUserField, ClaimMapping, ClaimSource};
+use crate::identity::email::{branding_from_yaml, EmailBranding, EmailTemplateBody};
 use crate::identity::migration::MigrateConflictPolicy;
-use crate::identity::{AccessTokenAuthorization, ClientTrustLevel};
+use crate::identity::{AccessTokenAuthorization, ClientTrustLevel, RequiredAction};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +69,21 @@ pub struct RealmAuthYaml {
     pub webauthn_resident_key: Option<String>,
     #[serde(default)]
     pub webauthn_user_verification: Option<String>,
+    #[serde(default)]
+    pub mfa_required_roles: Option<Vec<String>>,
+    #[serde(default)]
+    pub default_required_actions: Vec<RequiredAction>,
+    #[serde(default)]
+    pub email_code: Option<EmailCodeYaml>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmailCodeYaml {
+    #[serde(default)]
+    pub ttl: Option<String>,
+    #[serde(default)]
+    pub max_attempts: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -177,6 +193,8 @@ pub struct PasswordPolicyYaml {
     pub history_depth: Option<usize>,
     #[serde(default)]
     pub max_age_days: Option<u32>,
+    #[serde(default)]
+    pub breach_check: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -240,25 +258,6 @@ pub struct AttributeDefinitionsYaml {
     pub users: Vec<AttributeDefinitionYaml>,
     #[serde(default)]
     pub organizations: Vec<AttributeDefinitionYaml>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OrganizationYamlConfig {
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub config: Option<OrgConfigYaml>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OrgConfigYaml {
-    #[serde(default)]
-    pub max_members: Option<u32>,
-    #[serde(default)]
-    pub mfa_required: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -360,7 +359,8 @@ pub struct ProtectedResourceYamlConfig {
 #[serde(deny_unknown_fields)]
 pub struct ClaimMappingYaml {
     pub claim: String,
-    pub source: crate::identity::claims_config::ClaimSource,
+    #[serde(deserialize_with = "claim_source")]
+    pub source: ClaimSource,
     #[serde(default)]
     pub include_in_access_token: Option<bool>,
     #[serde(default)]
@@ -373,6 +373,34 @@ pub struct ClaimMappingYaml {
     pub required_scopes: Option<Vec<String>>,
     #[serde(default)]
     pub allowed_clients: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+enum ClaimSourceYaml {
+    RolesFromAssignments {},
+    GroupsFromMemberships {},
+    EffectivePermissions {},
+    OrgContext {},
+    CanonicalUserField { field: CanonicalUserField },
+    UserAttribute { attribute: String },
+    RoleSubset { prefix: String },
+    Constant { value: ClaimValue },
+    Omit {},
+}
+
+fn claim_source<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ClaimSource, D::Error> {
+    Ok(match ClaimSourceYaml::deserialize(deserializer)? {
+        ClaimSourceYaml::RolesFromAssignments {} => ClaimSource::RolesFromAssignments,
+        ClaimSourceYaml::GroupsFromMemberships {} => ClaimSource::GroupsFromMemberships,
+        ClaimSourceYaml::EffectivePermissions {} => ClaimSource::EffectivePermissions,
+        ClaimSourceYaml::OrgContext {} => ClaimSource::OrgContext,
+        ClaimSourceYaml::CanonicalUserField { field } => ClaimSource::CanonicalUserField { field },
+        ClaimSourceYaml::UserAttribute { attribute } => ClaimSource::UserAttribute { attribute },
+        ClaimSourceYaml::RoleSubset { prefix } => ClaimSource::RoleSubset { prefix },
+        ClaimSourceYaml::Constant { value } => ClaimSource::Constant { value },
+        ClaimSourceYaml::Omit {} => ClaimSource::Omit,
+    })
 }
 
 impl ClaimMappingYaml {
@@ -419,8 +447,17 @@ pub struct ClaimsYamlConfig {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RealmEmailYaml {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "branding_from_yaml")]
     pub branding: Option<EmailBranding>,
+    #[serde(default)]
+    pub templates: std::collections::HashMap<String, EmailTemplateBody>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RealmAuditYaml {
+    #[serde(default)]
+    pub retention_days: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -570,13 +607,13 @@ pub struct RealmYamlConfig {
     #[serde(default)]
     pub web: Option<RealmWebYaml>,
     #[serde(default)]
+    pub audit: Option<RealmAuditYaml>,
+    #[serde(default)]
     pub auth: Option<RealmAuthYaml>,
     #[serde(default)]
     pub scim: Option<RealmScimYaml>,
     #[serde(default)]
     pub applications: Option<std::collections::HashMap<String, ApplicationYamlConfig>>,
-    #[serde(default)]
-    pub organizations: Option<std::collections::HashMap<String, OrganizationYamlConfig>>,
     #[serde(default)]
     pub federation: Option<FederationYamlConfig>,
     #[serde(default)]
@@ -698,6 +735,8 @@ pub struct FederationProviderYaml {
     #[serde(default)]
     pub idp_certificate_pem: Option<String>,
     #[serde(default)]
+    pub portal_sign_in: Option<bool>,
+    #[serde(default)]
     pub sign_authn_requests: Option<bool>,
     #[serde(default)]
     pub want_assertions_signed: Option<bool>,
@@ -729,6 +768,7 @@ impl FederationProviderYaml {
             sso_url: None,
             slo_url: None,
             idp_certificate_pem: None,
+            portal_sign_in: None,
             sign_authn_requests: None,
             want_assertions_signed: None,
             trust_asserted_email: None,

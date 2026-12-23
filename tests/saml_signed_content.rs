@@ -40,6 +40,10 @@ const FORMS: [Form; 2] = [
 ];
 
 fn complete_with(xml: &str, email_source: &str) -> SamlSpOutcome {
+    complete_for(xml, email_source, true)
+}
+
+fn complete_for(xml: &str, email_source: &str, want_assertions_signed: bool) -> SamlSpOutcome {
     let config = SamlIdpConfig {
         idp_id: IdpId::generate(),
         name: "idp".into(),
@@ -48,7 +52,7 @@ fn complete_with(xml: &str, email_source: &str) -> SamlSpOutcome {
         slo_url: None,
         idp_certificates_pem: vec![CERT.to_string()],
         sign_authn_requests: false,
-        want_assertions_signed: true,
+        want_assertions_signed,
         trust_asserted_email: false,
         attribute_map: BTreeMap::from([("email".to_string(), email_source.to_string())]),
     };
@@ -245,9 +249,35 @@ fn a_comment_does_not_shorten_the_subject() {
 
 #[test]
 fn an_instruction_in_signed_content_is_refused() {
-    let xml = KEYCLOAK.replace("mallory@corp.example", "mallory@<?x?>corp.example");
-    let error = refusal(&xml, "instruction in the subject");
-    assert!(matches!(error, SamlError::Parse { .. }), "{error:?}");
+    for instruction in ["<?x?>", "<?xml version=\"1.0\"?>"] {
+        let subject = format!("mallory@{instruction}corp.example");
+        let xml = KEYCLOAK.replace("mallory@corp.example", &subject);
+        let error = refusal(&xml, instruction);
+        assert!(
+            matches!(error, SamlError::Parse { .. }),
+            "{instruction}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn the_reason_of_a_refusal_does_not_depend_on_want_assertions_signed() {
+    let sha256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
+    let sha1 = "http://www.w3.org/2000/09/xmldsig#rsa-sha1";
+    let weak = replace_once(KEYCLOAK, sha256, sha1);
+    let method = "<dsig:SignatureMethod";
+    let commented = replace_once(KEYCLOAK, method, &format!("<!-- note -->{method}"));
+    for (xml, category) in [(weak, "algorithm"), (commented, "parse")] {
+        for want_assertions_signed in [true, false] {
+            match complete_for(&xml, "email", want_assertions_signed) {
+                SamlSpOutcome::Rejected {
+                    error: IdentityError::Saml(error),
+                } => assert_eq!(error.category(), category, "{want_assertions_signed}"),
+                SamlSpOutcome::Rejected { error } => panic!("not a SAML refusal: {error:?}"),
+                SamlSpOutcome::Accepted { .. } => panic!("{category}: accepted"),
+            }
+        }
+    }
 }
 
 #[test]

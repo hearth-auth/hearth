@@ -10,7 +10,7 @@ use hearth::storage::{
 
 const EVENTS: u64 = 25_000;
 
-const MAX_KEYS_PER_BATCH: usize = 3 * 10_000;
+const MAX_KEYS_PER_BATCH: usize = 3 * 500;
 
 struct PruneProbe {
     inner: Arc<EmbeddedStorageEngine>,
@@ -133,8 +133,8 @@ fn assert_batched_and_verified(audit: &EmbeddedAuditEngine, probe: &PruneProbe, 
         "one atomic write deleted {max} keys; a batch is at most {MAX_KEYS_PER_BATCH}"
     );
     assert!(
-        probe.batches.load(Ordering::SeqCst) >= 3,
-        "a prune of more than 20 000 events takes at least three batches"
+        probe.batches.load(Ordering::SeqCst) >= 46,
+        "a prune of 23 000 events takes at least 46 batches"
     );
     assert!(
         audit.verify_integrity(realm, None, None).expect("verify"),

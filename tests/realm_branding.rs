@@ -1,5 +1,4 @@
 use hearth_test_support::common;
-use std::collections::HashMap;
 
 use hearth::identity::email::{
     validate_email_template, EmailError, EmailTemplateBody, LocalizedEmailTemplate,
@@ -106,7 +105,6 @@ async fn email_template_upsert_and_retrieve() {
                 ),
                 text_body: Some("Verify at {{verification_url}}".to_string()),
             },
-            locales: HashMap::new(),
         },
     );
 
@@ -158,7 +156,6 @@ async fn email_template_delete_removes_entry() {
                 subject: Some("Reset your password".to_string()),
                 ..Default::default()
             },
-            ..Default::default()
         },
     );
 
@@ -197,38 +194,6 @@ async fn email_template_delete_removes_entry() {
         .config()
         .email_templates
         .contains_key("password_reset"));
-}
-
-#[tokio::test]
-async fn locale_fallback_exact_match() {
-    let mut tmpl = LocalizedEmailTemplate::default();
-    tmpl.default.subject = Some("Hello".to_string());
-    tmpl.locales.insert(
-        "fr".to_string(),
-        EmailTemplateBody {
-            subject: Some("Bonjour".to_string()),
-            ..Default::default()
-        },
-    );
-
-    assert_eq!(tmpl.resolve(Some("fr")).subject.as_deref(), Some("Bonjour"));
-    assert_eq!(tmpl.resolve(None).subject.as_deref(), Some("Hello"));
-}
-
-#[tokio::test]
-async fn locale_fallback_language_prefix() {
-    let mut tmpl = LocalizedEmailTemplate::default();
-    tmpl.default.subject = Some("Default".to_string());
-    tmpl.locales.insert(
-        "pt".to_string(),
-        EmailTemplateBody {
-            subject: Some("Olá".to_string()),
-            ..Default::default()
-        },
-    );
-
-    assert_eq!(tmpl.resolve(Some("pt-BR")).subject.as_deref(), Some("Olá"));
-    assert_eq!(tmpl.resolve(Some("de")).subject.as_deref(), Some("Default"));
 }
 
 #[test]

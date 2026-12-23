@@ -102,7 +102,6 @@ pub(crate) fn run_config_reconciliation(
                 apps_updated = app_updated,
                 apps_archived = app_archived,
                 apps_refused = app_refused,
-                orgs = report.organizations.len(),
                 "configuration reconciliation complete"
             );
         }
@@ -157,12 +156,18 @@ pub(crate) fn build_permission_registry(
 }
 
 pub(crate) fn run_config_reload(
+    file: &std::path::Path,
+    dev: bool,
     url: Option<&str>,
     pid_file: Option<&std::path::Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(server_url) = url {
         let endpoint = format!("{server_url}/admin/api/config/reload");
-        let mut resp = ureq::post(&endpoint).send_empty()?;
+        let mut resp = ureq::post(&endpoint)
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .send_empty()?;
         let status = resp.status();
         let body: String = resp.body_mut().read_to_string()?;
         if status == 200 {
@@ -171,6 +176,14 @@ pub(crate) fn run_config_reload(
             return Err(format!("reload failed (HTTP {status}): {body}").into());
         }
     } else {
+        if let Err(report) = config_validation_report(file, dev) {
+            let _ = write!(std::io::stderr(), "{report}");
+            return Err(format!(
+                "{} did not pass the check, so no signal was sent",
+                file.display()
+            )
+            .into());
+        }
         #[cfg(unix)]
         {
             let pid_path = pid_file.map_or_else(|| PathBuf::from("data/hearth.pid"), PathBuf::from);
@@ -225,21 +238,6 @@ pub(crate) fn config_validation_report(
     let mut issues = config.validate_all();
 
     config_validate_tls_files(&config, &mut issues);
-
-    if let Some(realms) = &config.realms {
-        for (realm_name, realm_yaml) in realms {
-            if let Err(errs) =
-                realm_yaml.to_realm_config(realm_name, &config.auth, config.email.branding.as_ref())
-            {
-                for e in errs {
-                    issues.push(ValidationIssue {
-                        field: format!("realms.{realm_name}"),
-                        reason: e.to_string(),
-                    });
-                }
-            }
-        }
-    }
 
     if issues.is_empty() {
         return Ok(config);
@@ -447,6 +445,25 @@ pub(crate) mod tests {
     use super::*;
 
     use hearth::config::Config;
+
+    #[test]
+    fn config_reload_checks_the_file_before_it_looks_for_the_server() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("hearth.yaml");
+        let no_pid = dir.path().join("hearth.pid");
+        for (yaml, dev, expected) in [
+            ("realms: { 'two words': {} }\n", true, "no signal was sent"),
+            ("server: { prot: 1 }\n", true, "no signal was sent"),
+            ("dev_mode: true\n", false, "no signal was sent"),
+            ("server: { port: 9000 }\n", true, "cannot read PID file"),
+        ] {
+            std::fs::write(&file, yaml).expect("write");
+            let error = run_config_reload(&file, dev, None, Some(&no_pid))
+                .expect_err("there is no server")
+                .to_string();
+            assert!(error.contains(expected), "{yaml}: {error}");
+        }
+    }
 
     #[test]
     fn config_validate_reports_a_missing_storage_host_key() {

@@ -46,7 +46,6 @@ const sidebars = {
         'client-scoped-roles',
         'organizations',
         'required-actions',
-        'session-version-revocation',
         'webhooks',
         'federation',
         'scim-provisioning',
