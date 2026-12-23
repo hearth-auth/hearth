@@ -7,11 +7,12 @@ use hearth::core::{Clock, FakeClock, RealmId, Timestamp};
 use hearth::identity::prelude::*;
 use hearth::identity::{
     CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityError, OrganizationStatus, RealmConfig,
-    RealmStatus, SessionContext, SessionLimitPolicy, UpdateOrganizationRequest, UpdateRealmRequest,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityError, OrganizationRole, OrganizationStatus,
+    RealmConfig, RealmStatus, SessionContext, SessionLimitPolicy, UpdateOrganizationRequest,
+    UpdateRealmRequest,
 };
 use hearth::rbac::prelude::*;
-use hearth::rbac::EmbeddedRbacEngine;
+use hearth::rbac::{CreateRoleRequest, EmbeddedRbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use hearth_test_support::hooked_storage::HookedStorage;
 
@@ -282,6 +283,56 @@ fn an_organization_change_keeps_a_change_made_at_the_same_moment() {
     let stored = nodes.here.get_organization(&realm, &org).unwrap().unwrap();
     assert_eq!(stored.status(), OrganizationStatus::Suspended);
     assert_eq!(stored.name(), "Renamed");
+}
+
+#[test]
+fn a_member_removed_during_a_role_grant_does_not_get_the_role() {
+    let nodes = TwoNodes::new();
+    let realm = nodes.realm("one");
+    let roles = rbac(&nodes.storage);
+    let editor = CreateRoleRequest {
+        name: "editor".to_string(),
+        ..CreateRoleRequest::default()
+    };
+    roles.create_role(&realm, &editor).unwrap();
+    let org = nodes
+        .here
+        .create_organization(&realm, &with_slug("team"))
+        .unwrap()
+        .id()
+        .clone();
+    let user = nodes
+        .here
+        .create_user(
+            &realm,
+            &CreateUserRequest {
+                email: "member@example.com".to_string(),
+                display_name: "Member".to_string(),
+                ..CreateUserRequest::default()
+            },
+        )
+        .unwrap()
+        .id()
+        .clone();
+    nodes
+        .here
+        .add_member(&realm, &org, &user, OrganizationRole::Member)
+        .unwrap();
+    let (realm_there, org_there, user_there) = (realm.clone(), org.clone(), user.clone());
+    nodes.there_before_writing("rba:org_role:", move |there| {
+        there
+            .remove_member(&realm_there, &org_there, &user_there)
+            .unwrap();
+    });
+
+    let granted = nodes
+        .here
+        .grant_organization_role(&realm, &org, &user, "editor");
+
+    nodes.storage.assert_hook_ran();
+    assert!(matches!(granted, Err(IdentityError::NotAMember)));
+    let held = roles.list_additional_roles(&realm, &org, &user).unwrap();
+    assert_eq!(held, [] as [&str; 0]);
 }
 
 #[test]

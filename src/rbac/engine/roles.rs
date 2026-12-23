@@ -3,27 +3,14 @@ use crate::core::RealmId;
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
 use crate::rbac::prelude::*;
-use crate::rbac::types::{
-    CreateRoleRequest, Page, Role, RoleId, RoleStatus, Subject, UpdateRoleRequest,
-};
+use crate::rbac::types::{CreateRoleRequest, Page, Role, RoleId, RoleStatus, UpdateRoleRequest};
 
-use super::{EmbeddedRbacEngine, RoleReferences};
+use super::EmbeddedRbacEngine;
 
 impl RoleEngine for EmbeddedRbacEngine {
     fn create_role(&self, realm_id: &RealmId, req: &CreateRoleRequest) -> Result<Role, RbacError> {
         Self::validate_role_name(&req.name)?;
         Self::validate_permissions_for_operator(&req.permissions)?;
-
-        let _guard = self.lock_writes();
-        if self.load_role_id_by_name(realm_id, &req.name)?.is_some() {
-            return Err(RbacError::DuplicateRoleName);
-        }
-
-        for p in &req.parent_roles {
-            if self.load_role(realm_id, p)?.is_none() {
-                return Err(RbacError::RoleNotFound);
-            }
-        }
 
         let now = self.clock.now();
         let role = Role {
@@ -40,10 +27,7 @@ impl RoleEngine for EmbeddedRbacEngine {
             updated_at: now,
         };
 
-        self.check_role_parents_no_cycle(realm_id, &role.id, &role.parent_roles)?;
-
-        self.store_named_role(realm_id, &role)?;
-
+        self.insert_role(realm_id, &role)?;
         Ok(role)
     }
 
@@ -64,61 +48,36 @@ impl RoleEngine for EmbeddedRbacEngine {
         role_id: &RoleId,
         req: &UpdateRoleRequest,
     ) -> Result<Role, RbacError> {
-        let _guard = self.lock_writes();
-        let Some(mut role) = self.load_role(realm_id, role_id)? else {
-            return Err(RbacError::RoleNotFound);
-        };
-        Self::refuse_yaml_managed_role(&role)?;
-
-        let mut renamed = false;
-        if let Some(new_name) = &req.name {
-            Self::validate_role_name(new_name)?;
-            if new_name != &role.name {
-                if self.load_role_id_by_name(realm_id, new_name)?.is_some() {
-                    return Err(RbacError::DuplicateRoleName);
-                }
-                role.name.clone_from(new_name);
-                renamed = true;
+        if let Some(name) = &req.name {
+            Self::validate_role_name(name)?;
+        }
+        if let Some(permissions) = &req.permissions {
+            Self::validate_permissions_for_operator(permissions)?;
+        }
+        let now = self.clock.now();
+        self.modify_role(realm_id, role_id, |role| {
+            Self::refuse_yaml_managed_role(role)?;
+            if let Some(name) = &req.name {
+                role.name.clone_from(name);
             }
-        }
-
-        if let Some(desc) = &req.description {
-            role.description.clone_from(desc);
-        }
-
-        if let Some(perms) = &req.permissions {
-            Self::validate_permissions_for_operator(perms)?;
-            role.permissions.clone_from(perms);
-        }
-
-        if let Some(parents) = &req.parent_roles {
-            for p in parents {
-                if self.load_role(realm_id, p)?.is_none() {
-                    return Err(RbacError::RoleNotFound);
-                }
+            if let Some(description) = &req.description {
+                role.description.clone_from(description);
             }
-            self.check_role_parents_no_cycle(realm_id, role_id, parents)?;
-            role.parent_roles.clone_from(parents);
-        }
-
-        if let Some(scope_kind) = req.scope_kind {
-            role.scope_kind = scope_kind;
-        }
-
-        if let Some(status) = req.status {
-            role.status = status;
-        }
-
-        role.updated_at = self.clock.now();
-
-        if renamed {
-            self.store_named_role(realm_id, &role)?;
-        } else {
-            self.store
-                .put(realm_id, &keys::encode_role(&role.id), &Self::ser(&role)?)?;
-        }
-
-        Ok(role)
+            if let Some(permissions) = &req.permissions {
+                role.permissions.clone_from(permissions);
+            }
+            if let Some(parents) = &req.parent_roles {
+                role.parent_roles.clone_from(parents);
+            }
+            if let Some(scope_kind) = req.scope_kind {
+                role.scope_kind = scope_kind;
+            }
+            if let Some(status) = req.status {
+                role.status = status;
+            }
+            role.updated_at = now;
+            Ok(())
+        })
     }
 
     fn delete_role(
@@ -127,49 +86,7 @@ impl RoleEngine for EmbeddedRbacEngine {
         role_id: &RoleId,
         cascade: bool,
     ) -> Result<(), RbacError> {
-        let guard = self.lock_writes();
-        let Some(role) = self.load_role(realm_id, role_id)? else {
-            return Err(RbacError::RoleNotFound);
-        };
-        Self::refuse_yaml_managed_role(&role)?;
-
-        let RoleReferences {
-            assignments,
-            children,
-            org_rows,
-        } = self.role_references(realm_id, &role)?;
-        if !cascade && (!assignments.is_empty() || !children.is_empty() || !org_rows.is_empty()) {
-            return Err(RbacError::RoleInUse {
-                assignments: assignments.len(),
-                child_roles: children.len(),
-                org_roles: org_rows.len(),
-            });
-        }
-
-        let now = self.clock.now();
-        let mut puts = Vec::with_capacity(children.len());
-        for mut child in children {
-            child.parent_roles.retain(|p| p != role_id);
-            child.updated_at = now;
-            puts.push((keys::encode_role(&child.id), Self::ser(&child)?));
-        }
-        let mut deletes = org_rows;
-        for (role_idx, assignment, aid) in assignments {
-            deletes.push(role_idx);
-            deletes.push(keys::encode_assignment(&aid));
-            if let Some(a) = assignment {
-                deletes.push(match &a.subject {
-                    Subject::User(u) => keys::encode_assign_user(u, &aid),
-                    Subject::Group(g) => keys::encode_assign_group(g, &aid),
-                });
-            }
-        }
-        deletes.push(keys::encode_role(role_id));
-        deletes.push(keys::encode_role_name(realm_id, &role.name));
-        self.store.write_batch(realm_id, &puts, &deletes)?;
-        drop(guard);
-
-        Ok(())
+        self.remove_role(realm_id, role_id, cascade)
     }
 
     fn list_roles(
