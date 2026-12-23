@@ -172,6 +172,11 @@ pub struct GetNodeInfoResponse {
     /// compares it with its own.
     #[prost(bytes = "vec", optional, tag = "5")]
     pub store_digest: ::core::option::Option<::prost::alloc::vec::Vec<u8>>,
+    /// Whether the node holds a Raft log or vote. A cluster that a release before
+    /// 4.16.0 formed has no cluster ID; its members are known by this. Unset in
+    /// the answer of an older build.
+    #[prost(bool, optional, tag = "6")]
+    pub holds_raft_log: ::core::option::Option<bool>,
 }
 /// The outcome of a node's attempt to unwrap the system realm's global
 /// signing key with its own key-encryption key.

@@ -9,6 +9,8 @@ pub struct HearthNode {
     pub addr: String,
 }
 
+pub type StoreDigest = [u8; 32];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClusterId(uuid::Uuid);
 

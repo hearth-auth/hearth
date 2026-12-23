@@ -10,10 +10,10 @@ use cluster_fixture::{
     blocking, counter, realm, wait_converged, wait_for_leader, Node, ThreeNodes,
 };
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, CreateAuditEvent, EmbeddedAuditEngine};
-use hearth::cluster::peer_identity::PeerStanding;
+use hearth::cluster::peer_identity::{FirstStart, PeerStanding};
 use hearth::cluster::{
     ClusterEngine, ClusterId, FollowerStamp, ForwardDeadline, IncomingRpcDispatch, LeaderRpcAnswer,
-    NodeInfo,
+    NodeInfo, StoreDigest,
 };
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
 use hearth::identity::prelude::*;
@@ -779,7 +779,23 @@ impl IncomingRpcDispatch for HeldAdoption {
         IncomingRpcDispatch::expect_cluster_id(&*self.engine);
     }
 
-    async fn adopt_cluster_id(&self, id: ClusterId) -> Result<ClusterId, String> {
+    fn unshared_data(&self) -> Option<StoreDigest> {
+        IncomingRpcDispatch::unshared_data(&*self.engine)
+    }
+
+    fn first_start(&self) -> FirstStart {
+        IncomingRpcDispatch::first_start(&*self.engine)
+    }
+
+    fn lost_its_store(&self, peer: u64) {
+        IncomingRpcDispatch::lost_its_store(&*self.engine, peer);
+    }
+
+    async fn adopt_cluster_id(
+        &self,
+        id: ClusterId,
+        formed_from: Option<StoreDigest>,
+    ) -> Result<ClusterId, String> {
         if self.fail_first.swap(false, Ordering::SeqCst) {
             return Err("injected: the cluster ID write to raft.db failed".to_string());
         }
@@ -788,7 +804,7 @@ impl IncomingRpcDispatch for HeldAdoption {
             .wait_for(|released| *released)
             .await
             .map_err(|e| e.to_string())?;
-        IncomingRpcDispatch::adopt_cluster_id(&*self.engine, id).await
+        IncomingRpcDispatch::adopt_cluster_id(&*self.engine, id, formed_from).await
     }
 
     async fn append_entries(

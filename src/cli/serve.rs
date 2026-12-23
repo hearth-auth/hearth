@@ -103,7 +103,7 @@ pub(crate) async fn run_serve(
         .map(join_add_command);
     let (mut engines, events) = tokio::select! {
         loaded = identity::load_identity(&config, &node, &joined, add_command.as_deref()) => loaded?,
-        reason = node.cluster.core_stopped() => return Err(raft_core_stopped(&reason)),
+        reason = node.cluster.must_end() => return Err(reason.into()),
     };
 
     let onboarding = setup::prepare_onboarding(&mut config, &node, &engines)?;
@@ -160,7 +160,7 @@ pub(crate) async fn run_serve(
     drop(node.start_up_reads);
 
     let drain_secs = config.operational.shutdown_timeout_secs;
-    let mut core_stop = drain_on_signal_or_core_stop(shutdown_signal_tx, drain_secs, &node.cluster);
+    let mut core_stop = drain_on_signal_or_end(shutdown_signal_tx, drain_secs, &node.cluster);
 
     let mut drain_incomplete =
         serve_until_shutdown(&config, dev, protocol, &engines, tls, &shutdown_signal_rx).await?;
@@ -176,7 +176,7 @@ pub(crate) async fn run_serve(
     let _ = std::fs::remove_file(&pid_file_path);
 
     if let Ok(reason) = core_stop.try_recv() {
-        return Err(raft_core_stopped(&reason));
+        return Err(reason.into());
     }
 
     if drain_incomplete {
@@ -191,13 +191,13 @@ pub(crate) async fn run_serve(
 fn spawn_shutdown_listener(
     shutdown_signal_tx: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
     drain_secs: u64,
-    core_stopped: impl std::future::Future<Output = ()> + Send + 'static,
+    must_end: impl std::future::Future<Output = ()> + Send + 'static,
 ) {
     let shutdown_signal = install_shutdown_signal();
     tokio::spawn(async move {
         let cause = tokio::select! {
             () = shutdown_signal => "shutdown signal received",
-            () = core_stopped => "this node's Raft core stopped",
+            () = must_end => "this node cannot go on in its cluster",
         };
         info!(
             drain_deadline_secs = drain_secs,
@@ -207,25 +207,16 @@ fn spawn_shutdown_listener(
     });
 }
 
-fn drain_on_signal_or_core_stop(
+fn drain_on_signal_or_end(
     shutdown_signal_tx: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
     drain_secs: u64,
     cluster: &Arc<hearth::cluster::ClusterEngine>,
 ) -> tokio::sync::oneshot::Receiver<String> {
     let (cluster, (reason_tx, reason_rx)) = (Arc::clone(cluster), tokio::sync::oneshot::channel());
     spawn_shutdown_listener(shutdown_signal_tx, drain_secs, async move {
-        let _ = reason_tx.send(cluster.core_stopped().await);
+        let _ = reason_tx.send(cluster.must_end().await);
     });
     reason_rx
-}
-
-fn raft_core_stopped(reason: &str) -> Box<dyn std::error::Error> {
-    format!(
-        "this node's Raft core stopped, so it can no longer take part in its cluster: {reason}. \
-         The process ends so that its supervisor starts it again. If it stops again, look for a \
-         full or failing disk under `storage.data_dir`"
-    )
-    .into()
 }
 
 async fn drain_peer_listeners(

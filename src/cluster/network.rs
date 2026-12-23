@@ -2,9 +2,10 @@ use crate::core::LockUnpoisoned;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use openraft::RaftMetrics;
 use openraft::{
     error::{
         InstallSnapshotError, NetworkError as OraftNetworkError, RPCError, RaftError, Unreachable,
@@ -17,6 +18,7 @@ use openraft::{
     Vote,
 };
 use serde::Serialize;
+use tokio::sync::watch;
 use tonic::transport::{Channel, ClientTlsConfig, Identity};
 use tracing::{debug, warn};
 
@@ -257,9 +259,12 @@ async fn send_forward<T: 'static>(
         .map(|answer| answer.map(tonic::Response::into_inner))
 }
 
+pub(crate) type SeenMembers = Arc<OnceLock<watch::Receiver<RaftMetrics<u64, HearthNode>>>>;
+
 struct LocalIdentity {
     node_id: u64,
     cluster_identity: Arc<ClusterIdentity>,
+    members: SeenMembers,
 }
 
 impl LocalIdentity {
@@ -269,9 +274,19 @@ impl LocalIdentity {
             cluster_id: self.cluster_identity.get(),
             source: self.node_id,
             target,
+            store: self.cluster_identity.store_digest(),
+            target_votes: self.is_voter(target),
         }
         .stamp(request.metadata_mut());
         request
+    }
+
+    fn is_voter(&self, node: u64) -> bool {
+        self.members.get().is_some_and(|raft| {
+            let metrics = raft.borrow();
+            let membership = metrics.membership_config.membership();
+            membership.voter_ids().any(|id| id == node)
+        })
     }
 }
 
@@ -377,6 +392,7 @@ impl HearthNetworkFactory {
             local: Arc::new(LocalIdentity {
                 node_id,
                 cluster_identity,
+                members: SeenMembers::default(),
             }),
             faults: None,
             read_gate: None,
@@ -395,6 +411,10 @@ impl HearthNetworkFactory {
         self
     }
     #[must_use]
+    pub(crate) fn seen_members(&self) -> SeenMembers {
+        Arc::clone(&self.local.members)
+    }
+
     pub(crate) fn with_read_gate(mut self, gate: Arc<ReadGate>) -> Self {
         self.read_gate = Some(gate);
         self
