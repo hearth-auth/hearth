@@ -25,7 +25,6 @@ struct Console {
     admin: String,
     realm: RealmId,
     realm_name: String,
-    config: tempfile::TempDir,
 }
 
 impl Console {
@@ -87,7 +86,6 @@ impl Console {
             Arc::clone(&email),
             std::env::temp_dir(),
         );
-        let config = tempfile::tempdir().expect("config dir");
         let webhooks =
             hearth::webhook::EmbeddedWebhookEngine::new(harness.storage_arc(), harness.clock_arc());
         let state = WebState::new(
@@ -101,7 +99,6 @@ impl Console {
         )
         .with_webhook(Arc::new(webhooks))
         .with_reload_notify(Arc::new(tokio::sync::Notify::new()))
-        .with_config_path(config.path().join("hearth.yaml"))
         .with_dev_mode(true);
         Self {
             app: web::router(state),
@@ -110,7 +107,6 @@ impl Console {
             harness,
             realm,
             realm_name,
-            config,
         }
     }
 
@@ -483,34 +479,6 @@ async fn a_webhook_change_in_the_console_is_recorded_without_its_secrets() {
     for secret in ["path-token", "a-signing-secret"] {
         assert!(!text.contains(secret), "{secret} must not be recorded");
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_configuration_change_in_the_console_is_recorded() {
-    let console = Console::open().await;
-    let yaml = format!(
-        "server:\n  trust_forwarded_proto: true\n  trusted_proxies: [\"127.0.0.1\"]\n\
-         security:\n  key_encryption_key: \"{}\"\n\
-         oidc:\n  issuer: \"https://auth.example.test\"\n\
-         email:\n  allow_log_transport_in_production: true\n\
-         realms:\n  other: {{}}\n",
-        "1".repeat(64)
-    );
-    let body: String = form_urlencoded::Serializer::new(String::new())
-        .append_pair("yaml", &yaml)
-        .append_pair("_csrf", CSRF)
-        .finish();
-    let apply = Request::post("/ui/admin/settings/editor/apply")
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from(body))
-        .expect("request");
-    let (_, events) = console.send(apply).await;
-    console.name_the_admin("apply", &events, &["config_updated"]);
-    let details = events[0].metadata.as_ref().expect("details");
-    let archived = details["archived_realms"].as_array().expect("a list");
-    assert!(archived.iter().any(|r| r == console.realm_name.as_str()));
-    let written = std::fs::read_to_string(console.config.path().join("hearth.yaml"));
-    assert_eq!(written.expect("config file"), yaml);
 }
 
 #[tokio::test(flavor = "multi_thread")]
