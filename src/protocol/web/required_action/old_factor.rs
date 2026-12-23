@@ -135,7 +135,7 @@ pub async fn old_code_submit(
         return_to: None,
         page: CODE_PAGE,
     };
-    match verify_code(&state, &headers, &check, code).await {
+    match verify_code(&state, &check, code).await {
         Ok(Ok(())) => go_on(&state, &headers, owed).await,
         Ok(Err(e)) => code_page(
             &state,

@@ -110,9 +110,7 @@ impl ServerErrorTemplate {
 #[template(path = "ui/errors/service_unavailable.html")]
 pub(crate) struct KdfShedTemplate {
     pub(crate) retry_after_secs: u64,
-    pub(crate) email: String,
-    pub(crate) return_to: Option<String>,
-    pub(crate) form_action: Option<String>,
+    pub(crate) retry_url: Option<String>,
     pub(crate) chrome: bool,
     pub(crate) active: &'static str,
     pub(crate) user_email: Option<String>,

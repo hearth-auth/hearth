@@ -335,6 +335,7 @@ async fn register_pre_gate(
             logo_url,
             captcha_widget_html,
         );
+        tmpl.csrf = super::auth::csrf_cookie_value_from_headers(headers).map(str::to_string);
         tmpl.realm_theme_url.clone_from(&realm_theme);
         tmpl.inline_theme_css.clone_from(&inline_css);
         return Err(render_status(&tmpl, StatusCode::BAD_REQUEST));
@@ -358,10 +359,7 @@ async fn register_with_create_permit(
         Err(crate::identity::UserCreateGateError::Overloaded { retry_after }) => {
             return kdf_shed_html_response(
                 &state,
-                &headers,
                 retry_after,
-                Some(form.email.trim().to_string()),
-                None,
                 Some(format!("{}/register", prepared.action_prefix)),
             );
         }
@@ -382,8 +380,6 @@ pub async fn register_submit(
         Err(resp) => return resp,
     };
     let shed_state = Arc::clone(&state);
-    let shed_email = form.email.trim().to_string();
-    let shed_headers = headers.clone();
     let shed_action = format!("{}/register", prepared.action_prefix);
     match gate()
         .admitted(register_with_create_permit(
@@ -392,14 +388,9 @@ pub async fn register_submit(
         .await
     {
         Ok(resp) => resp,
-        Err(KdfGateError::Overloaded { retry_after }) => kdf_shed_html_response(
-            &shed_state,
-            &shed_headers,
-            retry_after,
-            Some(shed_email),
-            None,
-            Some(shed_action),
-        ),
+        Err(KdfGateError::Overloaded { retry_after }) => {
+            kdf_shed_html_response(&shed_state, retry_after, Some(shed_action))
+        }
         Err(KdfGateError::Join(_)) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -418,8 +409,6 @@ pub async fn register_submit_scoped(
             Err(resp) => return resp,
         };
     let shed_state = Arc::clone(&state);
-    let shed_email = form.email.trim().to_string();
-    let shed_headers = headers.clone();
     let shed_action = format!("{}/register", prepared.action_prefix);
     match gate()
         .admitted(register_with_create_permit(
@@ -428,14 +417,9 @@ pub async fn register_submit_scoped(
         .await
     {
         Ok(resp) => resp,
-        Err(KdfGateError::Overloaded { retry_after }) => kdf_shed_html_response(
-            &shed_state,
-            &shed_headers,
-            retry_after,
-            Some(shed_email),
-            None,
-            Some(shed_action),
-        ),
+        Err(KdfGateError::Overloaded { retry_after }) => {
+            kdf_shed_html_response(&shed_state, retry_after, Some(shed_action))
+        }
         Err(KdfGateError::Join(_)) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -474,6 +458,7 @@ async fn register_submit_impl(
             captcha_widget_html.clone(),
         );
         tmpl.reload_url = reload_url;
+        tmpl.csrf = super::auth::csrf_cookie_value_from_headers(&headers).map(str::to_string);
         tmpl.realm_theme_url.clone_from(&realm_theme);
         tmpl.inline_theme_css.clone_from(&inline_css);
         render_status(&tmpl, StatusCode::BAD_REQUEST)

@@ -456,6 +456,34 @@ pub fn fresh_csrf_cookie(secure: bool) -> (String, String) {
     (csrf_value, cookie)
 }
 
+pub(crate) struct PageToken {
+    pub(crate) value: String,
+    cookie: Option<String>,
+}
+
+impl PageToken {
+    pub(crate) fn of(state: &WebState, headers: &axum::http::HeaderMap) -> Self {
+        if let Some(value) = csrf_cookie_value_from_headers(headers) {
+            return Self {
+                value: value.to_string(),
+                cookie: None,
+            };
+        }
+        let (value, cookie) = fresh_csrf_cookie(state.is_secure_request(headers));
+        Self {
+            value,
+            cookie: Some(cookie),
+        }
+    }
+
+    pub(crate) fn keep(self, mut response: Response) -> Response {
+        if let Some(cookie) = self.cookie {
+            super::handlers::append_cookie(&mut response, &cookie);
+        }
+        response
+    }
+}
+
 #[must_use]
 pub fn csrf_token_eq(cookie_val: &str, submitted: &str) -> bool {
     ct_eq_str(cookie_val, submitted)

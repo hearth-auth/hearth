@@ -174,11 +174,8 @@ pub async fn account_change_password(
         Err(crate::identity::KdfGateError::Overloaded { retry_after }) => {
             return super::handlers::kdf_shed_html_response(
                 &state,
-                &headers,
                 retry_after,
-                None,
-                None,
-                None,
+                Some("/ui/account".to_string()),
             );
         }
         Err(crate::identity::KdfGateError::Join(e)) => {
@@ -544,11 +541,8 @@ pub async fn totp_activate(
         Err(StepUpError::Overloaded { retry_after }) => {
             return super::handlers::kdf_shed_html_response(
                 &state,
-                &headers,
                 retry_after,
-                None,
-                None,
-                None,
+                Some("/ui/account/totp".to_string()),
             );
         }
         Err(e) => return render_totp_error(&state, &session, &e.to_string()).await,
