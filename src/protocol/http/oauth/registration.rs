@@ -71,6 +71,26 @@ fn split_registration_body(
     ))
 }
 
+pub(crate) fn parse_trust_level(
+    name: &str,
+) -> Result<crate::identity::ClientTrustLevel, (StatusCode, Json<serde_json::Value>)> {
+    match name {
+        "first_party" | "CLIENT_TRUST_LEVEL_FIRST_PARTY" => {
+            Ok(crate::identity::ClientTrustLevel::FirstParty)
+        }
+        "third_party" | "CLIENT_TRUST_LEVEL_THIRD_PARTY" => {
+            Ok(crate::identity::ClientTrustLevel::ThirdParty)
+        }
+        _ => Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "invalid_request",
+                "error_description": "trust_level must be first_party or third_party"
+            })),
+        )),
+    }
+}
+
 pub(crate) fn admin_registration_request(
     raw: serde_json::Value,
 ) -> Result<crate::identity::RegisterClientRequest, Response> {
@@ -82,6 +102,17 @@ pub(crate) fn admin_registration_request(
             .into_response()
     };
     let mut raw = raw;
+    let trust_level = match raw.as_object_mut().and_then(|m| m.remove("trust_level")) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => {
+            let name = match value.as_u64() {
+                Some(1) => "third_party",
+                Some(2) => "first_party",
+                _ => value.as_str().unwrap_or_default(),
+            };
+            Some(parse_trust_level(name).map_err(IntoResponse::into_response)?)
+        }
+    };
     let require_pkce = match raw.as_object_mut().and_then(|m| m.remove("require_pkce")) {
         None | Some(serde_json::Value::Null) => true,
         Some(serde_json::Value::Bool(b)) => b,
@@ -101,6 +132,9 @@ pub(crate) fn admin_registration_request(
     request.jwks_uri = extras.jwks_uri;
     request.dpop_bound_access_tokens = extras.dpop_bound_access_tokens;
     request.require_pkce = require_pkce;
+    if let Some(trust_level) = trust_level {
+        request.trust_level = trust_level;
+    }
     request
         .apply_token_endpoint_auth_method(extras.token_endpoint_auth_method.as_deref())
         .map_err(|e| match e {
@@ -207,6 +241,9 @@ pub(super) async fn register_client(
         Ok(r) => r,
         Err(resp) => return resp,
     };
+    if let Err(e) = super::require_app_admin(&auth, request.trust_level) {
+        return e.into_response();
+    }
 
     match state
         .identity

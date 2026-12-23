@@ -275,6 +275,25 @@ pub(crate) fn require_admin_permission(
     Ok(())
 }
 
+pub(crate) fn require_app_admin(
+    auth: &AdminAuth,
+    trust_level: crate::identity::ClientTrustLevel,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    require_admin_permission(auth, "hearth.clients.admin")?;
+    if trust_level == crate::identity::ClientTrustLevel::FirstParty
+        && !crate::protocol::admin_auth::grants_admin_permission(&auth.permissions, "hearth.admin")
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "forbidden",
+                "error_description": "hearth.admin permission required for a first-party app"
+            })),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn require_user_admin_ceiling(
     state: &AppState,
     auth: &AdminAuth,
