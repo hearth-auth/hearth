@@ -4,6 +4,12 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
 
 ## [Unreleased]
 
+### Changed
+- **BREAKING: the React bindings moved to `@hearth-auth/sdk/react`** — `HearthProvider`,
+  `HearthContext`, `useHasPermission`, `useHasRole`, `useInGroup` and `useInOrg`. The main
+  entry point no longer loads React, so it works in a service without React and in Next.js
+  server code. Change the import path; nothing else changes.
+
 ### Security
 - **One token check behind every request helper** — `hearthMiddleware`, `hearthFastifyHook`,
   `withHearthAuth`, `hearthEdgeMiddleware` and `getHearthClaims` give the same answer for the

@@ -2,10 +2,10 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import {
   HearthApiClient,
-  HearthProvider,
   createHearth,
   createHearthAuth,
 } from "@hearth-auth/sdk";
+import { HearthProvider } from "@hearth-auth/sdk/react";
 import App from "./App.js";
 import "./index.css";
 
