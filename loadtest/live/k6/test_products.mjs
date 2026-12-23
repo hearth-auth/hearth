@@ -188,15 +188,9 @@ test('hearth: the journey and admin requests are the ones stress.js and prepare.
     body: JSON.stringify({ users: [{ email: 'bulk00000007@x', display_name: 'Bulk 7' }] }),
     headers: h,
   });
-  assert.deepEqual(hearth.regenerateSecret(c, r, a), {
-    method: 'POST',
-    url: `${c.base}/admin/applications/api-id/regenerate-secret`,
-    body: null,
-    headers: h,
-  });
 });
 
-test('hearth: reads pages, created users, imports and secrets', () => {
+test('hearth: reads pages, created users, and imports', () => {
   const page = (body) => hearth.userPage(res(200, {}, JSON.stringify(body)), null);
   assert.deepEqual(page({ items: [{ id: 'a' }, { id: 'b' }], next_cursor: 'n' }), { ids: ['a', 'b'], next: 'n' });
   assert.deepEqual(page({ items: [{ id: 'a' }], cursor: 'm' }), { ids: ['a'], next: 'm' });
@@ -206,8 +200,6 @@ test('hearth: reads pages, created users, imports and secrets', () => {
   assert.equal(hearth.createdId(res(409, {}, '{}')), null);
   assert.deepEqual(hearth.imported(res(200, {}, '{"imported":4,"failed":1}')), { imported: 4, failed: 1 });
   assert.equal(hearth.imported(res(413)), null);
-  assert.equal(hearth.newSecret(res(200, {}, '{"client_secret":"new"}')), 'new');
-  assert.equal(hearth.newSecret(res(409)), null);
 });
 
 // The login form of Keycloak's keycloak.v2 theme, cut down: the attributes in
@@ -337,7 +329,6 @@ test('keycloak: journey and admin requests', () => {
       username: 'bulk00000007@x', email: 'bulk00000007@x', firstName: 'Bulk', lastName: '7', enabled: true, emailVerified: true,
     }],
   });
-  assert.equal(keycloak.regenerateSecret, null);
 });
 
 test('keycloak: reads pages by offset, created ids from Location, import counts', () => {
@@ -552,7 +543,6 @@ test('zitadel: journey and admin requests', () => {
   });
   // Without the run's hash the seed stops instead of making users in their initial state.
   assert.throws(() => zitadel.importUsers(c, r, a, []), /STRESS_BULK_PASSWORD_HASH is required/);
-  assert.equal(zitadel.regenerateSecret, null);
 });
 
 test('zitadel: reads pages by offset, created ids, import counts', () => {
@@ -774,7 +764,6 @@ test('ory: journey and admin requests', () => {
     }],
   });
   assert.throws(() => ory.importUsers(c, r, a, []), /STRESS_BULK_PASSWORD_HASH is required/);
-  assert.equal(ory.regenerateSecret, null);
 });
 
 test('ory: reads pages by page token, created ids, import counts', () => {
@@ -985,7 +974,6 @@ test('authentik: journey and admin requests', () => {
   // The seed is authentik.sh's, not prepare.js's.
   assert.throws(() => authentik.importUsers(c, r, a, []), /authentik\.sh seed/);
   assert.equal(authentik.imported(res(200, {}, '{}')), null);
-  assert.equal(authentik.regenerateSecret, null);
 });
 
 test('authentik: reads pages by page number and created ids', () => {

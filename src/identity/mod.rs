@@ -7,6 +7,7 @@ pub mod backchannel_logout;
 pub mod claims_config;
 pub(crate) mod cleanup;
 pub mod client_auth;
+pub mod client_metadata;
 pub(crate) mod credentials;
 pub mod dpop;
 pub mod email;
@@ -81,7 +82,7 @@ pub use mfa_policy::{realm_requires_mfa, realms_with_mfa_off, MfaSetting, OrgMfa
 pub use oidc::{
     fuzz_parse_token_exchange, AccessTokenAuthorization, ApplicationStatus, AuthorizationRequest,
     AuthorizationResponse, ClientCredentialsRequest, ClientCredentialsResponse, ClientTrustLevel,
-    CodeChallengeMethod, DecidePermissionRequest, DecidePermissionResponse,
+    CodeChallengeMethod, DecidePermissionRequest, DecidePermissionResponse, DeclaredClient,
     DeviceAuthorizationRequest, DeviceAuthorizationResponse, DeviceCodeStatus,
     GeneratedClientSecret, IdTokenSigningAlg, IntrospectionResponse, JarClaims, JwtBearerRequest,
     LiveTokenAuthority, OAuthClient, OidcConfig, OidcDiscoveryDocument, OidcTokenResponse,
@@ -140,7 +141,7 @@ pub use user_create_gate::{
     DEFAULT_USER_CREATE_MAX_QUEUE_WAIT_MS,
 };
 pub use validation::fuzz_validate_redirect_uri;
-pub(crate) use validation::{validate_realm_name, validate_realm_name_form};
+pub(crate) use validation::{validate_cors_origin, validate_logout_uri, validate_realm_name};
 pub use webauthn::{
     fuzz_parse_webauthn, AuthenticationOptions, ClientExtensionResults,
     CompleteAuthenticationParams, LargeBlobInputs, LargeBlobOutputs, PrfInputs,

@@ -187,6 +187,7 @@ impl Rig {
             .authorize_from_session(
                 &self.realm,
                 &AuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     client_id: self.client.clone(),
                     redirect_uri: REDIRECT.to_string(),
@@ -239,7 +240,7 @@ impl Rig {
             )
             .expect("device authorize");
         self.id()
-            .approve_device_from_session(&self.realm, &started.user_code, &self.user, &self.browser)
+            .approve_device_from_session(&self.realm, &started.user_code, &self.browser)
             .expect("approve device");
         started.device_code
     }

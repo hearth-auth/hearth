@@ -9,10 +9,7 @@ use serde::Deserialize;
 
 use crate::core::FormSecret;
 
-use super::{
-    check_anonymous_token_rate_limit, check_token_rate_limit, extract_realm_id,
-    identity_error_response, proto_to_rest_json, resolve_realm_by_name, AppState,
-};
+use super::{extract_realm_id, identity_error_response, resolve_realm_by_name, AppState};
 
 mod authorize;
 mod client_auth;
@@ -33,12 +30,13 @@ use client_auth::{
     backfill_client_id, invalid_client_response, parse_basic_auth, refresh_error_to_response,
     resolve_client_credentials, screen_presented_assertion, token_error_to_response,
     token_response_not_cached, verify_assertion_client, verify_endpoint_client_or_assertion,
-    GRANTS_AUTHENTICATING_CLIENT, GRANTS_CHECKING_DPOP_BINDING,
+    RequestBudget, GRANTS_AUTHENTICATING_CLIENT, GRANTS_CHECKING_DPOP_BINDING,
 };
 use cors::{apply_cors_to_response, preflight};
 use device::device_authorization;
 use discovery::{
     jwks, oidc_discovery, protected_resource_metadata, realm_jwks, realm_oidc_discovery,
+    realm_protected_resource_metadata,
 };
 use introspection::{oauth_decide_permission, token_introspection, token_revocation};
 pub(super) use registration::{
@@ -62,6 +60,18 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
         .route(
             "/.well-known/oauth-protected-resource",
             get(protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/realms/{realm}",
+            get(realm_protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server/realms/{realm}",
+            get(realm_oidc_discovery),
+        )
+        .route(
+            "/.well-known/openid-configuration/realms/{realm}",
+            get(realm_oidc_discovery),
         )
         .route("/jwks", get(jwks))
         .route("/certs", get(jwks))
@@ -108,7 +118,9 @@ fn endpoints() -> axum::Router<Arc<AppState>> {
         .route(
             "/register",
             post(register_client_dynamic)
-                .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL)),
+                .options(preflight)
+                .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL))
+                .route_layer(axum::middleware::map_response(allow_any_origin)),
         )
         .route("/userinfo", get(userinfo).post(userinfo))
         .route("/v1/me/permissions", get(me_permissions))
@@ -227,7 +239,7 @@ async fn exchange_magic_link(
     token: &str,
     client_ip: Option<&str>,
     user_agent: Option<&str>,
-) -> Result<serde_json::Value, crate::identity::IdentityError> {
+) -> Result<crate::identity::TokenPair, crate::identity::IdentityError> {
     state
         .identity
         .check_realm_network_policy(realm_id, client_ip)
@@ -267,12 +279,7 @@ async fn exchange_magic_link(
         .tokens_issued_total
         .with_label_values(&[realm_id.as_uuid().to_string().as_str(), "magic_link"])
         .inc();
-    Ok(serde_json::json!({
-        "access_token": tokens.access_token(),
-        "refresh_token": tokens.refresh_token(),
-        "token_type": "Bearer",
-        "expires_in": 900,
-    }))
+    Ok(tokens)
 }
 
 #[derive(Deserialize)]

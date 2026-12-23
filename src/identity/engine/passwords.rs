@@ -285,6 +285,7 @@ impl EmbeddedIdentityEngine {
         let Some(ended) = self.write_and_end_access(realm_id, user_id, None, &change)? else {
             return Ok(None);
         };
+        self.clear_attempts(realm_id, user_id);
 
         self.record_audit(
             realm_id,

@@ -537,6 +537,7 @@ fn email_scope_token(h: &common::TestHarness, realm: &RealmId, user: &UserId) ->
         .authorize(
             realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.clone(),
                 redirect_uri: REDIRECT_URI.into(),

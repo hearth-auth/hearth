@@ -150,9 +150,13 @@ OAuth client secrets are never stored in plaintext. How they are hashed depends 
 - **Caller-chosen** secrets (`hearth.yaml` `applications[].client_secret`, migration import) may be low-entropy, so they are stored as
   Argon2id hashes, like passwords. Secrets stored before the SHA-256 format existed are Argon2id
   too and keep verifying. They are never re-hashed automatically — Hearth cannot tell from the hash
-  whether the secret was random. Regenerate the secret to move a client onto the fast format.
-  Authenticating such a client is slower than authenticating any other, which reveals that the
-  client exists to anyone timing the endpoint; prefer Hearth-generated secrets.
+  whether the secret was random. Regenerate the secret to move a client that is not in
+  `hearth.yaml` onto the fast format. A secret in `hearth.yaml` changes only there: use a long
+  random value, for example from `openssl rand -base64 32`.
+  After such a secret has verified once, Hearth keeps a keyed digest of it in memory (never on disk,
+  under a random key made at each start), so the next requests with it skip Argon2id. A changed
+  secret is checked anew. A wrong secret for such a client always takes the slow path, which reveals
+  that the client exists to anyone timing the endpoint.
 
 **The remaining Argon2id cost is an amplification vector, bounded by the KDF gate.** Anyone who
 knows an Argon2id-hashed client's `client_id` can make the server run one Argon2id verification
@@ -164,9 +168,10 @@ behind the same process-wide admission gate as password hashing
 (`security.password.kdf.max_in_flight`), on the blocking pool; when the gate is saturated the
 request is shed with `503` and `Retry-After`, exactly like a login. The gate
 caps the CPU and memory this can consume, but under such a flood legitimate Argon2id clients and
-password logins share the shed. Rotate config-managed and legacy clients to Hearth-generated
-secrets (*Regenerate secret* on the client's page in the admin console), after which their
-verification is one SHA-256, never touches the gate, and cannot be used this way. An unknown or
+password logins share the shed; a client whose secret has verified since the last start does not
+touch the gate. Rotate legacy clients that are not in `hearth.yaml` to Hearth-generated secrets
+(*Regenerate secret* on the client's page in the admin console), after which their verification is
+one SHA-256, never touches the gate, and cannot be used this way. An unknown or
 public `client_id` presenting a secret costs one SHA-256.
 
 Treat client secrets like passwords:
@@ -301,6 +306,15 @@ Blocks sustained per-account password attacks.
 | `login_per_account.max_failures` | `5` | Consecutive failures before account is locked |
 | `login_per_account.lockout_seconds` | `300` | Lockout duration (5 min default) |
 
+When the lockout ends, the count starts again from zero. A successful login or a new password also
+clears it. An administrator can clear it with `PATCH /admin/users/{id}` and `{"status": "active"}`.
+In a cluster each node has its own count: a new password or an administrator's unlock clears the
+count on the node that answers.
+
+Second factors are stricter. After 5 wrong codes the second factor is locked for 5 minutes, and
+when that ends, one more wrong code locks it again. The count goes back to zero only after a right
+code, or when an administrator sets the user to active through the admin API.
+
 This limiter **persists across restarts** — the lockout state is WAL-persisted and restored at
 startup.
 
@@ -318,7 +332,7 @@ on a production bind).
 
 | Config key | Default | Effect |
 |---|---|---|
-| `token_per_minute` | `200` | Requests/minute per `(realm, client)` pair at `/token`, `/as/par`, `/introspect`, `/revoke` and `/device_authorization` (and their realm twins), counted before the client is authenticated; `/as/par` counts against a separate bucket of the same size |
+| `token_per_minute` | `200` | Requests/minute at `/token`, `/as/par`, `/introspect`, `/revoke` and `/device_authorization` (and their realm twins). A request that a confidential client completes counts against that client, from whatever address it comes. Every other request (a public client, a wrong secret, an unknown `client_id`, a failed grant) counts against its source address (IPv6 per /64), so nobody can use up the limit of a client by naming it. Behind a proxy, set `server.trusted_proxies` before you upgrade: without it every request comes from the address of the proxy, and a stranger who sends `token_per_minute` junk requests in a minute makes Hearth answer every app of the realm with `429`. `/as/par` counts against a separate bucket of the same size |
 
 Applies to token issuance, introspection, and device-authorization requests. Same zero-warning
 behaviour as `admin_per_minute`.
@@ -350,7 +364,9 @@ approval notifier, and the admin webhook test-ping):
   `connect()` is the same lookup that is validated — there is no second lookup between the
   check and the connect. This closes the DNS-rebinding TOCTOU window where a hostname could
   resolve to a public address during the guard and then re-bind to a private address before
-  the actual TCP connect.
+  the actual TCP connect. A private IPv4 address behind the standard NAT64 prefix `64:ff9b::/96` is
+  refused too. Hearth cannot recognise a NAT64 gateway with a prefix of your own: block private
+  addresses on that gateway.
 
 - **HTTP redirects refused.** All four egress paths pin `max_redirects` to `0`. A `3xx`
   response cannot bounce the request to an internal target that was never validated.

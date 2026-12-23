@@ -2569,8 +2569,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminGroupMembership"];
                 };
             };
-            /** @description Invalid member type or id */
+            /** @description Invalid member type or id, or `cycle_detected`: the group would contain itself */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The group holds permissions the caller lacks, or the member holds admin permissions the caller lacks */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2578,6 +2585,13 @@ export interface operations {
             };
             /** @description No such group in the realm */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `resource_exhausted`: the nested groups would be more than 10 levels deep */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3264,6 +3278,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `resource_exhausted`: the chain of parent roles would be more than 10 levels deep */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     adminGetRole: {
@@ -3356,8 +3377,22 @@ export interface operations {
                     "application/json": components["schemas"]["AdminRole"];
                 };
             };
+            /** @description Invalid field, or `cycle_detected`: the role would inherit from itself */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description No such role in the realm */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `resource_exhausted`: the chain of parent roles would be more than 10 levels deep */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3778,6 +3813,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AdminRoleAssignment"];
                 };
+            };
+            /** @description The user is not a member of the organization that `org_id` names */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description The role holds permissions the caller lacks */
             403: {

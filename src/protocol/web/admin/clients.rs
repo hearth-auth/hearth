@@ -122,8 +122,10 @@ pub async fn admin_app_regenerate_secret(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, cid)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<DeleteForm>,
 ) -> Response {
+    let secure = state.is_secure_request(&headers);
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
     }
@@ -158,6 +160,16 @@ pub async fn admin_app_regenerate_secret(
         Err(IdentityError::InvalidInput { .. }) => {
             super::handlers_common::not_found("Cannot regenerate secret for a public client")
         }
+        Err(IdentityError::YamlManagedResource { .. }) => super::templates::redirect_with_flash(
+            &format!(
+                "/ui/admin/realms/{}/applications/{}",
+                target.0.name(),
+                client_id.as_uuid()
+            ),
+            "The secret of this application is set in hearth.yaml. Change it there.",
+            "error",
+            secure,
+        ),
         Err(e) => {
             tracing::warn!(error = %e, "regenerate_client_secret failed");
             super::handlers_common::server_error()

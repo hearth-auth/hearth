@@ -76,6 +76,7 @@ mod advisory_locks;
 mod authorization_codes;
 mod authorize_requests;
 mod claims_cache;
+mod client_metadata;
 mod client_secrets;
 mod clients;
 mod delegation;
@@ -515,6 +516,7 @@ fn mint_test_code(
         .authorize(
             realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),

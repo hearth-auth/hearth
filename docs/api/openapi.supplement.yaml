@@ -57,6 +57,30 @@ x-hearth-schema-patches:
     properties:
       token_endpoint_auth_method:
         enum: [client_secret_basic, client_secret_post, private_key_jwt, none]
+  v1AuthorizationRequest:
+    set:
+      dpop_jkt:
+        type: string
+        description: >-
+          SHA-256 thumbprint of the DPoP key that must redeem the code
+          (RFC 9449 §10)
+  v1IntrospectionResponse:
+    set:
+      aud:
+        description: >-
+          The audience: a string, or a list of strings when the token names more
+          than one
+        oneOf:
+          - {type: string}
+          - {type: array, items: {type: string}}
+      cnf:
+        type: object
+        description: >-
+          Only for a DPoP-bound token: the key that the caller must prove
+          (RFC 9449 §6.2)
+        required: [jkt]
+        properties:
+          jkt: {type: string, description: SHA-256 thumbprint of the key}
 
 paths:
   # ── Health / liveness ────────────────────────────────────────────────────
@@ -119,6 +143,51 @@ paths:
       responses:
         "200":
           description: OpenID Connect discovery metadata (RFC 8414)
+
+  /.well-known/oauth-authorization-server/realms/{realm}:
+    get:
+      summary: Authorization server metadata of a realm (RFC 8414)
+      operationId: realmAuthorizationServerMetadata
+      tags: [OIDC]
+      parameters:
+        - name: realm
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: JSON metadata document
+
+  /.well-known/openid-configuration/realms/{realm}:
+    get:
+      summary: OIDC discovery of a realm at its RFC 8414 address
+      operationId: realmOidcDiscoveryWellKnown
+      tags: [OIDC]
+      parameters:
+        - name: realm
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: JSON metadata document
+
+  /.well-known/oauth-protected-resource/realms/{realm}:
+    get:
+      summary: Protected resource metadata of a realm (RFC 9728)
+      operationId: realmProtectedResourceMetadata
+      tags: [OIDC]
+      parameters:
+        - name: realm
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: JSON metadata document
 
   /jwks:
     get:
@@ -298,6 +367,9 @@ paths:
         is then issued in that organization context, and its tokens carry
         `oid`. A user who is not an active member is refused at `/authorize`
         with `access_denied`.
+
+        `dpop_jkt`, or a `DPoP` proof header on this request, ties the code to
+        that key (RFC 9449 §10): only a proof from the key redeems it.
       operationId: pushedAuthorizationRequest
       tags: [OAuth]
       requestBody:
@@ -321,8 +393,8 @@ paths:
             authentication (carries `WWW-Authenticate: Basic`)
         "429":
           description: >-
-            The client's `security.rate_limiting.token_per_minute` budget
-            (keyed on the claimed `client_id`, else the client IP) is spent;
+            The `security.rate_limiting.token_per_minute` budget of the
+            source address, or of the confidential client, is spent;
             retry after `Retry-After` seconds
         "503":
           description: >-
@@ -343,6 +415,21 @@ paths:
       summary: End-session / logout endpoint (OIDC RP-Initiated Logout)
       operationId: endSessionPost
       tags: [OIDC]
+      requestBody:
+        required: false
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                id_token_hint:
+                  type: string
+                post_logout_redirect_uri:
+                  type: string
+                client_id:
+                  type: string
+                state:
+                  type: string
       responses:
         "302":
           description: Redirect to post-logout URI
@@ -1447,6 +1534,7 @@ paths:
           content: {application/json: {schema: {$ref: '#/components/schemas/AdminRole'}}}
         "400": {description: "Invalid name, permission or parent role"}
         "409": {description: A role with this name exists}
+        "413": {description: "`resource_exhausted`: the chain of parent roles would be more than 10 levels deep"}
   /admin/roles/{id}:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string}}
@@ -1471,7 +1559,9 @@ paths:
         "200":
           description: The updated role
           content: {application/json: {schema: {$ref: '#/components/schemas/AdminRole'}}}
+        "400": {description: "Invalid field, or `cycle_detected`: the role would inherit from itself"}
         "404": {description: No such role in the realm}
+        "413": {description: "`resource_exhausted`: the chain of parent roles would be more than 10 levels deep"}
     delete:
       summary: Delete a role
       operationId: adminDeleteRole
@@ -1568,8 +1658,10 @@ paths:
         "201":
           description: The new membership
           content: {application/json: {schema: {$ref: '#/components/schemas/AdminGroupMembership'}}}
-        "400": {description: Invalid member type or id}
+        "400": {description: "Invalid member type or id, or `cycle_detected`: the group would contain itself"}
+        "403": {description: "The group holds permissions the caller lacks, or the member holds admin permissions the caller lacks"}
         "404": {description: No such group in the realm}
+        "413": {description: "`resource_exhausted`: the nested groups would be more than 10 levels deep"}
   /admin/users/{id}/roles:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string}}

@@ -117,6 +117,7 @@ impl Rig {
             .authorize_from_session(
                 &self.realm,
                 &AuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     client_id: self.client.clone(),
                     redirect_uri: CALLBACK.to_string(),
@@ -401,4 +402,26 @@ async fn a_lower_limit_applies_at_the_next_use() {
             "{name}: the browser"
         );
     }
+}
+
+#[tokio::test]
+async fn a_token_does_not_outlast_a_limit_that_was_lowered() {
+    let rig = Rig::new(RealmConfig::default()).await;
+    let browser = rig.sign_in().expect("sign in");
+    let tokens = rig.open_app(&browser).expect("open the app");
+    rig.pass(10);
+    rig.set_config(RealmConfig {
+        absolute_timeout_secs: Some(15 * 60),
+        ..RealmConfig::default()
+    });
+
+    let refreshed = rig
+        .h
+        .identity()
+        .refresh_tokens(&rig.realm, tokens.refresh_token(), None, None)
+        .expect("the session has five minutes left");
+
+    let claims = hearth::identity::tokens::decode_claims_unverified(refreshed.access_token())
+        .expect("claims");
+    assert_eq!(claims.exp - claims.iat, 5 * 60);
 }

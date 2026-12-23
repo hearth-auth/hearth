@@ -340,6 +340,10 @@ identity_facade! {
             access_generation: uuid::Uuid,
             context: &SessionContext,
         ) -> Result<Session, IdentityError>;
+        fn sign_out(
+            realm_id: &RealmId,
+            session_id: &SessionId,
+        ) -> Result<Vec<oidc::FrontchannelTarget>, IdentityError>;
         fn revoke_session(realm_id: &RealmId, session_id: &SessionId) -> Result<(), IdentityError>;
         fn refresh_session(
             realm_id: &RealmId,
@@ -398,7 +402,14 @@ identity_facade! {
             dpop_jkt: Option<&str>,
             bind_ctx: Option<&RefreshBindContext>,
             resource: Option<&str>,
+            scope: Option<&str>,
         ) -> Result<TokenPair, IdentityError>;
+        fn client_of_metadata_document(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            url: &str,
+            http: &Arc<dyn federation::FederationHttpTransport>,
+        ) -> Result<OAuthClient, IdentityError>;
         fn register_client(
             realm_id: &RealmId,
             request: &RegisterClientRequest,
@@ -430,6 +441,7 @@ identity_facade! {
             realm_id: &RealmId,
             request: &TokenExchangeRequest,
         ) -> Result<OidcTokenResponse, IdentityError>;
+        fn id_token_subject(realm_id: &RealmId, id_token: &str) -> Result<UserId, IdentityError>;
         fn initiate_logout(
             realm_id: &RealmId,
             request: &oidc::RpLogoutRequest,
@@ -469,7 +481,6 @@ identity_facade! {
         fn approve_device_from_session(
             realm_id: &RealmId,
             user_code: &str,
-            user_id: &UserId,
             session_id: &SessionId,
         ) -> Result<(), IdentityError>;
         fn pending_device_authorization(
@@ -739,10 +750,14 @@ identity_facade! {
             client_id: &crate::core::ClientId,
             request: &UpdateClientRequest,
         ) -> Result<OAuthClient, IdentityError>;
+        fn mark_client_declared(
+            realm_id: &RealmId,
+            client_id: &ClientId,
+        ) -> Result<(), IdentityError>;
         fn update_client_from_config(
             realm_id: &RealmId,
             client_id: &crate::core::ClientId,
-            request: &UpdateClientRequest,
+            declared: &crate::identity::DeclaredClient,
         ) -> Result<OAuthClient, IdentityError>;
         fn regenerate_client_secret(
             realm_id: &RealmId,

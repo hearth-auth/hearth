@@ -66,6 +66,20 @@ impl EmbeddedIdentityEngine {
         })
     }
 
+    pub(super) fn consent_to_ask(
+        &self,
+        realm_id: &RealmId,
+        client: &OAuthClient,
+        key: &ConsentKey,
+        scopes: &[String],
+    ) -> Result<ConsentState, IdentityError> {
+        let state = self.consent_state(realm_id, client, key, scopes)?;
+        Ok(match state {
+            ConsentState::Held if client.metadata_document().is_some() => ConsentState::Missing,
+            state => state,
+        })
+    }
+
     pub(super) fn consent_state(
         &self,
         realm_id: &RealmId,

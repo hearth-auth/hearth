@@ -276,8 +276,10 @@ fn log_startup_notices(config: &hearth::config::Config) {
         warn!(vars = ?vars, "config references unset or empty environment variables");
     }
 
-    for warning in hearth::config::deferred_server_warnings(&config.server) {
-        warn!("{warning}");
+    if !config.dev_mode {
+        for warning in hearth::config::deferred_server_warnings(&config.server) {
+            warn!("{warning}");
+        }
     }
     if let Some(warning) = config
         .cluster
@@ -482,13 +484,20 @@ fn spawn_sighup_reloader(engines: &identity::Engines<'_>, protocol: &router::Pro
                     info!("programmatic reload triggered");
                 }
             }
-            run_config_reconciliation(
-                engine.as_ref(),
-                rbac.as_ref(),
-                cfg_path.as_deref(),
-                is_dev,
-                &registry,
-            );
+            let (engine, rbac) = (Arc::clone(&engine), Arc::clone(&rbac));
+            let (cfg_path, registry) = (cfg_path.clone(), Arc::clone(&registry));
+            let reload = tokio::task::spawn_blocking(move || {
+                run_config_reconciliation(
+                    engine.as_ref(),
+                    rbac.as_ref(),
+                    cfg_path.as_deref(),
+                    is_dev,
+                    &registry,
+                );
+            });
+            if let Err(e) = reload.await {
+                error!(error = %e, "configuration reload stopped");
+            }
         }
     });
 }
