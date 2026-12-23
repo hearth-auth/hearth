@@ -97,8 +97,6 @@ impl EmbeddedIdentityEngine {
             // INVARIANT: guard released in scoped block before I/O in get_or_create_saml_signing_key.
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             attempt_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            mfa_attempt_trackers: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; no .await in scope.
             mfa_dek_cache: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
@@ -189,8 +187,6 @@ impl EmbeddedIdentityEngine {
             // INVARIANT: guard released in scoped block before I/O in get_or_create_saml_signing_key.
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             attempt_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            mfa_attempt_trackers: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; no .await in scope.
             mfa_dek_cache: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.

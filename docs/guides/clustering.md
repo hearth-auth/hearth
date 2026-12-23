@@ -12,10 +12,12 @@ Hearth includes a partial Raft consensus implementation (`src/cluster/` via `ope
 
 **Single-node mode is the default and only production-supported configuration.** Omit the `cluster:` YAML section entirely. There is zero overhead — no extra port, no Raft log, no election timers.
 
-**State that is per node, not replicated**: rate limiters and the KDF admission gate count per
-node, and MFA / IP attempt counters are node-local. The secret that signs the browser cookies and
-the DPoP nonce secret are the same on every node: the first node that starts makes them and they
-are replicated. Peer mTLS accepts a
+**Limits that each node counts for itself**: requests per address and per realm, wrong passwords,
+sign-in links, reset mails and registrations, and the number of password checks at the same time.
+A cluster of N nodes allows up to N times each limit: with three nodes and a limit of 5 wrong
+passwords, up to 15 before every node refuses. The lock after 5 wrong second-factor codes is one
+count for all nodes. The secret that signs the browser cookies and the DPoP nonce secret are the
+same on every node: the first node that starts makes them and they are replicated. Peer mTLS accepts a
 certificate issued by the cluster CA only when it names the node ID its RPCs claim (URI SAN
 `urn:hearth:node:<id>`, see [Generating Certificates](#generating-certificates)).
 

@@ -11,7 +11,7 @@ use crate::identity::types::Realm;
 
 use super::{audit_metadata, AuditGap, EmbeddedIdentityEngine};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct AttemptTracker {
     pub(super) failed_count: u32,
     pub(super) last_failure_micros: i64,
@@ -214,17 +214,6 @@ impl EmbeddedIdentityEngine {
             &mut self.ip_login_rate_trackers.lock_unpoisoned(),
             |row| RecentFailures::from_row(row, rate_limit.ip_max_attempts),
             |ip| Some(Self::ip_login_tracker_key(realm_id, ip)),
-        );
-
-        self.restore_tracker_rows(
-            realm_id,
-            &keys::mfa_tracker_scan_prefix(),
-            &mut self.mfa_attempt_trackers.lock_unpoisoned(),
-            |row| {
-                let (max, window) = (Self::MFA_MAX_ATTEMPTS, Self::MFA_LOCKOUT_MICROS);
-                AttemptTracker::from_row(row, max, window, now)
-            },
-            user_key(Self::mfa_tracker_key),
         );
 
         self.restore_tracker_rows(

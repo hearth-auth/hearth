@@ -442,6 +442,7 @@ impl EmbeddedIdentityEngine {
             keys::encode_link_mark(user_id),
             keys::encode_sign_in_removal(user_id),
             keys::encode_latest_session(user_id),
+            keys::encode_mfa_guesses(user_id),
         ] {
             if self
                 .storage
@@ -848,8 +849,7 @@ impl UserEngine for EmbeddedIdentityEngine {
         let user = self.update_user_impl(realm_id, user_id, request, audit_ctx, turn)?;
         if audit_ctx.is_some() && request.status == Some(UserStatus::Active) {
             self.clear_attempts(realm_id, user_id);
-            self.clear_mfa_attempts(realm_id, user_id);
-            self.release_mfa_guesses(realm_id, user_id);
+            self.forget_mfa_guesses(realm_id, user_id);
         }
         Ok(user)
     }

@@ -8,7 +8,6 @@ fn a_panic_under_a_shared_lock_does_not_stop_later_requests() {
     panic_under(&engine.org_write_lock);
     for trackers in [
         &engine.attempt_trackers,
-        &engine.mfa_attempt_trackers,
         &engine.magic_link_rate_trackers,
         &engine.password_reset_rate_trackers,
         &engine.registration_email_rate_trackers,

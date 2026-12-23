@@ -1062,8 +1062,14 @@ pub(crate) fn ip_login_tracker_scan_prefix() -> Vec<u8> {
     IP_LOGIN_TRACKER_PREFIX.as_bytes().to_vec()
 }
 
-pub(crate) fn encode_mfa_tracker(user_id: &UserId) -> Vec<u8> {
-    format!("{MFA_TRACKER_PREFIX}{}", user_id.as_uuid()).into_bytes()
+const MFA_GUESSES_PREFIX: &str = "mfa:guesses:";
+
+pub(crate) fn encode_mfa_guesses(user_id: &UserId) -> Vec<u8> {
+    format!("{MFA_GUESSES_PREFIX}{}", user_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn mfa_guesses_scan_prefix() -> Vec<u8> {
+    MFA_GUESSES_PREFIX.as_bytes().to_vec()
 }
 
 pub(crate) fn mfa_tracker_scan_prefix() -> Vec<u8> {
