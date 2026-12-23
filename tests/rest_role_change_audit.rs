@@ -468,3 +468,30 @@ async fn every_change_of_a_group_role_webhook_or_password_mail_names_the_admin()
     }
     assert!(missing.is_empty(), "wrong or missing events: {missing:#?}");
 }
+
+#[tokio::test]
+async fn an_import_names_the_admin_and_says_that_a_password_came_with_the_user() {
+    let f = Fixture::new().await;
+    let phc = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$\
+               RdescudvJCsgt3ub+b7dWRWJTmaaJObGRdescudvJCs";
+    let users = serde_json::json!({ "users": [
+        { "email": "with@example.com", "display_name": "With", "password_hash": phc },
+        { "email": "without@example.com", "display_name": "Without" },
+    ]});
+    let (status, answer) = f.call("POST", "/admin/users/import", Some(&users)).await;
+    assert!(status.is_success(), "{status} {answer}");
+    assert_eq!(answer["imported"], 2, "{answer}");
+
+    let events = f.events(AuditAction::UserCreated);
+    for (n, password) in [(0, Some("imported")), (1, None)] {
+        let id = answer["results"][n]["id"].as_str().expect("id");
+        let of_user: Vec<_> = events.iter().filter(|e| e.resource_id == id).collect();
+        assert_eq!(
+            of_user.len(),
+            1,
+            "one event by the admin for {id}: {events:?}"
+        );
+        assert_eq!(meta(of_user[0], "via"), Some("api"));
+        assert_eq!(meta(of_user[0], "password"), password);
+    }
+}
