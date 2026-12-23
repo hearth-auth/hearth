@@ -607,6 +607,8 @@ async fn post_expired_ra_token_redirects_to_root() {
                 mfa_proof: hearth::identity::MfaProof::None,
                 sign_in: hearth::identity::SignInMethod::Unknown,
                 browser_session_revoked: false,
+                proof_added: false,
+                session_id: None,
                 resource: None,
             },
             None,

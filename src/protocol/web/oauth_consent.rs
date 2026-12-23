@@ -203,7 +203,8 @@ async fn authorize_get_impl(
     {
         return resp;
     }
-    if let Some(refusal) = super::authorize_gate::mfa_use_gate(state, realm, session, &params).await
+    if let Some(refusal) =
+        super::authorize_gate::mfa_use_gate(state, realm, &session.user_id, &params).await
     {
         return refusal;
     }
@@ -701,7 +702,9 @@ async fn consent_gate_refusal(
     headers: &axum::http::HeaderMap,
     params: &AuthorizeParams,
 ) -> Option<Response> {
-    match super::authorize_gate::mfa_use_gate(state, &session.realm_id, session, params).await {
+    match super::authorize_gate::mfa_use_gate(state, &session.realm_id, &session.user_id, params)
+        .await
+    {
         Some(refusal) => Some(refusal),
         None => {
             super::required_action::required_action_intercept(

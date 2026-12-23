@@ -7,7 +7,10 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
 use serde::Deserialize;
 
-use crate::identity::{gate, IdentityError, KdfGateError, MfaProof, SessionContext};
+use crate::identity::{
+    gate, is_totp_code, FactorEnrolment, IdentityError, KdfGateError, MfaProof, RequiredAction,
+    SecondFactor, SessionContext, SignInStep,
+};
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
 use super::super::auth::{
@@ -76,6 +79,8 @@ impl MfaEnrollRequiredTemplate {
 #[template(path = "ui/mfa_challenge.html")]
 struct MfaChallengeTemplate {
     recovery: bool,
+    withdrawn: bool,
+    closed: bool,
     error: Option<String>,
     form_action: String,
     recovery_code_url: String,
@@ -103,6 +108,8 @@ impl MfaChallengeTemplate {
     ) -> Self {
         Self {
             recovery: false,
+            withdrawn: false,
+            closed: false,
             error,
             form_action: "/ui/mfa-challenge".to_string(),
             recovery_code_url: "/ui/mfa-recovery".to_string(),
@@ -134,14 +141,14 @@ pub async fn mfa_challenge_form(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
-    challenge_page(&state, &headers, false)
+    challenge_page(&state, &headers, false).await
 }
 
 pub async fn mfa_recovery_form(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
-    challenge_page(&state, &headers, true)
+    challenge_page(&state, &headers, true).await
 }
 
-fn challenge_page(state: &WebState, headers: &HeaderMap, recovery: bool) -> Response {
+async fn challenge_page(state: &Arc<WebState>, headers: &HeaderMap, recovery: bool) -> Response {
     let Some(raw) = cookie_value_from_headers(headers, MFA_PENDING_COOKIE) else {
         return Redirect::to("/ui/login").into_response();
     };
@@ -149,6 +156,13 @@ fn challenge_page(state: &WebState, headers: &HeaderMap, recovery: bool) -> Resp
     else {
         return Redirect::to("/ui/login").into_response();
     };
+    let replacement = match withdrawn_totp_replacement(state, &pending).await {
+        Ok(replacement) => replacement,
+        Err(response) => return response,
+    };
+    if replacement == WithdrawnTotp::NothingToSetUp {
+        return nothing_to_set_up_page(state);
+    }
 
     let secure = state.is_secure_request(headers);
     let (csrf_value, fresh_cookie) =
@@ -166,6 +180,7 @@ fn challenge_page(state: &WebState, headers: &HeaderMap, recovery: bool) -> Resp
         pending.return_to,
     );
     tmpl.recovery = recovery;
+    tmpl.withdrawn = replacement != WithdrawnTotp::No;
     tmpl.csrf = Some(csrf_value);
 
     let mut resp = render(&tmpl);
@@ -198,17 +213,26 @@ pub async fn mfa_challenge_submit(
         return challenge_csrf_expired_response(&state, &headers, &pending);
     }
 
-    let code = form.code.trim();
-    let verify_result = match verify_challenge_code(&state, &headers, &pending, code).await {
-        Ok(result) => result,
+    let withdrawn = match withdrawn_totp_replacement(&state, &pending).await {
+        Ok(WithdrawnTotp::NothingToSetUp) => return nothing_to_set_up_page(&state),
+        Ok(WithdrawnTotp::SetUp(action)) => Some(action),
+        Ok(WithdrawnTotp::No) => None,
         Err(response) => return response,
     };
+
+    let code = form.code.trim();
+    let verify_result =
+        match verify_challenge_code(&state, &headers, &pending, code, withdrawn.is_some()).await {
+            Ok(result) => result,
+            Err(response) => return response,
+        };
     if let Err(e) = verify_result {
         return challenge_failure_response(
             &state,
             &headers,
             pending.return_to.clone(),
             !is_totp_code(code),
+            withdrawn.is_some(),
             e,
         );
     }
@@ -234,6 +258,9 @@ pub async fn mfa_challenge_submit(
         }
     }
 
+    if let Some(action) = withdrawn {
+        return start_replacement(&state, &headers, &pending, session_ctx, action).await;
+    }
     match finish_mfa_sign_in(&state, &headers, &pending, session_ctx).await {
         Ok(response) => response,
         Err(e) => {
@@ -263,8 +290,89 @@ fn challenge_csrf_expired_response(
     resp
 }
 
-fn is_totp_code(code: &str) -> bool {
-    code.len() == 6 && code.chars().all(|c| c.is_ascii_digit())
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WithdrawnTotp {
+    No,
+    SetUp(RequiredAction),
+    NothingToSetUp,
+}
+
+async fn withdrawn_totp_replacement(
+    state: &Arc<WebState>,
+    pending: &super::auth::MfaPending,
+) -> Result<WithdrawnTotp, Response> {
+    let lookup = async {
+        let mfa_required = state
+            .identity
+            .effective_mfa_requirement(&pending.realm_id, &pending.user_id, None)
+            .await?;
+        let factors = state
+            .identity
+            .second_factors(&pending.realm_id, &pending.user_id)
+            .await?;
+        let first = pending.first_factor;
+        let step = factors.next_step(first.sign_in_method(), first.proof(), mfa_required);
+        if step != SignInStep::Prove(SecondFactor::WithdrawnTotp) {
+            return Ok(WithdrawnTotp::No);
+        }
+        Ok(match factors.replacement_for_withdrawn_totp(mfa_required) {
+            Some(FactorEnrolment::EmailOtp) => WithdrawnTotp::SetUp(RequiredAction::EnrollEmailOtp),
+            Some(FactorEnrolment::Totp | FactorEnrolment::Passkey) => {
+                WithdrawnTotp::SetUp(RequiredAction::EnrollMfa)
+            }
+            None => WithdrawnTotp::NothingToSetUp,
+        })
+    };
+    lookup.await.map_err(|e: IdentityError| {
+        tracing::warn!(error = %e, "mfa-challenge: factor lookup failed");
+        internal_error_response()
+    })
+}
+
+fn nothing_to_set_up_page(state: &WebState) -> Response {
+    let mut tmpl = MfaChallengeTemplate::new(
+        Some(
+            "Authenticator apps are no longer accepted here, and there is no other method that \
+             you can set up. Ask your administrator to allow one."
+                .to_string(),
+        ),
+        state.product_name.clone(),
+        state.logo_url.clone(),
+        None,
+    );
+    tmpl.closed = true;
+    render_status(&tmpl, StatusCode::CONFLICT)
+}
+
+async fn start_replacement(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    pending: &super::auth::MfaPending,
+    session_ctx: SessionContext,
+    action: RequiredAction,
+) -> Response {
+    let first = pending.first_factor;
+    let started = super::required_action::start_browser_actions(
+        state,
+        &pending.realm_id,
+        &pending.user_id,
+        pending.return_to.as_deref(),
+        &SessionContext {
+            mfa_proof: first.proof(),
+            sign_in: first.sign_in_method(),
+            ..session_ctx
+        },
+        first,
+        headers,
+        state.clock.now(),
+        &super::required_action::ActionScope {
+            client_id: None,
+            set_up: Some(action),
+        },
+    )
+    .await;
+    state.set_current_realm(pending.realm_id.clone());
+    started.unwrap_or_else(|| Redirect::to("/ui/login").into_response())
 }
 
 async fn verify_challenge_code(
@@ -272,19 +380,35 @@ async fn verify_challenge_code(
     headers: &HeaderMap,
     pending: &super::auth::MfaPending,
     code: &str,
+    withdrawn: bool,
 ) -> Result<Result<(), IdentityError>, Response> {
     if is_totp_code(code) {
-        return Ok(state
-            .identity
-            .verify_totp(&pending.realm_id, &pending.user_id, code)
-            .await);
+        let (realm_id, user_id) = (&pending.realm_id, &pending.user_id);
+        return Ok(if withdrawn {
+            state
+                .identity
+                .verify_withdrawn_totp(realm_id, user_id, code)
+                .await
+        } else {
+            state.identity.verify_totp(realm_id, user_id, code).await
+        });
     }
     let identity = state.identity.clone();
     let realm_id = pending.realm_id.clone();
     let user_id = pending.user_id.clone();
     let candidate = code.to_string();
     match gate()
-        .admitted(identity.verify_recovery_code(&realm_id, &user_id, &candidate))
+        .admitted(async {
+            if withdrawn {
+                identity
+                    .verify_withdrawn_totp(&realm_id, &user_id, &candidate)
+                    .await
+            } else {
+                identity
+                    .verify_recovery_code(&realm_id, &user_id, &candidate)
+                    .await
+            }
+        })
         .await
     {
         Ok(result) => Ok(result),
@@ -308,6 +432,7 @@ fn challenge_failure_response(
     headers: &HeaderMap,
     return_to: Option<String>,
     recovery: bool,
+    withdrawn: bool,
     error: IdentityError,
 ) -> Response {
     let (message, status) = match error {
@@ -330,6 +455,7 @@ fn challenge_failure_response(
         return_to,
     );
     tmpl.recovery = recovery;
+    tmpl.withdrawn = withdrawn;
     tmpl.csrf = super::auth::csrf_cookie_value_from_headers(headers).map(str::to_string);
     render_status(&tmpl, status)
 }

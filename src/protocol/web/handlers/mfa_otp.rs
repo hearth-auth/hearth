@@ -20,6 +20,7 @@ use super::super::WebState;
 use super::dashboard::append_cookie;
 use super::mfa::mfa_expired_response;
 use super::realm_resolution::internal_error_response;
+use super::second_factor::SecondFactorStep;
 
 #[derive(Template)]
 #[template(path = "ui/mfa_otp_challenge.html")]
@@ -79,23 +80,18 @@ impl OtpFactor {
     }
 }
 
-pub(in crate::protocol::web) fn otp_factor_for(
+async fn owed_step(
     state: &Arc<WebState>,
     realm: &crate::identity::Realm,
     user: &crate::identity::User,
-    first: super::auth::FirstFactor,
-) -> Option<OtpFactor> {
-    let methods = realm.config().mfa_methods.clone();
-    let offers = |name: &str| methods.as_ref().is_none_or(|m| m.iter().any(|x| x == name));
-    let holds_email = offers("email_otp") && user.email_otp_enabled() && first.allows_email_otp();
-    let email_deliverable = state.email.is_some();
-    if holds_email && email_deliverable {
-        return Some(OtpFactor::Email);
-    }
-    if holds_email {
-        return Some(OtpFactor::Email);
-    }
-    None
+    pending: &super::auth::MfaPending,
+) -> Result<Option<SecondFactorStep>, Response> {
+    super::second_factor::second_factor_step(state, realm, user, pending.first_factor)
+        .await
+        .map_err(|e| {
+            tracing::warn!(error = %e, "mfa-otp-challenge: factor lookup failed");
+            internal_error_response()
+        })
 }
 
 async fn issue_login_otp(
@@ -152,8 +148,10 @@ pub async fn mfa_otp_challenge_form(
     ) else {
         return Redirect::to("/ui/login").into_response();
     };
-    let Some(factor) = otp_factor_for(&state, &realm, &user, pending.first_factor) else {
-        return Redirect::to("/ui/login").into_response();
+    let factor = match owed_step(&state, &realm, &user, &pending).await {
+        Ok(Some(SecondFactorStep::Otp(factor))) => factor,
+        Ok(step) => return Redirect::to(step.map_or("/ui/login", |s| s.path())).into_response(),
+        Err(response) => return response,
     };
 
     let secure = state.is_secure_request(&headers);
@@ -307,8 +305,10 @@ pub async fn mfa_otp_challenge_submit(
     ) else {
         return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
     };
-    if otp_factor_for(&state, &realm, &user, pending.first_factor) != Some(factor) {
-        return Redirect::to("/ui/mfa-otp-challenge").into_response();
+    match owed_step(&state, &realm, &user, &pending).await {
+        Ok(Some(SecondFactorStep::Otp(owed))) if owed == factor => {}
+        Ok(_) => return Redirect::to("/ui/mfa-otp-challenge").into_response(),
+        Err(response) => return response,
     }
 
     let csrf_ok = match cookie_value_from_headers(&headers, super::auth::CSRF_COOKIE) {

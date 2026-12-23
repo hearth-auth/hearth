@@ -9,6 +9,13 @@
   <h1 class="mb-2 text-center font-display text-xl font-medium text-ht-content-primary">
     {% if recovery %}Use a recovery code{% else %}Two-factor authentication{% endif %}
   </h1>
+  {% if !closed %}
+  {% if withdrawn %}
+  <p class="mb-4 text-center text-sm text-ht-content-secondary">
+    Authenticator apps are no longer used here. Enter one last code, then set up another
+    method on the next page.
+  </p>
+  {% endif %}
   <p class="mb-6 text-center text-sm text-ht-content-muted">
     {% if recovery %}
     Enter one of the recovery codes you saved when you set up two-factor authentication.
@@ -17,6 +24,7 @@
     Open your authenticator app and enter the 6-digit code.
     {% endif %}
   </p>
+  {% endif %}
 
   {% match error %}
     {% when Some with (msg) %}
@@ -35,6 +43,14 @@
     {% when None %}
   {% endmatch %}
 
+  {% if closed %}
+  <div class="text-center">
+    <a href="/ui/login"
+       class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand rounded">
+      Back to sign in
+    </a>
+  </div>
+  {% else %}
   <form method="post" action="{{ form_action }}" class="space-y-4" autocomplete="off">
     {% match return_to %}
       {% when Some with (r) %}
@@ -87,5 +103,6 @@
       </a>
     </div>
   </form>
+  {% endif %}
 </div>
 {% endblock %}

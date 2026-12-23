@@ -20,11 +20,13 @@ use crate::core::{ClientId, FormSecret, RealmId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::ra_token::{self, OidcParams};
 use crate::identity::RequiredAction;
-use crate::identity::{MfaProof, SessionContext, SignInMethod, UpdateUserRequest};
+use crate::identity::{MfaProof, SessionContext, SignInMethod, SignInStep, UpdateUserRequest};
 use crate::protocol::client_info::PeerAddr;
 use crate::protocol::web::auth::{issue_auth_cookies, FirstFactor, IssuedCookies};
 
-use super::authorize_gate::{refuse_if_silent, run_authorize_gates, AuthorizeParams, Gate};
+use super::authorize_gate::{
+    mfa_use_gate, refuse_if_silent, run_authorize_gates, AuthorizeParams, Gate,
+};
 use super::handlers::append_cookie;
 use super::handlers_common;
 use super::templates::render;
@@ -75,8 +77,18 @@ pub(super) async fn required_action_intercept(
     secure: bool,
     now: Timestamp,
 ) -> Option<Response> {
-    let client_id = params.client_id.as_uuid().to_string();
-    let mut actions = match pending_required_actions(state, realm, user_id, Some(&client_id)).await
+    let mut actions = match pending_required_actions(
+        state,
+        realm,
+        user_id,
+        &ActionScope {
+            client_id: Some(&params.client_id),
+            set_up: None,
+        },
+        params.sign_in,
+        params.mfa_proof,
+    )
+    .await
     {
         Ok(Some(actions)) => actions,
         Ok(None) => return None,
@@ -120,11 +132,19 @@ pub(super) async fn required_action_intercept(
     Some(response)
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct ActionScope<'a> {
+    pub client_id: Option<&'a ClientId>,
+    pub set_up: Option<RequiredAction>,
+}
+
 async fn pending_required_actions(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
-    client_id: Option<&str>,
+    scope: &ActionScope<'_>,
+    sign_in: SignInMethod,
+    proof: MfaProof,
 ) -> Result<Option<Vec<RequiredAction>>, Response> {
     let user = match state.identity.get_user(realm, user_id) {
         Ok(Some(u)) if u.status() == crate::identity::UserStatus::Active => u,
@@ -151,21 +171,29 @@ async fn pending_required_actions(
     };
 
     let mut actions: Vec<RequiredAction> = user.required_actions().to_vec();
-    inject_enroll_email_otp_if_needed(
-        state,
-        realm,
-        user_id,
-        &user,
-        realm_config.as_ref(),
-        &mut actions,
-    )
-    .await;
+    if let Some(action) = scope.set_up {
+        if !actions.contains(&action) {
+            actions.push(action);
+        }
+    }
+    if sign_in != SignInMethod::Inbox {
+        inject_enroll_email_otp_if_needed(
+            state,
+            realm,
+            user_id,
+            &user,
+            realm_config.as_ref(),
+            &mut actions,
+        )
+        .await;
+    }
     inject_enroll_mfa_if_needed(
         state,
         realm,
         user_id,
-        realm_config.as_ref(),
-        client_id,
+        scope.client_id,
+        sign_in,
+        proof,
         &mut actions,
     )
     .await
@@ -183,8 +211,36 @@ pub async fn required_action_check_browser(
     headers: &HeaderMap,
     now: Timestamp,
 ) -> Option<Response> {
+    start_browser_actions(
+        state,
+        realm,
+        user_id,
+        return_to,
+        ctx,
+        first_factor,
+        headers,
+        now,
+        &ActionScope::default(),
+    )
+    .await
+}
+
+pub(super) async fn start_browser_actions(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    user_id: &UserId,
+    return_to: Option<&str>,
+    ctx: &SessionContext,
+    first_factor: FirstFactor,
+    headers: &HeaderMap,
+    now: Timestamp,
+    scope: &ActionScope<'_>,
+) -> Option<Response> {
     let inbox_first_factor = !first_factor.allows_email_otp();
-    let mut actions = match pending_required_actions(state, realm, user_id, None).await {
+    let sign_in = first_factor.sign_in_method();
+    let pending =
+        pending_required_actions(state, realm, user_id, scope, sign_in, ctx.mfa_proof).await;
+    let mut actions = match pending {
         Ok(Some(actions)) => actions,
         Ok(None) => return None,
         Err(resp) => return Some(resp),
@@ -226,12 +282,17 @@ pub async fn required_action_check_browser(
                 "required actions: this login cannot meet the realm's second-factor policy; \
                  not starting the flow"
             );
-            return Some(owed_factor_or_refusal(state, realm, user_id, return_to, secure).await);
+            return Some(
+                owed_factor_or_refusal(state, realm, user_id, first_factor, return_to, secure)
+                    .await,
+            );
         }
     }
 
     actions.sort_by_key(|a| a.priority());
     let first = actions[0];
+
+    super::auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
 
     let token = match state
         .identity
@@ -255,8 +316,6 @@ pub async fn required_action_check_browser(
         }
     };
 
-    super::auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
-
     let cookie = ra_token::ra_session_cookie(&token, secure);
     let path = format!("/required-action/{}", first.as_path_segment());
     let mut response = Redirect::to(&path).into_response();
@@ -276,10 +335,8 @@ fn best_reachable_proof(
     if offers_passkeys && actions.contains(&RequiredAction::EnrollMfa) {
         return MfaProof::ProvedWebAuthn;
     }
-    if actions.contains(&RequiredAction::EnrollMfa)
-        && matches!(proof, MfaProof::None | MfaProof::EmailOtp)
-    {
-        return MfaProof::Proved;
+    if actions.contains(&RequiredAction::EnrollMfa) {
+        return proof.with_proved_second_factor();
     }
     if actions.contains(&RequiredAction::EnrollEmailOtp) && proof == MfaProof::None {
         return MfaProof::EmailOtp;
@@ -302,6 +359,7 @@ async fn owed_factor_or_refusal(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
+    first: FirstFactor,
     return_to: Option<&str>,
     secure: bool,
 ) -> Response {
@@ -311,7 +369,6 @@ async fn owed_factor_or_refusal(
     ) else {
         return handlers_common::server_error();
     };
-    let first = super::auth::FirstFactor::Inbox;
     match super::second_factor::second_factor_step(state, &realm_record, &user, first).await {
         Ok(Some(step @ super::second_factor::SecondFactorStep::Passkey)) => {
             super::second_factor::redirect_to_second_factor(
@@ -365,8 +422,15 @@ pub async fn resume_browser_flow(
     let session = match state.identity.create_session(realm, &user_id, &ctx).await {
         Ok(s) => s,
         Err(IdentityError::MfaRequired) => {
-            let mut response =
-                owed_factor_or_refusal(state, realm, &user_id, return_to.as_deref(), secure).await;
+            let mut response = owed_factor_or_refusal(
+                state,
+                realm,
+                &user_id,
+                FirstFactor::of_sign_in(sign_in),
+                return_to.as_deref(),
+                secure,
+            )
+            .await;
             append_cookie(&mut response, &clear_cookie);
             return response;
         }
@@ -413,24 +477,37 @@ pub async fn resume_oidc_flow(
         return handlers_common::server_error();
     };
     let user_id = UserId::new(user_uuid);
-    let Some(params) = AuthorizeParams::from_oidc_params(&oidc_params) else {
+    let Some(mut params) = AuthorizeParams::from_oidc_params(&oidc_params) else {
         tracing::warn!("resume_oidc_flow: RA session carries unparseable OIDC params");
         return handlers_common::server_error();
     };
 
-    let new_session_cookies = if oidc_params.browser_session_revoked {
+    if let Some(mut refusal) = mfa_use_gate(state, realm, &user_id, &params).await {
+        append_cookie(&mut refusal, &clear_cookie);
+        return refusal;
+    }
+
+    let new_session_cookies = if oidc_params.browser_session_revoked || oidc_params.proof_added {
         let ctx = SessionContext {
             mfa_proof: oidc_params.mfa_proof,
             sign_in: oidc_params.sign_in,
             ..client.clone()
         };
         match state.identity.create_session(realm, &user_id, &ctx).await {
-            Ok(session) => Some(issue_auth_cookies(
-                &state.cookie_secret,
-                realm,
-                session.id(),
-                secure,
-            )),
+            Ok(session) => {
+                let replaced = params.session_id.replace(session.id().clone());
+                if let Some(old) = replaced.filter(|_| !oidc_params.browser_session_revoked) {
+                    if let Err(e) = state.identity.revoke_session(realm, &old).await {
+                        tracing::warn!(error = %e, "resume_oidc_flow: revoking the replaced session failed");
+                    }
+                }
+                Some(issue_auth_cookies(
+                    &state.cookie_secret,
+                    realm,
+                    session.id(),
+                    secure,
+                ))
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "resume_oidc_flow: create_session failed");
                 let mut response = handlers_common::server_error();
@@ -577,55 +654,33 @@ async fn inject_enroll_email_otp_if_needed(
     }
 }
 
-const fn enroll_mfa_needed(realm_requires_passkey: bool, has_passkeys: bool) -> bool {
-    realm_requires_passkey && !has_passkeys
-}
-
 async fn inject_enroll_mfa_if_needed(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
-    realm_config: Option<&crate::identity::RealmConfig>,
-    client_id_str: Option<&str>,
+    client_id: Option<&ClientId>,
+    sign_in: SignInMethod,
+    proof: MfaProof,
     actions: &mut Vec<RequiredAction>,
 ) -> Result<(), ()> {
     if actions.contains(&RequiredAction::EnrollMfa) {
         return Ok(());
     }
-    let refuse = |what: &str, e: &dyn std::fmt::Display| {
-        tracing::warn!(
-            error = %e,
-            realm_id = %realm.as_uuid(),
-            lookup = what,
-            "required actions: MFA-requirement lookup failed; refusing"
-        );
+    let step = super::second_factor::step_for_app(state, realm, user_id, client_id, sign_in, proof)
+        .await
+        .map_err(|e| {
+            tracing::warn!(
+                error = %e,
+                realm_id = %realm.as_uuid(),
+                "required actions: second-factor lookup failed; refusing"
+            );
+        })?;
+    let set_up = match step {
+        SignInStep::Enrol(_) | SignInStep::NothingOffered => true,
+        SignInStep::VerifyPasskeyUser => client_id.is_some(),
+        SignInStep::Done | SignInStep::Prove(_) => false,
     };
-
-    let has_totp = state
-        .identity
-        .mfa_enabled(realm, user_id)
-        .await
-        .map_err(|e| refuse("totp", &e))?;
-    let has_passkeys = !state
-        .identity
-        .list_webauthn_credentials(realm, user_id)
-        .await
-        .map_err(|e| refuse("passkeys", &e))?
-        .is_empty();
-
-    let realm_requires_passkey = realm_config
-        .and_then(|c| c.webauthn_required)
-        .unwrap_or(false);
-    if enroll_mfa_needed(realm_requires_passkey, has_passkeys) {
-        actions.push(RequiredAction::EnrollMfa);
-        return Ok(());
-    }
-
-    if has_totp || has_passkeys {
-        return Ok(());
-    }
-
-    if mfa_requirement_for(state, realm, user_id, client_id_str).await? {
+    if set_up {
         actions.push(RequiredAction::EnrollMfa);
     }
     Ok(())

@@ -39,6 +39,10 @@ pub struct OidcParams {
     pub sign_in: SignInMethod,
     #[serde(default)]
     pub browser_session_revoked: bool,
+    #[serde(default)]
+    pub proof_added: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -168,19 +172,45 @@ pub fn generate_browser(
 }
 
 impl RaClaims {
-    pub fn record_verified_passkey(&mut self) {
-        self.mfa_proof = MfaProof::ProvedWebAuthn;
+    #[must_use]
+    pub fn proof(&self) -> MfaProof {
+        self.oidc_params
+            .as_ref()
+            .map_or(self.mfa_proof, |oidc| oidc.mfa_proof)
     }
 
-    pub fn record_enrolled_factor(&mut self) {
-        if matches!(self.mfa_proof, MfaProof::None | MfaProof::EmailOtp) {
-            self.mfa_proof = MfaProof::Proved;
+    #[must_use]
+    pub fn opened_by(&self) -> SignInMethod {
+        self.oidc_params
+            .as_ref()
+            .map_or(self.sign_in, |oidc| oidc.sign_in)
+    }
+
+    fn set_proof(&mut self, proof: MfaProof) {
+        if proof == self.proof() {
+            return;
+        }
+        match self.oidc_params.as_mut() {
+            Some(oidc) => {
+                oidc.mfa_proof = proof;
+                oidc.proof_added = true;
+            }
+            None => self.mfa_proof = proof,
         }
     }
 
+    pub fn record_verified_passkey(&mut self) {
+        self.set_proof(MfaProof::ProvedWebAuthn);
+    }
+
+    pub fn record_enrolled_factor(&mut self) {
+        self.set_proof(self.proof().with_proved_second_factor());
+    }
+
     pub fn record_enrolled_email_otp(&mut self) {
-        if !self.inbox_first_factor && self.mfa_proof == MfaProof::None {
-            self.mfa_proof = MfaProof::EmailOtp;
+        let from_inbox = self.inbox_first_factor || self.opened_by() == SignInMethod::Inbox;
+        if !from_inbox && self.proof() == MfaProof::None {
+            self.set_proof(MfaProof::EmailOtp);
         }
     }
 }
@@ -298,6 +328,8 @@ mod tests {
             mfa_proof: MfaProof::None,
             sign_in: SignInMethod::Unknown,
             browser_session_revoked: false,
+            proof_added: false,
+            session_id: None,
             resource: None,
         }
     }
@@ -495,13 +527,13 @@ mod tests {
     }
 
     #[test]
-    fn an_enrolled_factor_raises_only_a_login_that_proved_nothing() {
+    fn an_enrolled_factor_raises_every_login_below_mfa() {
         for (before, after) in [
             (MfaProof::None, MfaProof::Proved),
             (MfaProof::EmailOtp, MfaProof::Proved),
             (MfaProof::Proved, MfaProof::Proved),
             (MfaProof::ProvedWebAuthn, MfaProof::ProvedWebAuthn),
-            (MfaProof::PasskeyPossession, MfaProof::PasskeyPossession),
+            (MfaProof::PasskeyPossession, MfaProof::Proved),
         ] {
             let mut claims = browser_claims(before);
             claims.record_enrolled_factor();

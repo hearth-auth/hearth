@@ -10,8 +10,8 @@ use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::ra_token;
-use crate::identity::RequiredAction;
 use crate::identity::SessionContext;
+use crate::identity::{FactorEnrolment, RequiredAction};
 use crate::protocol::client_info::PeerAddr;
 
 use super::super::handlers_common;
@@ -19,8 +19,8 @@ use super::super::WebState;
 
 use super::passkey::render_enroll_passkey_page;
 use super::{
-    advance_flow, clear_persisted_action, client_context, ra_form_ok, ra_form_refused,
-    ra_form_token, read_ra_cookie, skip_satisfied_action,
+    advance_flow, clear_persisted_action, client_context, mfa_requirement_for, ra_form_ok,
+    ra_form_refused, ra_form_token, read_ra_cookie, skip_satisfied_action,
 };
 
 #[derive(Template)]
@@ -56,62 +56,46 @@ pub(super) enum EnrollMfaStatus {
     Satisfied,
     NeedsPasskey,
     NeedsTotp,
+    NothingOffered { required: bool },
 }
 
 pub(super) async fn enroll_mfa_status(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
+    claims: &ra_token::RaClaims,
 ) -> Result<EnrollMfaStatus, ()> {
-    let log = |what: &str, e: &dyn std::fmt::Display| {
-        tracing::warn!(error = %e, lookup = what, "enroll_mfa_status: lookup failed");
-    };
-    let has_totp = state
+    let factors = state
         .identity
-        .mfa_enabled(realm, user_id)
+        .second_factors(realm, user_id)
         .await
-        .map_err(|e| log("totp", &e))?;
-    let has_passkeys = !state
-        .identity
-        .list_webauthn_credentials(realm, user_id)
-        .await
-        .map_err(|e| log("passkeys", &e))?
-        .is_empty();
-    let realm_requires_passkey = state
-        .identity
-        .get_realm(realm)
-        .await
-        .map_err(|e| log("realm", &e))?
-        .and_then(|r| r.config().webauthn_required)
-        .unwrap_or(false);
-    Ok(if has_passkeys || (has_totp && !realm_requires_passkey) {
-        EnrollMfaStatus::Satisfied
-    } else if realm_requires_passkey {
-        EnrollMfaStatus::NeedsPasskey
-    } else {
-        EnrollMfaStatus::NeedsTotp
-    })
+        .map_err(|e| {
+            tracing::warn!(error = %e, "enroll_mfa_status: factor lookup failed");
+        })?;
+    if factors.holds_a_factor_beside(claims.opened_by(), claims.proof()) {
+        return Ok(EnrollMfaStatus::Satisfied);
+    }
+    match factors.enrolment() {
+        Some(FactorEnrolment::Totp) => Ok(EnrollMfaStatus::NeedsTotp),
+        Some(FactorEnrolment::Passkey) => Ok(EnrollMfaStatus::NeedsPasskey),
+        Some(FactorEnrolment::EmailOtp) | None => {
+            let client_id = claims.oidc_params.as_ref().map(|o| o.client_id.as_str());
+            let required = mfa_requirement_for(state, realm, user_id, client_id).await?;
+            Ok(EnrollMfaStatus::NothingOffered {
+                required: required || factors.passkey_is_required(),
+            })
+        }
+    }
 }
 
-fn passkey_required_page(state: &Arc<WebState>, headers: &HeaderMap) -> Response {
+fn nothing_offered_page(state: &Arc<WebState>, headers: &HeaderMap) -> Response {
     enroll_mfa_error_page(
         state,
         headers,
-        "This sign-in requires a passkey, but this realm does not offer passkey \
-         registration. Ask your administrator to enable passkeys for the realm.",
+        "This sign-in requires a second factor, but this realm offers none that you can set \
+         up here. Ask your administrator to allow authenticator apps or passkeys.",
         StatusCode::CONFLICT,
     )
-}
-
-async fn realm_offers_passkeys(state: &Arc<WebState>, realm: &RealmId) -> bool {
-    match state.identity.get_realm(realm).await {
-        Ok(Some(r)) => r
-            .config()
-            .mfa_methods
-            .as_ref()
-            .is_none_or(|m| m.iter().any(|x| x == "webauthn")),
-        _ => false,
-    }
 }
 
 fn enroll_mfa_error_page(
@@ -150,29 +134,32 @@ async fn enroll_mfa_gate(
     client: &SessionContext,
     now: Timestamp,
 ) -> Option<Response> {
-    match enroll_mfa_status(state, realm, user_id).await {
-        Err(()) => Some(handlers_common::server_error()),
-        Ok(EnrollMfaStatus::Satisfied) => Some(
-            skip_satisfied_action(
-                state,
-                realm,
-                user_id,
-                claims,
-                RequiredAction::EnrollMfa,
-                "mfa_already_enrolled",
-                client,
-                state.is_secure_request(headers),
-                now,
-            )
-            .await,
-        ),
-        Ok(EnrollMfaStatus::NeedsPasskey) => Some(if realm_offers_passkeys(state, realm).await {
-            render_enroll_passkey_page(state, headers)
-        } else {
-            passkey_required_page(state, headers)
-        }),
-        Ok(EnrollMfaStatus::NeedsTotp) => None,
-    }
+    let reason = match enroll_mfa_status(state, realm, user_id, &claims).await {
+        Err(()) => return Some(handlers_common::server_error()),
+        Ok(EnrollMfaStatus::NeedsTotp) => return None,
+        Ok(EnrollMfaStatus::NeedsPasskey) => {
+            return Some(render_enroll_passkey_page(state, headers));
+        }
+        Ok(EnrollMfaStatus::NothingOffered { required: true }) => {
+            return Some(nothing_offered_page(state, headers));
+        }
+        Ok(EnrollMfaStatus::NothingOffered { required: false }) => "method_not_offered",
+        Ok(EnrollMfaStatus::Satisfied) => "mfa_already_enrolled",
+    };
+    Some(
+        skip_satisfied_action(
+            state,
+            realm,
+            user_id,
+            claims,
+            RequiredAction::EnrollMfa,
+            reason,
+            client,
+            state.is_secure_request(headers),
+            now,
+        )
+        .await,
+    )
 }
 
 pub async fn enroll_mfa_page(

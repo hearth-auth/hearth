@@ -53,6 +53,8 @@ impl AuthorizeParams {
             mfa_proof: self.mfa_proof,
             sign_in: self.sign_in,
             browser_session_revoked: false,
+            proof_added: false,
+            session_id: self.session_id.as_ref().map(|id| id.as_uuid().to_string()),
             resource: self.resource.clone(),
             organization: self.organization.clone(),
         }
@@ -73,7 +75,10 @@ impl AuthorizeParams {
             organization: p.organization.clone(),
             mfa_proof: p.mfa_proof,
             sign_in: p.sign_in,
-            session_id: None,
+            session_id: match p.session_id.as_deref() {
+                Some(id) => Some(SessionId::new(uuid::Uuid::parse_str(id).ok()?)),
+                None => None,
+            },
         })
     }
 
@@ -135,29 +140,18 @@ pub(super) async fn run_authorize_gates(
 pub(super) async fn mfa_use_gate(
     state: &Arc<WebState>,
     realm: &RealmId,
-    session: &super::auth::UiSession,
+    user_id: &UserId,
     params: &AuthorizeParams,
 ) -> Option<Response> {
-    if session.mfa_proof.satisfies_mfa_required() {
-        return None;
-    }
-    let client_id = params.client_id.as_uuid().to_string();
-    match super::required_action::mfa_requirement_for(
+    match super::second_factor::must_sign_in_again(
         state,
         realm,
-        &session.user_id,
-        Some(&client_id),
+        user_id,
+        &params.client_id,
+        params.sign_in,
+        params.mfa_proof,
     )
     .await
-    {
-        Ok(false) => return None,
-        Ok(true) => {}
-        Err(()) => return Some(handlers_common::server_error()),
-    }
-    match state
-        .identity
-        .has_second_factor(realm, &session.user_id)
-        .await
     {
         Ok(false) => return None,
         Ok(true) => {}
@@ -175,13 +169,11 @@ pub(super) async fn mfa_use_gate(
             return Some(handlers_common::server_error());
         }
     }
-    if let Err(e) = state
-        .identity
-        .revoke_session(realm, &session.session_id)
-        .await
-    {
-        tracing::warn!(error = %e, "authorize: revoking an unproved session failed");
-        return Some(handlers_common::server_error());
+    if let Some(session_id) = params.session_id.as_ref() {
+        if let Err(e) = state.identity.revoke_session(realm, session_id).await {
+            tracing::warn!(error = %e, "authorize: revoking an unproved session failed");
+            return Some(handlers_common::server_error());
+        }
     }
     let error_return = ErrorReturn {
         redirect_uri: &params.redirect_uri,

@@ -6,10 +6,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Json;
 
-use crate::core::{RealmId, UserId};
+use crate::core::{ClientId, RealmId, UserId};
 use crate::identity::{
-    AuthenticationOptions, CompleteAuthenticationParams, IdentityError, MfaProof, Realm,
-    SessionContext, User,
+    AuthenticationOptions, CompleteAuthenticationParams, FactorEnrolment, IdentityError, MfaProof,
+    Realm, SecondFactor, SessionContext, SignInMethod, SignInStep, User,
 };
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
@@ -18,13 +18,14 @@ use super::auth::{
     issue_mfa_pending_cookie_after, parse_mfa_pending_cookie, revoke_prior_session_cookie,
     FirstFactor, IssuedCookies, MfaPending, MFA_PENDING_COOKIE,
 };
-use super::handlers::{append_cookie, otp_factor_for, OtpFactor, PasskeyLoginCompleteBody};
+use super::handlers::{append_cookie, OtpFactor, PasskeyLoginCompleteBody};
 use super::templates::{render, Flash};
 use super::WebState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SecondFactorStep {
     Totp,
+    WithdrawnTotp,
     Otp(OtpFactor),
     Passkey,
     EnrolTotp,
@@ -33,7 +34,7 @@ pub(super) enum SecondFactorStep {
 impl SecondFactorStep {
     pub(super) fn path(self) -> &'static str {
         match self {
-            Self::Totp => "/ui/mfa-challenge",
+            Self::Totp | Self::WithdrawnTotp => "/ui/mfa-challenge",
             Self::Otp(_) => "/ui/mfa-otp-challenge",
             Self::Passkey => "/ui/mfa-passkey-challenge",
             Self::EnrolTotp => "/ui/mfa-enroll-required",
@@ -41,16 +42,33 @@ impl SecondFactorStep {
     }
 }
 
-pub(super) async fn non_passkey_factor_step(
+async fn factor_beside_a_verified_passkey(
+    state: &Arc<WebState>,
+    realm: &Realm,
+    user: &User,
+) -> Result<Option<SecondFactorStep>, IdentityError> {
+    let factors = state.identity.second_factors(realm.id(), user.id()).await?;
+    Ok(if factors.totp() {
+        Some(SecondFactorStep::Totp)
+    } else {
+        factors
+            .email_otp()
+            .then_some(SecondFactorStep::Otp(OtpFactor::Email))
+    })
+}
+
+pub(super) async fn sign_in_step(
     state: &Arc<WebState>,
     realm: &Realm,
     user: &User,
     first: FirstFactor,
-) -> Result<Option<SecondFactorStep>, IdentityError> {
-    if state.identity.mfa_enabled(realm.id(), user.id()).await? {
-        return Ok(Some(SecondFactorStep::Totp));
-    }
-    Ok(otp_factor_for(state, realm, user, first).map(SecondFactorStep::Otp))
+) -> Result<SignInStep, IdentityError> {
+    let mfa_required = state
+        .identity
+        .effective_mfa_requirement(realm.id(), user.id(), None)
+        .await?;
+    let factors = state.identity.second_factors(realm.id(), user.id()).await?;
+    Ok(factors.next_step(first.sign_in_method(), first.proof(), mfa_required))
 }
 
 pub(super) async fn second_factor_step(
@@ -59,44 +77,69 @@ pub(super) async fn second_factor_step(
     user: &User,
     first: FirstFactor,
 ) -> Result<Option<SecondFactorStep>, IdentityError> {
-    let holds_passkey = state
+    if first == FirstFactor::VerifiedPasskey {
+        return factor_beside_a_verified_passkey(state, realm, user).await;
+    }
+    let holds_email_otp = state
         .identity
-        .has_passkey_factor(realm.id(), user.id())
-        .await?;
-    if holds_passkey && realm.config().webauthn_required.unwrap_or(false) {
-        return Ok(Some(SecondFactorStep::Passkey));
-    }
-    let realm_requires_mfa = state
+        .second_factors(realm.id(), user.id())
+        .await?
+        .email_otp();
+    Ok(match sign_in_step(state, realm, user, first).await? {
+        SignInStep::Prove(SecondFactor::Totp) => Some(SecondFactorStep::Totp),
+        SignInStep::Prove(SecondFactor::WithdrawnTotp) => Some(SecondFactorStep::WithdrawnTotp),
+        SignInStep::Prove(SecondFactor::EmailOtp) => Some(SecondFactorStep::Otp(OtpFactor::Email)),
+        SignInStep::Prove(SecondFactor::Passkey) => Some(SecondFactorStep::Passkey),
+        SignInStep::Enrol(FactorEnrolment::Totp) if !holds_email_otp => {
+            Some(SecondFactorStep::EnrolTotp)
+        }
+        SignInStep::VerifyPasskeyUser if realm.config().webauthn_required.unwrap_or(false) => {
+            Some(SecondFactorStep::Passkey)
+        }
+        SignInStep::Enrol(_)
+        | SignInStep::VerifyPasskeyUser
+        | SignInStep::NothingOffered
+        | SignInStep::Done => None,
+    })
+}
+
+pub(super) async fn step_for_app(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    user_id: &UserId,
+    client_id: Option<&ClientId>,
+    sign_in: SignInMethod,
+    proof: MfaProof,
+) -> Result<SignInStep, IdentityError> {
+    let at_sign_in = state
         .identity
-        .effective_mfa_requirement(realm.id(), user.id(), None)
+        .effective_mfa_requirement(realm, user_id, None)
         .await?;
-    if realm_requires_mfa
-        && holds_passkey
-        && !state.identity.mfa_enabled(realm.id(), user.id()).await?
-    {
-        return Ok(Some(SecondFactorStep::Passkey));
-    }
-    if let Some(step) = non_passkey_factor_step(state, realm, user, first).await? {
-        return Ok(Some(step));
-    }
-    if holds_passkey {
-        return Ok(Some(SecondFactorStep::Passkey));
-    }
-    let realm_offers_totp = realm
-        .config()
-        .mfa_methods
-        .as_ref()
-        .is_none_or(|m| m.iter().any(|x| x == "totp"));
-    if realm_requires_mfa
-        && realm_offers_totp
-        && !state
+    let for_app = !at_sign_in
+        && client_id.is_some()
+        && state
             .identity
-            .has_second_factor(realm.id(), user.id())
-            .await?
-    {
-        return Ok(Some(SecondFactorStep::EnrolTotp));
+            .effective_mfa_requirement(realm, user_id, client_id)
+            .await?;
+    let factors = state.identity.second_factors(realm, user_id).await?;
+    Ok(factors.next_step_for_app(sign_in, proof, at_sign_in, for_app))
+}
+
+pub(super) async fn must_sign_in_again(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    user_id: &UserId,
+    client_id: &ClientId,
+    sign_in: SignInMethod,
+    proof: MfaProof,
+) -> Result<bool, IdentityError> {
+    match step_for_app(state, realm, user_id, Some(client_id), sign_in, proof).await? {
+        SignInStep::Prove(_) => Ok(true),
+        SignInStep::VerifyPasskeyUser => {
+            state.identity.has_password_credential(realm, user_id).await
+        }
+        SignInStep::Done | SignInStep::Enrol(_) | SignInStep::NothingOffered => Ok(false),
     }
-    Ok(None)
 }
 
 pub(super) fn redirect_to_second_factor(
@@ -305,11 +348,15 @@ pub async fn mfa_passkey_challenge_begin(
             );
         }
     };
-    let user_verification = realm
-        .config()
-        .webauthn_user_verification
-        .clone()
-        .unwrap_or_else(|| "preferred".to_string());
+    let user_verification = if realm.config().webauthn_required.unwrap_or(false) {
+        "required".to_string()
+    } else {
+        realm
+            .config()
+            .webauthn_user_verification
+            .clone()
+            .unwrap_or_else(|| "preferred".to_string())
+    };
     Json(serde_json::json!({
         "challenge": challenge,
         "rpId": rp_id,
@@ -373,6 +420,12 @@ pub async fn mfa_passkey_challenge_complete(
         Ok(r) => r,
         Err(resp) => return resp,
     };
+    if pending.first_factor == FirstFactor::Passkey && !result.user_verified() {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "This sign-in needs your passkey to verify you with a PIN or biometric.",
+        );
+    }
 
     let exp_secs = u64::try_from(state.clock.now().as_secs())
         .unwrap_or_default()

@@ -145,7 +145,7 @@ async fn pending_passkey_user(
         return Err(handlers_common::server_error());
     };
     let user_id = UserId::new(user_uuid);
-    match enroll_mfa_status(state, &realm, &user_id).await {
+    match enroll_mfa_status(state, &realm, &user_id, &claims).await {
         Ok(EnrollMfaStatus::NeedsPasskey) => Ok((realm, claims, user_id)),
         Ok(_) => Err(nothing_to_register()),
         Err(()) => Err(handlers_common::server_error()),
