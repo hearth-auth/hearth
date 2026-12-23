@@ -197,14 +197,10 @@ impl EmbeddedIdentityEngine {
             if let Some(s) = cache.get(&cache_key) {
                 let arc = Arc::clone(s);
                 drop(cache);
-                return if !arc.is_valid(now) {
-                    self.session_cache_evict(realm_id, session_id);
-                    Ok(None)
-                } else if arc.is_policy_expired(now) {
-                    Ok(None)
-                } else {
-                    Ok(Some(arc))
-                };
+                if arc.is_valid(now) && !arc.is_policy_expired(now) {
+                    return Ok(Some(arc));
+                }
+                self.session_cache_evict(realm_id, session_id);
             }
         }
 
@@ -236,12 +232,24 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         session: &Session,
+        unchanged: Precondition,
         now: crate::core::Timestamp,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<bool, IdentityError> {
         let reason = session.policy_expiry_reason(now).unwrap_or("unknown");
         let mut evicted = session.clone();
         evicted.revoke();
-        self.persist_session(realm_id, &evicted)?;
+        let row = (unchanged.key.clone(), Self::serialize_session(&evicted)?);
+        let [ascending, descending] =
+            keys::session_created_keys(evicted.id(), evicted.created_at());
+        let live_key = keys::encode_live_session(evicted.id());
+        if !self.write_if(
+            realm_id,
+            &[unchanged],
+            &[row],
+            &[live_key, ascending, descending],
+        )? {
+            return Ok(false);
+        }
         self.session_cache_invalidate(realm_id, evicted.id());
         let ctx = crate::audit::context::AuditContext {
             actor: crate::audit::context::Actor::System,
@@ -258,7 +266,7 @@ impl EmbeddedIdentityEngine {
             "session",
             &evicted.id().as_uuid().to_string(),
         )?;
-        Ok(())
+        Ok(true)
     }
 
     pub fn sweep_expired_sessions(&self, realm_id: &RealmId) -> Result<u64, IdentityError> {
@@ -287,14 +295,15 @@ impl EmbeddedIdentityEngine {
             };
             after = Some(last.clone());
             for live_key in &live_keys {
-                let Some(session) = self.live_session_record(realm_id, live_key)? else {
+                let Some((session, unchanged)) = self.live_session_row(realm_id, live_key)? else {
                     continue;
                 };
                 if session.is_valid(now)
                     && session.is_policy_expired(now)
-                    && self
-                        .evict_session_by_policy(realm_id, &session, now)
-                        .is_ok()
+                    && matches!(
+                        self.evict_session_by_policy(realm_id, &session, unchanged, now),
+                        Ok(true)
+                    )
                 {
                     evicted += 1;
                 }
@@ -486,11 +495,11 @@ impl EmbeddedIdentityEngine {
         Ok(found)
     }
 
-    pub(super) fn live_session_record(
+    fn live_session_row(
         &self,
         realm_id: &RealmId,
         live_key: &[u8],
-    ) -> Result<Option<Session>, IdentityError> {
+    ) -> Result<Option<(Session, Precondition)>, IdentityError> {
         let Some(record_key) = keys::session_record_key_of_live(live_key) else {
             return Ok(None);
         };
@@ -502,7 +511,17 @@ impl EmbeddedIdentityEngine {
             return Ok(None);
         };
         let session = Self::deserialize_session(&bytes)?;
-        Ok((!session.is_revoked()).then_some(session))
+        let unchanged = Precondition::unchanged(record_key, bytes);
+        Ok((!session.is_revoked()).then_some((session, unchanged)))
+    }
+
+    pub(super) fn live_session_record(
+        &self,
+        realm_id: &RealmId,
+        live_key: &[u8],
+    ) -> Result<Option<Session>, IdentityError> {
+        let row = self.live_session_row(realm_id, live_key)?;
+        Ok(row.map(|(session, _)| session))
     }
 
     pub(crate) fn create_derived_session(
