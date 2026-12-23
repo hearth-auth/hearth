@@ -1,7 +1,8 @@
 use super::WebState;
 use crate::audit::AuditAction;
 use crate::core::RealmId;
-use crate::rbac::{RbacError, Scope, Subject};
+use crate::protocol::admin_auth::takes_own_admin;
+use crate::rbac::{AccessRemoval, RbacError, Scope, Subject};
 
 pub(super) fn record_change(
     state: &WebState,
@@ -52,6 +53,7 @@ pub(super) fn audit_role_event(
 
 pub(super) enum RoleNotRemoved {
     NotHeld,
+    OwnRights,
     Failed(RbacError),
 }
 
@@ -70,6 +72,10 @@ pub(super) fn remove_held_role(
         .map_err(RoleNotRemoved::Failed)?
         .filter(|a| a.subject == *holder)
         .ok_or(RoleNotRemoved::NotHeld)?;
+    let removal = AccessRemoval::Assignment(id.clone());
+    if takes_own_admin(state.rbac.as_ref(), realm_id, &session.user_id, &removal) {
+        return Err(RoleNotRemoved::OwnRights);
+    }
     match state.rbac.unassign_role(realm_id, &id) {
         Ok(()) => {}
         Err(RbacError::AssignmentNotFound) => return Err(RoleNotRemoved::NotHeld),
