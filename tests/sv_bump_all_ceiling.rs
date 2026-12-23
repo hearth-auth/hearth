@@ -38,6 +38,7 @@ impl Fixture {
             .update_realm(
                 &realm,
                 &UpdateRealmRequest {
+                    only_from_status: None,
                     name: None,
                     status: None,
                     config: Some(config),

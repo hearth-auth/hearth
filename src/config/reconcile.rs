@@ -601,6 +601,19 @@ fn report_wedged_realm(
     true
 }
 
+fn existing_or_created<T>(
+    find: impl Fn() -> Result<Option<T>, IdentityError>,
+    create: impl FnOnce() -> Result<T, IdentityError>,
+) -> Result<(T, bool), IdentityError> {
+    if let Some(existing) = find()? {
+        return Ok((existing, false));
+    }
+    match create() {
+        Ok(created) => Ok((created, true)),
+        Err(refused) => find()?.map(|existing| (existing, false)).ok_or(refused),
+    }
+}
+
 fn update_existing_realm(
     engine: &dyn IdentityEngine,
     existing: &Realm,
@@ -620,6 +633,7 @@ fn update_existing_realm(
     }
     if needs_unarchive {
         update.status = Some(RealmStatus::Active);
+        update.only_from_status = Some(RealmStatus::Archived);
         report.unarchived.push(name.to_string());
     }
     engine.update_realm(existing.id(), &update)?;
@@ -661,26 +675,25 @@ fn reconcile_declared_realms(
                 errors,
             })?;
 
-        let realm_id = match engine.get_realm_by_name(name)? {
-            None => {
-                let realm = engine.create_realm(&CreateRealmRequest {
+        let (realm, created) = existing_or_created(
+            || engine.get_realm_by_name(name),
+            || {
+                engine.create_realm(&CreateRealmRequest {
                     name: name.clone(),
-                    config: Some(realm_config),
-                })?;
-                seed_realm_or_log(rbac, realm.id(), name);
-                report.created.push(name.clone());
-                realm.id().clone()
+                    config: Some(realm_config.clone()),
+                })
+            },
+        )?;
+        if created {
+            report.created.push(name.clone());
+        } else {
+            if report_wedged_realm(realm.status(), name, realm.id(), report) {
+                continue;
             }
-            Some(existing) => {
-                if report_wedged_realm(existing.status(), name, existing.id(), report) {
-                    continue;
-                }
-
-                update_existing_realm(engine, &existing, name, realm_config, report)?;
-                seed_realm_or_log(rbac, existing.id(), name);
-                existing.id().clone()
-            }
-        };
+            update_existing_realm(engine, &realm, name, realm_config, report)?;
+        }
+        seed_realm_or_log(rbac, realm.id(), name);
+        let realm_id = realm.id().clone();
 
         reconcile_rbac_for_realm(rbac, &realm_id, name, yaml_cfg);
 
@@ -764,15 +777,18 @@ pub(crate) fn reconcile_applications(
     report: &mut ReconcileReport,
 ) -> Result<(), IdentityError> {
     for (app_key, app_cfg) in apps {
-        let desired = DesiredApp::new(realm_name, app_key, app_cfg);
-        match engine.get_client(realm_id, desired.client_id()) {
-            Ok(Some(existing)) => applications::update_existing_application(
-                engine, realm_id, realm_name, desired, &existing, report,
-            )?,
-            Ok(None) => {
-                applications::create_application(engine, realm_id, realm_name, desired, report)?;
-            }
-            Err(e) => return Err(e),
+        let (client, created) = existing_or_created(
+            || engine.get_client(realm_id, &deterministic_client_id(realm_name, app_key)),
+            || {
+                let desired = DesiredApp::new(realm_name, app_key, app_cfg);
+                applications::create_application(engine, realm_id, realm_name, desired, report)
+            },
+        )?;
+        if !created {
+            let desired = DesiredApp::new(realm_name, app_key, app_cfg);
+            applications::update_existing_application(
+                engine, realm_id, realm_name, desired, &client, report,
+            )?;
         }
     }
 
@@ -787,13 +803,23 @@ pub(crate) fn reconcile_organizations(
     report: &mut ReconcileReport,
 ) -> Result<(), IdentityError> {
     for (slug, org_cfg) in orgs {
-        let desired = DesiredOrg::new(slug, org_cfg);
-        if let Some(existing) = engine.get_organization_by_slug(realm_id, slug)? {
+        let (organization, created) = existing_or_created(
+            || engine.get_organization_by_slug(realm_id, slug),
+            || {
+                let desired = DesiredOrg::new(slug, org_cfg);
+                organizations::create_organization(engine, realm_id, realm_name, desired, report)
+            },
+        )?;
+        if !created {
+            let desired = DesiredOrg::new(slug, org_cfg);
             organizations::update_existing_organization(
-                engine, realm_id, realm_name, desired, &existing, report,
+                engine,
+                realm_id,
+                realm_name,
+                desired,
+                &organization,
+                report,
             )?;
-        } else {
-            organizations::create_organization(engine, realm_id, realm_name, desired, report)?;
         }
     }
 

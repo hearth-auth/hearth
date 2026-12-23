@@ -157,6 +157,7 @@ fn set_link_mode(rig: &Rig, mode: LinkMode) {
         .update_realm(
             &rig.realm_id,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: None,
                 config: Some(RealmConfig {
@@ -556,6 +557,7 @@ fn callback_demands_mfa_when_the_realm_requires_it() {
         .update_realm(
             &rig.realm_id,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: None,
                 config: Some(RealmConfig {

@@ -570,6 +570,7 @@ pub async fn admin_org_edit_submit(
             target.id(),
             &org_id,
             &UpdateOrganizationRequest {
+                only_from_status: None,
                 name: Some(form.name.clone()),
                 description,
                 status,
@@ -793,6 +794,7 @@ pub async fn admin_org_status_toggle(
             target.id(),
             &org_id,
             &UpdateOrganizationRequest {
+                only_from_status: None,
                 name: None,
                 description: None,
                 status: Some(new_status),

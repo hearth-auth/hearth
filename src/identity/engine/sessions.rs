@@ -760,6 +760,19 @@ impl EmbeddedIdentityEngine {
         )
     }
 
+    fn already_admitted(
+        &self,
+        realm_id: &RealmId,
+        session: &Session,
+        admission: Option<&Precondition>,
+    ) -> Result<bool, IdentityError> {
+        let Some(admission) = admission else {
+            return Ok(false);
+        };
+        let latest = self.row_as_seen(realm_id, admission.key.clone())?.expected;
+        Ok(latest.as_deref() == Some(session.id().as_uuid().as_bytes().as_slice()))
+    }
+
     fn persist_new_session(
         &self,
         realm_id: &RealmId,
@@ -846,7 +859,7 @@ impl EmbeddedIdentityEngine {
                     );
                 }
                 let Some(handle) = enqueue(&session_kvs).map_err(Self::storage_err)? else {
-                    return Ok(false);
+                    return self.already_admitted(realm_id, session, admission);
                 };
                 self.storage
                     .await_batch_durable(handle)
@@ -988,25 +1001,14 @@ impl SessionEngine for EmbeddedIdentityEngine {
         let _row = row_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut refused: Option<Precondition> = None;
         loop {
             let (mut session, unchanged) = self.refreshable_session_locked(realm_id, session_id)?;
-            if refused.as_ref() == Some(&unchanged) {
-                return Err(Self::storage_err(StorageError::Io(std::io::Error::other(
-                    "the session row on this node differs from the leader's",
-                ))));
-            }
             session.refresh(self.clock.now(), self.config.session.ttl_micros);
             let rows = Self::slid_session_rows(&session)?;
-            if self
-                .storage
-                .write_batch_if(realm_id, std::slice::from_ref(&unchanged), &rows, &[])
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(realm_id, std::slice::from_ref(&unchanged), &rows, &[])? {
                 self.recache_session(realm_id, &session);
                 return Ok(session);
             }
-            refused = Some(unchanged);
         }
     }
 
