@@ -89,7 +89,7 @@ fn a_restore_shares_each_durable_write_among_many_users() {
     );
 }
 
-fn capture_info_logs(f: impl FnOnce()) -> String {
+pub(super) fn capture_info_logs(f: impl FnOnce()) -> String {
     #[derive(Clone, Default)]
     struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for Capture {

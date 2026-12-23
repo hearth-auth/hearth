@@ -1,6 +1,6 @@
 use std::io::BufRead;
 
-use crate::core::RealmId;
+use crate::core::{ImportOutcome, RealmId};
 use crate::identity::federation::IdpConfig;
 use crate::identity::{
     AgentExport, ConsentExport, FederationLinkExport, IdentityError, ImportRecords,
@@ -8,16 +8,31 @@ use crate::identity::{
     RetiringSigningKeyExport, RevocationExport, ScimMappingExport,
 };
 use crate::rbac::{
-    Group, GroupMembershipEdge, PermissionRecord, RbacImportRecords, Role, RoleAssignment,
-    ScopeExport,
+    Group, GroupMembershipEdge, OrganizationRoleGrant, PermissionRecord, RbacError,
+    RbacImportRecords, Role, RoleAssignment, ScopeExport, UserPermissionGrant,
 };
 use crate::webhook::WebhookSubscription;
 use tracing::warn;
 
 use super::{
     each, engine_results, read_small, restore_records, BackupClient, BackupError, BackupUserLine,
-    Conflict, NdjsonRecords, RealmRestore, RestoreMode, RESTORE_USER_BATCH,
+    Conflict, NdjsonRecords, RealmRestore, RestoreMode, ORGANIZATION_ROLES_MEMBER,
+    RESTORE_USER_BATCH, USER_PERMISSIONS_MEMBER,
 };
+
+fn moved_role(grant: &OrganizationRoleGrant) -> Conflict {
+    Conflict {
+        entity_type: "organization_role".to_string(),
+        identifier: format!(
+            "{} of user {} in organization {}",
+            grant.role_name,
+            grant.user_id.as_uuid(),
+            grant.org_id.as_uuid()
+        ),
+        reason: "not restored: in this realm the name does not belong to the archived role"
+            .to_string(),
+    }
+}
 
 impl RealmRestore<'_> {
     pub(super) fn restore_principal_member(
@@ -35,8 +50,14 @@ impl RealmRestore<'_> {
         match name {
             "users.ndjson" => {
                 let mut batch = Vec::new();
+                let peppers = importer.identity.password_pepper_versions();
                 for line in NdjsonRecords::<BackupUserLine>::new(member) {
-                    batch.push(line?.into_request()?);
+                    let user = line?.into_request()?;
+                    let pepper = user.credential.as_ref().and_then(|c| c.pepper_version);
+                    if pepper.is_some_and(|version| !peppers.contains(&version)) {
+                        self.unknown_peppers += 1;
+                    }
+                    batch.push(user);
                     if batch.len() == RESTORE_USER_BATCH {
                         importer.import_user_batch(&batch, realm_id, opts, report)?;
                         progress.add(batch.len() as u64);
@@ -185,6 +206,41 @@ impl RealmRestore<'_> {
                         RbacImportRecords::GroupMemberships(batch),
                         overwrite,
                     ))
+                },
+            )?,
+            USER_PERMISSIONS_MEMBER => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.user_permissions,
+                |batch: &[UserPermissionGrant]| {
+                    engine_results(importer.rbac.import_records(
+                        realm_id,
+                        RbacImportRecords::UserPermissions(batch),
+                        overwrite,
+                    ))
+                },
+            )?,
+            ORGANIZATION_ROLES_MEMBER => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.organization_roles,
+                |batch: &[OrganizationRoleGrant]| {
+                    let mut results = importer.rbac.import_records(
+                        realm_id,
+                        RbacImportRecords::OrganizationRoles(batch),
+                        overwrite,
+                    );
+                    for (result, grant) in results.iter_mut().zip(batch) {
+                        if matches!(result, Err(RbacError::RoleNotFound)) {
+                            report.conflicts.push(moved_role(grant));
+                            *result = Ok(ImportOutcome::Skipped);
+                        }
+                    }
+                    engine_results(results)
                 },
             )?,
             _ => return Ok(false),

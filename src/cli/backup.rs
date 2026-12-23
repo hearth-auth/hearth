@@ -4,11 +4,14 @@ use tracing::warn;
 
 use hearth::config::Config;
 use hearth::core::{Clock, SystemClock};
+use hearth::identity::{CredentialConfig, IdentityConfig, PepperConfig};
 use hearth::storage::{EmbeddedStorageEngine, StorageEngine};
 
 use crate::cli::engines::build_all_engines;
+use crate::cli::engines::build_all_engines_with;
 use crate::cli::engines::cli_storage_config;
 use crate::cli::engines::cli_webhook_engine;
+use crate::cli::engines::AllEngines;
 use crate::cli::keys::resolve_cli_kek;
 
 pub(crate) fn run_backup_create(
@@ -303,6 +306,34 @@ fn resolve_restore_verify_key(
         .map_err(|reason| format!("security.backup.verify_key: {reason}"))?)
 }
 
+fn restore_engines(
+    storage: &Arc<EmbeddedStorageEngine>,
+    config_path: Option<&std::path::Path>,
+) -> Result<AllEngines, Box<dyn std::error::Error>> {
+    build_all_engines_with(
+        &(Arc::clone(storage) as Arc<dyn StorageEngine>),
+        IdentityConfig {
+            key_encryption_key: resolve_cli_kek(config_path)?,
+            credential: CredentialConfig {
+                pepper: restore_pepper(config_path)?,
+                ..CredentialConfig::default()
+            },
+            ..IdentityConfig::default()
+        },
+    )
+}
+
+fn restore_pepper(
+    config_path: Option<&std::path::Path>,
+) -> Result<Option<PepperConfig>, Box<dyn std::error::Error>> {
+    let Some(path) = config_path else {
+        return Ok(None);
+    };
+    let config = Config::from_file_unchecked(path)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    Ok(config.security.resolve_pepper()?)
+}
+
 fn restore_mode(
     mode_str: &str,
     replace_system_signing_key: bool,
@@ -398,10 +429,7 @@ pub(crate) fn run_backup_restore(
     let storage_config = cli_storage_config(data_dir);
     let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
     let compaction = hearth::storage::CompactionWorker::start(Arc::clone(&storage))?;
-    let (identity, audit, rbac) = build_all_engines(
-        &(Arc::clone(&storage) as Arc<dyn StorageEngine>),
-        resolve_cli_kek(config_path)?,
-    )?;
+    let (identity, audit, rbac) = restore_engines(&storage, config_path)?;
 
     let importer = BackupImporter::new(identity, rbac, audit, cli_webhook_engine(&storage));
     let opts = ImportOptions {
@@ -575,6 +603,8 @@ fn import_report_had_errors(report: &hearth::backup::ImportReport) -> bool {
         || report.groups.errored > 0
         || report.group_memberships.errored > 0
         || report.assignments.errored > 0
+        || report.user_permissions.errored > 0
+        || report.organization_roles.errored > 0
         || report.scopes.errored > 0
         || report.organizations.errored > 0
         || report.organization_memberships.errored > 0
@@ -708,7 +738,7 @@ pub(crate) fn run_backup_inspect(
 }
 
 fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) {
-    let buckets: [(&str, &hearth::backup::EntityCounts); 23] = [
+    let buckets: [(&str, &hearth::backup::EntityCounts); 25] = [
         ("realms", &report.realms),
         ("users", &report.users),
         ("mfa", &report.mfa_factors),
@@ -718,6 +748,8 @@ fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) {
         ("groups", &report.groups),
         ("group members", &report.group_memberships),
         ("assignments", &report.assignments),
+        ("user grants", &report.user_permissions),
+        ("org roles", &report.organization_roles),
         ("scopes", &report.scopes),
         ("orgs", &report.organizations),
         ("org members", &report.organization_memberships),

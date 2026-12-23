@@ -244,6 +244,7 @@ impl Auth0Importer {
                 Ok(parsed) => Some(RawCredential {
                     phc_string: parsed.phc_string,
                     created_at_micros: None,
+                    pepper_version: None,
                 }),
                 Err(MigrationError::UnsupportedAlgorithm { algorithm }) => {
                     credential_skipped = true;

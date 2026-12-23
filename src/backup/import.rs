@@ -17,16 +17,19 @@ use crate::identity::{
     RevocationExport, ScimMappingExport, User,
 };
 use crate::rbac::{
-    Group, GroupMembershipEdge, PermissionRecord, RbacEngine, Role, RoleAssignment, ScopeExport,
+    Group, GroupMembershipEdge, OrganizationRoleGrant, PermissionRecord, RbacEngine, Role,
+    RoleAssignment, ScopeExport, UserPermissionGrant,
 };
 use crate::webhook::{WebhookEngine, WebhookSubscription};
 
 use zeroize::{Zeroize, Zeroizing};
 
 use super::progress::{RestoreProgress, RESTORE_PROGRESS_INTERVAL};
+use super::types::{ORGANIZATION_ROLES_MEMBER, USER_PERMISSIONS_MEMBER};
 use super::{decrypt_member, unwrap_dek, ArchiveReader, BackupError, DecryptReader};
 
 mod members;
+mod warnings;
 
 pub(crate) const RECOGNIZED_MEMBERS: &[&str] = &[
     "realm.json",
@@ -41,6 +44,8 @@ pub(crate) const RECOGNIZED_MEMBERS: &[&str] = &[
     "scopes.ndjson",
     "organizations.ndjson",
     "organization_memberships.ndjson",
+    USER_PERMISSIONS_MEMBER,
+    ORGANIZATION_ROLES_MEMBER,
     "consents.ndjson",
     "agents.ndjson",
     "identity_providers.ndjson",
@@ -71,6 +76,8 @@ const RESTORE_ORDER: &[&str] = &[
     "assignments.ndjson",
     "group_memberships.ndjson",
     "organization_memberships.ndjson",
+    USER_PERMISSIONS_MEMBER,
+    ORGANIZATION_ROLES_MEMBER,
     "consents.ndjson",
     "agents.ndjson",
     "identity_providers.ndjson",
@@ -140,6 +147,8 @@ pub struct ImportReport {
     pub groups: EntityCounts,
     pub group_memberships: EntityCounts,
     pub assignments: EntityCounts,
+    pub user_permissions: EntityCounts,
+    pub organization_roles: EntityCounts,
     pub scopes: EntityCounts,
     pub organizations: EntityCounts,
     pub organization_memberships: EntityCounts,
@@ -208,6 +217,8 @@ struct BackupCredential {
     phc_string: String,
     #[serde(default)]
     created_at_micros: Option<i64>,
+    #[serde(default)]
+    pepper_version: Option<u32>,
 }
 
 impl BackupCredential {
@@ -226,6 +237,7 @@ impl BackupCredential {
         Ok(RawCredential {
             phc_string: self.phc_string,
             created_at_micros: self.created_at_micros,
+            pepper_version: self.pepper_version,
         })
     }
 }
@@ -519,9 +531,11 @@ impl BackupImporter {
             id_token_rsa_pkcs8: id_token_rsa_pkcs8.map(|z| z.as_slice()),
             audit: checked.audit,
             restored_realm_id: None,
+            unknown_peppers: 0,
             report,
             progress: RestoreProgress::new("import", self.progress_interval),
         };
+        restore.warn_about_an_older_archive(reader);
         let prefix = format!("realms/{realm_slug}/");
         let paths: Vec<String> = RESTORE_ORDER
             .iter()
@@ -534,6 +548,7 @@ impl BackupImporter {
             restore.member(name, path, raw)
         })?;
         restore.restored_realm()?;
+        restore.warn_about_unknown_peppers();
         restore.progress.finish();
         Ok(restore.report)
     }
@@ -1069,6 +1084,7 @@ struct RealmRestore<'a> {
     id_token_rsa_pkcs8: Option<&'a [u8]>,
     audit: Option<CheckedAudit>,
     restored_realm_id: Option<RealmId>,
+    unknown_peppers: u64,
     report: ImportReport,
     progress: RestoreProgress,
 }
@@ -1227,6 +1243,8 @@ fn check_records(
         "assignments.ndjson" => parse_all::<RoleAssignment>(member, progress),
         "group_memberships.ndjson" => parse_all::<GroupMembershipEdge>(member, progress),
         "organization_memberships.ndjson" => parse_all::<OrganizationMembership>(member, progress),
+        USER_PERMISSIONS_MEMBER => parse_all::<UserPermissionGrant>(member, progress),
+        ORGANIZATION_ROLES_MEMBER => parse_all::<OrganizationRoleGrant>(member, progress),
         "consents.ndjson" => parse_all::<ConsentExport>(member, progress),
         "agents.ndjson" => parse_all::<AgentExport>(member, progress),
         "identity_providers.ndjson" => parse_all::<IdpConfig>(member, progress),

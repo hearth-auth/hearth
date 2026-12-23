@@ -57,6 +57,8 @@ A `.hearth-backup` file is a zstd-compressed archive. Inside, each realm is stor
 | `realms/<slug>/scopes.ndjson` | OAuth 2.0 scope definitions |
 | `realms/<slug>/organizations.ndjson` | Organization records |
 | `realms/<slug>/organization_memberships.ndjson` | Organization membership records, with each member's role |
+| `realms/<slug>/user_permissions.ndjson` | Permissions granted directly to a user, for the realm or for one organization |
+| `realms/<slug>/organization_roles.ndjson` | Additional roles of organization members |
 | `realms/<slug>/consents.ndjson` | OAuth consent records |
 | `realms/<slug>/agents.ndjson` | Agent records, each with all of its credentials (API-key hashes, public keys, cert fingerprints) |
 | `realms/<slug>/identity_providers.ndjson` | External IdP connector configurations, under their original `IdpId` |
@@ -110,6 +112,29 @@ the remaining row at the end of a run so it cannot be missed.
 | Not carried | What a restore loses |
 |---|---|
 | **Sessions** | Every session — and so every session-bound access and refresh token and every SSO cookie — issued before the backup is dead after the restore, even though the signing key survives. **This one is deliberate and stays that way.** A session is per-node live state carrying a session version and a device binding, and a revocation recorded *after* the backup is not in the archive — so restoring sessions would resurrect exactly the sessions an operator revoked. Treat a restore as a re-authentication event for users. **It is not one for sessionless tokens:** a `client_credentials` or agent access token carries no session, verifies against the restored signing key, and stays valid until its `exp` (at most the configured access-token TTL). Revocations recorded *before* the backup travel in `revocations.ndjson` and are re-applied; a revocation recorded *after* the backup is not in an older archive, so re-revoke those tokens (or rotate the realm signing key) after restoring one. |
+
+**Archives written by Hearth 4.18.6 or earlier** also lack two things:
+
+- **Direct user permissions and additional roles of organization members.** The
+  restore warns about it. Compare the permissions of the users with the original
+  realm and grant what is missing, or take a new backup while the original server
+  still runs.
+- **The pepper version of each password** (`security.password.pepper`). Hearth
+  then treats every password as hashed without a pepper. A user whose password
+  was hashed with one cannot sign in with it and must reset it. When the target
+  has a pepper configured, the restore warns and says how many users have a
+  password. Give `hearth backup restore` the server's `--config`: without it the
+  command cannot see the pepper.
+
+**A pepper is configuration, not data.** The archive names the pepper version of
+each password, never the key. The target needs the same `security.password.pepper`
+as the original server, or users with peppered passwords cannot sign in. When
+its version is missing from the target's configuration, the restore warns and says
+how many users that concerns.
+
+**An additional role of an organization member comes back only with its own role.**
+If the name now belongs to another role in the target realm, the restore skips the
+member's role and lists it in the report.
 
 Two things about the closed families are worth knowing before you rely on them.
 

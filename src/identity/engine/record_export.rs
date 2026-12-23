@@ -16,6 +16,16 @@ use super::retired_keys::KeyFamily;
 use super::{control, EmbeddedIdentityEngine, IMPORT_PIPELINE_DEPTH, RESTORE_PIPELINE_DEPTH};
 
 impl RecordEngine for EmbeddedIdentityEngine {
+    fn password_pepper_versions(&self) -> Vec<u32> {
+        self.config
+            .credential
+            .pepper
+            .iter()
+            .flat_map(|p| [Some(p.active_version), p.previous_version])
+            .flatten()
+            .collect()
+    }
+
     fn import_organization(
         &self,
         realm_id: &RealmId,
@@ -543,6 +553,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
                 user_id: UserId::new(uuid),
                 phc_string: stored.hash,
                 created_at_micros: stored.created_at,
+                pepper_version: stored.pepper_version,
             })
         })
     }

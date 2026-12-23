@@ -1373,6 +1373,7 @@ identity_facade! {
         fn flush_approval_webhook_outbox(realm_id: &RealmId) -> (u64, u64);
         fn is_storage_healthy() -> bool;
         fn is_write_fenced() -> bool;
+        fn password_pepper_versions() -> Vec<u32>;
     }
     own_error {
         fn validate_ra_token(
