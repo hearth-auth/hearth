@@ -337,3 +337,39 @@ fn private_copy_is_unaffected_by_later_changes_to_the_source() {
         Some(&b"{\"id\":\"original\"}\n"[..])
     );
 }
+
+fn write_tar(path: &std::path::Path, kind: tar::EntryType, name: &str, size: u64) {
+    let file = std::fs::File::create(path).expect("create");
+    let encoder = zstd::Encoder::new(file, 1).expect("encoder").auto_finish();
+    let mut builder = tar::Builder::new(encoder);
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(kind);
+    header.set_path(name).expect("path");
+    header.set_size(size);
+    header.set_cksum();
+    builder
+        .append(&header, std::io::Read::take(std::io::repeat(b' '), size))
+        .expect("append");
+    builder.finish().expect("finish");
+}
+
+#[test]
+fn a_member_that_expands_past_its_limit_is_refused_before_it_is_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("bomb.hearth-backup");
+    for (kind, name, size) in [
+        (tar::EntryType::Regular, "manifest.json", 65 << 20),
+        (tar::EntryType::GNULongName, "././@LongLink", 1 << 20),
+        (tar::EntryType::GNULongLink, "././@LongLink", 1 << 20),
+        (tar::EntryType::XHeader, "pax", 1 << 20),
+    ] {
+        write_tar(&path, kind, name, size);
+        let Err(err) = BackupArchive::open(&path) else {
+            panic!("{name} ({kind:?}) of {size} bytes was accepted");
+        };
+        assert!(
+            matches!(err, BackupError::MemberTooLarge { size: s, .. } if s == size),
+            "{kind:?}: {err:?}"
+        );
+    }
+}

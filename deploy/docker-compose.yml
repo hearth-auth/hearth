@@ -75,6 +75,9 @@ services:
         required: true
     environment:
       RUST_LOG: "info"
+      # A backup or a restore writes its archive to a temporary file first. It
+      # can be larger than the 64 MB /tmp below, so it goes to the data volume.
+      TMPDIR: "/var/lib/hearth"
     restart: unless-stopped
     healthcheck:
       # /readyz performs a genuine storage probe; /health is always-200 (process alive only).

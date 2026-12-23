@@ -323,6 +323,10 @@ impl ArchiveReader {
     }
 }
 
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
+
+const MAX_NAME_BYTES: u64 = 64 * 1024;
+
 fn read_manifest(path: &Path) -> Result<BackupManifest, BackupError> {
     manifest_from(std::fs::File::open(path)?)
 }
@@ -331,17 +335,38 @@ fn manifest_from(source: impl Read) -> Result<BackupManifest, BackupError> {
     let decoder = zstd::Decoder::new(source)?;
     let mut archive = tar::Archive::new(decoder);
 
-    for entry in archive.entries()? {
+    let mut manifest = None;
+    for entry in archive.entries()?.raw(true) {
         let mut entry = entry?;
         let entry_path = entry.path()?.to_string_lossy().into_owned();
-        if entry_path == "manifest.json" {
+        let kind = entry.header().entry_type();
+        let is_manifest = entry_path == "manifest.json";
+        let limit = if is_manifest {
+            MAX_MANIFEST_BYTES
+        } else if kind.is_gnu_longname()
+            || kind.is_gnu_longlink()
+            || kind.is_pax_local_extensions()
+            || kind.is_pax_global_extensions()
+        {
+            MAX_NAME_BYTES
+        } else {
+            continue;
+        };
+        let size = entry.size();
+        if size > limit {
+            return Err(BackupError::MemberTooLarge {
+                path: entry_path,
+                size,
+                limit,
+            });
+        }
+        if is_manifest && manifest.is_none() {
             let mut bytes = Vec::new();
             entry.read_to_end(&mut bytes)?;
-            let manifest: BackupManifest = serde_json::from_slice(&bytes)?;
-            return Ok(manifest);
+            manifest = Some(serde_json::from_slice(&bytes)?);
         }
     }
-    Err(BackupError::ManifestNotFound)
+    manifest.ok_or(BackupError::ManifestNotFound)
 }
 
 struct HashingReader<R: Read> {

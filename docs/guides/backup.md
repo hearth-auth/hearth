@@ -778,7 +778,8 @@ the file write.
 - **Temporary disk space.** The server writes the archive to the system
   temporary directory (`$TMPDIR`) before it sends it. It also writes each
   member, encrypted, to a temporary file before it adds the member to the
-  archive. Keep free space there for the archive plus its largest member
+  archive. The shipped Docker Compose file puts this directory on the data
+  volume, because its `/tmp` holds 64 MB. Keep free space there for the archive plus its largest member
   (usually `users.ndjson`, about the size of the archive for a realm with
   many users).
 - **One extra SST file** per backup, which normal compaction merges.

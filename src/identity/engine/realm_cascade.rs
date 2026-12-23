@@ -1,3 +1,4 @@
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use tokio::runtime::Handle;
@@ -34,7 +35,7 @@ impl EmbeddedIdentityEngine {
         handle.spawn(async move {
             tracing::info!(
                 realm_id = %realm_id_bg.as_uuid(),
-                cascade_count,
+                at_least = cascade_count,
                 "delete_realm: backgrounding large cascade"
             );
 
@@ -85,9 +86,19 @@ impl EmbeddedIdentityEngine {
 
 impl EmbeddedIdentityEngine {
     pub(super) fn estimate_cascade_count(&self, realm_id: &RealmId) -> usize {
-        self.storage
-            .scan(realm_id, &[], &[0xFF; 256])
-            .map_or(0, |entries| entries.len())
+        let enough = self.config.cascade_background_threshold.saturating_add(1);
+        let mut count = 0;
+        let counted = self
+            .storage
+            .visit_keys(realm_id, &[], &[0xFF; 256], &mut |_| {
+                count += 1;
+                if count < enough {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            });
+        counted.map_or(0, |()| count)
     }
 
     pub(super) fn sweep_realm_key_space(
@@ -95,15 +106,29 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         chunk_size: usize,
     ) -> Result<usize, crate::storage::StorageError> {
-        let entries = storage.scan(realm_id, &[], &[0xFF; 256])?;
+        let chunk_size = chunk_size.max(1);
         let mut deleted = 0usize;
-        for chunk in entries.chunks(chunk_size.max(1)) {
-            for entry in chunk {
-                storage.delete(realm_id, &entry.key)?;
-                deleted += 1;
+        let mut from = Vec::new();
+        loop {
+            let mut chunk = Vec::new();
+            storage.visit_keys(realm_id, &from, &[0xFF; 256], &mut |key| {
+                chunk.push(key.to_vec());
+                if chunk.len() < chunk_size {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            })?;
+            let Some(last) = chunk.last() else {
+                return Ok(deleted);
+            };
+            from.clone_from(last);
+            from.push(0);
+            for key in &chunk {
+                storage.delete(realm_id, key)?;
             }
+            deleted += chunk.len();
         }
-        Ok(deleted)
     }
 
     pub(super) fn run_realm_cascade(

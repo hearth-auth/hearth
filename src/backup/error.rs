@@ -16,6 +16,12 @@ pub enum BackupError {
         actual: String,
     },
 
+    #[error(
+        "archive member '{path}' has {size} bytes; at most {limit} are accepted — the archive \
+         was not written by Hearth or was changed after it was written"
+    )]
+    MemberTooLarge { path: String, size: u64, limit: u64 },
+
     #[error("manifest.json not found in archive")]
     ManifestNotFound,
 

@@ -71,12 +71,11 @@ The hot tier stores entries in a `HashMap<CompositeKey, HotEntry>` held in an
 
 ### Automatic capacity sizing
 
-On startup, `auto_size::auto_size_hot_tier_capacity()` queries available memory
-in order:
+On startup, `auto_size::auto_size_hot_tier_capacity()` takes the smallest of:
 
-1. `/proc/meminfo` → `MemAvailable` (Linux)
-2. Cgroup v2 → `memory.max` minus `memory.current`
-3. Cgroup v1 → `memory.limit_in_bytes` minus `memory.usage_in_bytes`
+1. `/proc/meminfo` → `MemAvailable` (Linux). In a container this is the memory of the host.
+2. Cgroup v2 → `memory.max`
+3. Cgroup v1 → `memory.limit_in_bytes`
 
 It then reserves `max(20%, 2 GiB)` as an OS/application margin and divides the
 remainder by 1 024 bytes to produce the hot tier capacity, subject to a floor of
@@ -85,7 +84,7 @@ remainder by 1 024 bytes to produce the hot tier capacity, subject to a floor of
 **Formula:**
 
 ```
-available = MemAvailable (bytes)
+available = min(MemAvailable, container memory limit) (bytes)
 margin    = max(available × 0.20, 2 GiB)
 budget    = available − margin
 capacity  = max(budget / 1024, 1000)
@@ -102,6 +101,11 @@ capacity = 4 GiB / 1024 ≈ 4 194 304 entries
 On an 8 GiB node Hearth can hold ~4 M hot entries. At a realistic 500 bytes/entry
 this consumes ~2 GiB of RSS, leaving the reserved 2 GiB for the OS page cache
 that backs cold SST reads.
+
+In a container with a memory limit of 2 GiB or less, the margin takes the whole
+limit and the hot tier holds 1 000 entries. Records are of different sizes, so a
+larger number is safe only if you know yours: set `hot_tier_capacity` yourself, and
+leave room for `block_cache_bytes` (256 MiB by default) and the write buffers.
 
 You can override auto-sizing by setting `hot_tier_capacity` explicitly in
 `hearth.yaml`:
