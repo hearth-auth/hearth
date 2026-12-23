@@ -3,6 +3,8 @@
 ### Requirement: A change of sign-in methods needs the strongest proof the user has
 Hearth SHALL ask for a proof before a signed-in user adds or removes a passkey, turns TOTP on, or unlinks an outside sign-in. The proof SHALL be a TOTP code, or a passkey assertion with user verification, if the user holds TOTP or a passkey. Otherwise it SHALL be the password, if the user has one. A user who has none of them SHALL have signed in within the last 5 minutes. A sign-in within the last 5 minutes that proved TOTP, a recovery code or a passkey SHALL also count.
 
+The session of an app or a device SHALL be as old as the sign-in that approved it. A session without a known sign-in time, or with one in the future, SHALL count as old; a difference of up to 60 seconds between clocks is allowed.
+
 TOTP and passkeys SHALL count as held also when the realm no longer offers them. A passkey that the realm no longer offers as a second factor SHALL be accepted without user verification within 5 minutes after a password sign-in. A refusal SHALL name only a proof that the user can give.
 
 #### Scenario: Password of a user who holds TOTP
@@ -16,6 +18,10 @@ TOTP and passkeys SHALL count as held also when the realm no longer offers them.
 #### Scenario: Old session of a user without a credential
 - **WHEN** a user who signs in only through an external provider, and did so an hour ago, starts a passkey registration
 - **THEN** the change is refused and the answer says to sign in again
+
+#### Scenario: New app token from an old sign-in
+- **WHEN** a user who signed in two hours ago approves an app or a device, and the app starts a passkey registration with its new token and no proof
+- **THEN** the answer is `403`
 
 #### Scenario: New session of a user without a credential
 - **WHEN** the same user signed in a minute ago

@@ -111,6 +111,7 @@ fn sweep_device_codes_deletes_expired() {
         interval: 5,
         last_polled_at: None,
         mfa_proof: crate::identity::MfaProof::None,
+        signed_in_at: None,
     };
 
     let dc_key = keys::encode_device_code("dch1");
@@ -148,6 +149,7 @@ fn sweep_device_codes_keeps_valid() {
         interval: 5,
         last_polled_at: None,
         mfa_proof: crate::identity::MfaProof::None,
+        signed_in_at: None,
     };
 
     let dc_key = keys::encode_device_code("dch2");

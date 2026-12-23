@@ -1075,6 +1075,8 @@ pub(crate) struct StoredDeviceCode {
     pub(crate) last_polled_at: Option<Timestamp>,
     #[serde(default)]
     pub(crate) mfa_proof: crate::identity::MfaProof,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) signed_in_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

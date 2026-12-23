@@ -10,11 +10,11 @@ use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSend
 use hearth::identity::federation::{FederationSecret, IdpConfig, IdpKind};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    CleartextPassword, ClientExtensionResults, ClientTrustLevel, CodeChallengeMethod,
-    CreateRealmRequest, CreateUserRequest, DeviceAuthorizationRequest, IdentityError, MfaProof,
-    PushedAuthorizationRequest, RealmConfig, RegisterClientRequest, RegistrationOptions,
-    RequiredAction, SessionContext, SignInMethod, UpdateRealmRequest, UpdateUserRequest,
-    UserStatus,
+    AuthorizationRequest, CleartextPassword, ClientExtensionResults, ClientTrustLevel,
+    CodeChallengeMethod, CreateRealmRequest, CreateUserRequest, DeviceAuthorizationRequest,
+    IdentityError, MfaProof, OidcTokenResponse, PushedAuthorizationRequest, RealmConfig,
+    RegisterClientRequest, RegistrationOptions, RequiredAction, SessionContext, SignInMethod,
+    TokenExchangeRequest, UpdateRealmRequest, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::http::{router as http_router, AppState};
 use hearth::protocol::web::{self, CookieSecret, WebState};
@@ -1145,4 +1145,174 @@ async fn signing_in_again_leads_back_to_the_app_and_its_set_up() {
     assert!(back.contains("/oauth/authorize?"), "{back}");
     let resp = browser.get(&back).await;
     assert_eq!(location(&resp).as_deref(), Some(ENROL_MFA));
+}
+
+const VERIFIER: &str = "a-code-verifier-of-at-least-forty-three-characters";
+
+impl Rig {
+    fn plain_app(&self) -> ClientId {
+        self.h
+            .identity()
+            .register_client(
+                &self.realm,
+                &RegisterClientRequest {
+                    client_name: "App".to_string(),
+                    redirect_uris: vec![CALLBACK.to_string()],
+                    grant_types: vec![
+                        "authorization_code".to_string(),
+                        "urn:ietf:params:oauth:grant-type:device_code".to_string(),
+                    ],
+                    trust_level: ClientTrustLevel::FirstParty,
+                    ..Default::default()
+                },
+            )
+            .expect("register client")
+            .client_id()
+            .clone()
+    }
+
+    fn redeem(&self, app: &ClientId, code: &str) -> OidcTokenResponse {
+        self.h
+            .identity()
+            .exchange_authorization_code(
+                &self.realm,
+                &TokenExchangeRequest {
+                    client_id: app.clone(),
+                    code: code.to_string(),
+                    redirect_uri: CALLBACK.to_string(),
+                    code_verifier: Some(VERIFIER.to_string()),
+                    dpop_jkt: None,
+                    client_assertion_type: None,
+                    client_assertion: None,
+                    resource: None,
+                },
+            )
+            .expect("exchange the code")
+    }
+
+    async fn token_by_code(&self, browser: &mut Browser, app: &ClientId) -> OidcTokenResponse {
+        let query = plain_query(app).replace(&"A".repeat(43), &challenge());
+        let back = self.authorize(browser, &query).await;
+        let code = back
+            .split_once("code=")
+            .and_then(|(_, rest)| rest.split('&').next())
+            .unwrap_or_else(|| panic!("no code: {back}"));
+        self.redeem(app, code)
+    }
+
+    async fn token_by_device(&self, browser: &mut Browser, app: &ClientId) -> OidcTokenResponse {
+        let id = self.h.identity();
+        let request = DeviceAuthorizationRequest {
+            client_id: app.clone(),
+            scope: Some("openid".to_string()),
+        };
+        let started = id.device_authorize(&self.realm, &request).expect("start");
+        let user_code = started.user_code.as_str();
+        let fields = [("user_code", user_code), ("decision", "approve")];
+        let resp = submit(browser, "/ui/device", "csrf_token", &fields).await;
+        assert_eq!(
+            location(&resp).as_deref(),
+            Some("/ui/device?flash=approved")
+        );
+        id.poll_device_token(&self.realm, &started.device_code, app, None)
+            .expect("device token")
+    }
+
+    fn token_by_bearer(&self, app: &ClientId, first: &OidcTokenResponse) -> OidcTokenResponse {
+        let id = self.h.identity();
+        let claims = id
+            .validate_token(&self.realm, first.access_token())
+            .expect("the first token");
+        let request = AuthorizationRequest {
+            client_id: app.clone(),
+            redirect_uri: CALLBACK.to_string(),
+            scope: "openid".to_string(),
+            state: "s2".to_string(),
+            resource: None,
+            organization: None,
+            response_type: "code".to_string(),
+            user_id: self.user.clone(),
+            code_challenge: Some(challenge()),
+            code_challenge_method: Some(CodeChallengeMethod::S256),
+            nonce: Some("n2".to_string()),
+            amr_values: Vec::new(),
+            response_mode: None,
+            request: None,
+        };
+        let answer = id
+            .authorize_non_interactive(&self.realm, &request, &claims)
+            .expect("authorize with a token");
+        self.redeem(app, answer.code())
+    }
+
+    async fn changes_passkeys_without_proof(&self, token: &OidcTokenResponse) -> StatusCode {
+        let api = http_router(Arc::new(AppState::new(
+            self.h.identity_arc(),
+            self.h.rbac_arc(),
+            self.h.audit_arc(),
+            self.h.clock_arc(),
+        )));
+        let request = Request::post("/webauthn/register/begin")
+            .header("x-realm-id", self.realm.as_uuid().to_string())
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", token.access_token()),
+            )
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .expect("request");
+        api.oneshot(request).await.expect("begin").status()
+    }
+}
+
+fn challenge() -> String {
+    URL_SAFE_NO_PAD.encode(ring::digest::digest(
+        &ring::digest::SHA256,
+        VERIFIER.as_bytes(),
+    ))
+}
+
+#[tokio::test]
+async fn an_app_or_device_token_is_as_old_as_the_sign_in_it_comes_from() {
+    for holder in ["nothing", "TOTP", "passkey"] {
+        for (age, expected) in [(0, StatusCode::OK), (TWO_HOURS, StatusCode::FORBIDDEN)] {
+            let rig = rig().await;
+            let (method, proof) = match holder {
+                "TOTP" => {
+                    rig.enrol_totp();
+                    (SignInMethod::Password, MfaProof::Proved)
+                }
+                "passkey" => {
+                    rig.enrol_passkey();
+                    (SignInMethod::Passkey, MfaProof::ProvedWebAuthn)
+                }
+                _ => (SignInMethod::Inbox, MfaProof::None),
+            };
+            let app = rig.plain_app();
+            let mut browser = rig.sign_in(method, proof);
+            rig.wait(age);
+            let by_code = rig.token_by_code(&mut browser, &app).await;
+            let by_device = rig.token_by_device(&mut browser, &app).await;
+            let by_bearer = rig.token_by_bearer(&app, &by_code);
+            for (way, token) in [
+                ("code", by_code),
+                ("device", by_device),
+                ("bearer", by_bearer),
+            ] {
+                let status = rig.changes_passkeys_without_proof(&token).await;
+                assert_eq!(status, expected, "{holder}, {way}, sign-in {age} s ago");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_time_in_the_future_is_not_recent() {
+    for (step, expected) in [(-30, StatusCode::OK), (-TWO_HOURS, StatusCode::FORBIDDEN)] {
+        let rig = rig().await;
+        let mut browser = rig.sign_in(SignInMethod::Inbox, MfaProof::None);
+        rig.wait(step);
+        let (status, body) = post(&mut browser, REGISTER, json!({})).await;
+        assert_eq!(status, expected, "clock stepped {step} s: {body}");
+    }
 }

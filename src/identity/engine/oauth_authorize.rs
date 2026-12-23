@@ -378,7 +378,10 @@ impl EmbeddedIdentityEngine {
         browser_session: Option<&SessionId>,
     ) -> Result<(Option<SessionId>, Option<crate::core::Timestamp>), IdentityError> {
         Ok(match (bearer_session, browser_session) {
-            (Some(sid), _) => (Some(sid), None),
+            (Some(sid), _) => {
+                let session = self.get_session(realm_id, &sid)?;
+                (Some(sid), session.and_then(|s| s.signed_in_at()))
+            }
             (None, Some(sid)) => self
                 .get_session(realm_id, sid)?
                 .filter(|s| s.user_id() == &request.user_id)

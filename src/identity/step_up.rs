@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::core::{RealmId, Timestamp, UserId};
+use crate::identity::tokens::CLOCK_SKEW_SECS;
 use crate::identity::webauthn::CompleteAuthenticationParams;
 use crate::identity::{
     is_totp_code, CleartextPassword, IdentityError, IdentityFacade, KdfGateError, MfaProof,
@@ -122,7 +123,7 @@ pub struct SignedIn {
 impl From<&Session> for SignedIn {
     fn from(session: &Session) -> Self {
         Self {
-            at: session.created_at(),
+            at: session.signed_in_at().unwrap_or(Timestamp::from_micros(0)),
             proof: session.mfa_proof(),
             sign_in: session.sign_in(),
         }
@@ -164,7 +165,7 @@ fn standing(
     let age = now.as_micros().saturating_sub(signed_in.at.as_micros());
     Ok(Standing {
         factors,
-        recent: age <= RECENT_SIGN_IN_MICROS,
+        recent: (-CLOCK_SKEW_SECS * 1_000_000..=RECENT_SIGN_IN_MICROS).contains(&age),
         proof: signed_in.proof,
     })
 }

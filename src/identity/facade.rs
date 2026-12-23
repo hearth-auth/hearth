@@ -19,7 +19,7 @@ use super::{
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
     RevocationExport, ScimMappingExport, SecondFactors, Session, SessionContext, SessionId,
-    SignInMethod, SvDeltaResponse, SvSnapshotResponse, Timestamp, TokenClaims,
+    SignInMethod, SignedIn, SvDeltaResponse, SvSnapshotResponse, Timestamp, TokenClaims,
     TokenExchangeRequest, TokenIntrospectionRequest, TokenIssuanceContext, TokenPair,
     TokenRevocationRequest, TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest,
     UpdateRealmRequest, UpdateUserRequest, UpdateWebhookRequest, User, UserId, UserInfoResponse,
@@ -429,7 +429,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_code: &str,
             user_id: &UserId,
-            mfa_proof: MfaProof,
+            signed_in: SignedIn,
         ) -> Result<(), IdentityError>;
         fn pending_device_authorization(
             realm_id: &RealmId,

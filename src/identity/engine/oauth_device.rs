@@ -8,7 +8,9 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{OAuthClient, OidcTokenResponse, StoredDeviceCode};
 use crate::identity::prelude::*;
+use crate::identity::step_up::SignedIn;
 use crate::identity::tokens::{issued_client_id, Audience, TokenClaims};
+use crate::identity::MfaProof;
 
 use super::EmbeddedIdentityEngine;
 
@@ -18,7 +20,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_code: &str,
         user_id: &UserId,
-        mfa_proof: crate::identity::MfaProof,
+        signed_in: Option<SignedIn>,
     ) -> Result<(), IdentityError> {
         use crate::identity::oidc::DeviceCodeStatus;
 
@@ -70,7 +72,8 @@ impl EmbeddedIdentityEngine {
         stored.status = DeviceCodeStatus::Approved {
             user_id: user_id.clone(),
         };
-        stored.mfa_proof = mfa_proof;
+        stored.mfa_proof = signed_in.map_or(MfaProof::None, |s| s.proof);
+        stored.signed_in_at = signed_in.map(|s| s.at);
         let updated_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
@@ -199,7 +202,8 @@ impl EmbeddedIdentityEngine {
             self.get_or_load_realm_signing_key(realm_id)?,
         )?;
 
-        let session = self.create_derived_session(realm_id, user_id, stored.mfa_proof)?;
+        let session =
+            self.create_derived_session(realm_id, user_id, stored.mfa_proof, stored.signed_in_at)?;
         let token_pair = self.issue_tokens_with_context(
             realm_id,
             user_id,
@@ -336,7 +340,8 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             ),
             interval,
             last_polled_at: None,
-            mfa_proof: crate::identity::MfaProof::None,
+            mfa_proof: MfaProof::None,
+            signed_in_at: None,
         };
         let stored_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -516,12 +521,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         user_code: &str,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
-        self.approve_device_code(
-            realm_id,
-            user_code,
-            user_id,
-            crate::identity::MfaProof::None,
-        )
+        self.approve_device_code(realm_id, user_code, user_id, None)
     }
 
     fn approve_device_from_session(
@@ -529,8 +529,8 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_code: &str,
         user_id: &UserId,
-        mfa_proof: crate::identity::MfaProof,
+        signed_in: SignedIn,
     ) -> Result<(), IdentityError> {
-        self.approve_device_code(realm_id, user_code, user_id, mfa_proof)
+        self.approve_device_code(realm_id, user_code, user_id, Some(signed_in))
     }
 }

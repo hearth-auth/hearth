@@ -11,6 +11,7 @@
 - [x] 2.4 An app or a device approval starts a set-up only after a fresh sign-in
 - [x] 2.5 A started TOTP set-up belongs to one session
 - [x] 2.6 The last way to sign in stays
+- [x] 2.7 An app or device session keeps the time of the sign-in that approved it
 
 ## 3. Mail
 
