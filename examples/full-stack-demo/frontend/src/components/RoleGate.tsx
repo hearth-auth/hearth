@@ -1,4 +1,4 @@
-import { useHasRole, useHasPermission } from "@hearth-auth/sdk";
+import { useHasRole, useHasPermission } from "@hearth-auth/sdk/react";
 
 interface RoleGateProps {
   /** Render children when the user has this role. */
