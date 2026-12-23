@@ -586,6 +586,15 @@ Only the leader now applies the file, and a node whose file differs from the app
 ready. Before the upgrade, make `realms`, `auth` and `email.branding` the same in the file of every
 node. See [Changing `hearth.yaml` in a cluster](./clustering.md#changing-hearthyaml-in-a-cluster).
 
+### One-time actions are commands
+
+`archive_drop`, `rotate_signing_key` and `token.signing_key_rotation_grace_period` left
+`hearth.yaml`, and a file with one of them is refused. Remove them. To delete a realm for good,
+remove it from the file, reload, and run `hearth realm delete <name>`. To rotate a signing key, run
+`hearth realm rotate-signing-key <name> --grace-period 7d`. A rotation that the file asked for
+before the upgrade is not repeated. See
+[Config-Driven Data Migration](./config-migration.md#signing-key-rotation).
+
 ### What the file check refuses
 
 `hearth config validate` now uses the same check as the start, and both refuse more. Run it with the

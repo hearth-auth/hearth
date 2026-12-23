@@ -19,9 +19,14 @@ hearth.yaml removes "legacy" slug
 
 Re-adding the same slug later **restores** the realm exactly as it was. The slug is the permanent identity of a realm — Hearth will never create a second realm with the same slug while an archived one exists.
 
-To permanently destroy an archived realm's data, either:
-- Add `archive_drop: true` to its YAML entry before removing the slug, **or**
-- Click "Delete permanently" in the Admin UI after it is archived.
+To delete an archived realm's data for good, run the command where it reaches the server, or click "Delete permanently" in the Admin UI:
+
+```bash
+export HEARTH_ADMIN_TOKEN=$(hearth admin token --user ops@example.com)
+hearth realm delete legacy --url https://auth.example.com --token-env HEARTH_ADMIN_TOKEN
+```
+
+The command refuses a realm that is still in use. Only a backup brings the data back.
 
 ---
 
@@ -68,53 +73,27 @@ realms:
 
 Each user is written to the WAL as an atomic batch. A progress key (`config:migration:progress:{source}:{user_id}`) is committed after each user. If Hearth crashes mid-migration, the next boot resumes from the last completed user — no user is migrated twice, no user is lost.
 
-### `archive_drop`
-
-```yaml
-realms:
-  legacy-portal:
-    archive_drop: true           # permanently destroy on archive
-```
-
-When `archive_drop: true` is set and the slug is removed (or migration completes), Hearth hard-deletes the realm and all its data instead of archiving it. Use this only when you are certain the data is no longer needed.
-
 ---
 
 ## Signing Key Rotation
 
-Setting `rotate_signing_key: true` on a realm generates a new Ed25519 signing key on the next boot:
+A rotation is an action, not a setting, so it is a command:
 
-```yaml
-realms:
-  production:
-    rotate_signing_key: true     # consumed on the boot that applies it
+```bash
+hearth realm rotate-signing-key production --grace-period 7d \
+  --url https://auth.example.com --token-env HEARTH_ADMIN_TOKEN
 ```
 
-1. A new key is generated and stored.
-2. Both the old key and the new key are served in the JWKS endpoint for a grace period set by `token.signing_key_rotation_grace_period`, so existing tokens remain valid.
-3. New tokens are signed with the new key immediately.
-4. After the grace period the old key is retired from JWKS.
-5. The rotation is recorded in the realm's audit log as a `realm_updated` event with `metadata.action = "rotate_signing_key"` and `metadata.source = "config"`.
+1. The server creates a new Ed25519 key, and a new RS256 ID-token key if the realm has one. New tokens are signed with it at once.
+2. The JWKS endpoint serves the old and the new key for the grace period, and tokens of the old key stay valid.
+3. After the grace period the old key is gone.
+4. The rotation is in the realm's audit log as a `realm_updated` event with `metadata.action = "rotate_signing_key"`.
 
-**The default grace period is the longest refresh-token lifetime the config can
-issue** — the greater of `token.refresh_token_ttl` (default `7d`) and any
-per-realm `auth.token.refresh_token_ttl`. A planned rotation should not
-invalidate refresh tokens that have not reached their own `exp`. Set
-`token.signing_key_rotation_grace_period` to override; a value shorter than the
-refresh-token TTL is honoured verbatim but logs a startup warning, because it
-signs out every session holding a longer-lived refresh token.
+For a planned rotation, use the longest refresh-token lifetime of the realm (`7d` by default). A shorter time signs out every session with an older refresh token.
 
-For a **compromised** key, do not use this path: call
-`POST /admin/realms/{id}/rotate-signing-key`, which revokes the retired key
-immediately unless the request asks for a window. See the
-[Disaster Recovery Guide](./disaster-recovery.md#post-incident-signing-key-rotation).
+For a **stolen** key, use `--grace-period 0s`: the old key stops working at once and everybody signs in again. See the [Disaster Recovery Guide](./disaster-recovery.md#post-incident-signing-key-rotation).
 
-> **The flag is not cleared from the snapshot.** The saved config snapshot keeps
-> `rotate_signing_key: true`, matching the YAML: the next boot then sees
-> `true → true`, which is not a transition and does not re-rotate. Clearing it
-> to `false` would make the *following* boot see `false → true` again and rotate
-> a second time. Remove the key from `hearth.yaml` once the rotation has been
-> applied.
+Each run of the command rotates the key once.
 
 ---
 
@@ -241,13 +220,10 @@ realms:
       orgs: true
       applications: false          # do not copy OAuth clients
       on_conflict: skip            # skip conflicting emails, keep going
-    rotate_signing_key: true       # also rotate JWT signing key this boot
 
   # Source realm — will be archived automatically after migration.
-  # Remove archive_drop or set to false to preserve data after archiving.
   legacy:
     display_name: "Legacy (migrating out)"
-    archive_drop: false
 
   # A realm that is copied to "staging" without being archived.
   production:
@@ -277,8 +253,6 @@ On the next boot the diff engine compares the new config against the snapshot an
 | Realm slug removed | Archive realm (soft-delete) |
 | `migrate_from` declared | Run cross-realm user migration |
 | `copy_from` declared | Run cross-realm copy |
-| `rotate_signing_key: true` | Generate new Ed25519 key (and a new RS256 ID-token key, if the realm has one), enter grace period, write an audit event |
 | `password_memory_cost` changed | Mark realm for lazy rehash |
-| `archive_drop: true` set | Hard-delete instead of archive on slug removal |
 
 The `ConfigDiff` enum is exhaustive — the Rust compiler enforces that every variant has a handler, preventing silent no-ops when new migration types are added.

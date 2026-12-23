@@ -409,8 +409,6 @@ pub struct TokenYamlConfig {
     #[serde(default)]
     pub refresh_token_ttl: Option<String>,
     #[serde(default)]
-    pub signing_key_rotation_grace_period: Option<String>,
-    #[serde(default)]
     pub claims_cache_max: Option<usize>,
 }
 

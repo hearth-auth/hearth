@@ -59,61 +59,6 @@ fn sec27_refresh_token_ttl_at_cap_is_accepted() {
 }
 
 #[test]
-fn grace_period_negative_is_rejected() {
-    let token = TokenYamlConfig {
-        signing_key_rotation_grace_period: Some("-1h".to_string()),
-        ..Default::default()
-    };
-    let result = validate_token(&token);
-    let Err(ConfigError::ValidationError { field, reason }) = result else {
-        panic!("expected ValidationError; got: {result:?}");
-    };
-    assert_eq!(field, "token.signing_key_rotation_grace_period");
-    assert!(
-        reason.contains("negative"),
-        "reason should mention negative: {reason}"
-    );
-}
-
-#[test]
-fn grace_period_unparseable_is_rejected() {
-    let token = TokenYamlConfig {
-        signing_key_rotation_grace_period: Some("not-a-duration".to_string()),
-        ..Default::default()
-    };
-    let result = validate_token(&token);
-    let Err(ConfigError::ValidationError { field, .. }) = result else {
-        panic!("expected ValidationError; got: {result:?}");
-    };
-    assert_eq!(field, "token.signing_key_rotation_grace_period");
-}
-
-#[test]
-fn grace_period_over_30d_is_rejected() {
-    let token = TokenYamlConfig {
-        signing_key_rotation_grace_period: Some("31d".to_string()),
-        ..Default::default()
-    };
-    let result = validate_token(&token);
-    let Err(ConfigError::ValidationError { field, .. }) = result else {
-        panic!("expected ValidationError; got: {result:?}");
-    };
-    assert_eq!(field, "token.signing_key_rotation_grace_period");
-}
-
-#[test]
-fn grace_period_valid_is_accepted() {
-    let token = TokenYamlConfig {
-        signing_key_rotation_grace_period: Some("24h".to_string()),
-        ..Default::default()
-    };
-    assert!(
-        validate_token(&token).is_ok(),
-        "a 24h grace period must be accepted"
-    );
-}
-
-#[test]
 fn sec27_per_realm_access_token_ttl_over_1h_is_rejected() {
     let mut realms = std::collections::HashMap::new();
     realms.insert(

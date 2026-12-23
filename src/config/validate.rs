@@ -841,7 +841,7 @@ fn check_realm_name(name: &str, config: &Config) -> Result<(), crate::identity::
 
 fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue>) {
     for (name, realm) in config.realms.iter().flatten() {
-        if name == "system" || realm.archive_drop.unwrap_or(false) {
+        if name == "system" {
             continue;
         }
         if let Err(e) = check_realm_name(name, config) {
@@ -1045,17 +1045,6 @@ fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>
                     "refresh token TTL exceeds 24 hours; consider enabling rotation (HEA-SEC-27)"
                 );
             }
-            _ => {}
-        }
-    }
-    if let Some(grace) = &token.signing_key_rotation_grace_period {
-        match parse_duration_to_micros(grace) {
-            Ok(micros) if micros > REFRESH_TOKEN_TTL_MAX_MICROS => issues.push(ValidationIssue {
-                field: "token.signing_key_rotation_grace_period".to_string(),
-                reason: "signing-key rotation grace period must not exceed 30 days; \
-                         the retired key stays trusted for the whole window"
-                    .to_string(),
-            }),
             _ => {}
         }
     }

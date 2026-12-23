@@ -647,10 +647,6 @@ pub struct RealmYamlConfig {
     #[serde(default)]
     pub attribute_definitions: Option<AttributeDefinitionsYaml>,
     #[serde(default)]
-    pub archive_drop: Option<bool>,
-    #[serde(default)]
-    pub rotate_signing_key: Option<bool>,
-    #[serde(default)]
     pub seed_users: Option<Vec<SeedUserYamlConfig>>,
     #[serde(default)]
     pub seeding: Option<SeedingYamlConfig>,

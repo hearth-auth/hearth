@@ -184,6 +184,14 @@ const CLI_NON_ISSUING: &[(&str, &str)] = &[
     ),
     ("RealmAction::Create", "creates a realm"),
     (
+        "RealmAction::Delete",
+        "deletes an archived realm with a token it is given",
+    ),
+    (
+        "RealmAction::RotateSigningKey",
+        "rotates a realm's key with a token it is given; signs no token",
+    ),
+    (
         "ConfigAction::Reload",
         "asks a running server to reload its config",
     ),
@@ -931,7 +939,7 @@ fn walk_routes() -> Vec<FoundRoute> {
 }
 
 fn walk_cli_variants() -> Vec<String> {
-    let src = ["src/cli/args.rs", "src/cluster_cli.rs"]
+    let src = ["src/cli/args.rs", "src/cluster_cli.rs", "src/realm_cli.rs"]
         .map(|file| {
             std::fs::read_to_string(repo_root().join(file))
                 .unwrap_or_else(|e| panic!("read {file}: {e}"))

@@ -146,7 +146,6 @@ struct OrphanYamlTemplate {
     slug: String,
     destination: Option<String>,
     yaml_migrate: String,
-    yaml_discard: String,
 }
 
 pub async fn admin_migrations_orphan_resolve(
@@ -166,12 +165,9 @@ pub async fn admin_migrations_orphan_resolve(
         String::new()
     };
 
-    let yaml_discard = format!("realms:\n  {}:\n    archive_drop: true\n", form.slug);
-
     render(&OrphanYamlTemplate {
         slug: form.slug,
         destination,
         yaml_migrate,
-        yaml_discard,
     })
 }

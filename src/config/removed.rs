@@ -23,6 +23,28 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
         ),
     },
     RemovedKey {
+        path: "realms.*.archive_drop",
+        feature: "deleting a realm through the file",
+        removed_in: V5,
+        replacement: Some(
+            "remove the realm from the file, reload, then run `hearth realm delete <name>`",
+        ),
+    },
+    RemovedKey {
+        path: "realms.*.rotate_signing_key",
+        feature: "rotating a signing key through the file",
+        removed_in: V5,
+        replacement: Some("run `hearth realm rotate-signing-key <name> --grace-period 7d`"),
+    },
+    RemovedKey {
+        path: "token.signing_key_rotation_grace_period",
+        feature: "the grace period of a rotation through the file",
+        removed_in: V5,
+        replacement: Some(
+            "give it to the command: `hearth realm rotate-signing-key <name> --grace-period 7d`",
+        ),
+    },
+    RemovedKey {
         path: "realms.*.saml_service_providers",
         feature: "the SAML IdP side (Hearth issuing assertions to service providers)",
         removed_in: V3,

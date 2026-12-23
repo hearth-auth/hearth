@@ -700,17 +700,11 @@ tokens fail. Never use a window after a compromise.
    every 5 minutes. A value that is not a non-negative integer is
    rejected with `400`.
 
-   `token.signing_key_rotation_grace_period` in `hearth.yaml` sets the
-   window for the config-driven rotation (`rotate_signing_key: true` on a
-   realm, applied at startup). Left unset it defaults to the longest
-   refresh-token lifetime the config can issue, so a planned rotation does
-   not sign out sessions whose refresh tokens are still valid. It does
-   **not** change this endpoint, which revokes unless the request says
-   otherwise.
+   From the command line: `hearth realm rotate-signing-key <name>
+   --grace-period 1h --url https://auth.example.com --token-env ADMIN_TOKEN`.
 
-   Both paths write a `realm_updated` audit event carrying
-   `metadata.action = "rotate_signing_key"`; the config-driven one adds
-   `metadata.source = "config"` and an actor of `system`.
+   A rotation writes a `realm_updated` audit event with
+   `metadata.action = "rotate_signing_key"`.
 
    In a cluster, rotation is visible to every node: the rotation epoch is
    persisted alongside the key material and replicated, and each node drops

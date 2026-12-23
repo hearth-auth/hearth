@@ -134,7 +134,7 @@ Duration fields accept human-readable strings with a single suffix:
 
 No spaces between the number and suffix. Fractional values are not supported — use a smaller unit instead (e.g. `"90s"` not `"1.5m"`).
 
-A duration is more than zero and at most 100 years. Hearth refuses to load a file with a zero, a negative or an unreadable duration. The one exception is `token.signing_key_rotation_grace_period`, which accepts `"0s"`. To turn a protection off, use its own switch, for example `enabled: false`.
+A duration is more than zero and at most 100 years. Hearth refuses to load a file with a zero, a negative or an unreadable duration. To turn a protection off, use its own switch, for example `enabled: false`.
 
 ---
 
@@ -603,7 +603,6 @@ JWT issuance parameters.
 | `audience` | string | `"hearth"` | The `aud` claim of an access token when the client names no `resource`. Every SDK checks `hearth` by default. To give an API its own audience, register it as a protected resource; its clients then request tokens with `resource=<its URI>`. Such a token names that API alone and works there only: Hearth's own APIs, UserInfo included, answer it with `401`. A client that needs both asks for two tokens. |
 | `access_token_ttl` | duration | `"15m"` | Access token lifetime. |
 | `refresh_token_ttl` | duration | `"7d"` | Refresh token lifetime. |
-| `signing_key_rotation_grace_period` | duration | longest refresh-token TTL in the config (`"7d"` unless overridden) | How long a **config-driven** rotation (`realms.<name>.rotate_signing_key: true`, applied at startup) keeps the outgoing Ed25519 key in JWKS and accepts tokens signed with it. Defaulting to the refresh-token lifetime stops a planned rotation invalidating refresh tokens that have not reached their own `exp`; a shorter explicit value is honoured but logs a startup warning. Maximum `30d`. `"0s"` drops the outgoing key at once. Does **not** apply to `POST /admin/realms/{id}/rotate-signing-key`, whose default is `0` — a revoking rotation, the remedy for a leaked key. |
 | `claims_cache_max` | integer | `65536` | Maximum entries in the in-process token-claims cache on the `validate_token` hot path. A cache hit skips the Ed25519 verify + JSON parse. The cache is TTL-aware and evicts expired, then soonest-to-expire, entries once full (rather than refusing inserts), so the fast path stays reachable in steady state. Size this to the expected number of distinct access tokens validated concurrently; values are clamped to at least `1`. |
 
 ```yaml
@@ -1863,7 +1862,6 @@ Three fields trigger one-shot realm data migrations during startup reconciliatio
 | `migrate_from` | string | Slug of the source realm to migrate from. After migration, the source is **archived** (orphan-detection treats the slug as resolved). Use when decommissioning the source realm. |
 | `copy_from` | string | Like `migrate_from` but with copy semantics — the source realm is **left intact** after users are copied to the destination. Use when duplicating a realm for staging or A/B purposes. |
 | `migrate` | object | Fine-grained migration options. Only meaningful when `migrate_from` or `copy_from` is set. All fields have defaults and the block may be omitted entirely. |
-| `rotate_signing_key` | bool | `false` | Rotate this realm's Ed25519 signing key on the next boot. The outgoing key stays in JWKS for `token.signing_key_rotation_grace_period`, and the rotation is written to the realm's audit log. This flag is **not** cleared from the stored snapshot: it is left matching the YAML so the next boot sees `true → true`, which is not a transition and does not re-rotate. Remove the key from `hearth.yaml` once applied. For a *compromised* key use `POST /admin/realms/{id}/rotate-signing-key`, which revokes the old key instead of granting it a window. |
 
 #### `realms.<name>.migrate`
 

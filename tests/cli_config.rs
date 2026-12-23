@@ -656,3 +656,16 @@ fn validate_names_both_ways_out_for_a_reserved_realm_name() {
         );
     }
 }
+
+#[test]
+fn validate_names_the_command_for_a_one_time_action() {
+    for (key, command) in [
+        ("archive_drop", "hearth realm delete"),
+        ("rotate_signing_key", "hearth realm rotate-signing-key"),
+    ] {
+        assert_refused_with(
+            &format!("  aa: {{ {key}: true }}\n"),
+            &[key, "was removed in Hearth 5.0.0", command],
+        );
+    }
+}

@@ -613,14 +613,6 @@ fn reconcile_declared_realms(
     let mut desired = Vec::with_capacity(yaml_realms.len());
 
     for (name, yaml_cfg) in yaml_realms {
-        if yaml_cfg.archive_drop.unwrap_or(false) {
-            trace!(
-                realm = name,
-                "reconcile_realms: skipping archive_drop entry"
-            );
-            continue;
-        }
-
         let realm_config = yaml_cfg
             .to_realm_config(name, &config.auth, config.email.branding.as_ref())
             .map_err(|errors| IdentityError::ConfigInvalid {
@@ -820,9 +812,7 @@ pub fn apply_diff(
     config: &Config,
     engine: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
-    audit: &dyn crate::audit::AuditEngine,
-) -> Result<Vec<String>, IdentityError> {
-    let mut consumed_rotations: Vec<String> = Vec::new();
+) -> Result<(), IdentityError> {
     let mut failures = Failures::default();
     for diff in diffs {
         match diff {
@@ -874,22 +864,9 @@ pub fn apply_diff(
                 );
                 apply_rbac_changes(config, engine, rbac, realm);
             }
-
-            ConfigDiff::RealmSigningKeyRotationRequested { realm } => {
-                info!(realm, "config diff: signing key rotation requested");
-                match apply_signing_key_rotation(config, engine, audit, realm) {
-                    Ok(()) => {
-                        consumed_rotations.push(realm.clone());
-                    }
-                    Err(e) => {
-                        warn!(realm, error = %e, "config diff: signing key rotation failed");
-                    }
-                }
-            }
         }
     }
-    failures.into_result()?;
-    Ok(consumed_rotations)
+    failures.into_result()
 }
 
 fn log_informational_diff(diff: &ConfigDiff) {
@@ -953,99 +930,8 @@ fn log_informational_diff(diff: &ConfigDiff) {
         | ConfigDiff::RoleAdded { .. }
         | ConfigDiff::RoleRemoved { .. }
         | ConfigDiff::GroupAdded { .. }
-        | ConfigDiff::GroupRemoved { .. }
-        | ConfigDiff::RealmSigningKeyRotationRequested { .. } => {}
+        | ConfigDiff::GroupRemoved { .. } => {}
     }
-}
-
-const DEFAULT_REFRESH_TOKEN_TTL_SECS: u64 = 7 * 86_400;
-
-fn duration_secs(raw: Option<&str>) -> Option<u64> {
-    let micros = crate::config::parse_duration_to_micros(raw?).ok()?;
-    u64::try_from(micros / 1_000_000).ok()
-}
-
-#[must_use]
-pub fn config_refresh_ttl_secs(config: &Config) -> u64 {
-    let global = duration_secs(config.token.refresh_token_ttl.as_deref())
-        .unwrap_or(DEFAULT_REFRESH_TOKEN_TTL_SECS);
-    config.realms.as_ref().map_or(global, |realms| {
-        realms
-            .values()
-            .filter_map(|r| {
-                duration_secs(
-                    r.auth
-                        .as_ref()
-                        .and_then(|a| a.token.as_ref())
-                        .and_then(|t| t.refresh_token_ttl.as_deref()),
-                )
-            })
-            .fold(global, u64::max)
-    })
-}
-
-#[must_use]
-#[derive(serde::Serialize)]
-struct ConfigKeyRotation {
-    action: &'static str,
-    grace_period_secs: u64,
-    source: &'static str,
-}
-
-pub fn config_rotation_grace_secs(config: &Config) -> u64 {
-    let refresh_ttl = config_refresh_ttl_secs(config);
-    match duration_secs(config.token.signing_key_rotation_grace_period.as_deref()) {
-        Some(explicit) => {
-            if explicit < refresh_ttl {
-                warn!(
-                    grace_period_secs = explicit,
-                    refresh_token_ttl_secs = refresh_ttl,
-                    "token.signing_key_rotation_grace_period is shorter than the longest \
-                     refresh-token lifetime; a config-driven rotation will invalidate \
-                     refresh tokens that have not yet reached their own exp"
-                );
-            }
-            explicit
-        }
-        None => refresh_ttl,
-    }
-}
-
-fn apply_signing_key_rotation(
-    config: &Config,
-    engine: &dyn IdentityEngine,
-    audit: &dyn crate::audit::AuditEngine,
-    realm_name: &str,
-) -> Result<(), IdentityError> {
-    let realm = match engine.get_realm_by_name(realm_name) {
-        Ok(Some(r)) => r,
-        Ok(None) => {
-            trace!(
-                realm = realm_name,
-                "apply_diff: realm not yet in storage; key rotation skipped"
-            );
-            return Ok(());
-        }
-        Err(e) => return Err(e),
-    };
-    let grace_period_secs = config_rotation_grace_secs(config);
-    engine.rotate_realm_signing_key(realm.id(), grace_period_secs)?;
-
-    if let Err(e) = audit.append(&crate::audit::CreateAuditEvent {
-        realm_id: realm.id().clone(),
-        actor: "system".to_string(),
-        action: crate::audit::AuditAction::RealmUpdated,
-        resource_type: "realm".to_string(),
-        resource_id: realm.id().as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&ConfigKeyRotation {
-            action: "rotate_signing_key",
-            grace_period_secs,
-            source: "config",
-        })),
-    }) {
-        warn!(realm = realm_name, error = %e, "config-driven signing key rotation: audit append failed");
-    }
-    Ok(())
 }
 
 fn declared_apps(realm: &RealmYamlConfig) -> &HashMap<String, ApplicationYamlConfig> {
@@ -1139,7 +1025,12 @@ pub fn detect_orphaned_realms(
 ) -> Vec<OrphanRecord> {
     use std::collections::HashMap;
 
-    let resolved_slugs = resolved_orphan_slugs(config);
+    let resolved_slugs: std::collections::HashSet<&str> = config
+        .realms
+        .iter()
+        .flat_map(HashMap::values)
+        .filter_map(|realm| realm.migrate_from.as_deref())
+        .collect();
 
     let sys = crate::identity::keys::system_realm_id();
 
@@ -1163,7 +1054,7 @@ pub fn detect_orphaned_realms(
                     continue;
                 }
                 let slug = realm.name().to_string();
-                if resolved_slugs.contains(&slug) {
+                if resolved_slugs.contains(slug.as_str()) {
                     continue;
                 }
                 if let Some(record) = orphan_record(engine, realm, slug.clone(), &existing, now) {
@@ -1180,23 +1071,6 @@ pub fn detect_orphaned_realms(
     persist_orphan_records(storage, &sys, &existing, &current);
 
     current.into_values().collect()
-}
-
-fn resolved_orphan_slugs(config: &Config) -> std::collections::HashSet<String> {
-    use std::collections::HashSet;
-
-    let mut resolved_slugs: HashSet<String> = HashSet::new();
-    if let Some(yaml_realms) = config.realms.as_ref() {
-        for (slug, yaml_cfg) in yaml_realms {
-            if let Some(src) = yaml_cfg.migrate_from.as_deref() {
-                resolved_slugs.insert(src.to_string());
-            }
-            if yaml_cfg.archive_drop.unwrap_or(false) {
-                resolved_slugs.insert(slug.clone());
-            }
-        }
-    }
-    resolved_slugs
 }
 
 fn stored_orphan_records(
@@ -1269,7 +1143,7 @@ fn persist_orphan_records(
                 "orphaned realm detected: archived realm still contains users \
                  with no migration destination. \
                  Add `migrate_from: {slug}` to a destination realm in hearth.yaml, \
-                 or add `archive_drop: true` to suppress this warning.",
+                 or delete the realm for good with `hearth realm delete {slug}`.",
             );
         }
         match serde_json::to_vec(record) {

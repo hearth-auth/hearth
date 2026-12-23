@@ -142,7 +142,6 @@ fn apply_config_diff(
         config,
         engines.identity.as_ref(),
         engines.rbac.as_ref(),
-        engines.audit.as_ref(),
     )
     .err()
     .map(|e| e.to_string());

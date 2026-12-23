@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::cluster_cli;
+use crate::realm_cli::RealmAction;
 
 #[derive(Parser)]
 #[command(name = "hearth", version, about)]
@@ -367,12 +368,6 @@ pub(crate) enum MigrateSource {
         #[arg(long, help = "Only report totals without listing per-realm details")]
         summary_only: bool,
     },
-}
-
-#[derive(Subcommand)]
-pub(crate) enum RealmAction {
-    #[command(about = "Create a new realm (generates a UUID)")]
-    Create,
 }
 
 #[derive(Subcommand)]

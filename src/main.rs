@@ -6,11 +6,11 @@ use clap::{CommandFactory, Parser};
 
 mod cli;
 mod cluster_cli;
+mod realm_cli;
 use cli::admin_token::run_admin_token;
 use cli::alloc::cap_malloc_arenas;
 use cli::args::{
-    AdminAction, AppAction, BackupAction, Cli, ClusterAction, Commands, ConfigAction,
-    MigrateSource, RealmAction,
+    AdminAction, AppAction, BackupAction, Cli, ClusterAction, Commands, ConfigAction, MigrateSource,
 };
 use cli::backup::{
     run_backup_create, run_backup_inspect, run_backup_keygen, run_backup_restore, run_backup_sign,
@@ -46,14 +46,14 @@ async fn async_main() {
                 exit_on_serve_error(e);
             }
         }
-        Commands::Realm { action } => match action {
-            RealmAction::Create => {
-                if let Err(e) = run_realm_create() {
-                    error!("{e}");
-                    std::process::exit(1);
-                }
+        Commands::Realm { action } => {
+            let code = tokio::task::spawn_blocking(move || realm_cli::run(action))
+                .await
+                .unwrap_or(2);
+            if code != 0 {
+                std::process::exit(code);
             }
-        },
+        }
         Commands::App { action } => match action {
             AppAction::Create {
                 server,
@@ -305,12 +305,6 @@ fn error_exit_code(result: Result<(), Box<dyn std::error::Error>>) -> i32 {
             2
         }
     }
-}
-
-fn run_realm_create() -> std::io::Result<()> {
-    let realm_id = uuid::Uuid::new_v4();
-    let output = serde_json::json!({ "realm_id": realm_id.to_string() });
-    writeln!(std::io::stdout().lock(), "{output}")
 }
 
 fn run_app_create(

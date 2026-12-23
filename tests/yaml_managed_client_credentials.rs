@@ -502,7 +502,7 @@ async fn an_application_that_an_older_version_declared_is_switched_off_when_it_l
 
     let now = without_applications();
     let diffs = compute_diff(&snapshot, &now);
-    apply_diff(&diffs, &now, h.identity(), h.authz(), h.audit()).expect("apply");
+    apply_diff(&diffs, &now, h.identity(), h.authz()).expect("apply");
 
     let client = find_client(&h).expect("client");
     assert_eq!(client.status(), ApplicationStatus::Archived);
