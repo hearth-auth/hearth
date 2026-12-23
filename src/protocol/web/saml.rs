@@ -563,6 +563,15 @@ fn realm_base_url_from_headers(
     trusted_base_url(state, headers).map(|base| format!("{base}/ui/realms/{realm_name}"))
 }
 
+pub(crate) fn acs_url(
+    state: &WebState,
+    headers: &axum::http::HeaderMap,
+    realm_name: &str,
+) -> Option<String> {
+    realm_base_url_from_headers(state, headers, realm_name)
+        .map(|realm_url| format!("{realm_url}/federation/saml/acs"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

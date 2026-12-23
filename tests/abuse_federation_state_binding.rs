@@ -148,7 +148,7 @@ fn a48_callback_without_any_cookie_is_rejected() {
     let resp = send(
         &rig.app,
         Request::builder()
-            .uri("/ui/realms/demo/federation/callback?state=any-state&code=anycode")
+            .uri("/ui/realms/demo/federation/callback/upstream?state=any-state&code=anycode")
             .body(Body::empty())
             .unwrap(),
     );
@@ -177,7 +177,7 @@ fn a48_callback_with_cookie_for_different_state_is_rejected() {
         &rig.app,
         Request::builder()
             .header("cookie", attacker_cookie)
-            .uri("/ui/realms/demo/federation/callback?state=victim-state&code=stolen-code")
+            .uri("/ui/realms/demo/federation/callback/upstream?state=victim-state&code=stolen-code")
             .body(Body::empty())
             .unwrap(),
     );
@@ -197,7 +197,7 @@ fn a48_callback_with_forged_cookie_mac_is_rejected() {
         &rig.app,
         Request::builder()
             .header("cookie", forged_cookie)
-            .uri("/ui/realms/demo/federation/callback?state=some-state&code=anycode")
+            .uri("/ui/realms/demo/federation/callback/upstream?state=some-state&code=anycode")
             .body(Body::empty())
             .unwrap(),
     );
@@ -219,7 +219,7 @@ fn a48_callback_with_cookie_signed_by_wrong_secret_is_rejected() {
         &rig.app,
         Request::builder()
             .header("cookie", cookie)
-            .uri("/ui/realms/demo/federation/callback?state=state-token-x&code=anycode")
+            .uri("/ui/realms/demo/federation/callback/upstream?state=state-token-x&code=anycode")
             .body(Body::empty())
             .unwrap(),
     );

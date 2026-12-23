@@ -398,10 +398,6 @@ fn federation_and_oauth_routes(routes: WebRouter) -> WebRouter {
     routes
         .route("/federation/begin", axum::routing::get(federation::begin))
         .route(
-            "/federation/callback",
-            axum::routing::get(federation::callback).post(federation::callback_post),
-        )
-        .route(
             "/federation/confirm-link",
             axum::routing::get(federation::confirm_link_page).post(federation::confirm_link_submit),
         )
@@ -410,7 +406,7 @@ fn federation_and_oauth_routes(routes: WebRouter) -> WebRouter {
             axum::routing::get(federation::begin_scoped),
         )
         .route(
-            "/realms/{realm}/federation/callback",
+            "/realms/{realm}/federation/callback/{idp}",
             axum::routing::get(federation::callback_scoped).post(federation::callback_scoped_post),
         )
         .route(

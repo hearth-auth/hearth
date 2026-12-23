@@ -58,6 +58,8 @@ pub struct CallbackForm {
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
+    pub iss: Option<String>,
+    #[serde(default)]
     pub user: Option<String>,
 }
 
@@ -158,7 +160,7 @@ pub async fn callback_scoped(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
-    Path(realm_name): Path<String>,
+    Path((realm_name, idp_name)): Path<(String, String)>,
     Query(q): Query<CallbackQuery>,
 ) -> Response {
     let (realm_id, realm_name) =
@@ -176,35 +178,7 @@ pub async fn callback_scoped(
         peer_addr,
         realm_id,
         &realm_name,
-        q.state,
-        q.code,
-        q.error,
-        q.iss,
-        None,
-    )
-    .await
-}
-
-pub async fn callback(
-    State(state): State<Arc<WebState>>,
-    PeerAddr(peer_addr): PeerAddr,
-    headers: HeaderMap,
-    Query(q): Query<CallbackQuery>,
-) -> Response {
-    let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), None).await {
-        Ok(r) => (r.id().clone(), r.name().to_string()),
-        Err(Unresolved::NotFound) => return handlers_common::not_found("Realm not found"),
-        Err(Unresolved::MustChoose(_)) => {
-            return handlers_common::bad_request("Realm not specified")
-        }
-        Err(Unresolved::Storage) => return handlers_common::server_error(),
-    };
-    callback_impl(
-        state,
-        headers,
-        peer_addr,
-        realm_id,
-        &realm_name,
+        &idp_name,
         q.state,
         q.code,
         q.error,
@@ -218,7 +192,7 @@ pub async fn callback_scoped_post(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
-    Path(realm_name): Path<String>,
+    Path((realm_name, idp_name)): Path<(String, String)>,
     Form(f): Form<CallbackForm>,
 ) -> Response {
     let (realm_id, realm_name) =
@@ -236,39 +210,11 @@ pub async fn callback_scoped_post(
         peer_addr,
         realm_id,
         &realm_name,
+        &idp_name,
         f.state,
         f.code,
         f.error,
-        None,
-        f.user,
-    )
-    .await
-}
-
-pub async fn callback_post(
-    State(state): State<Arc<WebState>>,
-    PeerAddr(peer_addr): PeerAddr,
-    headers: HeaderMap,
-    Form(f): Form<CallbackForm>,
-) -> Response {
-    let (realm_id, realm_name) = match realm_resolver::resolve(state.as_ref(), None).await {
-        Ok(r) => (r.id().clone(), r.name().to_string()),
-        Err(Unresolved::NotFound) => return handlers_common::not_found("Realm not found"),
-        Err(Unresolved::MustChoose(_)) => {
-            return handlers_common::bad_request("Realm not specified")
-        }
-        Err(Unresolved::Storage) => return handlers_common::server_error(),
-    };
-    callback_impl(
-        state,
-        headers,
-        peer_addr,
-        realm_id,
-        &realm_name,
-        f.state,
-        f.code,
-        f.error,
-        None,
+        f.iss,
         f.user,
     )
     .await
@@ -280,6 +226,7 @@ async fn callback_impl(
     peer_addr: SocketAddr,
     realm_id: RealmId,
     realm_name: &str,
+    idp_name: &str,
     state_token: String,
     code: Option<String>,
     error: Option<String>,
@@ -311,6 +258,7 @@ async fn callback_impl(
     let (bag, outcome) = match service
         .callback(
             &realm_id,
+            idp_name,
             &state_token,
             &code,
             iss.as_deref(),
