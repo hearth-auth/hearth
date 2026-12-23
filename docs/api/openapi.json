@@ -5868,6 +5868,16 @@
         },
         "description": "A reading of a node's monotonic clock: a follower's in an AppendEntries\nanswer, the leader's in an AppendEntries request."
       },
+      "v1ForwardAuditedWriteResponse": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": "string",
+            "format": "byte"
+          }
+        },
+        "description": "ForwardAuditedWrite RPC response.\nPayload is CBOR-encoded hearth::cluster::ForwardedAuditOutcome."
+      },
       "v1ForwardDeadline": {
         "type": "object",
         "properties": {
@@ -5882,16 +5892,6 @@
           }
         },
         "description": "Until when the leader may propose a forwarded call, on the leader's own\nclock: good_for_ms after leader_stamp. The follower received the stamp\nbefore it sent the call and waits good_for_ms from the sending, so the\nleader's limit passes before the follower gives up. No clock is compared\nacross nodes."
-      },
-      "v1ForwardAuditedWriteResponse": {
-        "type": "object",
-        "properties": {
-          "payload": {
-            "type": "string",
-            "format": "byte"
-          }
-        },
-        "description": "ForwardAuditedWrite RPC response.\nPayload is CBOR-encoded hearth::cluster::ForwardedAuditOutcome."
       },
       "v1ForwardMembershipChangeResponse": {
         "type": "object",
