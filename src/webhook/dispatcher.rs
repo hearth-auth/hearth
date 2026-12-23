@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
@@ -32,9 +32,26 @@ static RESERVED_PERMITS: LazyLock<Semaphore> =
 static REALM_SHARES: LazyLock<Mutex<HashMap<RealmId, Arc<Semaphore>>>> =
     LazyLock::new(Mutex::default);
 
+static SLOW_REALMS: LazyLock<Mutex<HashSet<RealmId>>> = LazyLock::new(Mutex::default);
+
+const SLOW_DELIVERY: Duration = CONNECT_TIMEOUT;
+
 struct DeliveryPlace {
     _place: Option<SemaphorePermit<'static>>,
     _realm_share: Option<OwnedSemaphorePermit>,
+    realm_id: RealmId,
+    since: tokio::time::Instant,
+}
+
+impl Drop for DeliveryPlace {
+    fn drop(&mut self) {
+        let mut slow = SLOW_REALMS.lock_unpoisoned();
+        if self.since.elapsed() >= SLOW_DELIVERY {
+            slow.insert(self.realm_id.clone());
+        } else {
+            slow.remove(&self.realm_id);
+        }
+    }
 }
 
 fn realm_share(realm_id: &RealmId) -> Arc<Semaphore> {
@@ -50,18 +67,23 @@ fn realm_share(realm_id: &RealmId) -> Arc<Semaphore> {
 async fn delivery_place(realm_id: &RealmId) -> DeliveryPlace {
     let reserved = async {
         let share = realm_share(realm_id).acquire_owned().await;
-        (RESERVED_PERMITS.acquire().await, share)
+        let place = RESERVED_PERMITS.acquire().await;
+        if SLOW_REALMS.lock_unpoisoned().contains(realm_id) {
+            drop((place, share));
+            return std::future::pending().await;
+        }
+        (place, share)
     };
-    tokio::select! {
+    let (place, share) = tokio::select! {
         biased;
-        place = SHARED_PERMITS.acquire() => DeliveryPlace {
-            _place: place.ok(),
-            _realm_share: None,
-        },
-        (place, share) = reserved => DeliveryPlace {
-            _place: place.ok(),
-            _realm_share: share.ok(),
-        },
+        place = SHARED_PERMITS.acquire() => (place, None),
+        (place, share) = reserved => (place, share.ok()),
+    };
+    DeliveryPlace {
+        _place: place.ok(),
+        _realm_share: share,
+        realm_id: realm_id.clone(),
+        since: tokio::time::Instant::now(),
     }
 }
 
@@ -491,6 +513,30 @@ mod tests {
             within_a_moment(&RealmId::generate()).await.is_some(),
             "a delivery of another realm waits behind the busy one"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_realm_with_a_slow_receiver_leaves_the_kept_places_to_the_others() {
+        let realm = RealmId::generate();
+        let deliver_for = async |time| {
+            let place = within_a_moment(&realm).await.expect("a free place");
+            tokio::time::advance(time).await;
+            drop(place);
+        };
+        let only_kept_places_left = async || {
+            let shared = SHARED_PERMITS
+                .acquire_many(u32::try_from(SHARED_DELIVERIES).expect("bound fits u32"))
+                .await
+                .expect("the pool is never closed");
+            let place = within_a_moment(&realm).await;
+            drop(shared);
+            place.is_some()
+        };
+
+        deliver_for(SLOW_DELIVERY).await;
+        assert!(!only_kept_places_left().await, "the realm is slow");
+        deliver_for(Duration::from_millis(100)).await;
+        assert!(only_kept_places_left().await, "the realm answers again");
     }
 
     #[derive(Clone)]
