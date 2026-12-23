@@ -2590,6 +2590,9 @@
               }
             }
           },
+          "400": {
+            "description": "The user is not a member of the organization that `org_id` names"
+          },
           "403": {
             "description": "The role holds permissions the caller lacks"
           },

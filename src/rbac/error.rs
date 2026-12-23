@@ -44,6 +44,7 @@ pub enum RbacError {
     AdminRoleNeedsRealmScope {
         permission: String,
     },
+    OrganizationRoleNeedsMembership,
     RoleArchived,
     RoleInUse {
         assignments: usize,
@@ -98,6 +99,9 @@ impl fmt::Display for RbacError {
                 f,
                 "this role grants '{permission}', which works only in the whole realm; \
                  assign the role for the realm, not for one organization"
+            ),
+            Self::OrganizationRoleNeedsMembership => f.write_str(
+                "the user is not a member of this organization; add the user to it first",
             ),
             Self::RoleArchived => f.write_str("role is archived; restore it before assigning"),
             Self::RoleInUse {

@@ -866,7 +866,8 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
         RbacError::InvalidPermission { .. }
         | RbacError::InvalidRoleName { .. }
         | RbacError::InvalidGroupSlug { .. }
-        | RbacError::AdminRoleNeedsRealmScope { .. } => {
+        | RbacError::AdminRoleNeedsRealmScope { .. }
+        | RbacError::OrganizationRoleNeedsMembership => {
             (StatusCode::BAD_REQUEST, "invalid_request")
         }
         RbacError::CycleDetected { .. } => (StatusCode::BAD_REQUEST, "cycle_detected"),

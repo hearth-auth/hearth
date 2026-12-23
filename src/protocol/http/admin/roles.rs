@@ -328,16 +328,20 @@ pub(super) async fn admin_assign_role(
         Ok(s) => s,
         Err(e) => return e,
     };
-    match crate::protocol::admin_auth::assign_role(
+    match crate::protocol::admin_auth::assign_role_to_user(
+        &state.identity,
         state.rbac.as_ref(),
         &auth.realm_id,
+        &user_id,
         &AssignRoleRequest {
-            subject: Subject::User(user_id),
+            subject: Subject::User(user_id.clone()),
             role_id,
             scope,
             assigned_by: Some(auth.user_id.clone()),
         },
-    ) {
+    )
+    .await
+    {
         Ok(a) => {
             audit_role_change(
                 &state,
