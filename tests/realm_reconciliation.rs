@@ -264,6 +264,7 @@ async fn reconcile_federation_wires_claim_mappings_to_idp() {
             sign_authn_requests: None,
             want_assertions_signed: None,
             trust_asserted_email: None,
+            allow_new_users: false,
             attribute_map: None,
         },
     );
@@ -519,6 +520,7 @@ async fn reconcile_federation_carries_trust_asserted_email_to_the_idp() {
                     "-----BEGIN CERTIFICATE-----\nQQ==\n-----END CERTIFICATE-----".to_string(),
                 ),
                 trust_asserted_email: trust,
+                allow_new_users: name == "corp-okta",
                 ..FederationProviderYaml::default_oidc()
             },
         );
@@ -564,6 +566,11 @@ async fn reconcile_federation_carries_trust_asserted_email_to_the_idp() {
         "an omitted trust_asserted_email must default to false: turning it on \
          lets the upstream IdP claim any address in the realm"
     );
+    assert!(
+        okta.allow_new_users,
+        "allow_new_users reaches the connector"
+    );
+    assert!(!adfs.allow_new_users);
 }
 
 #[tokio::test]
@@ -780,6 +787,169 @@ async fn no_file_can_archive_an_organization_that_was_created_at_runtime() {
             .expect("the organization is still there");
         assert_eq!(stored.status(), OrganizationStatus::Active, "{file}");
     }
+}
+
+#[tokio::test]
+async fn a_role_made_by_hand_with_other_rights_is_a_named_failure() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let role = |name: &str, permission: &str| hearth::config::RoleYamlConfig {
+        name: name.to_string(),
+        description: None,
+        permissions: vec![permission.to_string()],
+        parents: vec![],
+        scope_kind: None,
+    };
+    let start = |roles: Vec<hearth::config::RoleYamlConfig>| {
+        let declared = |name: &str| hearth::config::PermissionYamlConfig {
+            name: name.to_string(),
+            display_name: name.to_string(),
+            description: None,
+            category: None,
+        };
+        let realm = RealmYamlConfig {
+            permissions: Some(vec![declared("payments.refund"), declared("till.open")]),
+            roles: Some(roles),
+            ..RealmYamlConfig::default()
+        };
+        let realms = HashMap::from([("portal".to_string(), realm)]);
+        reconcile_realms(
+            harness.identity(),
+            harness.authz(),
+            &config_with_realms(Some(realms)),
+        )
+    };
+    start(vec![]).expect("first start");
+    let realm = harness.identity().get_realm_by_name("portal").unwrap();
+    let realm = realm.expect("portal").id().clone();
+    let by_hand = harness
+        .rbac()
+        .create_role(
+            &realm,
+            &hearth::rbac::CreateRoleRequest {
+                name: "cashier".to_string(),
+                ..Default::default()
+            },
+        )
+        .expect("role made by hand");
+
+    let refused = start(vec![
+        role("cashier", "payments.refund"),
+        role("clerk", "till.open"),
+    ])
+    .expect_err("the file and the role differ")
+    .to_string();
+
+    for part in ["portal", "roles.cashier", "rename", "delete"] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
+    let named = |name: &str| harness.rbac().get_role_by_name(&realm, name).unwrap();
+    assert_eq!(named("cashier"), Some(by_hand.clone()));
+    assert!(named("clerk").is_some(), "the other roles are applied");
+
+    harness
+        .rbac()
+        .delete_role(&realm, &by_hand.id, false)
+        .expect("the way out that the message names");
+    start(vec![role("cashier", "payments.refund")]).expect("the role comes from the file");
+}
+
+#[tokio::test]
+async fn nothing_in_the_file_uses_a_role_of_the_same_name_that_was_made_by_hand() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let role = |name: &str, parents: &[&str]| hearth::config::RoleYamlConfig {
+        name: name.to_string(),
+        description: None,
+        permissions: vec!["docs.read".to_string()],
+        parents: parents.iter().map(ToString::to_string).collect(),
+        scope_kind: None,
+    };
+    let start = |roles: Vec<hearth::config::RoleYamlConfig>, with_user: bool| {
+        let declared = |name: &str| hearth::config::PermissionYamlConfig {
+            name: name.to_string(),
+            display_name: name.to_string(),
+            description: None,
+            category: None,
+        };
+        let user = hearth::config::SeedUserYamlConfig {
+            email: "clerk@example.com".to_string(),
+            display_name: "Clerk".to_string(),
+            password: "correct horse battery staple".to_string(),
+            email_verified: true,
+            roles: vec!["viewer".to_string()],
+        };
+        let realm = RealmYamlConfig {
+            permissions: Some(vec![declared("docs.read"), declared("payments.refund")]),
+            roles: Some(roles),
+            seed_users: with_user.then(|| vec![user]),
+            ..RealmYamlConfig::default()
+        };
+        let realms = HashMap::from([("portal".to_string(), realm)]);
+        reconcile_realms(
+            harness.identity(),
+            harness.authz(),
+            &config_with_realms(Some(realms)),
+        )
+    };
+    start(vec![role("editor", &[])], false).expect("first start");
+    let realm = harness.identity().get_realm_by_name("portal").unwrap();
+    let realm = realm.expect("portal").id().clone();
+    let by_hand = |name: &str| {
+        let request = hearth::rbac::CreateRoleRequest {
+            name: name.to_string(),
+            permissions: vec![hearth::rbac::Permission::new("payments.refund").unwrap()],
+            ..Default::default()
+        };
+        harness.rbac().create_role(&realm, &request).unwrap()
+    };
+    let (viewer, _) = (by_hand("viewer"), by_hand("auditor"));
+    let named = |name: &str| harness.rbac().get_role_by_name(&realm, name).unwrap();
+    let editor = named("editor");
+    let file = || {
+        vec![
+            role("chief", &["editor"]),
+            role("editor", &["viewer"]),
+            role("viewer", &[]),
+            role("inspector", &["auditor"]),
+        ]
+    };
+
+    let refused = start(file(), true).expect_err("viewer differs").to_string();
+
+    for part in [
+        "roles.viewer",
+        "roles.editor: ",
+        "parent 'viewer'",
+        "roles.chief: ",
+        "parent 'editor'",
+        "seed_users",
+    ] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
+    assert!(!refused.contains("clerk@example.com"), "{refused}");
+    assert_eq!(named("editor"), editor, "the child stays as it was");
+    assert_eq!(named("chief"), None, "and so does a grandchild");
+    assert!(
+        named("inspector").is_some(),
+        "a parent that only exists by hand is one that the file means"
+    );
+    let clerk = || {
+        harness
+            .identity()
+            .get_user_by_email(&realm, "clerk@example.com")
+    };
+    assert_eq!(clerk().unwrap().map(|user| user.id().clone()), None);
+
+    harness
+        .rbac()
+        .delete_role(&realm, &viewer.id, false)
+        .unwrap();
+    start(file(), true).expect("children are applied after their parents in any order");
+    let chief = named("chief").expect("chief");
+    assert_eq!(chief.parent_roles, [named("editor").expect("editor").id]);
+    let clerk = clerk().unwrap().expect("the seed user");
+    let held = harness.rbac().list_user_assignments(&realm, clerk.id());
+    let held: Vec<_> = held.unwrap().into_iter().map(|a| a.role_id).collect();
+    assert_eq!(held, [named("viewer").expect("viewer").id]);
 }
 
 #[derive(Clone, Default)]
