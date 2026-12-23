@@ -23,6 +23,9 @@ from .errors import JWKSFetchError, TokenInvalidError
 _DEFAULT_TTL = 300.0
 #: Hard maximum cache age regardless of Cache-Control (24 hours, spec §2 rule 5).
 _MAX_AGE = 86400.0
+#: Least time between two re-fetches for a ``kid`` that is not cached (seconds).
+#: Anyone can send tokens that name unknown keys.
+_UNKNOWN_KID_PAUSE = 10.0
 
 
 class JwksCache:
@@ -47,6 +50,7 @@ class JwksCache:
         self._ttl: float = self._configured_ttl
         self._keys: dict[str, jwt.PyJWK] = {}
         self._fetched_at: float = 0.0
+        self._miss_fetched_at: float | None = None  # re-fetch for an unknown kid
         self._http = httpx.Client(timeout=timeout)
         self._lock = threading.Lock()
         self._fetches = 0  # finished fetches, failed ones included
@@ -60,7 +64,8 @@ class JwksCache:
         """Return the cached Ed25519 key for *kid*.
 
         Fetches the JWKS endpoint if the cache is stale.  On a cache miss,
-        re-fetches once before raising :exc:`~hearth.errors.TokenInvalidError`.
+        re-fetches once before raising :exc:`~hearth.errors.TokenInvalidError`,
+        at most once per 10 seconds for all unknown ``kid`` values together.
 
         :raises JWKSFetchError: if the JWKS endpoint is unreachable or invalid.
         :raises TokenInvalidError: if *kid* is not published after re-fetching
@@ -71,10 +76,14 @@ class JwksCache:
             self._refresh(seen)
 
         seen = self._fetches
+        # Read before the keys: a pause then means that they are the newer set.
+        last = self._miss_fetched_at
+        paused = last is not None and time.monotonic() - last < _UNKNOWN_KID_PAUSE
         key = self._keys.get(kid)
-        if key is None:
+        if key is None and not paused:
             # Spec §2 rule 3: re-fetch once on cache miss.
             self._refresh(seen)
+            self._miss_fetched_at = time.monotonic()
             key = self._keys.get(kid)
 
         if key is None:

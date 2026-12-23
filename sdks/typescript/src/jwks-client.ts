@@ -63,6 +63,12 @@ export interface JwksClientConfig {
  */
 export const DEFAULT_AUDIENCE = "hearth";
 
+/**
+ * Least time in milliseconds between two re-fetches for a `kid` that is not
+ * cached. Anyone can send tokens that name unknown keys.
+ */
+const UNKNOWN_KID_PAUSE_MS = 10_000;
+
 type JwkKeyResolver = GetKeyFunction<JWSHeaderParameters, FlattenedJWSInput>;
 
 /**
@@ -71,7 +77,8 @@ type JwkKeyResolver = GetKeyFunction<JWSHeaderParameters, FlattenedJWSInput>;
  *
  * Uses `fetchKeys()` (global `fetch`) to retrieve JWKS, then builds a local
  * key set via `createLocalJWKSet`. This makes the JWKS fetch mockable in tests.
- * Keys are cached for `ttl` milliseconds; on a key miss the JWKS is re-fetched once.
+ * Keys are cached for `ttl` milliseconds; on a key miss the JWKS is re-fetched once,
+ * at most once per 10 s for all unknown keys together. Concurrent callers share a fetch.
  */
 export class JwksClient {
   private readonly jwksUri: string;
@@ -81,6 +88,9 @@ export class JwksClient {
   readonly httpTimeout: number;
   /** Cached local key set and when it was fetched. */
   private _cache: { keySet: JwkKeyResolver; fetchedAt: number } | null = null;
+  private _inFlight: Promise<JwkKeyResolver> | null = null;
+  /** When the last re-fetch for an unknown `kid` succeeded. */
+  private _missFetchedAt = -Infinity;
 
   constructor(config: JwksClientConfig) {
     this.jwksUri = config.jwksUri;
@@ -91,11 +101,28 @@ export class JwksClient {
   }
 
   private async getKeySet(forceRefresh = false): Promise<JwkKeyResolver> {
-    const now = Date.now();
     const maxAge = this.ttl ?? 5 * 60 * 1000;
-    if (!forceRefresh && this._cache && now - this._cache.fetchedAt < maxAge) {
+    if (!forceRefresh && this._cache && Date.now() - this._cache.fetchedAt < maxAge) {
       return this._cache.keySet;
     }
+    this._inFlight ??= this.fetchKeySet().finally(() => {
+      this._inFlight = null;
+    });
+    return this._inFlight;
+  }
+
+  /** The key set to try after `tried` did not hold the token's `kid`. */
+  private async keySetForUnknownKid(tried: JwkKeyResolver): Promise<JwkKeyResolver> {
+    // Another request has fetched since, or did so moments ago.
+    if (this._cache && this._cache.keySet !== tried) return this._cache.keySet;
+    if (Date.now() - this._missFetchedAt < UNKNOWN_KID_PAUSE_MS) return tried;
+    const keySet = await this.getKeySet(true);
+    this._missFetchedAt = Date.now();
+    return keySet;
+  }
+
+  private async fetchKeySet(): Promise<JwkKeyResolver> {
+    const now = Date.now();
     const keys = await this.fetchKeys();
     let keySet: ReturnType<typeof createLocalJWKSet>;
     try {
@@ -193,7 +220,7 @@ export class JwksClient {
     } catch (firstErr) {
       if (firstErr instanceof joseErrors.JWKSNoMatchingKey) {
         // Key miss — re-fetch once to handle key rotation, then retry.
-        keySet = await this.getKeySet(true);
+        keySet = await this.keySetForUnknownKid(keySet);
         try {
           return await doVerify(keySet);
         } catch (retryErr) {
