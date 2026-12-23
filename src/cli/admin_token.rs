@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use hearth::config::Config;
 use hearth::identity::{IdentityConfig, OidcConfig, TokenConfig};
-use hearth::storage::{EmbeddedStorageEngine, StorageEngine};
+use hearth::storage::StorageEngine;
 
 use crate::cli::engines::build_all_engines_with;
 use crate::cli::engines::cli_storage_config;
 use crate::cli::engines::oidc_config_from;
 use crate::cli::engines::token_config_from;
 use crate::cli::keys::resolve_storage_kek;
+use crate::cli::store::open_store;
 
 fn admin_token_identity(
     data_dir: &std::path::Path,
@@ -21,7 +22,7 @@ fn admin_token_identity(
     } else {
         resolve_storage_kek(config.and_then(|c| c.security.key_encryption_key.as_deref()))?
     };
-    let storage = match EmbeddedStorageEngine::open(cli_storage_config(data_dir)) {
+    let storage = match open_store(cli_storage_config(data_dir)) {
         Ok(storage) => Arc::new(storage),
         Err(hearth::storage::StorageError::AlreadyLocked { data_dir }) => {
             return Err(format!(

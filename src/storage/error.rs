@@ -68,6 +68,11 @@ pub enum StorageError {
         reason: String,
     },
 
+    UpgradeRefused {
+        data_dir: PathBuf,
+        reason: String,
+    },
+
     InvalidRange,
 
     ReadOnlySnapshot,
@@ -205,6 +210,12 @@ impl StorageError {
                  in docs/guides/disaster-recovery.md",
                 data_dir.display()
             ),
+            Self::UpgradeRefused { data_dir, reason } => write!(
+                f,
+                "data directory '{}' was not upgraded to this build's store format, and nothing \
+                 was changed: {reason}",
+                data_dir.display()
+            ),
             _ => Ok(()),
         }
     }
@@ -297,7 +308,8 @@ impl fmt::Display for StorageError {
             Self::UnsupportedStoreFormat { .. }
             | Self::MissingStoreFormat { .. }
             | Self::MissingStoreKey { .. }
-            | Self::StoreFilesMismatch { .. } => self.fmt_store_format(f),
+            | Self::StoreFilesMismatch { .. }
+            | Self::UpgradeRefused { .. } => self.fmt_store_format(f),
         }
     }
 }
@@ -352,6 +364,7 @@ impl std::error::Error for StorageError {
             | Self::MissingStoreFormat { .. }
             | Self::MissingStoreKey { .. }
             | Self::StoreFilesMismatch { .. }
+            | Self::UpgradeRefused { .. }
             | Self::WalMidSegmentCorruption { .. } => None,
         }
     }

@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
-use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth::storage::{StorageConfig, StorageEngine};
 
 use crate::cli::engines::build_engines;
 use crate::cli::engines::cli_storage_config;
 use crate::cli::engines::refuse_cluster_node_store;
+use crate::cli::store::open_store;
 
 pub(crate) fn run_migrate_keycloak(
     file: &std::path::Path,
@@ -32,7 +33,7 @@ pub(crate) fn run_migrate_keycloak(
     if dry_run {
         let temp_dir = tempfile::tempdir()?;
         let storage_config = StorageConfig::dev(temp_dir.path().to_path_buf());
-        let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
+        let storage = Arc::new(open_store(storage_config)?);
         let (identity, rbac) =
             build_engines(&(Arc::clone(&storage) as Arc<dyn StorageEngine>), true)?;
         let importer = KeycloakImporter::new(identity, rbac);
@@ -47,7 +48,7 @@ pub(crate) fn run_migrate_keycloak(
     )?;
     std::fs::create_dir_all(data_dir)?;
     let storage_config = cli_storage_config(data_dir);
-    let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
+    let storage = Arc::new(open_store(storage_config)?);
     let (identity, rbac) = build_engines(&(Arc::clone(&storage) as Arc<dyn StorageEngine>), false)?;
     let importer = KeycloakImporter::new(identity, rbac);
 
@@ -83,7 +84,7 @@ pub(crate) fn run_migrate_auth0(
     if dry_run {
         let temp_dir = tempfile::tempdir()?;
         let storage_config = StorageConfig::dev(temp_dir.path().to_path_buf());
-        let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
+        let storage = Arc::new(open_store(storage_config)?);
         let (identity, rbac) =
             build_engines(&(Arc::clone(&storage) as Arc<dyn StorageEngine>), true)?;
         let importer = Auth0Importer::new(identity, rbac);
@@ -101,7 +102,7 @@ pub(crate) fn run_migrate_auth0(
     )?;
     std::fs::create_dir_all(data_dir)?;
     let storage_config = cli_storage_config(data_dir);
-    let storage = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
+    let storage = Arc::new(open_store(storage_config)?);
     let (identity, rbac) = build_engines(&(Arc::clone(&storage) as Arc<dyn StorageEngine>), false)?;
     let importer = Auth0Importer::new(identity, rbac);
 
@@ -123,7 +124,7 @@ pub(crate) fn run_migrate_rotate_pepper(
     use hearth::storage::StorageEngine as _;
 
     let storage_config = cli_storage_config(data_dir);
-    let storage = EmbeddedStorageEngine::open(storage_config)?;
+    let storage = open_store(storage_config)?;
 
     let sys_realm = hearth::core::RealmId::new(uuid::Uuid::nil());
     let realm_prefix = b"realm:";

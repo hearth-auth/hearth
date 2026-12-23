@@ -11,4 +11,5 @@ pub(crate) mod rbac;
 pub(crate) mod restore_marker;
 pub(crate) mod serve;
 pub(crate) mod startup_panel;
+pub(crate) mod store;
 pub(crate) mod tls;

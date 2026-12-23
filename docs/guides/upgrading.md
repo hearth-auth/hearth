@@ -157,8 +157,8 @@ Work through this list for every upgrade, including patch releases.
   ran on it. Those releases start on it without an error, but they do not build the user lists
   that later releases read. The users themselves are complete and can sign in.
 
-  When a server upgrades the store format of a data directory, it first counts the users and their
-  list entries on a copy. If entries are missing, it refuses to start, names a realm, and changes
+  When the server or an offline command upgrades the store format of a data directory, it first counts the users and their
+  list entries on a copy. If entries are missing, it stops, names a realm, and changes
   nothing, so the release that ran until now still starts on the directory. The copy takes at most
   the size of `hearth.wal` on the same volume and is removed afterwards.
 
