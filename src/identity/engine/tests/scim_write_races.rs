@@ -9,6 +9,7 @@ use crate::identity::{
     OrganizationStatus, UpdateOrganizationRequest, UpdateScimOrganizationRequest,
     UpdateScimUserRequest,
 };
+use crate::rbac::{CreateRoleRequest, Permission, RoleScopeKind};
 
 const DIRECTORY_ID: &str = "directory-1";
 
@@ -359,4 +360,115 @@ fn a_member_added_during_a_group_delete_leaves_no_membership_behind() {
         .expect("memberships")
         .items;
     assert!(left.is_empty(), "{left:?}");
+}
+
+fn add_and_remove(add: &[&UserId], remove: &[&UserId]) -> UpdateScimOrganizationRequest {
+    UpdateScimOrganizationRequest {
+        add_members: add.iter().copied().cloned().collect(),
+        remove_members: remove.iter().copied().cloned().collect(),
+        ..UpdateScimOrganizationRequest::default()
+    }
+}
+
+fn member_count(f: &Fixture, org: &OrganizationId) -> usize {
+    f.engine
+        .list_members(&f.realm, org, None, 10)
+        .expect("members")
+        .items
+        .len()
+}
+
+#[test]
+fn removing_a_member_removes_their_organization_roles_in_the_same_write() {
+    let f = Fixture::new();
+    let org = group(&f, "group");
+    let (leaver, stays) = (user(&f, "a@example.com"), user(&f, "b@example.com"));
+    f.engine
+        .rbac
+        .create_role(
+            &f.realm,
+            &CreateRoleRequest {
+                name: "billing".to_string(),
+                description: None,
+                permissions: vec![Permission::new("invoices.read").expect("permission")],
+                parent_roles: Vec::new(),
+                scope_kind: RoleScopeKind::Organization,
+            },
+        )
+        .expect("role");
+    for id in [&leaver, &stays] {
+        f.engine
+            .add_member(&f.realm, &org, id, OrganizationRole::Member)
+            .expect("add");
+        f.engine
+            .rbac
+            .add_additional_role(&f.realm, &org, id, "billing", None)
+            .expect("grant");
+    }
+    let roles = |id: &UserId| {
+        f.engine
+            .rbac
+            .list_additional_roles(&f.realm, &org, id)
+            .expect("roles")
+            .len()
+    };
+    let may_read_invoices = |id: &UserId| {
+        !f.engine
+            .rbac
+            .resolve_permissions(id, &f.realm, Some(&org), None)
+            .expect("resolve")
+            .permissions
+            .is_empty()
+    };
+    assert!(may_read_invoices(&leaver));
+    f.fail_single_deletes();
+
+    f.engine
+        .update_scim_organization(&f.realm, &org, &add_and_remove(&[], &[&leaver]))
+        .expect("the change needs no second step");
+
+    assert_eq!((roles(&leaver), roles(&stays)), (0, 1));
+    assert!(!may_read_invoices(&leaver));
+    assert!(may_read_invoices(&stays));
+    assert_eq!(member_count(&f, &org), 1);
+}
+
+#[test]
+fn a_user_deleted_during_a_scim_change_does_not_join() {
+    let f = Fixture::new();
+    let org = group(&f, "group");
+    let (first, second) = (user(&f, "a@example.com"), user(&f, "b@example.com"));
+    let gone = first.clone();
+    f.after_reading(keys::encode_user_id(&second), move |engine, realm| {
+        engine.delete_user(realm, &gone).expect("delete");
+    });
+
+    let update =
+        f.engine
+            .update_scim_organization(&f.realm, &org, &add_and_remove(&[&first, &second], &[]));
+
+    f.assert_hook_ran();
+    assert!(matches!(update, Err(IdentityError::InvalidInput { .. })));
+    assert_eq!(member_count(&f, &org), 0);
+}
+
+#[test]
+fn a_user_who_joins_while_being_deleted_leaves_no_membership_behind() {
+    let f = Fixture::new();
+    let org = group(&f, "group");
+    let id = user(&f, "a@example.com");
+    let (target, joining) = (org.clone(), id.clone());
+    f.after_reading(
+        keys::encode_user_email("a@example.com"),
+        move |engine, realm| {
+            engine
+                .update_scim_organization(realm, &target, &add_and_remove(&[&joining], &[]))
+                .expect("join");
+        },
+    );
+
+    f.engine.delete_user(&f.realm, &id).expect("delete");
+
+    f.assert_hook_ran();
+    assert_eq!(member_count(&f, &org), 0);
 }

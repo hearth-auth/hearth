@@ -12,7 +12,7 @@ use super::{EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICRO
 pub(super) type Row = (Vec<u8>, Vec<u8>);
 
 impl EmbeddedIdentityEngine {
-    fn load_user_row(
+    pub(super) fn load_user_row(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -212,6 +212,7 @@ impl EmbeddedIdentityEngine {
                 ));
             }
             if self.write_if(realm_id, &[unchanged], &puts, &deletes)? {
+                self.cascade_user_sessions_and_memberships(realm_id, user_id)?;
                 return Ok(true);
             }
         }

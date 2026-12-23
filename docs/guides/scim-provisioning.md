@@ -89,7 +89,7 @@ Rate limit: 100 requests per minute per realm, applied to both the SCIM bearer-t
 
 Hearth carries out a request in full or answers a SCIM error (RFC 7644 §3.12) and changes nothing. The error names the reason in `scimType` and `detail`. This includes a body that is not valid JSON, an empty or misspelled `Operations` list (`400 invalidSyntax`), and a PATCH path that Hearth does not support (`400 invalidPath`).
 
-There is one exception: a group request that adds and removes more than 1,000 members together is stored in steps of 1,000. If a later step fails, the error says that a part is stored. Send the same request again to finish it (see [Group provisioning](#group-provisioning)).
+There is one exception: a group request that adds and removes more than 1,000 members together is stored in steps of 1,000. If a later step fails, the error says that a part is stored. Send the same request again to finish it. A request with `If-Match` first needs the current `ETag`, because the stored part changed it: read the group, then send the request with the new value (see [Group provisioning](#group-provisioning)). After a `500`, read the group before you send the request again.
 
 `POST` and `PUT` ignore attributes that Hearth does not store, for example `title`, `phoneNumbers` or `password`, and `meta`, which only Hearth writes.
 
@@ -208,7 +208,7 @@ If you need to deprovision or demote an admin user via SCIM:
 
 SCIM Groups are Hearth organizations. An organization created through SCIM (`POST /Groups`) carries a durable "provisioned by SCIM" marker; no request field sets or clears it, and backups carry it. The realm's SCIM **bearer token** may read every organization but may replace, patch or delete **only** the ones SCIM created — an organization created through the admin API, the console or `hearth.yaml` answers `403` to the token's `PUT`, `PATCH` and `DELETE`. Admin-token callers on the fallback path keep their rights (they need `hearth.realm.admin`, see above).
 
-A group's `members` is always its full membership: `GET` lists every member, and `PUT` / `PATCH` reconcile against every member, however large the organization. A membership change is checked before anything is written — a member id that is not a user of the realm answers `400 invalidValue`, and adding or removing an out-ranking member, adding a member to a suspended organization, and a member list over the organization's `max_members` answer `403`. The limit counts the members after the change, so a full group can exchange a member. The name, the `externalId` and up to 1,000 member changes are stored in one step.
+A group's `members` is always its full membership: `GET` lists every member, and `PUT` / `PATCH` reconcile against every member, however large the organization. A membership change is checked before anything is written — a member id that is not a user of the realm answers `400 invalidValue`, and adding or removing an out-ranking member, adding a member to a suspended organization, and a member list over the organization's `max_members` answer `403`. The limit counts the members after the change, so a full group can exchange a member. The name, the `externalId` and up to 1,000 member changes are stored in one step, together with the removal of the organization roles of each member who leaves. When two `PUT` requests arrive at once, one member list wins as a whole; the lists are not mixed.
 
 ### Change the members (PATCH)
 

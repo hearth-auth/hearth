@@ -263,6 +263,7 @@ pub struct GroupPatch {
     pub display_name: Option<String>,
     pub external_id: ExternalIdChange,
     pub members: HashSet<UserId>,
+    pub replaces_members: bool,
 }
 
 impl GroupPatch {
@@ -271,6 +272,7 @@ impl GroupPatch {
             display_name: None,
             external_id: ExternalIdChange::Keep,
             members,
+            replaces_members: false,
         };
         each_change(id, ops, |verb, path, value| patch.apply(verb, path, value))?;
         Ok(patch)
@@ -285,12 +287,18 @@ impl GroupPatch {
         match (path.to_ascii_lowercase().as_str(), verb) {
             ("displayname", _) => self.display_name = Some(required_text("displayName", value)?),
             ("externalid", _) => self.external_id = external_id_change(value)?,
-            ("members", Verb::Remove) if value.is_none() => self.members.clear(),
+            ("members", Verb::Remove) if value.is_none() => {
+                self.members.clear();
+                self.replaces_members = true;
+            }
             ("members", _) => {
                 let named = member_ids(&parsed::<Vec<ScimMember>>("members", value)?)?;
                 match verb {
                     Verb::Add => self.members.extend(named),
-                    Verb::Replace => self.members = named,
+                    Verb::Replace => {
+                        self.members = named;
+                        self.replaces_members = true;
+                    }
                     Verb::Remove => self.members.retain(|id| !named.contains(id)),
                 }
             }
