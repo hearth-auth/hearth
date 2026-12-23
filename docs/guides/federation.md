@@ -425,6 +425,8 @@ Regardless of configuration, Hearth enforces the following SAML protections:
   bounded to 1 MiB of decompressed output, preventing decompression bomb denial-of-service.
 - **`Conditions/NotOnOrAfter` required:** assertions without an expiry upper bound are
   rejected unconditionally — an unbounded assertion is replayable indefinitely.
+- **One source per user field:** an attribute may occur more than once in an assertion, as
+  Keycloak's role list does, but not one that `attribute_map` maps to a user field.
 - **Audience and destination validated against `onboarding.base_url`:** when
   `onboarding.base_url` is configured, Hearth validates the assertion audience and
   destination against that trusted origin rather than the request `Host` header. Set
