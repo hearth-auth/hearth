@@ -41,9 +41,9 @@
         {% when None %}
       {% endmatch %}
       <div class="mb-4">
-        <label for="disable_totp_code" class="block text-sm font-medium text-ht-content-secondary">Enter your current authentication code to confirm</label>
-        <input type="text" id="disable_totp_code" name="current_totp_code" inputmode="numeric" pattern="[0-9]*" maxlength="8" required autocomplete="one-time-code"
-               class="mt-1 input w-40">
+        <label for="disable_totp_code" class="block text-sm font-medium text-ht-content-secondary">Enter a code from your app, or a recovery code, to confirm</label>
+        <input type="text" id="disable_totp_code" name="current_totp_code" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false"
+               class="mt-1 input w-56">
       </div>
       <div class="flex items-center gap-3">
         <button type="submit"
@@ -66,9 +66,9 @@
         {% when None %}
       {% endmatch %}
       <div class="mb-4">
-        <label for="regen_totp_code" class="block text-sm font-medium text-ht-content-secondary">Enter your current authentication code to confirm</label>
-        <input type="text" id="regen_totp_code" name="current_totp_code" inputmode="numeric" pattern="[0-9]*" maxlength="8" required autocomplete="one-time-code"
-               class="mt-1 input w-40">
+        <label for="regen_totp_code" class="block text-sm font-medium text-ht-content-secondary">Enter a code from your app, or a recovery code, to confirm</label>
+        <input type="text" id="regen_totp_code" name="current_totp_code" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false"
+               class="mt-1 input w-56">
       </div>
       <button type="submit"
               class="rounded bg-ht-surface-raised px-4 py-2 text-sm font-semibold text-ht-content-secondary ring-1 ring-divider-subtle hover:bg-ht-surface-hover">

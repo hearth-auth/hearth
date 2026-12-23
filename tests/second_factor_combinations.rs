@@ -419,6 +419,10 @@ impl Rig {
     }
 
     async fn enrol_totp_in_flow(&self, browser: &mut Browser) -> Response {
+        self.enrol_totp_with_code_of(browser, 0).await
+    }
+
+    async fn enrol_totp_with_code_of(&self, browser: &mut Browser, steps_ahead: u64) -> Response {
         let page = body_text(browser.get(ENROL_MFA).await).await;
         let marker = "break-all\">";
         let start = page
@@ -427,7 +431,7 @@ impl Rig {
             + marker.len();
         let secret = page[start..].split('<').next().expect("secret").trim();
         let mut fields = hidden_fields(&page, ENROL_MFA);
-        fields.push(("code".to_string(), totp_code(secret, 0)));
+        fields.push(("code".to_string(), totp_code(secret, steps_ahead)));
         browser.post_form(ENROL_MFA, &fields).await
     }
 
@@ -1070,4 +1074,103 @@ async fn removing_totp_or_a_passkey_mails_the_user() {
     let (mut browser, _) = rig.signed_in(SignInMethod::Password, MfaProof::Proved);
     remove_totp(&mut browser, totp_code(&totp.secret, 1)).await;
     rig.mail_says("An authenticator app was removed from").await;
+}
+
+#[tokio::test]
+async fn a_recovery_code_removes_a_lost_totp_once_and_leads_to_a_new_one() {
+    let rig = rig(&["totp"], true).await;
+    rig.set_password();
+    let totp = rig.enrol_totp();
+    let code = totp.recovery_codes[0].clone();
+    let (mut browser, old) = rig.signed_in(SignInMethod::Password, MfaProof::Proved);
+
+    let resp = remove_totp(&mut browser, code.clone()).await;
+    assert_eq!(location(&resp).as_deref(), Some(ENROL_MFA));
+    assert!(!rig.live(&old), "the session from before is over");
+    rig.mail_says("A recovery code was used to remove an authenticator app from")
+        .await;
+    let proofs = rig
+        .h
+        .audit()
+        .query(&hearth::audit::AuditQuery::for_realm(rig.realm.clone()))
+        .expect("audit")
+        .iter()
+        .filter_map(|e| e.metadata.as_ref())
+        .filter(|m| format!("{m:?}").contains("recovery_code"))
+        .count();
+    assert_eq!(proofs, 1, "the audit event names the recovery code");
+
+    let done = rig.enrol_totp_with_code_of(&mut browser, 1).await;
+    assert_eq!(done.status(), StatusCode::OK);
+    let (mut browser, _) = rig.signed_in(SignInMethod::Password, MfaProof::Proved);
+    remove_totp(&mut browser, code).await;
+    assert!(
+        rig.h
+            .identity()
+            .mfa_enabled(&rig.realm, &rig.user)
+            .expect("mfa state"),
+        "a code of the removed app must not remove the new one"
+    );
+}
+
+#[tokio::test]
+async fn a_recovery_code_gives_new_codes_that_replace_all_old_ones() {
+    let rig = rig(&["totp"], false).await;
+    rig.set_password();
+    let totp = rig.enrol_totp();
+    let (mut browser, _) = rig.signed_in(SignInMethod::Password, MfaProof::Proved);
+    let csrf = browser.cookie("hearth_ui_csrf").expect("csrf cookie");
+    let fields = [
+        ("_csrf".to_string(), csrf),
+        (
+            "current_totp_code".to_string(),
+            totp.recovery_codes[0].clone(),
+        ),
+    ];
+    let resp = browser
+        .post_form("/ui/account/totp/regenerate-codes", &fields)
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    rig.mail_says("A recovery code was used to make new recovery codes for")
+        .await;
+    for old in &totp.recovery_codes[..2] {
+        rig.h
+            .identity()
+            .verify_recovery_code(&rig.realm, &rig.user, old)
+            .expect_err("an old code is refused");
+    }
+}
+
+#[tokio::test]
+async fn removing_the_required_totp_ends_every_session_of_the_user() {
+    let rig = rig(&["totp"], true).await;
+    rig.set_password();
+    let totp = rig.enrol_totp();
+    let (mut browser, here) = rig.signed_in(SignInMethod::Password, MfaProof::Proved);
+    let (_, elsewhere) = rig.signed_in(SignInMethod::Password, MfaProof::Proved);
+
+    remove_totp(&mut browser, totp.recovery_codes[0].clone()).await;
+    assert!(!rig.live(&here) && !rig.live(&elsewhere));
+}
+
+#[tokio::test]
+async fn after_removing_the_required_totp_only_the_set_up_is_open() {
+    let rig = rig(&["totp"], true).await;
+    rig.set_password();
+    let totp = rig.enrol_totp();
+    let client = rig.client("authorization_code", false);
+    let (mut browser, _) = rig.signed_in(SignInMethod::Password, MfaProof::Proved);
+    let page = browser.get("/ui/account").await;
+    assert_eq!(page.status(), StatusCode::OK, "control: the session works");
+
+    remove_totp(&mut browser, totp.recovery_codes[0].clone()).await;
+    let account = browser.get("/ui/account").await;
+    let to = location(&account).unwrap_or_default();
+    assert!(to.contains("/login"), "{} {to}", account.status());
+    let app = rig.authorize(&mut browser, &client).await;
+    assert!(!app.contains("code="), "{app}");
+
+    let (again, resp) = rig.password_step().await;
+    assert_eq!(location(&resp).as_deref(), Some("/ui/mfa-enroll-required"));
+    assert!(again.cookie(SESSION).is_none());
 }
