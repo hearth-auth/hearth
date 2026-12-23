@@ -14,7 +14,7 @@ Runtime and one for the Node.js runtime. There is no separate package to install
 
 :::note[Server side and browser side]
 This page covers the server side of a Next.js app. For **client components** —
-`HearthProvider`, `useHasPermission` and browser PKCE — see the
+`HearthProvider` and `useHasPermission` from `@hearth-auth/sdk/react`, and browser PKCE — see the
 [TypeScript SDK guide](./typescript.md).
 :::
 
