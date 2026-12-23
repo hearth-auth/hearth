@@ -409,7 +409,7 @@ Operational limits and timeouts.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `request_timeout_secs` | integer | `30` | Maximum time in seconds for a single HTTP request. |
+| `request_timeout_secs` | integer | `30` | Maximum time in seconds for a single HTTP request. Also closes a connection whose client takes no response bytes for this long. `/admin/backup` and `/admin/backup/restore` have no total limit, because an archive can take longer, but a JSON body sent to them must arrive within this time. |
 | `shutdown_timeout_secs` | integer | `10` | Drain deadline in seconds after a shutdown signal (SIGINT or SIGTERM). Every listener — HTTP(S), the HTTP→HTTPS redirect and the Raft peer server — stops accepting and starts draining at the signal, and all of them share this one deadline, so the whole drain takes at most this long. **Must be less than `terminationGracePeriodSeconds`** in Kubernetes; the Helm chart default is 60 s, leaving a 30 s buffer above the recommended production value of 30 s. |
 | `max_connections` | integer | `1024` | Maximum concurrent connections served per listener (the HTTP(S) listener and the redirect listener each have their own allowance). |
 | `queue_depth` | integer | `4096` | Connections allowed to wait for one of the `max_connections` slots; past that, new connections are closed immediately. |
@@ -418,7 +418,7 @@ Operational limits and timeouts.
 | `tls_handshake_timeout_secs` | integer | `10` | Seconds a client has to complete the TLS handshake on the HTTPS listener. Must be greater than 0. |
 | `http2_keepalive_interval_secs` | integer | `30` | Seconds between HTTP/2 keep-alive `PING`s (HTTP(S) listener); a peer that does not acknowledge within 20 s is disconnected. `0` disables pings. |
 
-Together, `max_connections_per_ip`, `header_read_timeout_secs` and `tls_handshake_timeout_secs` stop one client from holding every connection slot with requests it never finishes (GA audit 2026-09-28, B6).
+Together, `max_connections_per_ip`, `header_read_timeout_secs`, `tls_handshake_timeout_secs` and `request_timeout_secs` stop one client from holding every connection slot with requests that it never finishes or responses that it never reads.
 
 #### `operational.user_create`
 

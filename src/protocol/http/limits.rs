@@ -95,6 +95,10 @@ pub(crate) fn server_limits() -> ServerLimits {
     installed().limits.clone()
 }
 
+pub(super) fn request_timeout() -> Duration {
+    installed().limits.request_timeout
+}
+
 pub(crate) fn connection_gate() -> Arc<ConnectionGate> {
     Arc::clone(&installed().gate)
 }
@@ -137,7 +141,7 @@ impl ConnectionGate {
 }
 
 pub(crate) fn apply_request_timeout(app: Router) -> Router {
-    let timeout = server_limits().request_timeout;
+    let timeout = request_timeout();
     app.layer(axum::middleware::from_fn(
         move |req: Request, next: Next| async move {
             let path = req.uri().path().to_owned();
@@ -162,7 +166,7 @@ pub(crate) fn apply_request_timeout(app: Router) -> Router {
     ))
 }
 
-fn timeout_response() -> Response {
+pub(super) fn timeout_response() -> Response {
     (
         StatusCode::GATEWAY_TIMEOUT,
         [(axum::http::header::CONTENT_TYPE, "application/json")],

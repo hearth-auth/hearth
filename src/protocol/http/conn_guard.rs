@@ -84,19 +84,45 @@ impl Drop for PerIpGuard {
     }
 }
 
-pub(crate) struct FirstBytesDeadline<IO> {
+pub(crate) struct ClientDeadlines<IO> {
     io: IO,
     deadline: Option<Pin<Box<Sleep>>>,
     matched: usize,
+    write_budget: Duration,
+    write_deadline: Option<Pin<Box<Sleep>>>,
 }
 
-impl<IO> FirstBytesDeadline<IO> {
-    pub(crate) fn new(io: IO, budget: Duration) -> Self {
+impl<IO> ClientDeadlines<IO> {
+    pub(crate) fn new(io: IO, first_bytes: Duration, write_budget: Duration) -> Self {
         Self {
             io,
-            deadline: Some(Box::pin(tokio::time::sleep(budget))),
+            deadline: Some(Box::pin(tokio::time::sleep(first_bytes))),
             matched: 0,
+            write_budget,
+            write_deadline: None,
         }
+    }
+
+    fn limit_write<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        written: Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        if written.is_ready() {
+            self.write_deadline = None;
+            return written;
+        }
+        let budget = self.write_budget;
+        let deadline = self
+            .write_deadline
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(budget)));
+        if deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "client took no response bytes within operational.request_timeout_secs",
+            )));
+        }
+        Poll::Pending
     }
 
     fn observe(&mut self, bytes: &[u8]) {
@@ -121,7 +147,7 @@ impl<IO> FirstBytesDeadline<IO> {
     }
 }
 
-impl<IO: AsyncRead + Unpin> AsyncRead for FirstBytesDeadline<IO> {
+impl<IO: AsyncRead + Unpin> AsyncRead for ClientDeadlines<IO> {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -151,13 +177,15 @@ impl<IO: AsyncRead + Unpin> AsyncRead for FirstBytesDeadline<IO> {
     }
 }
 
-impl<IO: AsyncWrite + Unpin> AsyncWrite for FirstBytesDeadline<IO> {
+impl<IO: AsyncWrite + Unpin> AsyncWrite for ClientDeadlines<IO> {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().io).poll_write(cx, buf)
+        let this = self.get_mut();
+        let written = Pin::new(&mut this.io).poll_write(cx, buf);
+        this.limit_write(cx, written)
     }
 
     fn poll_write_vectored(
@@ -165,7 +193,9 @@ impl<IO: AsyncWrite + Unpin> AsyncWrite for FirstBytesDeadline<IO> {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().io).poll_write_vectored(cx, bufs)
+        let this = self.get_mut();
+        let written = Pin::new(&mut this.io).poll_write_vectored(cx, bufs);
+        this.limit_write(cx, written)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -173,11 +203,15 @@ impl<IO: AsyncWrite + Unpin> AsyncWrite for FirstBytesDeadline<IO> {
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().io).poll_flush(cx)
+        let this = self.get_mut();
+        let flushed = Pin::new(&mut this.io).poll_flush(cx);
+        this.limit_write(cx, flushed)
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
+        let this = self.get_mut();
+        let closed = Pin::new(&mut this.io).poll_shutdown(cx);
+        this.limit_write(cx, closed)
     }
 }
 
@@ -300,7 +334,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_silent_peer_times_out() {
         let (client, server) = tokio::io::duplex(64);
-        let mut guarded = FirstBytesDeadline::new(server, Duration::from_secs(5));
+        let mut guarded =
+            ClientDeadlines::new(server, Duration::from_secs(5), Duration::from_secs(5));
         let mut buf = [0_u8; 8];
         let err = guarded
             .read(&mut buf)
@@ -313,7 +348,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_stalled_http2_preface_times_out() {
         let (mut client, server) = tokio::io::duplex(64);
-        let mut guarded = FirstBytesDeadline::new(server, Duration::from_secs(5));
+        let mut guarded =
+            ClientDeadlines::new(server, Duration::from_secs(5), Duration::from_secs(5));
         client.write_all(&H2_PREFACE[..10]).await.expect("write");
         let mut buf = [0_u8; 64];
         let n = guarded.read(&mut buf).await.expect("first bytes");
@@ -328,7 +364,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn http1_bytes_disarm_the_deadline() {
         let (mut client, server) = tokio::io::duplex(64);
-        let mut guarded = FirstBytesDeadline::new(server, Duration::from_secs(5));
+        let mut guarded =
+            ClientDeadlines::new(server, Duration::from_secs(5), Duration::from_secs(5));
         client
             .write_all(b"GET / HTTP/1.1\r\n")
             .await
@@ -346,7 +383,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_complete_http2_preface_disarms_the_deadline() {
         let (mut client, server) = tokio::io::duplex(64);
-        let mut guarded = FirstBytesDeadline::new(server, Duration::from_secs(5));
+        let mut guarded =
+            ClientDeadlines::new(server, Duration::from_secs(5), Duration::from_secs(5));
         client.write_all(H2_PREFACE).await.expect("write");
         let mut buf = [0_u8; 64];
         let mut got = 0;
@@ -358,5 +396,31 @@ mod tests {
             pending.is_err(),
             "an HTTP/2 connection is not timed out here"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_reads_slowly_is_kept_and_one_that_stops_is_not() {
+        let budget = Duration::from_secs(5);
+        let (mut client, server) = tokio::io::duplex(8);
+        let mut guarded = ClientDeadlines::new(server, budget, budget);
+        client.write_all(b"GET /").await.expect("write");
+        let mut buf = [0_u8; 64];
+        let n = guarded.read(&mut buf).await.expect("first bytes");
+        assert_eq!(n, 5);
+
+        let writer = tokio::spawn(async move { guarded.write_all(&[b'x'; 64]).await });
+        for _ in 0..4 {
+            tokio::time::sleep(budget / 5 * 4).await;
+            client.read_exact(&mut buf[..8]).await.expect("slow read");
+        }
+        assert!(
+            !writer.is_finished(),
+            "a peer that takes bytes within the limit must be kept"
+        );
+        let err = writer
+            .await
+            .expect("join")
+            .expect_err("a peer that stops reading must time out");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 }
