@@ -42,6 +42,7 @@ use enroll_mfa::{enroll_mfa_status, EnrollMfaStatus};
 #[template(path = "ui/required_action/update_password.html")]
 struct UpdatePasswordPageTemplate {
     error: Option<String>,
+    has_password: bool,
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -76,8 +77,9 @@ pub(super) async fn required_action_intercept(
     now: Timestamp,
 ) -> Option<Response> {
     let client_id = params.client_id.as_uuid().to_string();
-    let mut actions = match pending_required_actions(state, realm, user_id, Some(&client_id)).await
-    {
+    let pending =
+        pending_required_actions(state, realm, user_id, Some(&client_id), params.sign_in).await;
+    let mut actions = match pending {
         Ok(Some(actions)) => actions,
         Ok(None) => return None,
         Err(resp) => return Some(resp),
@@ -125,6 +127,7 @@ async fn pending_required_actions(
     realm: &RealmId,
     user_id: &UserId,
     client_id: Option<&str>,
+    sign_in: SignInMethod,
 ) -> Result<Option<Vec<RequiredAction>>, Response> {
     let user = match state.identity.get_user(realm, user_id) {
         Ok(Some(u)) if u.status() == crate::identity::UserStatus::Active => u,
@@ -151,6 +154,16 @@ async fn pending_required_actions(
     };
 
     let mut actions: Vec<RequiredAction> = user.required_actions().to_vec();
+    if sign_in == SignInMethod::Password && !actions.contains(&RequiredAction::UpdatePassword) {
+        match state.identity.password_has_expired(realm, user_id).await {
+            Ok(true) => actions.push(RequiredAction::UpdatePassword),
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "required actions: password age unknown; refusing");
+                return Err(handlers_common::server_error());
+            }
+        }
+    }
     inject_enroll_email_otp_if_needed(
         state,
         realm,
@@ -184,7 +197,8 @@ pub async fn required_action_check_browser(
     now: Timestamp,
 ) -> Option<Response> {
     let inbox_first_factor = !first_factor.allows_email_otp();
-    let mut actions = match pending_required_actions(state, realm, user_id, None).await {
+    let sign_in = first_factor.sign_in_method();
+    let mut actions = match pending_required_actions(state, realm, user_id, None, sign_in).await {
         Ok(Some(actions)) => actions,
         Ok(None) => return None,
         Err(resp) => return Some(resp),
@@ -233,6 +247,8 @@ pub async fn required_action_check_browser(
     actions.sort_by_key(|a| a.priority());
     let first = actions[0];
 
+    super::auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
+
     let token = match state
         .identity
         .generate_browser_ra_token(
@@ -260,8 +276,6 @@ pub async fn required_action_check_browser(
             return Some(Redirect::to("/ui/login").into_response());
         }
     }
-
-    super::auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
 
     let cookie = ra_token::ra_session_cookie(&token, secure);
     let path = format!("/required-action/{}", first.as_path_segment());
@@ -960,7 +974,8 @@ pub async fn update_password_page(
     if read_ra_cookie(&headers).is_none() {
         return handlers_common::bad_request("No active required-action session");
     }
-    render_update_password_form(&state, None, ra_form_token(&state, &headers))
+    let has_password = update_password::asks_for_the_current_password(&state, &headers).await;
+    render_update_password_form(&state, None, has_password, ra_form_token(&state, &headers))
 }
 
 pub async fn update_password_submit(
@@ -970,7 +985,7 @@ pub async fn update_password_submit(
     Form(form): Form<UpdatePasswordForm>,
 ) -> Response {
     if read_ra_cookie(&headers).is_some() && !ra_form_ok(&state, &headers, &form.csrf) {
-        return update_password_csrf_failure(&state, &headers);
+        return update_password_csrf_failure(&state, &headers).await;
     }
     let secure = state.is_secure_request(&headers);
 
@@ -984,17 +999,27 @@ pub async fn update_password_submit(
         Err(response) => return response,
     };
     let csrf_echo = ra_form_token(&state, &headers);
+    let has_password = update_password::asks_for_the_current_password(&state, &headers).await;
 
     if *form.new_password != *form.confirm_password {
         return render_update_password_form(
             &state,
             Some("New password and confirmation do not match."),
+            has_password,
             csrf_echo,
         );
     }
 
     if let Err(response) = update_password::change_required_password(
-        &state, &headers, &realm, &user_id, &token, &claims, &form, csrf_echo,
+        &state,
+        &headers,
+        &realm,
+        &user_id,
+        &token,
+        &claims,
+        &form,
+        has_password,
+        csrf_echo,
     )
     .await
     {
@@ -1023,10 +1048,12 @@ pub async fn update_password_submit(
 fn update_password_template(
     state: &Arc<WebState>,
     error: Option<&str>,
+    has_password: bool,
     csrf: Option<String>,
 ) -> UpdatePasswordPageTemplate {
     UpdatePasswordPageTemplate {
         error: error.map(str::to_string),
+        has_password,
         chrome: false,
         active: "",
         user_email: None,
@@ -1044,15 +1071,17 @@ fn update_password_template(
 fn render_update_password_form(
     state: &Arc<WebState>,
     error: Option<&str>,
+    has_password: bool,
     csrf: Option<String>,
 ) -> Response {
-    render(&update_password_template(state, error, csrf))
+    render(&update_password_template(state, error, has_password, csrf))
 }
 
-fn update_password_csrf_failure(state: &Arc<WebState>, headers: &HeaderMap) -> Response {
+async fn update_password_csrf_failure(state: &Arc<WebState>, headers: &HeaderMap) -> Response {
     let tmpl = update_password_template(
         state,
         Some("Your session expired. Please try again."),
+        update_password::asks_for_the_current_password(state, headers).await,
         ra_form_token(state, headers),
     );
     super::templates::render_status(&tmpl, StatusCode::FORBIDDEN)

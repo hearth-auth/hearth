@@ -5,6 +5,7 @@ use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, CleartextPassword, CredentialConfig, StoredCredential};
 use crate::identity::error::IdentityError;
 use crate::identity::prelude::*;
+use crate::identity::types::User;
 use crate::identity::{keys, validation};
 use crate::storage::Precondition;
 
@@ -140,13 +141,16 @@ impl EmbeddedIdentityEngine {
             .dummy_hashes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(hash) = cache.get(realm_id) {
+        let Ok(cfg) = self.credential_config_for_realm(realm_id) else {
+            return self.dummy_hash.clone();
+        };
+        if let Some(hash) = cache
+            .get(realm_id)
+            .filter(|hash| !credentials::argon2_params_need_rehash(hash, &cfg))
+        {
             return hash.clone();
         }
-        let hash = match self.credential_config_for_realm(realm_id) {
-            Ok(cfg) => credentials::compute_dummy_hash(&cfg),
-            Err(_) => self.dummy_hash.clone(),
-        };
+        let hash = credentials::compute_dummy_hash(&cfg);
         cache.insert(realm_id.clone(), hash.clone());
         hash
     }
@@ -185,6 +189,7 @@ impl EmbeddedIdentityEngine {
         let history_depth = policy.as_ref().and_then(|p| p.history_depth).unwrap_or(0);
 
         if history_depth > 0 {
+            let cfg = self.credential_config_for_realm(realm_id)?;
             let current_key = keys::encode_credential_key(user_id);
             if let Some(bytes) = self
                 .storage
@@ -192,7 +197,7 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?
             {
                 let current_cred = Self::deserialize_credential(&bytes)?;
-                if credentials::verify_hash(password, &current_cred.hash)? {
+                if credentials::verify_password_with_pepper(password, &current_cred, &cfg)?.0 {
                     return Err(IdentityError::PasswordReused);
                 }
             }
@@ -205,7 +210,7 @@ impl EmbeddedIdentityEngine {
             if let Some(bytes) = hist_bytes {
                 let history = Self::deserialize_credential_history(&bytes)?;
                 for old_cred in &history {
-                    if credentials::verify_hash(password, &old_cred.hash)? {
+                    if credentials::verify_password_with_pepper(password, old_cred, &cfg)?.0 {
                         return Err(IdentityError::PasswordReused);
                     }
                 }
@@ -367,17 +372,6 @@ impl CredentialEngine for EmbeddedIdentityEngine {
             if matches {
                 self.clear_attempts(realm_id, user_id);
 
-                let max_age_days = self
-                    .password_policy_for_realm(realm_id)?
-                    .and_then(|p| p.max_age_days);
-                if let Some(days) = max_age_days {
-                    let max_age_micros = i64::from(days) * 24 * 60 * 60 * 1_000_000;
-                    let now = self.clock.now().as_micros();
-                    if now - cred.created_at > max_age_micros {
-                        return Err(IdentityError::PasswordExpired);
-                    }
-                }
-
                 let needs_algo_upgrade = cred.algorithm != credentials::PasswordAlgorithm::Argon2id;
                 let needs_param_rehash = !needs_algo_upgrade
                     && credentials::argon2_params_need_rehash(&cred.hash, &credential_cfg);
@@ -422,6 +416,57 @@ impl CredentialEngine for EmbeddedIdentityEngine {
             .get(realm_id, &cred_key)
             .map_err(Self::storage_err)?
             .is_some())
+    }
+
+    fn password_has_expired(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<bool, IdentityError> {
+        let max_age_days = self
+            .password_policy_for_realm(realm_id)?
+            .and_then(|policy| policy.max_age_days);
+        let Some(days) = max_age_days else {
+            return Ok(false);
+        };
+        let credential = self
+            .storage
+            .get(realm_id, &keys::encode_credential_key(user_id))
+            .map_err(Self::storage_err)?;
+        let Some(credential) = credential else {
+            return Ok(false);
+        };
+        let age =
+            self.clock.now().as_micros() - Self::deserialize_credential(&credential)?.created_at;
+        Ok(age > i64::from(days) * 24 * 60 * 60 * 1_000_000)
+    }
+
+    fn create_user_with_password(
+        &self,
+        realm_id: &RealmId,
+        request: &crate::identity::CreateUserRequest,
+        password: &CleartextPassword,
+    ) -> Result<User, IdentityError> {
+        let is_system = keys::is_system_realm(realm_id);
+        let user = if is_system {
+            self.create_admin_user(request)?
+        } else {
+            self.create_user(realm_id, request)?
+        };
+        if let Err(refused) = self.set_password(realm_id, user.id(), password) {
+            if let Err(e) = self.delete_user(realm_id, user.id()) {
+                tracing::warn!(error = %e, "a user whose password was refused could not be removed");
+            }
+            return Err(refused);
+        }
+        self.update_user(
+            realm_id,
+            user.id(),
+            &crate::identity::UpdateUserRequest {
+                status: Some(crate::identity::UserStatus::Active),
+                ..Default::default()
+            },
+        )
     }
 
     fn change_password(
@@ -478,12 +523,13 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         if !self.claim_single_use(realm_id, &marker, ra_expires_at)? {
             return Err(IdentityError::InvalidToken);
         }
-        let result = match self.change_password(realm_id, user_id, current_password, new_password) {
-            Err(IdentityError::CredentialNotFound) => {
+        let result = self.password_rows(realm_id, user_id).and_then(|rows| {
+            if rows.credential.expected.is_some() {
+                self.change_password(realm_id, user_id, current_password, new_password)
+            } else {
                 self.set_password(realm_id, user_id, new_password)
             }
-            other => other,
-        };
+        });
         if result.is_err() {
             if let Err(e) = self.storage.delete(realm_id, &marker) {
                 tracing::warn!(error = %e, "failed to release a refused UPDATE_PASSWORD claim");

@@ -195,55 +195,6 @@ fn user_create_error_message(error: IdentityError) -> String {
     }
 }
 
-async fn finish_user_create(
-    state: &Arc<WebState>,
-    session: &super::auth::UiSession,
-    target: &TargetRealm,
-    user: &User,
-    password: &FormSecret,
-    is_system: bool,
-    render_error: &impl Fn(String) -> Response,
-) -> Response {
-    let pw = CleartextPassword::new(password.as_bytes().to_vec());
-    if let Err(e) = state
-        .identity
-        .set_password(target.id(), user.id(), pw)
-        .await
-    {
-        tracing::warn!(error = %e, "set initial password after create_user failed");
-        let _ = state.identity.delete_user(target.id(), user.id()).await;
-        return render_error(format!("Password error: {e}"));
-    }
-
-    let _ = state
-        .identity
-        .update_user(
-            target.id(),
-            user.id(),
-            &UpdateUserRequest {
-                email: None,
-                display_name: None,
-                status: Some(UserStatus::Active),
-                ..Default::default()
-            },
-        )
-        .await;
-
-    if is_system {
-        if let Err(e) = set_user_admin(state, target.id(), user.id(), true) {
-            tracing::warn!(error = %e, "failed to assign realm.admin to new admin user");
-        }
-    }
-
-    audit_user_event(state, session, &target.0, user.id(), "create");
-    Redirect::to(&format!(
-        "/ui/admin/realms/{}/users/{}",
-        target.0.name(),
-        user.id().as_uuid()
-    ))
-    .into_response()
-}
-
 pub async fn admin_user_create_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -326,25 +277,27 @@ pub async fn admin_user_create_submit(
     };
 
     let is_system = crate::identity::keys::is_system_realm(target.id());
-    let create_result = if is_system {
-        state.identity.create_admin_user(&req).await
-    } else {
-        state.identity.create_user(target.id(), &req).await
+    let password = CleartextPassword::new(form.password.as_bytes().to_vec());
+    let user = match state
+        .identity
+        .create_user_with_password(target.id(), &req, password)
+        .await
+    {
+        Ok(user) => user,
+        Err(e) => return render_error(user_create_error_message(e)),
     };
 
-    match create_result {
-        Ok(user) => {
-            finish_user_create(
-                &state,
-                &session,
-                &target,
-                &user,
-                &form.password,
-                is_system,
-                &render_error,
-            )
-            .await
+    if is_system {
+        if let Err(e) = set_user_admin(&state, target.id(), user.id(), true) {
+            tracing::warn!(error = %e, "failed to assign realm.admin to new admin user");
         }
-        Err(e) => render_error(user_create_error_message(e)),
     }
+
+    audit_user_event(&state, &session, &target.0, user.id(), "create");
+    Redirect::to(&format!(
+        "/ui/admin/realms/{}/users/{}",
+        target.0.name(),
+        user.id().as_uuid()
+    ))
+    .into_response()
 }
