@@ -7,7 +7,6 @@ use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata, CreateAuditE
 use crate::core::{RealmId, SessionId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::oidc::StoredGrantFamily;
 use crate::identity::prelude::*;
 use crate::identity::types::{
     Session, SessionContext, SessionLimitPolicy, SessionLimits, SessionOrigin, SignInMethod,
@@ -761,50 +760,29 @@ impl EmbeddedIdentityEngine {
         session: &Session,
     ) -> Result<(), IdentityError> {
         let session_id = session.id();
-        let sfam_prefix = keys::encode_session_grant_family_prefix(session_id);
-        let sfam_end = keys::prefix_end(&sfam_prefix);
-        if let Ok(entries) = self.storage.scan(realm_id, &sfam_prefix, &sfam_end) {
-            for entry in &entries {
-                let family_id =
-                    std::str::from_utf8(&entry.key[sfam_prefix.len()..]).unwrap_or_default();
-                if family_id.is_empty() {
-                    continue;
+        let revoked = self
+            .families_of_session(realm_id, session_id)
+            .and_then(|families| {
+                let mut revoked = Ok(());
+                for family_id in &families {
+                    revoked = revoked.and(self.revoke_family(realm_id, family_id).map(drop));
                 }
-                let family_key = keys::encode_grant_family(family_id);
-                let lock = self.grant_family_lock(realm_id, family_id);
-                // INVARIANT: guard held only across the sync re-read + revoke-write; no .await in scope.
-                let _guard = lock.hold();
-                if let Ok(Some(fbytes)) = self.storage.get(realm_id, &family_key) {
-                    if let Ok(mut fam) = serde_json::from_slice::<StoredGrantFamily>(&fbytes) {
-                        if !fam.revoked {
-                            if let Err(e) = self.mark_grant_family_revoked(realm_id, &fam) {
-                                tracing::warn!(
-                                    error = %e,
-                                    "session revoke: grant family tombstone not written"
-                                );
-                            }
-                            fam.revoked = true;
-                            if let Ok(updated) = serde_json::to_vec(&fam) {
-                                let _ = self.storage.put(realm_id, &family_key, &updated);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+                revoked
+            });
 
         let audit_ctx = AuditContext {
             actor: Actor::User(session.user_id().clone()),
             metadata: None,
         };
-        self.record_audit(
+        let audited = self.record_audit(
             realm_id,
             Some(&audit_ctx),
             AuditAction::SessionRevoked,
             "session",
             &session_id.as_uuid().to_string(),
-        )?;
-        Ok(())
+        );
+        revoked?;
+        Ok(audited?)
     }
 
     pub(super) fn sessions_of_user(

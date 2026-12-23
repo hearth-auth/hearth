@@ -88,6 +88,7 @@ pub(super) fn prepare_onboarding(
     let setup_token: Option<String> = if config.onboarding.enabled {
         match hearth::identity::onboarding::ensure_setup_token(
             engines.identity.as_ref(),
+            engines.rbac.as_ref(),
             &data_dir,
             Some(&base_url),
             Some(email_service.as_ref()),

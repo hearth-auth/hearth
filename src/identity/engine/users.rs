@@ -455,45 +455,36 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<bool, IdentityError> {
-        let mut found_any = false;
+        self.clear_attempts(realm_id, user_id);
 
-        let cred_key = keys::encode_credential_key(user_id);
-        if self
-            .storage
-            .get(realm_id, &cred_key)
-            .map_err(Self::storage_err)?
-            .is_some()
-        {
-            found_any = true;
-        }
-        self.storage
-            .delete(realm_id, &cred_key)
-            .map_err(Self::storage_err)?;
-
-        for key in [
-            keys::encode_credential_history_key(user_id),
-            keys::encode_password_reset_watermark(user_id),
-            keys::encode_left_waiting(user_id),
-            keys::encode_access_generation(user_id),
-            keys::encode_link_mark(user_id),
-            keys::encode_sign_in_removal(user_id),
-            keys::encode_latest_session(user_id),
-            keys::encode_mfa_guesses(user_id),
-        ] {
+        let mut doomed = Vec::new();
+        for key in keys::rows_of_user(user_id) {
             if self
                 .storage
                 .get(realm_id, &key)
                 .map_err(Self::storage_err)?
                 .is_some()
             {
-                found_any = true;
+                doomed.push(key);
             }
-            self.storage
-                .delete(realm_id, &key)
-                .map_err(Self::storage_err)?;
         }
-
-        Ok(found_any)
+        let delegations = keys::delegation_grant_user_prefix(&user_id.to_string());
+        for index in self
+            .storage
+            .scan(realm_id, &delegations, &keys::prefix_end(&delegations))
+            .map_err(Self::storage_err)?
+        {
+            let id = String::from_utf8_lossy(&index.key[delegations.len()..]);
+            doomed.push(keys::encode_delegation_grant(&id));
+            doomed.push(index.key);
+        }
+        if doomed.is_empty() {
+            return Ok(false);
+        }
+        self.storage
+            .write_batch(realm_id, &[], &doomed)
+            .map_err(Self::storage_err)?;
+        Ok(true)
     }
 
     pub(super) fn cascade_user_sessions_and_memberships(
@@ -527,10 +518,18 @@ impl EmbeddedIdentityEngine {
                         if session.is_valid(self.clock.now()) {
                             self.tell_clients_of_logout(realm_id, &session_id, user_id);
                         }
+                        doomed.push(keys::encode_session_child(session.browser(), &session_id));
                         doomed.extend(keys::session_created_keys(
                             &session_id,
                             session.created_at(),
                         ));
+                    }
+                    for family_id in self.families_of_session(realm_id, &session_id)? {
+                        doomed.extend([
+                            keys::encode_grant_family(&family_id),
+                            keys::encode_grant_family_revoked(&family_id),
+                            keys::encode_session_grant_family(&session_id, &family_id),
+                        ]);
                     }
                     self.storage
                         .write_batch(realm_id, &[], &doomed)
