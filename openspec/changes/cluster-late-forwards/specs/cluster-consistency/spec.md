@@ -14,8 +14,27 @@ A write answered with **unknown outcome** MAY have committed or MAY NOT. It SHAL
 
 ## ADDED Requirements
 
+### Requirement: A request that times out has an unknown outcome
+A client MUST treat a `504` as an unknown outcome. A write that the request had not yet sent when its `504` went out MAY still be made afterwards.
+
+#### Scenario: A request with several writes times out
+- **WHEN** a request that makes several writes gets a `504` between two of them
+- **THEN** the later writes may still be made, also after a write that the client sends next
+
+### Requirement: A request outlasts its write
+With a `cluster:` section, the server SHALL refuse a configuration whose `operational.request_timeout_secs` is not longer than `cluster.write_timeout_ms` plus 2 s, and SHALL name the smallest allowed value.
+
+#### Scenario: A request timeout of 12 s with the default write bound
+- **WHEN** `cluster:` is set, `cluster.write_timeout_ms` is not, and `operational.request_timeout_secs` is 12
+- **THEN** the server does not start, and the report names the field and the value 13
+
 ### Requirement: The leader refuses a forwarded call that comes too late
 The leader SHALL refuse a forwarded write or membership change, without proposing it, when the call reaches it after the forwarding node stopped waiting. It SHALL decide this by its own monotonic clock, from a stamp of its own that the forwarding node sends back, and SHALL refuse a call that carries no stamp or the stamp of another process.
+
+#### Scenario: A refused call whose sender still waits
+- **WHEN** the leader refuses a forwarded write or membership change as too late and the forwarding node still waits
+- **THEN** the forwarding node sends the call again with a newer stamp
+- **AND** the leader has counted a refused write as `too_late` in `hearth_cluster_forwarded_writes_total`
 
 #### Scenario: A forwarded write arrives after a partition heals
 - **WHEN** a partition holds a forwarded write until its caller got the answer "unknown outcome"

@@ -33,6 +33,8 @@ pub struct ClusterConfig {
 impl ClusterConfig {
     pub const DEFAULT_WRITE_TIMEOUT_MS: u64 = 10_000;
 
+    pub const FORWARD_GRACE_MS: u64 = 2_000;
+
     pub const RAFT_HEARTBEAT_INTERVAL_MS: u64 = 250;
 
     pub const RAFT_TICK_INTERVAL_MS: u64 = Self::RAFT_HEARTBEAT_INTERVAL_MS * 3 / 2;
@@ -43,6 +45,15 @@ impl ClusterConfig {
 
     pub const MIN_READ_LAG_THRESHOLD_MS: u64 =
         3 * Self::RAFT_TICK_INTERVAL_MS + Self::READ_LAG_MARGIN_MS;
+
+    #[must_use]
+    pub fn min_request_timeout_secs(&self) -> u64 {
+        let write_bound_ms = self
+            .write_timeout_ms
+            .unwrap_or(Self::DEFAULT_WRITE_TIMEOUT_MS)
+            .saturating_add(Self::FORWARD_GRACE_MS);
+        write_bound_ms / 1_000 + 1
+    }
 
     fn default_peer_address() -> String {
         "127.0.0.1:8421".to_string()

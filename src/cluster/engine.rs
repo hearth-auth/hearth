@@ -137,7 +137,7 @@ pub const MAX_CONCURRENT_FORWARDED_WRITES: usize = 256;
 
 pub const DEFAULT_MAX_WRITES_IN_FLIGHT: usize = 32;
 
-const FORWARD_GRACE: Duration = Duration::from_secs(2);
+const FORWARD_GRACE: Duration = Duration::from_millis(ClusterConfig::FORWARD_GRACE_MS);
 
 pub(crate) const ELECTION_TIMEOUT_MAX_MS: u64 = 3000;
 

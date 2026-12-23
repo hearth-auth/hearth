@@ -830,6 +830,9 @@ impl MembersForwarder {
             .await
             .unwrap_or(Err(TransportError::Timeout(timeout)))
             .map_err(ForwardFailure::NotSent)?;
+        if let Some(faults) = self.faults.as_ref() {
+            faults.on_forward_sent(leader_id);
+        }
         let mut client = RaftServiceClient::new(channel)
             .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES);

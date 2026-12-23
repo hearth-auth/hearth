@@ -791,15 +791,8 @@ async fn a_forwarded_membership_change_delivered_after_its_caller_gave_up_change
     cluster.shutdown();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_write_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
-    let (cluster, leader_id, _) = cluster_with_committed_baseline(None, 1).await;
-    let follower_id = cluster.peers_of(leader_id)[0];
-    let follower = Arc::clone(cluster.engine_for(follower_id));
-    let too_late =
-        || hearth::metrics::metrics().forwarded_writes(ForwardedWriteOutcomeLabel::TooLate);
-    let refused_before = too_late();
-
+async fn plant_a_stale_stamp(cluster: &TestCluster, leader_id: u64, follower_id: u64) {
+    let follower = cluster.engine_for(follower_id);
     let heartbeats = &cluster.faults[cluster.pos_of(leader_id)];
     heartbeats.isolate(follower_id);
     let heartbeat = openraft::raft::AppendEntriesRequest::<HearthRaftConfig> {
@@ -814,9 +807,9 @@ async fn a_write_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
         process_epoch: 0,
         monotonic_ms: 0,
     };
-    let plant_the_stale_stamp = async || {
+    let plant = async || {
         IncomingRpcDispatch::append_entries(
-            &*follower,
+            &**follower,
             &payload,
             None,
             None,
@@ -827,18 +820,26 @@ async fn a_write_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
         .map(drop)
     };
     poll::eventually(Duration::from_secs(10), async || {
-        plant_the_stale_stamp().await?;
+        plant().await?;
         match heartbeats.dropped(follower_id) {
             0 => Err("the leader may still have a heartbeat on the way".to_string()),
             _ => Ok(()),
         }
     })
     .await;
-    plant_the_stale_stamp()
-        .await
-        .expect("a heartbeat of the present leader");
+    plant().await.expect("a heartbeat of the present leader");
+}
 
-    let writer = Arc::clone(&follower);
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
+    let (cluster, leader_id, _) = cluster_with_committed_baseline(None, 1).await;
+    let follower_id = cluster.peers_of(leader_id)[0];
+    let too_late =
+        || hearth::metrics::metrics().forwarded_writes(ForwardedWriteOutcomeLabel::TooLate);
+    let refused_before = too_late();
+    plant_a_stale_stamp(&cluster, leader_id, follower_id).await;
+
+    let writer = Arc::clone(cluster.engine_for(follower_id));
     let write = tokio::spawn(async move { writer.put(&baseline_realm(), b"row", b"v").await });
     poll::eventually(Duration::from_secs(10), async || {
         match too_late() - refused_before {
@@ -847,10 +848,68 @@ async fn a_write_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
         }
     })
     .await;
-    heartbeats.heal(follower_id);
+    cluster.faults[cluster.pos_of(leader_id)].heal(follower_id);
     write
         .await
         .expect("join")
         .expect("the write goes through with the next stamp");
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_membership_change_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
+    let (cluster, leader_id, _) = cluster_with_committed_baseline(None, 1).await;
+    let follower_id = cluster.peers_of(leader_id)[0];
+    let forwards = &cluster.faults[cluster.pos_of(follower_id)];
+    let sent_before = forwards.forwards_sent(leader_id);
+    plant_a_stale_stamp(&cluster, leader_id, follower_id).await;
+
+    let operator = Arc::clone(cluster.engine_for(follower_id));
+    let add = MembershipRequest::Add {
+        node_id: 4,
+        addr: "127.0.0.1:1".to_string(),
+    };
+    let change = tokio::spawn(async move { operator.change_members(add, "an operator").await });
+    poll::eventually(Duration::from_secs(20), async || {
+        match forwards.forwards_sent(leader_id) - sent_before {
+            0 => Err("the change is not sent yet"),
+            _ => Ok(()),
+        }
+    })
+    .await;
+    cluster.faults[cluster.pos_of(leader_id)].heal(follower_id);
+    change
+        .await
+        .expect("join")
+        .expect("the change goes through with the next stamp");
+    assert_eq!(
+        forwards.forwards_sent(leader_id) - sent_before,
+        2,
+        "the first one was refused"
+    );
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_leader_counts_a_late_forward_whose_caller_is_gone() {
+    let (cluster, leader_id, _) = cluster_with_committed_baseline(Some(500), 1).await;
+    let follower = cluster.peers_of(leader_id)[0];
+    let faults = &cluster.faults[cluster.pos_of(follower)];
+    let too_late =
+        || hearth::metrics::metrics().forwarded_writes(ForwardedWriteOutcomeLabel::TooLate);
+    let refused_before = too_late();
+
+    faults.hold_forwards(leader_id);
+    let old = cluster
+        .engine_for(follower)
+        .put(&baseline_realm(), b"row", b"old")
+        .await;
+    assert!(
+        matches!(old, Err(ClusterError::ForwardOutcomeUnknown { .. })),
+        "a forward held on the wire has an unknown outcome: {old:?}"
+    );
+    assert_eq!(faults.deliver_held_forwards(leader_id).await, 1);
+
+    assert_eq!(too_late() - refused_before, 1);
     cluster.shutdown();
 }

@@ -296,7 +296,7 @@ impl ClusterEngine {
             Ok(ForwardedWriteOutcome::NotLeader { leader_id }) => {
                 (ForwardAttempt::Retryable(leader_id), Some(L::NotLeader))
             }
-            Ok(ForwardedWriteOutcome::TooLate) => (ForwardAttempt::TooLate, Some(L::TooLate)),
+            Ok(ForwardedWriteOutcome::TooLate) => (ForwardAttempt::TooLate, None),
             Ok(ForwardedWriteOutcome::Busy) => (
                 ForwardAttempt::Failed(ClusterError::LeaderBusy {
                     leader_addr: leader_addr.to_string(),
@@ -377,6 +377,7 @@ impl ClusterEngine {
         let cmd = cmd.restamped(self.leader_timestamp_now());
         if !gate.in_time(deadline) {
             warn!("a forwarded write arrived too late to be proposed; it was not written");
+            crate::metrics::metrics().record_forwarded_write(ForwardedWriteOutcomeLabel::TooLate);
             return ForwardedWriteOutcome::TooLate;
         }
         match self.propose_local(raft, cmd).await {

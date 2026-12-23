@@ -9,6 +9,7 @@
 - [x] 2.1 `raft.proto` and the generated code.
 - [x] 2.2 Leader: stamp each `AppendEntries`; refuse late calls directly before the proposal.
 - [x] 2.3 Follower: keep the newest stamp, send it with each forward, send again after `too late`.
+- [x] 2.4 Refuse a request timeout that is not longer than the write bound plus 2 s; count `too_late` on the leader; send a refused membership change again once.
 
 ## 3. Close-out
 

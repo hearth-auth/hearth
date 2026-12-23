@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -74,17 +75,24 @@ impl ClusterEngine {
             );
         };
         debug!(?call, "serving a forwarded members call");
+        let too_late = AtomicBool::new(false);
         let answer = match call {
             MembersCall::List => self.members_here().await.map(|view| (None, view)),
             MembersCall::Change { request, caller } => {
                 self.change_members_here(request, caller, || {
-                    self.read_gate
+                    let in_time = self
+                        .read_gate
                         .as_ref()
-                        .is_some_and(|gate| gate.in_time(deadline))
+                        .is_some_and(|gate| gate.in_time(deadline));
+                    too_late.store(!in_time, Ordering::Relaxed);
+                    in_time
                 })
                 .await
             }
         };
+        if too_late.into_inner() {
+            return Ok(ForwardedMembersOutcome::TooLate);
+        }
         Ok(match answer {
             Ok((change, view)) => ForwardedMembersOutcome::Done { change, view },
             Err(ClusterError::MembershipRefused(Refusal::NotLeader { leader_id })) => {
@@ -145,13 +153,14 @@ impl ClusterEngine {
         let payload = wire::encode(&call).map_err(ClusterError::Raft)?;
         let timeout = self.members_forward_timeout();
         let mut leader = leader;
+        let mut stale = None;
         for round in 0..2 {
             let addr = self.node_addr(leader);
             let deadline = match call {
                 MembersCall::List => None,
                 MembersCall::Change { .. } => {
                     let give_up = tokio::time::Instant::now() + timeout;
-                    let Some(stamp) = forwarding.stamps.next(leader, None, give_up).await else {
+                    let Some(stamp) = forwarding.stamps.next(leader, stale, give_up).await else {
                         break;
                     };
                     Some(ForwardDeadline::after(stamp, timeout))
@@ -168,6 +177,10 @@ impl ClusterEngine {
                     }
                     Ok(ForwardedMembersOutcome::Refused(refusal)) => {
                         return Err(ClusterError::MembershipRefused(refusal));
+                    }
+                    Ok(ForwardedMembersOutcome::TooLate) => {
+                        stale = deadline.map(|d| d.leader_stamp);
+                        continue;
                     }
                     Ok(ForwardedMembersOutcome::NotLeader { leader_id }) => Some(leader_id),
                     Ok(ForwardedMembersOutcome::Unknown { reason }) => {
