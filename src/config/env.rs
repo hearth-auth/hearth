@@ -29,6 +29,13 @@ impl EnvVarWarning {
 }
 
 pub(crate) fn substitute_env_vars(input: &str) -> (String, Vec<EnvVarWarning>) {
+    substitute_with(input, |name| std::env::var(name).ok())
+}
+
+pub(crate) fn substitute_with(
+    input: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> (String, Vec<EnvVarWarning>) {
     let mut result = String::with_capacity(input.len());
     let mut warnings = Vec::new();
     let mut chars = input.chars().peekable();
@@ -70,16 +77,16 @@ pub(crate) fn substitute_env_vars(input: &str) -> (String, Vec<EnvVarWarning>) {
                 Some(pos) => (&raw[..pos], Some(&raw[pos + 2..])),
                 None => (raw.as_str(), None),
             };
-            let value = match std::env::var(var_name) {
-                Ok(value) if !value.is_empty() => Some(value),
-                Ok(_empty) => default_value.map(str::to_string).or_else(|| {
+            let value = match lookup(var_name) {
+                Some(value) if !value.is_empty() => Some(value),
+                Some(_empty) => default_value.map(str::to_string).or_else(|| {
                     warnings.push(EnvVarWarning {
                         var_name: var_name.to_string(),
                         kind: EnvVarWarningKind::Empty,
                     });
                     None
                 }),
-                Err(_) => default_value.map(str::to_string).or_else(|| {
+                None => default_value.map(str::to_string).or_else(|| {
                     warnings.push(EnvVarWarning {
                         var_name: var_name.to_string(),
                         kind: EnvVarWarningKind::Missing,

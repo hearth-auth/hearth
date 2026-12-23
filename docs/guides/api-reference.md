@@ -412,8 +412,7 @@ curl -s -X POST http://127.0.0.1:8420/register \
 
 The realm-scoped equivalent is `POST /realms/<realm-name>/register`. Whether DCR is
 open, token-gated, or disabled is controlled by `realms.<name>.auth.dcr.mode` in
-`hearth.yaml` (see [docs/guides/configuration-reference.md — `realms.<name>.auth.dcr`](configuration-reference.md#realmsnameauthdcr))
-or at runtime via `PATCH /admin/realms/{realm_id}/config` with the `dcr_policy` field.
+`hearth.yaml` (see [docs/guides/configuration-reference.md — `realms.<name>.auth.dcr`](configuration-reference.md#realmsnameauthdcr)).
 
 ### ID-token signing algorithm (`id_token_signed_response_alg`)
 

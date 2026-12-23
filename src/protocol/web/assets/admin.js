@@ -224,39 +224,6 @@ function initRealmPill() {
 }
 
 // =========================================================================
-// Realm wizard — auto-slugs display name → realm name
-// =========================================================================
-
-function initRealmWizard() {
-  const form = document.querySelector('[data-realm-wizard]');
-  if (!form) return;
-
-  const displayInput = form.querySelector('#display_name');
-  const realmInput   = form.querySelector('#realm_name');
-  if (!displayInput || !realmInput) return;
-
-  let nameTouched = realmInput.dataset.realmNameTouched === 'true';
-
-  function toSlug(s) {
-    return s.toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 63);
-  }
-
-  displayInput.addEventListener('input', () => {
-    if (!nameTouched) {
-      realmInput.value = toSlug(displayInput.value);
-    }
-  });
-
-  realmInput.addEventListener('input', () => {
-    nameTouched = true;
-    realmInput.dataset.realmNameTouched = 'true';
-  });
-}
-
-// =========================================================================
 // Org list bulk actions — checkbox selection + confirm-delete
 // =========================================================================
 
@@ -480,13 +447,14 @@ class ConfigEditor {
     this.config = {};
     this.originalConfig = '{}';
     this.csrf = '';
-    this.saving = false;
     this.errors = {};
+    this.archives = [];
     this.validating = false;
     this.validationPassed = false;
     this.showingExport = false;
     this.exportCopied = false;
     this.exportYaml = '';
+    this.exportUrl = '';
     this.exportLoading = false;
     this._root = null;
   }
@@ -689,7 +657,6 @@ class ConfigEditor {
     const rc = (this.config.realms || {})[realm] || {};
     const readOnly = this._root.dataset.readOnly === 'true';
     const apps = Object.entries(rc.applications || {});
-    const orgs = Object.entries(rc.organizations || {});
 
     const appRows = apps.length === 0
       ? '<p class="text-xs text-ht-content-muted">No applications defined.</p>'
@@ -698,15 +665,6 @@ class ConfigEditor {
             <span class="flex-1 font-mono text-xs text-ht-content-secondary">${escHtml(key)}</span>
             <span class="text-xs text-ht-content-muted">${escHtml(app.name || key)}</span>
             ${readOnly ? '' : `<button type="button" data-remove-app="${escAttr(realm)}" data-app-key="${escAttr(key)}" class="text-ht-content-muted hover:text-danger-fg" aria-label="Remove"><svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>`}
-          </div>`).join('');
-
-    const orgRows = orgs.length === 0
-      ? '<p class="text-xs text-ht-content-muted">No organizations defined.</p>'
-      : orgs.map(([key, org]) => `
-          <div class="flex items-center gap-2 rounded-sm border border-divider-subtle bg-ht-surface-base px-3 py-2">
-            <span class="flex-1 font-mono text-xs text-ht-content-secondary">${escHtml(key)}</span>
-            <span class="text-xs text-ht-content-muted">${escHtml(org.name || key)}</span>
-            ${readOnly ? '' : `<button type="button" data-remove-org="${escAttr(realm)}" data-org-key="${escAttr(key)}" class="text-ht-content-muted hover:text-danger-fg" aria-label="Remove"><svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>`}
           </div>`).join('');
 
     section.innerHTML = `
@@ -767,13 +725,6 @@ class ConfigEditor {
           </div>
           <div class="space-y-1">${appRows}</div>
         </div>
-        <div>
-          <div class="mb-2 flex items-center justify-between">
-            <h3 class="text-xs font-medium uppercase tracking-wider text-ht-content-muted">Organizations</h3>
-            ${readOnly ? '' : `<button type="button" data-add-org="${escAttr(realm)}" class="text-xs text-teal-fg hover:underline">+ Add</button>`}
-          </div>
-          <div class="space-y-1">${orgRows}</div>
-        </div>
       </div>`;
 
     this._attachRealmListeners(section, realm);
@@ -789,12 +740,6 @@ class ConfigEditor {
     });
     section.querySelectorAll('[data-remove-app]').forEach(btn => {
       btn.addEventListener('click', () => { this.removeApp(btn.dataset.removeApp, btn.dataset.appKey); this._renderRealmSection(btn.dataset.removeApp); });
-    });
-    section.querySelectorAll('[data-add-org]').forEach(btn => {
-      btn.addEventListener('click', () => { this.addOrg(btn.dataset.addOrg); this._renderRealmSection(btn.dataset.addOrg); });
-    });
-    section.querySelectorAll('[data-remove-org]').forEach(btn => {
-      btn.addEventListener('click', () => { this.removeOrg(btn.dataset.removeOrg, btn.dataset.orgKey); this._renderRealmSection(btn.dataset.removeOrg); });
     });
   }
 
@@ -818,7 +763,6 @@ class ConfigEditor {
       document.getElementById('reset-btn')?.addEventListener('click', () => this.reset());
       document.getElementById('preview-btn')?.addEventListener('click', () => this.preview());
       document.getElementById('validate-btn')?.addEventListener('click', () => this.validate());
-      document.getElementById('apply-btn')?.addEventListener('click', () => this.apply());
       document.getElementById('raw-preview-top')?.addEventListener('click', () => this.preview());
       document.getElementById('raw-preview-bottom')?.addEventListener('click', () => this.preview());
       document.getElementById('raw-reset-bottom')?.addEventListener('click', () => this.resetRawEditor());
@@ -908,6 +852,9 @@ class ConfigEditor {
     const errorKeys = Object.keys(this.errors);
 
     successEl?.classList.toggle('hidden', !this.validationPassed);
+    document.getElementById('validation-archives')?.classList.toggle('hidden', this.archives.length === 0);
+    const namesEl = document.getElementById('archive-names');
+    if (namesEl) namesEl.textContent = this.archives.join(', ');
 
     if (errorKeys.length > 0) {
       errorsEl?.classList.remove('hidden');
@@ -1001,14 +948,6 @@ class ConfigEditor {
   }
   removeApp(realm, key) { if (confirm('Remove application "' + key + '"?')) delete this.config.realms[realm].applications[key]; }
 
-  addOrg(realm) {
-    const slug = prompt('Organization slug (lowercase, hyphens):');
-    if (!slug) return;
-    if (!this.config.realms[realm].organizations) this.config.realms[realm].organizations = {};
-    this.config.realms[realm].organizations[slug] = { name: slug };
-  }
-  removeOrg(realm, key) { if (confirm('Remove organization "' + key + '"?')) delete this.config.realms[realm].organizations[key]; }
-
   getList(path) { return this.getVal(path, []) || []; }
   addListItem(path) {
     this.ensure(path.split('.').slice(0, -1).join('.'));
@@ -1048,6 +987,7 @@ class ConfigEditor {
         for (const e of result.errors) newErrors[e.field] = e.reason;
       }
       this.errors = newErrors;
+      this.archives = result.archives || [];
       if (result.valid) {
         this.validationPassed = true;
         setTimeout(() => { this.validationPassed = false; this._updateValidationUI(); }, 4000);
@@ -1064,6 +1004,7 @@ class ConfigEditor {
   reset() {
     this.config = JSON.parse(this.originalConfig);
     this.errors = {};
+    this.archives = [];
     const diff = document.getElementById('diff-output');
     if (diff) diff.innerHTML = '';
     this._switchSection(this.activeSection, this.activeRealm);
@@ -1133,6 +1074,12 @@ class ConfigEditor {
       this.exportLoading = false;
       if (loadingEl) loadingEl.classList.add('hidden');
       if (contentEl) contentEl.classList.remove('hidden');
+      const link = document.getElementById('export-download');
+      if (link) {
+        URL.revokeObjectURL(this.exportUrl);
+        this.exportUrl = URL.createObjectURL(new Blob([this.exportYaml], { type: 'application/x-yaml' }));
+        link.href = this.exportUrl;
+      }
     }
   }
 
@@ -1143,77 +1090,18 @@ class ConfigEditor {
       const copyIcon  = document.getElementById('export-copy-icon');
       const checkIcon = document.getElementById('export-check-icon');
       const label     = document.getElementById('export-copy-label');
-      if (btn) { btn.classList.remove('btn-ember'); btn.classList.add('bg-success/20', 'text-success-fg'); }
+      if (btn) btn.classList.add('bg-success/20', 'text-success-fg');
       copyIcon?.classList.add('hidden');
       checkIcon?.classList.remove('hidden');
       if (label) label.textContent = 'Copied!';
       setTimeout(() => {
         this.exportCopied = false;
-        if (btn) { btn.classList.add('btn-ember'); btn.classList.remove('bg-success/20', 'text-success-fg'); }
+        if (btn) btn.classList.remove('bg-success/20', 'text-success-fg');
         copyIcon?.classList.remove('hidden');
         checkIcon?.classList.add('hidden');
         if (label) label.textContent = 'Copy';
       }, 2000);
     });
-  }
-
-  async apply() {
-    if (this.saving) return;
-    this.saving = true;
-    const applyBtn = document.getElementById('apply-btn');
-    if (applyBtn) { applyBtn.disabled = true; applyBtn.textContent = 'Applying\u2026'; }
-    try {
-      if (this.mode === 'visual') {
-        const valid = await this.validate();
-        if (!valid) return;
-        let resp = await fetch('/ui/admin/settings/editor/visual/apply', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': this.csrf },
-          body: JSON.stringify(this.config),
-        });
-        let result = await resp.json();
-        // Task 21.5: the server refuses an apply whose reload would archive
-        // realms this document does not list. Name them and make the operator
-        // say yes before re-sending with the acknowledgement.
-        if (resp.status === 409 && result.requires_confirmation) {
-          const doomed = (result.would_archive || []).join(', ');
-          const proceed = window.confirm(
-            'This configuration does not list the following realm(s) that exist now:\n\n  ' +
-            doomed +
-            '\n\nApplying it will ARCHIVE them. Their users will not be able to sign in.\n\nApply anyway?'
-          );
-          if (!proceed) {
-            const diff = document.getElementById('diff-output');
-            if (diff) diff.innerHTML = '<div class="rounded-md bg-danger/[0.12] px-6 py-4 text-sm text-danger-fg ring-1 ring-danger/30"><h3 class="font-semibold">Not applied</h3><p class="mt-1 font-mono text-xs">' + escHtml(result.error || '') + '</p></div>';
-            return;
-          }
-          resp = await fetch('/ui/admin/settings/editor/visual/apply?confirm_archive=true', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': this.csrf },
-            body: JSON.stringify(this.config),
-          });
-          result = await resp.json();
-        }
-        if (result.ok) {
-          window.location.href = '/ui/admin/settings/editor?flash=' + encodeURIComponent(result.message || 'Applied') + '&flash_kind=success';
-        } else {
-          if (result.errors) {
-            const newErrors = {};
-            for (const e of result.errors) newErrors[e.field] = e.reason;
-            this.errors = newErrors;
-            this._updateValidationUI();
-            this._switchSection(this.activeSection, this.activeRealm);
-          }
-          const diff = document.getElementById('diff-output');
-          if (diff) diff.innerHTML = '<div class="rounded-md bg-danger/[0.12] px-6 py-4 text-sm text-danger-fg ring-1 ring-danger/30"><h3 class="font-semibold">Error</h3><p class="mt-1 font-mono text-xs">' + escHtml(result.error || '') + '</p></div>';
-        }
-      } else {
-        document.getElementById('apply-form').submit();
-      }
-    } finally {
-      this.saving = false;
-      if (applyBtn) { applyBtn.disabled = false; applyBtn.textContent = 'Apply Changes'; }
-    }
   }
 }
 
@@ -1425,7 +1313,6 @@ document.addEventListener('DOMContentLoaded', () => {
   run('RealmNav',               () => new RealmNav(document.getElementById('realm-nav')));
   run('ToastManager',           () => new ToastManager());
   run('initRealmPill',          () => initRealmPill());
-  run('initRealmWizard',        () => initRealmWizard());
   run('initOrgListBulkActions', () => initOrgListBulkActions());
   run('initRolesTab',           () => initRolesTab(document.querySelector('[data-roles-tab]')));
   run('initPasswordStrength',   () => initPasswordStrength());
