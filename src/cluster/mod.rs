@@ -39,7 +39,7 @@ pub trait MembershipAuditor: Send + Sync {
     fn record(&self, change: &members::MembershipAudit);
 }
 
-pub use config::{ClusterConfig, PeerConfig};
+pub use config::{is_wildcard_address, ClusterConfig, PeerConfig};
 pub use engine::{
     is_not_leader, ClusterBuildError, ClusterEngine, ClusterError, ClusterStorageAdapter,
     MembershipChange, StartUpReads, CONFIG_DIFFERS_WAY_OUT, DEFAULT_MAX_WRITES_IN_FLIGHT,

@@ -41,6 +41,7 @@ pub(crate) async fn admin_cluster_bootstrap(
             ClusterError::AlreadyInitialized(_)
                 | ClusterError::NotTheInitialiser { .. }
                 | ClusterError::JoinsExisting
+                | ClusterError::PeerDataDiffers { .. }
         ) {
             StatusCode::CONFLICT
         } else {
@@ -198,11 +199,20 @@ pub(crate) async fn admin_cluster_transfer_leadership(
             .into_response();
     };
 
-    match cluster.transfer_leadership().await {
+    step_down_answer(cluster.transfer_leadership().await)
+}
+
+fn step_down_answer(outcome: Result<u64, ClusterError>) -> Response {
+    match outcome {
         Ok(new_leader_id) => (StatusCode::OK, Json(step_down_body(new_leader_id))).into_response(),
         Err(ClusterError::NotLeader { .. }) => (
             StatusCode::CONFLICT,
             Json(serde_json::json!({"error": "this node is not the leader"})),
+        )
+            .into_response(),
+        Err(e @ ClusterError::StepDownInProgress) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"error": e.to_string()})),
         )
             .into_response(),
         Err(e) => (
@@ -260,7 +270,7 @@ pub(crate) async fn admin_cluster_add_member(
     if !is_peer_address(&body.address) {
         return bad_request(
             "address must be host:port with a port from 1 to 65535 (an IPv6 address in \
-             brackets), as the members dial it",
+             brackets), as the members dial it; a wildcard such as 0.0.0.0 cannot be dialled",
         );
     }
     let node_id = body.node_id;
@@ -400,7 +410,9 @@ fn is_peer_address(addr: &str) -> bool {
             .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok()),
         None => !host.is_empty() && !host.contains(':'),
     };
-    host_ok && port.parse::<u16>().is_ok_and(|p| p != 0)
+    host_ok
+        && port.parse::<u16>().is_ok_and(|p| p != 0)
+        && !crate::cluster::is_wildcard_address(addr)
 }
 
 pub(crate) struct ClusterMemberAudit {
@@ -585,6 +597,14 @@ fn not_ready_reason(reason: NotReady) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_step_down_call_answers_409() {
+        let answer = step_down_answer(Err(ClusterError::StepDownInProgress));
+        assert_eq!(answer.status(), StatusCode::CONFLICT);
+        let failed = step_down_answer(Err(ClusterError::Raft("no replacement".to_string())));
+        assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
 
     #[test]
     fn step_down_body_keeps_the_documented_exact_target_field() {
@@ -775,6 +795,9 @@ mod tests {
             "https://10.0.0.4:8421",
             "10.0.0.4 :8421",
             "user@10.0.0.4:8421",
+            "0.0.0.0:8421",
+            "[::]:8421",
+            "[::ffff:0.0.0.0]:8421",
         ] {
             assert!(!is_peer_address(bad), "{bad} was accepted");
         }

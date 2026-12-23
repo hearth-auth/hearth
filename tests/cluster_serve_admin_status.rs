@@ -1,4 +1,5 @@
 use hearth_test_support::poll;
+use hearth_test_support::server_output::ServerOutput;
 
 use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -10,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
+use hearth::cluster::HearthLogStore;
 use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::key_encryption::StorageKek;
 use hearth::identity::prelude::*;
@@ -1752,4 +1754,132 @@ async fn a_restart_with_an_earlier_file_names_the_way_out_and_that_way_works() {
     f.await_applied(nodes, &token).await;
     let realms = f.realms(&nodes[leader], &token).await;
     assert_eq!(realms[1], ("late".into(), "REALM_STATUS_SUSPENDED".into()));
+}
+
+#[cfg(target_os = "linux")]
+fn hearth_that_survives_a_full_file() -> Command {
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", "trap '' XFSZ; exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_hearth"))
+        .env_remove("HEARTH_KEK")
+        .env("HEARTH_MASTER_KEY", MASTER_KEY);
+    cmd
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_whose_raft_log_cannot_be_written_ends_with_the_reason() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ca_pem = write_certs(dir.path());
+    let cluster: Vec<NodeSpec> = (1..=3)
+        .map(|id| NodeSpec {
+            id,
+            port: free_port_pair(),
+            peer_port: free_port(),
+        })
+        .collect();
+    let configs: Vec<PathBuf> = cluster
+        .iter()
+        .map(|n| write_config(dir.path(), n, &cluster))
+        .collect();
+    let seed = dir.path().join("seed");
+    seed_operator(&seed);
+    let token = mint_token(&seed, &configs[0]);
+    let client = reqwest::Client::builder()
+        .add_root_certificate(reqwest::Certificate::from_pem(ca_pem.as_bytes()).expect("ca"))
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("client");
+
+    let (_healthy, _) = start_nodes(dir.path(), &seed, &cluster[..2], &configs[..2]);
+    copy_dir(&seed, &dir.path().join("data3"));
+    let output = ServerOutput::default();
+    let mut third = hearth_that_survives_a_full_file()
+        .args(["serve", "--config"])
+        .arg(&configs[2])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn hearth serve");
+    output.capture(third.stdout.take().expect("piped"));
+    output.capture(third.stderr.take().expect("piped"));
+    let third = std::cell::RefCell::new(Server(third));
+    let log = || output.tail(100);
+    for node in &cluster {
+        await_readyz(&client, node.port, (200, "ready"), 40, log).await;
+    }
+
+    let limited = Command::new("prlimit")
+        .args(["--pid", &third.borrow().0.id().to_string(), "--fsize=1"])
+        .status()
+        .expect("run prlimit");
+    assert!(limited.success());
+    for node in &cluster {
+        let url = node_url(node, "/admin/cluster/transfer-leadership");
+        admin_json(&client, reqwest::Method::POST, &url, &token, None).await;
+    }
+    let status = poll::eventually(Duration::from_secs(20), async || {
+        let ended = third
+            .borrow_mut()
+            .0
+            .try_wait()
+            .expect("the state of node 3");
+        ended.ok_or(Diagnosis(log))
+    })
+    .await;
+
+    assert!(!status.success(), "{status}");
+    poll::eventually(Duration::from_secs(5), async || {
+        let named = log().contains("this node's Raft core stopped, so it can no longer take part");
+        named.then_some(()).ok_or(Diagnosis(log))
+    })
+    .await;
+    await_readyz(&client, cluster[0].port, (200, "ready"), 20, || {
+        "node 1".into()
+    })
+    .await;
+}
+
+async fn append_entries_that_are_not_applied(data_dir: &Path, count: u64) {
+    use openraft::storage::{RaftLogStorage, RaftLogStorageExt};
+    let mut log = HearthLogStore::open(&data_dir.join("raft.db")).expect("open the Raft log");
+    let state = log.get_log_state().await.expect("log state");
+    let last = state.last_log_id.expect("the node has a log");
+    let entries = (1..=count).map(|n| openraft::Entry {
+        log_id: openraft::LogId::new(last.leader_id, last.index + n),
+        payload: openraft::EntryPayload::Blank,
+    });
+    log.blocking_append(entries).await.expect("append");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leader_that_stopped_with_a_backlog_starts_again() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    let logs = || f.logs();
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    for node in nodes {
+        await_readyz(&f.client, node.port, (200, "\"ready\""), 40, logs).await;
+    }
+    let mut leader = None;
+    for (n, node) in nodes.iter().enumerate() {
+        let url = node_url(node, "/admin/cluster/status");
+        let (_, status) = admin_json(&f.client, reqwest::Method::GET, &url, &token, None).await;
+        if status["role"] == "leader" {
+            leader = Some(n);
+        }
+    }
+    let leader = leader.expect("one node leads");
+
+    drop(servers.remove(leader));
+    let data = f.path().join(format!("data{}", nodes[leader].id));
+    append_entries_that_are_not_applied(&data, 2_000).await;
+    let _restarted = spawn_node(f.path(), &nodes[leader], &configs[leader]);
+
+    await_readyz(&f.client, nodes[leader].port, (200, "\"ready\""), 40, logs).await;
 }

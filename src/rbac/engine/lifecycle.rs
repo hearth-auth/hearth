@@ -27,6 +27,28 @@ impl LifecycleEngine for EmbeddedRbacEngine {
         self.purge_org_role_rows(realm_id, &prefix, None)
     }
 
+    fn org_role_rows(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        users: &[UserId],
+    ) -> Result<Vec<Vec<u8>>, RbacError> {
+        if users.is_empty() {
+            return Ok(Vec::new());
+        }
+        let users: HashSet<String> = users.iter().map(|u| u.as_uuid().to_string()).collect();
+        let prefix = keys::org_extra_role_org_scan_prefix(realm_id, org_id);
+        let end = keys::prefix_end(&prefix);
+        let mut rows = self.store.scan_keys(realm_id, &prefix, &end)?;
+        rows.retain(|key| {
+            std::str::from_utf8(&key[prefix.len()..])
+                .ok()
+                .and_then(|rest| rest.split(':').next())
+                .is_some_and(|user| users.contains(user))
+        });
+        Ok(rows)
+    }
+
     fn purge_org_roles_for_org(
         &self,
         realm_id: &RealmId,

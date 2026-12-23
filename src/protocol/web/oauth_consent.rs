@@ -132,8 +132,10 @@ pub async fn authorize_get_scoped(
                 .unwrap_or(to_sign_in);
         }
     };
-    let Ok(Some(realm)) = state.identity.get_realm_by_name(&realm_name).await else {
-        return handlers_common::not_found("Realm not found");
+    let realm = match state.identity.get_realm_by_name(&realm_name).await {
+        Ok(Some(realm)) => realm,
+        Ok(None) => return handlers_common::not_found("Realm not found"),
+        Err(e) => return handlers_common::lookup_failed(&e),
     };
     if realm.id() != &session.realm_id {
         return handlers_common::not_found("Realm not found");
