@@ -2,6 +2,7 @@ use super::compaction::{select_tier_run, AFTER_COMPACTION_PUBLISH};
 use super::*;
 use crate::core::RealmId;
 use crate::storage::wal::SyncMode;
+use crate::storage::Precondition;
 
 mod basics;
 mod compaction;

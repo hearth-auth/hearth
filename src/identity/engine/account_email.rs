@@ -241,7 +241,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::VerificationTokenInvalid);
         }
 
-        let mut user = self
+        let user = self
             .get_user(realm_id, &user_id)?
             .ok_or(IdentityError::VerificationTokenInvalid)?;
         if user.status() == UserStatus::PendingVerification
@@ -249,19 +249,18 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         {
             self.drop_federated_links_on_verification(realm_id, &user_id)?;
         }
-        let needs_update =
-            user.status() == UserStatus::PendingVerification || !user.email_verified();
-        if needs_update {
-            let before = user.clone();
-            if user.status() == UserStatus::PendingVerification {
+        self.modify_user(realm_id, &user_id, |user| {
+            let pending = user.status() == UserStatus::PendingVerification;
+            if pending {
                 user.set_status(UserStatus::Active);
             }
-            user.set_email_verified(true);
-            user.set_updated_at(self.clock.now());
-            let user_bytes = Self::serialize_user(&user)?;
-            let user_key = keys::encode_user_id(&user_id);
-            self.write_user_record(realm_id, Some(&before), &user, (user_key, user_bytes))?;
-        }
+            if pending || !user.email_verified() {
+                user.set_email_verified(true);
+                user.set_updated_at(self.clock.now());
+            }
+            Ok(())
+        })?
+        .ok_or(IdentityError::VerificationTokenInvalid)?;
 
         self.storage
             .delete(realm_id, &key)
@@ -375,6 +374,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
                 reason: format!("invalid stored user_id: {e}"),
             })?;
         let user_id = UserId::new(uuid);
+        self.end_sessions_of_changed_address(realm_id, &user_id)?;
 
         let new_email_key = keys::encode_user_email(&stored.new_email);
         if self
@@ -386,7 +386,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::DuplicateEmail);
         }
 
-        let mut user = self
+        let user = self
             .get_user(realm_id, &user_id)?
             .ok_or(IdentityError::EmailChangeTokenInvalid)?;
         if user.email() != stored.old_email {
@@ -406,22 +406,17 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::EmailChangeTokenInvalid);
         }
 
-        let old_email_key = keys::encode_user_email(&stored.old_email);
-        self.storage
-            .delete(realm_id, &old_email_key)
-            .map_err(Self::storage_err)?;
-        let user_id_bytes = keys::encode_user_id_value(&user_id);
-        self.storage
-            .put(realm_id, &new_email_key, &user_id_bytes)
-            .map_err(Self::storage_err)?;
-
-        let before = user.clone();
-        user.set_email(stored.new_email.clone());
-        user.set_email_verified(true);
-        user.set_updated_at(self.clock.now());
-        let user_bytes = Self::serialize_user(&user)?;
-        let id_key = keys::encode_user_id(&user_id);
-        self.write_user_record(realm_id, Some(&before), &user, (id_key, user_bytes))?;
+        let (_, user) = self
+            .modify_user(realm_id, &user_id, |user| {
+                if user.email() != stored.old_email {
+                    return Err(IdentityError::EmailChangeTokenInvalid);
+                }
+                user.set_email(stored.new_email.clone());
+                user.set_email_verified(true);
+                user.set_updated_at(self.clock.now());
+                Ok(())
+            })?
+            .ok_or(IdentityError::EmailChangeTokenInvalid)?;
 
         let _ = self.storage.delete(realm_id, &key);
 
@@ -433,13 +428,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
             &user_id.as_uuid().to_string(),
         )?;
 
-        if let Err(e) = self.revoke_all_user_sessions(realm_id, &user_id, None) {
-            tracing::warn!(
-                user_id = %user_id.as_uuid(),
-                error = %e,
-                "confirm_email_change: revoke_all_user_sessions failed"
-            );
-        }
+        self.end_sessions_of_changed_address(realm_id, &user_id)?;
 
         Ok(user)
     }

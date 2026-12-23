@@ -3,9 +3,8 @@ use std::cell::{Cell, RefCell};
 use crate::audit::{AuditAction, AuditError, CreateAuditEvent};
 use crate::core::{RealmId, SessionId, Timestamp};
 use crate::identity::error::IdentityError;
-use crate::identity::keys;
 use crate::identity::types::Session;
-use crate::storage::StorageError;
+use crate::storage::{Precondition, StorageError};
 
 use super::single_use::single_use_marker;
 use super::EmbeddedIdentityEngine;
@@ -20,18 +19,20 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         session_id: &SessionId,
-    ) -> Result<Session, IdentityError> {
-        let session = self
-            .load_session_raw(realm_id, session_id)?
-            .ok_or(IdentityError::SessionNotFound)?;
+    ) -> Result<(Session, Precondition), IdentityError> {
+        let Some((session, unchanged)) = self.load_session_row(realm_id, session_id)? else {
+            self.session_cache_invalidate(realm_id, session_id);
+            return Err(IdentityError::SessionNotFound);
+        };
         let now = self.clock.now();
         if !session.is_valid(now) || session.is_policy_expired(now) {
             if session.is_valid(now) && session.is_policy_expired(now) {
                 let _ = self.evict_session_by_policy(realm_id, &session, now);
             }
+            self.session_cache_invalidate(realm_id, session_id);
             return Err(IdentityError::SessionNotFound);
         }
-        Ok(session)
+        Ok((session, unchanged))
     }
 
     pub(super) fn commit_refresh_rotation(
@@ -40,22 +41,44 @@ impl EmbeddedIdentityEngine {
         session_id: &SessionId,
         claim_key: &[u8],
         claim_expires_at: Timestamp,
-        family_row: (Vec<u8>, Vec<u8>),
+        family_row: &(Vec<u8>, Vec<u8>),
     ) -> Result<RotationCommit, IdentityError> {
         let row_lock = self.session_row_lock(realm_id, session_id);
         // INVARIANT: guard held only across the sync load + write + durability wait; no .await in scope.
         let row = row_lock.hold();
-        let mut session = self.refreshable_session_locked(realm_id, session_id)?;
-        session.refresh(self.clock.now(), self.config.session.ttl_micros);
-        let rows = [
-            family_row,
-            (
-                keys::encode_session_id(session.id()),
-                Self::serialize_session(&session)?,
-            ),
-            (keys::encode_live_session(session.id()), Vec::new()),
-        ];
-        let marker = single_use_marker(claim_expires_at);
+        let marker = (
+            claim_key.to_vec(),
+            single_use_marker(claim_expires_at).to_vec(),
+        );
+        let mut refused: Option<Precondition> = None;
+        let session = loop {
+            let (mut session, unchanged) = self.refreshable_session_locked(realm_id, session_id)?;
+            if refused.as_ref() == Some(&unchanged) {
+                return Ok(RotationCommit::AlreadyClaimed);
+            }
+            session.refresh(self.clock.now(), self.config.session.ttl_micros);
+            let mut rows = Self::slid_session_rows(&session)?;
+            rows.extend([marker.clone(), family_row.clone()]);
+            let conditions = [Precondition::absent(claim_key.to_vec()), unchanged];
+            if self.write_rotation(realm_id, session_id, &conditions, &rows)? {
+                break session;
+            }
+            let [_, unchanged] = conditions;
+            refused = Some(unchanged);
+        };
+        drop(row);
+
+        self.recache_session(realm_id, &session);
+        Ok(RotationCommit::Committed)
+    }
+
+    fn write_rotation(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+        conditions: &[Precondition],
+        rows: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<bool, IdentityError> {
         let event = CreateAuditEvent {
             realm_id: realm_id.clone(),
             actor: "system".to_string(),
@@ -65,7 +88,7 @@ impl EmbeddedIdentityEngine {
             metadata: None,
         };
 
-        let claimed = Cell::new(false);
+        let conflict = Cell::new(false);
         let refused: RefCell<Option<StorageError>> = RefCell::new(None);
         let merged = self.audit.with_pending_append(
             &event,
@@ -74,13 +97,13 @@ impl EmbeddedIdentityEngine {
                 batch.extend_from_slice(audit_rows);
                 match self
                     .storage
-                    .enqueue_batch_if_absent(realm_id, claim_key, &marker, &batch)
+                    .enqueue_write_batch_if(realm_id, conditions, &batch, &[])
                 {
                     Ok(Some(handle)) => Ok(handle),
                     Ok(None) => {
-                        claimed.set(true);
+                        conflict.set(true);
                         Err(StorageError::Io(std::io::Error::other(
-                            "the refresh token was already claimed",
+                            "the refresh token was spent or its session changed",
                         )))
                     }
                     Err(e) => {
@@ -101,7 +124,7 @@ impl EmbeddedIdentityEngine {
                 }
                 durable.map_err(Self::storage_err)?;
             }
-            Err(_) if claimed.get() => return Ok(RotationCommit::AlreadyClaimed),
+            Err(_) if conflict.get() => return Ok(false),
             Err(e) => {
                 if let Some(refusal) = refused.take() {
                     return Err(Self::storage_err(refusal));
@@ -113,16 +136,13 @@ impl EmbeddedIdentityEngine {
                          writing the rotation without it"
                     );
                 }
-                let Some(handle) = self
+                if !self
                     .storage
-                    .enqueue_batch_if_absent(realm_id, claim_key, &marker, &rows)
+                    .write_batch_if(realm_id, conditions, rows, &[])
                     .map_err(Self::storage_err)?
-                else {
-                    return Ok(RotationCommit::AlreadyClaimed);
-                };
-                self.storage
-                    .await_batch_durable(handle)
-                    .map_err(Self::storage_err)?;
+                {
+                    return Ok(false);
+                }
                 self.record_audit(
                     realm_id,
                     None,
@@ -132,13 +152,6 @@ impl EmbeddedIdentityEngine {
                 )?;
             }
         }
-        drop(row);
-
-        if session.is_valid(self.clock.now()) {
-            self.session_cache_insert(realm_id, &session);
-        } else {
-            self.session_cache_invalidate(realm_id, session.id());
-        }
-        Ok(RotationCommit::Committed)
+        Ok(true)
     }
 }

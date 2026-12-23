@@ -344,33 +344,10 @@ impl EmbeddedIdentityEngine {
             let Ok(canonical) = Uri::try_from(aud.clone()) else {
                 continue;
             };
-            let Some(id_bytes) = self
-                .storage
-                .get(
-                    realm_id,
-                    &keys::encode_resource_server_uri_index(canonical.as_str()),
-                )
-                .map_err(Self::storage_err)?
+            let Some(resource) = self.protected_resource_by_uri(realm_id, canonical.as_str())?
             else {
                 continue;
             };
-            let Ok(id) = uuid::Uuid::from_slice(&id_bytes) else {
-                continue;
-            };
-            let Some(bytes) = self
-                .storage
-                .get(
-                    realm_id,
-                    &keys::encode_resource_server_id(&crate::core::ResourceServerId::new(id)),
-                )
-                .map_err(Self::storage_err)?
-            else {
-                continue;
-            };
-            let resource: crate::identity::ProtectedResource = serde_json::from_slice(&bytes)
-                .map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
             if resource.introspection_client_id.as_ref() == Some(caller) {
                 return Ok(self
                     .get_client(realm_id, caller)?
