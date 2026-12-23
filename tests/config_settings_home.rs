@@ -343,6 +343,31 @@ fn a_realm_that_cannot_be_applied_fails_the_shared_check() {
             "{ protected_resources: [{ resource_uri: not-a-uri, display_name: x }] }",
             "protected_resources[0].resource_uri",
         ),
+        (
+            "{ protected_resources: [{ resource_uri: https://a.example, display_name: x }, \
+             { resource_uri: https://a.example, display_name: y }] }",
+            "more than once",
+        ),
+        (
+            "{ federation: { providers: { corp: { type: okta } } } }",
+            "okta",
+        ),
+        (
+            "{ applications: { web: { name: Web, redirect_uris: [\"http://app.example.com/cb\"] } } }",
+            "applications.web",
+        ),
+        (
+            "{ organizations: { acme--corp: { name: Acme } } }",
+            "organizations.acme--corp",
+        ),
+        (
+            "{ organizations: { corp: { name: ' ' } } }",
+            "organizations.corp",
+        ),
+        (
+            "{ quotas: { max_orgs: 1 }, organizations: { one: { name: One }, two: { name: Two } } }",
+            "quotas.max_orgs",
+        ),
     ] {
         let issues = first_issue_for(realm);
         assert!(
@@ -352,4 +377,67 @@ fn a_realm_that_cannot_be_applied_fails_the_shared_check() {
             "{realm} must be refused by Config::validate_all and name {names}; got {issues:?}"
         );
     }
+}
+
+fn issues_for_realm_named(name: &str) -> Vec<String> {
+    let mut config = Config::from_yaml_str_unchecked(&format!("realms:\n  {name}: {{}}\n"))
+        .expect("the file parses");
+    config.dev_mode = true;
+    let issues = config.validate_all();
+    issues.into_iter().map(|issue| issue.field).collect()
+}
+
+#[test]
+fn a_realm_name_with_a_space_fails_the_shared_check() {
+    assert_eq!(issues_for_realm_named("two words"), ["realms.two words"]);
+}
+
+#[test]
+fn a_realm_that_got_its_name_before_it_was_reserved_still_loads() {
+    for name in ["webhooks", "login"] {
+        assert!(issues_for_realm_named(name).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_stored_realm_with_a_newer_field_is_still_readable() {
+    let full: Value = serde_norway::from_str(EVERY_REALM_SETTING).expect("fixture parses");
+    let realm: RealmYamlConfig = serde_norway::from_value(full).expect("realm parses");
+    let config = realm
+        .to_realm_config("acme", &AuthConfig::default(), None)
+        .expect("realm converts");
+    let mut stored = serde_json::to_value(config).expect("serializes");
+    add_a_newer_field(&mut stored["email_branding"]);
+    add_a_newer_field(&mut stored["claim_profile"]["mappings"][0]["source"]);
+    serde_json::from_value::<hearth::identity::RealmConfig>(stored)
+        .expect("an older server must read a record that a newer one wrote");
+}
+
+fn add_a_newer_field(json: &mut serde_json::Value) {
+    json.as_object_mut()
+        .expect("the fixture sets this block")
+        .insert(PROBE.to_string(), 1.into());
+}
+
+#[test]
+fn every_box_of_the_settings_editor_writes_a_key_that_the_file_accepts() {
+    let page = include_str!("../templates/ui/admin/settings/_editor_sections.html");
+    let keys: Vec<&str> = page
+        .split("data-bind")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').nth(1))
+        .filter(|key| key.contains('.'))
+        .collect();
+    assert!(keys.len() > 40, "only {} boxes found", keys.len());
+    let refused: Vec<String> = keys
+        .iter()
+        .filter_map(|key| {
+            let yaml = key.rsplit('.').fold("null".to_string(), |inner, part| {
+                format!("{{ {part}: {inner} }}")
+            });
+            let error = Config::from_yaml_str_unchecked(&yaml).err()?.to_string();
+            error.contains("unknown field").then_some(error)
+        })
+        .collect();
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
 }

@@ -444,7 +444,7 @@ async fn omit_source_suppresses_default_claim() {
 
     let omit_roles = ClaimMapping {
         claim: "roles".to_string(),
-        source: ClaimSource::Omit {},
+        source: ClaimSource::Omit,
         include_in_access_token: true,
         include_in_id_token: false,
         include_in_userinfo: false,

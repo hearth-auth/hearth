@@ -48,6 +48,19 @@ pub fn cap_federation_leeway(requested: Option<u32>) -> u32 {
     )
 }
 
+pub(super) fn check_provider(
+    idp_name: &str,
+    provider: &FederationProviderYaml,
+) -> Result<(), IdentityError> {
+    build_idp_config(
+        &RealmId::new(Uuid::nil()),
+        &crate::core::IdpId::new(Uuid::nil()),
+        idp_name,
+        provider,
+    )
+    .map(|_| ())
+}
+
 fn build_idp_config(
     realm_id: &RealmId,
     idp_id: &crate::core::IdpId,

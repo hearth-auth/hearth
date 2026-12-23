@@ -1370,15 +1370,15 @@ struct RealmClaimsTemplate {
 
 fn claim_source_label(source: &ClaimSource) -> String {
     match source {
-        ClaimSource::RolesFromAssignments {} => "roles_from_assignments".to_string(),
-        ClaimSource::GroupsFromMemberships {} => "groups_from_memberships".to_string(),
-        ClaimSource::EffectivePermissions {} => "effective_permissions".to_string(),
-        ClaimSource::OrgContext {} => "org_context".to_string(),
+        ClaimSource::RolesFromAssignments => "roles_from_assignments".to_string(),
+        ClaimSource::GroupsFromMemberships => "groups_from_memberships".to_string(),
+        ClaimSource::EffectivePermissions => "effective_permissions".to_string(),
+        ClaimSource::OrgContext => "org_context".to_string(),
         ClaimSource::CanonicalUserField { field } => format!("user.{field:?}").to_lowercase(),
         ClaimSource::UserAttribute { attribute } => format!("attribute:{attribute}"),
         ClaimSource::RoleSubset { prefix } => format!("role_subset:{prefix}"),
         ClaimSource::Constant { value } => format!("constant:{value}"),
-        ClaimSource::Omit {} => "omit".to_string(),
+        ClaimSource::Omit => "omit".to_string(),
     }
 }
 
