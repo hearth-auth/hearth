@@ -1162,5 +1162,8 @@ one that costs you data.
 |---|---|
 | Active sessions | Sessions are short-lived; users re-authenticate after restore |
 | Revoked JTI blocklist | Intentionally excluded — restored server accepts previously-revoked tokens; rotate signing keys after a restore if this is a concern |
-| Raft log (`raft.db`) | Cluster metadata only; not needed for standalone restore |
+| Raft log (`raft.db`) | It belongs to one node of one cluster; the writes in it are in the store too, or in the store of the other nodes |
 | Audit events | Excluded by default; use `--include-audit` if compliance requires it |
+
+A job that copies the data directory of a stopped node has to run as the user that runs Hearth, or as
+root: `raft.db` is readable for that user only.

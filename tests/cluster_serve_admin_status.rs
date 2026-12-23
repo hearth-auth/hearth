@@ -2132,7 +2132,15 @@ async fn a_node_whose_raft_log_cannot_be_written_ends_with_the_reason() {
 
 async fn append_entries_that_are_not_applied(data_dir: &Path, count: u64) {
     use openraft::storage::{RaftLogStorage, RaftLogStorageExt};
-    let mut log = HearthLogStore::open(&data_dir.join("raft.db")).expect("open the Raft log");
+    let config = StorageConfig::production(
+        data_dir.to_path_buf(),
+        64 * 1024 * 1024,
+        4 * 1024 * 1024,
+        10_000,
+    );
+    let storage = EmbeddedStorageEngine::open(config).expect("open the store for its keys");
+    let mut log = HearthLogStore::open(&data_dir.join("raft.db"), &storage.sealed_files())
+        .expect("open the Raft log");
     let state = log.get_log_state().await.expect("log state");
     let last = state.last_log_id.expect("the node has a log");
     let entries = (1..=count).map(|n| openraft::Entry {

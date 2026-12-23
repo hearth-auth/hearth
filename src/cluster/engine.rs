@@ -345,7 +345,7 @@ impl ClusterEngine {
         faults: Option<Arc<PeerFaults>>,
     ) -> Result<Self, ClusterBuildError> {
         let raft_db_path = storage_config.data_dir.join("raft.db");
-        let mut log_store = HearthLogStore::open(&raft_db_path)
+        let mut log_store = HearthLogStore::open(&raft_db_path, &inner.sealed_files())
             .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
 
         let sm_engine = Arc::clone(&inner);

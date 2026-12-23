@@ -571,6 +571,7 @@ mod tests {
     use super::*;
     use crate::cluster::log_store::{ClusterIdentity, HearthLogStore};
     use crate::cluster::peer_identity::test_pki::TestCa;
+    use crate::storage::SealedFiles;
     use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
 
@@ -1094,7 +1095,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("raft.db");
         {
-            let store = HearthLogStore::open(&path).unwrap();
+            let store = HearthLogStore::open(&path, &SealedFiles::for_tests(dir.path())).unwrap();
             let identity = store.cluster_identity().unwrap();
             assert_eq!(identity.get(), None);
             let dispatch = FakeDispatch::new(identity, true);
@@ -1127,7 +1128,7 @@ mod tests {
             );
         }
 
-        let store = HearthLogStore::open(&path).unwrap();
+        let store = HearthLogStore::open(&path, &SealedFiles::for_tests(dir.path())).unwrap();
         let identity = store.cluster_identity().unwrap();
         assert_eq!(
             identity.get(),
@@ -1253,7 +1254,11 @@ mod tests {
     async fn a_pristine_node_adopts_nothing_from_a_leader_rpc_raft_does_not_accept() {
         let ca = TestCa::new();
         let dir = tempfile::tempdir().unwrap();
-        let store = HearthLogStore::open(&dir.path().join("raft.db")).unwrap();
+        let store = HearthLogStore::open(
+            &dir.path().join("raft.db"),
+            &SealedFiles::for_tests(dir.path()),
+        )
+        .unwrap();
         let dispatch = FakeDispatch::new(store.cluster_identity().unwrap(), true);
         let handler = RaftRpcHandler::new(2, Arc::clone(&dispatch));
         let md = metadata(Some(A), 1, 2);
@@ -1290,7 +1295,11 @@ mod tests {
     async fn a_member_without_a_cluster_id_adopts_one_from_a_leader_rpc_raft_accepts() {
         let ca = TestCa::new();
         let dir = tempfile::tempdir().unwrap();
-        let store = HearthLogStore::open(&dir.path().join("raft.db")).unwrap();
+        let store = HearthLogStore::open(
+            &dir.path().join("raft.db"),
+            &SealedFiles::for_tests(dir.path()),
+        )
+        .unwrap();
         let dispatch = FakeDispatch::new(store.cluster_identity().unwrap(), false);
         let handler = RaftRpcHandler::new(2, Arc::clone(&dispatch));
         let md = metadata(Some(A), 1, 2);
@@ -1358,7 +1367,11 @@ mod tests {
     async fn a_dropped_handler_does_not_cut_off_the_cluster_id_adoption() {
         let ca = TestCa::new();
         let dir = tempfile::tempdir().unwrap();
-        let store = HearthLogStore::open(&dir.path().join("raft.db")).unwrap();
+        let store = HearthLogStore::open(
+            &dir.path().join("raft.db"),
+            &SealedFiles::for_tests(dir.path()),
+        )
+        .unwrap();
         let (reached, mut adoption_waits) = tokio::sync::watch::channel(false);
         let (release, gate) = tokio::sync::watch::channel(false);
         let hold = AdoptionHold {

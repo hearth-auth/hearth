@@ -86,6 +86,7 @@ pub(super) struct WriteAdmissionMetrics {
 pub(super) struct ClusterMetrics {
     pub(super) control_epoch_bump_failures_total: Counter,
     pub(super) control_epoch_bumps_owed: IntGauge,
+    pub(super) raft_log_unencrypted: IntGauge,
     pub(super) cluster_forwarded_writes_total: IntCounterVec,
 }
 
@@ -746,6 +747,16 @@ pub(super) fn cluster_metrics(registry: &Registry) -> ClusterMetrics {
         .register(Box::new(control_epoch_bumps_owed.clone()))
         .expect("metric registration succeeds on a fresh registry");
 
+    let raft_log_unencrypted = IntGauge::new(
+        "hearth_raft_log_unencrypted",
+        "1 while raft.db holds log entries that an earlier version wrote unencrypted, because \
+         their encrypted copy could not be written at the start; 0 otherwise",
+    )
+    .expect("metric descriptor is valid");
+    registry
+        .register(Box::new(raft_log_unencrypted.clone()))
+        .expect("metric registration succeeds on a fresh registry");
+
     let cluster_forwarded_writes_total = IntCounterVec::new(
         Opts::new(
             "hearth_cluster_forwarded_writes_total",
@@ -764,6 +775,7 @@ pub(super) fn cluster_metrics(registry: &Registry) -> ClusterMetrics {
     ClusterMetrics {
         control_epoch_bump_failures_total,
         control_epoch_bumps_owed,
+        raft_log_unencrypted,
         cluster_forwarded_writes_total,
     }
 }

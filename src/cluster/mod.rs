@@ -2,6 +2,8 @@ mod config;
 pub mod engine;
 pub(crate) mod error;
 mod leader_stamps;
+mod log_file;
+mod log_seal;
 pub mod log_store;
 pub mod members;
 pub mod membership_plan;

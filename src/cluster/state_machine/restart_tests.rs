@@ -7,6 +7,7 @@ use tempfile::tempdir;
 use super::tests::install;
 use super::*;
 use crate::cluster::log_store::HearthLogStore;
+use crate::storage::SealedFiles;
 use crate::storage::{EmbeddedStorageEngine, StorageConfig};
 
 fn log_id(index: u64) -> LogId<u64> {
@@ -68,7 +69,7 @@ async fn first_life(
     entries: Vec<Entry<HearthRaftConfig>>,
     purge_to: Option<u64>,
 ) {
-    let mut log = HearthLogStore::open(&dir.join("raft.db")).unwrap();
+    let mut log = HearthLogStore::open(&dir.join("raft.db"), &SealedFiles::for_tests(dir)).unwrap();
     log.append_for_test(&entries);
     let last = entries.last().unwrap().log_id;
     log.save_committed(Some(last)).await.unwrap();
@@ -80,7 +81,7 @@ async fn first_life(
 }
 
 async fn restart(dir: &std::path::Path) -> (HearthStateMachine, Option<LogId<u64>>) {
-    let mut log = HearthLogStore::open(&dir.join("raft.db")).unwrap();
+    let mut log = HearthLogStore::open(&dir.join("raft.db"), &SealedFiles::for_tests(dir)).unwrap();
     let mut sm = HearthStateMachine::new(engine(dir)).unwrap();
     let state = StorageHelper::new(&mut log, &mut sm)
         .get_initial_state()
