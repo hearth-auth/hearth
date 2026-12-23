@@ -35,7 +35,8 @@ const BUNDLE: &str = r#"
       - name: "read:docs"
         display_name: Read your documents
         description: "Titles & text, <b>not</b> the history"
-        permissions: [docs.read]"#;
+        permissions: [docs.read, tool.read_docs.invoke]"#;
+const TOOL: &str = "<bdi>Use the tool read_docs</bdi>";
 
 fn yaml(bundle: &str, app: &str) -> String {
     format!(
@@ -47,6 +48,8 @@ realms:
     permissions:
       - name: docs.read
         display_name: Read
+      - name: tool.read_docs.invoke
+        display_name: Read documents with a tool
     scopes:
       - name: "view:docs"
         display_name: View
@@ -228,7 +231,7 @@ async fn the_consent_page_says_what_each_scope_means() {
     let mut rig = rig().await;
     let page = rig.consent_page("email read:docs", "").await;
     assert_shows(&page, "consent page", &READ_DOCS);
-    assert_shows(&page, "consent page", &[">email<", EMAIL_TEXT]);
+    assert_shows(&page, "consent page", &[">email<", EMAIL_TEXT, TOOL]);
     assert!(!page.contains("<b>not</b>"));
     assert!(!page.contains("data-testid=\"resource\""));
 
@@ -242,7 +245,7 @@ async fn the_device_page_says_what_each_scope_means() {
     let mut rig = rig().await;
     let page = rig.device_page("email read:docs", None).await;
     assert_shows(&page, "device page", &READ_DOCS);
-    assert_shows(&page, "device page", &[">email<", EMAIL_TEXT]);
+    assert_shows(&page, "device page", &[">email<", EMAIL_TEXT, TOOL]);
 
     let page = rig.device_page("mcp:tools:invoke", Some(MCP)).await;
     assert_shows(&page, "device page of a resource", &INVOKE);
@@ -259,6 +262,10 @@ async fn the_lists_of_applications_say_what_each_scope_means() {
         assert_shows(&page, path, &READ_DOCS);
         assert_shows(&page, path, &INVOKE);
         assert_shows(&page, path, &[">email<", EMAIL_TEXT]);
+        assert!(
+            !page.contains(TOOL),
+            "{path} names tools beyond the consent"
+        );
     }
 
     reconcile(&rig.h, "", "Acme Notes");
