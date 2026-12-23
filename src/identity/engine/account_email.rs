@@ -7,7 +7,9 @@ use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::credentials::CleartextPassword;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::magic_link::{self, MagicLinkResponse, MagicLinkSignIn, StoredMagicLink};
+use crate::identity::magic_link::{
+    self, MagicLinkResponse, MagicLinkSignIn, NewestMagicLink, StoredMagicLink,
+};
 use crate::identity::prelude::*;
 use crate::identity::types::{RegisterUserRequest, RegisterUserResponse, User, VerificationOrigin};
 use crate::identity::validation;
@@ -122,33 +124,17 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         };
         let user_id = user.map(|user| user.id().as_uuid().to_string());
 
-        let ml_prefix = keys::magic_link_token_scan_prefix();
-        let ml_end = crate::storage::prefix_scan_end(&ml_prefix);
-        let now_micros = self.clock.now().as_micros();
-        let expiry_micros = self.magic_link_expiry_micros(realm_id);
-        if let Ok(entries) = self.storage.scan(realm_id, &ml_prefix, &ml_end) {
-            for entry in entries {
-                if let Ok(mut prior) = serde_json::from_slice::<StoredMagicLink>(&entry.value) {
-                    let age = now_micros - prior.created_at_micros;
-                    if !prior.used && prior.email == normalized && age < expiry_micros {
-                        prior.used = true;
-                        if let Ok(val) = serde_json::to_vec(&prior) {
-                            let _ = self.storage.put(realm_id, &entry.key, &val);
-                        }
-                    }
-                }
-            }
-        }
-
         let token = magic_link::generate_magic_link_token()?;
 
         let token_hash = Self::sha256_hex(token.as_str().as_bytes());
 
         let now = self.clock.now().as_micros();
+        let expires_at_micros = now.saturating_add(self.magic_link_expiry_micros(realm_id));
         let stored = StoredMagicLink {
             email: normalized.clone(),
             user_id,
             created_at_micros: now,
+            expires_at_micros: Some(expires_at_micros),
             used: false,
             access_generation,
             link_mark,
@@ -158,8 +144,22 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
         let key = keys::encode_magic_link_token(&token_hash);
+        let newest = serde_json::to_vec(&NewestMagicLink {
+            token_hash,
+            expires_at_micros,
+        })
+        .map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
         self.storage
-            .put(realm_id, &key, &stored_bytes)
+            .write_batch(
+                realm_id,
+                &[
+                    (key, stored_bytes),
+                    (keys::encode_newest_magic_link(&normalized), newest),
+                ],
+                &[],
+            )
             .map_err(Self::storage_err)?;
 
         self.record_magic_link_request(realm_id, &normalized);
@@ -497,7 +497,7 @@ impl EmbeddedIdentityEngine {
             })?
             .map(UserId::new);
 
-        if stored.used {
+        if stored.used || self.magic_link_is_overtaken(realm_id, &stored.email, &token_hash)? {
             return Err(IdentityError::MagicLinkTokenInvalid);
         }
 

@@ -408,11 +408,9 @@ pub(super) async fn admin_verify_audit(
                 .into_response();
         }
     };
-    let event_count = match state
-        .audit
-        .query(&crate::audit::AuditQuery::for_realm(auth.realm_id.clone()))
-    {
-        Ok(events) => events.len(),
+    let counted = crate::audit::off_thread::count_events(&state.audit, auth.realm_id.clone()).await;
+    let event_count = match counted {
+        Ok(count) => count,
         Err(e) => {
             tracing::error!(error = %e, realm_id = %auth.realm_id, "audit event count failed");
             return (

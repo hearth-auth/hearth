@@ -1,6 +1,7 @@
 use crate::core::{Clock, RealmId, Timestamp};
 use crate::identity::federation::saml::SAML_STATE_TTL_SECS;
 use crate::identity::keys;
+use crate::identity::magic_link::{NewestMagicLink, StoredMagicLink, UNDATED_LINK_KEPT_MICROS};
 use crate::identity::oidc::{
     StoredDeviceCode, StoredGrantFamily, StoredPushedAuthorizationRequest,
 };
@@ -33,11 +34,13 @@ pub struct CleanupStats {
     pub pending_tickets_deleted: u64,
     pub grant_families_deleted: u64,
     pub par_requests_deleted: u64,
+    pub magic_links_deleted: u64,
     pub jar_jtis_deleted: u64,
     pub dpop_jtis_deleted: u64,
     pub actor_jtis_deleted: u64,
     pub client_assertion_jtis_deleted: u64,
     pub saml_states_deleted: u64,
+    pub federation_states_deleted: u64,
     pub saml_assertions_deleted: u64,
     pub oidc_nonces_deleted: u64,
     pub consumed_markers_deleted: u64,
@@ -59,11 +62,13 @@ impl CleanupStats {
             + self.pending_tickets_deleted
             + self.grant_families_deleted
             + self.par_requests_deleted
+            + self.magic_links_deleted
             + self.jar_jtis_deleted
             + self.dpop_jtis_deleted
             + self.actor_jtis_deleted
             + self.client_assertion_jtis_deleted
             + self.saml_states_deleted
+            + self.federation_states_deleted
             + self.saml_assertions_deleted
             + self.oidc_nonces_deleted
             + self.consumed_markers_deleted
@@ -427,6 +432,45 @@ pub(crate) fn sweep_client_assertion_jtis(
     )
 }
 
+pub(crate) fn sweep_magic_links(
+    realm_id: &RealmId,
+    storage: &dyn StorageEngine,
+    now: Timestamp,
+) -> Result<u64, crate::storage::StorageError> {
+    let links = sweep_prefix(
+        realm_id,
+        storage,
+        &keys::magic_link_token_scan_prefix(),
+        None,
+        |_, value| {
+            Ok(serde_json::from_slice::<StoredMagicLink>(value)
+                .ok()
+                .filter(|link| {
+                    link.expires_at_micros.unwrap_or_else(|| {
+                        link.created_at_micros
+                            .saturating_add(UNDATED_LINK_KEPT_MICROS)
+                    }) < now.as_micros()
+                })
+                .map(|_| ()))
+        },
+        |key, (), batch| Ok(delete_row(key, batch)),
+    )?;
+    let newest = sweep_prefix(
+        realm_id,
+        storage,
+        &keys::newest_magic_link_scan_prefix(),
+        None,
+        |_, value| {
+            Ok(serde_json::from_slice::<NewestMagicLink>(value)
+                .ok()
+                .filter(|newest| newest.expires_at_micros < now.as_micros())
+                .map(|_| ()))
+        },
+        |key, (), batch| Ok(delete_row(key, batch)),
+    )?;
+    Ok(links + newest)
+}
+
 pub(crate) fn sweep_saml_states(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -448,6 +492,38 @@ pub(crate) fn sweep_saml_states(
         },
         |key, (), batch| Ok(delete_row(key, batch)),
     )
+}
+
+pub(crate) fn sweep_federation_states(
+    realm_id: &RealmId,
+    storage: &dyn StorageEngine,
+    now: Timestamp,
+) -> Result<u64, crate::storage::StorageError> {
+    #[derive(serde::Deserialize)]
+    struct Expiry {
+        expires_at: Timestamp,
+    }
+
+    let mut deleted = 0;
+    for prefix in [
+        keys::fed_state_scan_prefix(),
+        keys::fed_confirm_scan_prefix(),
+    ] {
+        deleted += sweep_prefix(
+            realm_id,
+            storage,
+            &prefix,
+            None,
+            |_, value| {
+                Ok(serde_json::from_slice::<Expiry>(value)
+                    .ok()
+                    .filter(|row| row.expires_at < now)
+                    .map(|_| ()))
+            },
+            |key, (), batch| Ok(delete_row(key, batch)),
+        )?;
+    }
+    Ok(deleted)
 }
 
 pub(crate) fn sweep_saml_assertions(

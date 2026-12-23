@@ -74,7 +74,8 @@ with the owning `RealmId`, except signing keys which live in the **system realm*
 | Email verification | `email:verify:{sha256_hex}` | SHA-256 of plaintext token |
 | Email-change pending | `email:change:{sha256_hex}` | SHA-256 of plaintext token |
 | Password reset | `rst:token:{sha256_hex}` | SHA-256 of plaintext token |
-| Magic link | `magic:link:{sha256_hex}` | SHA-256 of plaintext token |
+| Magic link | `magic:link:{sha256_hex}` | SHA-256 of plaintext token. Removed by the cleanup after it expired |
+| Newest magic link of an address | `magic:newest:{sha256_of_email}` | Hash of the newest link; an older link of the address no longer signs in. Removed by the cleanup after that link expired |
 
 In every case, only the hash is persisted.  The plaintext token is returned to
 the user once via email, then discarded.

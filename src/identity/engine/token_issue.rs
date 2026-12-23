@@ -288,10 +288,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
             .ok_or(IdentityError::RealmNotFound)?;
 
         let jti_key = keys::encode_dpop_jti(jti);
-        let lock = self.jwt_bearer_jti_lock(realm_id);
-        let _guard = lock.hold();
-
-        let expires_at = now_secs + DPOP_MAX_AGE_SECS + 2 * DPOP_MAX_CLOCK_SKEW_SECS;
+        let expires_at = now_secs.saturating_add(DPOP_MAX_AGE_SECS + 2 * DPOP_MAX_CLOCK_SKEW_SECS);
         if self
             .storage
             .put_if_absent(realm_id, &jti_key, &expires_at.to_le_bytes())

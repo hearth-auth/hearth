@@ -588,7 +588,7 @@ fn count_saml_state_rows(h: &TestHarness, realm: &hearth::core::RealmId) -> usiz
 }
 
 #[tokio::test]
-async fn put_saml_state_reclaims_expired_bags() {
+async fn the_cleanup_reclaims_expired_saml_state_bags() {
     use hearth::identity::federation::saml::SamlStateBag;
 
     let h = TestHarness::in_process().await.expect("harness");
@@ -632,6 +632,7 @@ async fn put_saml_state_reclaims_expired_bags() {
             created_at: Timestamp::from_micros(now_micros),
         })
         .expect("write fresh bag");
+    h.identity().sweep_expired(&realm_id).expect("cleanup");
 
     assert_eq!(
         count_saml_state_rows(&h, &realm_id),
@@ -641,6 +642,45 @@ async fn put_saml_state_reclaims_expired_bags() {
     h.identity()
         .take_saml_state(&realm_id, "in-flight")
         .expect("the live bag is the survivor");
+}
+
+#[tokio::test]
+async fn many_open_saml_sign_ins_do_not_stop_the_next_one() {
+    use hearth::identity::federation::saml::SamlStateBag;
+
+    let h = TestHarness::in_process().await.expect("harness");
+    let realm = h
+        .identity()
+        .create_realm(&hearth::identity::CreateRealmRequest {
+            name: "saml-many".into(),
+            config: None,
+        })
+        .expect("create realm");
+    let bag = |token: String| SamlStateBag {
+        request_id: format!("_req-{token}"),
+        token,
+        realm_id: realm.id().clone(),
+        idp_id: IdpId::generate(),
+        return_to: None,
+        created_at: SystemClock.now(),
+    };
+    let rows: Vec<_> = (0..10_000)
+        .map(|i| {
+            let bag = bag(format!("open-{i}"));
+            let value = serde_json::to_vec(&bag).expect("bag");
+            (format!("saml:state:{}", bag.token).into_bytes(), value)
+        })
+        .collect();
+    h.storage()
+        .put_batch(realm.id(), &rows)
+        .expect("10,000 sign-ins that somebody started and left");
+
+    h.identity()
+        .put_saml_state(&bag("a-user".into()))
+        .expect("the next user can start a sign-in");
+    h.identity()
+        .take_saml_state(realm.id(), "a-user")
+        .expect("and finish it");
 }
 
 #[tokio::test]
