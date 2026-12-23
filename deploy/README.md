@@ -497,9 +497,15 @@ Snapshots live at `deploy/helm/hearth/tests/` and are CI-gated by
 
 ```bash
 helm uninstall hearth -n hearth
-# The PVC is NOT deleted by default — delete it manually if you want to wipe data:
+# The chart marks its PVC `helm.sh/resource-policy: keep`, so the data stays.
+# Delete it manually if you want to wipe data:
 kubectl delete pvc -n hearth -l app.kubernetes.io/name=hearth
 ```
+
+A release installed from an older chart does not have that annotation yet, and
+its PVC goes with `helm uninstall`. Run `helm upgrade` to this chart version
+first. An install with the same release name and namespace uses the kept PVC
+again; it needs the same `hearth-keys` Secret to read the data.
 
 ---
 
