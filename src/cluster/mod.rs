@@ -13,6 +13,7 @@ pub(crate) mod read_gate;
 pub(crate) mod removal;
 pub(crate) mod rpc;
 pub mod server;
+pub mod settings;
 pub mod snapshot_file;
 pub(crate) mod snapshot_store;
 pub(crate) mod snapshot_stream;
@@ -52,6 +53,7 @@ pub use server::{
     serve, serve_with_shutdown, IncomingRpcDispatch, LeaderRpcAnswer, NoopDispatch, PeerServer,
     RaftRpcHandler,
 };
+pub use settings::{Differences, NodeSettings, SETTINGS_DIFFER_WAY_OUT};
 pub use state_machine::HearthStateMachine;
 pub use types::{
     ClusterId, FollowerStamp, ForwardDeadline, ForwardedWriteOutcome, HearthLogData,

@@ -27,6 +27,7 @@ pub(super) struct AgentAndFlagMetrics {
     pub(super) rate_limiters_disabled: GaugeVec,
     pub(super) wal_write_fenced: GaugeVec,
     pub(super) config_not_applied: IntGauge,
+    pub(super) cluster_settings_differ: IntGauge,
 }
 
 pub(super) struct StorageReadMetrics {
@@ -166,6 +167,14 @@ pub(super) fn request_metrics(registry: &Registry) -> RequestMetrics {
     }
 }
 
+fn int_gauge(registry: &Registry, name: &str, help: &str) -> IntGauge {
+    let gauge = IntGauge::new(name, help).expect("metric descriptor is valid");
+    registry
+        .register(Box::new(gauge.clone()))
+        .expect("metric registration succeeds on a fresh registry");
+    gauge
+}
+
 pub(super) fn agent_and_flag_metrics(registry: &Registry) -> AgentAndFlagMetrics {
     let agent_delegation_total = CounterVec::new(
         Opts::new(
@@ -247,14 +256,16 @@ pub(super) fn agent_and_flag_metrics(registry: &Registry) -> AgentAndFlagMetrics
     registry
         .register(Box::new(wal_write_fenced.clone()))
         .expect("metric registration succeeds on a fresh registry");
-    let config_not_applied = IntGauge::new(
+    let config_not_applied = int_gauge(
+        registry,
         "hearth_config_not_applied",
         "1 while a part of hearth.yaml could not be applied, else 0",
-    )
-    .expect("metric descriptor is valid");
-    registry
-        .register(Box::new(config_not_applied.clone()))
-        .expect("metric registration succeeds on a fresh registry");
+    );
+    let cluster_settings_differ = int_gauge(
+        registry,
+        "hearth_cluster_settings_differ",
+        "Settings of this node's hearth.yaml that differ from the other cluster nodes",
+    );
 
     AgentAndFlagMetrics {
         agent_delegation_total,
@@ -265,6 +276,7 @@ pub(super) fn agent_and_flag_metrics(registry: &Registry) -> AgentAndFlagMetrics
         rate_limiters_disabled,
         wal_write_fenced,
         config_not_applied,
+        cluster_settings_differ,
     }
 }
 

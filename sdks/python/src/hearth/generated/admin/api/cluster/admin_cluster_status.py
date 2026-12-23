@@ -52,7 +52,9 @@ def sync_detailed(
     cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap
     uses the current voters. config_not_applied lists the realms and parts of hearth.yaml that could not
     be applied; it is empty when the file is applied. config_differs is null, or says what to do when
-    this node's file is not the one that the cluster applied.
+    this node's file is not the one that the cluster applied. settings_not_ready names the settings that
+    do not fit the other nodes and keep this node not ready. settings_differ names the other settings
+    that differ from the leader's file. No value is shown.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -81,7 +83,9 @@ async def asyncio_detailed(
     cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap
     uses the current voters. config_not_applied lists the realms and parts of hearth.yaml that could not
     be applied; it is empty when the file is applied. config_differs is null, or says what to do when
-    this node's file is not the one that the cluster applied.
+    this node's file is not the one that the cluster applied. settings_not_ready names the settings that
+    do not fit the other nodes and keep this node not ready. settings_differ names the other settings
+    that differ from the leader's file. No value is shown.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

@@ -97,6 +97,8 @@ pub struct Metrics {
 
     config_not_applied: IntGauge,
 
+    cluster_settings_differ: IntGauge,
+
     pub storage_get_total: CounterVec,
 
     storage_get_hot_hit: Counter,
@@ -269,6 +271,7 @@ impl Metrics {
             rate_limiters_disabled: agent_and_flags.rate_limiters_disabled,
             wal_write_fenced: agent_and_flags.wal_write_fenced,
             config_not_applied: agent_and_flags.config_not_applied,
+            cluster_settings_differ: agent_and_flags.cluster_settings_differ,
             storage_get_total: storage_read.get_total,
             storage_get_hot_hit: storage_read.get_hot_hit,
             storage_get_duration_seconds: storage_read.get_duration_seconds,
@@ -379,6 +382,11 @@ impl Metrics {
 
     pub fn set_config_not_applied(&self, not_applied: bool) {
         self.config_not_applied.set(i64::from(not_applied));
+    }
+
+    pub fn set_cluster_settings_differ(&self, count: usize) {
+        self.cluster_settings_differ
+            .set(i64::try_from(count).unwrap_or(i64::MAX));
     }
 
     pub fn render(&self) -> String {

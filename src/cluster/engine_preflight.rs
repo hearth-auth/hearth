@@ -43,7 +43,7 @@ impl ClusterEngine {
         }
     }
 
-    pub(super) async fn local_node_info(&self) -> Result<NodeInfo, String> {
+    pub(in crate::cluster) async fn local_node_info(&self) -> Result<NodeInfo, String> {
         let (Some(node_id), Some(preflight)) = (self.self_node_id, self.preflight.as_ref()) else {
             return Err("Raft not initialised".to_string());
         };
@@ -66,7 +66,13 @@ impl ClusterEngine {
                 None => self.forming.as_ref().and_then(|forming| forming.digest()),
                 Some(_) => None,
             },
+            settings: self.settings.keyed(self.cluster_id()),
         })
+    }
+
+    pub(in crate::cluster) async fn info_of(&self, node: u64, addr: &str) -> Option<NodeInfo> {
+        let client = &self.preflight.as_ref()?.client;
+        client.get(node, addr, NODE_INFO_WAIT).await.ok()
     }
 
     pub(super) async fn preflight(
@@ -181,6 +187,7 @@ mod tests {
             build_version: "4.16.0".to_string(),
             signing_key: SigningKeyCheck::Unwrapped,
             store_digest: None,
+            settings: None,
         }
     }
 
@@ -252,6 +259,7 @@ mod tests {
             build_version: "4.15.2".to_string(),
             signing_key: SigningKeyCheck::Failed,
             store_digest: None,
+            settings: None,
         };
         assert_eq!(
             judged(all_wrong.clone()),

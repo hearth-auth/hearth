@@ -424,6 +424,7 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | `hearth_storage_write_permits` | gauge | — | Configured maximum single-node storage writes in progress (`storage.max_writes_in_flight`) |
 | `hearth_storage_writes_shed_total` | counter | — | Single-node storage writes refused (`503`/`Retry-After`) because `storage.max_writes_in_flight` writes were already in progress |
 | `hearth_config_not_applied` | gauge | — | `1` while a part of `hearth.yaml` could not be applied, else `0`. Alert on it: such a server is ready and serves |
+| `hearth_cluster_settings_differ` | gauge | — | Cluster mode: how many settings of this node's `hearth.yaml` differ from the other nodes. See the [clustering guide](./clustering.md#settings-that-every-node-must-share) |
 | `hearth_cluster_forwarded_writes_total` | counter | `outcome` | Cluster mode: writes this node forwarded to the Raft leader, by outcome (`too_late` is counted by the leader that refused the write) — a fixed set: `committed`, `not_applied_locally`, `not_leader`, `too_late`, `unreachable`, `busy`, `rejected`, `outcome_unknown` (all present at 0). See the clustering guide (H-3) |
 
 ### `observability`
@@ -793,7 +794,8 @@ security:
 restart, then run `hearth migrate rotate-pepper --data-dir <dir>` to monitor how
 many credentials remain on the old pepper. Re-hashing happens lazily on each user's
 next successful login. Once the report reaches zero (or the grace window ends),
-drop the `previous_*` fields.
+drop the `previous_*` fields. In a cluster, use the
+[three steps](./clustering.md#settings-that-every-node-must-share) instead.
 
 #### `security.password.kdf`
 

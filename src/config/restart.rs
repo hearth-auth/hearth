@@ -4,7 +4,9 @@ use std::path::Path;
 use serde_norway::Value;
 use sha2::{Digest, Sha256};
 
-use super::env;
+use super::{env, Config, ConfigError};
+use crate::cluster::NodeSettings;
+use crate::identity::PepperKey;
 
 #[derive(Default)]
 pub struct RestartSettings(BTreeMap<String, [u8; 32]>);
@@ -29,6 +31,70 @@ impl RestartSettings {
             .cloned()
             .collect()
     }
+
+    pub fn of_node(&self, config: &Config) -> Result<NodeSettings, ConfigError> {
+        let issuer = config.oidc.issuer.as_deref().unwrap_or_default();
+        let mut must_match = BTreeMap::from([("oidc.issuer".to_string(), digest(issuer))]);
+        if let Some(own) = config.token.issuer.as_deref().filter(|own| *own != issuer) {
+            must_match.insert("token.issuer".to_string(), digest(own));
+        }
+        let pepper = config.security.resolve_pepper()?;
+        let written = pepper.as_ref().map_or(NO_PEPPER, |p| {
+            pepper_digest(p.active_version, &p.active_key)
+        });
+        let previous = pepper
+            .as_ref()
+            .and_then(|p| Some(pepper_digest(p.previous_version?, p.previous_key.as_ref()?)));
+        let shared = self.0.iter().filter(|(name, _)| !belongs_to_the_node(name));
+        Ok(NodeSettings {
+            must_match,
+            pepper_written: written,
+            pepper_read: [Some(NO_PEPPER), Some(written), previous]
+                .into_iter()
+                .flatten()
+                .collect(),
+            others: shared.map(|(name, value)| (name.clone(), *value)).collect(),
+        })
+    }
+}
+
+const NO_PEPPER: [u8; 32] = [0; 32];
+
+const COMPARED_ON_THEIR_OWN: [&str; 4] = [
+    "oidc.issuer",
+    "token.issuer",
+    "security.key_encryption_key",
+    "security.password.pepper",
+];
+
+const OF_THE_NODE: [&str; 11] = [
+    "cluster",
+    "storage",
+    "observability",
+    "metrics",
+    "operational",
+    "server.bind_address",
+    "server.port",
+    "server.tls_cert_path",
+    "server.tls_key_path",
+    "server.tls_client_ca_path",
+    "server.assets_dir",
+];
+
+fn belongs_to_the_node(name: &str) -> bool {
+    COMPARED_ON_THEIR_OWN.iter().chain(&OF_THE_NODE).any(|own| {
+        name.strip_prefix(own)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    })
+}
+
+fn digest(value: &str) -> [u8; 32] {
+    Sha256::digest(value).into()
+}
+
+fn pepper_digest(version: u32, key: &PepperKey) -> [u8; 32] {
+    let version = Sha256::new_with_prefix(version.to_be_bytes());
+    version.chain_update(key.as_bytes()).finalize().into()
 }
 
 pub fn shared_digest(path: &Path) -> std::io::Result<String> {
@@ -100,7 +166,7 @@ fn applied_by_a_reload(path: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{digest_of, RestartSettings};
+    use super::{digest_of, Config, RestartSettings};
 
     const RUNNING: &str = "
 token: { access_token_ttl: 15m }
@@ -186,6 +252,40 @@ realms: { acme: { session_ttl: 1h, web: { product_name: One } } }
             with("late: { web: { product_name: Two } }, acme: {"),
             digest_of(RUNNING)
         );
+    }
+
+    #[test]
+    fn the_settings_for_the_other_nodes_leave_out_what_belongs_to_the_node() {
+        let pepper = |version: u8, previous: &str| {
+            format!(
+                "{{ version: {version}, key_hex: '{}'{previous} }}",
+                format!("0{version}").repeat(32)
+            )
+        };
+        let node = |pepper: &str, more: &str| {
+            let yaml = format!(
+                "oidc: {{ issuer: 'https://a.example' }}\n\
+                 token: {{ access_token_ttl: 15m }}\n\
+                 server: {{ port: 8420, default_realm: acme }}\n\
+                 storage: {{ data_dir: /one }}\n\
+                 security: {{ password: {{ pepper: {pepper} }}{more} }}\n"
+            );
+            let config = Config::from_yaml_str_unchecked(&yaml).expect("config");
+            RestartSettings::of(&yaml).of_node(&config).expect("node")
+        };
+        let one = node(&pepper(1, ""), ", key_encryption_key: old");
+        let others: Vec<_> = one.others.keys().map(String::as_str).collect();
+        assert_eq!(others, ["server.default_realm", "token.access_token_ttl"]);
+        assert_eq!(one.must_match.keys().collect::<Vec<_>>(), ["oidc.issuer"]);
+
+        let previous = format!(
+            ", previous_version: 1, previous_key_hex: '{}'",
+            "01".repeat(32)
+        );
+        let two = node(&pepper(2, &previous), "");
+        assert_ne!(two.pepper_written, one.pepper_written);
+        assert!(two.pepper_read.contains(&one.pepper_written));
+        assert!(!one.pepper_read.contains(&two.pepper_written));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use crate::cluster::rpc;
+use crate::cluster::settings::KeyedSettings;
 use crate::cluster::types::ClusterId;
 
 pub const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -39,6 +40,7 @@ pub struct NodeInfo {
     pub build_version: String,
     pub signing_key: SigningKeyCheck,
     pub store_digest: Option<Vec<u8>>,
+    pub settings: Option<KeyedSettings>,
 }
 
 impl NodeInfo {
@@ -49,6 +51,7 @@ impl NodeInfo {
             build_version: self.build_version.clone(),
             signing_key_check: self.signing_key.to_wire().into(),
             store_digest: self.store_digest.clone(),
+            settings: self.settings.as_ref().map(KeyedSettings::to_wire),
         }
     }
 
@@ -68,6 +71,7 @@ impl NodeInfo {
             build_version: response.build_version,
             signing_key,
             store_digest: response.store_digest,
+            settings: response.settings.map(KeyedSettings::from_wire),
         })
     }
 }
@@ -92,6 +96,7 @@ mod tests {
                     build_version: "4.16.0-3-gabcdef0".to_string(),
                     signing_key,
                     store_digest: cluster_id.is_none().then(|| vec![7; 32]),
+                    settings: cluster_id.map(|_| KeyedSettings::default()),
                 };
                 assert_eq!(NodeInfo::from_response(info.to_response()), Ok(info));
             }

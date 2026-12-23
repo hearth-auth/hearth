@@ -227,7 +227,7 @@ impl ClusterFile {
         self.cluster.accepts_writes()
             && matches!(
                 self.cluster.not_ready_reason(),
-                None | Some("config_differs")
+                None | Some("config_differs" | "config_not_compared")
             )
     }
 

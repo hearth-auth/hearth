@@ -6,7 +6,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 
 use super::AppState;
-use crate::cluster::CONFIG_DIFFERS_WAY_OUT;
+use crate::cluster::{CONFIG_DIFFERS_WAY_OUT, SETTINGS_DIFFER_WAY_OUT};
 
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::get;
@@ -38,7 +38,17 @@ async fn readyz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
             "status": "not_ready", "storage": storage, "cluster": reason
         });
         if reason == "config_differs" {
-            answer["way_out"] = CONFIG_DIFFERS_WAY_OUT.into();
+            let settings = state
+                .cluster
+                .as_ref()
+                .map(|c| c.settings_differ().not_ready);
+            let settings = settings.unwrap_or_default();
+            if settings.is_empty() {
+                answer["way_out"] = CONFIG_DIFFERS_WAY_OUT.into();
+            } else {
+                answer["way_out"] = SETTINGS_DIFFER_WAY_OUT.into();
+                answer["settings"] = serde_json::json!(settings);
+            }
         }
         return (StatusCode::SERVICE_UNAVAILABLE, Json(answer));
     }
