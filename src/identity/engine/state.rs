@@ -43,8 +43,6 @@ pub struct EmbeddedIdentityEngine {
     pub(super) realm_saml_keys: Mutex<HashMap<String, Arc<crate::identity::tokens::RsaSigningKey>>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) attempt_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    pub(super) mfa_attempt_trackers: Mutex<HashMap<String, AttemptTracker>>,
     // INVARIANT: guard released before method returns; no .await in scope.
     pub(super) mfa_dek_cache: Mutex<HashMap<RealmId, [u8; 32]>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.

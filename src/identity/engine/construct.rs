@@ -98,8 +98,6 @@ impl EmbeddedIdentityEngine {
             realm_saml_keys: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             attempt_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            mfa_attempt_trackers: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; no .await in scope.
             mfa_dek_cache: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
@@ -191,8 +189,6 @@ impl EmbeddedIdentityEngine {
             realm_saml_keys: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             attempt_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            mfa_attempt_trackers: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; no .await in scope.
             mfa_dek_cache: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.

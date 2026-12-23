@@ -157,12 +157,7 @@ impl EmbeddedIdentityEngine {
             max_attempts,
             now,
         );
-        stats.rate_trackers_pruned += forget_failure_counts(
-            &mut self.mfa_attempt_trackers.lock_unpoisoned(),
-            &format!("mfa:{}:", realm_id.as_uuid()),
-            Self::MFA_MAX_ATTEMPTS,
-            now,
-        );
+        self.forget_old_mfa_guesses(realm_id, now, stats);
         let prefix = keys::attempt_tracker_scan_prefix();
         match self
             .storage
