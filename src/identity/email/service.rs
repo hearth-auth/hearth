@@ -18,6 +18,23 @@ pub struct EmailService {
     default_logo_svg: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddedMethod {
+    Totp,
+    Passkey,
+    EmailOtp,
+}
+
+impl AddedMethod {
+    fn sentence(self) -> &'static str {
+        match self {
+            Self::Totp => "An authenticator app was added to",
+            Self::Passkey => "A passkey was added to",
+            Self::EmailOtp => "E-mail codes were turned on for",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum LinkKind {
     MagicLink,
@@ -231,6 +248,33 @@ impl EmailService {
             text_body,
             html_body,
         })
+    }
+
+    pub fn send_method_added_off_request_path(
+        self: &std::sync::Arc<Self>,
+        to: String,
+        method: AddedMethod,
+        realm_branding: Option<EmailBranding>,
+    ) {
+        let service = std::sync::Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = service.send_method_added(&to, method, realm_branding.as_ref()) {
+                let error = crate::telemetry::log_text::sanitize_log_text(&e.to_string());
+                tracing::warn!(error = %error, "sign-in method notice: delivery failed");
+            }
+        });
+    }
+
+    fn send_method_added(
+        &self,
+        to: &str,
+        method: AddedMethod,
+        realm_branding: Option<&EmailBranding>,
+    ) -> Result<(), EmailError> {
+        let branding = self.resolve_branding(realm_branding);
+        let mut msg = templates::render_method_added(method.sentence(), &branding)?;
+        msg.to = to.to_string();
+        self.sender.send(&msg)
     }
 
     pub fn send_magic_link_email(

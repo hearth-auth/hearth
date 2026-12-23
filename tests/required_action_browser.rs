@@ -42,6 +42,17 @@ impl EmailSender for CapturingMail {
 }
 
 impl Outbox {
+    async fn wait_for(&self, needle: &str) {
+        let arrived = async {
+            while !self.mail.lock().unwrap().iter().any(|m| m.contains(needle)) {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), arrived)
+            .await
+            .unwrap_or_else(|_| panic!("no mail says {needle:?}"));
+    }
+
     fn last_mail(&self) -> String {
         self.mail
             .lock()
@@ -968,6 +979,7 @@ async fn a_totp_holder_in_a_passkey_realm_enrols_a_passkey_too() {
         "the authorization resumes: {body}"
     );
     assert_eq!(passkeys(&rig, &user), 1);
+    rig.outbox.wait_for("A passkey was added").await;
 }
 
 #[tokio::test]
@@ -1283,4 +1295,5 @@ async fn an_email_otp_enrolled_after_a_password_login_proves_the_inbox() {
         jar_session_proof(&rig, &browser),
         hearth::identity::MfaProof::EmailOtp
     );
+    rig.outbox.wait_for("E-mail codes were turned on").await;
 }

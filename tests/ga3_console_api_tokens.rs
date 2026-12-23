@@ -13,10 +13,10 @@ use hearth::core::{Clock, FakeClock, RealmId, SessionId, SystemClock, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    verify_step_up, AuthenticationOptions, CleartextPassword, CreateRealmRequest,
+    verify_operator_step_up, AuthenticationOptions, CleartextPassword, CreateRealmRequest,
     CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
-    IdentityError, KdfGateConfig, MfaProof, RegistrationOptions, SessionContext, StepUpError,
-    StepUpProof, UpdateUserRequest, UserStatus,
+    IdentityError, KdfGateConfig, MfaProof, RegistrationOptions, SecondFactorProof, SessionContext,
+    StepUpError, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Subject};
@@ -825,11 +825,12 @@ async fn wrong_step_up_passwords_lock_the_account_until_the_window_passes() {
         Err(IdentityError::RateLimited)
     ));
     assert!(matches!(
-        verify_step_up(
+        verify_operator_step_up(
             &hearth::identity::IdentityFacade::new(Arc::clone(&rig.identity)),
             &sys,
             &op.id,
-            StepUpProof::Password(CleartextPassword::from_string(PASSWORD.to_string())),
+            Some(CleartextPassword::from_string(PASSWORD.to_string())),
+            SecondFactorProof::None,
         )
         .await,
         Err(StepUpError::Locked { .. })

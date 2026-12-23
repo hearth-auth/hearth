@@ -974,6 +974,46 @@ pub(crate) async fn extract_first_party_user_auth(
     htm: &str,
     htu: &str,
 ) -> Result<UserId, (StatusCode, Json<serde_json::Value>)> {
+    first_party_claims(headers, state, realm_id, htm, htu)
+        .await
+        .map(|(user_id, _)| user_id)
+}
+
+pub(crate) async fn extract_first_party_user_sign_in(
+    headers: &HeaderMap,
+    state: &AppState,
+    realm_id: &RealmId,
+    htm: &str,
+    htu: &str,
+) -> Result<(UserId, crate::identity::SignedIn), (StatusCode, Json<serde_json::Value>)> {
+    let (user_id, claims) = first_party_claims(headers, state, realm_id, htm, htu).await?;
+    let session = match claims.sid.parse::<crate::core::SessionId>() {
+        Ok(sid) => state
+            .identity
+            .get_session(realm_id, &sid)
+            .map_err(|e| identity_error_to_response(&e))?,
+        Err(_) => None,
+    };
+    let signed_in = session.as_ref().map_or(
+        crate::identity::SignedIn {
+            at: crate::core::Timestamp::from_micros(0),
+            proof: crate::identity::MfaProof::None,
+        },
+        crate::identity::SignedIn::from,
+    );
+    Ok((user_id, signed_in))
+}
+
+async fn first_party_claims(
+    headers: &HeaderMap,
+    state: &AppState,
+    realm_id: &RealmId,
+    htm: &str,
+    htu: &str,
+) -> Result<
+    (UserId, std::sync::Arc<crate::identity::TokenClaims>),
+    (StatusCode, Json<serde_json::Value>),
+> {
     let (user_id, claims) = user_auth_claims(headers, state, realm_id, htm, htu).await?;
     if !crate::protocol::admin_auth::token_client_may_administer(&state.identity, realm_id, &claims)
         .await
@@ -981,7 +1021,7 @@ pub(crate) async fn extract_first_party_user_auth(
     {
         return Err(third_party_token_forbidden());
     }
-    Ok(user_id)
+    Ok((user_id, claims))
 }
 
 pub(crate) fn third_party_token_forbidden() -> (StatusCode, Json<serde_json::Value>) {

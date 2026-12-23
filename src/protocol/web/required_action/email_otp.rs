@@ -40,6 +40,14 @@ pub(super) async fn record_email_otp_enrolled(
         return Err(handlers_common::server_error());
     }
 
+    crate::protocol::method_added_mail::notify_method_added(
+        &state.identity,
+        state.email.as_ref(),
+        realm,
+        user_id,
+        crate::identity::email::AddedMethod::EmailOtp,
+    )
+    .await;
     if let Err(e) = state.audit.append(&CreateAuditEvent {
         realm_id: realm.clone(),
         actor: user_id.as_uuid().to_string(),

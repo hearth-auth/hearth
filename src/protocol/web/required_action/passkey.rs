@@ -287,6 +287,14 @@ pub async fn passkey_complete(
         return (StatusCode::BAD_REQUEST, "Registration failed").into_response();
     }
 
+    crate::protocol::method_added_mail::notify_method_added(
+        &state.identity,
+        state.email.as_ref(),
+        &realm,
+        &user_id,
+        crate::identity::email::AddedMethod::Passkey,
+    )
+    .await;
     clear_persisted_action(&state, &realm, &user_id, RequiredAction::EnrollMfa).await;
     if let Err(e) = state.audit.append(&CreateAuditEvent {
         realm_id: realm.clone(),

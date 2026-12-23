@@ -668,6 +668,14 @@ pub async fn mfa_enroll_required_submit(
     if let Err(e) = verify_result {
         return enrol_failure_response(&state, e);
     }
+    crate::protocol::method_added_mail::notify_method_added(
+        &state.identity,
+        state.email.as_ref(),
+        &realm_id,
+        &user_id,
+        crate::identity::email::AddedMethod::Totp,
+    )
+    .await;
 
     {
         let exp_secs = u64::try_from(state.clock.now().as_secs())

@@ -131,6 +131,27 @@ struct TestText<'a> {
     custom_footer_text: &'a Option<String>,
 }
 
+#[derive(Template)]
+#[template(path = "email/method_added.html")]
+struct MethodAddedHtml<'a> {
+    what: &'a str,
+    product_name: &'a str,
+    logo_url: &'a Option<String>,
+    logo_svg_inline: &'a Option<String>,
+    accent_color: &'a str,
+    support_email: &'a Option<String>,
+    custom_footer_text: &'a Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "email/method_added.txt")]
+struct MethodAddedText<'a> {
+    what: &'a str,
+    product_name: &'a str,
+    support_email: &'a Option<String>,
+    custom_footer_text: &'a Option<String>,
+}
+
 pub(crate) fn load_custom_templates(dir: &Path) -> Result<tera::Tera, EmailError> {
     let glob = format!("{}/**/*", dir.display());
     tera::Tera::new(&glob).map_err(|e| EmailError::Template {
@@ -390,6 +411,39 @@ pub(crate) fn render_test(
         subject,
         text_body,
         html_body,
+    })
+}
+
+pub(crate) fn render_method_added(
+    what: &str,
+    branding: &ResolvedBranding,
+) -> Result<EmailMessage, EmailError> {
+    let failed = |e: askama::Error| EmailError::Template {
+        reason: format!("askama render method_added failed: {e}"),
+    };
+    let html = MethodAddedHtml {
+        what,
+        product_name: &branding.product_name,
+        logo_url: &branding.logo_url,
+        logo_svg_inline: &branding.logo_svg_inline,
+        accent_color: &branding.accent_color,
+        support_email: &branding.support_email,
+        custom_footer_text: &branding.custom_footer_text,
+    };
+    let text = MethodAddedText {
+        what,
+        product_name: &branding.product_name,
+        support_email: &branding.support_email,
+        custom_footer_text: &branding.custom_footer_text,
+    };
+    Ok(EmailMessage {
+        to: String::new(),
+        subject: format!(
+            "New sign-in method on your {} account",
+            branding.product_name
+        ),
+        text_body: text.render().map_err(failed)?,
+        html_body: html.render().map_err(failed)?,
     })
 }
 

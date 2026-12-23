@@ -10,11 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::FormSecret;
 use crate::core::UserId;
-use crate::identity::{verify_step_up, StepUpError};
+use crate::identity::verify_step_up;
 use crate::identity::{ClientExtensionResults, RegistrationExtensionInputs};
 use crate::protocol::abuse_challenge::{gate_api_sign_in, ChallengedAttempt, Surface};
 use crate::protocol::client_info::PeerAddr;
-use crate::protocol::step_up::{StepUpAssertionBody, StepUpProofBody};
+use crate::protocol::step_up::{step_up_error_response, StepUpAssertionBody, StepUpProofBody};
 
 use super::{
     extract_realm_id, identity_error_to_response, make_ip_rate_limit_response,
@@ -55,36 +55,6 @@ fn b64_decode(s: &str) -> Result<Vec<u8>, (StatusCode, Json<serde_json::Value>)>
 
 fn b64_encode(data: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(data)
-}
-
-fn step_up_error_response(error: &StepUpError) -> impl IntoResponse {
-    match error {
-        StepUpError::Overloaded { retry_after } => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            [(
-                axum::http::header::RETRY_AFTER,
-                retry_after.as_secs().to_string(),
-            )],
-            Json(serde_json::json!({
-                "error": "temporarily_unavailable",
-                "error_description": "step-up verification is shedding load; retry shortly",
-            })),
-        )
-            .into_response(),
-        StepUpError::Locked { retry_after } => {
-            crate::protocol::step_up::locked_json_response(*retry_after)
-        }
-        _ => (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": "step_up_required",
-                "error_description":
-                    "supply the account password, a current TOTP code, or an assertion from an \
-                     enrolled passkey to enrol or remove a credential",
-            })),
-        )
-            .into_response(),
-    }
 }
 
 async fn pinned_origin_and_rp_id(state: &AppState) -> Result<(String, String), Response> {
@@ -238,7 +208,7 @@ async fn webauthn_register_begin(
         Ok(issuer) => format!("{issuer}{}", uri.path()),
         Err(response) => return response,
     };
-    let user_id = match super::auth::extract_first_party_user_auth(
+    let (user_id, signed_in) = match super::auth::extract_first_party_user_sign_in(
         &headers,
         &state,
         &realm_id,
@@ -259,11 +229,13 @@ async fn webauthn_register_begin(
         &state.identity,
         &realm_id,
         &user_id,
+        signed_in,
+        state.clock.now(),
         body.step_up().into_proof(&origin),
     )
     .await
     {
-        return step_up_error_response(&e).into_response();
+        return step_up_error_response(&e);
     }
     let options = crate::identity::webauthn::RegistrationOptions {
         rp_id,
@@ -354,15 +326,25 @@ async fn webauthn_register_complete(
         )
         .await
     {
-        Ok(info) => (
-            StatusCode::OK,
-            Json(WbrCompleteRes {
-                credential_id: b64_encode(info.credential_id()),
-                algorithm: info.algorithm(),
-                discoverable: info.discoverable(),
-            }),
-        )
-            .into_response(),
+        Ok(info) => {
+            crate::protocol::method_added_mail::notify_method_added(
+                &state.identity,
+                state.email.as_ref(),
+                &realm_id,
+                &user_id,
+                crate::identity::email::AddedMethod::Passkey,
+            )
+            .await;
+            (
+                StatusCode::OK,
+                Json(WbrCompleteRes {
+                    credential_id: b64_encode(info.credential_id()),
+                    algorithm: info.algorithm(),
+                    discoverable: info.discoverable(),
+                }),
+            )
+                .into_response()
+        }
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
@@ -593,7 +575,7 @@ async fn webauthn_delete_credential(
         Ok(issuer) => format!("{issuer}{}", uri.path()),
         Err(response) => return response,
     };
-    let user_id = match super::auth::extract_first_party_user_auth(
+    let (user_id, signed_in) = match super::auth::extract_first_party_user_sign_in(
         &headers,
         &state,
         &realm_id,
@@ -634,11 +616,13 @@ async fn webauthn_delete_credential(
         &state.identity,
         &realm_id,
         &user_id,
+        signed_in,
+        state.clock.now(),
         step_up.into_proof(&origin),
     )
     .await
     {
-        return step_up_error_response(&e).into_response();
+        return step_up_error_response(&e);
     }
     match state
         .identity

@@ -202,6 +202,81 @@
     });
   }
 
+  // Runs a WebAuthn assertion with an existing passkey and returns it as a
+  // step-up proof. Mints no session \u2014 the server reads it as proof only.
+  function assertionProof() {
+    return fetch('/ui/account/passkeys/step-up-begin', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-CSRF-Token': csrfToken() },
+    })
+      .then(function (resp) {
+        if (!resp.ok) throw new Error('Could not start the passkey check');
+        return resp.json();
+      })
+      .then(function (opts) {
+        var request = {
+          challenge: b64urlDecode(opts.challenge),
+          rpId: opts.rpId,
+          userVerification: opts.userVerification,
+          timeout: opts.timeout,
+          allowCredentials: (opts.allowCredentials || []).map(function (c) {
+            return { type: 'public-key', id: b64urlDecode(c.id) };
+          }),
+        };
+        return navigator.credentials.get({ publicKey: request });
+      })
+      .then(function (cred) {
+        if (!cred) throw new Error('Passkey check cancelled');
+        return {
+          assertion: {
+            credential_id: b64urlEncode(cred.rawId),
+            client_data_json: b64urlEncode(cred.response.clientDataJSON),
+            authenticator_data: b64urlEncode(cred.response.authenticatorData),
+            signature: b64urlEncode(cred.response.signature),
+            user_handle: cred.response.userHandle
+              ? b64urlEncode(cred.response.userHandle)
+              : null,
+          },
+        };
+      });
+  }
+
+  // The server says what is missing: a code, a passkey, or a new sign-in.
+  function stepUpRefusal(resp) {
+    return resp.json().then(
+      function (body) { return new Error(body.error_description); },
+      function () { return new Error('Could not confirm it is you'); }
+    );
+  }
+
+  // ── passkeyProof ────────────────────────────────────────────────────
+  //
+  // Fills a hidden [data-passkey-proof] field with an assertion before its
+  // form is sent. Runs in the capture phase, ahead of the loading indicator.
+
+  function initPasskeyProof() {
+    var field = document.querySelector('input[data-passkey-proof]');
+    if (!field) return;
+    var errorEl = document.getElementById('passkey-proof-error');
+    document.addEventListener('submit', function (ev) {
+      if (ev.target !== field.form || field.value) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      if (errorEl) errorEl.hidden = true;
+      assertionProof().then(function (p) {
+        field.value = JSON.stringify(p.assertion);
+        field.form.requestSubmit();
+      }).catch(function (e) {
+        if (!errorEl) return;
+        errorEl.textContent = e.name === 'NotAllowedError'
+          ? 'Your passkey did not confirm you. Try again, or sign in again first.'
+          : e.message;
+        errorEl.hidden = false;
+      });
+    }, true);
+  }
+
   // ── passkeyManager ──────────────────────────────────────────────────
   //
   // Drives the "Register a passkey" button on account/index.html.
@@ -218,13 +293,10 @@
     var secretEl = document.getElementById('passkey-step-up-secret');
     var existingBtn = document.getElementById('passkey-step-up-existing');
 
-    // An assertion from an already-enrolled passkey is a step-up proof, so
-    // offer it only when the account has one.
-    var hasPasskey = document.querySelectorAll('tr[data-passkey-row]').length > 0;
-    if (existingBtn) existingBtn.hidden = !hasPasskey;
-
     // Which proof the next enrolment sends. The button flips it to 'assertion'.
-    var proofMode = 'secret';
+    // Without a secret field, a passkey is the only proof there is to give.
+    var defaultMode = secretEl || !existingBtn ? 'secret' : 'assertion';
+    var proofMode = defaultMode;
     if (existingBtn) {
       existingBtn.addEventListener('click', function () {
         proofMode = 'assertion';
@@ -248,49 +320,9 @@
     // password floor is 12 characters, so the two can never collide.
     function secretProof() {
       var value = secretEl ? secretEl.value.trim() : '';
-      if (!value) return null;
+      if (!value) return {};
       if (/^[0-9]{6}$/.test(value)) return { totp_code: value };
       return { password: value };
-    }
-
-    // Runs a WebAuthn assertion with an existing passkey and returns it as a
-    // step-up proof. Mints no session \u2014 the server reads it as proof only.
-    function assertionProof() {
-      return fetch('/ui/account/passkeys/step-up-begin', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'X-CSRF-Token': csrfToken() },
-      })
-        .then(function (resp) {
-          if (!resp.ok) throw new Error('Could not start the passkey check');
-          return resp.json();
-        })
-        .then(function (opts) {
-          var request = {
-            challenge: b64urlDecode(opts.challenge),
-            rpId: opts.rpId,
-            userVerification: opts.userVerification,
-            timeout: opts.timeout,
-            allowCredentials: (opts.allowCredentials || []).map(function (c) {
-              return { type: 'public-key', id: b64urlDecode(c.id) };
-            }),
-          };
-          return navigator.credentials.get({ publicKey: request });
-        })
-        .then(function (cred) {
-          if (!cred) throw new Error('Passkey check cancelled');
-          return {
-            assertion: {
-              credential_id: b64urlEncode(cred.rawId),
-              client_data_json: b64urlEncode(cred.response.clientDataJSON),
-              authenticator_data: b64urlEncode(cred.response.authenticatorData),
-              signature: b64urlEncode(cred.response.signature),
-              user_handle: cred.response.userHandle
-                ? b64urlEncode(cred.response.userHandle)
-                : null,
-            },
-          };
-        });
     }
 
     // Removing a passkey needs the same step-up as adding one (GA audit 3
@@ -302,7 +334,7 @@
         ev.preventDefault();
         if (errorEl) errorEl.hidden = true;
         var secret = secretEl ? secretEl.value.trim() : '';
-        var proof = secret
+        var proof = secret || !existingBtn
           ? Promise.resolve({ step_up_secret: secret })
           : assertionProof().then(function (p) {
               return { step_up_assertion: JSON.stringify(p.assertion) };
@@ -319,9 +351,7 @@
             });
           })
           .then(function (resp) {
-            if (resp.status === 403) {
-              throw new Error('That did not match. Enter your password or 6-digit code above, or confirm with a passkey, to remove it.');
-            }
+            if (resp.status === 403) return stepUpRefusal(resp).then(function (e) { throw e; });
             if (!resp.ok) throw new Error('Could not remove the passkey');
             window.location.reload();
           })
@@ -335,12 +365,7 @@
     btn.addEventListener('click', function () {
       if (btn.disabled) return;
       var mode = proofMode;
-      proofMode = 'secret';
-
-      if (mode === 'secret' && !secretProof()) {
-        showError('Enter your password or your 6-digit authenticator code first.');
-        return;
-      }
+      proofMode = defaultMode;
 
       setRegistering(true);
       if (errorEl) errorEl.hidden = true;
@@ -362,9 +387,7 @@
           });
         })
         .then(function (resp) {
-          if (resp.status === 403) {
-            throw new Error('That did not match. Check your password or code and try again.');
-          }
+          if (resp.status === 403) return stepUpRefusal(resp).then(function (e) { throw e; });
           if (!resp.ok) throw new Error('Failed to start registration');
           if (secretEl) secretEl.value = '';
           return resp.json();
@@ -678,6 +701,7 @@
   function init() {
     initPasskeyLogin();
     initPasskeyManager();
+    initPasskeyProof();
     initPasskeyRows();
     initLoginFormLoadingState();
     initPasskeySecondFactor();

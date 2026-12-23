@@ -414,6 +414,24 @@ impl Rig {
         browser.post_form(ENROL_MFA, &fields).await
     }
 
+    async fn mail_says(&self, needle: &str) {
+        let arrived = async {
+            while !self
+                .mail
+                .0
+                .lock()
+                .expect("mailbox")
+                .iter()
+                .any(|m| m.contains(needle))
+            {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), arrived)
+            .await
+            .unwrap_or_else(|_| panic!("no mail says {needle:?}"));
+    }
+
     async fn answer_code(&self, browser: &mut Browser, code: &str) -> Response {
         let page = body_text(browser.get(TOTP_STEP).await).await;
         let mut fields = hidden_fields(&page, TOTP_STEP);
@@ -613,6 +631,7 @@ async fn an_app_that_requires_mfa_offers_set_up_to_a_user_who_has_none() {
             "{sign_in:?} {proof:?}: the new factor is in amr: {amr:?}"
         );
         assert!(!rig.live(&session), "the old session is replaced");
+        rig.mail_says("An authenticator app was added").await;
         let again = rig.authorize(&mut browser, &client).await;
         assert!(
             param(&again, "code").is_some(),
@@ -684,4 +703,23 @@ async fn a_withdrawn_totp_with_nothing_to_replace_it_gets_an_explanation() {
         [("code", totp_code(&totp.secret, 1)), ("_csrf", csrf)].map(|(k, v)| (k.to_string(), v));
     browser.post_form(TOTP_STEP, &fields).await;
     assert!(!browser.has_cookie(SESSION));
+}
+
+#[tokio::test]
+async fn setting_up_totp_at_sign_in_mails_the_user() {
+    const ACTIVATE: &str = "/ui/mfa-enroll-required/activate";
+    let rig = rig(&["totp"], true).await;
+    rig.set_password();
+    let (mut browser, resp) = rig.password_step().await;
+    let page = location(&resp).expect("the set-up page");
+    assert_eq!(page, "/ui/mfa-enroll-required");
+    let html = body_text(browser.get(&page).await).await;
+    let marker = "break-all\">";
+    let start = html.find(marker).expect("TOTP secret") + marker.len();
+    let secret = html[start..].split('<').next().expect("secret").trim();
+    let mut fields = hidden_fields(&html, ACTIVATE);
+    fields.push(("code".to_string(), totp_code(secret, 0)));
+    browser.post_form(ACTIVATE, &fields).await;
+    assert!(browser.has_cookie(SESSION));
+    rig.mail_says("An authenticator app was added").await;
 }

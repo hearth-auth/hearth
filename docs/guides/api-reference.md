@@ -584,8 +584,16 @@ Content-Type: application/json
 
 **Step-up is required.** An access token alone is one factor. Enrolling with it
 would turn a stolen token into a permanent credential, so the request must carry
-exactly one of `password`, `totp_code`, or `assertion`. An account that holds no
-password, no TOTP factor and no passkey has nothing to prove and needs no field.
+the strongest proof that the account has:
+
+| The account holds | Accepted proof |
+|---|---|
+| TOTP or a passkey | `totp_code`, or an `assertion` that verified the user (PIN or biometric). A `password` is refused. |
+| Only a password | `password` |
+| None of them | No field, if the user signed in within the last 5 minutes. After that, the user must sign in again. |
+
+A sign-in within the last 5 minutes that used TOTP, a recovery code or a passkey
+also counts, with no field.
 
 The `assertion` object carries the result of a `navigator.credentials.get()`
 ceremony started at `POST /webauthn/auth/begin`. All fields are base64url, no
@@ -604,7 +612,8 @@ padding:
 ```
 
 **Response `403 Forbidden`:** `{"error": "step_up_required"}` — no proof was
-supplied, or the proof did not verify.
+supplied, the proof did not verify, or the account has a stronger one. The
+`error_description` says what to supply, or to sign in again.
 
 **Response `429 Too Many Requests`:**
 `{"error": "too_many_attempts", "error_code": "HEARTH_RATE_LIMITED"}` with a

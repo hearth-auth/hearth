@@ -102,8 +102,8 @@ pub use second_factors::{
 };
 pub use session_version::{SessionVersionStore, SvDeltaEntry, SvDeltaResponse, SvSnapshotResponse};
 pub use step_up::{
-    has_step_up_credential, password_retry_after, totp_retry_after, verify_operator_step_up,
-    verify_step_up, SecondFactorProof, StepUpAssertion, StepUpError, StepUpProof,
+    password_retry_after, step_up_need, totp_retry_after, verify_operator_step_up, verify_step_up,
+    SecondFactorProof, SignedIn, StepUpAssertion, StepUpError, StepUpNeed, StepUpProof,
 };
 pub use tokens::{
     decode_claims_unverified, validate_token_with_time, verify_assertion_signature,

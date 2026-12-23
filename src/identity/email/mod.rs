@@ -29,7 +29,6 @@ pub use self::mailtrap::MailtrapEmailSender;
 pub use self::outbound::{LinkEmail, OutboundCheck};
 pub use self::postmark::PostmarkEmailSender;
 pub use self::sendgrid::SendgridEmailSender;
-pub use self::service::EmailService;
 pub use self::smtp::{smtp_sender_from_config, SmtpEmailSender};
 pub use api_key::ApiKey;
 pub use branding::EmailBranding;
@@ -41,6 +40,7 @@ pub use placeholder::{
     allowed_placeholders, render as render_email_template, validate as validate_email_template,
 };
 pub use sender::SharedEmailSender;
+pub use service::{AddedMethod, EmailService};
 pub use stored_templates::{EmailTemplateBody, LocalizedEmailTemplate};
 
 pub trait EmailSender: Send + Sync {

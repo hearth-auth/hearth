@@ -858,13 +858,13 @@ fn require_user_verification(identity: &Arc<dyn IdentityEngine>, realm_id: &Real
 }
 
 #[tokio::test]
-async fn step_up_begin_honours_the_realms_user_verification_policy() {
+async fn step_up_begin_always_asks_for_user_verification() {
     let rig = build_web_rig(true);
 
     let default_uv = step_up_user_verification(&rig).await;
     assert_eq!(
-        default_uv, "preferred",
-        "an unconfigured realm must still get the safe default"
+        default_uv, "required",
+        "a passkey that changes sign-in methods must verify the user in every realm"
     );
 
     require_user_verification(&rig.identity, &rig.realm_id);
@@ -989,13 +989,17 @@ async fn web_passkey_removal_without_a_proof_is_refused() {
 }
 
 #[tokio::test]
-async fn web_passkey_removal_with_the_current_password_is_allowed() {
+async fn web_passkey_removal_with_only_the_password_is_refused() {
     let rig = build_web_rig(true);
     let passkey = enrol_web_passkey(&rig);
 
     let status = web_remove_passkey(&rig, &passkey, &[("step_up_secret", PASSWORD)]).await;
-    assert_eq!(status, StatusCode::SEE_OTHER, "back to the account page");
-    assert_eq!(web_passkey_count(&rig), 0, "the passkey is removed");
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the passkey is the stronger proof"
+    );
+    assert_eq!(web_passkey_count(&rig), 1, "the passkey must survive");
 }
 
 #[tokio::test]
