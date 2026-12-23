@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
@@ -10,9 +12,11 @@ use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSend
 use hearth::identity::hibp::{HibpError, HibpTransport};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, RegistrationPolicy,
-    UpdateRealmRequest, User, UserStatus,
+    init_user_create_gate, user_create_gate, CleartextPassword, CreateInvitationRequest,
+    CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, CredentialConfig,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, OrganizationRole, RealmConfig,
+    RegistrationPolicy, UpdateRealmRequest, User, UserCreateGateConfig, UserCreatePermit,
+    UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -25,15 +29,23 @@ const REGISTERED: &str = "chosen-at-registration-1";
 const NEW: &str = "chosen-on-the-page-2";
 const PAGE: &str = "/ui/realms/acme/verify-email";
 
-struct NoLookups;
+#[derive(Default)]
+struct Lookup {
+    fills_the_server: AtomicBool,
+    place: Mutex<Option<UserCreatePermit>>,
+}
 
-impl HibpTransport for NoLookups {
+impl HibpTransport for Lookup {
     fn get_range(
         &self,
         _prefix: &str,
         _api_key: Option<&str>,
-        _timeout: std::time::Duration,
+        _timeout: Duration,
     ) -> Result<String, HibpError> {
+        if self.fills_the_server.load(Ordering::SeqCst) {
+            let place = user_create_gate().try_admit().expect("a free place");
+            *self.place.lock().expect("place") = Some(place);
+        }
         Ok(String::new())
     }
 }
@@ -57,6 +69,7 @@ struct Rig {
     identity: Arc<dyn IdentityEngine>,
     realm: RealmId,
     outbox: Arc<Outbox>,
+    lookup: Arc<Lookup>,
     _dir: tempfile::TempDir,
 }
 
@@ -80,6 +93,7 @@ fn rig() -> Rig {
         Arc::clone(&storage),
         Arc::clone(&clock),
     )) as Arc<dyn AuditEngine>;
+    let lookup = Arc::new(Lookup::default());
     let config = IdentityConfig {
         credential: CredentialConfig::fast_for_testing(),
         ..IdentityConfig::default()
@@ -92,7 +106,7 @@ fn rig() -> Rig {
             Arc::clone(&audit),
         )
         .expect("identity")
-        .with_hibp_transport(Arc::new(NoLookups)),
+        .with_hibp_transport(Arc::clone(&lookup) as Arc<dyn HibpTransport>),
     ) as Arc<dyn IdentityEngine>;
     let rbac =
         Arc::new(EmbeddedRbacEngine::new(storage, Arc::clone(&clock))) as Arc<dyn RbacEngine>;
@@ -140,6 +154,7 @@ fn rig() -> Rig {
         identity,
         realm,
         outbox,
+        lookup,
         _dir: dir,
     }
 }
@@ -558,4 +573,53 @@ async fn a_password_reset_opens_an_account_whose_first_mail_was_lost() {
 
     let answer = sign_in(&rig, &mut Browser::default(), NEW).await;
     assert!(signs_in(&answer), "{} {}", answer.status, answer.body);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_server_refuses_an_invited_person_and_leaves_the_link_valid() {
+    init_user_create_gate(UserCreateGateConfig {
+        max_in_flight: 1,
+        max_queue_wait: Duration::from_millis(50),
+        retry_after: Duration::from_secs(1),
+    });
+    let rig = rig();
+    let request = CreateUserRequest {
+        email: "inviter@example.com".to_string(),
+        display_name: "Inviter".to_string(),
+        ..Default::default()
+    };
+    let inviter = rig.identity.create_user(&rig.realm, &request);
+    let request = CreateOrganizationRequest {
+        name: "Harbour".to_string(),
+        slug: "harbour".to_string(),
+        ..Default::default()
+    };
+    let org = rig.identity.create_organization(&rig.realm, &request);
+    let request = CreateInvitationRequest {
+        org_id: org.expect("organization").id().clone(),
+        email: OWNER.to_string(),
+        role: OrganizationRole::Member,
+        invited_by: inviter.expect("inviter").id().clone(),
+    };
+    let sent = rig.identity.create_invitation(&rig.realm, &request);
+    let token = sent.expect("invitation").1;
+    let page = "/ui/realms/acme/accept-invitation";
+    let account = [
+        ("first_name", "Ada"),
+        ("last_name", "Example"),
+        ("password", NEW),
+        ("password_confirm", NEW),
+    ];
+
+    rig.lookup.fills_the_server.store(true, Ordering::SeqCst);
+    let refused = use_link(&rig, &mut Browser::default(), page, &token, &account).await;
+    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+    let created = rig.identity.get_user_by_email(&rig.realm, OWNER);
+    assert!(created.expect("lookup").is_none());
+
+    rig.lookup.fills_the_server.store(false, Ordering::SeqCst);
+    rig.lookup.place.lock().expect("place").take();
+    let joined = use_link(&rig, &mut Browser::default(), page, &token, &account).await;
+    assert!(joined.body.contains("joined Harbour"), "{}", joined.body);
+    assert!(rig.opens(NEW));
 }
