@@ -192,6 +192,7 @@ tls:
   enabled: false
   # A kubernetes.io/tls Secret (keys tls.crt / tls.key), e.g. one cert-manager
   # maintains. Empty → use secret.tlsCert / secret.tlsKey below.
+  # Hearth picks up a renewed certificate by itself; no pod restart is needed.
   existingSecret: ""
 
 # -- Secret values --------------------------------------------------------------
