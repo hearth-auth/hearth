@@ -770,7 +770,7 @@ pub async fn verify_email_page(
         .await;
     }
 
-    verify_email::send_verification_link(&state, &realm, &user_id, &user).await;
+    verify_email::send_verification_link(&state, &realm, &user_id).await;
     verify_email::render_verify_email_page(&state, &user)
 }
 
