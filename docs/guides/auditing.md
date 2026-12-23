@@ -215,6 +215,8 @@ curl -X POST https://auth.example.com/admin/realms/production/audit/verify \
 
 A clean result returns `200 OK` with a summary of the verified event count. A broken chain returns a non-2xx status with the position of the first inconsistency.
 
+If a realm answers "not ok" right after an upgrade, see [Audit chain check after the move to one audit engine](./upgrading.md#audit-chain-check-after-the-move-to-one-audit-engine): older versions could split the chain without changing an event.
+
 ### Admin API (bearer token)
 
 Both operations are also available on the REST admin API, for scripts that authenticate

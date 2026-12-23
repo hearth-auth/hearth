@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ring::hmac;
 use ring::rand::SecureRandom as _;
@@ -110,7 +111,9 @@ pub(crate) struct ChainHead {
 
 pub(crate) const IMPORT_CHUNK: usize = 512;
 
-const PRUNE_BATCH: usize = 10_000;
+const PRUNE_BATCH: usize = 500;
+
+const PRUNE_PAUSE: Duration = Duration::from_millis(1);
 
 pub struct EmbeddedAuditEngine {
     storage: Arc<dyn StorageEngine>,
@@ -491,16 +494,19 @@ impl EmbeddedAuditEngine {
         Ok((new_head, delete_keys, deleted))
     }
 
-    fn prune_batch(&self, realm_id: &RealmId, end: &[u8], max: usize) -> Result<u64, AuditError> {
+    fn prune_batch(
+        &self,
+        realm_id: &RealmId,
+        start: &mut Vec<u8>,
+        end: &[u8],
+        max: usize,
+    ) -> Result<u64, AuditError> {
         let chain_lock = self.realm_chain_lock(realm_id);
         let mut cached = chain_lock.lock().expect("realm chain lock poisoned");
 
         let mut entries: Vec<ScanEntry> = Vec::new();
-        self.storage.visit_entries(
-            realm_id,
-            &keys::event_scan_prefix(),
-            end,
-            &mut |key, value| {
+        self.storage
+            .visit_entries(realm_id, start, end, &mut |key, value| {
                 entries.push(ScanEntry {
                     key: key.to_vec(),
                     value: value.to_vec(),
@@ -510,11 +516,12 @@ impl EmbeddedAuditEngine {
                 } else {
                     ControlFlow::Break(())
                 }
-            },
-        )?;
-        if entries.is_empty() {
+            })?;
+        let Some(last) = entries.last() else {
             return Ok(0);
-        }
+        };
+        let mut next = last.key.clone();
+        next.push(0);
 
         let hmac_key = self.get_realm_hmac_key(realm_id)?;
         let head = match cached.as_ref() {
@@ -537,6 +544,7 @@ impl EmbeddedAuditEngine {
             *chain_lock.lock().expect("realm chain lock poisoned") = None;
             return Err(AuditError::from(e));
         }
+        *start = next;
         Ok(deleted)
     }
 }
@@ -1044,14 +1052,16 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn prune_before(&self, realm_id: &RealmId, cutoff: Timestamp) -> Result<u64, AuditError> {
+        let mut start = keys::event_scan_prefix();
         let end = keys::event_scan_end(cutoff);
         let mut deleted: u64 = 0;
         loop {
-            let batch = self.prune_batch(realm_id, &end, PRUNE_BATCH)?;
+            let batch = self.prune_batch(realm_id, &mut start, &end, PRUNE_BATCH)?;
             deleted += batch;
             if batch < PRUNE_BATCH as u64 {
                 return Ok(deleted);
             }
+            std::thread::sleep(PRUNE_PAUSE);
         }
     }
 
@@ -1062,15 +1072,17 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn prune_oldest(&self, realm_id: &RealmId, n: u64) -> Result<u64, AuditError> {
-        let end = keys::prefix_end(&keys::event_scan_prefix());
+        let mut start = keys::event_scan_prefix();
+        let end = keys::prefix_end(&start);
         let mut deleted: u64 = 0;
         while deleted < n {
             let want = usize::try_from(n - deleted).map_or(PRUNE_BATCH, |r| r.min(PRUNE_BATCH));
-            let batch = self.prune_batch(realm_id, &end, want)?;
+            let batch = self.prune_batch(realm_id, &mut start, &end, want)?;
             deleted += batch;
             if batch < want as u64 {
                 break;
             }
+            std::thread::sleep(PRUNE_PAUSE);
         }
         Ok(deleted)
     }

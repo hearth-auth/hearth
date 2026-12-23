@@ -76,20 +76,20 @@ Content-Type: application/json
 | `url` | Must be a valid HTTPS or HTTP URL. |
 | `secret` | Minimum 16 bytes. Stored in plaintext; treat as a credential. |
 | `enabled` | Defaults to `true` if omitted. |
-| `event_filters` | Array of event type strings. Empty array (or omitted) subscribes to all events except `token_issued` and `token_refreshed`. |
+| `event_filters` | Array of event type strings. Empty array (or omitted) subscribes to all events except the six that are written for each token (see [Event types](#event-types)). |
 
 ---
 
 ## Event types
 
-Pass any subset of these strings in `event_filters`. An empty array delivers every event type except `token_issued` and `token_refreshed`: Hearth writes one of those for each token, so name them if you want them.
+Pass any subset of these strings in `event_filters`. An empty array delivers every event type except `token_issued`, `token_refreshed`, `aat_issued`, `transaction_token_issued`, `cross_realm_token_issued` and `agent_delegation`. Hearth writes one of those for each token, so name them if you want them.
 
 | Category | Event types |
 |---|---|
 | Users | `user_created` · `user_updated` · `user_deleted` |
 | Credentials | `credential_set` · `credential_changed` · `credential_verified` |
 | Sessions | `session_created` · `session_revoked` |
-| Tokens | `token_issued` · `token_refreshed` |
+| Tokens | `token_issued` · `token_refreshed` · `aat_issued` · `transaction_token_issued` · `cross_realm_token_issued` · `agent_delegation` |
 | Realms | `realm_created` · `realm_updated` · `realm_deleted` |
 | OAuth clients | `client_registered` · `client_updated` · `client_deleted` · `authorization_code_issued` · `authorization_code_exchanged` · `client_consent_granted` · `client_consent_revoked` · `consent_required_on_refresh` |
 | Consent | `consent_granted` · `consent_denied` · `consent_revoked` |

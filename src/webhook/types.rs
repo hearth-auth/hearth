@@ -37,13 +37,9 @@ impl std::fmt::Debug for WebhookSubscription {
 
 impl WebhookSubscription {
     pub fn matches(&self, action: &AuditAction) -> bool {
-        let per_token = matches!(
-            action,
-            AuditAction::TokenIssued | AuditAction::TokenRefreshed
-        );
         self.enabled
             && (self.event_filters.contains(action)
-                || (self.event_filters.is_empty() && !per_token))
+                || (self.event_filters.is_empty() && !action.is_per_token()))
     }
 }
 
@@ -146,7 +142,14 @@ mod tests {
             .collect();
         assert_eq!(
             left_out,
-            vec![AuditAction::TokenIssued, AuditAction::TokenRefreshed]
+            vec![
+                AuditAction::AatIssued,
+                AuditAction::AgentDelegation,
+                AuditAction::CrossRealmTokenIssued,
+                AuditAction::TokenIssued,
+                AuditAction::TokenRefreshed,
+                AuditAction::TransactionTokenIssued,
+            ]
         );
     }
 
