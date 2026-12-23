@@ -926,6 +926,10 @@ pub(crate) fn config_migration_progress_key(source_slug: &str, user_id: &UserId)
     .into_bytes()
 }
 
+pub(crate) fn config_migration_destination_key(source_slug: &str) -> Vec<u8> {
+    format!("config:migration:destination:{source_slug}").into_bytes()
+}
+
 pub(crate) fn config_migration_completed_key(source_slug: &str) -> Vec<u8> {
     format!("config:migration:completed:{source_slug}").into_bytes()
 }

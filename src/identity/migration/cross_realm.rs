@@ -1,11 +1,11 @@
 use serde::Deserialize;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::core::{RealmId, UserId};
 use crate::identity::keys;
 use crate::identity::search::UserWalk;
-use crate::identity::{IdentityEngine, IdentityError, User};
-use crate::rbac::{AssignRoleRequest, RbacEngine, Scope, Subject};
+use crate::identity::{AgentOwner, IdentityEngine, IdentityError, ListAgentsQuery, User};
+use crate::rbac::{AssignRoleRequest, RbacEngine, RbacError, RoleStatus, Scope, Subject};
 use crate::storage::{StorageEngine, StorageError};
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -43,6 +43,8 @@ pub struct CrossRealmMigrationReport {
     pub conflicts: Vec<String>,
     pub role_assignments_translated: u64,
     pub role_assignments_skipped: u64,
+    pub failed_users: Vec<String>,
+    pub not_copied: Vec<String>,
 }
 
 impl CrossRealmMigrationReport {
@@ -67,20 +69,27 @@ impl std::fmt::Display for MigrationConflictError {
     }
 }
 
-impl From<MigrationConflictError> for IdentityError {
-    fn from(e: MigrationConflictError) -> Self {
-        IdentityError::ConfigInvalid {
-            realm_name: "<cross-realm-migration>".to_string(),
-            errors: e
-                .emails
-                .iter()
-                .map(|email| crate::rbac::RegistryError::InvalidPermissionName {
-                    name: email.clone(),
-                    reason: "email already exists in destination realm".to_string(),
-                })
-                .collect(),
-        }
-    }
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum CrossRealmMigrationError {
+    #[error("{0}")]
+    Conflict(MigrationConflictError),
+    #[error(
+        "the migration of realm '{source_realm}' to realm '{started}' is not finished, and the \
+         configuration now names '{configured}' as its destination. Nothing was changed. Either \
+         put the destination '{started}' back into hearth.yaml and start again, or remove \
+         `migrate_from`/`copy_from` for '{source_realm}' and move the remaining users by hand"
+    )]
+    OtherDestination {
+        source_realm: String,
+        started: String,
+        configured: String,
+    },
+    #[error("the start of the migration of realm '{source_realm}' was not recorded: {reason}")]
+    NotRecorded {
+        source_realm: String,
+        reason: String,
+    },
 }
 
 pub fn execute_cross_realm_migration(
@@ -91,7 +100,7 @@ pub fn execute_cross_realm_migration(
     dst_realm_id: &RealmId,
     src_slug: &str,
     opts: &CrossRealmMigrateOptions,
-) -> Result<CrossRealmMigrationReport, MigrationConflictError> {
+) -> Result<CrossRealmMigrationReport, CrossRealmMigrationError> {
     let sys = keys::system_realm_id();
     let mut report = CrossRealmMigrationReport::default();
 
@@ -103,6 +112,8 @@ pub fn execute_cross_realm_migration(
         );
         return Ok(report);
     }
+
+    let started = refuse_other_destination(engine, storage, dst_realm_id, src_slug)?;
 
     info!(
         src_slug,
@@ -136,7 +147,19 @@ pub fn execute_cross_realm_migration(
             src_slug,
             &user_ids,
             &mut report,
-        )?;
+        )
+        .map_err(CrossRealmMigrationError::Conflict)?;
+    }
+
+    if !started {
+        let destination = dst_realm_id.as_uuid().to_string();
+        storage
+            .put(
+                &sys,
+                &keys::config_migration_destination_key(src_slug),
+                destination.as_bytes(),
+            )
+            .map_err(|e| not_recorded(src_slug, &e))?;
     }
 
     for user_id in &user_ids {
@@ -153,9 +176,10 @@ pub fn execute_cross_realm_migration(
     }
 
     if report.failed > 0 {
-        warn!(
+        error!(
             src_slug,
             failed = report.failed,
+            users = ?report.failed_users,
             "migration: some users were not migrated and stay in the source realm; \
              the next start tries them again"
         );
@@ -177,6 +201,46 @@ pub fn execute_cross_realm_migration(
     );
 
     Ok(report)
+}
+
+fn not_recorded(src_slug: &str, reason: &dyn std::fmt::Display) -> CrossRealmMigrationError {
+    CrossRealmMigrationError::NotRecorded {
+        source_realm: src_slug.to_string(),
+        reason: reason.to_string(),
+    }
+}
+
+fn refuse_other_destination(
+    engine: &dyn IdentityEngine,
+    storage: &dyn StorageEngine,
+    dst_realm_id: &RealmId,
+    src_slug: &str,
+) -> Result<bool, CrossRealmMigrationError> {
+    let key = keys::config_migration_destination_key(src_slug);
+    let Some(row) = storage
+        .get(&keys::system_realm_id(), &key)
+        .map_err(|e| not_recorded(src_slug, &e))?
+    else {
+        return Ok(false);
+    };
+    let started = String::from_utf8_lossy(&row).into_owned();
+    if started == dst_realm_id.as_uuid().to_string() {
+        return Ok(true);
+    }
+    let name = |id: &str| {
+        let realm = uuid::Uuid::parse_str(id)
+            .ok()
+            .and_then(|id| engine.get_realm(&RealmId::new(id)).ok().flatten());
+        realm.map_or_else(
+            || format!("{id} (deleted)"),
+            |realm| format!("{} ({id})", realm.name()),
+        )
+    };
+    Err(CrossRealmMigrationError::OtherDestination {
+        source_realm: src_slug.to_string(),
+        configured: name(&dst_realm_id.as_uuid().to_string()),
+        started: name(&started),
+    })
 }
 
 fn list_source_users(
@@ -272,7 +336,7 @@ impl Progress {
         let Some(marker) = storage.get(&keys::system_realm_id(), &key)? else {
             return Ok(Self::NotCopied);
         };
-        if marker == copying_marker(dst_realm_id) {
+        if marker == COPYING_MARKER {
             let copied = storage.get(dst_realm_id, &keys::encode_user_id(user_id))?;
             return Ok(if copied.is_some() {
                 Self::RowsCopied
@@ -288,12 +352,9 @@ impl Progress {
     }
 }
 
+const COPYING_MARKER: &[u8] = b"copying";
 const COPIED_MARKER: &[u8] = b"copied";
 const DONE_MARKER: &[u8] = b"done";
-
-fn copying_marker(dst_realm_id: &RealmId) -> Vec<u8> {
-    format!("copying:{}", dst_realm_id.as_uuid()).into_bytes()
-}
 
 fn migrate_user(
     engine: &dyn IdentityEngine,
@@ -312,8 +373,10 @@ fn migrate_user(
         Ok(UserOutcome::Skipped) => report.skipped += 1,
         Ok(UserOutcome::NotInSource) => {}
         Err(reason) => {
-            warn!(reason, user_uuid = %user_id.as_uuid(), src_slug, "user not migrated");
             report.failed += 1;
+            report
+                .failed_users
+                .push(format!("{}: {reason}", user_id.as_uuid()));
         }
     }
 }
@@ -365,7 +428,7 @@ fn try_migrate_user(
             return Ok(UserOutcome::Skipped);
         }
         let batch = build_user_batch(user_id, user.email(), src_realm_id, storage)?;
-        mark(&copying_marker(dst_realm_id))?;
+        mark(COPYING_MARKER)?;
         copy_totp_factor(engine, src_realm_id, dst_realm_id, user_id)
             .map_err(|e| format!("the authenticator app was not copied: {e}"))?;
         storage
@@ -375,14 +438,23 @@ fn try_migrate_user(
 
     if progress != Progress::Copied {
         let (translated, rbac_skipped) =
-            migrate_rbac_assignments(rbac, src_realm_id, dst_realm_id, user_id, opts);
+            migrate_rbac_assignments(rbac, src_realm_id, dst_realm_id, user_id, opts)
+                .map_err(|e| format!("a role was not copied: {e}"))?;
         report.role_assignments_translated += translated;
         report.role_assignments_skipped += rbac_skipped;
         if opts.orgs {
-            migrate_org_memberships(engine, src_realm_id, dst_realm_id, user_id);
+            migrate_org_memberships(engine, src_realm_id, dst_realm_id, user_id)
+                .map_err(|e| format!("an organization membership was not copied: {e}"))?;
         }
         mark(COPIED_MARKER)?;
     }
+
+    let not_copied = records_not_copied(engine, storage, src_realm_id, &user)
+        .map_err(|e| format!("the agents and provider links cannot be read: {e}"))?;
+    for note in &not_copied {
+        warn!(src_slug, "migration: {note}");
+    }
+    report.not_copied.extend(not_copied);
 
     if opts.move_semantics {
         engine
@@ -414,6 +486,74 @@ fn copy_totp_factor(
         engine.import_mfa_factor(dst_realm_id, &factor, true)?;
     }
     Ok(())
+}
+
+fn records_not_copied(
+    engine: &dyn IdentityEngine,
+    storage: &dyn StorageEngine,
+    src_realm_id: &RealmId,
+    user: &User,
+) -> Result<Vec<String>, IdentityError> {
+    let who = format!(
+        "user {} ({})",
+        user.id().as_uuid(),
+        crate::identity::email::mask_email_address(user.email())
+    );
+    let mut notes = Vec::new();
+    let mut providers = Vec::new();
+    for (idp_id, _) in engine.list_external_identities_for_user(src_realm_id, user.id())? {
+        let provider = engine
+            .get_idp(src_realm_id, &idp_id)?
+            .map_or_else(|| idp_id.as_uuid().to_string(), |idp| idp.name);
+        notes.push(format!(
+            "{who}: the link to the sign-in provider '{provider}' is not copied; \
+             link the account again after the first sign-in"
+        ));
+        providers.push(provider);
+    }
+    if !providers.is_empty()
+        && !has_own_credential(storage, src_realm_id, user.id())
+            .map_err(|e| IdentityError::Storage(Box::new(e)))?
+    {
+        notes.push(format!(
+            "{who}: has no password and no passkey, and signs in only through '{}'; \
+             the destination realm needs the same provider",
+            providers.join("', '")
+        ));
+    }
+
+    let owned = ListAgentsQuery {
+        owner_id: Some(AgentOwner::User(user.id().clone())),
+        ..ListAgentsQuery::default()
+    };
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = engine.list_agents(src_realm_id, &owned, cursor.as_deref(), 100)?;
+        notes.extend(page.items.iter().map(|agent| {
+            format!(
+                "{who}: the agent '{}' is not copied; create it again in the destination realm",
+                agent.display_name()
+            )
+        }));
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            return Ok(notes);
+        }
+    }
+}
+
+fn has_own_credential(
+    storage: &dyn StorageEngine,
+    realm_id: &RealmId,
+    user_id: &UserId,
+) -> Result<bool, StorageError> {
+    let passkeys = keys::encode_webauthn_credentials_prefix(user_id);
+    Ok(storage
+        .get(realm_id, &keys::encode_credential_key(user_id))?
+        .is_some()
+        || !storage
+            .scan(realm_id, &passkeys, &keys::prefix_end(&passkeys))?
+            .is_empty())
 }
 
 type KvPair = (Vec<u8>, Vec<u8>);
@@ -457,7 +597,10 @@ fn build_user_batch(
 
         if let Some(cred_id_b64) = discoverable_credential_id(&entry.value) {
             let disc_key = keys::encode_webauthn_discoverable(&cred_id_b64);
-            if let Some(disc_bytes) = storage.get(src_realm_id, &disc_key).unwrap_or(None) {
+            if let Some(disc_bytes) = storage
+                .get(src_realm_id, &disc_key)
+                .map_err(|e| e.to_string())?
+            {
                 batch.push((disc_key, disc_bytes));
             }
         }
@@ -472,73 +615,46 @@ fn migrate_rbac_assignments(
     dst_realm_id: &RealmId,
     user_id: &UserId,
     opts: &CrossRealmMigrateOptions,
-) -> (u64, u64) {
-    let assignments = match rbac.list_user_assignments(src_realm_id, user_id) {
-        Ok(a) => a,
-        Err(e) => {
-            warn!(error = %e, user_uuid = %user_id.as_uuid(), "failed to list user RBAC assignments; skipping RBAC migration");
-            return (0, 0);
-        }
-    };
-
+) -> Result<(u64, u64), RbacError> {
     let mut translated: u64 = 0;
     let mut skipped: u64 = 0;
 
-    for assignment in &assignments {
-        if !opts.orgs {
-            if let Scope::Org { .. } = &assignment.scope {
-                skipped += 1;
-                continue;
-            }
+    for assignment in rbac.list_user_assignments(src_realm_id, user_id)? {
+        if !opts.orgs && matches!(assignment.scope, Scope::Org { .. }) {
+            skipped += 1;
+            continue;
         }
 
-        let src_role = match rbac.get_role(src_realm_id, &assignment.role_id) {
-            Ok(Some(r)) => r,
-            Ok(None) => {
-                warn!(role_id = %assignment.role_id.as_uuid(), "source role not found; skipping assignment");
-                skipped += 1;
-                continue;
-            }
-            Err(e) => {
-                warn!(error = %e, "failed to load source role; skipping assignment");
-                skipped += 1;
-                continue;
-            }
+        let Some(src_role) = rbac.get_role(src_realm_id, &assignment.role_id)? else {
+            warn!(role_id = %assignment.role_id.as_uuid(), "source role not found; skipping assignment");
+            skipped += 1;
+            continue;
+        };
+        let dst_role = rbac
+            .get_role_by_name(dst_realm_id, &src_role.name)?
+            .filter(|role| role.status == RoleStatus::Active);
+        let Some(dst_role) = dst_role else {
+            warn!(
+                role_name = src_role.name,
+                "no matching role in destination; skipping assignment"
+            );
+            skipped += 1;
+            continue;
         };
 
-        let dst_role = match rbac.get_role_by_name(dst_realm_id, &src_role.name) {
-            Ok(Some(r)) => r,
-            Ok(None) => {
-                warn!(
-                    role_name = src_role.name,
-                    "no matching role in destination; skipping assignment"
-                );
-                skipped += 1;
-                continue;
-            }
-            Err(e) => {
-                warn!(error = %e, "failed to look up destination role; skipping assignment");
-                skipped += 1;
-                continue;
-            }
-        };
-
-        let req = AssignRoleRequest {
-            role_id: dst_role.id,
-            subject: Subject::User(user_id.clone()),
-            scope: assignment.scope.clone(),
-            assigned_by: None,
-        };
-        match rbac.assign_role(dst_realm_id, &req) {
-            Ok(_) => translated += 1,
-            Err(e) => {
-                warn!(error = %e, "failed to assign role in destination; skipping");
-                skipped += 1;
-            }
-        }
+        rbac.assign_role(
+            dst_realm_id,
+            &AssignRoleRequest {
+                role_id: dst_role.id,
+                subject: Subject::User(user_id.clone()),
+                scope: assignment.scope,
+                assigned_by: None,
+            },
+        )?;
+        translated += 1;
     }
 
-    (translated, skipped)
+    Ok((translated, skipped))
 }
 
 fn migrate_org_memberships(
@@ -546,52 +662,28 @@ fn migrate_org_memberships(
     src_realm_id: &RealmId,
     dst_realm_id: &RealmId,
     user_id: &UserId,
-) {
+) -> Result<(), IdentityError> {
     let mut cursor: Option<String> = None;
     loop {
-        let page = match engine.list_user_organizations(
-            src_realm_id,
-            user_id,
-            cursor.as_deref(),
-            100,
-        ) {
-            Ok(p) => p,
-            Err(e) => {
-                warn!(error = %e, user_uuid = %user_id.as_uuid(), "failed to list user org memberships");
-                break;
-            }
-        };
+        let page = engine.list_user_organizations(src_realm_id, user_id, cursor.as_deref(), 100)?;
 
         for membership in &page.items {
-            let Ok(Some(src_org)) = engine.get_organization(src_realm_id, membership.org_id())
+            let Some(src_org) = engine.get_organization(src_realm_id, membership.org_id())? else {
+                continue;
+            };
+            let Some(dst_org) = engine.get_organization_by_slug(dst_realm_id, src_org.slug())?
             else {
                 continue;
             };
-
-            let dst_org = match engine.get_organization_by_slug(dst_realm_id, src_org.slug()) {
-                Ok(Some(o)) => o,
-                Ok(None) => continue,
-                Err(e) => {
-                    warn!(error = %e, org_slug = src_org.slug(), "destination org lookup failed; skipping membership");
-                    continue;
-                }
-            };
-
-            if let Err(e) =
-                engine.add_member(dst_realm_id, dst_org.id(), user_id, membership.role())
-            {
-                warn!(
-                    error = %e,
-                    org_slug = src_org.slug(),
-                    user_uuid = %user_id.as_uuid(),
-                    "failed to add user to destination org"
-                );
+            match engine.add_member(dst_realm_id, dst_org.id(), user_id, membership.role()) {
+                Ok(_) | Err(IdentityError::AlreadyMember) => {}
+                Err(e) => return Err(e),
             }
         }
 
-        match page.next_cursor {
-            Some(c) => cursor = Some(c),
-            None => break,
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            return Ok(());
         }
     }
 }

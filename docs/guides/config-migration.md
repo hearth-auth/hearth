@@ -68,9 +68,22 @@ realms:
 
 The account of each user is written as an atomic batch, and a progress key (`config:migration:progress:{source}:{user_id}`) records how far the user has come. If Hearth stops during the migration, the next boot continues where it stopped, with each `on_conflict` setting. A user who is already in the destination is not copied again: the next boot only removes the account from the source.
 
+The account in the source goes only when the account, the roles and the organization memberships of the user are in the destination. When one of them cannot be written, the user stays complete in the source, the migration is recorded as failed, an error in the log names the user ID with the reason, and the next boot tries again. This also applies when the destination organization is suspended or full. A role or an organization that the destination realm does not have is left out.
+
+An unfinished migration belongs to its destination. When `hearth.yaml` names another destination realm before the migration is finished, Hearth refuses to start and changes nothing. Either put the first destination back and start again, or remove `migrate_from` or `copy_from` and move the remaining users by hand.
+
 ### What a move does to the source account
 
 `migrate_from` deletes each moved user from the source realm in the same way as a deletion in the admin console: the sessions and refresh tokens of the user in the source realm end, and the audit log of the source realm has a `user_deleted` event. The user signs in again in the destination realm. `copy_from` changes nothing in the source realm.
+
+Two things of a user are not copied, and a move deletes them with the account. The log names them for each user:
+
+| Not copied | What to do |
+|------------|------------|
+| Links to outside sign-in providers | The user links the account again after the first sign-in. A user with no password and no passkey signs in only through the provider: add the same provider to the destination realm. The log has a line of its own for each of these users. |
+| Agents that the user owns | Create the agent again in the destination realm. It gets new credentials. |
+
+To see what a move will leave out, run it as `copy_from` in a copy of the data directory first.
 
 ### `archive_drop`
 
