@@ -6,7 +6,7 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use tracing::{debug, warn};
 
-use crate::audit::{AuditEngine, AuditEvent, AuditImportPlan, ChainVerifier};
+use crate::audit::{AuditEngine, AuditEvent, ChainVerifier};
 use crate::core::{ClientId, ImportOutcome, RealmId};
 use crate::identity::federation::IdpConfig;
 use crate::identity::{
@@ -1010,7 +1010,6 @@ struct CheckedRealm {
 #[derive(Clone, Copy, Default)]
 struct CheckedAudit {
     events: u64,
-    plan: AuditImportPlan,
     chain_verified: bool,
 }
 
@@ -1055,7 +1054,6 @@ fn check_audit_events(
                 )));
             }
         }
-        audit.plan.observe(&event);
     }
     Ok(audit)
 }
@@ -1174,10 +1172,10 @@ impl RealmRestore<'_> {
                 None
             }
         });
-        let outcome =
-            self.importer
-                .audit
-                .import_event_stream(self.realm.id(), &audit.plan, &mut events);
+        let outcome = self
+            .importer
+            .audit
+            .import_event_stream(self.realm.id(), &mut events);
         drop(events);
         match (outcome, failure) {
             (Ok(outcome), None) => {
