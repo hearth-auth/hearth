@@ -19,6 +19,10 @@ pub fn acting_as<T>(who: Option<AuditContext>, call: impl FnOnce() -> T) -> T {
     call()
 }
 
+pub fn acting() -> Option<AuditContext> {
+    ACTING.with_borrow(Clone::clone)
+}
+
 pub(super) fn attribute(mut event: CreateAuditEvent) -> CreateAuditEvent {
     ACTING.with_borrow(|acting| {
         let Some(acting) = acting else {

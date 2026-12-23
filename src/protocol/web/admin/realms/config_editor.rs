@@ -111,6 +111,23 @@ pub async fn admin_config_editor_preview(
     })
 }
 
+fn record_config_change(
+    state: &WebState,
+    session: &super::auth::UiSession,
+    outcome: &str,
+    archived_realms: &[String],
+) {
+    let system = crate::identity::keys::system_realm_id();
+    super::super::record_change(
+        state,
+        session,
+        &system,
+        crate::audit::AuditAction::ConfigUpdated,
+        ("config", system.as_uuid()),
+        &serde_json::json!({ "outcome": outcome, "archived_realms": archived_realms }),
+    );
+}
+
 pub async fn admin_config_editor_apply(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -122,14 +139,17 @@ pub async fn admin_config_editor_apply(
 
     let new_yaml = form.yaml;
 
-    if let Err(e) = Config::from_yaml_str(&new_yaml) {
-        return render_config_editor_with_flash(
-            &state,
-            &session,
-            &new_yaml,
-            Flash::error(format!("Validation failed: {e}")),
-        );
-    }
+    let config = match Config::from_yaml_str(&new_yaml) {
+        Ok(config) => config,
+        Err(e) => {
+            return render_config_editor_with_flash(
+                &state,
+                &session,
+                &new_yaml,
+                Flash::error(format!("Validation failed: {e}")),
+            );
+        }
+    };
 
     let Some(config_path) = &state.config_path else {
         return render_config_editor_with_flash(
@@ -140,7 +160,10 @@ pub async fn admin_config_editor_apply(
         );
     };
 
+    let archived = realms_archived_by(&state, &config).await;
+    record_config_change(&state, &session, "requested", &archived);
     if let Err(e) = tokio::fs::write(config_path, &new_yaml).await {
+        record_config_change(&state, &session, "failed", &archived);
         tracing::error!(error = %e, "failed to write config file");
         return render_config_editor_with_flash(
             &state,
@@ -437,7 +460,7 @@ async fn realms_archived_by(state: &Arc<WebState>, config: &Config) -> Vec<Strin
 
 pub async fn admin_config_editor_visual_apply(
     State(state): State<Arc<WebState>>,
-    RequireAdmin(_session): RequireAdmin,
+    RequireAdmin(session): RequireAdmin,
     _csrf: RequireCsrf,
     Query(q): Query<VisualApplyQuery>,
     axum::Json(json): axum::Json<serde_json::Value>,
@@ -477,7 +500,9 @@ pub async fn admin_config_editor_visual_apply(
         .into_response();
     };
 
+    record_config_change(&state, &session, "requested", &would_archive);
     if let Err(e) = tokio::fs::write(config_path, &new_yaml).await {
+        record_config_change(&state, &session, "failed", &would_archive);
         tracing::error!(error = %e, "failed to write config file (visual editor)");
         return axum::response::Json(serde_json::json!({
             "ok": false,

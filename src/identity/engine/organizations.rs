@@ -113,7 +113,7 @@ impl EmbeddedIdentityEngine {
             realm_id,
             None,
             AuditAction::OrgCreated,
-            "org",
+            "organization",
             &org_id.as_uuid().to_string(),
         )?;
 
@@ -225,7 +225,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             realm_id,
             None,
             AuditAction::OrgUpdated,
-            "org",
+            "organization",
             &org_id.as_uuid().to_string(),
         )?;
         let mfa = org.config().mfa_required;
@@ -280,7 +280,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             realm_id,
             None,
             AuditAction::OrgDeleted,
-            "org",
+            "organization",
             &org_id.as_uuid().to_string(),
         )?;
 

@@ -126,7 +126,7 @@ pub async fn admin_api_user_required_actions_patch(
     actions.retain(|a| !remove_actions.contains(a));
 
     let updated = match state
-        .identity
+        .identity_as(&session)
         .update_user(
             target.id(),
             &uid,

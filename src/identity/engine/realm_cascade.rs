@@ -30,6 +30,7 @@ impl EmbeddedIdentityEngine {
         let rsa_id_token_retiring_keys = self.realm_id_token_rsa_retiring_keys.clone();
         let control = Arc::clone(&self.control);
         let existing_realm_bg = existing_realm.cloned();
+        let acting = crate::audit::acting();
 
         handle.spawn(async move {
             tracing::info!(
@@ -63,7 +64,9 @@ impl EmbeddedIdentityEngine {
                 resource_id: realm_id_bg.as_uuid().to_string(),
                 metadata: None,
             };
-            let _ = audit.append(&audit_event);
+            crate::audit::acting_as(acting, || {
+                crate::audit::record::record(audit.as_ref(), &audit_event);
+            });
             audit.forget_realm(&realm_id_bg);
 
             signing_keys.remove(&realm_id_bg);

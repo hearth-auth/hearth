@@ -239,11 +239,8 @@ pub async fn admin_realm_delete(
     let realm_id = target.id().clone();
 
     match state.identity.get_realm(&realm_id).await {
-        Ok(Some(_)) => match state.identity.delete_realm(&realm_id).await {
-            Ok(()) => {
-                audit_realm_event(&state, &session, &realm_id, "delete");
-                Redirect::to("/ui/admin/realms").into_response()
-            }
+        Ok(Some(_)) => match state.identity_as(&session).delete_realm(&realm_id).await {
+            Ok(()) => Redirect::to("/ui/admin/realms").into_response(),
             Err(IdentityError::RealmNotFound) => {
                 super::handlers_common::not_found("Realm not found")
             }
@@ -260,38 +257,6 @@ pub async fn admin_realm_delete(
             tracing::warn!(error = %e, "get_realm failed");
             super::handlers_common::server_error()
         }
-    }
-}
-
-fn audit_realm_event(
-    state: &Arc<WebState>,
-    session: &super::auth::UiSession,
-    realm_id: &RealmId,
-    op: &'static str,
-) {
-    use crate::audit::{AuditAction, CreateAuditEvent};
-    let action = match op {
-        "create" => AuditAction::RealmCreated,
-        "update" => AuditAction::RealmUpdated,
-        "delete" => AuditAction::RealmDeleted,
-        _ => return,
-    };
-    let scope_realm = if op == "delete" {
-        crate::identity::keys::system_realm_id()
-    } else {
-        realm_id.clone()
-    };
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: scope_realm,
-        actor: session.user_id.as_uuid().to_string(),
-        action,
-        resource_type: "realm".to_string(),
-        resource_id: realm_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({ "via": "ui" }),
-        )),
-    }) {
-        tracing::warn!(error = %e, "realm admin audit append failed");
     }
 }
 
@@ -540,7 +505,7 @@ pub struct PatchRealmConfigBody {
 
 pub async fn admin_api_realm_config_patch(
     State(state): State<Arc<WebState>>,
-    RequireAdmin(_session): RequireAdmin,
+    RequireAdmin(session): RequireAdmin,
     _csrf: RequireCsrf,
     target: TargetRealm,
     AxumPath(_realm_name): AxumPath<String>,
@@ -608,7 +573,7 @@ pub async fn admin_api_realm_config_patch(
     }
 
     match state
-        .identity
+        .identity_as(&session)
         .update_realm(
             target.id(),
             &UpdateRealmRequest {

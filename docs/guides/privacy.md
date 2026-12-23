@@ -313,7 +313,7 @@ completeness so operators can verify storage cleanliness via prefix scans.
   "realm_id":        UUID,
   "actor":           String,   // user ID or "system" — PII (user identifier)
   "action":          String,   // AuditAction enum variant (see §6.2)
-  "resource_type":   String,   // e.g. "user", "session", "realm", "org"
+  "resource_type":   String,   // e.g. "user", "session", "realm", "organization"
   "resource_id":     String,   // UUID of the affected entity — PII (target identifier)
   "timestamp":       i64,      // Unix microseconds
   "metadata":        Object?,  // free-form JSON — see §6.3
