@@ -35,6 +35,7 @@ mod preflight;
 
 mod adapter;
 mod clock_offset;
+mod forming;
 mod forwarding;
 mod lag_monitor;
 mod step_down;
@@ -112,6 +113,14 @@ pub enum ClusterError {
     )]
     JoinsExisting,
 
+    #[error(
+        "this node holds data, and node {peer} is not confirmed to hold the same data: {why}. A \
+         cluster does not copy data that was there before it formed, so the nodes would differ \
+         for ever. Stop every node, copy this node's data directory (without raft.db) to the \
+         others, and start them again. This node keeps asking and forms the cluster when they match"
+    )]
+    PeerDataDiffers { peer: u64, why: String },
+
     #[error("this node is already stepping down")]
     StepDownInProgress,
 
@@ -185,6 +194,7 @@ pub struct ClusterEngine {
     write_timeout: Duration,
     self_node_id: Option<u64>,
     initial_members: Option<BTreeMap<u64, HearthNode>>,
+    forming: Option<Arc<forming::Forming>>,
     observer_slot: Option<Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>>,
     forwarding: Option<Forwarding>,
     clock_offset: ClockOffsetMonitor,
@@ -210,6 +220,7 @@ impl ClusterEngine {
             write_timeout: Duration::from_millis(ClusterConfig::DEFAULT_WRITE_TIMEOUT_MS),
             self_node_id: None,
             initial_members: None,
+            forming: None,
             observer_slot: None,
             forwarding: None,
             clock_offset: ClockOffsetMonitor::default(),
@@ -311,6 +322,16 @@ impl ClusterEngine {
         } else if log_state.last_log_id.is_none() && vote.is_none() {
             return Err(refuse_restart_without_raft_log(&raft_db_path));
         }
+        let held = if log_state.last_log_id.is_none() && vote.is_none() {
+            let store = Arc::clone(&inner);
+            let digest = spawn_blocking(move || forming::StoreDigest::of(&*store))
+                .await
+                .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?
+                .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?;
+            Some(digest)
+        } else {
+            None
+        };
 
         let cluster_identity = log_store
             .cluster_identity()
@@ -322,6 +343,10 @@ impl ClusterEngine {
             .with_removal(Arc::clone(&removal));
         let membership = membership::MembershipOps::new(&network_factory);
         let preflight = preflight::Preflight::new(network_factory.node_info_client());
+        let forming = Arc::new(forming::Forming::new(
+            held,
+            network_factory.node_info_client(),
+        ));
         let asks_when_silent = network_factory.node_info_client();
         let forwarding = Forwarding {
             client: network_factory.leader_forwarder(),
@@ -354,8 +379,14 @@ impl ClusterEngine {
         ));
 
         let initial_members = initial_members_of(config);
-        Self::self_initialise_if_designated(&raft, &cluster_identity, config, &initial_members)
-            .await;
+        Self::self_initialise_if_designated(
+            &raft,
+            &cluster_identity,
+            &forming,
+            config,
+            &initial_members,
+        )
+        .await;
 
         info!(
             node_id = config.node_id,
@@ -374,6 +405,7 @@ impl ClusterEngine {
             write_timeout,
             self_node_id: Some(config.node_id),
             initial_members: Some(initial_members),
+            forming: Some(forming),
             observer_slot: Some(observer_slot),
             forwarding: Some(forwarding),
             clock_offset: ClockOffsetMonitor::default(),
@@ -390,7 +422,8 @@ impl ClusterEngine {
 
     async fn self_initialise_if_designated(
         raft: &openraft::Raft<HearthRaftConfig>,
-        cluster_identity: &ClusterIdentity,
+        cluster_identity: &Arc<ClusterIdentity>,
+        forming: &Arc<forming::Forming>,
         config: &ClusterConfig,
         initial_members: &BTreeMap<u64, HearthNode>,
     ) {
@@ -399,34 +432,14 @@ impl ClusterEngine {
             && !config.peers.is_empty()
             && designated_initialiser == Some(config.node_id)
         {
-            match raft.is_initialized().await {
-                Ok(false) => match initialize_with_cluster_id(
-                    raft,
-                    cluster_identity,
-                    config.node_id,
-                    initial_members.clone(),
-                )
-                .await
-                {
-                    Ok(cluster_id) => info!(
-                        node_id = config.node_id,
-                        members = initial_members.len(),
-                        %cluster_id,
-                        "cold cluster: Raft membership initialised from cluster.peers"
-                    ),
-                    Err(e) => warn!(
-                        node_id = config.node_id,
-                        error = %e,
-                        "cold cluster: self-initialisation refused; the cluster may need an \
-                         explicit POST /admin/cluster/bootstrap"
-                    ),
-                },
-                Ok(true) => {}
-                Err(e) => warn!(
-                    error = %e,
-                    "could not read Raft initialisation state; skipping self-initialisation"
-                ),
-            }
+            forming::self_initialise(
+                raft,
+                cluster_identity,
+                forming,
+                config.node_id,
+                initial_members.clone(),
+            )
+            .await;
         }
     }
 
@@ -434,9 +447,10 @@ impl ClusterEngine {
         &self,
         members: BTreeMap<u64, HearthNode>,
     ) -> Result<(), ClusterError> {
-        let (Some(raft), Some(identity), Some(node_id)) = (
+        let (Some(raft), Some(identity), Some(forming), Some(node_id)) = (
             self.raft.as_ref(),
             self.cluster_identity.as_ref(),
+            self.forming.as_ref(),
             self.self_node_id,
         ) else {
             return Err(ClusterError::Raft(
@@ -446,7 +460,7 @@ impl ClusterEngine {
         if self.join_existing {
             return Err(ClusterError::JoinsExisting);
         }
-        initialize_with_cluster_id(raft, identity, node_id, members)
+        initialize_with_cluster_id(raft, identity, forming, node_id, members)
             .await
             .map(|_| ())
     }
@@ -1017,6 +1031,7 @@ impl IncomingRpcDispatch for ClusterEngine {
 async fn initialize_with_cluster_id(
     raft: &openraft::Raft<HearthRaftConfig>,
     identity: &ClusterIdentity,
+    forming: &forming::Forming,
     node_id: u64,
     members: BTreeMap<u64, HearthNode>,
 ) -> Result<ClusterId, ClusterError> {
@@ -1034,6 +1049,7 @@ async fn initialize_with_cluster_id(
             return Err(ClusterError::NotTheInitialiser { designated });
         }
     }
+    forming.check_peers(node_id, &members).await?;
     let cluster_id = identity
         .adopt(ClusterId::random())
         .await

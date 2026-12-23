@@ -1145,7 +1145,11 @@ async fn a_node_whose_raft_log_cannot_be_written_ends_with_the_reason() {
         admin_json(&client, reqwest::Method::POST, &url, &token, None).await;
     }
     let status = poll::eventually(Duration::from_secs(20), async || {
-        let ended = third.borrow_mut().0.try_wait().expect("the state of node 3");
+        let ended = third
+            .borrow_mut()
+            .0
+            .try_wait()
+            .expect("the state of node 3");
         ended.ok_or(Diagnosis(log))
     })
     .await;

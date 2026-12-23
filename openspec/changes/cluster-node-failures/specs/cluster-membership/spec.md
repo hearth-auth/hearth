@@ -8,6 +8,17 @@ When the Raft core of a running node stops because of an error, the process SHAL
 - **THEN** its process ends with a failure status and names the reason
 - **AND** the other two nodes stay ready
 
+### Requirement: A node with data forms a cluster only with equal peers
+A node whose store holds data SHALL initialise a cluster only after every other member answered that it belongs to no cluster and holds the same realm IDs and the same system-realm rows, node-local rate limits excepted. Until then it SHALL name a member that differs or did not answer in its log and in the answer of `POST /admin/cluster/bootstrap`, and SHALL ask again.
+
+#### Scenario: One node was restored and the others are empty
+- **WHEN** the lowest node ID starts on a restored store and its peers start empty
+- **THEN** no cluster forms, and the log names a peer that holds other data
+
+#### Scenario: Every node holds the same copy
+- **WHEN** every member starts on a copy of one stopped store
+- **THEN** the lowest node ID initialises the cluster
+
 ### Requirement: A node without its Raft log does not start
 A node whose store holds the state of a cluster SHALL NOT start when its Raft log and vote are missing. It SHALL name the file and the way to replace the node.
 

@@ -70,6 +70,18 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   * On a seeded or restored store the window ends at once. The nodes serve HTTP
     with no leader (seen 2026-10-06 in the Jepsen harness, `jepsen/`). Every
     write fails until a leader exists, so `/readyz` answers `503` until then.
+* **A node with data forms a cluster only with peers that hold the same.** A
+  cluster copies only what is written after it formed. So when the lowest-ID
+  node starts with data (a seeded or restored store, or the store of a former
+  single node), it first asks every peer what it holds, and initialises when all
+  of them hold the same realms and the same system realm. Until then it logs the
+  first peer that differs or does not answer, about every 30 seconds, and keeps
+  asking; `POST /admin/cluster/bootstrap` answers `409` with the same reason.
+  Stop the nodes, copy the data directory without `raft.db` to every node and
+  start them again. All peers must be up for this first start. Two limits: users
+  and sessions of the other realms are not compared, so take every copy from the
+  same stopped store; and a lowest-ID node with an **empty** store asks nobody,
+  so never put data on another node only.
 * **`/readyz` in cluster mode** answers `503` with `"cluster": "no_leader"`
   while the node knows no leader, and with `"cluster": "no_quorum"` while it
   leads but no quorum has acknowledged it for over 3 s. A node restarted on
@@ -645,7 +657,7 @@ curl -s -X POST http://10.0.0.1:8420/admin/cluster/bootstrap \
 ```
 
 **Error responses:**
-- `409 Conflict` — this node is initialised already (safe to ignore on retry), or it is not the lowest node ID in `cluster.peers` (the body names the node that is)
+- `409 Conflict` — this node is initialised already (safe to ignore on retry), or it is not the lowest node ID in `cluster.peers` (the body names the node that is), or this node holds data and a peer is not confirmed to hold the same (the body names the peer)
 - `503 Service Unavailable` — server is running in single-node mode (no `cluster:` config)
 
 ---

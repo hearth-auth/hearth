@@ -41,6 +41,7 @@ pub(crate) async fn admin_cluster_bootstrap(
             ClusterError::AlreadyInitialized(_)
                 | ClusterError::NotTheInitialiser { .. }
                 | ClusterError::JoinsExisting
+                | ClusterError::PeerDataDiffers { .. }
         ) {
             StatusCode::CONFLICT
         } else {
