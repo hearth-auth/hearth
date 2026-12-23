@@ -989,6 +989,7 @@ pub struct JwtBearerRequest {
     pub client_id: ClientId,
     pub assertion: String,
     pub scope: Option<String>,
+    pub resource: Option<String>,
     pub dpop_jkt: Option<String>,
 }
 
@@ -1036,12 +1037,14 @@ impl ClientCredentialsResponse {
 pub struct PendingDeviceAuthorization {
     pub client_id: ClientId,
     pub scope: Option<String>,
+    pub resource: Option<crate::core::Uri>,
 }
 
 #[derive(Debug, Clone)]
 pub struct DeviceAuthorizationRequest {
     pub client_id: ClientId,
     pub scope: Option<String>,
+    pub resource: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1075,6 +1078,8 @@ pub(crate) struct StoredDeviceCode {
     pub(crate) last_polled_at: Option<Timestamp>,
     #[serde(default)]
     pub(crate) mfa_proof: crate::identity::MfaProof,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) resource: Option<crate::core::Uri>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -825,6 +825,7 @@ async fn device_code_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> Gra
                 &device_code,
                 &oauth_client_id,
                 dpop_jkt.as_deref(),
+                body.resource.as_deref(),
             )
             .await
         {
@@ -889,6 +890,7 @@ async fn realm_device_code_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) 
                 &device_code,
                 &oauth_client_id,
                 dpop_jkt.as_deref(),
+                body.resource.as_deref(),
             )
             .await
         {
@@ -924,6 +926,7 @@ async fn jwt_bearer_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> Gran
         client_id: oauth_client_id,
         assertion: assertion.expose().to_string(),
         scope: body.scope,
+        resource: body.resource,
         dpop_jkt: dpop_jkt.clone(),
     };
     Ok(

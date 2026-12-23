@@ -45,5 +45,6 @@ pub trait DeviceFlowEngine: Send + Sync {
         device_code: &str,
         client_id: &crate::core::ClientId,
         dpop_jkt: Option<&str>,
+        resource: Option<&str>,
     ) -> Result<OidcTokenResponse, IdentityError>;
 }

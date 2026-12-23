@@ -7,6 +7,14 @@ An access token issued for a `resource` MUST carry an `aud` claim that is the re
 - **WHEN** a client completes an authorization code flow with `resource=https://mcp.example.com`
 - **THEN** the access token's `aud` is `https://mcp.example.com`
 
+#### Scenario: A device asks for a resource
+- **WHEN** a client starts a device flow with `resource=https://mcp.example.com` and the user approves it
+- **THEN** the access token's `aud` is `https://mcp.example.com`, also after a refresh
+
+#### Scenario: A JWT-bearer grant for an unregistered resource
+- **WHEN** a client sends a `jwt-bearer` grant with a `resource` that is not a registered protected resource
+- **THEN** the response is `400 invalid_target`
+
 #### Scenario: No resource requested
 - **WHEN** a client completes a flow without a `resource` parameter
 - **THEN** the access token's `aud` is Hearth's default audience
@@ -24,7 +32,7 @@ A resource server SHALL introspect as the client its entry names in `introspecti
 
 #### Scenario: An unrelated client introspects the same token
 - **WHEN** a different client of the realm introspects that token
-- **THEN** the response is `active: false`
+- **THEN** the response is `active: false`, also when that client's `access_token_authorization` is `introspection` or `decision`
 
 #### Scenario: The named client does not exist
 - **WHEN** a `protected_resources` entry names an `introspection_client` that is not an application of the realm

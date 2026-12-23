@@ -14,3 +14,12 @@ Each `audience` and `resource` value in a token exchange MUST either be an audie
 #### Scenario: A resource token cannot come back to Hearth
 - **WHEN** a client exchanges a token whose `aud` is a protected resource with `audience=hearth`
 - **THEN** the response is `400 {"error":"invalid_target"}`
+
+## ADDED Requirements
+
+### Requirement: A token exchange has one target
+A token exchange that names two different targets in `resource` and `audience` SHALL be refused with `400 invalid_target`. A client that needs both asks for one token each.
+
+#### Scenario: Two targets
+- **WHEN** a client exchanges a token with `resource` and `audience` set to two different protected resources
+- **THEN** the response is `400 {"error":"invalid_target"}`

@@ -296,13 +296,19 @@ impl EmbeddedIdentityEngine {
             .as_deref()
             .map(|t| self.resolve_exchange_target(realm_id, &subject_claims.aud, t))
             .transpose()?;
-        Ok(if let Some(resource_uri) = resource_target {
-            crate::identity::tokens::Audience::Single(resource_uri)
-        } else if let Some(audience) = audience_target {
-            crate::identity::tokens::Audience::Single(audience)
-        } else {
-            subject_claims.aud.clone()
-        })
+        match (resource_target, audience_target) {
+            (Some(resource), Some(audience)) if resource != audience => {
+                Err(IdentityError::TokenExchangeRejected {
+                    reason: "resource and audience name different targets; ask for one token each"
+                        .to_string(),
+                    oauth_error: "invalid_target",
+                })
+            }
+            (Some(target), _) | (None, Some(target)) => {
+                Ok(crate::identity::tokens::Audience::Single(target))
+            }
+            (None, None) => Ok(subject_claims.aud.clone()),
+        }
     }
 
     fn exchanged_token_claims(

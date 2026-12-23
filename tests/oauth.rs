@@ -178,6 +178,7 @@ async fn device_authorization_full_flow() {
             &DeviceAuthorizationRequest {
                 client_id: client.client_id().clone(),
                 scope: Some("openid".to_string()),
+                resource: None,
             },
         )
         .expect("device authorize");
@@ -203,7 +204,13 @@ async fn device_authorization_full_flow() {
 
     let token_resp = harness
         .identity()
-        .poll_device_token(&realm, &device_resp.device_code, client.client_id(), None)
+        .poll_device_token(
+            &realm,
+            &device_resp.device_code,
+            client.client_id(),
+            None,
+            None,
+        )
         .expect("poll device token after approval");
 
     assert_ne!(token_resp.access_token(), "");
@@ -662,6 +669,7 @@ async fn conformance_rfc8628_device_authorization() {
             &DeviceAuthorizationRequest {
                 client_id: client.client_id().clone(),
                 scope: Some("openid".to_string()),
+                resource: None,
             },
         )
         .expect("device authorize");
@@ -716,6 +724,7 @@ async fn conformance_rfc8628_device_authorization() {
         &device_resp.device_code,
         client.client_id(),
         None,
+        None,
     );
     assert!(
         pending.is_err(),
@@ -734,6 +743,7 @@ async fn conformance_rfc8628_device_authorization() {
             &DeviceAuthorizationRequest {
                 client_id: client.client_id().clone(),
                 scope: Some("openid".to_string()),
+                resource: None,
             },
         )
         .expect("device authorize 2");
@@ -745,7 +755,13 @@ async fn conformance_rfc8628_device_authorization() {
 
     let token_resp = harness
         .identity()
-        .poll_device_token(&realm, &device_resp2.device_code, client.client_id(), None)
+        .poll_device_token(
+            &realm,
+            &device_resp2.device_code,
+            client.client_id(),
+            None,
+            None,
+        )
         .expect("poll approved device");
 
     assert!(
@@ -1115,6 +1131,7 @@ async fn device_grant_refresh_token_carries_fid() {
             &DeviceAuthorizationRequest {
                 client_id: client.client_id().clone(),
                 scope: Some("openid".to_string()),
+                resource: None,
             },
         )
         .expect("device authorize");
@@ -1125,7 +1142,13 @@ async fn device_grant_refresh_token_carries_fid() {
 
     let tokens = harness
         .identity()
-        .poll_device_token(&realm, &device_resp.device_code, client.client_id(), None)
+        .poll_device_token(
+            &realm,
+            &device_resp.device_code,
+            client.client_id(),
+            None,
+            None,
+        )
         .expect("poll after approval must return tokens");
     let claims =
         decode_claims_unverified(tokens.refresh_token()).expect("decode device refresh token");

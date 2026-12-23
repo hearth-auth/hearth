@@ -6,9 +6,12 @@ says where a token may be used, so a token for one API should work at that API o
 ## What Changes
 
 - **BREAKING** An access token issued for a `resource` names that resource alone in `aud`, for every
-  grant: authorization code, refresh, client credentials and token exchange.
+  grant: authorization code, refresh, client credentials, device code, JWT bearer and token exchange.
 - **BREAKING** Hearth's own APIs refuse such a token with `401`. A client that needs both asks for two
   tokens.
+- **BREAKING** An application in `introspection` or `decision` mode sees a resource token at the
+  introspection endpoint only as the resource's `introspection_client`, or when the token names it.
+- **BREAKING** A token exchange that names two different targets in `resource` and `audience` is refused.
 - Introspection, the decision endpoint, token exchange and the tool check accept a token that names a
   registered protected resource, so a resource server can still check and exchange it.
 

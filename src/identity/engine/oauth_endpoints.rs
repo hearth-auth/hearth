@@ -388,7 +388,9 @@ impl EmbeddedIdentityEngine {
         if Self::refuse_inactive_client(&client).is_err() {
             return Ok(false);
         }
-        if client.access_token_authorization() != AccessTokenAuthorization::Embedded {
+        if client.access_token_authorization() != AccessTokenAuthorization::Embedded
+            && claims.aud.contains(&self.config.token.audience)
+        {
             return Ok(true);
         }
         if let Some(act) = claims.act.as_ref() {

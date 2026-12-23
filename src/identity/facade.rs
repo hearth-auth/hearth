@@ -448,6 +448,7 @@ identity_facade! {
             device_code: &str,
             client_id: &crate::core::ClientId,
             dpop_jkt: Option<&str>,
+            resource: Option<&str>,
         ) -> Result<OidcTokenResponse, IdentityError>;
         fn push_authorization_request(
             realm_id: &RealmId,

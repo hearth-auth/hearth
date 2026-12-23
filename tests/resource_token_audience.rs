@@ -91,7 +91,7 @@ async fn setup() -> Fixture {
                 display_name: uri.into(),
                 scopes: vec![],
                 required_claims: vec![],
-                introspection_client_id: None,
+                introspection_client_id: (uri == API).then(|| server.clone()),
             },
         )
         .expect("register resource");
@@ -309,4 +309,211 @@ async fn an_api_can_exchange_its_token_for_another_api_but_not_for_hearth() {
         ),
         "no way back to Hearth: {refused:?}"
     );
+}
+
+#[tokio::test]
+async fn only_the_named_client_introspects_a_resource_token() {
+    let f = setup().await;
+    let own = f.token(None);
+    let tokens = [
+        ("issued", f.token(Some(API))),
+        (
+            "exchanged for a resource",
+            f.exchange(&own, Some(API), None),
+        ),
+        (
+            "exchanged for an audience",
+            f.exchange(&own, None, Some(API)),
+        ),
+    ];
+    let ask = |token: &str, caller: &ClientId| {
+        f.h.identity()
+            .introspect_token(
+                &f.realm,
+                &TokenIntrospectionRequest {
+                    token: token.to_string(),
+                    token_type_hint: None,
+                    introspecting_client_id: Some(caller.clone()),
+                },
+            )
+            .expect("introspect")
+            .active
+    };
+    for (what, token) in &tokens {
+        assert!(ask(token, &f.server), "{what}: the API's own client");
+    }
+    for mode in [
+        AccessTokenAuthorization::Embedded,
+        AccessTokenAuthorization::Introspection,
+        AccessTokenAuthorization::Decision,
+    ] {
+        let other =
+            f.h.identity()
+                .register_client(
+                    &f.realm,
+                    &RegisterClientRequest {
+                        client_name: format!("other-{mode:?}"),
+                        client_secret: Some(SECRET.into()),
+                        grant_types: vec!["client_credentials".into()],
+                        access_token_authorization: mode,
+                        ..RegisterClientRequest::default()
+                    },
+                )
+                .expect("register client")
+                .client_id()
+                .clone();
+        for (what, token) in &tokens {
+            assert!(!ask(token, &other), "{what}: another client, {mode:?}");
+        }
+        assert_eq!(
+            ask(&own, &other),
+            mode != AccessTokenAuthorization::Embedded,
+            "a token for Hearth, {mode:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_device_token_works_at_the_requested_api_only() {
+    use hearth::identity::DeviceAuthorizationRequest;
+
+    let f = setup().await;
+    let id = f.h.identity();
+    let device = id
+        .register_client(
+            &f.realm,
+            &RegisterClientRequest {
+                client_name: "tv".into(),
+                grant_types: vec![
+                    "urn:ietf:params:oauth:grant-type:device_code".into(),
+                    "refresh_token".into(),
+                ],
+                trust_level: ClientTrustLevel::FirstParty,
+                ..RegisterClientRequest::default()
+            },
+        )
+        .expect("register client")
+        .client_id()
+        .clone();
+    let start = |resource: &str| {
+        id.device_authorize(
+            &f.realm,
+            &DeviceAuthorizationRequest {
+                client_id: device.clone(),
+                scope: Some("openid".into()),
+                resource: Some(resource.into()),
+            },
+        )
+    };
+    assert!(
+        matches!(
+            start("https://unknown.example.com"),
+            Err(IdentityError::InvalidTarget { .. })
+        ),
+        "an unregistered resource"
+    );
+
+    let started = start(API).expect("device authorization");
+    id.approve_device(&f.realm, &started.user_code, &f.user)
+        .expect("approve");
+    let poll =
+        |resource| id.poll_device_token(&f.realm, &started.device_code, &device, None, resource);
+    let refused = poll(Some(OTHER_API));
+    assert!(
+        matches!(refused, Err(IdentityError::InvalidTarget { .. })),
+        "the grant holds another resource: {:?}",
+        refused.err()
+    );
+    let tokens = poll(Some(API)).expect("tokens");
+    assert_eq!(audience(tokens.access_token()), Audience::single(API));
+    let refreshed = id
+        .refresh_tokens(&f.realm, tokens.refresh_token(), None, None)
+        .expect("refresh");
+    assert_eq!(audience(refreshed.access_token()), Audience::single(API));
+}
+
+#[tokio::test]
+async fn the_token_endpoints_read_the_resource_of_a_device_request() {
+    let f = setup().await;
+    let device =
+        f.h.identity()
+            .register_client(
+                &f.realm,
+                &RegisterClientRequest {
+                    client_name: "tv".into(),
+                    grant_types: vec!["urn:ietf:params:oauth:grant-type:device_code".into()],
+                    trust_level: ClientTrustLevel::FirstParty,
+                    ..RegisterClientRequest::default()
+                },
+            )
+            .expect("register client")
+            .client_id()
+            .clone();
+    let realm =
+        f.h.identity()
+            .get_realm(&f.realm)
+            .expect("realm")
+            .expect("realm")
+            .name()
+            .to_string();
+    for uri in [
+        "/device_authorization".to_string(),
+        format!("/realms/{realm}/device_authorization"),
+    ] {
+        for (resource, expected) in [
+            (API, StatusCode::OK),
+            ("https://unknown.example.com", StatusCode::BAD_REQUEST),
+        ] {
+            let (status, body) = f
+                .call(
+                    "POST",
+                    &uri,
+                    "",
+                    Some(serde_json::json!({
+                        "client_id": device.as_uuid().to_string(),
+                        "scope": "openid",
+                        "resource": resource,
+                    })),
+                )
+                .await;
+            assert_eq!(status, expected, "{uri} {resource}: {body}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_exchange_names_one_target() {
+    let f = setup().await;
+    let own = f.token(None);
+    let both = |resource: &str, audience: &str| {
+        f.h.identity().rfc8693_token_exchange(
+            &f.realm,
+            &Rfc8693Request {
+                client_id: f.server.clone(),
+                subject_token: own.clone(),
+                subject_token_type: "urn:ietf:params:oauth:token-type:access_token".into(),
+                actor_token: None,
+                actor_token_type: None,
+                requested_token_type: None,
+                scope: Some("openid".into()),
+                resource: Some(resource.into()),
+                audience: Some(audience.into()),
+                dpop_jkt: None,
+                dpop_jti: None,
+            },
+        )
+    };
+    let refused = both(API, OTHER_API);
+    assert!(
+        matches!(
+            refused,
+            Err(IdentityError::TokenExchangeRejected {
+                oauth_error: "invalid_target",
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    let same = both(API, API).expect("one target, named twice");
+    assert_eq!(audience(&same.access_token), Audience::single(API));
 }
