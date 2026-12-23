@@ -9,7 +9,7 @@ use tower::ServiceExt;
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, EmbeddedAuditEngine};
 use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::key_encryption::StorageKek;
-use hearth::identity::onboarding::{consume_setup_token, ensure_setup_token};
+use hearth::identity::onboarding::{consume_setup_token, ensure_setup_token, OnboardingError};
 use hearth::identity::prelude::*;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
@@ -752,7 +752,10 @@ fn admin_create_closes_the_setup_page_of_the_first_start() {
         let after_a_restart = setup_link(&e, &data_dir);
         assert_eq!(after_a_restart, None, "realm {realm:?}");
         let page = consume_setup_token(e.identity.as_ref(), &data_dir, &link);
-        assert!(page.is_err(), "realm {realm:?}: the old link still works");
+        assert!(
+            matches!(page, Err(OnboardingError::InvalidSetupToken)),
+            "realm {realm:?}: the old link still works"
+        );
     }
 }
 
