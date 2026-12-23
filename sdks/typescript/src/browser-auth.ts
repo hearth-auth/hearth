@@ -156,7 +156,7 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
 
   // Login and logout are browser navigations, so they need the realm's own
   // endpoints: those at the server root want an X-Realm-ID header.
-  const hearthUrl = config.hearthUrl.replace(/\/+$/, "");
+  const hearthUrl = config.hearthUrl.replace(/\/$/, "");
   const realmPath = `/realms/${config.realmSlug}`;
   const realmUrl = hearthUrl.endsWith(realmPath) ? hearthUrl : `${hearthUrl}${realmPath}`;
   const realm = new HearthApiClient({ baseUrl: realmUrl, realmId: config.realmSlug });
