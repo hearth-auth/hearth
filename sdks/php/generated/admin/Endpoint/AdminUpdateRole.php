@@ -38,7 +38,9 @@ class AdminUpdateRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleRequestEntityTooLargeException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminRole
      */
@@ -49,8 +51,14 @@ class AdminUpdateRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminRole', 'json');
         }
+        if (400 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminUpdateRoleBadRequestException($response);
+        }
         if (404 === $status) {
             throw new \Hearth\Generated\Admin\Exception\AdminUpdateRoleNotFoundException($response);
+        }
+        if (413 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminUpdateRoleRequestEntityTooLargeException($response);
         }
     }
     public function getAuthenticationScopes(): array

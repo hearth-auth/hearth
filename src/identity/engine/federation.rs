@@ -139,7 +139,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_realm_to_configure(realm_id)?;
         let ext_prefix = keys::encode_federation_ext_prefix_for_idp(idp_id);
         let ext_end = keys::prefix_end(&ext_prefix);
         let ext_entries = self

@@ -173,6 +173,11 @@ impl EmbeddedIdentityEngine {
         if !client.allows_grant_type(crate::identity::oidc::GRANT_AUTHORIZATION_CODE) {
             return Err(IdentityError::UnsupportedGrantType);
         }
+        if !client.redirect_uris().contains(&stored_code.redirect_uri)
+            || self.issued_before_client_cutoff(realm_id, stored_code)?
+        {
+            return Err(IdentityError::InvalidAuthorizationCode);
+        }
 
         Self::require_dpop_for_bound_client(Some(&client), request.dpop_jkt.as_deref())?;
         Ok((user, client))

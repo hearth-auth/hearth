@@ -148,7 +148,7 @@ pub(super) fn collect_realm_permissions(state: &Arc<WebState>, realm_id: &RealmI
     use std::collections::BTreeSet;
     let roles = state
         .rbac
-        .list_roles(realm_id, None, 500)
+        .list_roles(realm_id, None, usize::MAX)
         .map(|p| p.items)
         .unwrap_or_default();
     let mut set = BTreeSet::new();
@@ -164,7 +164,7 @@ pub(super) fn collect_org_permissions(state: &Arc<WebState>, realm_id: &RealmId)
     use std::collections::BTreeSet;
     let roles = state
         .rbac
-        .list_roles(realm_id, None, 500)
+        .list_roles(realm_id, None, usize::MAX)
         .map(|p| p.items)
         .unwrap_or_default();
     let mut set = BTreeSet::new();
