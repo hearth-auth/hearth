@@ -353,7 +353,7 @@ Before enabling cluster mode in a test environment:
    - A CA certificate shared by all nodes
    - A leaf certificate and private key for each node, signed by that CA
 
-3. **Port reachability.** Each node's `peer_address` port (default `8421`) must be reachable from all other nodes.
+3. **Port reachability.** Each node's `peer_address` port (default `8421`) must be reachable from all other nodes. On the node with the lowest ID, `peer_address` must be the IP address that the others dial: that node stores it in the membership when it forms the cluster, so `hearth config validate` and `hearth serve` refuse a wildcard such as `0.0.0.0` there.
 
 4. **Separate `data_dir` per node.** The exclusive directory lock means no two nodes may share a `data_dir`.
 

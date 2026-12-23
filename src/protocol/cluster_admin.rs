@@ -258,7 +258,7 @@ pub(crate) async fn admin_cluster_add_member(
     if !is_peer_address(&body.address) {
         return bad_request(
             "address must be host:port with a port from 1 to 65535 (an IPv6 address in \
-             brackets), as the members dial it",
+             brackets), as the members dial it; a wildcard such as 0.0.0.0 cannot be dialled",
         );
     }
     let node_id = body.node_id;
@@ -398,7 +398,9 @@ fn is_peer_address(addr: &str) -> bool {
             .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok()),
         None => !host.is_empty() && !host.contains(':'),
     };
-    host_ok && port.parse::<u16>().is_ok_and(|p| p != 0)
+    host_ok
+        && port.parse::<u16>().is_ok_and(|p| p != 0)
+        && !crate::cluster::is_wildcard_address(addr)
 }
 
 pub(crate) struct ClusterMemberAudit {
@@ -773,6 +775,9 @@ mod tests {
             "https://10.0.0.4:8421",
             "10.0.0.4 :8421",
             "user@10.0.0.4:8421",
+            "0.0.0.0:8421",
+            "[::]:8421",
+            "[::ffff:0.0.0.0]:8421",
         ] {
             assert!(!is_peer_address(bad), "{bad} was accepted");
         }
