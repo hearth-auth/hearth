@@ -243,7 +243,11 @@ pub async fn admin_onboarding_app_post(
 
     let req = wizard_register_client_request(&form, &app_name, &redirect_uri);
 
-    match state.identity.register_client(&realm_id, &req).await {
+    match state
+        .identity_as(&session)
+        .register_client(&realm_id, &req)
+        .await
+    {
         Ok(client) => {
             let client_id = client.client_id().as_uuid().to_string();
             tracing::info!(
@@ -366,6 +370,7 @@ fn render_step_invite_error(
 
 fn grant_onboarding_realm_admin(
     state: &WebState,
+    session: &super::auth::UiSession,
     realm_id: &RealmId,
     realm_name: &str,
     user: &User,
@@ -399,18 +404,33 @@ fn grant_onboarding_realm_admin(
         tracing::error!(error = %e, "onboarding: assign realm.admin failed");
         return Err(format!("Failed to assign admin role: {e}"));
     }
+    super::audit_role_event(
+        state,
+        session,
+        realm_id,
+        user.id(),
+        true,
+        "hearth",
+        "admin",
+        "admin",
+    );
     Ok(())
 }
 
 async fn send_onboarding_invitation(
     state: &WebState,
+    session: &super::auth::UiSession,
     realm_id: &RealmId,
     realm_name: &str,
     email: &str,
 ) {
     let base_url = state.public_base_url();
 
-    if let Ok(Some(token)) = state.identity.request_password_reset(realm_id, email).await {
+    if let Ok(Some(token)) = state
+        .identity_as(session)
+        .request_password_reset(realm_id, email)
+        .await
+    {
         let reset_url = format!(
             "{}/ui/realms/{}/reset-password?token={}",
             base_url.trim_end_matches('/'),
@@ -479,7 +499,7 @@ pub async fn admin_onboarding_invite_post(
     };
 
     let user = match state
-        .identity
+        .identity_as(&session)
         .create_user(
             &realm_id,
             &crate::identity::CreateUserRequest {
@@ -505,7 +525,9 @@ pub async fn admin_onboarding_invite_post(
     };
 
     if role == "admin" {
-        if let Err(msg) = grant_onboarding_realm_admin(&state, &realm_id, &realm_name, &user) {
+        if let Err(msg) =
+            grant_onboarding_realm_admin(&state, &session, &realm_id, &realm_name, &user)
+        {
             return render_step_invite_error(
                 &state,
                 &session,
@@ -517,7 +539,7 @@ pub async fn admin_onboarding_invite_post(
         }
     }
 
-    send_onboarding_invitation(&state, &realm_id, &realm_name, &email).await;
+    send_onboarding_invitation(&state, &session, &realm_id, &realm_name, &email).await;
 
     Redirect::to(&format!(
         "/ui/admin/onboarding/email?realm={}&invited={}&client_id={}&app={}",
