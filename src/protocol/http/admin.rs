@@ -93,7 +93,7 @@ pub(super) fn admin_api_routes() -> axum::Router<Arc<AppState>> {
     let router = client_audit_role_and_org_routes(router);
     let router = role_group_and_webhook_routes(router);
     let router = backup_config_and_session_routes(router);
-    cluster_routes(router)
+    cluster_routes(router).route_layer(axum::middleware::from_fn(super::oauth::response_not_cached))
 }
 
 fn user_and_realm_routes(router: axum::Router<Arc<AppState>>) -> axum::Router<Arc<AppState>> {

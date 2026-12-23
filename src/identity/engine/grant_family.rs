@@ -81,7 +81,7 @@ impl EmbeddedIdentityEngine {
             None => refreshed.clone(),
         };
 
-        let signing_key = self.get_signing_key_or_default(realm_id);
+        let signing_key = self.issuing_key(realm_id)?;
         let (access_ttl_secs, refresh_ttl_secs) =
             self.token_ttl_within(realm_id, &session, self.clock.now());
         let (new_access_claims, new_refresh_claims) = self.rotated_token_claims(
@@ -276,7 +276,7 @@ impl EmbeddedIdentityEngine {
             &granted_scopes,
             claims.oid.as_deref(),
             ClaimTarget::AccessToken,
-        );
+        )?;
         validate_claim_payload(ClaimTarget::AccessToken, &roles, &groups, &permissions)?;
 
         if let Some(ref cid) = family.client_id {

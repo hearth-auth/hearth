@@ -295,3 +295,25 @@ fn get_realm_dpop_nonce_secret_survives_restart() {
         "nonce secret must survive a server restart"
     );
 }
+
+#[test]
+fn a_proof_stays_used_until_it_can_no_longer_be_accepted() {
+    use crate::identity::dpop::{DPOP_MAX_AGE_SECS, DPOP_MAX_CLOCK_SKEW_SECS};
+    let (_dir, engine, clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    let now_secs = || clock.now().as_micros() / 1_000_000;
+    engine
+        .check_and_record_dpop_jti(&realm, "jti-ahead", now_secs())
+        .expect("first use");
+
+    clock.advance((DPOP_MAX_AGE_SECS + 2 * DPOP_MAX_CLOCK_SKEW_SECS - 1) * 1_000_000);
+    engine.sweep_expired(&realm).expect("sweep");
+
+    assert!(
+        matches!(
+            engine.check_and_record_dpop_jti(&realm, "jti-ahead", now_secs()),
+            Err(IdentityError::DPopProofReplay)
+        ),
+        "a proof dated one clock skew ahead is still valid now, so it must still count as used"
+    );
+}

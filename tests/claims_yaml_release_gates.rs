@@ -238,3 +238,24 @@ fn a_client_slug_defaults_to_its_yaml_key() {
         "the gate holds the managed client's ID"
     );
 }
+
+#[test]
+fn a_mapping_cannot_take_the_name_of_a_claim_that_hearth_writes() {
+    for name in ["token_type", "fid", "org_groups"] {
+        let config = config_with_claims(&format!(
+            "        - claim: {name}\n\
+             \x20         source:\n\
+             \x20           source: constant\n\
+             \x20           value: mine\n"
+        ));
+        let refused = config.and_then(|config| {
+            let realm = &config.realms.as_ref().expect("realms")["acme"];
+            realm
+                .to_realm_config("test", &config.auth, None)
+                .map(|_| ())
+                .map_err(|e| format!("{e:?}"))
+        });
+        let why = refused.expect_err("a token cannot carry the name twice");
+        assert!(why.contains(name), "{why}");
+    }
+}

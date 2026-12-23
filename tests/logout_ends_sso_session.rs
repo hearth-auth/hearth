@@ -497,3 +497,16 @@ async fn the_front_channel_page_keeps_state() {
         "the meta refresh carries state, as the plain redirect does: {html}"
     );
 }
+
+#[tokio::test]
+async fn a_refused_logout_keeps_the_browsers_cookies() {
+    let rig = build_rig();
+    for hint in [&[][..], &[("id_token_hint", "not-a-token")][..]] {
+        let resp = end_session(&rig, true, hint, None).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{hint:?}");
+        assert!(
+            resp.headers().get(header::SET_COOKIE).is_none(),
+            "nobody was signed out: {hint:?}"
+        );
+    }
+}

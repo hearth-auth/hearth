@@ -98,7 +98,8 @@ fn refresh_token_without_a_grant_family_is_refused() {
     claims.fid = None;
     claims.jti = Some(uuid::Uuid::new_v4().to_string());
     let legacy = engine
-        .get_signing_key_or_default(&realm_id)
+        .issuing_key(&realm_id)
+        .expect("signing key")
         .issue_token(&claims)
         .expect("sign legacy refresh");
 
