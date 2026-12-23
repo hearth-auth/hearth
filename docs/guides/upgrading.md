@@ -570,6 +570,18 @@ Raft messages. The `CHANGELOG.md` entry of such a release says so. Before a full
 restart, copy each node's whole data directory (including `raft.db`) aside, so that you can roll
 back.
 
+### Request timeout of a cluster
+
+A node with a `cluster:` section does not start when `operational.request_timeout_secs` is not
+more than 3 s longer than `cluster.write_timeout_ms`. The defaults (30 s and 10 s) fit. Change
+your file before the upgrade in two cases:
+
+- `request_timeout_secs` is 13 or less, with the default write bound: set it to at least `14`.
+- `write_timeout_ms` is 27000 or more and `request_timeout_secs` is not set: set
+  `request_timeout_secs` too.
+
+`hearth config validate` on the new version names the smallest value for your file.
+
 ### Upgrading a cluster to conditional writes
 
 The release after v4.18.7 adds a Raft command, the conditional batch write. An older node cannot
@@ -839,8 +851,7 @@ minimal service interruption as follows:
    is refused with `422` and leadership does not move. The response's `new_leader_id` reports which
    voter won the election; `exact_target` is deprecated and always `false`.
 
-   **Expect a brief write outage:** writes fail with `NoLeader` for up to one election timeout
-   (~1.5–3 s) during the step-down window. Once another node reports `"role": "leader"`, upgrade the
+   **Expect slow writes for a moment:** writes wait 4.5 to 6 s for the new leader. Once another node reports `"role": "leader"`, upgrade the
    old leader as a follower using step 3.
 
 5. **Verify** every node is on the new version, exactly one node reports `"role": "leader"`, and all

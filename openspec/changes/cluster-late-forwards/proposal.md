@@ -9,7 +9,7 @@ A follower forwards a write to the leader and waits for the answer up to its wri
 - The leader refuses a call without such a deadline, with a stamp of another process, or past the deadline, directly before it proposes. The answer is "too late, not written". A follower that is still waiting sends the write again with a newer stamp.
 - W3 promises more: a write with an unknown outcome is in the log before every write that is sent after that answer, or it is never written.
 - The metric `hearth_cluster_forwarded_writes_total` has a new outcome, `too_late`, counted by the leader.
-- With a `cluster:` section, `operational.request_timeout_secs` must be longer than `cluster.write_timeout_ms` plus 2 s.
+- With a `cluster:` section, `operational.request_timeout_secs` must be more than 3 s longer than `cluster.write_timeout_ms`.
 - **BREAKING (cluster mode only):** the peer wire format gains the stamp and the deadline. A leader on this build refuses the forwarded writes of an older build. Mixed-version clusters are unsupported.
 
 ## Capabilities

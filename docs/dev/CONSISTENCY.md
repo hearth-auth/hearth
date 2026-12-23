@@ -106,8 +106,8 @@ Evidence:
   `a_membership_change_refused_as_too_late_is_sent_again_with_a_newer_stamp`.
 - **W3, a request that times out.** After `operational.request_timeout_secs` the client gets a
   `504`, but the call goes on in its blocking task, so its writes can still be made. With a
-  `cluster:` section the server refuses a timeout that is not longer than
-  `cluster.write_timeout_ms` plus 2 s (`validate_cluster_all`), so a request that makes one
+  `cluster:` section the server refuses a timeout that is not more than 3 s longer
+  than `cluster.write_timeout_ms` (`validate_cluster_all`), so a request that makes one
   write and starts it at once has that write's place in the log before the `504`. **Limit:** a
   request can make several writes one after the other, or wait before it writes. A write that
   it has not sent when the `504` goes out is still made afterwards, and can then come after a
@@ -347,10 +347,10 @@ voter set, never the older one (`finish_joint`), and writes the change's audit e
 system as the actor. A change whose joint entry never committed may be lost with the old
 leader; `GET /admin/cluster/members` shows which.
 
-**A removed node.** A node becomes removed when a peer answers it `REMOVED`, or when its ID is
-retired and the committed membership no longer holds it. A learner hears no more `AppendEntries`
-once it is removed, so after 6 s of silence it asks its leader with `GetNodeInfo`, and the
-leader answers `REMOVED`. A removed node stops voting and campaigning, writes a mark to
+**A removed node.** A node becomes removed when a majority of the other voters it knows answer it
+`REMOVED`, or when its ID is retired and the committed membership no longer holds it. One such
+answer makes it ask the other voters with `GetNodeInfo`. A learner hears no more `AppendEntries`
+once it is removed, so after 6 s of silence it asks them too. A removed node stops voting and campaigning, writes a mark to
 `raft.db` so it stays removed after a restart, and its `/readyz` answers `503` `removed`
 (`src/cluster/removal.rs`).
 
@@ -381,7 +381,8 @@ What this does not cover:
   has no PreVote, so a forged `Vote` with a higher term can force a step-down. The owner
   accepted this on 2026-12-01: a stolen node certificate is already a compromised node.
 - `POST /admin/cluster/transfer-leadership` is an untargeted step-down: openraft 0.9.25 has no
-  targeted transfer. Shutdown does not call it (G6).
+  targeted transfer. While the node steps down it takes no new proposals: its own writes wait,
+  and it answers forwarded ones "not the leader". Shutdown does not call it (G6).
 
 ---
 
@@ -458,6 +459,14 @@ Last full runs: three consecutive `make jepsen` runs with a 300 s fault phase pe
 2026-12-01 11:11 PM to 2026-12-02 2:09 AM EST, on the `test/jepsen-membership` branch with
 main's fixes for #988 and #991: each 11 pass, 0 fail, 1 xfail (`audit` G4), 0 xpass. They are
 the proof runs for `membership` and `replace` (`cluster-membership-changes` task 4.3).
+
+Two tests ran again on 2026-12-23 on `main` (dc654478) with a 600 s fault phase: `same-node` and
+`snapshot`, both pass. Two earlier nightly runs were red. In one, `same-node` read an old value
+after a newer acknowledged write: a write with an unknown outcome (W3) committed late and replaced
+the user record. Since then a change of a user names the record that it read (W9), and the leader
+refuses it when the record has changed. In the other, `snapshot` found one node behind for more
+than 60 s after a partition. Its cause is not proven; a peer connection that went silent could
+hold up the last part of a snapshot, and is now closed after 15 seconds.
 
 Before that, on 2026-11-27, `make jepsen` with a 300 s fault phase per test, on the
 `cluster-read-fencing` branch: 9 pass, 0 fail, 2 xfail (`audit` G4, `replace` G9), 0 xpass.

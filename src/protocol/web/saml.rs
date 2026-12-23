@@ -33,8 +33,9 @@ pub async fn sp_metadata(
     headers: axum::http::HeaderMap,
     Query(q): Query<SpMetadataQuery>,
 ) -> Response {
-    let Some(realm) = resolve_realm(&state, &realm_name).await else {
-        return saml_endpoint_error(&IdentityError::RealmNotFound);
+    let realm = match resolve_realm(&state, &realm_name).await {
+        Ok(realm) => realm,
+        Err(e) => return saml_endpoint_error(&e),
     };
 
     let Ok(Some(idp)) = state.identity.get_idp_by_name(&realm, &q.idp).await else {
@@ -93,8 +94,9 @@ pub async fn sp_acs(
     headers: axum::http::HeaderMap,
     Form(form): Form<AcsForm>,
 ) -> Response {
-    let Some(realm) = resolve_realm(&state, &realm_name).await else {
-        return saml_endpoint_error(&IdentityError::RealmNotFound);
+    let realm = match resolve_realm(&state, &realm_name).await {
+        Ok(realm) => realm,
+        Err(e) => return saml_endpoint_error(&e),
     };
 
     let span = tracing::info_span!(
@@ -395,8 +397,9 @@ pub async fn sp_begin(
     headers: axum::http::HeaderMap,
     Query(q): Query<SpBeginQuery>,
 ) -> Response {
-    let Some(realm) = resolve_realm(&state, &realm_name).await else {
-        return saml_endpoint_error(&IdentityError::RealmNotFound);
+    let realm = match resolve_realm(&state, &realm_name).await {
+        Ok(realm) => realm,
+        Err(e) => return saml_endpoint_error(&e),
     };
     let Ok(Some(idp_cfg)) = state.identity.get_idp_by_name(&realm, &q.idp).await else {
         return saml_refusal(SamlError::UnknownIdp);
@@ -570,14 +573,13 @@ async fn begin_sign_in(
     )
 }
 
-async fn resolve_realm(state: &WebState, realm_name: &str) -> Option<RealmId> {
+async fn resolve_realm(state: &WebState, realm_name: &str) -> Result<RealmId, IdentityError> {
     state
         .identity
         .get_realm_by_name(realm_name)
-        .await
-        .ok()
-        .flatten()
+        .await?
         .map(|r| r.id().clone())
+        .ok_or(IdentityError::RealmNotFound)
 }
 
 fn issued_session_cookie(response: &Response) -> bool {
