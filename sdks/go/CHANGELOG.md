@@ -58,6 +58,8 @@ All notable changes to `hearth-go` are documented here.
   Hearth to apply changes; read them with `GetRealm`/`ListRealms` (HEA-2171).
 
 ### Fixed
+- **Junk tokens no longer cause a key download each** — for tokens that name an unknown
+  signing key, the client downloads the realm's keys at most once per 10 seconds.
 - **A confidential client can log in, refresh and use the device flow** — `CompleteLogin`,
   `ExchangeCode`, `RefreshTokens`, `StartDeviceFlow` and `PollDeviceToken` send the secret from
   `WithClientCredentials`. A request for another client ID does not carry it.

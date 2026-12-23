@@ -95,6 +95,8 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   (HEA-2171).
 
 ### Fixed
+- **Junk tokens no longer cause a key download each** — for tokens that name an unknown
+  signing key, the client downloads the realm's keys at most once per 10 seconds. Requests that need the keys at the same time share one download.
 - **Browser logout ends the Hearth session** — `createHearthAuth` sends the browser to the
   login and logout pages of the realm (`hearthUrl` plus `realmSlug`), whatever address its
   `HearthApiClient` has. With the server root, logout answered `400` and ended nothing.

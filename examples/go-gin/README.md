@@ -2,9 +2,8 @@
 
 A minimal [Gin](https://github.com/gin-gonic/gin) HTTP server demonstrating:
 
-- JWT verification using Hearth's JWKS endpoint
-- RBAC middleware using `HasPermission` / `HasRole` from the Hearth Go SDK
-- Automatic JWKS refresh on key rotation
+- JWT verification with `hearthgin.HearthMiddleware` from the Hearth Go SDK
+- Permission checks with `hearthgin.RequirePermission`
 - Protected and public route separation
 
 ## Prerequisites
@@ -41,7 +40,7 @@ cp .env.example .env
 Edit `.env`:
 
 ```
-HEARTH_BASE_URL=http://127.0.0.1:8420
+HEARTH_ISSUER=http://127.0.0.1:8420/realms/dev-realm
 HEARTH_REALM_ID=<realm_id>
 PORT=8080
 ```
@@ -49,7 +48,7 @@ PORT=8080
 ### 3. Run the server
 
 ```bash
-source .env
+set -a; source .env; set +a
 go run .
 ```
 
@@ -61,7 +60,7 @@ export TOKEN=<access_token from bootstrap>
 # Public endpoint
 curl http://localhost:8080/
 
-# Protected — returns JWT claims + live RBAC permissions
+# Protected — returns the claims of the verified token
 curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/me
 
 # Admin-gated — requires hearth.admin permission
@@ -74,47 +73,36 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/admin-only
 Client → GET /api/me
            Bearer <token>
              ↓
-         requireAuth middleware
-             ↓ fetch JWKS from Hearth on first request (cached)
-             ↓ jwt.Parse(token, keySet) — verifies Ed25519 signature
-             ↓ store parsed token in gin context
+         hearthgin.HearthMiddleware
+             ↓ fetch the realm's signing keys on first use (cached)
+             ↓ check signature, issuer, audience and expiry
+             ↓ store the claims in the gin context
            handler
-             ↓ hearth.HasPermission(token, "...") — local JWT decode
-             ↓ hearth.Permissions(ctx, token)     — live server check
+             ↓ hearthgin.GetClaims(c)
            response
 ```
 
-The JWKS is fetched once at startup and cached in memory. If verification fails
-with a known-good token, the middleware re-fetches the JWKS once (handles server
-key rotation) before returning 401.
+The keys always come from `HEARTH_ISSUER`, never from an address that a token
+names. When a token names a new key (key rotation), the SDK fetches the keys
+again. A bad token gets `401`; `503` means that the keys cannot be fetched.
 
-## RBAC middleware
+## Permission checks
 
-`requirePermission(perm)` and `requireRole(role)` are Gin handler factories that
-chain after `requireAuth`. They call the Hearth SDK's zero-network helpers which
-decode claims from the JWT locally:
-
-```go
-protected.GET("/admin-only",
-    s.requirePermission("hearth.admin"),
-    s.handleAdminOnly,
-)
-```
-
-For multi-permission checks, chain multiple middleware:
+`hearthgin.RequirePermission(perm)` chains after `HearthMiddleware`. It reads the
+verified claims and makes no network call:
 
 ```go
 protected.GET("/billing",
-    s.requireRole("billing-admin"),
-    s.requirePermission("invoices.read"),
-    s.handleBilling,
+    hearthgin.RequirePermission("invoices.read"),
+    handleBilling,
 )
 ```
 
 ## Project structure
 
 ```
-├── main.go         # server, routes, middleware, handlers
+├── main.go         # server, routes, handlers
+├── main_test.go    # which tokens the routes accept
 ├── go.mod
 ├── .env.example
 └── README.md

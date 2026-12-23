@@ -14,7 +14,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -44,8 +43,6 @@ func main() {
 	realmSlug := mustEnv("REALM_SLUG") // slug — used for OIDC/JWKS URL path
 	port := getenv("PORT", "8421")
 
-	ctx := context.Background()
-
 	// The API client calls Hearth's root endpoints (userinfo, permissions).
 	// Role and permission checks verify the token first, and the SDK compares
 	// `iss` with its client's base URL, so they use a client rooted at the
@@ -53,16 +50,6 @@ func main() {
 	client := hearth.NewClient(hearthURL, realmID)
 	issuer := getenv("HEARTH_ISSUER", fmt.Sprintf("%s/realms/%s", hearthURL, realmSlug))
 	verifier := hearth.NewClient(issuer, realmID)
-
-	// JWKS lives at /realms/{slug}/.well-known/jwks.json (slug-based OIDC routes).
-	jwksURL := fmt.Sprintf("%s/realms/%s/.well-known/jwks.json", hearthURL, realmSlug)
-
-	validator, err := middleware.NewJWKSValidator(ctx, jwksURL)
-	if err != nil {
-		slog.Error("JWKS discovery failed", "url", jwksURL, "err", err)
-		os.Exit(1)
-	}
-	slog.Info("JWKS loaded", "url", jwksURL)
 
 	// Layer revocation-aware validation on top of the signature check. Signature
 	// verification alone accepts a revoked-but-unexpired token (HEA-2094): a JWT
@@ -78,8 +65,8 @@ func main() {
 	ttl := introspectCacheTTL()
 	introspectClientID := getenv("INTROSPECT_CLIENT_ID", demoAPIClientID)
 	introspectClientSecret := getenv("INTROSPECT_CLIENT_SECRET", demoAPIClientSecret)
-	validator = validator.WithRevocationCheck(middleware.NewRevocationChecker(
-		introspectURL, introspectClientID, introspectClientSecret, ttl))
+	revoker := middleware.NewRevocationChecker(
+		introspectURL, introspectClientID, introspectClientSecret, ttl)
 	slog.Info("revocation introspection enabled", "url", introspectURL, "cache_ttl", ttl)
 
 	noteStore := store.NewNotes()
@@ -97,7 +84,7 @@ func main() {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
 
-	auth := validator.Auth()
+	auth := middleware.Auth(verifier, revoker)
 	requireEditor := middleware.RequirePermission(verifier, "content.write")
 	requireAdmin := middleware.RequireRole(verifier, "admin")
 

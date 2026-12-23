@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
-import { getHearthClient, CLIENT_ID, REDIRECT_URI } from "@/lib/hearth";
+import { COOKIE_OPTIONS, REDIRECT_URI, hearth } from "@/lib/hearth";
 
 export async function GET(req: NextRequest) {
   const { searchParams } = req.nextUrl;
@@ -23,32 +23,23 @@ export async function GET(req: NextRequest) {
   }
 
   // Exchange the authorization code for tokens.
-  const tokens = await getHearthClient().exchangeCode({
-    clientId: CLIENT_ID,
-    code,
-    redirectUri: REDIRECT_URI,
-    codeVerifier,
-  });
+  const tokens = await hearth().completeLogin(code, codeVerifier, REDIRECT_URI);
 
   const response = NextResponse.redirect(new URL("/dashboard", req.url));
 
   // Store tokens in HTTP-only cookies — never expose them to JavaScript.
+  const week = 60 * 60 * 24 * 7;
   response.cookies.set("access_token", tokens.access_token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
+    ...COOKIE_OPTIONS,
     maxAge: tokens.expires_in,
-    path: "/",
   });
   // A refresh token is issued only when the client may use the refresh grant.
   if (tokens.refresh_token) {
-    response.cookies.set("refresh_token", tokens.refresh_token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: 60 * 60 * 24 * 7, // 7 days
-      path: "/",
-    });
+    response.cookies.set("refresh_token", tokens.refresh_token, { ...COOKIE_OPTIONS, maxAge: week });
+  }
+  // The logout route sends the ID token to Hearth to name the session.
+  if (tokens.id_token) {
+    response.cookies.set("id_token", tokens.id_token, { ...COOKIE_OPTIONS, maxAge: week });
   }
 
   // Clean up PKCE cookies.
