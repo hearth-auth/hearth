@@ -4850,7 +4850,7 @@
     },
     "/webauthn/auth/complete": {
       "post": {
-        "summary": "Complete WebAuthn authentication ceremony",
+        "summary": "Check a WebAuthn assertion and name its user",
         "operationId": "webauthnAuthComplete",
         "tags": [
           "Auth"
@@ -4899,7 +4899,32 @@
         },
         "responses": {
           "200": {
-            "description": "Tokens issued"
+            "description": "The assertion is valid. The answer names the user. It carries no token and starts no session.\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "credential_id",
+                    "user_id",
+                    "sign_count"
+                  ],
+                  "properties": {
+                    "credential_id": {
+                      "type": "string",
+                      "description": "Base64url of the credential ID."
+                    },
+                    "user_id": {
+                      "type": "string"
+                    },
+                    "sign_count": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  }
+                }
+              }
+            }
           },
           "403": {
             "description": "The caller is challenged: resend with a solved `captcha_token`. `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`.\n"
