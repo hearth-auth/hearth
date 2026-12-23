@@ -112,6 +112,48 @@ fn a_waiter_that_goes_away_passes_its_turn_on() {
 }
 
 #[test]
+fn a_writer_that_panics_in_its_turn_does_not_stop_the_chain() {
+    let (_dir, engine, realm) = engine();
+    let request = |resource: &str| claiming(&realm, "unused", resource).request;
+    engine.append(&request("before")).expect("append");
+    let mut panics = engine.wait_for_turn(&request("lost"), &[], &[]);
+    let mut in_its_batch = engine.wait_for_turn(&request("lost too"), &[], &[]);
+    let Ok(Message::YourTurn(turn)) = panics.try_recv() else {
+        panic!("the first writer has the turn");
+    };
+
+    let chain_lock = engine.realm_chain_lock(&realm);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let turn = turn;
+        let _lost = turn.take_batch();
+        let mut cached = chain_lock.lock_unpoisoned();
+        let head = cached.as_mut().expect("the head is cached");
+        head.seq += 7;
+        head.last_hash = "of an event that was never written".to_string();
+        panic!("the writer panics");
+    }));
+    assert!(panicked.is_err() && chain_lock.is_poisoned());
+
+    assert!(
+        matches!(
+            in_its_batch.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ),
+        "an event of the stopped writer is answered, with an error"
+    );
+    let mut next = engine.wait_for_turn(&request("next"), &[], &[]);
+    let Ok(Message::YourTurn(turn)) = next.try_recv() else {
+        panic!("the turn was lost");
+    };
+    let answer = engine.write_waiting(turn, &realm);
+    let answer = engine.finish(answer, &request("next"), &[], &[]);
+    assert_eq!(answer.expect("the next event").resource_id, "next");
+    engine.append(&request("after")).expect("append");
+    assert_eq!(engine.count_events(&realm).expect("count"), 3);
+    assert!(engine.verify_integrity(&realm, None, None).expect("verify"));
+}
+
+#[test]
 fn one_entry_holds_a_limited_number_of_bytes_and_events() {
     let (_dir, _engine, realm) = engine();
     let queue = Arc::new(ChainQueue::default());
