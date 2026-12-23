@@ -899,6 +899,51 @@ paths:
         "400":
           description: grace_period_secs was not a non-negative integer
 
+  /admin/realms/{id}/replace-saml-key:
+    post:
+      summary: Replace the realm's SAML signing key
+      description: >-
+        `publish` makes a new key and publishes its certificate in the SP
+        metadata next to the old one, which goes on signing. `switch` signs with
+        the new key and removes the old one. `now` does both at once, for a
+        stolen key. The private key is never returned. Caller must be a
+        system-realm admin, with `X-Realm-ID` set to the system realm.
+      operationId: adminReplaceSamlKey
+      tags: [Admin]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: step
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [publish, switch, now]
+      responses:
+        "200":
+          description: The step is done
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  action:
+                    type: string
+                  step:
+                    type: string
+                  new_certificate_sha256:
+                    type: string
+                    description: SHA-256 fingerprint of the new certificate, in hex
+        "400":
+          description: step is missing or unknown
+        "403":
+          description: The caller is not a system-realm admin
+        "409":
+          description: The step does not fit, and nothing changed
+
   /admin/realms/{id}/suspend:
     post:
       summary: Suspend a realm (incident-response freeze)

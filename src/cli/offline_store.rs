@@ -5,13 +5,14 @@ use hearth::audit::AuditEngine;
 use hearth::config::Config;
 use hearth::identity::{IdentityConfig, IdentityEngine};
 use hearth::rbac::RbacEngine;
-use hearth::storage::{EmbeddedStorageEngine, StorageEngine, StorageError};
+use hearth::storage::{StorageEngine, StorageError};
 
 use crate::cli::engines::build_all_engines_with;
 use crate::cli::engines::cli_storage_config;
 use crate::cli::engines::oidc_config_from;
 use crate::cli::engines::token_config_from;
 use crate::cli::keys::resolve_storage_kek;
+use crate::cli::store::open_store;
 
 pub(crate) struct OfflineStore {
     pub(crate) identity: Arc<dyn IdentityEngine>,
@@ -78,7 +79,7 @@ impl OfflineStore {
             let from_file = config.as_ref();
             resolve_storage_kek(from_file.and_then(|c| c.security.key_encryption_key.as_deref()))?
         };
-        let storage = match EmbeddedStorageEngine::open(cli_storage_config(&data_dir)) {
+        let storage = match open_store(cli_storage_config(&data_dir)) {
             Ok(storage) => Arc::new(storage),
             Err(StorageError::AlreadyLocked { data_dir }) => {
                 return Err(format!(

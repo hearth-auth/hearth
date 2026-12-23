@@ -49,8 +49,33 @@ impl Copy {
     }
 }
 
+fn name_the_original(error: StorageError, copy: &Path, data_dir: &Path) -> StorageError {
+    let original = |path: &Path| path.strip_prefix(copy).map(|name| data_dir.join(name));
+    match error {
+        StorageError::MissingStoreKey { key_file, sealed } => StorageError::MissingStoreKey {
+            key_file: original(&key_file).unwrap_or(key_file),
+            sealed: original(&sealed).unwrap_or(sealed),
+        },
+        StorageError::StoreFilesMismatch { reason, .. } => StorageError::StoreFilesMismatch {
+            data_dir: data_dir.to_path_buf(),
+            reason,
+        },
+        StorageError::InvalidSstFormat { reason } => StorageError::InvalidSstFormat {
+            reason: reason.replace(&*copy.to_string_lossy(), &data_dir.to_string_lossy()),
+        },
+        other => other,
+    }
+}
+
 impl EmbeddedStorageEngine {
     pub fn look_before_upgrade<T>(
+        config: &StorageConfig,
+        look: impl FnOnce(&Self) -> T,
+    ) -> Result<Option<T>, StorageError> {
+        Self::look_at_a_copy(config, look).map_err(|e| e.at_start(&config.data_dir))
+    }
+
+    fn look_at_a_copy<T>(
         config: &StorageConfig,
         look: impl FnOnce(&Self) -> T,
     ) -> Result<Option<T>, StorageError> {
@@ -62,7 +87,10 @@ impl EmbeddedStorageEngine {
             return Ok(None);
         }
         let _locked = open::lock_data_dir(data_dir, &RealFs)?;
-        remove(&left_behind)?;
+        remove(&left_behind).map_err(|e| {
+            let left = format!("could not remove '{COPY_DIR}', left by an earlier check: {e}");
+            io::Error::new(e.kind(), left)
+        })?;
         if !upgrades {
             return Ok(None);
         }
@@ -71,16 +99,14 @@ impl EmbeddedStorageEngine {
             StorageError::Io(io::Error::new(
                 e.kind(),
                 format!(
-                    "could not make a copy of '{}' to check the store before \
-                     its upgrade: {e}. Nothing was changed. The copy needs free space of the size \
-                     of hearth.wal on that volume",
-                    data_dir.display()
+                    "could not make the copy '{COPY_DIR}' to check the store before its upgrade: \
+                     {e}. Nothing was changed. The copy needs free space of the size of hearth.wal"
                 ),
             ))
         })?;
         let mut config = config.clone();
         config.data_dir.clone_from(&copy.0);
-        let engine = Self::open(config)?;
+        let engine = Self::open(config).map_err(|e| name_the_original(e, &copy.0, data_dir))?;
         Ok(Some(look(&engine)))
     }
 }

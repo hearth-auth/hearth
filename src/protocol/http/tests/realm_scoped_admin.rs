@@ -55,6 +55,7 @@ const REALM_SCOPED_ADMIN_ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "", ""),
     ("DELETE", "", ""),
     ("POST", "/rotate-signing-key", ""),
+    ("POST", "/replace-saml-key?step=now", ""),
     ("GET", "/branding", ""),
     ("PATCH", "/branding", "{}"),
     ("GET", "/email-templates", ""),

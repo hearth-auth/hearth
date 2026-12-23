@@ -51,12 +51,12 @@ pub async fn sp_metadata(
     let acs_url = format!("{realm_url}/federation/saml/acs");
     let sp_entity_id = realm_url.clone();
 
-    let signing_key = match state
+    let certificates = match state
         .identity
-        .get_or_create_saml_signing_key(&realm, &sp_entity_id)
+        .saml_signing_certificates(&realm, &sp_entity_id)
         .await
     {
-        Ok(key) => key,
+        Ok(certificates) => certificates,
         Err(error) => return saml_key_unavailable(&error),
     };
 
@@ -66,7 +66,7 @@ pub async fn sp_metadata(
         slo_url: None,
         sign_authn_requests: idp.sign_authn_requests,
         want_assertions_signed: true,
-        signing_cert_der: Some(signing_key.cert_der()),
+        signing_certs_der: &certificates,
     });
 
     Response::builder()

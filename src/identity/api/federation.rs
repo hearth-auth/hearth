@@ -87,6 +87,18 @@ pub trait FederationEngine: Send + Sync {
         issuer_cn: &str,
     ) -> Result<std::sync::Arc<crate::identity::tokens::RsaSigningKey>, IdentityError>;
 
+    fn saml_signing_certificates(
+        &self,
+        realm_id: &RealmId,
+        issuer_cn: &str,
+    ) -> Result<Vec<Vec<u8>>, IdentityError>;
+
+    fn replace_saml_signing_key(
+        &self,
+        realm_id: &RealmId,
+        step: crate::identity::SamlKeyStep,
+    ) -> Result<Vec<u8>, IdentityError>;
+
     fn put_saml_state(&self, bag: &federation::saml::SamlStateBag) -> Result<(), IdentityError>;
 
     fn take_saml_state(

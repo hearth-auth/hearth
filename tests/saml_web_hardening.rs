@@ -337,6 +337,8 @@ fn cookie_pairs(resp: &axum::http::Response<Body>) -> String {
 
 struct StartedSignIn {
     app: axum::Router,
+    identity: Arc<dyn IdentityEngine>,
+    realm_id: hearth::core::RealmId,
     relay_state: String,
     response_b64: String,
     bind_cookie: Option<String>,
@@ -378,6 +380,8 @@ fn start_sign_in() -> StartedSignIn {
     StartedSignIn {
         relay_state: query["RelayState"].clone(),
         app,
+        identity,
+        realm_id,
         response_b64,
         bind_cookie,
     }
@@ -1061,9 +1065,24 @@ fn portal_message(issuer: &str, in_response_to: Option<&str>) -> String {
     base64::engine::general_purpose::STANDARD.encode(xml)
 }
 
+fn verifies(location: &str, certificate: &[u8]) -> bool {
+    use base64::Engine as _;
+    let (_, raw_query) = location.split_once('?').expect("query");
+    let (signed, _) = raw_query.split_once("&Signature=").expect("Signature");
+    let signature = base64::engine::general_purpose::STANDARD
+        .decode(&query_of(location)["Signature"])
+        .expect("base64");
+    let (_, certificate) = x509_parser::parse_x509_certificate(certificate).expect("certificate");
+    let public = &certificate.public_key().subject_public_key.data;
+    let algorithm = &ring::signature::RSA_PKCS1_2048_8192_SHA256;
+    ring::signature::UnparsedPublicKey::new(algorithm, public)
+        .verify(signed.as_bytes(), &signature)
+        .is_ok()
+}
+
 #[test]
 fn a_signed_authn_request_verifies_with_the_published_certificate() {
-    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::engine::general_purpose::STANDARD;
     use base64::Engine as _;
 
     let corp = corp_with(|config| config.sign_authn_requests = true);
@@ -1087,23 +1106,10 @@ fn a_signed_authn_request_verifies_with_the_published_certificate() {
         .identity
         .get_or_create_saml_signing_key(&corp.realm_id, PORTAL_SP)
         .expect("signing key");
-    let jwk = key.to_jwk().expect("jwk");
-    let part = |value: Option<String>| {
-        URL_SAFE_NO_PAD
-            .decode(value.expect("key part"))
-            .expect("base64url")
-    };
-    let signature = STANDARD.decode(&query["Signature"]).expect("base64");
-    ring::signature::RsaPublicKeyComponents {
-        n: part(jwk.n),
-        e: part(jwk.e),
-    }
-    .verify(
-        &ring::signature::RSA_PKCS1_2048_8192_SHA256,
-        signed.as_bytes(),
-        &signature,
-    )
-    .expect("the signature covers the query as sent");
+    assert!(
+        verifies(&location, key.cert_der()),
+        "covers the query as sent"
+    );
 
     let metadata = get(
         &corp.app,
@@ -1118,6 +1124,68 @@ fn a_signed_authn_request_verifies_with_the_published_certificate() {
         metadata.contains(&STANDARD.encode(key.cert_der())),
         "{metadata}"
     );
+}
+
+#[test]
+fn a_provider_can_import_the_new_certificate_before_requests_are_signed_with_it() {
+    use base64::Engine as _;
+    use hearth::identity::SamlKeyStep;
+    let corp = corp_with(|config| config.sign_authn_requests = true);
+    let request = || {
+        location_of(&get(
+            &corp.app,
+            "/ui/realms/demo/federation/saml/begin?idp=corp",
+        ))
+    };
+    let certificates = || {
+        let uri = "/ui/realms/demo/federation/saml/metadata?idp=corp";
+        let metadata = body_text(get(&corp.app, uri));
+        let parts = metadata.split("<ds:X509Certificate>").skip(1);
+        parts
+            .map(|rest| rest.split('<').next().expect("end").to_string())
+            .map(|text| base64::engine::general_purpose::STANDARD.decode(text))
+            .collect::<Result<Vec<_>, _>>()
+            .expect("base64")
+    };
+    let step = |step| {
+        corp.identity
+            .replace_saml_signing_key(&corp.realm_id, step)
+            .expect("step")
+    };
+    let old = certificates().pop().expect("a certificate");
+
+    let new = step(SamlKeyStep::Publish);
+    assert_eq!(certificates(), [old.clone(), new.clone()]);
+    let sent = request();
+    assert!(verifies(&sent, &old) && !verifies(&sent, &new));
+
+    step(SamlKeyStep::Switch);
+    assert_eq!(certificates(), std::slice::from_ref(&new));
+    let sent = request();
+    assert!(verifies(&sent, &new) && !verifies(&sent, &old));
+}
+
+#[test]
+fn a_sign_in_under_way_ends_well_when_the_key_is_replaced_at_once() {
+    let started = start_sign_in();
+    get(
+        &started.app,
+        "/ui/realms/demo/federation/saml/metadata?idp=corp",
+    );
+    started
+        .identity
+        .replace_saml_signing_key(&started.realm_id, hearth::identity::SamlKeyStep::Now)
+        .expect("replace");
+
+    let set_cookie = started.bind_cookie.expect("begin sets a cookie");
+    let pair = set_cookie.split(';').next().expect("cookie pair");
+    let resp = post_acs_from(
+        &started.app,
+        &started.response_b64,
+        &started.relay_state,
+        &[("cookie", pair)],
+    );
+    assert!(signs_in(&resp), "{}", resp.status());
 }
 
 #[test]

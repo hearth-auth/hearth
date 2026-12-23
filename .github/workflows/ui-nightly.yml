@@ -86,6 +86,8 @@ jobs:
     env:
       # playwright.config.ts reads it. Every other value means Chromium.
       UI_BROWSER: ${{ matrix.browser }}
+      # The server and the tests read it: the password of the dev mail inbox.
+      HEARTH_MAILCATCHER_PASSWORD: ci-mailcatcher
 
     steps:
       - name: Checkout
