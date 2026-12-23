@@ -91,6 +91,11 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   voters, which answer `REMOVED`. A node counts itself as removed only when a
   majority of the other voters it knows say so. Until then it logs at `WARN`
   which nodes said it.
+* **A node whose Raft core stops ends its process.** The core stops for good
+  when it cannot write or read its log or its store, for example on a full
+  disk. The node then finishes the requests under way, logs the reason and
+  exits with an error, so that its supervisor starts it again. Let the
+  supervisor wait between two starts, and alert on repeated ones.
 * A `cluster:` section with an empty `peers` list does **not** self-initialise,
   so it never gets a leader. When start-up has anything to write, the process
   exits before it serves HTTP (seen 2026-10-06 while writing

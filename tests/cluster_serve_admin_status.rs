@@ -1,4 +1,5 @@
 use hearth_test_support::poll;
+use hearth_test_support::server_output::ServerOutput;
 
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, RandomState};
@@ -1079,4 +1080,84 @@ async fn the_cli_replaces_a_dead_voter_end_to_end() {
     for output in &outputs {
         assert!(!output.contains(&token), "the token was printed:\n{output}");
     }
+}
+
+#[cfg(target_os = "linux")]
+fn hearth_that_survives_a_full_file() -> Command {
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", "trap '' XFSZ; exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_hearth"))
+        .env_remove("HEARTH_KEK")
+        .env("HEARTH_MASTER_KEY", MASTER_KEY);
+    cmd
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_whose_raft_log_cannot_be_written_ends_with_the_reason() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ca_pem = write_certs(dir.path());
+    let cluster: Vec<NodeSpec> = (1..=3)
+        .map(|id| NodeSpec {
+            id,
+            port: free_port_pair(),
+            peer_port: free_port(),
+        })
+        .collect();
+    let configs: Vec<PathBuf> = cluster
+        .iter()
+        .map(|n| write_config(dir.path(), n, &cluster))
+        .collect();
+    let seed = dir.path().join("seed");
+    seed_operator(&seed);
+    let token = mint_token(&seed, &configs[0]);
+    let client = reqwest::Client::builder()
+        .add_root_certificate(reqwest::Certificate::from_pem(ca_pem.as_bytes()).expect("ca"))
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("client");
+
+    let (_healthy, _) = start_nodes(dir.path(), &seed, &cluster[..2], &configs[..2]);
+    copy_dir(&seed, &dir.path().join("data3"));
+    let output = ServerOutput::default();
+    let mut third = hearth_that_survives_a_full_file()
+        .args(["serve", "--config"])
+        .arg(&configs[2])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn hearth serve");
+    output.capture(third.stdout.take().expect("piped"));
+    output.capture(third.stderr.take().expect("piped"));
+    let third = std::cell::RefCell::new(Server(third));
+    let log = || output.tail(100);
+    for node in &cluster {
+        await_readyz(&client, node.port, (200, "ready"), 40, log).await;
+    }
+
+    let limited = Command::new("prlimit")
+        .args(["--pid", &third.borrow().0.id().to_string(), "--fsize=1"])
+        .status()
+        .expect("run prlimit");
+    assert!(limited.success());
+    for node in &cluster {
+        let url = node_url(node, "/admin/cluster/transfer-leadership");
+        admin_json(&client, reqwest::Method::POST, &url, &token, None).await;
+    }
+    let status = poll::eventually(Duration::from_secs(20), async || {
+        let ended = third.borrow_mut().0.try_wait().expect("the state of node 3");
+        ended.ok_or(Diagnosis(log))
+    })
+    .await;
+
+    assert!(!status.success(), "{status}");
+    poll::eventually(Duration::from_secs(5), async || {
+        let named = log().contains("this node's Raft core stopped, so it can no longer take part");
+        named.then_some(()).ok_or(Diagnosis(log))
+    })
+    .await;
+    await_readyz(&client, cluster[0].port, (200, "ready"), 20, || {
+        "node 1".into()
+    })
+    .await;
 }

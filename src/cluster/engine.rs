@@ -467,6 +467,21 @@ impl ClusterEngine {
         }
     }
 
+    pub async fn core_stopped(&self) -> String {
+        let Some(raft) = &self.raft else {
+            return std::future::pending().await;
+        };
+        let mut reports = raft.metrics();
+        loop {
+            if let Err(e) = &reports.borrow_and_update().running_state {
+                return e.to_string();
+            }
+            if reports.changed().await.is_err() {
+                return "it ended without a reason".to_string();
+            }
+        }
+    }
+
     pub fn read_lag_threshold_ms(&self) -> u64 {
         self.read_lag_threshold_ms
     }
