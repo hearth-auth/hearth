@@ -8,7 +8,7 @@ use axum::Json;
 use crate::core::{ClientId, RealmId};
 use crate::identity::client_metadata::parse_client_id;
 use crate::identity::JwtBearerRequest;
-use crate::protocol::client_info::{extract_client_ip, PeerAddr};
+use crate::protocol::client_info::{extract_client_ip, readable_client_ip, PeerAddr};
 use crate::protocol::convert::oauth::{
     proto_client_creds_to_domain, proto_token_exchange_to_domain,
 };
@@ -30,7 +30,7 @@ struct GrantContext<'a> {
     state: &'a Arc<AppState>,
     realm_id: &'a RealmId,
     headers: &'a HeaderMap,
-    client_ip: &'a str,
+    sign_in_address: Option<&'a str>,
     assertion_presented: bool,
     dpop_jkt: Option<String>,
     dpop_jti: Option<String>,
@@ -63,8 +63,16 @@ pub(super) async fn token_exchange(
     let limiter = &state.token_rate_limiter;
     let mut resp = match RequestBudget::open(&state, limiter, &realm_id, claimed, &source).await {
         Ok(budget) => {
-            let (Ok(resp) | Err(resp)) =
-                run_grant(&state, &realm_id, uri.path(), &headers, body, &source).await;
+            let address = readable_client_ip(&headers, peer_addr, &state.trusted_proxies);
+            let (Ok(resp) | Err(resp)) = run_grant(
+                &state,
+                &realm_id,
+                uri.path(),
+                &headers,
+                body,
+                address.as_deref(),
+            )
+            .await;
             budget.settle(resp.status());
             resp
         }
@@ -91,7 +99,7 @@ async fn run_grant(
     path: &str,
     headers: &HeaderMap,
     body: HttpTokenRequest,
-    client_ip: &str,
+    sign_in_address: Option<&str>,
 ) -> GrantOutcome {
     let assertion_presented = screen_token_client(state, realm_id, headers, &body).await?;
     let grant_type = body.grant_type.as_deref().unwrap_or("authorization_code");
@@ -106,7 +114,7 @@ async fn run_grant(
         state,
         realm_id,
         headers,
-        client_ip,
+        sign_in_address,
         assertion_presented,
         dpop_jkt,
         dpop_jti,
@@ -674,7 +682,7 @@ async fn magic_link_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> Gran
         state,
         realm_id,
         headers,
-        client_ip,
+        sign_in_address,
         ..
     } = ctx;
     let Some(link_token) = body.token.clone() else {
@@ -686,7 +694,7 @@ async fn magic_link_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> Gran
         .get(axum::http::header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
     Ok(
-        match exchange_magic_link(state, realm_id, &link_token, Some(client_ip), user_agent).await {
+        match exchange_magic_link(state, realm_id, &link_token, sign_in_address, user_agent).await {
             Ok(tokens) => TokenResponse::answer(tokens.access_token(), "", tokens.refresh_token()),
             Err(e) => token_error_to_response(&e).into_response(),
         },

@@ -23,6 +23,7 @@ impl EmbeddedIdentityEngine {
         user_code: &str,
         user_id: &UserId,
         signed_in: Option<SignedIn>,
+        client_ip: Option<&str>,
     ) -> Result<(), IdentityError> {
         use crate::identity::oidc::DeviceCodeStatus;
 
@@ -77,6 +78,7 @@ impl EmbeddedIdentityEngine {
         stored.mfa_proof = signed_in.map_or(MfaProof::None, |s| s.proof);
         stored.amr_values = signed_in.map_or_else(Vec::new, |s| s.sign_in.amr_values(s.proof));
         stored.signed_in_at = signed_in.map(|s| s.at);
+        stored.browser_address = client_ip.map(str::to_string);
         let updated_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
@@ -203,8 +205,13 @@ impl EmbeddedIdentityEngine {
             self.get_or_load_realm_signing_key(realm_id)?,
         )?;
 
-        let session =
-            self.create_derived_session(realm_id, user_id, stored.mfa_proof, stored.signed_in_at)?;
+        let session = self.create_derived_session(
+            realm_id,
+            user_id,
+            stored.mfa_proof,
+            stored.signed_in_at,
+            stored.browser_address.clone(),
+        )?;
         let ctx = super::TokenIssuanceContext {
             client_id: Some(client_id.clone()),
             granted_scopes: super::scope_grant::scope_list(stored.scope.as_deref())
@@ -360,6 +367,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             amr_values: Vec::new(),
             resource,
             signed_in_at: None,
+            browser_address: None,
         };
         let stored_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -541,7 +549,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         user_code: &str,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
-        self.approve_device_code(realm_id, user_code, user_id, None)
+        self.approve_device_code(realm_id, user_code, user_id, None, None)
     }
 
     fn approve_device_from_session(
@@ -550,7 +558,8 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         user_code: &str,
         user_id: &UserId,
         signed_in: SignedIn,
+        client_ip: Option<&str>,
     ) -> Result<(), IdentityError> {
-        self.approve_device_code(realm_id, user_code, user_id, Some(signed_in))
+        self.approve_device_code(realm_id, user_code, user_id, Some(signed_in), client_ip)
     }
 }

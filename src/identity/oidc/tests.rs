@@ -217,6 +217,7 @@ fn stored_authorization_code_serde_round_trip() {
         authorizing_session_id: Some(crate::core::SessionId::generate()),
         issued_session_id: None,
         auth_time: None,
+        browser_address: None,
     };
 
     let json = serde_json::to_string(&code).expect("serialize");
@@ -251,6 +252,7 @@ fn a_stored_code_without_an_authorizing_session_decodes() {
         authorizing_session_id: None,
         issued_session_id: None,
         auth_time: None,
+        browser_address: None,
     };
     let json = serde_json::to_string(&code).expect("serialize");
     assert!(
