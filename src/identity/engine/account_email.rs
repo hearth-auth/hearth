@@ -11,6 +11,7 @@ use crate::identity::magic_link::{self, MagicLinkResponse, MagicLinkSignIn, Stor
 use crate::identity::prelude::*;
 use crate::identity::types::{RegisterUserRequest, RegisterUserResponse, User, UserStatus};
 use crate::identity::validation;
+use crate::storage::Precondition;
 
 use super::failed_sign_ins::{Account, Step};
 use super::EmbeddedIdentityEngine;
@@ -41,6 +42,8 @@ pub(super) struct StoredEmailChangeToken {
     pub(super) new_email: String,
     pub(super) old_email: String,
     pub(super) created_at_micros: i64,
+    #[serde(default)]
+    pub(super) access_generation: uuid::Uuid,
 }
 
 impl AccountFlowEngine for EmbeddedIdentityEngine {
@@ -300,6 +303,8 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
         let old_email = user.email().to_string();
+        self.not_managed_by_scim(realm_id, user_id)?;
+        let access_generation = self.access_generation(realm_id, user_id)?;
 
         if normalized == old_email {
             return Err(IdentityError::InvalidInput {
@@ -346,6 +351,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
             new_email: normalized.clone(),
             old_email,
             created_at_micros: self.clock.now().as_micros(),
+            access_generation,
         };
         let stored_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -407,6 +413,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         let user = self
             .get_user(realm_id, &user_id)?
             .ok_or(IdentityError::EmailChangeTokenInvalid)?;
+        self.not_managed_by_scim(realm_id, &user_id)?;
         if user.email() != stored.old_email {
             let _ = self.storage.delete(realm_id, &key);
             return Err(IdentityError::EmailChangeTokenInvalid);
@@ -425,14 +432,17 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         }
 
         let (_, user) = self
-            .modify_user(realm_id, &user_id, |user| {
-                if user.email() != stored.old_email {
+            .modify_user_while(realm_id, &user_id, |user| {
+                let (generation, rows) = self.access_generation_rows(realm_id, &user_id)?;
+                if user.email() != stored.old_email || generation != stored.access_generation {
                     return Err(IdentityError::EmailChangeTokenInvalid);
                 }
+                let mut conditions = vec![self.not_managed_by_scim(realm_id, &user_id)?];
+                conditions.extend(rows);
                 user.set_email(stored.new_email.clone());
                 user.set_email_verified(true);
                 user.set_updated_at(self.clock.now());
-                Ok(())
+                Ok(conditions)
             })?
             .ok_or(IdentityError::EmailChangeTokenInvalid)?;
 
@@ -451,6 +461,20 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
+    fn not_managed_by_scim(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Precondition, IdentityError> {
+        let mapping = self.row_as_seen(realm_id, keys::encode_scim_ext_user_fwd_key(user_id))?;
+        if mapping.expected.is_some() {
+            return Err(IdentityError::InvalidInput {
+                reason: "Your organization manages the email address of this account.".to_string(),
+            });
+        }
+        Ok(mapping)
+    }
+
     fn redeem_link_of(
         &self,
         realm_id: &RealmId,

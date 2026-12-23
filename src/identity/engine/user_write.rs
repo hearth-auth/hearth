@@ -93,12 +93,21 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         change: impl Fn(&mut User) -> Result<(), IdentityError>,
     ) -> Result<Option<(User, User)>, IdentityError> {
+        self.modify_user_while(realm_id, user_id, |user| change(user).map(|()| Vec::new()))
+    }
+
+    pub(super) fn modify_user_while(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        change: impl Fn(&mut User) -> Result<Vec<Precondition>, IdentityError>,
+    ) -> Result<Option<(User, User)>, IdentityError> {
         loop {
             let Some((before, unchanged)) = self.load_user_row(realm_id, user_id)? else {
                 return Ok(None);
             };
             let mut user = before.clone();
-            change(&mut user)?;
+            let conditions = change(&mut user)?;
             let left_open = user.status() != UserStatus::Active
                 && !self.live_sessions_of(realm_id, user_id, None)?.is_empty();
             if user == before && !left_open {
@@ -107,6 +116,7 @@ impl EmbeddedIdentityEngine {
 
             let mut write = RowChange::default();
             write.conditions.push(unchanged);
+            write.conditions.extend(conditions);
             (write.puts, write.deletes) = index_writes(Some(&before), Some(&user));
             write
                 .puts

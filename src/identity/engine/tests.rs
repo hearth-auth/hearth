@@ -51,6 +51,7 @@ mod client_assertion_presence;
 mod client_credentials_oracle;
 mod control_epoch;
 mod control_reload;
+mod email_change;
 mod ga_login_hardening;
 mod import_client_rs256_key;
 mod legacy_prefixed_ids;
