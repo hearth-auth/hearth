@@ -392,6 +392,9 @@ SAML login is initiated at:
 https://auth.example.com/ui/realms/<realm>/federation/saml/begin?idp=corp-saml
 ```
 
+The sign-in finishes only in the browser that opened this address. Hearth checks that with a
+`Secure` cookie, so SAML sign-in needs HTTPS (or `localhost` in development).
+
 > **`attribute_map` vs `claim_mappings`:** for `type: saml` use `attribute_map` (maps Hearth
 > field names to SAML attribute URIs). The `claim_mappings` field is only meaningful for OIDC
 > and OAuth2 providers and is silently ignored for SAML.

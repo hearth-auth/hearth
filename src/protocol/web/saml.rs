@@ -1,6 +1,6 @@
 use axum::extract::{Form, Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use std::sync::Arc;
 use tracing::Instrument as _;
@@ -101,15 +101,20 @@ pub async fn sp_acs(
         "hearth.saml.role" = "sp",
     );
     async {
-        let xml = match parse_post_form_saml(&form.saml_response) {
-            Ok(b) => b,
-            Err(e) => return saml_endpoint_error(&e),
-        };
-
         let Some(relay) = form.relay_state.as_deref() else {
             return saml_refusal(SamlError::InvalidAuthnRequest {
                 reason: "missing RelayState".to_string(),
             });
+        };
+        if !super::federation::began_in_this_browser(&state, &headers, relay) {
+            tracing::warn!("SAML response: missing or invalid state-binding cookie (A-48)");
+            return saml_refusal(SamlError::InvalidAuthnRequest {
+                reason: "the sign-in did not begin in this browser".to_string(),
+            });
+        }
+        let xml = match parse_post_form_saml(&form.saml_response) {
+            Ok(b) => b,
+            Err(e) => return saml_endpoint_error(&e),
         };
         let Ok(bag) = state.identity.take_saml_state(&realm, relay).await else {
             return saml_refusal(SamlError::InvalidAuthnRequest {
@@ -458,7 +463,12 @@ pub async fn sp_begin(
         },
     );
 
-    Redirect::to(&url).into_response()
+    super::federation::redirect_bound_to_browser(
+        &state,
+        &url,
+        &state_token,
+        super::federation::SAME_SITE_CROSS_SITE_POST,
+    )
 }
 
 async fn resolve_realm(state: &WebState, realm_name: &str) -> Option<RealmId> {

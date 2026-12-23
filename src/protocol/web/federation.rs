@@ -30,6 +30,7 @@ use crate::abuse::redirect::validate_return_to;
 const CONFIRM_LINK_COOKIE: &str = "hearth_ui_fed_confirm";
 
 const FED_BIND_COOKIE: &str = "hearth_fed_bind";
+pub(super) const SAME_SITE_CROSS_SITE_POST: &str = "None; Secure";
 
 #[derive(Debug, Deserialize)]
 pub struct BeginQuery {
@@ -109,25 +110,15 @@ async fn begin_impl(
     match service.begin(&realm_id, &q.idp, &return_to, now) {
         Ok((url, state_token)) => {
             audit_federation_started(&state, &realm_id, &q.idp);
-            let bind_mac = compute_federation_state_mac(cookie_secret_32(&state), &state_token);
             let secure = state.is_secure_request(headers);
             let same_site = if uses_form_post_callback(&state, &realm_id, &q.idp).await {
-                "None; Secure"
+                SAME_SITE_CROSS_SITE_POST
             } else if secure {
                 "Lax; Secure"
             } else {
                 "Lax"
             };
-            let bind_cookie = format!(
-                "{FED_BIND_COOKIE}={bind_mac}; HttpOnly; Path=/; SameSite={same_site}; Max-Age=600"
-            );
-            let mut resp = Redirect::to(url.as_str()).into_response();
-            resp.headers_mut().insert(
-                header::SET_COOKIE,
-                header::HeaderValue::from_str(&bind_cookie)
-                    .unwrap_or_else(|_| header::HeaderValue::from_static("")),
-            );
-            resp
+            redirect_bound_to_browser(&state, url.as_str(), &state_token, same_site)
         }
         Err(IdentityError::FederationUnknownConnector) => {
             handlers_common::not_found("Connector not found")
@@ -137,6 +128,30 @@ async fn begin_impl(
             handlers_common::server_error()
         }
     }
+}
+
+pub(super) fn redirect_bound_to_browser(
+    state: &WebState,
+    url: &str,
+    state_token: &str,
+    same_site: &str,
+) -> Response {
+    let bind_mac = compute_federation_state_mac(cookie_secret_32(state), state_token);
+    let bind_cookie = format!(
+        "{FED_BIND_COOKIE}={bind_mac}; HttpOnly; Path=/; SameSite={same_site}; Max-Age=600"
+    );
+    let mut response = Redirect::to(url).into_response();
+    super::handlers::append_cookie(&mut response, &bind_cookie);
+    response
+}
+
+pub(super) fn began_in_this_browser(
+    state: &WebState,
+    headers: &HeaderMap,
+    state_token: &str,
+) -> bool {
+    auth::cookie_value_from_headers(headers, FED_BIND_COOKIE)
+        .is_some_and(|mac| verify_federation_state_mac(cookie_secret_32(state), state_token, mac))
 }
 
 pub async fn callback_scoped(
@@ -277,25 +292,9 @@ async fn callback_impl(
 
     let secure = state.is_secure_request(&headers);
 
-    {
-        let cookie_hdr = headers
-            .get(header::COOKIE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        let bind_mac = cookie_hdr.split(';').find_map(|part| {
-            let part = part.trim();
-            part.strip_prefix(&format!("{FED_BIND_COOKIE}="))
-        });
-        match bind_mac {
-            Some(mac)
-                if verify_federation_state_mac(cookie_secret_32(&state), &state_token, mac) => {}
-            _ => {
-                tracing::warn!(
-                    "federation callback: missing or invalid state-binding cookie (A-48)"
-                );
-                return Redirect::to("/ui/login?error=federation_failed").into_response();
-            }
-        }
+    if !began_in_this_browser(&state, &headers, &state_token) {
+        tracing::warn!("federation callback: missing or invalid state-binding cookie (A-48)");
+        return Redirect::to("/ui/login?error=federation_failed").into_response();
     }
     let Some(code) = code else {
         return handlers_common::bad_request("Missing code");
