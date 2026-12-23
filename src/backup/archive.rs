@@ -10,17 +10,28 @@ use super::{
     synced_writer, BackupError, BackupManifest, BackupSigningKey, RealmManifest, MANIFEST_VERSION,
 };
 
+const MANIFEST_LIMIT: u64 = 256 * 1024 * 1024;
+
 pub struct BackupArchive;
 
 impl BackupArchive {
     pub fn create(path: &Path) -> Result<ArchiveWriter, BackupError> {
+        Self::create_with(path, false)
+    }
+
+    pub(super) fn create_keeping_room(path: &Path) -> Result<ArchiveWriter, BackupError> {
+        Self::create_with(path, true)
+    }
+
+    fn create_with(path: &Path, keep_room: bool) -> Result<ArchiveWriter, BackupError> {
         let file = std::fs::File::create(path)?;
-        let file = synced_writer::SyncedWriter::for_file(file)?;
+        let file = synced_writer::SyncedWriter::for_file(file, keep_room)?;
         let encoder = zstd::Encoder::new(file, 0)?;
         let builder = tar::Builder::new(encoder);
         Ok(ArchiveWriter {
             builder,
             checksums: BTreeMap::new(),
+            keep_room,
         })
     }
 
@@ -58,12 +69,26 @@ impl BackupArchive {
 pub struct ArchiveWriter {
     builder: tar::Builder<zstd::Encoder<'static, synced_writer::SyncedWriter<std::fs::File>>>,
     checksums: BTreeMap<String, String>,
+    pub(super) keep_room: bool,
 }
 
 impl ArchiveWriter {
     #[cfg(test)]
     pub(super) fn unsynced(&self) -> u64 {
         self.builder.get_ref().get_ref().unsynced()
+    }
+
+    pub(super) fn holds_realm(&self, slug: &str) -> bool {
+        let prefix = format!("realms/{slug}/");
+        self.checksums
+            .range(prefix.clone()..)
+            .next()
+            .is_some_and(|(path, _)| path.starts_with(&prefix))
+    }
+
+    #[cfg(test)]
+    pub(super) fn forget_member(&mut self, path: &str) {
+        self.checksums.remove(path);
     }
 
     pub fn add_file(&mut self, archive_path: &str, data: &[u8]) -> Result<(), BackupError> {
@@ -76,6 +101,11 @@ impl ArchiveWriter {
         size: u64,
         data: impl Read,
     ) -> Result<(), BackupError> {
+        if self.checksums.contains_key(archive_path) {
+            return Err(BackupError::DuplicateMember {
+                path: archive_path.to_string(),
+            });
+        }
         let mut header = tar::Header::new_gnu();
         header.set_size(size);
         header.set_mode(0o644);
@@ -290,6 +320,9 @@ impl ArchiveReader {
             let Some(expected) = self.manifest.checksums.get(&entry_path) else {
                 return Err(BackupError::UnchecksummedMember { path: entry_path });
             };
+            if !seen.insert(entry_path.clone()) {
+                return Err(BackupError::DuplicateMember { path: entry_path });
+            }
             let mut hashing = HashingReader::new(&mut entry);
             std::io::copy(&mut hashing, &mut std::io::sink())?;
             let actual = hashing.hex_digest();
@@ -300,7 +333,6 @@ impl ArchiveReader {
                     actual,
                 });
             }
-            seen.insert(entry_path);
         }
 
         let mut missing: Vec<&str> = self
@@ -335,7 +367,14 @@ fn manifest_from(source: impl Read) -> Result<BackupManifest, BackupError> {
         let entry_path = entry.path()?.to_string_lossy().into_owned();
         if entry_path == "manifest.json" {
             let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes)?;
+            (&mut entry)
+                .take(MANIFEST_LIMIT + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MANIFEST_LIMIT {
+                return Err(BackupError::Engine(format!(
+                    "manifest.json is larger than {MANIFEST_LIMIT} bytes"
+                )));
+            }
             let manifest: BackupManifest = serde_json::from_slice(&bytes)?;
             return Ok(manifest);
         }

@@ -91,7 +91,9 @@ impl KeyRegistry {
                     "HEARTH_PREVIOUS_MASTER_KEY: re-encrypting realm KEKs under new master key"
                 );
                 Some(rewrite_keys_file(&key_file_path, &keks, &host_key, &*fs)?)
-            } else if load_result.has_file {
+            } else if !load_result.complete_file && !keks.is_empty() {
+                Some(rewrite_keys_file(&key_file_path, &keks, &host_key, &*fs)?)
+            } else if load_result.complete_file {
                 Some(fs.open_append(&key_file_path)?)
             } else {
                 None
@@ -231,7 +233,7 @@ struct LoadKeksResult {
     needs_reencrypt: Vec<RealmId>,
     failed: Vec<RealmId>,
     corrupted: Vec<RealmId>,
-    has_file: bool,
+    complete_file: bool,
 }
 
 impl LoadKeksResult {
@@ -241,7 +243,7 @@ impl LoadKeksResult {
             needs_reencrypt: Vec::new(),
             failed: Vec::new(),
             corrupted: Vec::new(),
-            has_file: false,
+            complete_file: false,
         }
     }
 }
@@ -482,7 +484,6 @@ fn load_keks_from_file(
     }
 
     let mut result = LoadKeksResult::empty();
-    result.has_file = true;
     let mut pos = KEY_FILE_VERSION_SIZE;
 
     while pos + 20 + 4 <= data.len() {
@@ -497,9 +498,6 @@ fn load_keks_from_file(
         let realm_id = RealmId::new(uuid::Uuid::from_bytes(uuid_bytes));
         pos += 16;
 
-        if pos + 4 > data.len() {
-            break;
-        }
         let entry_len =
             u32::from_le_bytes(
                 data[pos..pos + 4]
@@ -510,14 +508,12 @@ fn load_keks_from_file(
             ) as usize;
         pos += 4;
 
-        if pos + entry_len > data.len() {
+        if pos + entry_len + 4 > data.len() {
+            pos = entry_start;
             break;
         }
         pos += entry_len;
 
-        if pos + 4 > data.len() {
-            break;
-        }
         let stored_crc = u32::from_le_bytes(data[pos..pos + 4].try_into().map_err(|_| {
             StorageError::Crypto {
                 reason: "truncated CRC in hearth.keys".to_string(),
@@ -547,6 +543,7 @@ fn load_keks_from_file(
         );
     }
 
+    result.complete_file = pos == data.len();
     Ok(result)
 }
 

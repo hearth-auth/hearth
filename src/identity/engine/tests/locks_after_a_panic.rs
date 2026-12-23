@@ -124,7 +124,7 @@ fn a_deleted_realm_leaves_no_key_in_memory_after_a_panic() {
     engine.update_realm(&realm, &archived).expect("archive");
     engine.delete_realm(&realm).expect("delete");
     engine
-        .import_realm(&request, Some(realm.clone()), None)
+        .import_realm(&request, Some(realm.clone()), None, None)
         .expect("the same realm id again");
     let user = enroll("bob@example.com");
 
