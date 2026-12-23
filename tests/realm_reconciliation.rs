@@ -686,3 +686,32 @@ realms:
         "a reconcile applies require_pkce: false to an existing client"
     );
 }
+
+#[tokio::test]
+async fn a_long_group_name_outside_ascii_gets_a_shorter_slug() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let ascii = "a".repeat(70);
+    let accented = "\u{e9}".repeat(40);
+    let yaml = format!(
+        "realms:\n  acme:\n    groups:\n      - name: \"{ascii}\"\n      - name: \"{accented}\"\n"
+    );
+    let config = hearth::config::Config::from_yaml_str_unchecked(&yaml).expect("config");
+    reconcile_realms(harness.identity(), harness.rbac(), &config).expect("reconcile");
+    let realm = harness
+        .identity()
+        .get_realm_by_name("acme")
+        .expect("get realm")
+        .expect("realm exists");
+    let slugs: std::collections::BTreeSet<String> = harness
+        .rbac()
+        .list_groups(realm.id(), &hearth::core::PageRequest::default())
+        .expect("list groups")
+        .items
+        .into_iter()
+        .map(|group| group.slug)
+        .collect();
+    assert_eq!(
+        slugs,
+        std::collections::BTreeSet::from(["a".repeat(63), "\u{e9}".repeat(31)])
+    );
+}

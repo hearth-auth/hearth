@@ -438,7 +438,9 @@ pub fn parse_duration_to_micros(s: &str) -> Result<i64, String> {
         .parse()
         .map_err(|e| format!("invalid duration number '{num_str}': {e}"))?;
 
-    Ok(value * multiplier)
+    value
+        .checked_mul(multiplier)
+        .ok_or_else(|| format!("duration '{s}' is too long"))
 }
 
 #[cfg(test)]
