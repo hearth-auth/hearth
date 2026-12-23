@@ -1024,16 +1024,35 @@ pub(crate) async fn assign_role_to_user(
     user_id: &crate::core::UserId,
     req: &crate::rbac::AssignRoleRequest,
 ) -> Result<crate::rbac::RoleAssignment, crate::rbac::RbacError> {
-    if let crate::rbac::Scope::Org { org_id } = &req.scope {
-        let membership = identity
-            .get_membership(realm_id, org_id, user_id)
-            .await
-            .map_err(|e| crate::rbac::RbacError::Storage(Box::new(e)))?;
-        if membership.is_none() {
-            return Err(crate::rbac::RbacError::OrganizationRoleNeedsMembership);
-        }
-    }
+    require_member(identity, realm_id, user_id, &req.scope).await?;
     assign_role(rbac, realm_id, req)
+}
+
+pub(crate) async fn grant_permission_to_user(
+    identity: &crate::identity::IdentityFacade,
+    rbac: &dyn crate::rbac::RbacEngine,
+    realm_id: &RealmId,
+    grant: &crate::rbac::UserPermissionGrant,
+) -> Result<crate::rbac::UserPermissionGrant, crate::rbac::RbacError> {
+    require_member(identity, realm_id, &grant.user_id, &grant.scope).await?;
+    rbac.grant_user_permission(realm_id, grant)
+}
+
+async fn require_member(
+    identity: &crate::identity::IdentityFacade,
+    realm_id: &RealmId,
+    user_id: &crate::core::UserId,
+    scope: &crate::rbac::Scope,
+) -> Result<(), crate::rbac::RbacError> {
+    let crate::rbac::Scope::Org { org_id } = scope else {
+        return Ok(());
+    };
+    identity
+        .get_membership(realm_id, org_id, user_id)
+        .await
+        .map_err(|e| crate::rbac::RbacError::Storage(Box::new(e)))?
+        .map(|_| ())
+        .ok_or(crate::rbac::RbacError::NotAMemberOfTheOrganization)
 }
 
 pub(crate) fn assign_role(

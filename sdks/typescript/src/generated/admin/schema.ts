@@ -3715,6 +3715,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The user is not a member of the organization that `org_id` names */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description The caller does not hold the permission */
             403: {
                 headers: {

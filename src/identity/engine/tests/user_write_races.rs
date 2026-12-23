@@ -12,6 +12,7 @@ pub(super) struct HookedStorage {
     inner: Arc<dyn StorageEngine>,
     after_read: Mutex<Option<AfterRead>>,
     pub(super) fail_batch: AtomicBool,
+    pub(super) fail_plain_batch: AtomicBool,
     lose_answer: AtomicBool,
 }
 
@@ -88,6 +89,11 @@ impl StorageEngine for HookedStorage {
         deletes: &[Vec<u8>],
     ) -> Result<(), StorageError> {
         self.fail_if_armed()?;
+        if self.fail_plain_batch.swap(false, Ordering::SeqCst) {
+            return Err(StorageError::Io(std::io::Error::other(
+                "test: the plain batch write failed",
+            )));
+        }
         self.inner.write_batch(realm_id, puts, deletes)
     }
 
@@ -143,6 +149,7 @@ impl Fixture {
             ),
             after_read: Mutex::new(None),
             fail_batch: AtomicBool::new(false),
+            fail_plain_batch: AtomicBool::new(false),
             lose_answer: AtomicBool::new(false),
         });
         let shared = Arc::clone(&storage) as Arc<dyn StorageEngine>;

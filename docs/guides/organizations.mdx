@@ -115,7 +115,7 @@ await fetch('https://hearth.example.com/admin/users/<user-id>/roles', {
 
 The same body assigns a role to a group through `POST /admin/groups/<group-id>/roles`. The `org_id` value is the organization ID, with or without the `org_` prefix (e.g., `org_550e8400-e29b-41d4-a716-446655440000`). The organization must exist.
 
-A role for one organization works only while the user is a member of it. Add the user to the organization first: for a user who is not a member, the request is refused with `400`. Removing a member deletes the roles and permissions that the user holds in that organization.
+A role or permission for one organization works only while the user is a member of it. Add the user to the organization first: for a user who is not a member, the request is refused with `400`. Removing a member deletes the roles and permissions that the user holds in that organization.
 
 Admin roles work in the whole realm only. A role that grants a `hearth.*` permission, such as `hearth.users.admin`, cannot be assigned for one organization: the request is refused with `400`. Assign it without `org_id`.
 

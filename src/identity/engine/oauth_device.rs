@@ -45,7 +45,7 @@ impl EmbeddedIdentityEngine {
             .get(realm_id, &dc_key)
             .map_err(Self::storage_err)?
             .ok_or(IdentityError::DeviceCodeExpired)?;
-        let mut stored: StoredDeviceCode =
+        let stored: StoredDeviceCode =
             serde_json::from_slice(&dc_bytes).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
             })?;
@@ -71,23 +71,18 @@ impl EmbeddedIdentityEngine {
         )? {
             return Err(IdentityError::InvalidAuthorizationCode);
         }
-        stored.status = DeviceCodeStatus::Approved {
-            user_id: user_id.clone(),
-        };
-        stored.access_generation = access_generation;
-        if let Some(session) = approved_in {
-            stored.approved_in = Some(session.id().clone());
-            stored.mfa_proof = session.mfa_proof();
-            stored.amr_values = session.sign_in().amr_values(session.mfa_proof());
-            stored.auth_time = Some(session.created_at());
-        }
-        let updated_bytes =
-            serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        self.storage
-            .put(realm_id, &dc_key, &updated_bytes)
-            .map_err(Self::storage_err)?;
+        self.decide_device_code(realm_id, &dc_key, |stored| {
+            stored.status = DeviceCodeStatus::Approved {
+                user_id: user_id.clone(),
+            };
+            stored.access_generation = access_generation;
+            if let Some(session) = approved_in {
+                stored.approved_in = Some(session.id().clone());
+                stored.mfa_proof = session.mfa_proof();
+                stored.amr_values = session.sign_in().amr_values(session.mfa_proof());
+                stored.auth_time = Some(session.created_at());
+            }
+        })?;
 
         self.record_audit(
             realm_id,
@@ -101,6 +96,33 @@ impl EmbeddedIdentityEngine {
         )?;
 
         Ok(())
+    }
+
+    fn decide_device_code(
+        &self,
+        realm_id: &RealmId,
+        dc_key: &[u8],
+        decide: impl Fn(&mut StoredDeviceCode),
+    ) -> Result<(), IdentityError> {
+        loop {
+            let row = self.row_as_seen(realm_id, dc_key.to_vec())?;
+            let bytes = row
+                .expected
+                .as_deref()
+                .ok_or(IdentityError::DeviceCodeExpired)?;
+            let mut stored: StoredDeviceCode =
+                serde_json::from_slice(bytes).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            decide(&mut stored);
+            let decided =
+                serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            if self.write_if(realm_id, &[row], &[(dc_key.to_vec(), decided)], &[])? {
+                return Ok(());
+            }
+        }
     }
 
     fn device_code_key_for_user_code(
@@ -436,7 +458,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         let lock = self.code_exchange_lock(&dc_hash);
         // INVARIANT: sync window only — no `.await` between here and return.
         let _decision_guard = lock.lock().expect("code_exchange_lock poisoned");
-        let (dc_key_loaded, mut stored) = self
+        let (dc_key_loaded, stored) = self
             .load_pending_device_code(realm_id, user_code)?
             .ok_or(IdentityError::DeviceCodeExpired)?;
         if dc_key_loaded != dc_key {
@@ -449,14 +471,9 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         )? {
             return Err(IdentityError::InvalidAuthorizationCode);
         }
-        stored.status = DeviceCodeStatus::Denied;
-        let updated_bytes =
-            serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        self.storage
-            .put(realm_id, &dc_key, &updated_bytes)
-            .map_err(Self::storage_err)?;
+        self.decide_device_code(realm_id, &dc_key, |stored| {
+            stored.status = DeviceCodeStatus::Denied;
+        })?;
         self.record_audit(
             realm_id,
             Some(&AuditContext {
@@ -534,9 +551,13 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
                 serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
                     reason: e.to_string(),
                 })?;
-            self.storage
-                .put(realm_id, &dc_key, &updated_bytes)
-                .map_err(Self::storage_err)?;
+            let row = Precondition {
+                key: dc_key.clone(),
+                expected: Some(dc_bytes.clone()),
+            };
+            if !self.write_if(realm_id, &[row], &[(dc_key.clone(), updated_bytes)], &[])? {
+                return Err(IdentityError::AuthorizationPending);
+            }
         }
 
         match &stored.status {
