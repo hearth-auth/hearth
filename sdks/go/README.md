@@ -495,9 +495,10 @@ http.Handle("/docs", mw(docsHandler))
 You can also call the decision endpoint directly:
 
 ```go
+org := "6f1d0c1e-3b9a-4c2e-9d7f-1a2b3c4d5e6f"
 resp, err := client.CheckPermission(ctx, accessToken, hearth.CheckPermissionRequest{
     Permission:     "docs.edit",
-    OrganizationID: "6f1d0c1e-3b9a-4c2e-9d7f-1a2b3c4d5e6f", // optional: scope to an org (its id)
+    OrganizationID: &org, // optional: scope to an org (its id); nil leaves the check unscoped
 })
 if err == nil && resp.Allowed {
     // authorized
