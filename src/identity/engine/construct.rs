@@ -114,7 +114,6 @@ impl EmbeddedIdentityEngine {
             registration_ip_rate_trackers: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             ip_login_rate_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
             webauthn_challenges: WebAuthnChallengeStore::new(),
             session_limit_locks: Mutex::new(HashMap::new()),
             jti_locks: Mutex::new(HashMap::new()),
@@ -128,9 +127,7 @@ impl EmbeddedIdentityEngine {
             grant_family_locks: Mutex::new(HashMap::new()),
             // INVARIANT: outer guard released inside otp_redemption_lock() before returning the inner Arc.
             otp_redemption_locks: Mutex::new(HashMap::new()),
-            // INVARIANT: guard held for entire sync realm lifecycle op; released when method returns.
             realm_ops_lock: Mutex::new(()),
-            // INVARIANT: guard held for entire sync org write op; released when method returns.
             org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
@@ -148,7 +145,6 @@ impl EmbeddedIdentityEngine {
             dpop_nonce_cache: Mutex::new(HashMap::new()),
             blocked_dpop_jkt_cache: Arc::clone(&caches.blocked_jkt),
             revoked_jti_cache: Arc::clone(&caches.revoked_jti),
-            // INVARIANT: guard released before method returns; no .await in scope.
             agent_rate_monitor: crate::abuse::agent_monitor::AgentRateMonitor::new(
                 crate::abuse::agent_monitor::AgentRateConfig::default(),
             ),
@@ -212,7 +208,6 @@ impl EmbeddedIdentityEngine {
             registration_ip_rate_trackers: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             ip_login_rate_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
             webauthn_challenges: WebAuthnChallengeStore::new(),
             session_limit_locks: Mutex::new(HashMap::new()),
             jti_locks: Mutex::new(HashMap::new()),
@@ -226,9 +221,7 @@ impl EmbeddedIdentityEngine {
             grant_family_locks: Mutex::new(HashMap::new()),
             // INVARIANT: outer guard released inside otp_redemption_lock() before returning the inner Arc.
             otp_redemption_locks: Mutex::new(HashMap::new()),
-            // INVARIANT: guard held for entire sync realm lifecycle op; released when method returns.
             realm_ops_lock: Mutex::new(()),
-            // INVARIANT: guard held for entire sync org write op; released when method returns.
             org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
@@ -246,7 +239,6 @@ impl EmbeddedIdentityEngine {
             dpop_nonce_cache: Mutex::new(HashMap::new()),
             blocked_dpop_jkt_cache: Arc::clone(&caches.blocked_jkt),
             revoked_jti_cache: Arc::clone(&caches.revoked_jti),
-            // INVARIANT: guard released before method returns; no .await in scope.
             agent_rate_monitor: crate::abuse::agent_monitor::AgentRateMonitor::new(
                 crate::abuse::agent_monitor::AgentRateConfig::default(),
             ),

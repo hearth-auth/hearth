@@ -150,7 +150,7 @@ fn banned_runs<'a>(
         }
     }
     runs.into_iter()
-        .filter(move |run| !allowed(source, &comments[run.start]))
+        .filter(move |run| !allowed(source, &comments[run.clone()]))
 }
 
 fn continues(source: &str, previous: &Comment, next: &Comment) -> bool {
@@ -164,12 +164,55 @@ fn continues(source: &str, previous: &Comment, next: &Comment) -> bool {
         && gap.matches('\n').count() == 1
 }
 
-fn allowed(source: &str, first: &Comment) -> bool {
+fn allowed(source: &str, run: &[Comment]) -> bool {
+    let (Some(first), Some(last)) = (run.first(), run.last()) else {
+        return false;
+    };
     let text = source[first.span.clone()]
         .trim_start_matches('/')
         .trim_start_matches('*')
         .trim_start();
-    first.doc_style.is_none() && (text.starts_with("SAFETY:") || text.starts_with("INVARIANT:"))
+    let describes: fn(&str) -> bool = if text.starts_with("SAFETY:") {
+        |word| word == "unsafe"
+    } else if text.starts_with("INVARIANT:") {
+        panics_or_locks
+    } else {
+        return false;
+    };
+    let code = if last.alone {
+        next_statement(source, last.span.end)
+    } else {
+        line_start(source, last.span.start)..line_end(source, last.span.end)
+    };
+    first.doc_style.is_none()
+        && tokens(source)
+            .filter(|(kind, span)| *kind == TokenKind::Ident && code.contains(&span.start))
+            .any(|(_, span)| describes(&source[span]))
+}
+
+fn panics_or_locks(word: &str) -> bool {
+    let panics = ["unwrap", "expect", "unreachable", "panic", "assert"];
+    panics.iter().any(|name| word.starts_with(name))
+        || word.contains("Mutex")
+        || word.contains("Lock")
+        || word.split('_').any(|part| part == "lock")
+}
+
+fn next_statement(source: &str, from: usize) -> Range<usize> {
+    let mut depth = 0usize;
+    for (kind, span) in tokens(source).filter(|(_, span)| span.start >= from) {
+        match kind {
+            TokenKind::OpenParen | TokenKind::OpenBracket => depth += 1,
+            TokenKind::CloseParen | TokenKind::CloseBracket if depth > 0 => depth -= 1,
+            TokenKind::Semi | TokenKind::Comma | TokenKind::OpenBrace | TokenKind::CloseBrace
+                if depth == 0 =>
+            {
+                return from..span.start;
+            }
+            _ => {}
+        }
+    }
+    from..source.len()
 }
 
 fn removal(source: &str, comment: &Comment) -> Range<usize> {
@@ -295,6 +338,31 @@ mod tests {
                       // INVARIANT: never empty\nlet x = v.first().unwrap();\n\
                       let y = unsafe { g() }; /* SAFETY: g has no preconditions */\n";
         assert_eq!(lines(source), NONE);
+    }
+
+    #[test]
+    fn allows_an_invariant_comment_on_a_lock() {
+        let source = "struct S {\n    // INVARIANT: released before I/O\n    a: Mutex<()>,\n    \
+                      // INVARIANT: per user\n    b: advisory_lock::AdvisoryLockMap,\n}\n\
+                      // INVARIANT: no await here\nlet guard = map.write_lock();\n";
+        assert_eq!(lines(source), NONE);
+    }
+
+    #[test]
+    fn flags_a_safety_comment_that_is_not_next_to_unsafe() {
+        let source = "// SAFETY: a free note\nfn a() {}\n\
+                      // SAFETY: the length is checked\nlet x = v.first().unwrap();\n\
+                      // SAFETY: too far away\nlet y = 1;\nunsafe { f() };\n";
+        assert_eq!(lines(source), vec![1, 3, 5]);
+    }
+
+    #[test]
+    fn flags_an_invariant_comment_that_is_not_next_to_a_panic_or_a_lock() {
+        let source = "// INVARIANT: a free note\nfn a() {}\n\
+                      struct S {\n    // INVARIANT: blocked\n    blocked: u8,\n    m: Mutex<()>,\n}\n\
+                      let y = 1; // INVARIANT: a note after code\n\
+                      // INVARIANT: at the end\n";
+        assert_eq!(lines(source), vec![1, 4, 8, 9]);
     }
 
     #[test]

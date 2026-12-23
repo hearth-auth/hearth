@@ -125,8 +125,8 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(crate) fn dummy_hash_for_realm(&self, realm_id: &RealmId) -> String {
-        // INVARIANT: the cache mutex guards a HashMap only; nothing it calls
-        // can panic while the lock is held, so it cannot be poisoned.
+        // INVARIANT: a panic while the lock is held leaves the map unchanged, so
+        // a poisoned cache is still valid. One lock covers all realms.
         let mut cache = self
             .dummy_hashes
             .lock()
