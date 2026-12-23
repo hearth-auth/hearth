@@ -63,8 +63,7 @@ impl EmbeddedIdentityEngine {
 
         self.check_refresh_binding(realm_id, &family, session_id, now_secs, dpop_jkt, bind_ctx)?;
 
-        let refreshed =
-            self.refreshed_claims(realm_id, user_id, session_id, claims, &family, resource)?;
+        let refreshed = self.refreshed_claims(realm_id, user_id, claims, &family, resource)?;
 
         let signing_key = self.get_signing_key_or_default(realm_id);
         let (access_ttl_secs, refresh_ttl_secs) = self.effective_token_ttl_secs(realm_id);
@@ -185,7 +184,6 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        session_id: &SessionId,
         claims: &TokenClaims,
         family: &StoredGrantFamily,
         resource: Option<&str>,
@@ -226,7 +224,7 @@ impl EmbeddedIdentityEngine {
         };
 
         let granted_scopes: BTreeSet<String> = resolved.granted_scopes.iter().cloned().collect();
-        let (roles, groups, permissions, custom) = self.apply_claim_profile(
+        let (roles, groups, permissions, mut custom) = self.apply_claim_profile(
             realm_id,
             &user,
             effective_client,
@@ -237,25 +235,6 @@ impl EmbeddedIdentityEngine {
         );
         validate_claim_payload(ClaimTarget::AccessToken, &roles, &groups, &permissions)?;
 
-        let client_id_str = family
-            .client_id
-            .as_ref()
-            .map(crate::identity::tokens::issued_client_id)
-            .unwrap_or_default();
-        let extra_claims = self.fire_pre_token_webhook(
-            realm_id,
-            &user_id.to_string(),
-            &client_id_str,
-            "refresh_token",
-            refreshed_scope.as_deref(),
-            Some(&session_id.as_uuid().to_string()),
-            &roles,
-            &groups,
-            &permissions,
-            &custom,
-        )?;
-        let mut custom =
-            crate::identity::pre_token_webhook::merge_extra_claims(custom, extra_claims);
         if let Some(ref cid) = family.client_id {
             crate::identity::tokens::TokenClaims::insert_client_id(&mut custom, cid);
         }

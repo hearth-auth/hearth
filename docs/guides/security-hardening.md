@@ -338,7 +338,7 @@ in high-threat environments.
 ## Webhook Egress Security
 
 Hearth enforces several protections on all outbound webhook HTTP calls (event dispatcher,
-approval notifier, pre-token webhook, and the admin webhook test-ping):
+approval notifier, and the admin webhook test-ping):
 
 - **SSRF guard with connect-time DNS validation.** Before connecting, Hearth validates the
   destination URL against a blocklist of private, link-local, and loopback address ranges

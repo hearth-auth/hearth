@@ -16,7 +16,7 @@ Before a release, the OpenID Foundation conformance suite SHALL run the Basic OP
 - **THEN** it starts it with `serve -c`, TLS on and a real KEK, and refuses to run against `--dev`
 
 ### Requirement: Every entry point enforces every invariant
-A registry SHALL list every entry point that creates a session or issues a token: HTTP routes and CLI commands. For each security invariant (realm status, organization status, user status, client status, the MFA policy, the pre-token webhook policy), a table-driven test SHALL check that each entry point refuses when the invariant is violated. A row that does not apply SHALL carry a written reason.
+A registry SHALL list every entry point that creates a session or issues a token: HTTP routes and CLI commands. For each security invariant (realm status, organization status, user status, client status, the MFA policy), a table-driven test SHALL check that each entry point refuses when the invariant is violated. A row that does not apply SHALL carry a written reason.
 
 #### Scenario: An entry point skips an invariant
 - **WHEN** an entry point issues a token while the user's organization is suspended
