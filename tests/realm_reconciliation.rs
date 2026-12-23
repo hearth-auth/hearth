@@ -264,6 +264,7 @@ async fn reconcile_federation_wires_claim_mappings_to_idp() {
             sign_authn_requests: None,
             want_assertions_signed: None,
             trust_asserted_email: None,
+            allow_new_users: false,
             attribute_map: None,
         },
     );
@@ -519,6 +520,7 @@ async fn reconcile_federation_carries_trust_asserted_email_to_the_idp() {
                     "-----BEGIN CERTIFICATE-----\nQQ==\n-----END CERTIFICATE-----".to_string(),
                 ),
                 trust_asserted_email: trust,
+                allow_new_users: name == "corp-okta",
                 ..FederationProviderYaml::default_oidc()
             },
         );
@@ -564,6 +566,11 @@ async fn reconcile_federation_carries_trust_asserted_email_to_the_idp() {
         "an omitted trust_asserted_email must default to false: turning it on \
          lets the upstream IdP claim any address in the realm"
     );
+    assert!(
+        okta.allow_new_users,
+        "allow_new_users reaches the connector"
+    );
+    assert!(!adfs.allow_new_users);
 }
 
 #[tokio::test]
