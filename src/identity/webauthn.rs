@@ -1,21 +1,19 @@
-use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::sync::Mutex;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use ring::rand::SecureRandom;
 use ring::signature;
 use serde::{Deserialize, Serialize};
 
-use crate::core::{LockUnpoisoned, RealmId, UserId};
+use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
 
 mod registration_checks;
+mod sealed_challenge;
 
-const CHALLENGE_SIZE: usize = 32;
+pub(crate) use sealed_challenge::{open_challenge, seal_challenge};
 
-const CHALLENGE_EXPIRY_MICROS: i64 = 5 * 60 * 1_000_000;
+pub(crate) const CHALLENGE_EXPIRY_MICROS: i64 = 5 * 60 * 1_000_000;
 
 const COSE_ALG_ES256: i64 = -7;
 
@@ -37,8 +35,9 @@ const COSE_LABEL_CRV: i64 = -1;
 const COSE_LABEL_X: i64 = -2;
 const COSE_LABEL_Y: i64 = -3;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PendingWebAuthnChallenge {
+    #[serde(skip)]
     pub challenge: Vec<u8>,
     pub realm_id: RealmId,
     pub rp_id: String,
@@ -47,7 +46,7 @@ pub(crate) struct PendingWebAuthnChallenge {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum CeremonyType {
     Registration,
     Authentication,
@@ -231,97 +230,6 @@ impl fmt::Display for ChallengeRedemptionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.reason())
     }
-}
-
-pub(crate) struct WebAuthnChallengeStore {
-    challenges: Mutex<PendingChallenges>,
-    #[cfg(test)]
-    examined: std::sync::atomic::AtomicUsize,
-}
-
-#[derive(Default)]
-struct PendingChallenges {
-    by_key: HashMap<String, PendingWebAuthnChallenge>,
-    by_age: VecDeque<(i64, String)>,
-}
-
-impl fmt::Debug for WebAuthnChallengeStore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WebAuthnChallengeStore")
-            .finish_non_exhaustive()
-    }
-}
-
-impl WebAuthnChallengeStore {
-    pub(crate) fn new() -> Self {
-        Self {
-            challenges: Mutex::new(PendingChallenges::default()),
-            #[cfg(test)]
-            examined: std::sync::atomic::AtomicUsize::new(0),
-        }
-    }
-
-    pub(crate) fn insert(&self, challenge: PendingWebAuthnChallenge) -> String {
-        let key = URL_SAFE_NO_PAD.encode(&challenge.challenge);
-        let mut pending = self.challenges.lock_unpoisoned();
-        pending
-            .by_age
-            .push_back((challenge.created_at, key.clone()));
-        pending.by_key.insert(key.clone(), challenge);
-        key
-    }
-
-    pub(crate) fn redeem(
-        &self,
-        key: &str,
-        realm_id: &RealmId,
-        ceremony_type: CeremonyType,
-    ) -> Result<PendingWebAuthnChallenge, ChallengeRedemptionError> {
-        let mut challenges = self.challenges.lock_unpoisoned();
-        let map = &mut challenges.by_key;
-        let pending = map.get(key).ok_or(ChallengeRedemptionError::NotFound)?;
-        if &pending.realm_id != realm_id {
-            return Err(ChallengeRedemptionError::RealmMismatch);
-        }
-        if pending.ceremony_type != ceremony_type {
-            return Err(ChallengeRedemptionError::CeremonyMismatch);
-        }
-        // INVARIANT: `get` above proved the key is present and the map is
-        // still locked, so the removal cannot fail.
-        map.remove(key).ok_or(ChallengeRedemptionError::NotFound)
-    }
-
-    pub(crate) fn cleanup_expired(&self, now_micros: i64) {
-        let mut guard = self.challenges.lock_unpoisoned();
-        let pending = &mut *guard;
-        while let Some(&(created_at, _)) = pending.by_age.front() {
-            #[cfg(test)]
-            self.examined
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if now_micros - created_at < CHALLENGE_EXPIRY_MICROS {
-                break;
-            }
-            if let Some((_, key)) = pending.by_age.pop_front() {
-                if pending
-                    .by_key
-                    .get(&key)
-                    .is_some_and(|p| p.created_at == created_at)
-                {
-                    pending.by_key.remove(&key);
-                }
-            }
-        }
-    }
-}
-
-pub(crate) fn generate_challenge() -> Result<Vec<u8>, IdentityError> {
-    let rng = ring::rand::SystemRandom::new();
-    let mut buf = vec![0u8; CHALLENGE_SIZE];
-    rng.fill(&mut buf)
-        .map_err(|_| IdentityError::SigningError {
-            reason: "failed to generate WebAuthn challenge".to_string(),
-        })?;
-    Ok(buf)
 }
 
 #[derive(Debug)]

@@ -3,15 +3,15 @@ use base64::Engine as _;
 use serde::Deserialize;
 
 use crate::audit::{Actor, AuditAction, AuditContext};
-use crate::core::{RealmId, UserId};
+use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::types::UserStatus;
 use crate::identity::webauthn::{
-    self, AuthenticationOptions, CeremonyType, CompleteAuthenticationParams,
-    PendingWebAuthnChallenge, RegistrationOptions, StoredWebAuthnCredential, WebAuthnAuthResult,
-    WebAuthnCredentialInfo,
+    self, AuthenticationOptions, CeremonyType, ChallengeRedemptionError,
+    CompleteAuthenticationParams, PendingWebAuthnChallenge, RegistrationOptions,
+    StoredWebAuthnCredential, WebAuthnAuthResult, WebAuthnCredentialInfo, CHALLENGE_EXPIRY_MICROS,
 };
 
 use super::failed_sign_ins::{Account, Step};
@@ -57,23 +57,11 @@ impl EmbeddedIdentityEngine {
             }
         })?;
 
-        let pending = self
-            .webauthn_challenges
-            .redeem(challenge_b64, realm_id, CeremonyType::Registration)
-            .map_err(|e| IdentityError::WebAuthnRegistrationFailed {
-                reason: e.reason().to_string(),
-            })?;
+        let pending = self.use_challenge(challenge_b64, realm_id, CeremonyType::Registration)?;
 
         if pending.user_id.as_ref() != Some(user_id) {
             return Err(IdentityError::WebAuthnRegistrationFailed {
                 reason: "challenge was issued to another user".to_string(),
-            });
-        }
-
-        let now = self.clock.now().as_micros();
-        if now - pending.created_at > 5 * 60 * 1_000_000 {
-            return Err(IdentityError::WebAuthnRegistrationFailed {
-                reason: "challenge expired".to_string(),
             });
         }
 
@@ -96,7 +84,7 @@ impl EmbeddedIdentityEngine {
             client_data_json,
             attestation_object,
             origin,
-            now,
+            self.clock.now().as_micros(),
             attestation_policy.as_ref(),
             client_extensions,
         )?;
@@ -138,20 +126,15 @@ impl EmbeddedIdentityEngine {
             .ok_or(IdentityError::UserNotFound)?;
 
         let now = self.clock.now().as_micros();
-        self.webauthn_challenges.cleanup_expired(now);
-
-        let challenge = webauthn::generate_challenge()?;
         let pending = PendingWebAuthnChallenge {
-            challenge: challenge.clone(),
+            challenge: Vec::new(),
             realm_id: realm_id.clone(),
             rp_id: options.rp_id.clone(),
             user_id: Some(user_id.clone()),
             ceremony_type: CeremonyType::Registration,
             created_at: now,
         };
-        self.webauthn_challenges.insert(pending);
-
-        Ok(challenge)
+        webauthn::seal_challenge(&self.web_cookie_secret()?, &pending)
     }
 
     pub(super) fn webauthn_authentication_options(
@@ -166,20 +149,15 @@ impl EmbeddedIdentityEngine {
         }
 
         let now = self.clock.now().as_micros();
-        self.webauthn_challenges.cleanup_expired(now);
-
-        let challenge = webauthn::generate_challenge()?;
         let pending = PendingWebAuthnChallenge {
-            challenge: challenge.clone(),
+            challenge: Vec::new(),
             realm_id: realm_id.clone(),
             rp_id: options.rp_id.clone(),
             user_id: user_id.cloned(),
             ceremony_type: CeremonyType::Authentication,
             created_at: now,
         };
-        self.webauthn_challenges.insert(pending);
-
-        Ok(challenge)
+        webauthn::seal_challenge(&self.web_cookie_secret()?, &pending)
     }
 
     pub(super) fn verify_webauthn_assertion(
@@ -206,19 +184,7 @@ impl EmbeddedIdentityEngine {
             }
         })?;
 
-        let pending = self
-            .webauthn_challenges
-            .redeem(challenge_b64, realm_id, CeremonyType::Authentication)
-            .map_err(|e| IdentityError::WebAuthnAuthenticationFailed {
-                reason: e.reason().to_string(),
-            })?;
-
-        let now = self.clock.now().as_micros();
-        if now - pending.created_at > 5 * 60 * 1_000_000 {
-            return Err(IdentityError::WebAuthnAuthenticationFailed {
-                reason: "challenge expired".to_string(),
-            });
-        }
+        let pending = self.use_challenge(challenge_b64, realm_id, CeremonyType::Authentication)?;
 
         let cred_id_b64 = URL_SAFE_NO_PAD.encode(credential_id);
 
@@ -272,6 +238,34 @@ impl EmbeddedIdentityEngine {
             stored.sign_count = result.sign_count();
             Ok(result)
         })
+    }
+
+    fn use_challenge(
+        &self,
+        encoded: &str,
+        realm_id: &RealmId,
+        ceremony_type: CeremonyType,
+    ) -> Result<PendingWebAuthnChallenge, IdentityError> {
+        let refused = |refusal: ChallengeRedemptionError| {
+            let reason = refusal.reason().to_string();
+            match ceremony_type {
+                CeremonyType::Registration => IdentityError::WebAuthnRegistrationFailed { reason },
+                CeremonyType::Authentication => {
+                    IdentityError::WebAuthnAuthenticationFailed { reason }
+                }
+            }
+        };
+        let secret = self.web_cookie_secret()?;
+        let pending =
+            webauthn::open_challenge(&secret, encoded, realm_id, ceremony_type).map_err(refused)?;
+        let expires_at = pending.created_at.saturating_add(CHALLENGE_EXPIRY_MICROS);
+        let marker = keys::encode_consumed_passkey_challenge(&Self::sha256_hex(&pending.challenge));
+        if self.clock.now().as_micros() > expires_at
+            || !self.claim_single_use(realm_id, &marker, Timestamp::from_micros(expires_at))?
+        {
+            return Err(refused(ChallengeRedemptionError::NotFound));
+        }
+        Ok(pending)
     }
 
     pub(super) fn verify_passkey_sign_in(

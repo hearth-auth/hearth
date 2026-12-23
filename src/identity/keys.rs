@@ -1158,6 +1158,10 @@ pub(crate) fn encode_consumed_magic_link(token_hash: &str) -> Vec<u8> {
     encode_consumed("magic", token_hash)
 }
 
+pub(crate) fn encode_consumed_passkey_challenge(challenge_hash: &str) -> Vec<u8> {
+    encode_consumed("passkey", challenge_hash)
+}
+
 pub(crate) fn encode_consumed_password_reset(token_hash: &str) -> Vec<u8> {
     encode_consumed("reset", token_hash)
 }

@@ -7,7 +7,6 @@ use crate::core::{Clock, EpochCell, LockUnpoisoned, RealmId};
 use crate::identity::keys;
 use crate::identity::tokens::{self, SigningKey};
 use crate::identity::types::RealmStatus;
-use crate::identity::webauthn::WebAuthnChallengeStore;
 use crate::storage::StorageEngine;
 
 use super::{
@@ -58,7 +57,6 @@ pub struct EmbeddedIdentityEngine {
     pub(super) registration_ip_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) ip_login_rate_trackers: Mutex<HashMap<String, RecentFailures>>,
-    pub(super) webauthn_challenges: WebAuthnChallengeStore,
     // INVARIANT: inner (per-user) guard held only across the sync count-check + create window; no .await in scope.
     pub(super) session_limit_locks: advisory_lock::AdvisoryLockMap,
     // INVARIANT: inner (per-realm) guard held only across the sync JTI check-and-consume window; no .await in scope.

@@ -605,7 +605,9 @@ the whole 4 s it was watched.
 On a follower both the console login and the mint are writes that the follower forwards to the
 leader ([H-3](#h-3--writes-to-a-follower-forwarded-to-the-leader-fixed)), so they work there too.
 A browser that signed in on one node is signed in on every node, because all nodes sign the
-session cookie with the same secret.
+session cookie with the same secret. A passkey sign-in may start on one node and end on
+another. One thing stays with its node: a new client secret is shown once, by the node that made
+it. If another node answers, the page opens without the secret; make another one.
 
 **For a stopped node, use `hearth admin token`.** It mints on the host from a **stopped** node's
 data directory, and on a cluster node it is limited:
