@@ -277,6 +277,7 @@ async fn an_imported_waiting_account_follows_the_same_rule_and_an_active_one_kee
                     last_name: String::new(),
                     status,
                     credential: Some(hearth::identity::RawCredential {
+                        pepper_version: None,
                         phc_string: hash.clone(),
                         created_at_micros: None,
                     }),

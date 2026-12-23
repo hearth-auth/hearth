@@ -30,6 +30,9 @@ class AdminBackupRestore extends \Hearth\Generated\Admin\Runtime\Client\BaseEndp
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreInsufficientStorageException
      *
      * @return null
      */
@@ -39,6 +42,15 @@ class AdminBackupRestore extends \Hearth\Generated\Admin\Runtime\Client\BaseEndp
         $body = (string) $response->getBody();
         if (200 === $status) {
             return null;
+        }
+        if (409 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminBackupRestoreConflictException($response);
+        }
+        if (503 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminBackupRestoreServiceUnavailableException($response);
+        }
+        if (507 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminBackupRestoreInsufficientStorageException($response);
         }
     }
     public function getAuthenticationScopes(): array

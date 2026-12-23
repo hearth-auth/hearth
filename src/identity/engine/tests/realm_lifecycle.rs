@@ -365,6 +365,31 @@ async fn both_cascade_branches_leave_the_same_system_realm_state() {
 }
 
 #[test]
+fn a_second_delete_leaves_a_running_one_alone() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = engine
+        .create_realm(&CreateRealmRequest {
+            name: "twice-corp".to_string(),
+            config: None,
+        })
+        .expect("create realm")
+        .id()
+        .clone();
+    archive_test_realm(&engine, &realm);
+    let running =
+        super::super::realm_cascade::RunningDelete::start(&engine.running_realm_deletes, &realm)
+            .expect("first delete");
+
+    engine.delete_realm(&realm).expect("the second is a no-op");
+    let stored = engine.get_realm(&realm).expect("read").expect("realm");
+    assert_eq!(stored.status(), RealmStatus::Archived);
+
+    drop(running);
+    engine.delete_realm(&realm).expect("delete");
+    assert!(engine.get_realm(&realm).expect("read").is_none());
+}
+
+#[test]
 fn archived_realm_refuses_mutations() {
     let (_dir, engine, _clock) = setup_engine();
     let realm = create_test_realm(&engine);
