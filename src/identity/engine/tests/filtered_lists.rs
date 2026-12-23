@@ -1,6 +1,6 @@
 use super::*;
 use crate::core::AgentId;
-use crate::identity::types::{ApprovalRequestStatus, CreateApprovalRequestInput, ListAgentsQuery};
+use crate::identity::types::{ApprovalRequestStatus, ListAgentsQuery};
 use crate::identity::{AgentOwner, AgentStatus, CreateAgentRequest};
 
 const PAGE: usize = 5;
@@ -48,29 +48,16 @@ impl Realm {
     }
 
     fn ask(&self, agent: &AgentId, expires_in_secs: i64) -> String {
-        self.engine
-            .create_approval_request(
-                &self.id,
-                &CreateApprovalRequestInput {
-                    agent_id: agent.clone(),
-                    tool: "mail".to_string(),
-                    action: "send".to_string(),
-                    context: serde_json::json!({}),
-                    delegation_chain: vec![],
-                    expires_in_secs: Some(expires_in_secs),
-                },
-            )
-            .unwrap()
-            .request_id
+        ask_for_approval(&self.engine, &self.id, agent, Some(expires_in_secs))
     }
 
-    fn requests(&self, status: &ApprovalRequestStatus) -> Vec<String> {
+    fn requests(&self, status: ApprovalRequestStatus) -> Vec<String> {
         let mut found = vec![];
         let mut cursor = None;
         loop {
             let page = self
                 .engine
-                .list_approval_requests(&self.id, Some(status.clone()), cursor.as_deref(), PAGE)
+                .list_approval_requests(&self.id, None, Some(status), cursor.as_deref(), PAGE)
                 .unwrap();
             assert!(page.items.len() <= PAGE);
             found.extend(page.items.into_iter().map(|r| r.request_id));
@@ -112,7 +99,7 @@ fn a_waiting_request_is_listed_behind_a_page_of_expired_ones() {
             break id;
         }
     };
-    let listed = r.requests(&ApprovalRequestStatus::Pending);
+    let listed = r.requests(ApprovalRequestStatus::Pending);
     assert!(listed.contains(&waiting), "{waiting} not in {listed:?}");
 }
 
@@ -123,12 +110,14 @@ fn a_denied_request_is_listed_wherever_it_sorts() {
     for _ in 0..CROWD {
         r.ask(&agent, 3_600);
     }
-    let mut ids = r.requests(&ApprovalRequestStatus::Pending);
+    let mut ids = r.requests(ApprovalRequestStatus::Pending);
     assert_eq!(ids.len(), CROWD, "every waiting request is listed once");
     ids.sort();
     let last = ids.pop().unwrap();
-    r.engine.deny_approval_request(&r.id, &last, None).unwrap();
-    assert_eq!(r.requests(&ApprovalRequestStatus::Denied), [last]);
+    r.engine
+        .deny_approval_request(&r.id, &last, &some_agent_admin(), None)
+        .unwrap();
+    assert_eq!(r.requests(ApprovalRequestStatus::Denied), [last]);
 }
 
 #[test]
@@ -140,13 +129,19 @@ fn a_list_goes_on_when_the_request_of_its_cursor_is_decided() {
     }
     let list = |cursor: Option<&str>| {
         r.engine
-            .list_approval_requests(&r.id, Some(ApprovalRequestStatus::Pending), cursor, PAGE)
+            .list_approval_requests(
+                &r.id,
+                None,
+                Some(ApprovalRequestStatus::Pending),
+                cursor,
+                PAGE,
+            )
             .unwrap()
     };
     let first = list(None);
     let cursor = first.next_cursor.unwrap();
     r.engine
-        .deny_approval_request(&r.id, &cursor, None)
+        .deny_approval_request(&r.id, &cursor, &some_agent_admin(), None)
         .unwrap();
     let second = list(Some(&cursor));
     assert!(second.items.iter().all(|r| r.request_id > cursor));

@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::validate::applications::VALID_GRANT_TYPES;
 
 #[test]
 fn valid_grant_types_does_not_contain_password_ropc() {
@@ -198,4 +199,31 @@ realms:
 "#;
     Config::from_yaml_str(yaml)
         .expect("client_credentials grant must remain a valid configuration");
+}
+
+#[test]
+fn config_refuses_an_exchange_client_that_is_no_application() {
+    let config = Config::from_yaml_str_unchecked(
+        r#"
+realms:
+  myrealm:
+    applications:
+      my-app:
+        name: "My App"
+        redirect_uris: ["https://app.example.com/cb"]
+        token_exchange_clients: [service, 7ac9423f-1e63-44ea-8f27-868f0c4dd612, servcie]
+      service:
+        name: "Service"
+        redirect_uris: ["https://service.example.com/cb"]
+"#,
+    )
+    .expect("fixture parses");
+    let refused: Vec<String> = config
+        .validate_all()
+        .into_iter()
+        .filter(|i| i.field == "realms.myrealm.applications.my-app.token_exchange_clients")
+        .map(|i| i.reason)
+        .collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(refused[0].contains("'servcie'"), "{refused:?}");
 }

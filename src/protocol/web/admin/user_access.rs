@@ -37,6 +37,20 @@ pub struct UserPermissionGrantRow {
     pub scope_raw: String,
 }
 
+pub(super) fn permission_names_after_denies(
+    realm: &crate::identity::Realm,
+    mut permissions: Vec<crate::rbac::Permission>,
+) -> Vec<String> {
+    crate::rbac::tool_permissions::remove_denied_tools(
+        &mut permissions,
+        &realm.config().tool_groups,
+    );
+    permissions
+        .into_iter()
+        .map(crate::rbac::Permission::into_string)
+        .collect()
+}
+
 pub(super) async fn build_role_assignment_rows(
     state: &Arc<WebState>,
     realm_id: &RealmId,

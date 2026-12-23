@@ -93,7 +93,10 @@ impl EmbeddedIdentityEngine {
         Ok(client)
     }
 
-    fn check_client_registration_allowed(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+    pub(super) fn check_client_registration_allowed(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(), IdentityError> {
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "register_client",
@@ -481,6 +484,9 @@ impl EmbeddedIdentityEngine {
         if let Some(declared_scopes) = &request.declared_scopes {
             client.set_declared_scopes(declared_scopes.clone());
         }
+        if let Some(exchangers) = &request.token_exchange_clients {
+            client.set_token_exchange_clients(exchangers.clone());
+        }
         if let Some(consent_spans_orgs) = request.consent_spans_orgs {
             client.set_consent_spans_orgs(consent_spans_orgs);
         }
@@ -687,7 +693,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
             });
         }
 
-        Ok(())
+        self.refuse_unserved_agent_login(realm_id, &client)
     }
 
     fn list_clients(
@@ -774,7 +780,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         if stored_hash.is_none() || !matched || archived {
             return Err(IdentityError::InvalidClientSecret);
         }
-        Ok(())
+        client.map_or(Ok(()), |c| self.refuse_unserved_agent_login(realm_id, &c))
     }
 
     fn regenerate_client_secret(
@@ -782,6 +788,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
     ) -> Result<String, IdentityError> {
+        self.refuse_agent_login(realm_id, client_id)?;
         let key = keys::encode_oauth_client(client_id);
         let bytes = self
             .storage
@@ -852,6 +859,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         request: &UpdateClientRequest,
     ) -> Result<OAuthClient, IdentityError> {
         self.require_active_realm(realm_id)?;
+        self.refuse_agent_login(realm_id, client_id)?;
         self.apply_client_update(realm_id, client_id, request, None)
     }
 
@@ -861,6 +869,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         client_id: &crate::core::ClientId,
         declared: &DeclaredClient,
     ) -> Result<OAuthClient, IdentityError> {
+        self.refuse_agent_login(realm_id, client_id)?;
         self.apply_client_update(realm_id, client_id, &declared.settings, Some(declared))
     }
 
@@ -893,6 +902,15 @@ impl ClientEngine for EmbeddedIdentityEngine {
     }
 
     fn delete_client(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+    ) -> Result<(), IdentityError> {
+        self.refuse_agent_login(realm_id, client_id)?;
+        self.remove_client_for_import(realm_id, client_id)
+    }
+
+    fn remove_client_for_import(
         &self,
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,

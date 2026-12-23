@@ -80,7 +80,7 @@ pub(super) fn drop_archived_permissions<R: Resolver + ?Sized>(
 ) -> Result<(), RbacError> {
     let mut archived: Vec<Permission> = Vec::new();
     for p in &state.perms {
-        if resolver.permission_archived(realm_id, p)? {
+        if !p.is_tool_deny() && resolver.permission_archived(realm_id, p)? {
             archived.push(p.clone());
         }
     }

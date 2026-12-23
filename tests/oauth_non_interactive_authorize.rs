@@ -1,4 +1,4 @@
-use hearth_test_support::common;
+use hearth_test_support::common::{self, ListedExchange};
 
 use std::sync::Arc;
 
@@ -258,7 +258,7 @@ fn delegated_token(
         .client_id()
         .clone();
     h.identity()
-        .rfc8693_token_exchange(
+        .listed_exchange(
             realm,
             &Rfc8693Request {
                 client_id: exchanger,
@@ -820,10 +820,12 @@ async fn json_authorize_refuses_a_delegated_token() {
     let f = setup().await;
     let client = f.register(ClientTrustLevel::FirstParty, false);
     let own = f.client_token(&client, None);
+    let other = f.register(ClientTrustLevel::FirstParty, false);
+    let others = f.client_token(&other, None);
     let realm_uri = format!("/realms/{}/authorize", f.realm_name);
 
     for uri in ["/authorize", realm_uri.as_str()] {
-        for subject in [&own, &f.scoped_session_token("openid profile")] {
+        for subject in [&own, &others] {
             let delegated = delegated_token(&f.harness, &f.realm, subject, "openid");
             let (status, body) =
                 post_authorize(&f, uri, &delegated, authorize_body(&client, "openid"), None).await;

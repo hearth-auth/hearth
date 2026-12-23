@@ -672,6 +672,9 @@ async fn token_exchange_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> 
                 )
                     .into_response()
             }
+            Err(e @ crate::identity::IdentityError::AgentNotReady { .. }) => {
+                identity_error_response(&e)
+            }
             Err(e) => token_error_to_response(&e).into_response(),
         },
     )

@@ -1,7 +1,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use crate::core::{RealmId, SessionId, UserId};
+use crate::core::{AgentId, RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::tokens::{self, TokenClaims};
@@ -13,6 +13,22 @@ pub(super) const CLOCK_SKEW_SECS: i64 = 60;
 
 pub(super) const CLIENT_TOKEN_CUTOFF_PREFIX: &str = "client-cutoff:";
 pub(super) const CLIENT_CUTOFF_KEPT_SECS: i64 = 86_400;
+
+pub(super) const AGENT_CUT_OFF_PREFIX: &str = "agent-cutoff:";
+
+const AGENT_CUT_OFF_KEEP_SECS: i64 = 86_400;
+
+pub(super) fn agent_cut_off_value(cut_off_at: i64) -> i64 {
+    cut_off_at.saturating_add(AGENT_CUT_OFF_KEEP_SECS)
+}
+
+pub(super) fn agent_cut_off_at(value: i64) -> i64 {
+    value.saturating_sub(AGENT_CUT_OFF_KEEP_SECS)
+}
+
+fn agent_cut_off_until(value: i64) -> i64 {
+    agent_cut_off_at(value).saturating_add(CLOCK_SKEW_SECS)
+}
 
 pub(super) const AUDIENCE_TOKEN_CUTOFF_PREFIX: &str = "aud-cutoff:";
 
@@ -173,6 +189,45 @@ impl EmbeddedIdentityEngine {
         self.is_audience_cut_off(realm_id, claims)
             || self.is_token_jti_revoked(realm_id, claims)
             || self.is_client_cut_off(realm_id, claims)
+            || self.acting_agent_is_cut_off(realm_id, claims)
+    }
+
+    pub(super) fn agent_token_is_cut_off(
+        &self,
+        realm_id: &RealmId,
+        agent_id: &AgentId,
+        issued_at: i64,
+    ) -> bool {
+        self.agent_cut_off_value_of(realm_id, agent_id)
+            .is_some_and(|value| issued_at <= agent_cut_off_until(value))
+    }
+
+    pub(super) fn refuse_agent_not_ready(
+        &self,
+        realm_id: &RealmId,
+        agent_id: &AgentId,
+    ) -> Result<(), IdentityError> {
+        let now_secs = self.clock.now().as_micros() / 1_000_000;
+        let value = self.agent_cut_off_value_of(realm_id, agent_id);
+        match value.map(|value| agent_cut_off_until(value).saturating_sub(now_secs)) {
+            Some(left) if left >= 0 => Err(IdentityError::AgentNotReady {
+                retry_after: std::time::Duration::from_secs(left.unsigned_abs().saturating_add(1)),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    fn agent_cut_off_value_of(&self, realm_id: &RealmId, agent_id: &AgentId) -> Option<i64> {
+        use std::fmt::Write as _;
+        let agent = agent_id.as_uuid();
+        let mut key = StackKeyBuf::new();
+        if write!(key, "{}:{AGENT_CUT_OFF_PREFIX}{agent}", realm_id.as_uuid()).is_ok() {
+            if let Some(k) = key.as_str() {
+                return self.revoked_jti_cache.get(k);
+            }
+        }
+        self.revoked_jti_cache
+            .get(format!("{}:{AGENT_CUT_OFF_PREFIX}{agent}", realm_id.as_uuid()).as_str())
     }
 
     pub(super) fn check_token_alive(
