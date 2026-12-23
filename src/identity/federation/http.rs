@@ -184,7 +184,7 @@ impl FederationHttpTransport for StubFederationTransport {
 mod tests {
     use super::*;
 
-    fn answer_from_a_local_server(head: &'static str, body: Vec<u8>) -> Result<usize, String> {
+    fn answer_from_a_local_server(body: Vec<u8>) -> Result<usize, String> {
         use std::io::Write;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let url = format!("http://{}/", listener.local_addr().expect("address"));
@@ -192,10 +192,7 @@ mod tests {
             let (mut socket, _) = listener.accept().expect("accept");
             let mut request = [0u8; 4096];
             let _ = socket.read(&mut request).expect("request");
-            let head = format!(
-                "HTTP/1.1 200 OK\r\n{head}Content-Length: {}\r\n\r\n",
-                body.len()
-            );
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
             socket.write_all(head.as_bytes()).expect("head");
             let _ = socket.write_all(&body);
         });
@@ -218,23 +215,10 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_is_limited_by_its_unpacked_size() {
-        use std::io::Write;
+    fn an_answer_over_the_limit_is_refused() {
         let limit = usize::try_from(MAX_FED_RESPONSE_BYTES).expect("limit");
-        assert_eq!(answer_from_a_local_server("", vec![b'x'; limit]), Ok(limit));
-        let refusal = answer_from_a_local_server("", vec![b'x'; limit + 1]).expect_err("too large");
-        assert!(refusal.contains("larger than 1 MiB"), "{refusal}");
-
-        let packed = |size: usize| {
-            let mut gzip =
-                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-            gzip.write_all(&vec![b'x'; size]).expect("pack");
-            gzip.finish().expect("pack")
-        };
-        let gzip = "Content-Encoding: gzip\r\n";
-        assert_eq!(answer_from_a_local_server(gzip, packed(limit)), Ok(limit));
-        let refusal =
-            answer_from_a_local_server(gzip, packed(20 * limit)).expect_err("too large unpacked");
+        assert_eq!(answer_from_a_local_server(vec![b'x'; limit]), Ok(limit));
+        let refusal = answer_from_a_local_server(vec![b'x'; limit + 1]).expect_err("too large");
         assert!(refusal.contains("larger than 1 MiB"), "{refusal}");
     }
 

@@ -4752,7 +4752,7 @@
             "description": "Accepted. The same answer whether or not the address has an account; a link is mailed only to an address that can sign in.\n"
           },
           "403": {
-            "description": "The caller is challenged: resend with a solved `captcha_token`. `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`.\n"
+            "description": "The caller is challenged: resend with a solved `captcha_token`. `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`. Or the realm's network list refuses the caller's address: the body has no such code, and a `captcha_token` does not help.\n"
           },
           "429": {
             "description": "Rate limited (`HEARTH_RATE_LIMITED`); retry after `Retry-After` seconds.\n"
@@ -4770,6 +4770,9 @@
         "responses": {
           "200": {
             "description": "PublicKeyCredentialRequestOptions JSON"
+          },
+          "403": {
+            "description": "The realm's network list refuses the caller's address"
           }
         }
       }
@@ -4856,7 +4859,7 @@
             "description": "The user is not active."
           },
           "403": {
-            "description": "The realm is suspended or does not allow sign-in with a passkey, or the caller is challenged: then `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`, and the caller resends with a solved `captcha_token`.\n"
+            "description": "The realm is suspended or does not allow sign-in with a passkey, or the caller is challenged: then `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`, and the caller resends with a solved `captcha_token`. Or the realm's network list refuses the caller's address: the body has no such code, and a `captcha_token` does not help.\n"
           },
           "429": {
             "description": "Rate limited (`HEARTH_RATE_LIMITED`); retry after `Retry-After` seconds.\n"

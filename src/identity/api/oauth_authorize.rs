@@ -28,6 +28,7 @@ pub trait AuthorizeEngine: Send + Sync {
         request: &AuthorizationRequest,
         mfa_proof: MfaProof,
         session_id: Option<&SessionId>,
+        client_ip: Option<&str>,
     ) -> Result<AuthorizationResponse, IdentityError>;
 
     fn authorize_non_interactive(

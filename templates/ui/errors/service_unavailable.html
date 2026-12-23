@@ -26,31 +26,13 @@
     </p>
   </div>
 
-  {% match form_action %}
-    {% when Some with (action) %}
-    {# ── Retry form: pre-fills email and return_to so the user doesn't lose context ── #}
-    <form method="post" action="{{ action }}" class="space-y-4" data-testid="kdf-shed-retry-form">
-      {% match csrf %}
-        {% when Some with (c) %}
-          <input type="hidden" name="_csrf" value="{{ c }}">
-        {% when None %}
-      {% endmatch %}
-      {% if !email.is_empty() %}
-        <input type="hidden" name="email" value="{{ email }}">
-      {% endif %}
-      {% match return_to %}
-        {% when Some with (r) %}
-          <input type="hidden" name="return_to" value="{{ r }}">
-        {% when None %}
-      {% endmatch %}
-      <button type="submit"
-              data-testid="kdf-shed-retry-button"
-              class="w-full btn-ember rounded px-4 py-2.5 text-sm font-semibold">
-        Try again
-      </button>
-    </form>
+  {% match retry_url %}
+    {% when Some with (url) %}
+    <a href="{{ url }}" data-testid="kdf-shed-retry-link"
+       class="block w-full btn-ember rounded px-4 py-2.5 text-center text-sm font-semibold">
+      Try again
+    </a>
     {% when None %}
-    {# ── No form action available: show a back link ── #}
     <div class="text-center">
       <a href="/ui"
          class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand rounded">
