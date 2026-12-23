@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::core::{SessionId, Timestamp, UserId};
+use crate::core::{RealmId, SessionId, Timestamp, UserId};
 use crate::identity::types::RealmConfig;
 
 const SECOND: i64 = 1_000_000;
@@ -123,7 +123,7 @@ pub struct SessionContext {
     pub device_label: Option<String>,
     pub mfa_proof: MfaProof,
     pub sign_in: SignInMethod,
-    pub replaces: Option<SessionId>,
+    pub replaces: Option<(SessionId, RealmId)>,
 }
 
 impl SessionContext {

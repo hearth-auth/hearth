@@ -1117,6 +1117,14 @@ impl SessionEngine for EmbeddedIdentityEngine {
             .map(|arc| (*arc).clone()))
     }
 
+    fn require_new_sign_in(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<(), IdentityError> {
+        self.end_sign_in_and_keep_its_apps(realm_id, session_id)
+    }
+
     fn revoke_session(
         &self,
         realm_id: &RealmId,

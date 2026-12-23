@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
-use crate::core::{ImportOutcome, LockUnpoisoned, RealmId, Timestamp, UserId};
+use crate::core::{ImportOutcome, LockUnpoisoned, RealmId, SessionId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
@@ -496,6 +496,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
         sign_in: crate::identity::SignInMethod,
         access_generation: uuid::Uuid,
         old_factor_proved: bool,
+        replaces: Option<(SessionId, RealmId)>,
         flow: Option<&str>,
         now: Timestamp,
     ) -> Result<String, IdentityError> {
@@ -510,6 +511,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
             inbox_first_factor,
             sign_in,
             old_factor_proved,
+            replaces,
             flow.map_or_else(crate::identity::ra_token::new_flow_id, str::to_string),
             generation,
             access_generation,

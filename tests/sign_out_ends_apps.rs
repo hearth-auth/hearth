@@ -1,15 +1,20 @@
 use std::sync::Arc;
 
 use data_encoding::BASE64URL_NOPAD;
-use hearth::core::{ClientId, RealmId, SessionId, UserId};
+use hearth::core::{ClientId, Clock as _, FakeClock, RealmId, SessionId, SystemClock, UserId};
+use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::oidc::RpLogoutRequest;
+use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    AuthorizationRequest, CodeChallengeMethod, ConsentGrant, ConsentKey, ConsentSurface,
-    CreateRealmRequest, CreateUserRequest, IdentityError, MfaProof, MfaSetting, OidcTokenResponse,
-    RealmConfig, RegisterClientRequest, SessionContext, SessionLimitPolicy, TokenExchangeRequest,
-    UpdateClientRequest, UpdateRealmRequest,
+    AuthorizationRequest, CleartextPassword, ClientTrustLevel, CodeChallengeMethod, ConsentGrant,
+    ConsentKey, ConsentSurface, CreateRealmRequest, CreateUserRequest, IdentityError, MfaProof,
+    MfaSetting, OidcTokenResponse, RealmConfig, RealmStatus, RegisterClientRequest, RequiredAction,
+    SessionContext, SessionLimitPolicy, TokenExchangeRequest, UpdateClientRequest,
+    UpdateRealmRequest, UpdateUserRequest,
 };
 use hearth::protocol::http::BackchannelLogoutDispatcher;
+use hearth::protocol::web::{self, CookieSecret, WebState};
+use hearth_test_support::browser::{body_text, hidden_fields, location, Browser};
 use hearth_test_support::common;
 
 const CALLBACK: &str = "https://app.example.com/callback";
@@ -40,6 +45,10 @@ fn sid_of(jwt: &str) -> SessionId {
 
 impl Rig {
     async fn new() -> (Self, Notices) {
+        Self::with_clock(Arc::new(hearth::core::SystemClock)).await
+    }
+
+    async fn with_clock(clock: Arc<dyn hearth::core::Clock>) -> (Self, Notices) {
         let (sent, notices) = tokio::sync::mpsc::unbounded_channel();
         let dispatcher =
             BackchannelLogoutDispatcher::with_delivery(Arc::new(move |_: &str, token: &str| {
@@ -47,7 +56,7 @@ impl Rig {
             }));
         let h = common::TestHarness::in_process_with_identity(
             |config| config.backchannel_logout = dispatcher,
-            Arc::new(hearth::core::SystemClock),
+            clock,
         )
         .await
         .expect("harness");
@@ -148,7 +157,7 @@ impl Rig {
                 &self.realm,
                 user,
                 &SessionContext {
-                    replaces: browser.cloned(),
+                    replaces: browser.map(|session| (session.clone(), self.realm.clone())),
                     ..SessionContext::default()
                 },
             )
@@ -450,4 +459,267 @@ async fn signing_in_again_takes_no_second_place_in_the_session_limit() {
         rig.refresh(&app)
             .unwrap_or_else(|e| panic!("{policy:?}: {e}"));
     }
+}
+
+const SECRET: [u8; 32] = [7u8; 32];
+const PASSWORD: &str = "a-correct-horse-staple-9";
+const ADA: &str = "ada@example.com";
+const GRACE: &str = "grace@example.com";
+
+impl Rig {
+    fn pages(&self) -> axum::Router {
+        let email = EmailService::new(
+            Arc::new(LoggingEmailSender::new()),
+            "Hearth".to_string(),
+            None,
+            EmailBranding::default(),
+            String::new(),
+            None,
+        )
+        .expect("email service");
+        let onboarding = OnboardingService::new(
+            self.h.identity_arc(),
+            self.h.rbac_arc(),
+            Arc::new(email),
+            std::env::temp_dir(),
+        );
+        web::router(WebState::new(
+            self.h.identity_arc(),
+            self.h.rbac_arc(),
+            self.h.audit_arc(),
+            Arc::new(onboarding),
+            CookieSecret::from_bytes(SECRET),
+            None,
+            self.h.clock_arc(),
+        ))
+    }
+
+    fn set_password(&self, realm: &RealmId, user: &UserId) {
+        let password = CleartextPassword::from_string(PASSWORD.to_string());
+        self.h
+            .identity()
+            .set_password(realm, user, &password)
+            .expect("set password");
+    }
+
+    fn browser(&self) -> Browser {
+        self.set_password(&self.realm, &self.user);
+        let grace = Self::add_user(&self.h, &self.realm, GRACE);
+        self.set_password(&self.realm, &grace);
+        Browser::new(self.pages())
+    }
+
+    fn update_realm(&self, config: RealmConfig) {
+        let request = UpdateRealmRequest {
+            config: Some(config),
+            ..UpdateRealmRequest::default()
+        };
+        self.h
+            .identity()
+            .update_realm(&self.realm, &request)
+            .expect("update realm");
+    }
+}
+
+fn held(browser: &Browser) -> SessionId {
+    let cookie = browser.cookie("hearth_ui_session").expect("signed in");
+    let secret = CookieSecret::from_bytes(SECRET);
+    let (session, _) = web::auth::parse_session_cookie(&secret, &cookie).expect("a session");
+    session
+}
+
+async fn log_in(browser: &mut Browser, realm: &str, email: &str, password: &str) -> Option<String> {
+    let path = format!("/ui/realms/{realm}/login");
+    let page = body_text(browser.get(&path).await).await;
+    let mut fields = hidden_fields(&page, &path);
+    fields.push(("email".to_string(), email.to_string()));
+    fields.push(("password".to_string(), password.to_string()));
+    location(&browser.post_form(&path, &fields).await)
+}
+
+#[tokio::test]
+async fn signing_in_again_on_the_login_page_keeps_the_apps_until_the_sign_out() {
+    let (rig, mut notices) = Rig::new().await;
+    let mut browser = rig.browser();
+    log_in(&mut browser, "sign-out", ADA, PASSWORD).await;
+    let old = held(&browser);
+    let app = rig.open(&rig.clients[0], &old);
+
+    log_in(&mut browser, "sign-out", ADA, "not-the-password-1").await;
+    assert!(rig.is_live(&old), "a refused sign-in changes nothing");
+    log_in(&mut browser, "sign-out", ADA, PASSWORD).await;
+
+    assert_ne!(held(&browser), old);
+    assert!(!rig.is_live(&old));
+    rig.refresh(&app).expect("the app stays signed in");
+    let last = held(&browser);
+    rig.h
+        .identity()
+        .sign_out(&rig.realm, &last)
+        .expect("sign out");
+    assert!(!rig.is_live(&app.session));
+    assert_eq!(told(&mut notices, 1).await, vec![app.session]);
+}
+
+#[tokio::test]
+async fn another_user_on_the_login_page_ends_the_apps_also_after_a_limit() {
+    for after_a_limit in [false, true] {
+        let clock = Arc::new(FakeClock::new(SystemClock.now()));
+        let (rig, _notices) = Rig::with_clock(Arc::clone(&clock) as _).await;
+        rig.update_realm(RealmConfig {
+            idle_timeout_secs: Some(60),
+            ..RealmConfig::default()
+        });
+        let mut browser = rig.browser();
+        log_in(&mut browser, "sign-out", ADA, PASSWORD).await;
+        let old = held(&browser);
+        clock.advance(40_000_000);
+        let app = rig.open(&rig.clients[0], &old);
+        if after_a_limit {
+            clock.advance(40_000_000);
+            assert!(!rig.is_live(&old));
+        }
+        assert!(rig.is_live(&app.session));
+
+        log_in(&mut browser, "sign-out", GRACE, PASSWORD).await;
+
+        assert_ne!(held(&browser), old);
+        assert!(!rig.is_live(&app.session), "after a limit: {after_a_limit}");
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_to_another_realm_ends_the_old_one_with_its_apps() {
+    for suspended in [false, true] {
+        let (rig, _notices) = Rig::new().await;
+        let identity = rig.h.identity();
+        let other = CreateRealmRequest {
+            name: "other".to_string(),
+            config: None,
+        };
+        let other = identity.create_realm(&other).expect("realm").id().clone();
+        rig.set_password(&other, &Rig::add_user(&rig.h, &other, ADA));
+        let mut browser = rig.browser();
+        log_in(&mut browser, "sign-out", ADA, PASSWORD).await;
+        let old = held(&browser);
+        let app = rig.open(&rig.clients[0], &old);
+        if suspended {
+            let suspend = UpdateRealmRequest {
+                status: Some(RealmStatus::Suspended),
+                ..UpdateRealmRequest::default()
+            };
+            identity
+                .update_realm(&rig.realm, &suspend)
+                .expect("suspend");
+        }
+
+        log_in(&mut browser, "other", ADA, PASSWORD).await;
+
+        assert_ne!(held(&browser), old, "signed in, suspended: {suspended}");
+        if !suspended {
+            assert!(!rig.is_live(&old) && !rig.is_live(&app.session));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_required_action_replaces_the_old_sign_in_only_when_it_is_done() {
+    for email in [ADA, GRACE] {
+        let (rig, _notices) = Rig::new().await;
+        let mut browser = rig.browser();
+        log_in(&mut browser, "sign-out", ADA, PASSWORD).await;
+        let old = held(&browser);
+        let app = rig.open(&rig.clients[0], &old);
+        let identity = rig.h.identity();
+        let user = identity
+            .get_user_by_email(&rig.realm, email)
+            .expect("read")
+            .expect("user");
+        let action = UpdateUserRequest {
+            add_required_actions: vec![RequiredAction::VerifyEmail],
+            ..UpdateUserRequest::default()
+        };
+        identity
+            .update_user(&rig.realm, user.id(), &action)
+            .expect("add the action");
+
+        let action = log_in(&mut browser, "sign-out", email, PASSWORD).await;
+        let action = action.expect("the required action");
+        assert_eq!(action, "/required-action/VERIFY_EMAIL");
+        assert!(rig.is_live(&old) && rig.is_live(&app.session));
+        let link = identity
+            .issue_email_verification_token(&rig.realm, user.id())
+            .expect("mail a link");
+        identity
+            .verify_email_token(&rig.realm, &link)
+            .expect("open the link");
+        browser.get(&action).await;
+
+        assert_ne!(held(&browser), old, "{email}");
+        assert!(!rig.is_live(&old), "{email}");
+        assert_eq!(rig.is_live(&app.session), email == ADA, "{email}");
+    }
+}
+
+fn totp_code(secret_base32: &str) -> String {
+    let secret = data_encoding::BASE32_NOPAD
+        .decode(secret_base32.as_bytes())
+        .expect("base32 secret");
+    let step = SystemClock.now().as_micros() / 30_000_000;
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+    let tag = ring::hmac::sign(&key, &step.to_be_bytes());
+    let hash = tag.as_ref();
+    let at = usize::from(hash[hash.len() - 1] & 0x0f);
+    let number = u32::from_be_bytes([hash[at] & 0x7f, hash[at + 1], hash[at + 2], hash[at + 3]]);
+    format!("{:06}", number % 1_000_000)
+}
+
+#[tokio::test]
+async fn an_app_that_needs_a_second_factor_does_not_sign_the_other_apps_out() {
+    let (rig, _notices) = Rig::new().await;
+    let mut browser = rig.browser();
+    log_in(&mut browser, "sign-out", ADA, PASSWORD).await;
+    let old = held(&browser);
+    let app = rig.open(&rig.clients[0], &old);
+    let identity = rig.h.identity();
+    let strict = identity
+        .register_client(
+            &rig.realm,
+            &RegisterClientRequest {
+                client_name: "strict".to_string(),
+                redirect_uris: vec![CALLBACK.to_string()],
+                grant_types: vec!["authorization_code".into()],
+                trust_level: ClientTrustLevel::FirstParty,
+                mfa_required: Some(true),
+                ..RegisterClientRequest::default()
+            },
+        )
+        .expect("client");
+    let enrolment = identity.enroll_totp(&rig.realm, &rig.user).expect("totp");
+    let secret = enrolment.secret_base32;
+    let code = totp_code(&secret);
+    identity
+        .verify_totp_enrollment(&rig.realm, &rig.user, &code)
+        .expect("confirm totp");
+    assert!(rig.is_live(&old), "setup: still signed in");
+
+    let query: String = form_urlencoded::Serializer::new(String::new())
+        .append_pair("client_id", &strict.client_id().as_uuid().to_string())
+        .append_pair("redirect_uri", CALLBACK)
+        .append_pair("response_type", "code")
+        .append_pair("scope", "openid")
+        .append_pair(
+            "code_challenge",
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+        )
+        .append_pair("code_challenge_method", "S256")
+        .finish();
+    let answer = browser
+        .get(&format!("/ui/realms/sign-out/oauth/authorize?{query}"))
+        .await;
+
+    let to = location(&answer).expect("sent on");
+    assert!(to.contains("error=login_required"), "{to}");
+    assert!(!rig.is_live(&old), "the app gets a new sign-in");
+    rig.refresh(&app).expect("the other app stays signed in");
 }

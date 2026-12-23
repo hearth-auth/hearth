@@ -677,7 +677,7 @@ fn sign_in_over(
             realm,
             user,
             &SessionContext {
-                replaces: replaces.cloned(),
+                replaces: replaces.map(|session| (session.clone(), realm.clone())),
                 ..SessionContext::default()
             },
         )
@@ -697,8 +697,10 @@ fn open_app(
             realm,
             user,
             crate::identity::MfaProof::None,
+            None,
             engine.access_generation(realm, user).expect("generation"),
             Some(browser),
+            None,
         )
         .map(|session| session.id().clone())
 }

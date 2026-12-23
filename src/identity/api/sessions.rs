@@ -35,6 +35,12 @@ pub trait SessionEngine: Send + Sync {
         session_id: &SessionId,
     ) -> Result<Vec<crate::identity::oidc::FrontchannelTarget>, IdentityError>;
 
+    fn require_new_sign_in(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<(), IdentityError>;
+
     fn revoke_session(
         &self,
         realm_id: &RealmId,

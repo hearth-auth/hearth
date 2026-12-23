@@ -19,8 +19,7 @@ use crate::protocol::audit_log::signing_in;
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
 use super::super::auth::{
-    issue_auth_cookies, issue_mfa_pending_cookie, revoke_prior_session_cookie, sanitize_return_to,
-    IssuedCookies,
+    issue_auth_cookies, issue_mfa_pending_cookie, sanitize_return_to, IssuedCookies,
 };
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
@@ -583,7 +582,7 @@ async fn login_prepare(
             .get(header::ACCEPT_LANGUAGE)
             .and_then(|v| v.to_str().ok()),
     );
-    let session_ctx = build_session_context(headers, peer_addr, &state.trusted_proxies);
+    let session_ctx = super::required_action::client_context(state, headers, peer_addr);
 
     let (realm, action_prefix) = match resolve_for_source(state, source, true).await {
         Ok(PreAuthRealm {
@@ -776,8 +775,6 @@ async fn login_finish(
         state.set_current_realm(realm.id().clone());
         return ra_response;
     }
-
-    revoke_prior_session_cookie(&state.identity, &headers, &state.cookie_secret).await;
 
     start_login_session(
         &state,

@@ -6,6 +6,6 @@
 ## 2. Implementation
 
 - [x] 2.1 One function ends a sign-in with its apps; the session limit, a revoked session, a sign-out and RP-initiated logout use it.
-- [ ] 2.2 A new sign-in in the same browser takes over the apps.
+- [x] 2.2 A new sign-in in the same browser takes over the apps, on every sign-in page.
 - [x] 2.3 The separate rows that linked an app to its browser are no longer written.
 - [x] 2.4 Guides: `api-reference.md`, `admin-api.md`.

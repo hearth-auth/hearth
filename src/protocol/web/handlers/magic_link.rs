@@ -9,9 +9,9 @@ use axum::Form;
 use crate::core::{FormSecret, UserId};
 use crate::identity::SessionContext;
 use crate::identity::{IdentityError, Realm};
-use crate::protocol::client_info::{build_session_context, PeerAddr};
+use crate::protocol::client_info::PeerAddr;
 
-use super::super::auth::{issue_auth_cookies, revoke_prior_session_cookie, IssuedCookies};
+use super::super::auth::{issue_auth_cookies, IssuedCookies};
 use super::super::link_token;
 use super::super::templates::render_status;
 use super::super::WebState;
@@ -161,7 +161,7 @@ async fn magic_link_redeem_impl(
 
     let session_ctx = SessionContext {
         sign_in: crate::identity::SignInMethod::Inbox,
-        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
+        ..super::required_action::client_context(&state, headers, peer_addr)
     };
     let identity = state.identity_for(&session_ctx);
     let crate::identity::MagicLinkSignIn {
@@ -224,8 +224,6 @@ async fn magic_link_redeem_impl(
         state.set_current_realm(realm.id().clone());
         return ra_response;
     }
-
-    revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
 
     match start_magic_link_session(
         &state,

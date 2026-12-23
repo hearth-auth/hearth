@@ -11,7 +11,7 @@ use crate::identity::{MfaProof, SessionContext};
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 use crate::protocol::dev_accounts::{self, DevAccounts};
 
-use super::auth::{issue_auth_cookies, revoke_prior_session_cookie, IssuedCookies};
+use super::auth::{issue_auth_cookies, IssuedCookies};
 use super::handlers::append_cookie;
 use super::templates::render;
 use super::WebState;
@@ -311,9 +311,8 @@ async fn sign_in(
         return StatusCode::NOT_FOUND.into_response();
     };
 
-    let mut ctx = build_session_context(&headers, peer, &state.trusted_proxies);
+    let mut ctx = super::required_action::client_context(&state, &headers, peer);
     ctx.mfa_proof = MfaProof::Proved;
-    revoke_prior_session_cookie(&state.identity, &headers, &state.cookie_secret).await;
     let session = match start_session(&state, &realm_id, &user_id, &ctx).await {
         Ok(session) => session,
         Err(e) => {

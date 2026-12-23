@@ -666,16 +666,13 @@ pub fn parse_session_cookie(secret: &CookieSecret, value: &str) -> Option<(Sessi
     }
 }
 
-pub async fn revoke_prior_session_cookie(
-    engine: &crate::identity::IdentityFacade,
+#[must_use]
+pub fn session_in_cookie(
     headers: &axum::http::HeaderMap,
     secret: &CookieSecret,
-) {
-    if let Some(raw) = cookie_value_from_headers(headers, SESSION_COOKIE) {
-        if let Some((session_id, realm_id)) = parse_session_cookie(secret, raw) {
-            let _replaced_by_new_session = engine.revoke_session(&realm_id, &session_id).await;
-        }
-    }
+) -> Option<(SessionId, RealmId)> {
+    let raw = cookie_value_from_headers(headers, SESSION_COOKIE)?;
+    parse_session_cookie(secret, raw)
 }
 
 impl<S> FromRequestParts<S> for UiSession

@@ -16,7 +16,7 @@ use crate::identity::federation::{
 };
 use crate::identity::SessionContext;
 use crate::identity::{CreateUserRequest, IdentityError, RealmStatus, UserStatus};
-use crate::protocol::client_info::{build_session_context, readable_client_ip, PeerAddr};
+use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 
 use super::auth;
 use super::confirm_link::confirm_link_redirect;
@@ -673,7 +673,7 @@ pub(super) async fn complete_login(
         Some(return_to),
         &SessionContext {
             sign_in: crate::identity::SignInMethod::Federated,
-            ..build_session_context(headers, peer_addr, &state.trusted_proxies)
+            ..super::required_action::client_context(state, headers, peer_addr)
         },
         access_generation,
         auth::FirstFactor::Federated,
@@ -689,9 +689,8 @@ pub(super) async fn complete_login(
 
     let ctx = SessionContext {
         sign_in: crate::identity::SignInMethod::Federated,
-        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
+        ..super::required_action::client_context(state, headers, peer_addr)
     };
-    auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
     let session = match state
         .identity
         .start_session(realm_id, user_id, access_generation, &ctx)

@@ -142,6 +142,7 @@ carried_by_value!(
     Option<RealmId>,
     Option<ResponseMode>,
     Option<crate::identity::search::RealmSortField>,
+    Option<(crate::core::SessionId, crate::core::RealmId)>,
     Option<crate::identity::search::UserSortField>,
     Option<types::ApprovalRequestStatus>,
     OrganizationRole,
