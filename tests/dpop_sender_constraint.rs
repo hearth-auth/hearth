@@ -590,7 +590,7 @@ async fn a_slow_body_does_not_outlast_the_proof_check() {
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(1);
     let body = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receiver));
     let request = env
-        .request("POST", "/admin/users", None)
+        .request("POST", "/scim/v2/Users", None)
         .header("Authorization", format!("DPoP {token}"))
         .header("Content-Type", "application/vnd.x+json")
         .body(body)
@@ -606,8 +606,9 @@ async fn a_slow_body_does_not_outlast_the_proof_check() {
         tokio::task::yield_now().await;
     }
     env.faults.refuse_all.store(false, Ordering::SeqCst);
-    let user = json!({"email": "late@example.com", "display_name": "Late",
-        "first_name": "a", "last_name": "b"});
+    let user = json!({"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+        "userName": "late@example.com", "displayName": "Late",
+        "emails": [{"value": "late@example.com", "primary": true}]});
     let sent = sender.send(Ok(Bytes::from(user.to_string()))).await;
     drop(sender);
     let status = call.await.expect("task").expect("response").status();
