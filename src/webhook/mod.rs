@@ -4,6 +4,7 @@ mod error;
 mod keys;
 mod notifying_audit;
 pub mod off_thread;
+pub mod outbound;
 pub(crate) mod ssrf;
 mod types;
 

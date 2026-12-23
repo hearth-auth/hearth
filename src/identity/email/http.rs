@@ -25,18 +25,15 @@ const EMAIL_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 const EMAIL_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn email_agent_config() -> ureq::config::Config {
-    ureq::config::Config::builder()
-        .timeout_connect(Some(EMAIL_CONNECT_TIMEOUT))
-        .timeout_global(Some(EMAIL_REQUEST_TIMEOUT))
+    crate::webhook::outbound::config(EMAIL_CONNECT_TIMEOUT, EMAIL_REQUEST_TIMEOUT)
         .https_only(true)
-        .max_redirects(crate::webhook::ssrf::MAX_WEBHOOK_REDIRECTS)
         .build()
 }
 
 impl HttpTransport for UreqTransport {
     fn post(&self, request: &HttpRequest) -> Result<HttpResponse, EmailError> {
         let do_request = || {
-            let agent = ureq::Agent::new_with_config(email_agent_config());
+            let agent = crate::webhook::outbound::agent_for_one_call(email_agent_config());
             let mut req = agent
                 .post(&request.url)
                 .header("Content-Type", &request.content_type);
@@ -51,12 +48,9 @@ impl HttpTransport for UreqTransport {
 
             let status: u16 = response.status().into();
             let body =
-                response
-                    .into_body()
-                    .read_to_string()
-                    .map_err(|e| EmailError::Transport {
-                        reason: format!("failed to read response body: {e}"),
-                    })?;
+                crate::webhook::outbound::text(response).map_err(|e| EmailError::Transport {
+                    reason: format!("failed to read response body: {e}"),
+                })?;
 
             Ok(HttpResponse { status, body })
         };

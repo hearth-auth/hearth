@@ -27,12 +27,12 @@ fn approval_connect_timeout(timeout_ms: u64) -> std::time::Duration {
 }
 
 pub(crate) fn approval_agent_config(timeout_ms: u64) -> ureq::config::Config {
-    ureq::config::Config::builder()
-        .timeout_connect(Some(approval_connect_timeout(timeout_ms)))
-        .timeout_global(Some(std::time::Duration::from_millis(timeout_ms.max(1))))
-        .https_only(true)
-        .max_redirects(crate::webhook::ssrf::MAX_WEBHOOK_REDIRECTS)
-        .build()
+    crate::webhook::outbound::config(
+        approval_connect_timeout(timeout_ms),
+        std::time::Duration::from_millis(timeout_ms.max(1)),
+    )
+    .https_only(true)
+    .build()
 }
 
 pub(crate) struct UreqApprovalTransport;

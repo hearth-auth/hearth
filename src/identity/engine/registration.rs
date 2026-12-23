@@ -67,6 +67,19 @@ impl EmbeddedIdentityEngine {
         client_ip: Option<&str>,
     ) {
         let now = self.clock.now().as_micros();
+        self.count_registration_attempt(realm_id, email, client_ip, |tracker, max| {
+            tracker.count_failure(max, Self::REGISTRATION_RATE_WINDOW_MICROS, now);
+        });
+    }
+
+    fn count_registration_attempt(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+        client_ip: Option<&str>,
+        change: impl Fn(&mut AttemptTracker, u32),
+    ) {
+        let now = self.clock.now().as_micros();
 
         let email_key = Self::registration_email_tracker_key(realm_id, email);
         let new_count = {
@@ -75,11 +88,7 @@ impl EmbeddedIdentityEngine {
                 failed_count: 0,
                 last_failure_micros: now,
             });
-            tracker.count_failure(
-                Self::REGISTRATION_EMAIL_MAX_REQUESTS,
-                Self::REGISTRATION_RATE_WINDOW_MICROS,
-                now,
-            );
+            change(tracker, Self::REGISTRATION_EMAIL_MAX_REQUESTS);
             tracker.failed_count
         };
         let wal_key = keys::encode_registration_email_rl_tracker(email);
@@ -101,11 +110,7 @@ impl EmbeddedIdentityEngine {
                 failed_count: 0,
                 last_failure_micros: now,
             });
-            tracker.count_failure(
-                Self::REGISTRATION_IP_MAX_REQUESTS,
-                Self::REGISTRATION_RATE_WINDOW_MICROS,
-                now,
-            );
+            change(tracker, Self::REGISTRATION_IP_MAX_REQUESTS);
         }
     }
 
@@ -176,9 +181,17 @@ impl EmbeddedIdentityEngine {
 
         self.check_registration_rate_limit(realm_id, &email, request.client_ip.as_deref())?;
 
-        self.record_registration_attempt(realm_id, &email, request.client_ip.as_deref());
+        let client_ip = request.client_ip.as_deref();
+        self.record_registration_attempt(realm_id, &email, client_ip);
 
-        self.refuse_breached_password(realm_id, &request.password, "registration")?;
+        self.refuse_breached_password(realm_id, &request.password, "registration", &email)
+            .inspect_err(|e| {
+                if matches!(e, IdentityError::KdfOverloaded { .. }) {
+                    self.count_registration_attempt(realm_id, &email, client_ip, |tracker, _| {
+                        tracker.failed_count = tracker.failed_count.saturating_sub(1);
+                    });
+                }
+            })?;
 
         let email_key = keys::encode_user_email(&email);
         let existing = self
