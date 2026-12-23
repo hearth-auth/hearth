@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+	"github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 )
 
 // Anyone can send junk tokens, so they must not turn into requests to Hearth.

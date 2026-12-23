@@ -6,8 +6,8 @@ import (
 	"os"
 
 	"github.com/gin-gonic/gin"
-	"github.com/hearth-auth/hearth/sdks/go/v4/hearth"
-	hearthgin "github.com/hearth-auth/hearth/sdks/go/v4/hearth/gin"
+	"github.com/hearth-auth/hearth/sdks/go/v5/hearth"
+	hearthgin "github.com/hearth-auth/hearth/sdks/go/v5/hearth/gin"
 )
 
 func main() {

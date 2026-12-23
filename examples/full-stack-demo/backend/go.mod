@@ -4,7 +4,7 @@ go 1.26.3
 
 require (
 	github.com/gin-gonic/gin v1.12.0
-	github.com/hearth-auth/hearth/sdks/go/v4 v4.0.0
+	github.com/hearth-auth/hearth/sdks/go/v5 v5.0.0
 )
 
 require (
@@ -43,4 +43,4 @@ require (
 	google.golang.org/protobuf v1.36.11 // indirect
 )
 
-replace github.com/hearth-auth/hearth/sdks/go/v4 => ../../../sdks/go
+replace github.com/hearth-auth/hearth/sdks/go/v5 => ../../../sdks/go

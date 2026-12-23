@@ -24,7 +24,7 @@ import (
 	"github.com/hearth-auth/hearth/examples/full-stack-demo/backend/handlers"
 	"github.com/hearth-auth/hearth/examples/full-stack-demo/backend/middleware"
 	"github.com/hearth-auth/hearth/examples/full-stack-demo/backend/store"
-	"github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+	"github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 )
 
 // Demo defaults for the backend's confidential introspection client — the

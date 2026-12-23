@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+	"github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 )
 
 // KeyRawToken is the gin.Context key under which the raw Bearer token string

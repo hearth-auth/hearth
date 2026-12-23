@@ -1,4 +1,4 @@
-module github.com/hearth-auth/hearth/sdks/go/v4
+module github.com/hearth-auth/hearth/sdks/go/v5
 
 go 1.26.3
 

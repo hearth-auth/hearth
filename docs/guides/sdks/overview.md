@@ -16,7 +16,7 @@ the published versions lag the source on `main` — check the registry before pi
 | Language / Runtime | Package | Install | Registry status |
 |--------------------|---------|---------|-----------------|
 | [TypeScript (browser, React, Node.js, Next.js)](./typescript.md) | `@hearth-auth/sdk` | `npm install @hearth-auth/sdk` | npm — **1.6.2** |
-| [Go](./go.mdx) | `github.com/hearth-auth/hearth/sdks/go/v4` | `go get github.com/hearth-auth/hearth/sdks/go/v4` | Go module proxy, from v4.0.0 (`.../sdks/go/v3` holds the 3.x releases from 2026-10-13; the old path `.../sdks/go` stops at **v1.6.11**) |
+| [Go](./go.mdx) | `github.com/hearth-auth/hearth/sdks/go/v5` | `go get github.com/hearth-auth/hearth/sdks/go/v5` | Go module proxy, from v5.0.0 (`.../sdks/go/v4` holds the 4.x releases and `.../sdks/go/v3` the 3.x releases from 2026-10-13; the old path `.../sdks/go` stops at **v1.6.11**) |
 | [Python](./python.mdx) | `hearth-sdk` | `pip install hearth-sdk` | PyPI — **1.6.8** |
 
 There is no supported PHP SDK. The code in `sdks/php` gets no releases and no fixes: do not use it.

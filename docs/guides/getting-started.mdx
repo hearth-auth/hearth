@@ -271,7 +271,7 @@ See the [Next.js guide](/docs/sdks/typescript-nextjs) for Pages Router and Edge 
 <TabItem value="go" label="Go">
 
 ```bash
-go get github.com/hearth-auth/hearth/sdks/go/v4
+go get github.com/hearth-auth/hearth/sdks/go/v5
 ```
 
 The login handler generates PKCE and redirects the browser to Hearth; the callback exchanges the code for tokens. The core `BeginLogin`/`CompleteLogin` calls are identical across all frameworks — the tabs below show how to wire them into each router's handler style.
@@ -284,7 +284,7 @@ The login handler generates PKCE and redirects the browser to Hearth; the callba
 ```go
 import (
     "net/http"
-    "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+    "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 )
 
 client := hearth.NewClient("http://localhost:8420", "<realm-id>",
@@ -324,7 +324,7 @@ func callbackHandler(w http.ResponseWriter, r *http.Request) {
 import (
     "net/http"
 
-    hearth "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+    hearth "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
     "github.com/gin-gonic/gin"
 )
 
@@ -364,7 +364,7 @@ See the [Gin adapter guide](/docs/sdks/go-gin) for per-route and per-group permi
 import (
     "net/http"
 
-    hearth "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+    hearth "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
     "github.com/labstack/echo/v5"
 )
 
@@ -673,7 +673,7 @@ See the [Next.js guide](/docs/sdks/typescript-nextjs) for App Router and Pages R
 import (
     "net/http"
     "strings"
-    "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+    "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 )
 
 client := hearth.NewClient(hearthURL, realmID)
@@ -695,8 +695,8 @@ func adminOnly(next http.Handler) http.Handler {
 
 ```go
 import (
-    hearth    "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
-    hearthgin "github.com/hearth-auth/hearth/sdks/go/v4/hearth/gin"
+    hearth    "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
+    hearthgin "github.com/hearth-auth/hearth/sdks/go/v5/hearth/gin"
     "github.com/gin-gonic/gin"
 )
 
@@ -718,8 +718,8 @@ See the [Gin adapter guide](/docs/sdks/go-gin) for per-route and per-group patte
 
 ```go
 import (
-    hearth      "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
-    hearthecho  "github.com/hearth-auth/hearth/sdks/go/v4/hearth/echo"
+    hearth      "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
+    hearthecho  "github.com/hearth-auth/hearth/sdks/go/v5/hearth/echo"
     "github.com/labstack/echo/v5"
 )
 
