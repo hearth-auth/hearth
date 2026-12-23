@@ -554,6 +554,22 @@ application changes nowhere else. Before the upgrade:
 4. If an application has a `grant_types` list without `refresh_token`, add it when the application
    needs refresh tokens. Hearth now enforces the list.
 
+### Denied tools
+
+A tool deny (`tool.<name>.deny`, `toolgroup.<name>.deny`) now removes the tools that it covers from new
+tokens. Tokens issued before the upgrade can still list them until they expire.
+
+An API that reads the `permissions` claim itself sees a new deny only in the next token, so after at
+most one access token lifetime (`token.access_token_ttl`, 15 minutes by default, or the value of the
+realm). The answers of Hearth count it at once: `POST /v1/tools/invoke`, the decision endpoint and
+introspection.
+
+### Agents
+
+An agent from before this version has no login. Create one with `POST /v1/agents/{id}/login/secret`,
+then list its scopes with `PATCH /v1/agents/{id}/login`. The agent API keys are gone; stored keys are
+not used.
+
 ### Realm names
 
 `hearth config validate` and the start now refuse a realm with a reserved name: a word of the admin
