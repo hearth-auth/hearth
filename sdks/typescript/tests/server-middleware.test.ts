@@ -172,7 +172,7 @@ describe("hearthMiddleware — authentication", () => {
     expect(forgedCall.next).not.toHaveBeenCalled();
 
     const signed = await new SignJWT({ sub: "u1", aud: "hearth", permissions: ["admin.write"] })
-      .setProtectedHeader({ alg: "EdDSA", kid: "k1" })
+      .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: "k1" })
       .setIssuer(ISSUER)
       .setIssuedAt()
       .setExpirationTime("1h")

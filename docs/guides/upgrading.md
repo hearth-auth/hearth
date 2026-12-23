@@ -448,6 +448,7 @@ Older binaries cannot read WAL files written by newer binaries. To roll back:
      --input /backups/pre-upgrade-<timestamp>.hearth-backup \
      --config /etc/hearth/hearth.yaml \
      --data-dir /var/lib/hearth/data
+   chown -R hearth:hearth /var/lib/hearth/data   # the user that runs the service
    ```
 
 4. **Reinstall the previous binary.**
@@ -703,6 +704,7 @@ cluster must share one value anyway: run the restore and the new cluster with th
      --input system-realm.hearth-backup \
      --config /etc/hearth/hearth.yaml \
      --data-dir /var/lib/hearth/data-new
+   chown -R hearth:hearth /var/lib/hearth/data-new   # the user that runs the service
    test ! -e /var/lib/hearth/data-new/raft.db && echo "no raft.db: OK"
    ```
 

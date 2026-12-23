@@ -39,6 +39,9 @@ mod router;
 mod setup;
 mod storage;
 
+#[cfg(unix)]
+pub(crate) use setup::server_data_dir;
+
 pub(super) type ShutdownSignal = tokio::sync::watch::Receiver<Option<tokio::time::Instant>>;
 
 fn split_bind_override(bind: &str) -> (String, Option<u16>) {

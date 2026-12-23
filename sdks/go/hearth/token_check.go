@@ -42,7 +42,21 @@ func (c *Client) claimsBeforeAsking(token string) (*Claims, error) {
 	if want := c.expectedAudience(); !contains(claims.Audiences(), want) {
 		return nil, &TokenAudienceError{Expected: want, Actual: claims.Audiences()}
 	}
+	if err := refuseSenderBound(claims); err != nil {
+		return nil, err
+	}
 	return refuseRequiredAction(claims)
+}
+
+const senderBoundReason = "the token is bound to a DPoP key, and this SDK does not check DPoP proofs"
+
+// refuseSenderBound refuses a token that is only good together with a proof
+// of its key (cnf, RFC 9449), because the SDK does not check such proofs.
+func refuseSenderBound(claims *Claims) error {
+	if cnf := claims.Get("cnf"); len(cnf) > 0 && string(cnf) != "null" {
+		return &TokenInvalidError{Reason: senderBoundReason}
+	}
+	return nil
 }
 
 func refuseRequiredAction(claims *Claims) (*Claims, error) {
@@ -69,11 +83,14 @@ const (
 func RefusalResponse(err error) (status int, challenge string) {
 	var discovery *DiscoveryError
 	var jwks *JWKSFetchError
+	var invalid *TokenInvalidError
 	switch {
 	case errors.Is(err, ErrNoToken):
 		return http.StatusUnauthorized, bearerChallenge
 	case errors.As(err, &discovery), errors.As(err, &jwks):
 		return http.StatusServiceUnavailable, ""
+	case errors.As(err, &invalid) && invalid.Reason == senderBoundReason:
+		return http.StatusUnauthorized, invalidTokenChallenge + `, error_description="` + senderBoundReason + `"`
 	default:
 		return http.StatusUnauthorized, invalidTokenChallenge
 	}

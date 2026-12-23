@@ -17,6 +17,8 @@ use hearth::rbac::RbacEngine;
 use crate::cli::config_cmd::run_config_reconciliation;
 use crate::cli::serve::shutdown_requested;
 
+const CERTIFICATE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
 pub(crate) fn build_tls_acceptor(
     config: &Config,
     cert_path: &std::path::Path,
@@ -103,8 +105,16 @@ pub(crate) async fn run_serve_tls(
         tokio::spawn(async move {
             let mut sig = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
                 .expect("failed to register SIGHUP handler");
+            let mut file_check = tokio::time::interval(CERTIFICATE_CHECK_INTERVAL);
+            file_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
+                    _ = file_check.tick() => {
+                        if let Err(e) = reloadable_clone.reload_if_changed() {
+                            error!(error = %e, "TLS certificate files cannot be used, keeping old cert");
+                        }
+                        continue;
+                    }
                     _sig = sig.recv() => {
                         info!("SIGHUP received, reloading TLS certificates and configuration");
                     }

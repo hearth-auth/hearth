@@ -209,3 +209,37 @@ describe("getHearthClaims follows the client's mode", () => {
     await expect(getHearthClaims(request("t"), client)).rejects.toThrow(ConfigurationError);
   });
 });
+
+describe("a DPoP-bound token", () => {
+  it.each(["embedded", "introspection", "decision"] as const)(
+    "%s: is refused, and the answer says why",
+    async (mode) => {
+      const issuer = await makeIssuer(ISSUER);
+      vi.stubGlobal("fetch", vi.fn(issuer.fetchImpl()));
+      introspectsAs({ active: true, mode: "introspection", permissions: ["docs.edit"] });
+      vi.spyOn(HearthClient.prototype, "authorize").mockResolvedValue(true);
+      const client = makeClient();
+      const check = async (claims: Record<string, unknown>) => {
+        const token = await issuer.sign({ permissions: ["docs.edit"], ...claims });
+        return {
+          answer: await authenticateRequest(`Bearer ${token}`, {
+            client,
+            mode,
+            requiredPermission: "docs.edit",
+          }),
+          allowed: await requirePermission("docs.edit", { mode, client })(token),
+        };
+      };
+
+      expect(await check({})).toMatchObject({ answer: { ok: true }, allowed: true });
+      expect(await check({ cnf: { jkt: "thumbprint" } })).toMatchObject({
+        answer: {
+          ok: false,
+          status: 401,
+          body: { error_description: expect.stringContaining("does not check DPoP proofs") },
+        },
+        allowed: false,
+      });
+    },
+  );
+});
