@@ -40,6 +40,7 @@ pub(super) fn action_label(action: &crate::audit::AuditAction) -> &'static str {
         A::ClusterMemberPromoted => "Cluster Member Promoted",
         A::ClusterMemberRemoved => "Cluster Member Removed",
         A::ClusterMemberReplaced => "Cluster Member Replaced",
+        A::SignInNoticeFailed => "Sign-in Notice Failed",
         A::GroupCreated => "Group Created",
         A::GroupUpdated => "Group Updated",
         A::GroupDeleted => "Group Deleted",
@@ -183,6 +184,7 @@ pub(super) fn action_category(action: &crate::audit::AuditAction) -> &'static st
         | A::OrphanedReferenceSkipped
         | A::PasswordCompromisedRejected
         | A::BreachCheckUnavailable
+        | A::SignInNoticeFailed
         | A::MfaEnabled
         | A::MfaDisabled
         | A::MfaRequirementChanged => "Security",

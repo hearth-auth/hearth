@@ -373,8 +373,8 @@ async fn start_replacement(
         headers,
         state.clock.now(),
         &super::required_action::ActionScope {
-            client_id: None,
             set_up: Some(action),
+            ..Default::default()
         },
     )
     .await;
@@ -731,6 +731,15 @@ pub async fn mfa_enroll_required_submit(
     if let Err(e) = verify_result {
         return enrol_failure_response(&state, e);
     }
+    crate::protocol::sign_in_change_mail::notify_sign_in_change(
+        &state.identity,
+        state.email.as_ref(),
+        &state.audit,
+        &realm_id,
+        &user_id,
+        crate::identity::email::SignInChange::Totp,
+    )
+    .await;
 
     {
         let exp_secs = u64::try_from(state.clock.now().as_secs())

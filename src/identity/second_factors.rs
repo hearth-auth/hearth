@@ -65,6 +65,16 @@ impl SecondFactors {
     }
 
     #[must_use]
+    pub fn holds_totp(self) -> bool {
+        self.totp_enrolled
+    }
+
+    #[must_use]
+    pub fn holds_passkey(self) -> bool {
+        self.passkey_enrolled
+    }
+
+    #[must_use]
     pub fn passkey(self) -> bool {
         self.passkey_enrolled && self.offered.passkey
     }

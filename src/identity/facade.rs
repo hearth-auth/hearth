@@ -19,11 +19,11 @@ use super::{
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
     RevocationExport, ScimMappingExport, SecondFactors, Session, SessionContext, SessionId,
-    SignInMethod, Timestamp, TokenClaims, TokenExchangeRequest, TokenIntrospectionRequest,
-    TokenIssuanceContext, TokenPair, TokenRevocationRequest, TotpEnrollment, UpdateClientRequest,
-    UpdateOrganizationRequest, UpdateRealmRequest, UpdateUserRequest, UpdateWebhookRequest, User,
-    UserId, UserInfoResponse, VerificationOrigin, WebAuthnAuthResult, WebAuthnCredentialInfo,
-    Webhook, WebhookId,
+    SignInMethod, SignedIn, Timestamp, TokenClaims, TokenExchangeRequest,
+    TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
+    TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
+    UpdateUserRequest, UpdateWebhookRequest, User, UserId, UserInfoResponse, VerificationOrigin,
+    WebAuthnAuthResult, WebAuthnCredentialInfo, Webhook, WebhookId,
 };
 
 mod carried;
@@ -450,7 +450,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_code: &str,
             user_id: &UserId,
-            mfa_proof: MfaProof,
+            signed_in: SignedIn,
         ) -> Result<(), IdentityError>;
         fn pending_device_authorization(
             realm_id: &RealmId,
@@ -497,6 +497,11 @@ identity_facade! {
         fn enroll_totp(
             realm_id: &RealmId,
             user_id: &UserId,
+        ) -> Result<TotpEnrollment, IdentityError>;
+        fn enroll_totp_in_session(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            session: Option<&SessionId>,
         ) -> Result<TotpEnrollment, IdentityError>;
         #[cfg(feature = "dev-endpoints")]
         fn dev_totp_secret(
@@ -555,10 +560,12 @@ identity_facade! {
         fn load_pending_recovery_codes(
             realm_id: &RealmId,
             user_id: &UserId,
+            session: Option<&SessionId>,
         ) -> Result<Option<Vec<String>>, IdentityError>;
         fn load_pending_totp_secret(
             realm_id: &RealmId,
             user_id: &UserId,
+            session: Option<&SessionId>,
         ) -> Result<Option<String>, IdentityError>;
         fn start_webauthn_registration(
             realm_id: &RealmId,
@@ -602,6 +609,11 @@ identity_facade! {
             user_id: &UserId,
         ) -> Result<Vec<WebAuthnCredentialInfo>, IdentityError>;
         fn revoke_webauthn_credential(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            credential_id: &[u8],
+        ) -> Result<(), IdentityError>;
+        fn remove_own_passkey(
             realm_id: &RealmId,
             user_id: &UserId,
             credential_id: &[u8],

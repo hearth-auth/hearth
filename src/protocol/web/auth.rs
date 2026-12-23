@@ -545,6 +545,17 @@ pub struct UiSession {
     pub authenticated_at: crate::core::Timestamp,
 }
 
+impl UiSession {
+    #[must_use]
+    pub fn signed_in(&self) -> crate::identity::SignedIn {
+        crate::identity::SignedIn {
+            at: self.authenticated_at,
+            proof: self.mfa_proof,
+            sign_in: self.sign_in,
+        }
+    }
+}
+
 #[must_use]
 pub fn parse_session_cookie(secret: &CookieSecret, value: &str) -> Option<(SessionId, RealmId)> {
     let mut parts = value.splitn(3, '.');

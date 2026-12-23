@@ -425,6 +425,24 @@ impl Rig {
         browser.post_form(ENROL_MFA, &fields).await
     }
 
+    async fn mail_says(&self, needle: &str) {
+        let arrived = async {
+            while !self
+                .mail
+                .0
+                .lock()
+                .expect("mailbox")
+                .iter()
+                .any(|m| m.contains(needle))
+            {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), arrived)
+            .await
+            .unwrap_or_else(|_| panic!("no mail says {needle:?}"));
+    }
+
     async fn set_up_page_leads_to(&self, browser: &mut Browser) -> Option<String> {
         location(&browser.get(ENROL_MFA).await)
     }
@@ -825,6 +843,7 @@ async fn an_app_that_requires_mfa_offers_set_up_to_a_user_who_has_none() {
             "{sign_in:?} {proof:?}: the new factor is in amr: {amr:?}"
         );
         assert!(!rig.live(&session), "the old session is replaced");
+        rig.mail_says("An authenticator app was added").await;
         let again = rig.authorize(&mut browser, &client).await;
         assert!(
             param(&again, "code").is_some(),
@@ -896,4 +915,47 @@ async fn a_withdrawn_totp_with_nothing_to_replace_it_gets_an_explanation() {
         [("code", totp_code(&totp.secret, 1)), ("_csrf", csrf)].map(|(k, v)| (k.to_string(), v));
     browser.post_form(TOTP_STEP, &fields).await;
     assert!(!browser.has_cookie(SESSION));
+}
+
+#[tokio::test]
+async fn setting_up_totp_at_sign_in_mails_the_user() {
+    const ACTIVATE: &str = "/ui/mfa-enroll-required/activate";
+    let rig = rig(&["totp"], true).await;
+    rig.set_password();
+    let (mut browser, resp) = rig.password_step().await;
+    let page = location(&resp).expect("the set-up page");
+    assert_eq!(page, "/ui/mfa-enroll-required");
+    let html = body_text(browser.get(&page).await).await;
+    let marker = "break-all\">";
+    let start = html.find(marker).expect("TOTP secret") + marker.len();
+    let secret = html[start..].split('<').next().expect("secret").trim();
+    let mut fields = hidden_fields(&html, ACTIVATE);
+    fields.push(("code".to_string(), totp_code(secret, 0)));
+    browser.post_form(ACTIVATE, &fields).await;
+    assert!(browser.has_cookie(SESSION));
+    rig.mail_says("An authenticator app was added").await;
+}
+
+#[tokio::test]
+async fn the_set_up_form_does_not_take_a_code_before_the_old_factor_was_proved() {
+    let rig = rig(&["webauthn"], true).await;
+    rig.set_password();
+    let key = rig.enrol_passkey(true);
+    rig.set_realm(&["totp"], true);
+    let (mut browser, _) = rig.password_step().await;
+    let page = body_text(browser.get(OLD_PASSKEY).await).await;
+    let csrf = page_token(&page);
+    let set_up = rig
+        .h
+        .identity()
+        .enroll_totp(&rig.realm, &rig.user)
+        .expect("a set-up that somebody started");
+    let code = totp_code(&set_up.secret_base32, 0);
+    let fields = [("_csrf", csrf), ("code", code)].map(|(k, v)| (k.to_string(), v));
+    let resp = browser.post_form(ENROL_MFA, &fields).await;
+    assert_eq!(location(&resp).as_deref(), Some(ENROL_MFA));
+    let on = rig.h.identity().mfa_enabled(&rig.realm, &rig.user);
+    assert!(!on.expect("mfa state"), "the old passkey comes first");
+    let (status, text) = rig.answer_passkey(&mut browser, OLD_PASSKEY, &key).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
 }

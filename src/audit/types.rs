@@ -162,6 +162,7 @@ audit_actions! {
     ClusterMemberPromoted => "cluster_member_promoted", per_token: false;
     ClusterMemberRemoved => "cluster_member_removed", per_token: false;
     ClusterMemberReplaced => "cluster_member_replaced", per_token: false;
+    SignInNoticeFailed => "sign_in_notice_failed", per_token: false;
 }
 
 impl std::fmt::Display for AuditAction {
@@ -237,6 +238,7 @@ impl AuditAction {
             | Self::RequiredActionCompleted
             | Self::RequiredActionAutoCleared
             | Self::BreachCheckUnavailable
+            | Self::SignInNoticeFailed
             | Self::SessionLimitEnforced
             | Self::SessionEvicted
             | Self::AbuseDetected
@@ -418,6 +420,11 @@ mod tests {
                 AuditAction::ClusterMemberReplaced,
                 "cluster_member_replaced",
                 AuditFailurePolicy::FailOperation,
+            ),
+            (
+                AuditAction::SignInNoticeFailed,
+                "sign_in_notice_failed",
+                AuditFailurePolicy::LogOnly,
             ),
         ];
         for (action, name, policy) in actions {
