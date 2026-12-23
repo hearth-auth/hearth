@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
-use crate::audit::{AuditAction, CreateAuditEvent};
+use crate::audit::{AuditAction, AuditContext, CreateAuditEvent};
 use crate::core::{ClientId, RealmId, UserId};
 use crate::identity::credentials::{self, StoredCredential};
 use crate::identity::error::IdentityError;
 use crate::identity::oidc::OAuthClient;
-use crate::identity::types::{ImportClientRequest, ImportUserRequest, User};
+use crate::identity::types::{ImportClientRequest, ImportUserRequest, RealmConfig, User};
+use crate::identity::RealmEngine as _;
 use crate::identity::{keys, validation};
 use crate::storage::write_pipeline::WRITE_PIPELINE_DEPTH;
 use crate::storage::{Precondition, StorageError};
@@ -23,6 +24,46 @@ pub(super) enum ImportSlot {
     Pending(User, Box<crate::audit::AuditPendingWrite>),
 }
 
+pub(super) struct PreparedImport {
+    pub(super) user: User,
+    pub(super) unclaimed: Vec<Precondition>,
+    pub(super) puts: ImportRows,
+    pub(super) deletes: Vec<Vec<u8>>,
+}
+
+#[derive(Default)]
+pub(super) struct LiveImport<'a> {
+    pub(super) realm: Option<RealmConfig>,
+    pub(super) users_left: Option<u64>,
+    pub(super) audit: Option<&'a AuditContext>,
+}
+
+impl LiveImport<'_> {
+    fn check_users_left(
+        &self,
+        results: &[Result<User, IdentityError>],
+        slots: &[ImportSlot],
+    ) -> Result<(), IdentityError> {
+        let Some(left) = self.users_left else {
+            return Ok(());
+        };
+        let pending = slots
+            .iter()
+            .filter(|slot| !matches!(slot, ImportSlot::Done(Err(_))));
+        let imported = results.iter().filter(|r| r.is_ok()).count() + pending.count();
+        if (imported as u64) < left {
+            return Ok(());
+        }
+        let quotas = self.realm.as_ref().and_then(|realm| realm.quotas.as_ref());
+        let limit = quotas.and_then(|quotas| quotas.max_users).unwrap_or(0);
+        Err(IdentityError::QuotaExceeded {
+            resource: "users",
+            limit,
+            current: limit,
+        })
+    }
+}
+
 impl ImportSlot {
     pub(super) fn leads_commit(&self) -> bool {
         matches!(self, Self::Pending(_, pending) if pending.handle.leads_commit())
@@ -35,20 +76,29 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &ImportUserRequest,
     ) -> Result<User, IdentityError> {
+        self.import_live_user(realm_id, request, &LiveImport::default())
+    }
+
+    fn import_live_user(
+        &self,
+        realm_id: &RealmId,
+        request: &ImportUserRequest,
+        live: &LiveImport<'_>,
+    ) -> Result<User, IdentityError> {
         let user = loop {
-            let (user, unclaimed, entries) = self.prepare_import(realm_id, request)?;
+            let import = self.prepare_import(realm_id, request, live.realm.as_ref())?;
             if self
                 .storage
-                .write_batch_if(realm_id, &unclaimed, &entries, &[])
+                .write_batch_if(realm_id, &import.unclaimed, &import.puts, &import.deletes)
                 .map_err(Self::storage_err)?
             {
-                break user;
+                break import.user;
             }
         };
 
         self.record_audit(
             realm_id,
-            None,
+            live.audit,
             AuditAction::UserCreated,
             "user",
             &user.id().as_uuid().to_string(),
@@ -61,21 +111,13 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         request: &ImportUserRequest,
-    ) -> Result<(User, [Precondition; 2], ImportRows), IdentityError> {
+        live_realm: Option<&RealmConfig>,
+    ) -> Result<PreparedImport, IdentityError> {
         let email = validation::validate_email(&request.email)?;
         let first_name = validation::validate_name_part(&request.first_name, "First name")?;
         let last_name = validation::validate_name_part(&request.last_name, "Last name")?;
-        let display_name = if request.display_name.trim().is_empty() {
-            let synthesized = format!("{first_name} {last_name}").trim().to_string();
-            if synthesized.is_empty() {
-                return Err(IdentityError::InvalidInput {
-                    reason: "Display name or first/last name is required".to_string(),
-                });
-            }
-            validation::validate_display_name(&synthesized)?
-        } else {
-            validation::validate_display_name(&request.display_name)?
-        };
+        let display_name =
+            Self::display_name_or_full_name(&request.display_name, &first_name, &last_name)?;
 
         let email_key = keys::encode_user_email(&email);
         if self
@@ -102,6 +144,11 @@ impl EmbeddedIdentityEngine {
 
         let now = self.clock.now();
         let restored = request.restored.as_ref();
+        let required_actions = match (restored, live_realm) {
+            (Some(restored), _) => restored.required_actions.clone(),
+            (None, Some(realm)) => realm.default_required_actions.clone(),
+            (None, None) => Vec::new(),
+        };
         let mut user = User::new(
             user_id.clone(),
             email.clone(),
@@ -109,7 +156,7 @@ impl EmbeddedIdentityEngine {
             first_name,
             last_name,
             request.status,
-            restored.map_or_else(Vec::new, |r| r.required_actions.clone()),
+            required_actions,
             restored.and_then(|r| r.created_at).unwrap_or(now),
             restored.and_then(|r| r.updated_at).unwrap_or(now),
         );
@@ -118,6 +165,10 @@ impl EmbeddedIdentityEngine {
             user.set_email_otp_enabled(r.email_otp_enabled);
         }
 
+        if let Some(realm) = live_realm {
+            let definitions = realm.attribute_definitions.as_ref().map(|d| &d.users);
+            validation::validate_attributes(&request.attributes, definitions.map(Vec::as_slice))?;
+        }
         if !request.attributes.is_empty() {
             Self::validate_user_attributes(&request.attributes)?;
             user.set_attributes(request.attributes.clone());
@@ -126,7 +177,16 @@ impl EmbeddedIdentityEngine {
         let user_bytes = Self::serialize_user(&user)?;
         let user_id_bytes = keys::encode_user_id_value(&user_id);
 
-        let unclaimed = [&email_key, &id_key].map(|key| Precondition::absent(key.clone()));
+        let mut unclaimed = vec![
+            Precondition::absent(email_key.clone()),
+            Precondition::absent(id_key.clone()),
+        ];
+        let mut deletes = Vec::new();
+        if live_realm.is_some() {
+            let reservation = self.unreserved_email(realm_id, &email)?;
+            deletes.push(reservation.key.clone());
+            unclaimed.push(reservation);
+        }
         let mut entries = Vec::with_capacity(10);
         entries.push((email_key, user_id_bytes));
         entries.push((id_key, user_bytes));
@@ -150,7 +210,57 @@ impl EmbeddedIdentityEngine {
             entries.push((cred_key, cred_bytes));
         }
 
-        Ok((user, unclaimed, entries))
+        Ok(PreparedImport {
+            user,
+            unclaimed,
+            puts: entries,
+            deletes,
+        })
+    }
+
+    pub(super) fn import_live_users(
+        &self,
+        realm_id: &RealmId,
+        requests: &[ImportUserRequest],
+        audit: &AuditContext,
+    ) -> Vec<Result<User, IdentityError>> {
+        let active = if keys::is_system_realm(realm_id) {
+            Ok(())
+        } else {
+            self.require_active_realm(realm_id)
+        };
+        let realm = match active.and_then(|()| self.get_realm(realm_id)) {
+            Ok(realm) => realm
+                .map(|realm| realm.config().clone())
+                .unwrap_or_default(),
+            Err(e) => {
+                let reason = e.to_string();
+                return requests
+                    .iter()
+                    .map(|_| {
+                        Err(IdentityError::InvalidInput {
+                            reason: reason.clone(),
+                        })
+                    })
+                    .collect();
+            }
+        };
+        let max_users = realm.quotas.as_ref().and_then(|quotas| quotas.max_users);
+        let users_left = max_users.map(|max| {
+            let prefix = keys::user_id_scan_prefix();
+            let users = self.storage.count_prefix(realm_id, &prefix, max);
+            max.saturating_sub(users.unwrap_or(max))
+        });
+        self.import_users_in_chunks(
+            realm_id,
+            requests,
+            IMPORT_PIPELINE_DEPTH,
+            &LiveImport {
+                realm: Some(realm),
+                users_left,
+                audit: Some(audit),
+            },
+        )
     }
 
     pub(super) fn import_users_in_chunks(
@@ -158,6 +268,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         requests: &[ImportUserRequest],
         depth: usize,
+        live: &LiveImport<'_>,
     ) -> Vec<Result<User, IdentityError>> {
         if keys::is_system_realm(realm_id) {
             return requests
@@ -171,7 +282,7 @@ impl EmbeddedIdentityEngine {
         }
         let mut results = Vec::with_capacity(requests.len());
         for chunk in requests.chunks(depth.max(1)) {
-            self.import_user_chunk(realm_id, chunk, &mut results);
+            self.import_user_chunk(realm_id, chunk, live, &mut results);
         }
         results
     }
@@ -180,11 +291,20 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         chunk: &[ImportUserRequest],
+        live: &LiveImport<'_>,
         results: &mut Vec<Result<User, IdentityError>>,
     ) {
         let mut slots: Vec<ImportSlot> = Vec::with_capacity(chunk.len());
         for request in chunk {
-            let (user, unclaimed, entries) = match self.prepare_import(realm_id, request) {
+            let prepared = live
+                .check_users_left(results, &slots)
+                .and_then(|()| self.prepare_import(realm_id, request, live.realm.as_ref()));
+            let PreparedImport {
+                user,
+                unclaimed,
+                puts,
+                deletes,
+            } = match prepared {
                 Ok(prepared) => prepared,
                 Err(e) => {
                     slots.push(ImportSlot::Done(Err(e)));
@@ -193,21 +313,23 @@ impl EmbeddedIdentityEngine {
             };
             let event = CreateAuditEvent {
                 realm_id: realm_id.clone(),
-                actor: "system".to_string(),
+                actor: live
+                    .audit
+                    .map_or_else(|| "system".to_string(), |ctx| ctx.actor.label()),
                 action: AuditAction::UserCreated,
                 resource_type: "user".to_string(),
                 resource_id: user.id().as_uuid().to_string(),
-                metadata: None,
+                metadata: live.audit.and_then(|ctx| ctx.metadata.clone()),
             };
             let storage = Arc::clone(&self.storage);
             let realm = realm_id.clone();
             let merged = self.audit.with_pending_append(
                 &event,
                 Box::new(move |audit_kvs| {
-                    let mut combined = entries;
+                    let mut combined = puts;
                     combined.extend_from_slice(audit_kvs);
                     storage
-                        .enqueue_write_batch_if(&realm, &unclaimed, &combined, &[])?
+                        .enqueue_write_batch_if(&realm, &unclaimed, &combined, &deletes)?
                         .ok_or_else(|| {
                             StorageError::Io(std::io::Error::other(
                                 "the user's address or id was taken meanwhile",
@@ -223,7 +345,9 @@ impl EmbeddedIdentityEngine {
                     .into_iter()
                     .map(ImportSlot::Done)
                     .collect();
-                slots.push(ImportSlot::Done(self.import_user_record(realm_id, request)));
+                slots.push(ImportSlot::Done(
+                    self.import_live_user(realm_id, request, live),
+                ));
             }
         }
         results.extend(self.settle_imports(slots));

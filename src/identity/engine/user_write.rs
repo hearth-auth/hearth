@@ -40,7 +40,7 @@ impl EmbeddedIdentityEngine {
         Ok((Precondition { key, expected }, owner))
     }
 
-    fn unreserved_email(
+    pub(super) fn unreserved_email(
         &self,
         realm_id: &RealmId,
         email: &str,
