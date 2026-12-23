@@ -454,7 +454,7 @@ interface HearthClientConfig {
   clientId?: string;            // needed for login flows, introspection
   audience?: string;            // expected `aud` on verifyToken; default "hearth"; always checked
   clientSecret?: string;        // confidential clients only
-  realmId?: string;             // sent as X-Realm-ID; needed by authorize, mePermissions, magic link
+  realmId?: string;             // the realm's name or UUID (Hearth v5.0.0+); sent as X-Realm-ID; needed by authorize, mePermissions, magic link
   httpTimeout?: number;         // ms, default 10 000
   jwksTtl?: number;             // ms, default 5 minutes
   introspectionEndpoint?: string;

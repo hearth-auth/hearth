@@ -27,6 +27,8 @@ claims = client.verify_token(token)          # raises on a token that does not v
 client.has_permission(token, "docs.write")   # verifies, then checks; False if it does not verify
 ```
 
+`realm_id` may be the realm's name (as above) or its UUID (Hearth v5.0.0+); both are accepted on every endpoint, magic link included.
+
 `has_permission`, `has_role`, `in_group` and `in_org` are instance methods.
 Each calls `verify_token` first and returns `False` for a token that does not
 verify.

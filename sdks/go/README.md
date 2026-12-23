@@ -24,6 +24,8 @@ import "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 client := hearth.NewClient("https://hearth.example.com", "<your-realm-id>")
 ```
 
+The second argument is the realm's name or its UUID (Hearth v5.0.0+); both are accepted on every endpoint, magic link included.
+
 `Client` wraps the Hearth HTTP API for auth code flows, token management, JWKS retrieval, and live RBAC claim resolution. All methods are safe to call concurrently.
 
 The token, device-authorization, introspection, userinfo and JWKS URLs come from the discovery document at `{baseURL}/.well-known/openid-configuration`, fetched once per client; a failed discovery returns `*hearth.DiscoveryError`. Every HTTP call times out after `hearth.DefaultHTTPTimeout` (10 s); `hearth.WithHTTPTimeout(d)` sets another limit.
