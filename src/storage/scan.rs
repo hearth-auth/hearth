@@ -33,4 +33,25 @@ mod tests {
             assert!(prefix.is_empty() || last.as_slice() < end, "{prefix:?}");
         }
     }
+
+    proptest::proptest! {
+        #[test]
+        fn a_key_lies_in_the_range_only_if_it_has_the_prefix(
+            prefix in key(),
+            other in key(),
+            rest in key(),
+        ) {
+            let end = prefix_scan_end(&prefix);
+            let with_prefix = [&prefix[..], &rest].concat();
+            for key in [with_prefix, other, end.clone()] {
+                let in_range = prefix <= key && key < end;
+                let expected = key.starts_with(&prefix) && prefix.iter().any(|b| *b != u8::MAX);
+                proptest::prop_assert_eq!(in_range, expected, "{:?}", key);
+            }
+        }
+    }
+
+    fn key() -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
+        proptest::collection::vec(proptest::sample::select(vec![0, 1, 0xFE, 0xFF]), 0..5)
+    }
 }
