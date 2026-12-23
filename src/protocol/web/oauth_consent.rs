@@ -737,8 +737,9 @@ pub async fn consent_submit(
     let clear_cookie =
         format!("{CONSENT_TICKET_COOKIE}=; HttpOnly; Path=/ui; SameSite=Lax; Max-Age=0");
 
+    let nothing_ticked = form.scopes.is_empty() && !pending.requested_scopes.is_empty();
     match form.decision.as_str() {
-        "approve" => {
+        "approve" if !nothing_ticked => {
             approve_consent(&state, &session, &headers, &form, &pending, &clear_cookie).await
         }
         _ => deny_consent(&state, &session, &pending, &clear_cookie).await,

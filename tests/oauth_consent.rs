@@ -537,6 +537,15 @@ async fn returning_user_with_new_scope_reprompts() {
 
 #[tokio::test]
 async fn deny_redirects_with_access_denied_error() {
+    assert_refused("deny").await;
+}
+
+#[tokio::test]
+async fn approving_no_scope_at_all_is_a_refusal() {
+    assert_refused("approve").await;
+}
+
+async fn assert_refused(decision: &str) {
     let rig = build_rig();
     let csrf = "csrf-deny";
     let cookie = auth_cookie(&rig.realm_id, &rig.alice_session, csrf);
@@ -556,7 +565,7 @@ async fn deny_redirects_with_access_denied_error() {
     let ticket = ticket_from_response(&resp).expect("ticket");
     let cookie2 = with_ticket_cookie(&cookie, &rig.alice_id, &ticket);
 
-    let form = format!("_csrf={csrf}&ticket={ticket}&decision=deny");
+    let form = format!("_csrf={csrf}&ticket={ticket}&decision={decision}");
     let resp = rig
         .app
         .clone()

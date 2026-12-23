@@ -14,3 +14,10 @@ The page that asks for consent, in the browser and for a device, SHALL show ever
 #### Scenario: A device
 - **WHEN** a user enters the code of a device whose client asks for `read:docs`
 - **THEN** the page shows the permissions of `read:docs` and the claims
+
+### Requirement: Approving nothing is a refusal
+When a request names at least one scope and the user approves with no scope selected, Hearth SHALL treat this as a denial: it stores no consent and answers the application with `access_denied`.
+
+#### Scenario: No scope selected
+- **WHEN** a user clears every scope on the consent page and chooses "Approve"
+- **THEN** the application gets `access_denied` and no consent is stored

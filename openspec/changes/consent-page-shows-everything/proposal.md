@@ -6,6 +6,7 @@ The server asks for consent again when a scope gets a permission more or when a 
 
 - The consent page and the page for a device show the permissions of each scope, the claims the application receives and the organization.
 - What an earlier consent did not cover is marked as new. A scope with a new permission is not marked as previously granted.
+- "Approve" with no scope selected is a refusal. Before, it answered `500` and stored an empty consent.
 
 ## Capabilities
 
