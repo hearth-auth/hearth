@@ -769,3 +769,84 @@ async fn audit_list_marks_the_filtered_action_as_selected() {
         "the other actions must still be listed"
     );
 }
+
+async fn status_of(app: &axum::Router, request: Request<Body>) -> StatusCode {
+    app.clone()
+        .oneshot(request)
+        .await
+        .expect("test invariant")
+        .status()
+}
+
+#[tokio::test]
+async fn an_audit_date_outside_the_calendar_range_does_not_fail_the_page() {
+    let rig = build_rig();
+    let cookie = admin_cookie(&rig, "csrf-far-date");
+    let realm = &rig.tenant_realm_name;
+
+    for route in [
+        format!("/ui/admin/realms/{realm}/audit?"),
+        format!("/ui/admin/realms/{realm}/audit/export?"),
+        "/ui/admin/api/realms/system/audit/events?admin_target=system&".to_string(),
+    ] {
+        for filter in [
+            "start_date=2026-01-01&end_date=2026-01-02",
+            "start_date=300000-01-01",
+            "end_date=300000-01-01",
+            "end_date=294247-01-10",
+            "start_date=-300000-01-01",
+        ] {
+            let uri = format!("{route}{filter}");
+            let request = Request::builder()
+                .uri(&uri)
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .expect("test invariant");
+            assert_eq!(status_of(&rig.app, request).await, StatusCode::OK, "{uri}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_retention_longer_than_the_calendar_keeps_every_event() {
+    let rig = build_rig();
+    let csrf = "csrf-long-retention";
+    let cookie = admin_cookie(&rig, csrf);
+    rig.audit
+        .append(&CreateAuditEvent {
+            realm_id: rig.system_realm_id.clone(),
+            actor: "system".to_string(),
+            action: AuditAction::UserCreated,
+            resource_type: "user".to_string(),
+            resource_id: "kept".to_string(),
+            metadata: None,
+        })
+        .expect("append");
+
+    for retention_days in [36_500, u32::MAX] {
+        rig.audit
+            .set_retention_config(
+                &rig.system_realm_id,
+                &hearth::audit::AuditRetentionConfig {
+                    retention_days,
+                    max_rows: None,
+                },
+            )
+            .expect("set retention");
+        let before = rig.audit.count_events(&rig.system_realm_id).expect("count");
+        let request = Request::builder()
+            .method("POST")
+            .uri("/ui/admin/api/realms/system/audit/prune?admin_target=system")
+            .header(header::COOKIE, &cookie)
+            .header("x-csrf-token", csrf)
+            .body(Body::empty())
+            .expect("test invariant");
+        assert_eq!(status_of(&rig.app, request).await, StatusCode::OK);
+        let after = rig.audit.count_events(&rig.system_realm_id).expect("count");
+        assert_eq!(
+            after,
+            before + 1,
+            "retention of {retention_days} days: only the prune event may be added"
+        );
+    }
+}

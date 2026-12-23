@@ -1258,9 +1258,39 @@ dependencies = [
 name = "hearth-fuzz"
 version = "0.0.0"
 dependencies = [
+ "axum",
+ "data-encoding",
+ "form_urlencoded",
  "hearth",
+ "hearth-test-support",
+ "hmac",
  "libfuzzer-sys",
  "serde_json",
+ "sha2",
+ "tokio",
+ "tower",
+ "uuid",
+]
+
+[[package]]
+name = "hearth-test-support"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "ciborium",
+ "form_urlencoded",
+ "hearth",
+ "rcgen",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "tempfile",
+ "tokio",
+ "tower",
+ "uuid",
 ]
 
 [[package]]

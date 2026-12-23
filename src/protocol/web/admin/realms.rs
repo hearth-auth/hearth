@@ -10,7 +10,7 @@ use audit_actions::{action_category, action_label};
 pub use audit::{
     admin_api_audit_config_get, admin_api_audit_config_put, admin_api_audit_events,
     admin_api_audit_prune, admin_audit_export, admin_audit_list, admin_audit_verify_integrity,
-    prune_cutoff_timestamp, AuditFilterParams, AuditRow, UpdateAuditRetentionBody,
+    AuditFilterParams, AuditRow, UpdateAuditRetentionBody,
 };
 use audit::{build_metadata_pills, resolve_audit_actor, resolve_audit_resource};
 pub use config_editor::{
