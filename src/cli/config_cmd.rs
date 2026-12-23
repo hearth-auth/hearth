@@ -156,46 +156,82 @@ pub(crate) fn build_permission_registry(
     registry
 }
 
+#[cfg(unix)]
 pub(crate) fn run_config_reload(
-    url: Option<&str>,
     pid_file: Option<&std::path::Path>,
+    config_path: Option<&std::path::Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(server_url) = url {
-        let endpoint = format!("{server_url}/admin/api/config/reload");
-        let mut resp = ureq::post(&endpoint).send_empty()?;
-        let status = resp.status();
-        let body: String = resp.body_mut().read_to_string()?;
-        if status == 200 {
-            tracing::info!("reload successful: {body}");
-        } else {
-            return Err(format!("reload failed (HTTP {status}): {body}").into());
-        }
-    } else {
-        #[cfg(unix)]
-        {
-            let pid_path = pid_file.map_or_else(|| PathBuf::from("data/hearth.pid"), PathBuf::from);
-            let pid_str = std::fs::read_to_string(&pid_path)
-                .map_err(|e| format!("cannot read PID file {}: {e}", pid_path.display()))?;
-            let pid: i32 = pid_str
-                .trim()
-                .parse()
-                .map_err(|e| format!("invalid PID in {}: {e}", pid_path.display()))?;
-            let status = std::process::Command::new("kill")
-                .args(["-HUP", &pid.to_string()])
-                .status()
-                .map_err(|e| format!("failed to execute kill: {e}"))?;
-            if !status.success() {
-                return Err(format!("failed to send SIGHUP to PID {pid}").into());
-            }
-            tracing::info!("sent SIGHUP to PID {pid}");
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = pid_file;
-            return Err("SIGHUP reload is only supported on Unix. Use --url instead.".into());
-        }
+    let pid_path = match pid_file {
+        Some(path) => path.to_path_buf(),
+        None => reload_data_dir(config_path)?.join("hearth.pid"),
+    };
+    let pid_str = std::fs::read_to_string(&pid_path).map_err(|e| {
+        format!(
+            "cannot read the PID file '{}': {e}. Name the server's configuration with \
+             --config, or its PID file with --pid-file",
+            pid_path.display()
+        )
+    })?;
+    let pid: u32 = pid_str
+        .trim()
+        .parse()
+        .map_err(|e| format!("invalid PID in '{}': {e}", pid_path.display()))?;
+    if !server_holds_data_dir(&pid_path)? {
+        return Err(format!(
+            "no server is running: '{}' is left over from one that did not stop cleanly",
+            pid_path.display()
+        )
+        .into());
     }
+    let status = std::process::Command::new("kill")
+        .args(["-HUP", &pid.to_string()])
+        .status()
+        .map_err(|e| format!("failed to execute kill: {e}"))?;
+    if !status.success() {
+        return Err(format!("failed to send SIGHUP to process {pid}").into());
+    }
+    writeln!(
+        std::io::stdout().lock(),
+        "Asked Hearth (process {pid}) to reload. Its log says whether the new configuration \
+         was applied."
+    )?;
     Ok(())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn run_config_reload(
+    _pid_file: Option<&std::path::Path>,
+    _config_path: Option<&std::path::Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    Err("`hearth config reload` works on Unix only. Restart the server instead".into())
+}
+
+#[cfg(unix)]
+fn reload_data_dir(
+    config_path: Option<&std::path::Path>,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let Some(path) = effective_config_path(config_path) else {
+        return Ok(PathBuf::from(
+            hearth::config::StorageSection::DEFAULT_DATA_DIR,
+        ));
+    };
+    let config = Config::from_file_unchecked(&path).map_err(|e| {
+        format!(
+            "cannot read storage.data_dir from '{}': {e}",
+            path.display()
+        )
+    })?;
+    Ok(PathBuf::from(config.storage.data_dir))
+}
+
+#[cfg(unix)]
+fn server_holds_data_dir(pid_path: &std::path::Path) -> std::io::Result<bool> {
+    let lock = match std::fs::File::open(pid_path.with_file_name("LOCK")) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    Ok(fs2::FileExt::try_lock_exclusive(&lock).is_err())
 }
 
 pub(crate) fn config_validation_report(
