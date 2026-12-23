@@ -16,6 +16,7 @@ pub mod error;
 mod facade;
 pub mod federation;
 pub mod hibp;
+pub mod host_operator;
 pub mod kdf_gate;
 pub mod kek_rotation;
 pub(crate) mod keys;
@@ -74,13 +75,16 @@ pub use engine::{
     TokenIssuanceContext,
 };
 pub use error::IdentityError;
-pub use facade::IdentityFacade;
+pub use facade::{IdentityFacade, MAX_IDENTITY_CALLS};
 pub use kdf_gate::{
     admin_gate, gate, gate_for_realm, init_admin_gate, init_gate, KdfGate, KdfGateConfig,
     KdfGateError, KdfPermit, DEFAULT_ADMIN_MAX_IN_FLIGHT, DEFAULT_ADMIN_MAX_QUEUE_WAIT_MS,
 };
 pub use magic_link::{MagicLinkResponse, MagicLinkSignIn};
-pub use mfa_policy::{realm_requires_mfa, realms_with_mfa_off, MfaSetting, OrgMfaSetting};
+pub use mfa_policy::{
+    mfa_can_be_met, realm_requires_mfa, realms_with_mfa_off, settings_no_method_can_meet,
+    MfaSetting, OrgMfaSetting, UnmetMfaSettings,
+};
 pub use oidc::{
     fuzz_parse_token_exchange, AccessTokenAuthorization, ApplicationStatus, AuthorizationRequest,
     AuthorizationResponse, ClientCredentialsRequest, ClientCredentialsResponse, ClientTrustLevel,
@@ -122,13 +126,13 @@ pub use types::{
     ExternalIdChange, FederationLinkExport, ImportClientRequest, ImportRecords, ImportUserRequest,
     InvitationStatus, MfaFactorExport, MfaProof, MigrationReport, Organization, OrganizationConfig,
     OrganizationInvitation, OrganizationMembership, OrganizationRole, OrganizationStatus, Page,
-    PasswordEmail, PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest, RawCredential,
-    Realm, RealmConfig, RealmQuotaConfig, RealmStatus, RegisterUserRequest, RegisterUserResponse,
-    RegistrationPolicy, RequiredAction, RestoredUserState, ScimMappingExport, ScimMappingKind,
-    ScimMembersStored, Session, SessionContext, SessionLimitPolicy, SignInMethod,
-    UpdateOrganizationRequest, UpdateRealmRequest, UpdateScimOrganizationRequest,
-    UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest, User, UserStatus,
-    VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
+    PasswordEmail, PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest, ProviderSignIn,
+    RawCredential, Realm, RealmConfig, RealmQuotaConfig, RealmStatus, RegisterUserRequest,
+    RegisterUserResponse, RegistrationPolicy, RequiredAction, RestoredUserState, SamlKeyStep,
+    ScimMappingExport, ScimMappingKind, ScimMembersStored, ScopesByResource, Session,
+    SessionContext, SessionLimitPolicy, SignInMethod, UpdateOrganizationRequest,
+    UpdateRealmRequest, UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest,
+    UpdateWebhookRequest, User, UserStatus, VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
 };
 pub use types::{
     AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentCredential,

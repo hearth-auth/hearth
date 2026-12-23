@@ -24,8 +24,11 @@ pub(super) fn reconcile_federation_for_realm(
 
         let applied = apply_connector(engine, realm_id, &idp_id, idp_name, provider);
         let what = format!("federation.providers.{idp_name}");
-        if failures.keep(realm_name, &what, applied) == Some(true) {
-            info!(realm = %realm_name, idp = %idp_name, "applied federation connector");
+        if let Some((cfg, changed)) = failures.keep(realm_name, &what, applied) {
+            warn_about_certificates(realm_name, &cfg);
+            if changed {
+                info!(realm = %realm_name, idp = %idp_name, "applied federation connector");
+            }
         }
     }
 
@@ -44,13 +47,13 @@ fn apply_connector(
     idp_id: &IdpId,
     idp_name: &str,
     provider: &FederationProviderYaml,
-) -> Result<bool, IdentityError> {
+) -> Result<(crate::identity::federation::IdpConfig, bool), IdentityError> {
     let cfg = build_idp_config(realm_id, idp_id, idp_name, provider)?;
     let changed = engine.get_idp(realm_id, idp_id)?.as_ref() != Some(&cfg);
     if changed {
         engine.register_idp(&cfg)?;
     }
-    Ok(changed)
+    Ok((cfg, changed))
 }
 
 fn warn_of_closed_providers(
@@ -87,6 +90,19 @@ fn disable_undeclared_idps(
         }
     }
     Ok(())
+}
+
+fn warn_about_certificates(realm: &str, cfg: &crate::identity::federation::IdpConfig) {
+    use crate::core::Clock as _;
+    use crate::identity::federation::{saml::certificate_expiry_notices, IdpKind};
+
+    if cfg.kind != IdpKind::Saml {
+        return;
+    }
+    let now = crate::core::SystemClock.now();
+    for notice in certificate_expiry_notices(cfg.client_secret.expose_secret(), now) {
+        tracing::warn!(%realm, idp = %cfg.name, "{notice}; sign-in still works: Hearth trusts the key");
+    }
 }
 
 const MICROSOFT_REFUSAL: &str = "`type: microsoft` is not supported yet. Use \

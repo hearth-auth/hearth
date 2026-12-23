@@ -17,7 +17,7 @@ fn seeding_gives_a_built_in_role_back_what_an_earlier_file_took_from_it() {
     ] {
         let before = stored(name);
         engine
-            .modify_role(&realm, &before.id, |role| {
+            .modify_role(&realm, &before.id, None, |role| {
                 role.permissions = Vec::new();
                 role.yaml_managed = true;
                 if !only_permissions {

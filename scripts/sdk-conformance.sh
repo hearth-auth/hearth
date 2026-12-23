@@ -97,8 +97,8 @@ AUDIENCE_URL="$BOOT_URL"
 echo "    main=$MAIN_URL expiry=$EXPIRY_URL audience=$AUDIENCE_URL"
 
 PY=(python3)
-if ! python3 -c "import yaml" 2>/dev/null; then
-    PY=(uv run --quiet --with pyyaml python3)
+if ! python3 -c "import yaml, cryptography" 2>/dev/null; then
+    PY=(uv run --quiet --with pyyaml --with cryptography python3)
 fi
 "${PY[@]}" "$REPO_ROOT/scripts/sdk_conformance.py" \
     --main-url "$MAIN_URL" --expiry-url "$EXPIRY_URL" --audience-url "$AUDIENCE_URL" "$@"

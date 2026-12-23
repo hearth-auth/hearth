@@ -111,6 +111,49 @@ def exchange_for_audience(base_url: str, subject_token: str, audience: str) -> s
     return body["access_token"]
 
 
+def dpop_bound_token(base_url: str) -> str:
+    """A cnf-bound (RFC 9449) m2m access token. Mints an Ed25519 DPoP proof and
+    does the two-step nonce flow: the server refuses the first request with a
+    DPoP-Nonce header, and the retry carries that nonce."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    sk = Ed25519PrivateKey.generate()
+    pub = sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    jwk = {"crv": "Ed25519", "kty": "OKP", "x": b64url(pub)}
+    url = f"{base_url}/realms/{CONFORMANCE_REALM}/token"
+    form = {
+        "grant_type": "client_credentials",
+        "client_id": m2m_client_id(CONFORMANCE_REALM),
+        "client_secret": M2M_SECRET,
+        "scope": "openid",
+    }
+    nonce = None
+    for _ in range(2):
+        header = {"typ": "dpop+jwt", "alg": "EdDSA", "jwk": jwk}
+        payload = {"jti": str(uuid.uuid4()), "htm": "POST", "htu": url, "iat": int(time.time())}
+        if nonce is not None:
+            payload["nonce"] = nonce
+        signing_input = (
+            b64url(json.dumps(header).encode()) + "." + b64url(json.dumps(payload).encode())
+        )
+        proof = signing_input + "." + b64url(sk.sign(signing_input.encode()))
+        req = urllib.request.Request(
+            url,
+            data=urllib.parse.urlencode(form).encode(),
+            method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded", "DPoP": proof},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return json.loads(resp.read())["access_token"]
+        except urllib.error.HTTPError as e:
+            nonce = e.headers.get("DPoP-Nonce")
+            if nonce is None:
+                sys.exit(f"dpop_bound: no DPoP-Nonce on {e.code}: {e.read()[:200]!r}")
+    sys.exit("dpop_bound: refused after the nonce retry")
+
+
 def config(base_url: str, realm: str, *, audience=AUDIENCE, with_client=False) -> dict:
     return {
         "base_url": base_url,
@@ -154,6 +197,7 @@ def mint(main_url: str, expiry_url: str, audience_url: str) -> dict:
         "alg_none": (alg_none, user_realm, main_url),
         "unknown_kid": (unknown_kid, user_realm, main_url),
         "expired": (expired, CONFORMANCE_REALM, expiry_url),
+        "dpop_bound": (dpop_bound_token(main_url), CONFORMANCE_REALM, main_url),
         "_expired_minted_at": time.monotonic(),
     }
 
@@ -272,20 +316,23 @@ def main() -> None:
     if remaining > 0:
         time.sleep(remaining)
 
-    cases_path = os.path.join(work, "cases.json")
-    with open(cases_path, "w") as f:
-        json.dump({"cases": cases}, f, indent=2)
-
     failures = []
     all_results = {}
     for sdk in sdks:
         print(f"==> {sdk}", flush=True)
-        results, err = run_sdk(sdk, cases_path, len(cases))
+        sdk_cases = [c for c in cases if sdk in by_id[c["id"]].get("sdks", SDKS)]
+        cases_path = os.path.join(work, f"cases-{sdk}.json")
+        with open(cases_path, "w") as f:
+            json.dump({"cases": sdk_cases}, f, indent=2)
+        results, err = run_sdk(sdk, cases_path, len(sdk_cases))
         all_results[sdk] = results
         if err:
             failures.append(f"{sdk}: {err}")
         for case in cases:
             scenario = by_id[case["id"]]
+            if sdk not in scenario.get("sdks", SDKS):
+                print(f"    skip {case['id']} (not in this scenario's sdks)")
+                continue
             reason = verdict(results.get(case["id"]), scenario, expected_claims(case, tokens, scenario))
             mark = "ok  " if reason is None else "FAIL"
             print(f"    {mark} {case['id']}" + ("" if reason is None else f" — {reason}"))

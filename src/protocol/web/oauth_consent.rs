@@ -27,6 +27,7 @@ use super::authorize_gate::{
 };
 use super::handlers::append_cookie;
 use super::handlers_common;
+use super::scope_rows::{ScopeRow, ScopeTexts};
 use super::templates::render;
 use super::WebState;
 
@@ -72,11 +73,6 @@ pub struct AuthorizeQuery {
     pub resource: Option<String>,
 }
 
-struct ConsentScopeRow {
-    name: String,
-    already_granted: bool,
-}
-
 #[derive(Template)]
 #[template(path = "ui/oauth/consent.html")]
 struct ConsentTemplate {
@@ -84,7 +80,8 @@ struct ConsentTemplate {
     client_logo_url: Option<String>,
     client_host: Option<String>,
     return_host: String,
-    scopes: Vec<ConsentScopeRow>,
+    resource_name: Option<String>,
+    scopes: Vec<(ScopeRow, bool)>,
     ticket: String,
     csrf: Option<String>,
     chrome: bool,
@@ -663,14 +660,19 @@ pub async fn consent_page(
         .ok()
         .flatten();
 
-    let scopes: Vec<ConsentScopeRow> = pending
-        .requested_scopes
-        .iter()
-        .map(|s| ConsentScopeRow {
-            name: s.clone(),
-            already_granted: existing
+    let texts = match ScopeTexts::read(&state, &session.realm_id).await {
+        Ok(texts) => texts,
+        Err(e) => return handlers_common::lookup_failed(&e),
+    };
+    let requested = pending.requested_scopes.iter().map(String::as_str);
+    let scopes = texts
+        .rows(pending.resource.as_deref(), requested)
+        .into_iter()
+        .map(|scope| {
+            let already_granted = existing
                 .as_ref()
-                .is_some_and(|r| r.granted_scopes.iter().any(|g| g == s)),
+                .is_some_and(|r| r.granted_scopes.contains(&scope.name));
+            (scope, already_granted)
         })
         .collect();
 
@@ -680,6 +682,7 @@ pub async fn consent_page(
         client_logo_url: client.client_logo_url().map(str::to_string),
         client_host: client.metadata_url().and_then(url_host).map(str::to_string),
         return_host: address_host(&pending.redirect_uri),
+        resource_name: pending.resource.as_deref().map(|r| texts.resource_name(r)),
         scopes,
         ticket,
         csrf: session.csrf.clone(),

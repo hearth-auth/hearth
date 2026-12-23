@@ -148,11 +148,20 @@ pub(crate) fn reads_allowed_for_lag(lag_ms: u64, threshold_ms: u64) -> bool {
     lag_ms <= threshold_ms
 }
 
+const LAG_MS_PER_ENTRY: u64 = 5;
+
+pub(super) fn writes_below_the_gate(threshold_ms: u64) -> usize {
+    let entries = threshold_ms / LAG_MS_PER_ENTRY;
+    usize::try_from(entries * 4 / 5).map_or(MAX_PROPOSALS, |n| n.clamp(1, MAX_PROPOSALS))
+}
+
+const MAX_PROPOSALS: usize = 512;
+
 pub(crate) fn compute_lag_ms(metrics: &RaftMetrics<u64, HearthNode>) -> u64 {
     let log_idx = metrics.last_log_index.unwrap_or(0);
     let applied_idx = metrics.last_applied.as_ref().map_or(0, |l| l.index);
     if log_idx > applied_idx {
-        (log_idx - applied_idx).saturating_mul(5)
+        (log_idx - applied_idx).saturating_mul(LAG_MS_PER_ENTRY)
     } else {
         0
     }

@@ -41,7 +41,6 @@ pub struct EmbeddedIdentityEngine {
     pub(super) realm_epoch_due: Box<[AtomicI64]>,
     pub(super) realm_status_cache: Arc<EpochCell<HashMap<RealmId, RealmStatus>>>,
     // INVARIANT: guard is always released inside a scoped block before any I/O or storage call.
-    pub(super) realm_saml_keys: Mutex<HashMap<String, Arc<crate::identity::tokens::RsaSigningKey>>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) attempt_trackers: Mutex<HashMap<String, AttemptTracker>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
@@ -197,16 +196,11 @@ impl EmbeddedIdentityEngine {
             self.mfa_dek_cache.lock_unpoisoned().remove(realm_id);
         } else if key == keys::dpop_nonce_secret_key() {
             self.dpop_nonce_cache.lock_unpoisoned().remove(realm_id);
-        } else if keys::is_system_realm(realm_id)
-            && key.starts_with(&keys::realm_saml_key_scan_prefix())
-        {
-            self.realm_saml_keys.lock_unpoisoned().clear();
         }
     }
 
     fn forget_all_secrets(&self) {
         self.mfa_dek_cache.lock_unpoisoned().clear();
         self.dpop_nonce_cache.lock_unpoisoned().clear();
-        self.realm_saml_keys.lock_unpoisoned().clear();
     }
 }

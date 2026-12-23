@@ -302,7 +302,9 @@ class TestAdminClients:
     def _admin(self):
         from hearth.admin import AdminClient
 
-        return AdminClient("http://localhost:8420", "tok", "realm-1")
+        return AdminClient(
+            "http://localhost:8420", "tok", "11111111-1111-1111-1111-111111111111"
+        )
 
     def test_list_clients(self, respx_mock):
         respx_mock.get("http://localhost:8420/admin/applications").mock(
@@ -323,6 +325,25 @@ class TestAdminClients:
         result = self._admin().list_clients()
         assert len(result.items) == 1
         assert result.items[0].id == "c1"
+
+    def test_list_realms_passes_cursor_and_limit(self, respx_mock):
+        route = respx_mock.get("http://localhost:8420/admin/realms").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {"id": "r1", "name": "realm-1", "status": "REALM_STATUS_ACTIVE"}
+                    ],
+                    "next_cursor": "50",
+                },
+            )
+        )
+        page = self._admin().list_realms(cursor="0", limit=50)
+        params = route.calls.last.request.url.params
+        assert params["cursor"] == "0"
+        assert params["limit"] == "50"
+        assert [r.name for r in page.items] == ["realm-1"]
+        assert page.next_cursor == "50"
 
     def test_get_client(self, respx_mock):
         respx_mock.get("http://localhost:8420/admin/applications/c1").mock(
@@ -420,7 +441,9 @@ class TestAdminRoles:
     def _admin(self):
         from hearth.admin import AdminClient
 
-        return AdminClient("http://localhost:8420", "tok", "realm-1")
+        return AdminClient(
+            "http://localhost:8420", "tok", "11111111-1111-1111-1111-111111111111"
+        )
 
     def test_list_roles(self, respx_mock):
         respx_mock.get("http://localhost:8420/admin/roles").mock(
@@ -481,7 +504,9 @@ class TestAdminGroups:
     def _admin(self):
         from hearth.admin import AdminClient
 
-        return AdminClient("http://localhost:8420", "tok", "realm-1")
+        return AdminClient(
+            "http://localhost:8420", "tok", "11111111-1111-1111-1111-111111111111"
+        )
 
     def test_list_groups(self, respx_mock):
         respx_mock.get("http://localhost:8420/admin/groups").mock(
@@ -587,7 +612,9 @@ class TestAdminMutationVerbs:
     def _admin(self):
         from hearth.admin import AdminClient
 
-        return AdminClient("http://localhost:8420", "tok", "realm-1")
+        return AdminClient(
+            "http://localhost:8420", "tok", "11111111-1111-1111-1111-111111111111"
+        )
 
     def test_update_user_sends_patch(self, respx_mock):
         from hearth.types import UpdateUserRequest

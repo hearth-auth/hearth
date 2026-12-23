@@ -72,8 +72,8 @@ header. See the
 
 | Code | Meaning |
 |------|---------|
-| `HEARTH_CLUSTER_UNAVAILABLE` | The cluster could not serve the request right now (no Raft leader reachable, the leader at its forwarding limit, or this node's reads fenced by replication lag), or a single node could not take another write (`storage.max_writes_in_flight` writes already in progress). Nothing was written — retry after `Retry-After`. |
-| `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | A write may or may not have been applied (the connection to the leader was lost mid-call, or it committed but this node has not applied it yet). Re-read before retrying. |
+| `HEARTH_CLUSTER_UNAVAILABLE` | The cluster could not serve the request right now (no Raft leader reachable, the leader at its forwarding limit, or this node's reads fenced by replication lag), or a single node could not take another write (`storage.max_writes_in_flight` writes already in progress). The request wrote nothing — retry after `Retry-After`. |
+| `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | A write may or may not have been applied (the connection to the leader was lost mid-call, it committed but this node has not applied it yet, or the request had made a write before the server could not go on). Re-read before retrying. |
 | `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN` | A membership change was proposed and its commit was not confirmed in time (the leader changed, or the call timed out). Read `GET /admin/cluster/members` before retrying. |
 
 ### Cluster Membership
@@ -206,6 +206,7 @@ whose target state already holds is not refused: it answers success.
 | `HEARTH_SAML_INVALID` | SAML message is invalid (parse, signature, replay, audience, or destination check). |
 | `HEARTH_SAML_METADATA_FETCH_FAILED` | Fetching SAML IdP metadata failed. |
 | `HEARTH_SAML_ENTITY_NOT_FOUND` | SAML entity (SP or IdP) is not registered for this realm. |
+| `HEARTH_SAML_KEY_STEP` | The step does not fit the state of the realm's SAML signing key: there is no key yet, no new key waits, or one waits already. |
 
 ### SCIM
 

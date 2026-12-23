@@ -35,7 +35,6 @@ fn a_panic_under_a_shared_lock_does_not_stop_later_requests() {
     }
     panic_under(&engine.mfa_dek_cache);
     panic_under(&engine.dpop_nonce_cache);
-    panic_under(&engine.realm_saml_keys);
 
     let realm = engine
         .create_realm(&CreateRealmRequest {

@@ -45,8 +45,8 @@ use realm_branding::{
 };
 use realms::{
     admin_create_realm, admin_delete_realm, admin_get_realm, admin_list_realms,
-    admin_refuse_realm_setting, admin_rotate_realm_signing_key, admin_suspend_realm,
-    admin_unsuspend_realm, admin_update_realm,
+    admin_refuse_realm_setting, admin_replace_saml_key, admin_rotate_realm_signing_key,
+    admin_suspend_realm, admin_unsuspend_realm, admin_update_realm,
 };
 use roles::{
     admin_assign_role, admin_create_role, admin_delete_role, admin_get_role, admin_list_roles,
@@ -121,6 +121,10 @@ fn user_and_realm_routes(router: axum::Router<Arc<AppState>>) -> axum::Router<Ar
         .route(
             "/realms/{id}/rotate-signing-key",
             post(admin_rotate_realm_signing_key),
+        )
+        .route(
+            "/realms/{id}/replace-saml-key",
+            post(admin_replace_saml_key),
         )
         .route("/realms/{id}/suspend", post(admin_suspend_realm))
         .route("/realms/{id}/unsuspend", post(admin_unsuspend_realm))

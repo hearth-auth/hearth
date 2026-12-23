@@ -10,7 +10,7 @@ use super::super::{
     identity_error_to_response, rbac_error_to_response, require_superuser, AdminAuth, AppState,
 };
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub(in crate::protocol::http) struct PaginationParams {
     pub(super) cursor: Option<String>,
     pub(super) limit: Option<usize>,

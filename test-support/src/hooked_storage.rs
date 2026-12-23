@@ -9,6 +9,7 @@ use hearth::storage::{
 enum Moment {
     AfterRead,
     BeforeWrite,
+    AfterWrite,
 }
 
 struct Hook {
@@ -41,6 +42,10 @@ impl HookedStorage {
 
     pub fn before_next_write(&self, prefix: &str, act: impl FnOnce() + Send + 'static) {
         self.arm(Moment::BeforeWrite, prefix, act);
+    }
+
+    pub fn after_next_write(&self, prefix: &str, act: impl FnOnce() + Send + 'static) {
+        self.arm(Moment::AfterWrite, prefix, act);
     }
 
     pub fn lose_answer_of_next_conditional_write(&self, prefix: &str) {
@@ -107,13 +112,21 @@ impl StorageEngine for HookedStorage {
     fn put(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
         self.write_or_refuse()?;
         self.run_hook(Moment::BeforeWrite, key);
-        self.inner.put(realm_id, key, value)
+        let done = self.inner.put(realm_id, key, value);
+        if done.is_ok() {
+            self.run_hook(Moment::AfterWrite, key);
+        }
+        done
     }
 
     fn delete(&self, realm_id: &RealmId, key: &[u8]) -> Result<(), StorageError> {
         self.write_or_refuse()?;
         self.run_hook(Moment::BeforeWrite, key);
-        self.inner.delete(realm_id, key)
+        let done = self.inner.delete(realm_id, key);
+        if done.is_ok() {
+            self.run_hook(Moment::AfterWrite, key);
+        }
+        done
     }
 
     fn scan(
@@ -134,7 +147,13 @@ impl StorageEngine for HookedStorage {
         for (key, _) in entries {
             self.run_hook(Moment::BeforeWrite, key);
         }
-        self.inner.put_batch(realm_id, entries)
+        let done = self.inner.put_batch(realm_id, entries);
+        if done.is_ok() {
+            for key in entries.iter().map(|(key, _)| key) {
+                self.run_hook(Moment::AfterWrite, key);
+            }
+        }
+        done
     }
 
     fn enqueue_batch(
@@ -146,7 +165,13 @@ impl StorageEngine for HookedStorage {
         for (key, _) in entries {
             self.run_hook(Moment::BeforeWrite, key);
         }
-        self.inner.enqueue_batch(realm_id, entries)
+        let done = self.inner.enqueue_batch(realm_id, entries);
+        if done.is_ok() {
+            for key in entries.iter().map(|(key, _)| key) {
+                self.run_hook(Moment::AfterWrite, key);
+            }
+        }
+        done
     }
 
     fn await_batch_durable(&self, handle: StorageDurabilityHandle) -> Result<(), StorageError> {
@@ -163,7 +188,13 @@ impl StorageEngine for HookedStorage {
         for key in puts.iter().map(|(key, _)| key).chain(deletes) {
             self.run_hook(Moment::BeforeWrite, key);
         }
-        self.inner.write_batch(realm_id, puts, deletes)
+        let done = self.inner.write_batch(realm_id, puts, deletes);
+        if done.is_ok() {
+            for key in puts.iter().map(|(key, _)| key).chain(deletes) {
+                self.run_hook(Moment::AfterWrite, key);
+            }
+        }
+        done
     }
 
     fn enqueue_write_batch_if(
@@ -190,6 +221,11 @@ impl StorageEngine for HookedStorage {
                 "test: the answer was lost",
             )));
         }
+        if matches!(written, Ok(Some(_))) {
+            for key in puts.iter().map(|(key, _)| key).chain(deletes) {
+                self.run_hook(Moment::AfterWrite, key);
+            }
+        }
         written
     }
 
@@ -199,7 +235,11 @@ impl StorageEngine for HookedStorage {
         key: &[u8],
         value: &[u8],
     ) -> Result<bool, StorageError> {
-        self.inner.put_if_absent(realm_id, key, value)
+        let done = self.inner.put_if_absent(realm_id, key, value);
+        if done.is_ok() {
+            self.run_hook(Moment::AfterWrite, key);
+        }
+        done
     }
 
     fn increment_u64(&self, realm_id: &RealmId, key: &[u8]) -> Result<u64, StorageError> {

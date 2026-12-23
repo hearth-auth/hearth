@@ -42,7 +42,7 @@
     <dialog id="app-delete-dialog"
             class="w-full max-w-sm rounded-md bg-ht-surface-elevated p-6 shadow-md backdrop:bg-black/50">
       <h3 class="text-lg font-semibold text-ht-content-primary">Delete application?</h3>
-      <p class="mt-2 text-sm text-ht-content-muted">Deleting <strong>{{ app.client_name() }}</strong> is permanent. Any active sessions using this client will stop working.</p>
+      <p class="mt-2 text-sm text-ht-content-muted">Deleting <strong><bdi>{{ app.client_name() }}</bdi></strong> is permanent. Any active sessions using this client will stop working.</p>
       <div class="mt-6 flex justify-end gap-3">
         <button type="button"
                 data-component="show-dialog" data-action="close"
@@ -161,7 +161,7 @@
   <dialog id="app-regen-dialog"
           class="w-full max-w-sm rounded-md bg-ht-surface-elevated p-6 shadow-md backdrop:bg-black/50">
     <h3 class="text-lg font-semibold text-ht-content-primary">Regenerate client secret?</h3>
-    <p class="mt-2 text-sm text-ht-content-muted">This will invalidate the current secret for <strong>{{ app.client_name() }}</strong>. Any integration using the old secret will break.</p>
+    <p class="mt-2 text-sm text-ht-content-muted">This will invalidate the current secret for <strong><bdi>{{ app.client_name() }}</bdi></strong>. Any integration using the old secret will break.</p>
     <div class="mt-6 flex justify-end gap-3">
       <button type="button"
               data-component="show-dialog" data-action="close"

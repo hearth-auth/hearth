@@ -1,12 +1,14 @@
 #![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
 use std::io::Write as _;
+use std::time::Duration;
 
 use clap::{CommandFactory, Parser};
 
 mod cli;
 mod cluster_cli;
 mod realm_cli;
+use cli::admin_create::run_admin_create;
 use cli::admin_token::run_admin_token;
 use cli::alloc::cap_malloc_arenas;
 use cli::args::{
@@ -20,12 +22,17 @@ use cli::config_cmd::{run_config_example, run_config_reload, run_config_validate
 use cli::migrate::{run_migrate_auth0, run_migrate_keycloak, run_migrate_rotate_pepper};
 use cli::rbac::run_rbac_command;
 use cli::serve::run_serve;
+use hearth::webhook::outbound;
 use tracing::error;
+
+const MAX_BLOCKING_THREADS: usize =
+    hearth::identity::MAX_IDENTITY_CALLS + 2 * hearth::protocol::http::limits::MAX_WRITE_REQUESTS;
 
 fn main() {
     cap_malloc_arenas();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        .max_blocking_threads(MAX_BLOCKING_THREADS)
         .build()
         .expect("failed to start the Tokio runtime")
         .block_on(async_main());
@@ -277,25 +284,20 @@ fn backup_exit_code(action: BackupAction) -> i32 {
 
 fn admin_exit_code(action: AdminAction) -> i32 {
     match action {
-        AdminAction::Token {
-            user,
-            ttl,
-            data_dir,
-            config,
-            sole_cluster_node,
-        } => match run_admin_token(
+        AdminAction::Create { user, name, store } => error_exit_code(run_admin_create(
+            &user,
+            name.as_deref(),
+            store.data_dir.as_deref(),
+            store.config.as_deref(),
+            store.sole_cluster_node,
+        )),
+        AdminAction::Token { user, ttl, store } => error_exit_code(run_admin_token(
             &user,
             &ttl,
-            data_dir.as_deref(),
-            config.as_deref(),
-            sole_cluster_node,
-        ) {
-            Ok(()) => 0,
-            Err(e) => {
-                tracing::error!("error: {e}");
-                2
-            }
-        },
+            store.data_dir.as_deref(),
+            store.config.as_deref(),
+            store.sole_cluster_node,
+        )),
     }
 }
 
@@ -322,13 +324,14 @@ fn run_app_create(
         "redirect_uris": [redirect_uri],
     });
 
-    let response: serde_json::Value = ureq::post(&url)
+    let calls = outbound::config(Duration::from_secs(10), Duration::from_secs(60)).build();
+    let answer = outbound::agent_for_one_call(calls)
+        .post(&url)
         .header("Authorization", &format!("Bearer {token}"))
         .header("X-Realm-ID", realm_id)
         .header("Content-Type", "application/json")
-        .send_json(&body)?
-        .body_mut()
-        .read_json()?;
+        .send_json(&body)?;
+    let response: serde_json::Value = outbound::json(answer)?;
 
     writeln!(std::io::stdout().lock(), "{response}")?;
     Ok(())

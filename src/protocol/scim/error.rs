@@ -140,6 +140,8 @@ pub fn from_identity_error(err: &crate::identity::IdentityError) -> ScimError {
         | IdentityError::SlugInCooldown { .. } => {
             ScimError::uniqueness("displayName collides with existing group")
         }
+        IdentityError::OperatorTurnTaken => ScimError::new(StatusCode::CONFLICT, err.to_string()),
+        IdentityError::NoLongerOperator => ScimError::forbidden(err.to_string()),
         IdentityError::VersionMismatch => ScimError::precondition_failed(err.to_string()),
         IdentityError::MemberLimitReached
         | IdentityError::OrganizationSuspended

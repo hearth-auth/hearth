@@ -131,7 +131,8 @@ func TestCancelledCallerDoesNotFailTheOthers(t *testing.T) {
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started <- struct{}{}
 		<-release
-		http.Redirect(w, r, ti.URL()+"/.well-known/jwks.json", http.StatusFound)
+		r.URL.Path = "/.well-known/jwks.json"
+		ti.mux.ServeHTTP(w, r)
 	}))
 	defer slow.Close()
 	releaseOnce := sync.OnceFunc(func() { close(release) })

@@ -9,7 +9,7 @@ import { HearthClient } from "../src/hearth-client.js";
 import { ConfigurationError, DiscoveryError, OAuthFlowError } from "../src/errors.js";
 
 const ISSUER = "https://auth.example.com";
-const REALM_ID = "11111111-1111-1111-1111-111111111111";
+const REALM_ID = "realm-1";
 
 const DISCOVERY = {
   issuer: ISSUER,
@@ -41,7 +41,12 @@ function stubFetch(responses: Array<Response | Error>, discovery: unknown = DISC
   let i = 0;
   const spy = vi.fn((url: string | URL, _init?: RequestInit) => {
     if (String(url).endsWith("/.well-known/openid-configuration")) {
-      return Promise.resolve(json(discovery));
+      const iss = String(url).replace("/.well-known/openid-configuration", "");
+      const doc =
+        discovery && typeof discovery === "object"
+          ? { ...(discovery as Record<string, unknown>), issuer: iss }
+          : discovery;
+      return Promise.resolve(json(doc));
     }
     const next = responses[Math.min(i++, responses.length - 1)];
     return next instanceof Error ? Promise.reject(next) : Promise.resolve(next.clone());
@@ -314,15 +319,15 @@ describe("HearthClient.userinfo()", () => {
 // ── mePermissions ──────────────────────────────────────────────────────────
 
 describe("HearthClient.mePermissions()", () => {
-  it("GETs /v1/me/permissions with the bearer token and X-Realm-ID", async () => {
+  it("GETs {issuer}/v1/me/permissions with the bearer token and no X-Realm-ID", async () => {
     const perms = { roles: ["admin"], groups: ["eng"], permissions: ["docs.write"], scope: "x" };
     const spy = stubFetch([json(perms)]);
     const result = await makeClient().mePermissions("access-token-xyz");
 
     const [[url, init]] = apiCalls(spy);
-    expect(url).toBe(`${ISSUER}/v1/me/permissions`);
+    expect(url).toBe(`${ISSUER}/realms/${REALM_ID}/v1/me/permissions`);
     expect(headersOf(init).get("Authorization")).toBe("Bearer access-token-xyz");
-    expect(headersOf(init).get("X-Realm-ID")).toBe(REALM_ID);
+    expect(headersOf(init).get("X-Realm-ID")).toBeNull();
     expect(result.roles).toEqual(["admin"]);
     expect(result.permissions).toEqual(["docs.write"]);
   });
@@ -353,15 +358,18 @@ describe("HearthClient discovery cache", () => {
 
   it("retries discovery after a failed attempt instead of caching the failure", async () => {
     let calls = 0;
+    const iss = `${ISSUER}/realms/${REALM_ID}`;
     vi.stubGlobal(
       "fetch",
       vi.fn(() =>
-        ++calls === 1 ? Promise.reject(new Error("down")) : Promise.resolve(json(DISCOVERY)),
+        ++calls === 1
+          ? Promise.reject(new Error("down"))
+          : Promise.resolve(json({ ...DISCOVERY, issuer: iss })),
       ),
     );
     const client = makeClient();
     await expect(client.discover()).rejects.toBeInstanceOf(DiscoveryError);
-    await expect(client.discover()).resolves.toMatchObject({ issuer: ISSUER });
+    await expect(client.discover()).resolves.toMatchObject({ issuer: iss });
   });
 
   it("invalidateCache() forces discovery to be fetched again", async () => {

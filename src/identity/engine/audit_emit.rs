@@ -54,6 +54,7 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(super) fn emit_mfa_failed_audit(&self, realm_id: &RealmId, user_id: &UserId, factor: &str) {
+        crate::metrics::metrics().count_sign_in(realm_id, "failure");
         let ctx = AuditContext {
             actor: Actor::User(user_id.clone()),
             metadata: Some(AuditMetadata::of(&audit_metadata::MfaFailure {

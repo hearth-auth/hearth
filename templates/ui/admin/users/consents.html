@@ -30,10 +30,10 @@
         </svg>
       </div>
       {% endmatch %}
-      <div class="flex-1">
+      <div class="min-w-0 flex-1 break-words">
         <div class="flex items-center justify-between gap-3">
-          <div>
-            <h3 class="text-sm font-semibold text-ht-content-primary">{{ c.client_name }}</h3>
+          <div class="min-w-0">
+            <h3 class="text-sm font-semibold text-ht-content-primary"><bdi>{{ c.client_name }}</bdi></h3>
             <p class="font-mono text-[11px] text-ht-content-muted">{{ c.client_id }}</p>
           </div>
           <form method="post" action="/ui/admin/realms/{{ realm_name }}/users/{{ target_user_id }}/consents/{{ c.client_id }}/revoke">
@@ -47,9 +47,9 @@
         {% if c.scopes.is_empty() %}
         <p class="mt-1 text-xs text-ht-content-muted">No scopes granted.</p>
         {% else %}
-        <ul class="mt-2 flex flex-wrap gap-1.5">
-          {% for s in c.scopes %}
-          <li class="rounded-full bg-ht-surface-base px-2 py-0.5 font-mono text-[11px] text-ht-content-secondary ring-1 ring-divider-subtle">{{ s }}</li>
+        <ul class="mt-2 space-y-2">
+          {% for scope in c.scopes %}
+          <li>{% include "ui/_scope.html" %}</li>
           {% endfor %}
         </ul>
         {% endif %}

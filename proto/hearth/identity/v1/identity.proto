@@ -34,6 +34,8 @@ message User {
   // Actions the user must complete before full access is granted.
   // Values: "VERIFY_EMAIL", "UPDATE_PASSWORD".
   repeated string required_actions = 9;
+  // Custom attributes. Left out of the JSON when the user has none.
+  map<string, string> attributes = 10;
 }
 
 // An authentication session bound to a user.

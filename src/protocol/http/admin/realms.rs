@@ -1,12 +1,15 @@
 use std::sync::Arc;
 
+use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use sha2::{Digest, Sha256};
 
-use crate::audit::{Actor, AuditContext, CreateAuditEvent};
+use crate::audit::{Actor, AuditAction, AuditContext, CreateAuditEvent};
 use crate::core::RealmId;
+use crate::identity::SamlKeyStep;
 use crate::protocol::convert::identity::realm_page_to_proto;
 use crate::protocol::proto::identity::v1 as pb;
 
@@ -15,7 +18,7 @@ use super::super::{
     AppState,
 };
 use super::common::{parse_realm_id, require_realm, scoped_realm, PaginationParams};
-use super::gate::{Admin, PathRealm, RealmAdmin};
+use super::gate::{Admin, OperatorPathRealm, PathRealm, RealmAdmin};
 
 pub(super) async fn admin_list_realms(
     State(state): State<Arc<AppState>>,
@@ -342,4 +345,55 @@ pub(super) async fn admin_rotate_realm_signing_key(
         }
         Err(e) => identity_error_to_response(&e).into_response(),
     }
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct ReplaceSamlKeyQuery {
+    step: SamlKeyStep,
+}
+
+#[derive(serde::Serialize)]
+struct SamlKeyReplaced {
+    action: &'static str,
+    step: SamlKeyStep,
+    new_certificate_sha256: String,
+}
+
+pub(super) async fn admin_replace_saml_key(
+    Admin { auth, realm_id, .. }: Admin<RealmAdmin, OperatorPathRealm>,
+    State(state): State<Arc<AppState>>,
+    query: Result<Query<ReplaceSamlKeyQuery>, QueryRejection>,
+) -> Response {
+    if let Err(e) = require_realm(&state, &realm_id).await {
+        return e;
+    }
+    let Ok(Query(ReplaceSamlKeyQuery { step })) = query else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "step must be one of publish, switch or now"})),
+        )
+            .into_response();
+    };
+    let replaced = state
+        .identity
+        .replace_saml_signing_key(&realm_id, step)
+        .await;
+    let certificate = match replaced {
+        Ok(certificate) => certificate,
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
+    let done = SamlKeyReplaced {
+        action: "replace_saml_key",
+        step,
+        new_certificate_sha256: hex::encode(Sha256::digest(&certificate)),
+    };
+    crate::protocol::audit_log::record_change(
+        state.audit.as_ref(),
+        auth.as_admin(),
+        &realm_id,
+        AuditAction::RealmUpdated,
+        ("realm", realm_id.as_uuid()),
+        &done,
+    );
+    Json(done).into_response()
 }

@@ -128,20 +128,20 @@ func TestInOrg(t *testing.T) {
 	}
 }
 
-// permRealmID is a realm UUID: X-Realm-ID is sent only for a UUID.
-const permRealmID = "0b9c0a51-6a8e-4f4e-9d0a-2f1d3c4b5a69"
+// permRealm is a realm name: the call goes under its issuer, with no X-Realm-ID.
+const permRealm = "perm-realm"
 
 func TestPermissionsHTTP(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/me/permissions" {
+		if r.URL.Path != "/realms/"+permRealm+"/v1/me/permissions" {
 			http.NotFound(w, r)
 			return
 		}
 		if got := r.Header.Get("Authorization"); got != "Bearer tok-abc" {
 			t.Errorf("Authorization header: got %q", got)
 		}
-		if got := r.Header.Get("X-Realm-ID"); got != permRealmID {
-			t.Errorf("X-Realm-ID header: got %q", got)
+		if _, ok := r.Header["X-Realm-Id"]; ok {
+			t.Errorf("X-Realm-ID header sent, want none: %q", r.Header.Get("X-Realm-ID"))
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
@@ -153,7 +153,7 @@ func TestPermissionsHTTP(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, permRealmID)
+	c := NewClient(srv.URL, permRealm)
 	resp, err := c.Permissions(context.Background(), "tok-abc")
 	if err != nil {
 		t.Fatalf("Permissions: %v", err)

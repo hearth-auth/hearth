@@ -120,6 +120,17 @@ pub struct SignedIn {
     pub sign_in: SignInMethod,
 }
 
+impl SignedIn {
+    #[must_use]
+    pub fn never() -> Self {
+        Self {
+            at: Timestamp::from_micros(0),
+            proof: MfaProof::None,
+            sign_in: SignInMethod::Password,
+        }
+    }
+}
+
 impl From<&Session> for SignedIn {
     fn from(session: &Session) -> Self {
         Self {

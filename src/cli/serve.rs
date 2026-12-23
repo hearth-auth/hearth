@@ -42,7 +42,7 @@ mod background;
 mod cluster_file;
 mod guards;
 mod identity;
-mod reconcile;
+pub(crate) mod reconcile;
 mod router;
 mod setup;
 mod storage;

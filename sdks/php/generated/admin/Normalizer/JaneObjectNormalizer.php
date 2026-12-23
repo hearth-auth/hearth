@@ -116,6 +116,8 @@ class JaneObjectNormalizer implements DenormalizerInterface, NormalizerInterface
         
         \Hearth\Generated\Admin\Model\AdminBootstrapPostResponse200::class => \Hearth\Generated\Admin\Normalizer\AdminBootstrapPostResponse200Normalizer::class,
         
+        \Hearth\Generated\Admin\Model\AdminRealmsIdReplaceSamlKeyPostResponse200::class => \Hearth\Generated\Admin\Normalizer\AdminRealmsIdReplaceSamlKeyPostResponse200Normalizer::class,
+        
         \Jane\Component\JsonSchemaRuntime\Reference::class => \Hearth\Generated\Admin\Runtime\Normalizer\ReferenceNormalizer::class,
     ], $normalizersCache = [];
     public function supportsDenormalization(mixed $data, string $type, ?string $format = null, array $context = []): bool

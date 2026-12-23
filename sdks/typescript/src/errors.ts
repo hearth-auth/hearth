@@ -86,7 +86,12 @@ export class ConfigurationError extends HearthSdkError {
   }
 }
 
-/** Thrown when the OIDC discovery document cannot be fetched or parsed. */
+/**
+ * Thrown when the OIDC discovery document cannot be fetched or parsed. This
+ * SDK is discovery-driven, so a misconfigured issuer — whose discovery
+ * document advertises a different `issuer` than the one configured (OIDC
+ * Discovery 4.3) — surfaces here, before the token's own `iss` is read.
+ */
 export class DiscoveryError extends HearthSdkError {
   constructor(
     message: string,
@@ -133,7 +138,12 @@ export class TokenInvalidError extends TokenVerificationError {
   }
 }
 
-/** Thrown when the token's `iss` claim does not match the expected issuer. */
+/**
+ * Thrown when the token's `iss` claim does not match the expected issuer.
+ * Because this SDK is discovery-driven, a misconfigured issuer is reported as
+ * {@link DiscoveryError} first; this is reached when discovery succeeds but the
+ * token's own `iss` still differs.
+ */
 export class TokenIssuerError extends TokenVerificationError {
   constructor(
     public readonly expected: string,

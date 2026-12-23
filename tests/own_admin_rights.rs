@@ -3,17 +3,24 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
-use hearth::core::{RealmId, UserId};
+use hearth::core::{PageRequest, RealmId, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
-use hearth::identity::{CreateUserRequest, SessionContext, UpdateUserRequest, UserStatus};
+use hearth::identity::{
+    CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, SessionContext,
+    UpdateUserRequest, UserStatus,
+};
 use hearth::protocol::http::AppState;
 use hearth::protocol::web::{self, CookieSecret, WebState};
+use hearth::rbac::prelude::*;
 use hearth::rbac::{
-    AssignRoleRequest, AssignmentId, CreateGroupRequest, CreateRoleRequest, GroupId, GroupMember,
-    Permission, RbacError, RoleId, Scope, Subject, UserPermissionGrant,
+    AccessRemoval, AssignRoleRequest, AssignmentId, CreateGroupRequest, CreateRoleRequest,
+    EmbeddedRbacEngine, GroupId, GroupMember, Permission, RbacEngine, RbacError, RoleId,
+    RoleStatus, Scope, Subject, UpdateRoleRequest, UserPermissionGrant,
 };
+use hearth::storage::StorageEngine;
 use hearth_test_support::common;
+use hearth_test_support::hooked_storage::HookedStorage;
 use serde_json::json;
 use tower::ServiceExt as _;
 
@@ -21,7 +28,7 @@ const SECRET: [u8; 32] = [42; 32];
 const CSRF: &str = "csrf";
 
 struct Fixture {
-    h: common::TestHarness,
+    h: Arc<common::TestHarness>,
     ui: axum::Router,
     api: axum::Router,
     system: RealmId,
@@ -37,8 +44,17 @@ impl Fixture {
         for realm in [&system, &tenant] {
             h.rbac().seed_realm(realm).expect("seed");
         }
-        let row = h.identity().get_realm(&tenant).expect("read");
+        Self::on(Arc::new(h), &tenant, None)
+    }
+
+    fn on(
+        h: Arc<common::TestHarness>,
+        tenant: &RealmId,
+        node: Option<(Arc<dyn IdentityEngine>, Arc<dyn RbacEngine>)>,
+    ) -> Self {
+        let row = h.identity().get_realm(tenant).expect("read");
         let tenant_name = row.expect("realm").name().to_string();
+        let (identity, rbac) = node.unwrap_or_else(|| (h.identity_arc(), h.rbac_arc()));
         let email = EmailService::new(
             Arc::new(LoggingEmailSender::new()),
             "Hearth".into(),
@@ -49,29 +65,45 @@ impl Fixture {
         );
         let dir = tempfile::tempdir().expect("tempdir").keep();
         let onboarding = OnboardingService::new(
-            h.identity_arc(),
-            h.rbac_arc(),
+            Arc::clone(&identity),
+            Arc::clone(&rbac),
             Arc::new(email.expect("email")),
             dir,
         );
         let web = WebState::new(
-            h.identity_arc(),
-            h.rbac_arc(),
+            Arc::clone(&identity),
+            Arc::clone(&rbac),
             h.audit_arc(),
             Arc::new(onboarding),
             CookieSecret::from_bytes(SECRET),
             None,
             h.clock_arc(),
         );
-        let api = AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc());
+        let api = AppState::new(identity, rbac, h.audit_arc(), h.clock_arc());
         Self {
             ui: web::router(web.with_dev_mode(true)),
             api: hearth::protocol::http::router(Arc::new(api)),
-            system,
-            tenant,
+            system: RealmId::new(uuid::Uuid::nil()),
+            tenant: tenant.clone(),
             tenant_name,
             h,
         }
+    }
+
+    fn second_node(&self) -> (Self, Arc<HookedStorage>) {
+        let storage = Arc::new(HookedStorage::new(self.h.storage_arc()));
+        let shared = || Arc::clone(&storage) as Arc<dyn StorageEngine>;
+        let rbac = Arc::new(EmbeddedRbacEngine::new(shared(), self.h.clock_arc()));
+        let identity = EmbeddedIdentityEngine::with_rbac(
+            shared(),
+            self.h.clock_arc(),
+            IdentityConfig::default(),
+            Arc::clone(&rbac) as Arc<dyn RbacEngine>,
+            self.h.audit_arc(),
+        );
+        let identity = Arc::new(identity.expect("identity engine"));
+        let node = Self::on(Arc::clone(&self.h), &self.tenant, Some((identity, rbac)));
+        (node, storage)
     }
 
     fn operator(&self, name: &str) -> UserId {
@@ -134,7 +166,8 @@ impl Fixture {
 
     fn is_admin(&self, realm: &RealmId, user: &UserId) -> bool {
         let status = self.h.identity().get_user(realm, user).expect("read");
-        let held = self.h.rbac().resolve_permissions(user, realm, None, None);
+        let rbac = EmbeddedRbacEngine::new(self.h.storage_arc(), self.h.clock_arc());
+        let held = rbac.resolve_permissions(user, realm, None, None);
         status.is_some_and(|u| u.status() == UserStatus::Active)
             && held
                 .expect("resolve")
@@ -189,19 +222,33 @@ impl Fixture {
         form: &str,
         htmx: bool,
     ) -> axum::response::Response {
+        let request = self.form(actor, path, form, htmx);
+        self.ui.clone().oneshot(request).await.expect("answer")
+    }
+
+    fn system_form(&self, actor: &UserId, path: &str, form: &str, htmx: bool) -> Request<Body> {
+        self.form(actor, &format!("system/{path}"), form, htmx)
+    }
+
+    fn form(&self, actor: &UserId, path: &str, form: &str, htmx: bool) -> Request<Body> {
         let mut request = Request::post(format!("/ui/admin/realms/{path}"))
             .header(header::COOKIE, self.cookie(actor))
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
         if htmx {
             request = request.header("HX-Request", "true");
         }
-        let request = request
+        request
             .body(Body::from(format!("_csrf={CSRF}&{form}")))
-            .expect("request");
-        self.ui.clone().oneshot(request).await.expect("answer")
+            .expect("request")
     }
 
     async fn rest(&self, actor: &UserId, method: &str, path: &str, body: &str) -> StatusCode {
+        let request = self.rest_request(actor, method, &format!("/admin/{path}"), body);
+        let answer = self.api.clone().oneshot(request).await.expect("answer");
+        answer.status()
+    }
+
+    fn rest_request(&self, actor: &UserId, method: &str, uri: &str, body: &str) -> Request<Body> {
         let identity = self.h.identity();
         let session = identity
             .create_session(&self.system, actor, &SessionContext::default())
@@ -209,16 +256,14 @@ impl Fixture {
         let tokens = identity
             .issue_tokens(&self.system, actor, session.id())
             .expect("tokens");
-        let request = Request::builder()
+        Request::builder()
             .method(method)
-            .uri(format!("/admin/{path}"))
+            .uri(uri)
             .header("X-Realm-ID", self.system.as_uuid().to_string())
             .header("Authorization", format!("Bearer {}", tokens.access_token()))
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.to_string()))
-            .expect("request");
-        let answer = self.api.clone().oneshot(request).await.expect("answer");
-        answer.status()
+            .expect("request")
     }
 }
 
@@ -384,6 +429,51 @@ async fn an_operator_cannot_take_the_own_admin_rights_away() {
         let path = format!("system/{}", removals[0].1);
         let _answer = f.post(&heir, &path, "", htmx).await;
         assert!(!f.is_admin(&f.system, &direct), "another operator may");
+    }
+}
+
+#[tokio::test]
+async fn the_admin_api_never_takes_the_own_admin_rights_away() {
+    let f = Fixture::new().await;
+    let admin_role = f.realm_admin(&f.system);
+    let me = f.operator("me");
+    let subject = Subject::User(me.clone());
+    let assignment = f.assign(&f.system, subject, &admin_role);
+    let member = f.operator("member");
+    let inner = f.group_with(&f.system, "inner", &GroupMember::User(member.clone()));
+    let outer = f.group_with(&f.system, "outer", &GroupMember::Group(inner.clone()));
+    let to_group = f.assign(&f.system, Subject::Group(outer.clone()), &admin_role);
+    let granted = f.operator("granted");
+    f.grant_admin(&f.system, &granted);
+
+    let (role, inner, outer) = (admin_role.as_uuid(), inner.as_uuid(), outer.as_uuid());
+    let (m, g) = (member.as_uuid(), granted.as_uuid());
+    let (own, to_group) = (assignment.as_uuid(), to_group.as_uuid());
+    let no_rights = r#"{"permissions":[]}"#;
+    for (actor, method, path, body) in [
+        (&me, "DELETE", format!("assignments/{own}"), ""),
+        (&me, "DELETE", format!("roles/{role}?cascade=true"), ""),
+        (&me, "PATCH", format!("roles/{role}"), no_rights),
+        (&member, "DELETE", format!("assignments/{to_group}"), ""),
+        (&member, "DELETE", format!("groups/{inner}"), ""),
+        (&member, "DELETE", format!("groups/{outer}"), ""),
+        (&member, "DELETE", format!("groups/{inner}/members/{m}"), ""),
+        (
+            &member,
+            "DELETE",
+            format!("groups/{outer}/members/{inner}?type=group"),
+            "",
+        ),
+        (
+            &granted,
+            "DELETE",
+            format!("users/{g}/permissions/hearth.admin"),
+            "",
+        ),
+    ] {
+        let status = f.rest(actor, method, &path, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        assert!(f.is_admin(&f.system, actor), "{method} {path}");
     }
 }
 
@@ -572,4 +662,322 @@ async fn an_operator_over_a_token_limit_still_runs_the_console() {
     let revoke = format!("{}/admins/{}/revoke", f.tenant_name, user.as_uuid());
     f.post(&many_groups, &revoke, "", false).await;
     assert_eq!(f.assignments(&user), 0, "Revoke works over the limit");
+}
+
+struct Removal {
+    name: &'static str,
+    written: &'static str,
+    from: fn(&Fixture, &UserId),
+    request: fn(&Fixture, &UserId, &UserId) -> Request<Body>,
+    in_console: bool,
+}
+
+fn role_holder(f: &Fixture, user: &UserId) {
+    let role = f.realm_admin(&f.system);
+    f.assign(&f.system, Subject::User(user.clone()), &role);
+}
+
+fn own_role_holder(f: &Fixture, user: &UserId) {
+    let role = CreateRoleRequest {
+        name: "ops".into(),
+        parent_roles: vec![f.realm_admin(&f.system)],
+        ..CreateRoleRequest::default()
+    };
+    let role = f.h.rbac().create_role(&f.system, &role).expect("role").id;
+    f.assign(&f.system, Subject::User(user.clone()), &role);
+}
+
+fn group_member(f: &Fixture, user: &UserId) {
+    let group = f.group_with(&f.system, "ops", &GroupMember::User(user.clone()));
+    let role = f.realm_admin(&f.system);
+    f.assign(&f.system, Subject::Group(group), &role);
+}
+
+fn direct_holder(f: &Fixture, user: &UserId) {
+    f.grant_admin(&f.system, user);
+}
+
+fn ops_role(f: &Fixture) -> uuid::Uuid {
+    let role = f.h.rbac().get_role_by_name(&f.system, "ops");
+    *role.expect("read").expect("role").id.as_uuid()
+}
+
+fn ops_group(f: &Fixture) -> uuid::Uuid {
+    let page = PageRequest::new(0, 10);
+    let groups = f.h.rbac().list_groups(&f.system, &page).expect("read");
+    let group = groups.items.iter().find(|group| group.slug == "ops");
+    *group.expect("group").id.as_uuid()
+}
+
+fn over_the_api() -> Vec<Removal> {
+    let over_the_api = |name, request| Removal {
+        name,
+        written: "usr:id:",
+        from: role_holder,
+        request,
+        in_console: false,
+    };
+    vec![
+        over_the_api("PATCH the user", |f, me, them| {
+            let path = format!("/admin/users/{}", them.as_uuid());
+            f.rest_request(me, "PATCH", &path, r#"{"status":"USER_STATUS_DISABLED"}"#)
+        }),
+        over_the_api("DELETE the user", |f, me, them| {
+            let path = format!("/admin/users/{}", them.as_uuid());
+            f.rest_request(me, "DELETE", &path, "")
+        }),
+        over_the_api("disable in bulk", |f, me, them| {
+            let body = json!({"operation": "disable", "user_ids": [them.as_uuid()]});
+            f.rest_request(me, "POST", "/admin/users/bulk", &body.to_string())
+        }),
+        over_the_api("SCIM DELETE", |f, me, them| {
+            let path = format!("/scim/v2/Users/{}", them.as_uuid());
+            f.rest_request(me, "DELETE", &path, "")
+        }),
+        over_the_api("SCIM PUT", |f, me, them| {
+            let path = format!("/scim/v2/Users/{}", them.as_uuid());
+            let body = r#"{"userName":"them@example.com","active":false}"#;
+            f.rest_request(me, "PUT", &path, body)
+        }),
+        over_the_api("SCIM PATCH", |f, me, them| {
+            let path = format!("/scim/v2/Users/{}", them.as_uuid());
+            let body = r#"{"Operations":[{"op":"replace","path":"active","value":false}]}"#;
+            f.rest_request(me, "PATCH", &path, body)
+        }),
+    ]
+}
+
+fn in_the_console() -> Vec<Removal> {
+    let in_console = |name, written, from, request| Removal {
+        name,
+        written,
+        from,
+        request,
+        in_console: true,
+    };
+    vec![
+        in_console("delete the user", "usr:id:", role_holder, |f, me, them| {
+            f.system_form(me, &format!("users/{}/delete", them.as_uuid()), "", false)
+        }),
+        in_console("edit the user", "usr:id:", role_holder, |f, me, them| {
+            let form = "email=them@example.com&display_name=them&status=Disabled&admin=on";
+            f.system_form(me, &format!("users/{}/edit", them.as_uuid()), form, false)
+        }),
+        in_console(
+            "deactivate in bulk",
+            "usr:id:",
+            role_holder,
+            |f, me, them| {
+                let form = format!("ids={}&bulk_action=deactivate", them.as_uuid());
+                f.system_form(me, "users/bulk-action", &form, false)
+            },
+        ),
+        in_console("revoke", "rba:assign:", role_holder, |f, me, them| {
+            f.system_form(me, &format!("admins/{}/revoke", them.as_uuid()), "", false)
+        }),
+        in_console(
+            "clear the box",
+            "rba:assign:",
+            role_holder,
+            |f, me, them| {
+                let form = "email=them@example.com&display_name=them&status=Active";
+                f.system_form(me, &format!("users/{}/edit", them.as_uuid()), form, false)
+            },
+        ),
+        in_console("unassign", "rba:assign:", role_holder, |f, me, them| {
+            let held = f.h.rbac().list_user_assignments(&f.system, them);
+            let held = held.expect("read")[0].id.as_uuid().to_string();
+            let path = format!("users/{}/roles/{held}/unassign", them.as_uuid());
+            f.system_form(me, &path, "", false)
+        }),
+        in_console(
+            "remove the member",
+            "rba:gm:",
+            group_member,
+            |f, me, them| {
+                let (group, them) = (ops_group(f), them.as_uuid());
+                let path = format!("groups/{group}/members/user/{them}/remove");
+                f.system_form(me, &path, "", false)
+            },
+        ),
+        in_console(
+            "delete the group",
+            "rba:group:",
+            group_member,
+            |f, me, _| f.system_form(me, &format!("groups/{}/delete", ops_group(f)), "", false),
+        ),
+        in_console("edit the role", "rba:role:", own_role_holder, |f, me, _| {
+            let id = *f.realm_admin(&f.system).as_uuid();
+            let form = "name=realm.admin&permissions=&scope_kind=realm";
+            f.system_form(me, &format!("rbac/roles/{id}/edit"), form, false)
+        }),
+        in_console("delete the role", "rba:", own_role_holder, |f, me, _| {
+            f.system_form(me, &format!("rbac/roles/{}/delete", ops_role(f)), "", false)
+        }),
+        in_console(
+            "revoke directly",
+            "rba:user_perm:",
+            direct_holder,
+            |f, me, them| {
+                let path = format!("users/{}/permissions/revoke", them.as_uuid());
+                f.system_form(me, &path, "permission=hearth.admin&scope=realm", false)
+            },
+        ),
+    ]
+}
+
+fn run_apart(app: axum::Router, request: Request<Body>) -> StatusCode {
+    let run = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let answer = runtime.block_on(app.oneshot(request)).expect("answer");
+        answer.status()
+    });
+    run.join().expect("the other request")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_operators_who_remove_each_other_at_once_leave_one() {
+    let mut wrong = Vec::new();
+    for removal in over_the_api().into_iter().chain(in_the_console()) {
+        let there = Fixture::new().await;
+        let (here, storage) = there.second_node();
+        let me = there.operator("me");
+        let them = there.operator("them");
+        direct_holder(&there, &me);
+        (removal.from)(&there, &them);
+
+        let mine = (removal.request)(&here, &me, &them);
+        let path = format!("/admin/users/{}", me.as_uuid());
+        let theirs = there.rest_request(&them, "DELETE", &path, "");
+        let other_app = there.api.clone();
+        storage.before_next_write(removal.written, move || {
+            assert_eq!(run_apart(other_app, theirs), StatusCode::NO_CONTENT);
+        });
+        let app = if removal.in_console {
+            &here.ui
+        } else {
+            &here.api
+        };
+        let answer = app.clone().oneshot(mine).await.expect("answer").status();
+        storage.assert_hook_ran();
+        let refused = answer == StatusCode::FORBIDDEN || removal.name == "disable in bulk";
+        if !removal.in_console && !refused {
+            wrong.push(format!("{} answers {answer}, not 403", removal.name));
+        }
+        if answer.is_server_error() {
+            wrong.push(format!("{} answers {answer}", removal.name));
+        }
+        if !there.is_admin(&there.system, &them) {
+            wrong.push(format!("{} answers {answer}: nobody is left", removal.name));
+        }
+    }
+    assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operator_who_gives_up_two_sources_at_once_keeps_one() {
+    let there = Fixture::new().await;
+    let (here, storage) = there.second_node();
+    let me = there.operator("me");
+    group_member(&there, &me);
+    let role = there.realm_admin(&there.system);
+    let held = there.assign(&there.system, Subject::User(me.clone()), &role);
+
+    let (id, group) = (me.as_uuid(), ops_group(&there));
+    let leave = format!("groups/{group}/members/user/{id}/remove");
+    let leave = there.system_form(&me, &leave, "", false);
+    let other_app = there.ui.clone();
+    storage.before_next_write("rba:assign:", move || {
+        assert_eq!(run_apart(other_app, leave), StatusCode::SEE_OTHER);
+    });
+    let unassign = format!("system/users/{id}/roles/{}/unassign", held.as_uuid());
+    let answer = here.post(&me, &unassign, "", false).await;
+    storage.assert_hook_ran();
+    assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+    assert!(there.is_admin(&there.system, &me));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removals_that_do_not_touch_each_other_all_succeed() {
+    let there = Fixture::new().await;
+    let (here, storage) = there.second_node();
+    let [me, other, first, second] = ["me", "other", "first", "second"].map(|n| there.operator(n));
+    for user in [&me, &other, &first, &second] {
+        direct_holder(&there, user);
+    }
+    let path = format!("/admin/users/{}", second.as_uuid());
+    let theirs = there.rest_request(&other, "DELETE", &path, "");
+    let other_app = there.api.clone();
+    storage.before_next_write("usr:id:", move || {
+        assert_eq!(run_apart(other_app, theirs), StatusCode::NO_CONTENT);
+    });
+    let path = format!("users/{}", first.as_uuid());
+    let answer = here.rest(&me, "DELETE", &path, "").await;
+    storage.assert_hook_ran();
+    assert_eq!(answer, StatusCode::NO_CONTENT);
+    for (user, stays) in [
+        (&me, true),
+        (&other, true),
+        (&first, false),
+        (&second, false),
+    ] {
+        let account = there.h.identity().get_user(&there.system, user);
+        assert_eq!(account.expect("read").is_some(), stays);
+    }
+}
+
+#[tokio::test]
+async fn the_check_before_a_role_change_sees_the_role_as_it_will_be_written() {
+    let admin = Permission::new("hearth.admin").expect("name");
+    let unchanged = UpdateRoleRequest::default;
+    let changes = [
+        (
+            "a new text",
+            UpdateRoleRequest {
+                description: Some(Some("text".into())),
+                ..unchanged()
+            },
+            true,
+        ),
+        (
+            "no parent",
+            UpdateRoleRequest {
+                parent_roles: Some(Vec::new()),
+                ..unchanged()
+            },
+            false,
+        ),
+        (
+            "archived",
+            UpdateRoleRequest {
+                status: Some(RoleStatus::Archived),
+                ..unchanged()
+            },
+            false,
+        ),
+    ];
+    for (what, change, stays_admin) in changes {
+        let f = Fixture::new().await;
+        let user = f.operator("operator");
+        let rbac = f.h.rbac();
+        let role = CreateRoleRequest {
+            name: "child".into(),
+            parent_roles: vec![f.realm_admin(&f.system)],
+            ..CreateRoleRequest::default()
+        };
+        let role = rbac.create_role(&f.system, &role).expect("role").id;
+        f.assign(&f.system, Subject::User(user.clone()), &role);
+        assert!(f.is_admin(&f.system, &user), "{what}: before");
+
+        let update = AccessRemoval::RoleUpdate(role.clone(), change.clone());
+        let seen = rbac.resolve_without(&user, &f.system, Some(&update));
+        let seen = seen.expect("resolve").permissions.contains(&admin);
+        rbac.update_role(&f.system, &role, &change).expect("update");
+        assert_eq!(seen, stays_admin, "{what}: the check");
+        assert_eq!(
+            f.is_admin(&f.system, &user),
+            stays_admin,
+            "{what}: the store"
+        );
+    }
 }

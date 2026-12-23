@@ -389,10 +389,45 @@ The sign-in finishes only in the browser that opened this address. Hearth checks
 | `sso_url` | Yes | IdP Single Sign-On Service URL (HTTP-Redirect binding) |
 | `slo_url` | No | IdP Single Logout Service URL |
 | `idp_certificate_pem` | Yes | IdP signing certificate, PEM-encoded (inline). During an IdP key rollover, paste the outgoing and the incoming certificate one after the other: an assertion signed by either is accepted. Remove the old one once the IdP has switched. Every certificate is parsed when the configuration is loaded or reloaded: an unusable one refuses startup (and `hearth config validate` names the realm and connector) instead of failing the first login. |
-| `sign_authn_requests` | No | Sign outbound AuthnRequests with RSA-SHA256 (default: false). The certificate is in Hearth's SP metadata, which then says `AuthnRequestsSigned="true"`. Import it at the IdP before you require signed requests there. The certificate is valid for ten years and stays the same across restarts and upgrades. Hearth has no command to replace it. |
+| `sign_authn_requests` | No | Sign outbound AuthnRequests with RSA-SHA256 (default: false). The certificate is in Hearth's SP metadata, which then says `AuthnRequestsSigned="true"`. Import it at the IdP before you require signed requests there. The certificate is valid for ten years and stays the same across restarts and upgrades. To replace it, see [Replace the signing key](#replace-the-signing-key). |
 | `portal_sign_in` | No | Let users start from the IdP's portal, such as an Okta or Google Workspace tile (default: false). See [Sign-in from the company portal](#sign-in-from-the-company-portal). |
 | `want_assertions_signed` | No | Reject assertions not individually signed (default: false; **strongly recommended `true` in production**) |
 | `attribute_map` | No | Maps Hearth field names (`email`, `display_name`, `first_name`, `last_name`, `external_sub`) to SAML attribute names; the value `NameID` takes the assertion's subject `NameID` instead of an attribute. If the IdP sends a transient `NameID`, which changes at each sign-in, map `external_sub` to an attribute that stays the same: Hearth refuses the sign-in otherwise |
+
+### Replace the signing key
+
+One RSA key of the realm signs the requests to every SAML provider that has
+`sign_authn_requests: true`. A provider checks them with the certificate you gave it, so the new
+certificate must be there before Hearth signs with the new key. Do it in this order:
+
+1. Make the new key. Hearth goes on signing with the old one, and the SP metadata has both
+   certificates:
+
+   ```bash
+   curl -X POST -H "Authorization: Bearer $TOKEN" \
+     -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000" \
+     "https://auth.example.com/admin/realms/$REALM_ID/replace-saml-key?step=publish"
+   ```
+
+2. At every provider, import the SP metadata again, or add the second certificate. Keep the first.
+   How long both certificates stay in the metadata is up to you: wait until every provider has the
+   new one.
+3. Call the same address with `?step=switch`. Hearth signs with the new key, and the old one and its
+   certificate are gone from the metadata. In the data files the old key can stay, encrypted, until
+   the next compaction.
+4. At every provider, remove the old certificate.
+
+**If the key was stolen,** use `?step=now`. It makes a new key, signs with it and removes the old
+one in one step, also when a new key was waiting. Then replace the certificate at every provider at
+once: until you do, the provider refuses Hearth's signed requests, and it still trusts the stolen
+key.
+
+The caller is an administrator of the system realm with `hearth.realm.admin`, as for suspending a
+realm: a realm's own administrator gets `403`. The answer has the SHA-256 fingerprint of the new
+certificate, so that you can compare it at the provider, and the audit log has a `realm_updated`
+event with `replace_saml_key` for every step. A step that does not fit, such as `switch` without a
+waiting key, is refused with `409` and changes nothing. In a cluster, every node uses the same key.
+Upgrade every node before you use this: an older one keeps the old key until it restarts.
 
 > **`want_assertions_signed` is enforced.** When set to `true`, the ACS rejects any inbound
 > assertion that is not individually signed. A Response-level signature alone is not
@@ -413,6 +448,21 @@ signed in there, so this usually ends without a question, on the account page.
 - If the IdP answers with another portal message in place of an answer to Hearth's request,
   Hearth refuses it with `400`, so that the browser does not go round in circles. The user can
   try again after one minute.
+
+### How long a SAML session lasts
+
+If the provider's answer says when its session ends (`SessionNotOnOrAfter`), the Hearth session ends
+at that time too, or earlier if the realm's own limits say so. Using the session does not move that
+time. An answer whose session is already over is refused. OpenID Connect has no such value, so only
+the realm's limits apply there.
+
+### When the provider's certificate expires
+
+Hearth trusts the exact key that you configured, not the dates in the certificate, so sign-in goes on
+after the certificate expires. From 30 days before, Hearth logs a warning at startup, when it reads
+the configuration again, and at each sign-in through that provider. The warning names the
+provider and the date. Ask the provider for the new certificate and add it to
+`idp_certificate_pem`.
 
 ### SAML built-in security behaviors
 
@@ -490,8 +540,13 @@ realms:
 | Value | Behavior | When to use |
 |---|---|---|
 | `disabled` | Never link — a new account, even if a verified email matches | Strict isolation; users get separate accounts per IdP |
-| `confirm` | Ask the user to prove that the local account is theirs: with its password, or by signing in to it with a passkey, a magic link or a provider that is already linked. An account without a password or passkey, for example that of an invited person, also gets a link by email **(default; Keycloak-equivalent safety posture)** | Any public-facing realm |
+| `confirm` | Ask the user to prove that the local account is theirs, with the strongest proof it has: an authenticator code or a passkey, otherwise the password. An account without a password or passkey, for example that of an invited person, also gets a link by email **(default; Keycloak-equivalent safety posture)** | Any public-facing realm |
 | `auto` | Silently link on verified email match — no re-auth step, except for the account of an administrator of the realm or of an organization, which always asks as `confirm` does | Single high-trust IdP where the IdP verifies email (such as Google) — **account-takeover risk otherwise** |
+
+**An account with an authenticator app or a passkey is linked after a sign-in.** Its password alone
+does not link it. The page sends the user to sign in, and the link can be made in the five minutes
+after a sign-in that proved the second factor. After any other sign-in the page asks for a code or a
+passkey. This is the rule for every change of sign-in methods.
 
 **An account without a password or passkey confirms by email.** Hearth sends a link to the
 account's own address. It works once, for 10 minutes, and only in the browser where the person
@@ -511,7 +566,8 @@ password, passkeys, second factor, sessions and provider links set before are re
 **An unverified address never opens or connects an account that exists.** When the provider does
 not say that the address is verified, and an account already has that address, or had it until it
 was deleted less than 90 days ago, Hearth creates nothing and shows the same "check your email"
-page as for a new account.
+page as for a new account. The mail to that address has no link: it says that the sign-in was not
+accepted and what the person can do.
 
 **A new account on an address the upstream did not verify waits for that address.** When a
 federated login provisions a user just in time, the upstream's email is taken as verified only
@@ -544,7 +600,8 @@ any address from pre-creating — and keeping a way into — an account on someo
 > `link_existing_accounts: confirm`.
 
 A signed-in user lists and unlinks their external identities at
-`/ui/account/linked-accounts`.
+`/ui/account/linked-accounts`. Unlinking an identity signs the user out on all devices, the browser
+in hand included, as deleting a passkey does.
 
 **A disabled account stays closed.** If the address that the provider sends belongs to a disabled
 account, the sign-in is refused in every mode, also with `disabled`: Hearth makes no second account
@@ -563,6 +620,13 @@ links do not come back if you change the value back, so check it before you rest
 - A user who had no other way to sign in needs an administrator, who can send a password e-mail.
 - An account that was made without a usable address is not found again. The user starts with a new
   account.
+
+**Audit log.** The events for a sign-in through a provider, a new account and a new link name the
+Hearth user as the actor. The new-account and link events, and the completed SAML sign-in, hold the
+user ID at the provider in the details, as `external_sub`.
+
+**Sessions end with the provider.** When a provider leaves the configuration or its issuer changes,
+the sessions that began through that provider end at once. Sessions that began another way stay.
 
 ---
 

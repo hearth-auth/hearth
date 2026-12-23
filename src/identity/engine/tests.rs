@@ -89,6 +89,7 @@ mod locks_after_a_panic;
 mod login_rate_limit;
 mod mfa_verification;
 mod password_auth;
+mod provider_sessions;
 mod realm_lifecycle;
 mod realm_move;
 mod realm_restore;
@@ -102,7 +103,12 @@ mod validate_and_introspect;
 struct NeverPwnedStub;
 
 impl HibpTransport for NeverPwnedStub {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, HibpError> {
         Ok(String::new())
     }
 }

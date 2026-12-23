@@ -11,7 +11,7 @@ use crate::identity::{
     CleartextPassword, CreateUserRequest, IdentityEngine, IdentityError, UpdateUserRequest,
     UserStatus,
 };
-use crate::rbac::{AssignRoleRequest, RbacEngine, Scope, Subject};
+use crate::rbac::RbacEngine;
 
 pub const SETUP_TOKEN_FILENAME: &str = ".setup_token";
 
@@ -79,6 +79,12 @@ pub fn is_first_run(engine: &dyn IdentityEngine) -> Result<bool, IdentityError> 
     Ok(page.items.is_empty())
 }
 
+pub(super) fn never_set_up(engine: &dyn IdentityEngine) -> Result<bool, IdentityError> {
+    let system = crate::identity::keys::system_realm_id();
+    let accounts = engine.list_users(&system, &crate::core::PageRequest::new(0, 1))?;
+    Ok(accounts.items.is_empty() && is_first_run(engine)?)
+}
+
 pub fn ensure_setup_token(
     engine: &dyn IdentityEngine,
     data_dir: &Path,
@@ -101,7 +107,7 @@ pub fn ensure_setup_token(
         return Ok(Some(token));
     }
 
-    if is_first_run(engine)? {
+    if never_set_up(engine)? {
         let token = generate_setup_token()?;
         write_setup_token_file(&path, &token)?;
         log_and_notify_setup_url(
@@ -194,7 +200,7 @@ pub fn consume_setup_token(
     }
 }
 
-fn remove_setup_token(data_dir: &Path) {
+pub fn remove_setup_token(data_dir: &Path) {
     let path = setup_token_path(data_dir);
     if path.exists() {
         if let Err(e) = std::fs::remove_file(&path) {
@@ -343,28 +349,7 @@ impl OnboardingService {
         self.identity
             .set_password(&realm_id, &user_id, admin_password)?;
 
-        self.rbac
-            .seed_realm(&realm_id)
-            .map_err(|e| OnboardingError::Authz(e.to_string()))?;
-        let role = self
-            .rbac
-            .get_role_by_name(&realm_id, "realm.admin")
-            .map_err(|e| OnboardingError::Authz(e.to_string()))?
-            .ok_or_else(|| {
-                OnboardingError::Authz(
-                    "seed role 'realm.admin' missing after seed_realm".to_string(),
-                )
-            })?;
-        self.rbac
-            .assign_role(
-                &realm_id,
-                &AssignRoleRequest {
-                    subject: Subject::User(user_id.clone()),
-                    role_id: role.id.clone(),
-                    scope: Scope::Realm,
-                    assigned_by: None,
-                },
-            )
+        super::host_operator::give_admin_role(self.rbac.as_ref(), &realm_id, &user_id)
             .map_err(|e| OnboardingError::Authz(e.to_string()))?;
 
         let token = self

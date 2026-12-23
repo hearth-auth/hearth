@@ -135,6 +135,8 @@ pub struct ExternalIdentity {
     pub idp_id: IdpId,
     #[serde(default)]
     pub issuer: String,
+    #[serde(default)]
+    pub session_until: Option<Timestamp>,
     pub external_sub: String,
     pub email: String,
     pub email_verified: bool,
@@ -214,6 +216,7 @@ mod tests {
         ExternalIdentity {
             idp_id: IdpId::generate(),
             issuer: "https://idp.example".to_string(),
+            session_until: None,
             external_sub: "sub-123".to_string(),
             email: email.to_string(),
             email_verified: verified,

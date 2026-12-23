@@ -1601,6 +1601,7 @@ async fn admin_can_list_any_users_consents_in_target_realm() {
         "target user email missing"
     );
     assert!(body.contains("profile"), "scope missing");
+    assert!(body.contains("Your name and basic profile"));
 }
 
 #[tokio::test]

@@ -24,7 +24,10 @@ func (e *ConfigurationError) Error() string {
 }
 
 // DiscoveryError is returned when the OIDC discovery document cannot be
-// fetched or parsed.
+// fetched or parsed. This SDK is discovery-driven, so a misconfigured issuer
+// whose discovery document advertises a different issuer than the one
+// configured (OIDC Discovery 4.3) surfaces here, before the token's own iss
+// is read.
 type DiscoveryError struct {
 	URL   string
 	Cause error
@@ -78,7 +81,9 @@ func (e *TokenInvalidError) Error() string {
 }
 
 // TokenIssuerError is returned when the token's iss claim does not match
-// the expected issuer.
+// the expected issuer. Because this SDK is discovery-driven, a misconfigured
+// issuer is returned as DiscoveryError first; this is reached when discovery
+// succeeds but the token's own iss still differs.
 type TokenIssuerError struct {
 	Expected string
 	Actual   string

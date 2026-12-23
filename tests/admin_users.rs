@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use hearth::core::RealmId;
-use hearth::identity::{CleartextPassword, CreateUserRequest, SessionContext};
+use hearth::identity::{CleartextPassword, CreateUserRequest, IdentityError, SessionContext};
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
@@ -1706,4 +1706,149 @@ async fn create_user_does_not_wait_for_a_kdf_permit() {
         ],
         "a create must not be shed while a password hash holds the KDF permit"
     );
+}
+
+#[tokio::test]
+async fn an_administrator_unlocks_an_account_through_the_admin_api() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = admin_token(&h, &realm);
+    let request = CreateUserRequest {
+        email: "locked@example.com".to_owned(),
+        display_name: "Locked".to_owned(),
+        ..CreateUserRequest::default()
+    };
+    let user = h.identity().create_user(&realm, &request).expect("user");
+    let password = |text: &str| CleartextPassword::from_string(text.to_owned());
+    let right = "correct-horse-battery-staple-42";
+    let id = h.identity();
+    id.set_password(&realm, user.id(), &password(right))
+        .expect("password");
+    let sign_in = |text: &str| id.verify_password(&realm, user.id(), &password(text));
+    while sign_in("wrong-guess").is_ok() {}
+    let locked = sign_in(right);
+    assert!(matches!(locked, Err(IdentityError::RateLimited)));
+
+    let app = build_app(&h);
+    for (body, unlocked) in [
+        (serde_json::json!({"display_name": "Renamed"}), false),
+        (serde_json::json!({"status": "USER_STATUS_ACTIVE"}), true),
+    ] {
+        let request = Request::builder()
+            .method("PATCH")
+            .uri(format!("/admin/users/{}", user.id().as_uuid()))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-Realm-ID", realm.as_uuid().to_string())
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        let answer = app.clone().oneshot(request).await.expect("answer");
+        assert_eq!(answer.status(), StatusCode::OK, "{body}");
+        assert_eq!(matches!(sign_in(right), Ok(true)), unlocked, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn export_users_takes_the_filters_of_the_list_and_refuses_any_other() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = admin_token(&h, &realm);
+    for (name, customer) in [("ann", "acme"), ("bob", "acme"), ("cid", "other")] {
+        let request = CreateUserRequest {
+            email: format!("{name}@example.com"),
+            display_name: name.to_uppercase(),
+            first_name: String::new(),
+            last_name: String::new(),
+            attributes: BTreeMap::from([("customer".to_owned(), customer.to_owned())]),
+        };
+        let user = h.identity().create_user(&realm, &request).expect("user");
+        let status = hearth::identity::UpdateUserRequest {
+            status: (name == "bob").then_some(hearth::identity::UserStatus::Disabled),
+            ..Default::default()
+        };
+        h.identity()
+            .update_user(&realm, user.id(), &status)
+            .expect("status");
+    }
+    let app = build_app(&h);
+    let export = |query: &str| {
+        let request = Request::builder()
+            .uri(format!("/admin/users/export?format=ndjson&{query}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-Realm-ID", realm.as_uuid().to_string())
+            .body(Body::empty())
+            .expect("request");
+        let answer = app.clone().oneshot(request);
+        async move {
+            let answer = answer.await.expect("answer");
+            let status = answer.status();
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+            let body = String::from_utf8(body.expect("body").to_vec()).expect("text");
+            let names = ["ann@", "bob@", "cid@"];
+            (status, names.map(|name| body.contains(name)))
+        }
+    };
+    for (query, users) in [
+        ("attr=customer:acme", [true, true, false]),
+        ("attr=customer:acme&status=disabled", [false, true, false]),
+        ("email=CID@example.com", [false, false, true]),
+        ("username=an", [true, false, false]),
+    ] {
+        assert_eq!(export(query).await, (StatusCode::OK, users), "{query}");
+    }
+    for query in [
+        "attr=customer",
+        "status=gone",
+        "search=ann",
+        "atr=customer:acme",
+    ] {
+        let refused = (StatusCode::BAD_REQUEST, [false; 3]);
+        assert_eq!(export(query).await, refused, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn every_answer_with_a_user_shows_the_attributes_as_they_were_written() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = admin_token(&h, &realm);
+    let app = build_app(&h);
+    let send = |method: &str, path: &str, body: serde_json::Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/admin/users{path}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-Realm-ID", realm.as_uuid().to_string())
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        let answer = app.clone().oneshot(request);
+        async move { resp_json(answer.await.expect("answer")).await }
+    };
+    let nothing = serde_json::Value::Null;
+    let written = serde_json::json!({"employee_id": "00123", "team": "red"});
+    let user = serde_json::json!({
+        "email": "ann@example.com", "display_name": "Ann", "attributes": written
+    });
+
+    let created = send("POST", "", user).await;
+    assert_eq!(created["attributes"], written, "create: {created}");
+    let id = format!("/{}", created["id"].as_str().expect("id"));
+    let read = send("GET", &id, nothing.clone()).await;
+    assert_eq!(read["attributes"], written, "read: {read}");
+    for query in ["?attr=team:red", "?email=ann@example.com", "?search=ann@"] {
+        let list = send("GET", query, nothing.clone()).await;
+        assert_eq!(list["items"][0]["attributes"], written, "{query}: {list}");
+    }
+
+    let empty = serde_json::json!({"attributes": {}});
+    let same = send("PATCH", &id, empty).await;
+    assert_eq!(same["attributes"], written, "an empty map changes nothing");
+    let clear = serde_json::json!({"clear_attributes": true});
+    let cleared = send("PATCH", &id, clear).await;
+    assert_eq!(cleared["id"], created["id"], "{cleared}");
+    assert!(cleared["attributes"].is_null(), "cleared: {cleared}");
 }

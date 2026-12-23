@@ -100,6 +100,14 @@ export async function seedTestData(creds: Credentials): Promise<SeedFixtures> {
   return fixtures;
 }
 
+/** Reads the fixtures that global setup wrote. */
+export function loadSeed(): SeedFixtures {
+  if (!fs.existsSync(SEED_PATH)) {
+    throw new Error(`seed.json not found at ${SEED_PATH}. Run globalSetup first.`);
+  }
+  return JSON.parse(fs.readFileSync(SEED_PATH, 'utf-8')) as SeedFixtures;
+}
+
 async function createOrSkip<T>(
   url: string,
   headers: Record<string, string>,

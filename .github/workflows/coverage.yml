@@ -110,10 +110,12 @@ jobs:
         if: always()
         run: |
           cargo llvm-cov report \
+            --failure-mode all \
             --ignore-filename-regex 'src/protocol/generated/' \
             --html \
             --output-dir coverage/html
           cargo llvm-cov report \
+            --failure-mode all \
             --ignore-filename-regex 'src/protocol/generated/' \
             --lcov \
             --output-path coverage/lcov.info
@@ -129,6 +131,7 @@ jobs:
             echo ""
             echo '```'
             cargo llvm-cov report --summary-only \
+              --failure-mode all \
               --ignore-filename-regex 'src/protocol/generated/' \
               2>/dev/null || echo "(no coverage data — tests may have failed)"
             echo '```'

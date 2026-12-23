@@ -212,6 +212,7 @@ impl Reloader {
             apps_refused = apps(|a| matches!(a, AppReconcileAction::Refused { .. })),
             "configuration reconciliation complete"
         );
+        crate::cli::serve::reconcile::warn_about_unmet_mfa(self.engine.as_ref());
         if report.left_out.is_empty() {
             Ok(())
         } else {
