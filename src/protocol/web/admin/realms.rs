@@ -14,10 +14,9 @@ pub use audit::{
 };
 use audit::{build_metadata_pills, resolve_audit_actor, resolve_audit_resource};
 pub use config_editor::{
-    admin_config_editor, admin_config_editor_apply, admin_config_editor_export,
-    admin_config_editor_preview, admin_config_editor_visual_apply,
+    admin_config_editor, admin_config_editor_export, admin_config_editor_preview,
     admin_config_editor_visual_export, admin_config_editor_visual_preview,
-    admin_config_editor_visual_validate, ConfigEditorForm, ConfigEditorParams, VisualApplyQuery,
+    admin_config_editor_visual_validate, ConfigEditorForm,
 };
 pub use system::{admin_system_info, admin_test_email, TestEmailForm};
 

@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use super::editor::hidden_secret_issue;
 use super::env;
 use super::error::ConfigError;
 use super::removed::{removed_key_issue, REMOVED_KEYS};
@@ -113,7 +114,9 @@ fn security_key_issues(substituted_yaml: &str) -> Vec<ValidationIssue> {
 impl Config {
     pub fn from_yaml_str(yaml: &str) -> Result<Self, ConfigError> {
         let (substituted, warnings) = env::substitute_env_vars(yaml);
-        if let Some(err) = removed_key_issue(&substituted, REMOVED_KEYS) {
+        if let Some(err) = removed_key_issue(&substituted, REMOVED_KEYS)
+            .or_else(|| hidden_secret_issue(&substituted))
+        {
             return Err(err);
         }
         if yaml_declares_dev_mode(&substituted) {
@@ -206,8 +209,15 @@ impl Config {
     }
 
     pub fn from_yaml_str_unchecked(yaml: &str) -> Result<Self, ConfigError> {
-        let (substituted, warnings) = env::substitute_env_vars(yaml);
-        if let Some(err) = removed_key_issue(&substituted, REMOVED_KEYS) {
+        Self::parse_with(env::substitute_env_vars(yaml))
+    }
+
+    pub(super) fn parse_with(
+        (substituted, warnings): (String, Vec<env::EnvVarWarning>),
+    ) -> Result<Self, ConfigError> {
+        if let Some(err) = removed_key_issue(&substituted, REMOVED_KEYS)
+            .or_else(|| hidden_secret_issue(&substituted))
+        {
             return Err(err);
         }
         let mut config: Self = serde_norway::from_str(&substituted)

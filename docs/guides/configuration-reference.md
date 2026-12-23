@@ -99,6 +99,13 @@ realms:
 
 A referenced variable that is **not set** is a **startup error** — there is no silent fallback. This prevents accidental deployment with missing secrets.
 
+## The Config Editor in the Console
+
+The editor (**Settings → Config Editor**) opens a copy of `hearth.yaml`. You can edit it, check it, compare it with the file on the server and download it. The console does not write the file. Put the downloaded file on the server, then reload (`hearth config reload`) or restart.
+
+- A secret that is written into the file as a literal value shows as `<hidden-secret>`, on the page and in the download. Put your value back before you use the file: Hearth refuses a file that still holds `<hidden-secret>`. A `${VAR}` reference shows as it is written.
+- The check uses the server's environment variables, but its answer never holds their values. When a value from the environment is not valid, the answer names the key only. Run `hearth config validate` on the server for the details.
+
 ## Strict Key Validation
 
 All configuration structs reject **unknown keys** at startup. A misspelled or removed key in `hearth.yaml` is a hard parse error — Hearth will refuse to start rather than silently ignoring it.

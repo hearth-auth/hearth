@@ -35,32 +35,14 @@ pub struct ConfigEditorForm {
     pub csrf: String,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct ConfigEditorParams {
-    #[serde(default)]
-    pub flash: Option<String>,
-    #[serde(default)]
-    pub flash_kind: Option<String>,
-}
-
 pub async fn admin_config_editor(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
-    Query(params): Query<ConfigEditorParams>,
 ) -> Response {
     let (yaml_content, read_only) = read_config_yaml(&state).await;
     let config_json = escape_json_for_script(
         &yaml_to_editor_json(&yaml_content).unwrap_or_else(|_| "{}".to_string()),
     );
-
-    let flash = params.flash.map(|msg| {
-        let kind = params.flash_kind.as_deref().unwrap_or("success");
-        if kind == "error" {
-            Flash::error(msg)
-        } else {
-            Flash::success(msg)
-        }
-    });
 
     render(&ConfigEditorTemplate {
         yaml_content,
@@ -70,7 +52,7 @@ pub async fn admin_config_editor(
         active: "settings",
         user_email: Some(session.user_email.clone()),
         is_admin: true,
-        flash,
+        flash: None,
         csrf: session.csrf.clone(),
         narrow: false,
         product_name: state.product_name.clone(),
@@ -89,77 +71,7 @@ pub async fn admin_config_editor_preview(
         return resp;
     }
 
-    let new_yaml = form.yaml;
-
-    let validation_error = Config::from_yaml_str(&new_yaml)
-        .err()
-        .map(|e| e.to_string());
-
-    let diff = if validation_error.is_some() {
-        String::new()
-    } else {
-        let (old_yaml, _) = read_config_yaml(&state).await;
-        compute_unified_diff(&old_yaml, &new_yaml)
-    };
-
-    let diff_lines: Vec<String> = diff.lines().map(String::from).collect();
-
-    render(&DiffPreviewTemplate {
-        diff,
-        diff_lines,
-        error: validation_error,
-    })
-}
-
-pub async fn admin_config_editor_apply(
-    State(state): State<Arc<WebState>>,
-    RequireAdmin(session): RequireAdmin,
-    FriendlyForm(form): FriendlyForm<ConfigEditorForm>,
-) -> Response {
-    if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
-        return resp;
-    }
-
-    let new_yaml = form.yaml;
-
-    if let Err(e) = Config::from_yaml_str(&new_yaml) {
-        return render_config_editor_with_flash(
-            &state,
-            &session,
-            &new_yaml,
-            Flash::error(format!("Validation failed: {e}")),
-        );
-    }
-
-    let Some(config_path) = &state.config_path else {
-        return render_config_editor_with_flash(
-            &state,
-            &session,
-            &new_yaml,
-            Flash::error("No config file path configured — cannot write".to_string()),
-        );
-    };
-
-    if let Err(e) = tokio::fs::write(config_path, &new_yaml).await {
-        tracing::error!(error = %e, "failed to write config file");
-        return render_config_editor_with_flash(
-            &state,
-            &session,
-            &new_yaml,
-            Flash::error(format!("Failed to write file: {e}")),
-        );
-    }
-
-    if let Some(notify) = &state.reload_notify {
-        notify.notify_one();
-    }
-
-    tracing::info!("config file updated via editor, reload triggered");
-
-    Redirect::to(
-        "/ui/admin/settings/editor?flash=Configuration+applied+successfully&flash_kind=success",
-    )
-    .into_response()
+    render_diff(&state, &form.yaml).await
 }
 
 pub async fn admin_config_editor_export(
@@ -192,69 +104,29 @@ pub async fn admin_config_editor_visual_export(
     }
 }
 
-async fn read_config_yaml(state: &Arc<WebState>) -> (String, bool) {
-    match &state.config_path {
-        Some(path) => match tokio::fs::read_to_string(path).await {
-            Ok(content) => (content, false),
-            Err(e) => {
-                tracing::warn!(error = %e, "failed to read config file for editor");
-                (format!("# Error reading config file: {e}"), true)
-            }
-        },
-        None => (
+async fn read_config_file(state: &Arc<WebState>) -> Result<String, String> {
+    let Some(path) = &state.config_path else {
+        return Err(
             "# No config file path available.\n# Running in embedded/dev mode.\n".to_string(),
-            true,
-        ),
-    }
+        );
+    };
+    tokio::fs::read_to_string(path).await.map_err(|e| {
+        tracing::warn!(error = %e, "failed to read config file for editor");
+        format!("# Error reading config file: {e}")
+    })
 }
 
-fn render_config_editor_with_flash(
-    state: &Arc<WebState>,
-    session: &super::auth::UiSession,
-    yaml_content: &str,
-    flash: Flash,
-) -> Response {
-    let read_only = state.config_path.is_none();
-    let config_json = escape_json_for_script(
-        &yaml_to_editor_json(yaml_content).unwrap_or_else(|_| "{}".to_string()),
-    );
-    render(&ConfigEditorTemplate {
-        yaml_content: yaml_content.to_string(),
-        config_json,
-        read_only,
-        chrome: true,
-        active: "settings",
-        user_email: Some(session.user_email.clone()),
-        is_admin: true,
-        flash: Some(flash),
-        csrf: session.csrf.clone(),
-        narrow: false,
-        product_name: state.product_name.clone(),
-        logo_url: state.logo_url.clone(),
-        realm_theme_url: state.realm_theme_url(),
-        inline_theme_css: state.inline_theme_css(),
-    })
+async fn read_config_yaml(state: &Arc<WebState>) -> (String, bool) {
+    match read_config_file(state).await {
+        Ok(content) => (hide_secrets(&content), false),
+        Err(note) => (note, true),
+    }
 }
 
 fn yaml_to_editor_json(yaml_str: &str) -> Result<String, String> {
     let value: serde_norway::Value =
         serde_norway::from_str(yaml_str).map_err(|e| format!("YAML parse error: {e}"))?;
     serde_json::to_string(&value).map_err(|e| format!("JSON serialization error: {e}"))
-}
-
-fn field_from_parse_error(msg: &str) -> &str {
-    if let Some(pos) = msg.find(": ") {
-        let candidate = &msg[..pos];
-        if !candidate.is_empty()
-            && candidate.contains('.')
-            && candidate
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
-        {
-            return candidate;
-        }
-    }
-    "_yaml"
 }
 
 fn editor_json_to_yaml(json: &serde_json::Value) -> Result<String, String> {
@@ -280,28 +152,35 @@ pub async fn admin_config_editor_visual_preview(
         }
     };
 
-    let validation_error = Config::from_yaml_str(&new_yaml)
-        .err()
-        .map(|e| e.to_string());
+    render_diff(&state, &new_yaml).await
+}
 
-    let diff = if validation_error.is_some() {
+async fn render_diff(state: &Arc<WebState>, new_yaml: &str) -> Response {
+    let on_disk = read_config_file(state).await.unwrap_or_default();
+    let issues = check_edited(new_yaml, &on_disk);
+    let error = (!issues.is_empty()).then(|| {
+        issues
+            .iter()
+            .map(|i| format!("{}: {}", i.field, i.reason))
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let diff = if error.is_some() {
         String::new()
     } else {
-        let (old_yaml, _) = read_config_yaml(&state).await;
-        compute_unified_diff(&old_yaml, &new_yaml)
+        compute_unified_diff(&hide_secrets(&on_disk), new_yaml)
     };
-
     let diff_lines: Vec<String> = diff.lines().map(String::from).collect();
 
     render(&DiffPreviewTemplate {
         diff,
         diff_lines,
-        error: validation_error,
+        error,
     })
 }
 
 pub async fn admin_config_editor_visual_validate(
-    State(_state): State<Arc<WebState>>,
+    State(state): State<Arc<WebState>>,
     RequireAdmin(_session): RequireAdmin,
     _csrf: RequireCsrf,
     axum::Json(json): axum::Json<serde_json::Value>,
@@ -317,193 +196,13 @@ pub async fn admin_config_editor_visual_validate(
         }
     };
 
-    if crate::config::validate::yaml_declares_dev_mode(&new_yaml) {
-        return axum::response::Json(serde_json::json!({
-            "valid": false,
-            "errors": [{
-                "field": "dev_mode",
-                "reason": "cannot be set from the config editor; use `hearth serve --dev` instead",
-            }],
-        }))
-        .into_response();
-    }
-
-    let config = match Config::from_yaml_str_unchecked(&new_yaml) {
-        Ok(c) => c,
-        Err(e) => {
-            let msg = e.to_string();
-            let field = field_from_parse_error(&msg);
-            return axum::response::Json(serde_json::json!({
-                "valid": false,
-                "errors": [{ "field": field, "reason": msg }],
-            }))
-            .into_response();
-        }
-    };
-
-    let issues = config.validate_all();
+    let on_disk = read_config_file(&state).await.unwrap_or_default();
+    let issues = check_edited(&new_yaml, &on_disk);
     let valid = issues.is_empty();
 
     axum::response::Json(serde_json::json!({
         "valid": valid,
         "errors": issues,
-    }))
-    .into_response()
-}
-
-#[derive(Debug, Default, serde::Deserialize)]
-pub struct VisualApplyQuery {
-    #[serde(default)]
-    pub confirm_archive: bool,
-}
-
-fn editor_document_to_config(json: &serde_json::Value) -> Result<(String, Config), Response> {
-    let new_yaml = editor_json_to_yaml(json).map_err(|e| {
-        axum::response::Json(serde_json::json!({
-            "ok": false,
-            "error": e,
-        }))
-        .into_response()
-    })?;
-
-    if crate::config::validate::yaml_declares_dev_mode(&new_yaml) {
-        return Err(axum::response::Json(serde_json::json!({
-            "ok": false,
-            "error": "dev_mode cannot be set from the config editor",
-            "errors": [{
-                "field": "dev_mode",
-                "reason": "cannot be set from the config editor; use `hearth serve --dev` instead",
-            }],
-        }))
-        .into_response());
-    }
-
-    let config = Config::from_yaml_str_unchecked(&new_yaml).map_err(|e| {
-        let msg = e.to_string();
-        let field = field_from_parse_error(&msg);
-        axum::response::Json(serde_json::json!({
-            "ok": false,
-            "error": format!("Parse error: {msg}"),
-            "errors": [{ "field": field, "reason": msg }],
-        }))
-        .into_response()
-    })?;
-
-    let issues: Vec<ValidationIssue> = config.validate_all();
-    if !issues.is_empty() {
-        let count = issues.len();
-        return Err(axum::response::Json(serde_json::json!({
-            "ok": false,
-            "error": format!("{count} validation error(s)"),
-            "errors": issues,
-        }))
-        .into_response());
-    }
-
-    Ok((new_yaml, config))
-}
-
-async fn realms_archived_by(state: &Arc<WebState>, config: &Config) -> Vec<String> {
-    let Some(declared) = config.realms.as_ref() else {
-        return Vec::new();
-    };
-    let mut doomed = Vec::new();
-    let batch = crate::core::MAX_PAGE_LIMIT;
-    let mut offset = 0u64;
-    loop {
-        let Ok(page) = state
-            .identity
-            .list_realms(&crate::core::PageRequest::new(offset, batch))
-            .await
-        else {
-            return doomed;
-        };
-        let n = page.items.len() as u64;
-        for realm in &page.items {
-            if realm.status() != crate::identity::RealmStatus::Archived
-                && !declared.contains_key(realm.name())
-            {
-                doomed.push(realm.name().to_string());
-            }
-        }
-        if n == 0 || offset + n >= page.total {
-            break;
-        }
-        offset += n;
-    }
-    doomed.sort();
-    doomed
-}
-
-pub async fn admin_config_editor_visual_apply(
-    State(state): State<Arc<WebState>>,
-    RequireAdmin(_session): RequireAdmin,
-    _csrf: RequireCsrf,
-    Query(q): Query<VisualApplyQuery>,
-    axum::Json(json): axum::Json<serde_json::Value>,
-) -> Response {
-    let (new_yaml, config) = match editor_document_to_config(&json) {
-        Ok(pair) => pair,
-        Err(resp) => return resp,
-    };
-
-    let would_archive = realms_archived_by(&state, &config).await;
-    if !would_archive.is_empty() && !q.confirm_archive {
-        let count = would_archive.len();
-        tracing::warn!(
-            realms = ?would_archive,
-            "config editor apply refused: would archive live realms"
-        );
-        return (
-            StatusCode::CONFLICT,
-            axum::response::Json(serde_json::json!({
-                "ok": false,
-                "requires_confirmation": true,
-                "error": format!(
-                    "This configuration does not list {count} realm(s) that exist now. \
-                     Applying it archives them. Re-submit with ?confirm_archive=true to proceed."
-                ),
-                "would_archive": would_archive,
-            })),
-        )
-            .into_response();
-    }
-
-    let Some(config_path) = &state.config_path else {
-        return axum::response::Json(serde_json::json!({
-            "ok": false,
-            "error": "No config file path configured — cannot write",
-        }))
-        .into_response();
-    };
-
-    if let Err(e) = tokio::fs::write(config_path, &new_yaml).await {
-        tracing::error!(error = %e, "failed to write config file (visual editor)");
-        return axum::response::Json(serde_json::json!({
-            "ok": false,
-            "error": format!("Failed to write file: {e}"),
-        }))
-        .into_response();
-    }
-
-    if let Some(notify) = &state.reload_notify {
-        notify.notify_one();
-    }
-
-    tracing::info!("config file updated via visual editor, reload triggered");
-
-    let message = if would_archive.is_empty() {
-        "Configuration applied successfully".to_string()
-    } else {
-        format!(
-            "Configuration applied. {} realm(s) will be archived by the reload.",
-            would_archive.len()
-        )
-    };
-    axum::response::Json(serde_json::json!({
-        "ok": true,
-        "message": message,
-        "archived_realms": would_archive,
     }))
     .into_response()
 }
