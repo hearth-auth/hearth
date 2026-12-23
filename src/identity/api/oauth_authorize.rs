@@ -108,6 +108,7 @@ pub trait AuthorizeEngine: Send + Sync {
     fn active_org_context(
         &self,
         realm_id: &RealmId,
+        user_id: &UserId,
         org_id: Option<OrganizationId>,
     ) -> Option<OrganizationId>;
 }

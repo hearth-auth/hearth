@@ -16,6 +16,7 @@ use crate::identity::webauthn::{
 };
 use crate::storage::Precondition;
 
+use super::access_cut::RowChange;
 use super::failed_sign_ins::{Account, Step};
 use super::{remaining_lockout, AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
 
@@ -208,6 +209,29 @@ impl EmbeddedIdentityEngine {
         }
     }
 
+    fn mfa_state_rows(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        seen: Option<Vec<u8>>,
+        state: &StoredMfaState,
+    ) -> Result<RowChange, IdentityError> {
+        let dek = self.get_or_create_realm_mfa_dek(realm_id)?;
+        let key = keys::encode_mfa_totp_key(user_id);
+        let bytes = totp::serialize_mfa_state(state, &dek)?;
+        Ok(RowChange {
+            conditions: vec![
+                self.user_still_exists(realm_id, user_id)?,
+                Precondition {
+                    key: key.clone(),
+                    expected: seen,
+                },
+            ],
+            puts: vec![(key, bytes)],
+            ..RowChange::default()
+        })
+    }
+
     fn replace_mfa_state(
         &self,
         realm_id: &RealmId,
@@ -215,31 +239,53 @@ impl EmbeddedIdentityEngine {
         seen: Option<Vec<u8>>,
         state: &StoredMfaState,
     ) -> Result<bool, IdentityError> {
-        let dek = self.get_or_create_realm_mfa_dek(realm_id)?;
-        let key = keys::encode_mfa_totp_key(user_id);
-        let bytes = totp::serialize_mfa_state(state, &dek)?;
-        let conditions = [
-            self.user_still_exists(realm_id, user_id)?,
-            Precondition {
-                key: key.clone(),
-                expected: seen,
-            },
-        ];
-        self.write_if(realm_id, &conditions, &[(key, bytes)], &[])
+        let rows = self.mfa_state_rows(realm_id, user_id, seen, state)?;
+        self.write_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)
+    }
+
+    fn end_access_proved_under(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        proved: uuid::Uuid,
+        mut rows: RowChange,
+    ) -> Result<Option<uuid::Uuid>, IdentityError> {
+        let (generation, access) = self.access_generation_rows(realm_id, user_id)?;
+        if generation != proved {
+            return Err(IdentityError::InvalidToken);
+        }
+        rows.conditions.extend(access);
+        let ended = self.write_and_end_access(realm_id, user_id, None, &rows)?;
+        Ok(ended.map(|ended| ended.access_generation))
     }
 
     fn modify_mfa_state(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        (mut seen, mut state): (Vec<u8>, StoredMfaState),
+        current: (Vec<u8>, StoredMfaState),
         change: impl Fn(&mut StoredMfaState) -> Result<(), IdentityError>,
     ) -> Result<(), IdentityError> {
+        self.modify_mfa_state_with(realm_id, user_id, current, change, |rows| {
+            self.write_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)
+                .map(|written| written.then_some(()))
+        })
+    }
+
+    fn modify_mfa_state_with<T>(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        (mut seen, mut state): (Vec<u8>, StoredMfaState),
+        change: impl Fn(&mut StoredMfaState) -> Result<(), IdentityError>,
+        write: impl Fn(RowChange) -> Result<Option<T>, IdentityError>,
+    ) -> Result<T, IdentityError> {
         let secret = Zeroizing::new(state.secret_base32.clone());
         loop {
             change(&mut state)?;
-            if self.replace_mfa_state(realm_id, user_id, Some(seen), &state)? {
-                return Ok(());
+            let rows = self.mfa_state_rows(realm_id, user_id, Some(seen), &state)?;
+            if let Some(written) = write(rows)? {
+                return Ok(written);
             }
             (seen, state) = self
                 .load_mfa_row(realm_id, user_id)?
@@ -371,8 +417,8 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         code: &str,
-        replacing: bool,
-    ) -> Result<(), IdentityError> {
+        replacing: Option<uuid::Uuid>,
+    ) -> Result<uuid::Uuid, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.require_mfa_method(realm_id, "totp")?;
 
@@ -387,7 +433,7 @@ impl EmbeddedIdentityEngine {
             .load_mfa_row(realm_id, user_id)?
             .ok_or(IdentityError::MfaNotEnabled)?;
 
-        let (secret_base32, codes) = match (&state.replacement, replacing) {
+        let (secret_base32, codes) = match (&state.replacement, replacing.is_some()) {
             (Some(new), true) if state.enabled => {
                 (new.secret_base32.clone(), Some(new.recovery_codes.clone()))
             }
@@ -419,8 +465,8 @@ impl EmbeddedIdentityEngine {
             };
 
             let enabled_at = self.clock.now().as_micros();
-            self.modify_mfa_state(realm_id, user_id, (seen, state), |state| {
-                if replacing {
+            let change = |state: &mut StoredMfaState| {
+                if replacing.is_some() {
                     let ours = state.replacement.as_ref();
                     if ours.is_none_or(|new| new.secret_base32 != secret_base32) {
                         return Err(IdentityError::MfaNotEnabled);
@@ -437,7 +483,16 @@ impl EmbeddedIdentityEngine {
                 state.pending_recovery_codes = None;
                 state.pending_session = None;
                 Ok(())
-            })?;
+            };
+            let current = (seen, state);
+            let access_generation = if let Some(proved) = replacing {
+                self.modify_mfa_state_with(realm_id, user_id, current, change, |rows| {
+                    self.end_access_proved_under(realm_id, user_id, proved, rows)
+                })?
+            } else {
+                self.modify_mfa_state(realm_id, user_id, current, change)?;
+                self.access_generation(realm_id, user_id)?
+            };
             self.clear_mfa_attempts(realm_id, user_id);
             self.release_mfa_guesses(realm_id, user_id);
             self.record_audit(
@@ -450,7 +505,7 @@ impl EmbeddedIdentityEngine {
                 "credential",
                 &user_id.as_uuid().to_string(),
             )?;
-            Ok(())
+            Ok(access_generation)
         } else {
             self.record_mfa_failed_attempt(realm_id, user_id);
             self.emit_mfa_failed_audit(realm_id, user_id, "totp_enrollment");
@@ -536,7 +591,8 @@ impl MfaEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         code: &str,
     ) -> Result<(), IdentityError> {
-        self.confirm_totp_set_up(realm_id, user_id, code, false)
+        self.confirm_totp_set_up(realm_id, user_id, code, None)
+            .map(|_| ())
     }
 
     fn start_totp_replacement(
@@ -594,17 +650,10 @@ impl MfaEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        access_generation: uuid::Uuid,
         code: &str,
-    ) -> Result<(), IdentityError> {
-        self.confirm_totp_set_up(realm_id, user_id, code, true)?;
-        if let Err(e) = self.revoke_all_user_sessions(realm_id, user_id, None) {
-            tracing::warn!(
-                user_id = %user_id.as_uuid(),
-                error = %e,
-                "revoke_all_user_sessions failed after a TOTP replacement"
-            );
-        }
-        Ok(())
+    ) -> Result<uuid::Uuid, IdentityError> {
+        self.confirm_totp_set_up(realm_id, user_id, code, Some(access_generation))
     }
 
     fn verify_totp(
@@ -649,9 +698,17 @@ impl MfaEngine for EmbeddedIdentityEngine {
         match state {
             Some(s) if s.enabled => {
                 let key = keys::encode_mfa_totp_key(user_id);
-                self.storage
-                    .delete(realm_id, &key)
-                    .map_err(Self::storage_err)?;
+                self.end_access_with(realm_id, user_id, None, || {
+                    let state = self.row_as_seen(realm_id, key.clone())?;
+                    if state.expected.is_none() {
+                        return Err(IdentityError::MfaNotEnabled);
+                    }
+                    Ok(RowChange {
+                        conditions: vec![state],
+                        deletes: vec![key.clone()],
+                        ..RowChange::default()
+                    })
+                })?;
                 self.clear_mfa_attempts(realm_id, user_id);
                 self.record_audit(
                     realm_id,
@@ -663,13 +720,6 @@ impl MfaEngine for EmbeddedIdentityEngine {
                     "credential",
                     &user_id.as_uuid().to_string(),
                 )?;
-                if let Err(e) = self.revoke_all_user_sessions(realm_id, user_id, None) {
-                    tracing::warn!(
-                        user_id = %user_id.as_uuid(),
-                        error = %e,
-                        "revoke_all_user_sessions failed on disable_mfa"
-                    );
-                }
                 Ok(())
             }
             _ => Err(IdentityError::MfaNotEnabled),

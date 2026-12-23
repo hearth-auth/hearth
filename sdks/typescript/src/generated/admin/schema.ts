@@ -3771,6 +3771,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The user is not a member of the organization that `org_id` names */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description The caller does not hold the permission, or the user holds admin permissions the caller lacks */
             403: {
                 headers: {
@@ -3869,6 +3876,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AdminRoleAssignment"];
                 };
+            };
+            /** @description The user is not a member of the organization that `org_id` names */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks */
             403: {

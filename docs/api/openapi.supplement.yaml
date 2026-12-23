@@ -1739,6 +1739,7 @@ paths:
         "201":
           description: The new assignment
           content: {application/json: {schema: {$ref: '#/components/schemas/AdminRoleAssignment'}}}
+        "400": {description: The user is not a member of the organization that `org_id` names}
         "403": {description: "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"}
         "404": {description: No such user or role in the realm}
   /admin/audit:
@@ -1816,6 +1817,7 @@ paths:
       tags: [Admin]
       responses:
         "201": {description: The grant}
+        "400": {description: The user is not a member of the organization that `org_id` names}
         "403": {description: "The caller does not hold the permission, or the user holds admin permissions the caller lacks"}
         "404": {description: No such user or organization}
   /admin/users/{id}/permissions/{permission}:

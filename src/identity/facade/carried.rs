@@ -123,6 +123,7 @@ macro_rules! carried_by_value {
 }
 
 carried_by_value!(
+    uuid::Uuid,
     Option<RealmStatus>,
     bool,
     u32,

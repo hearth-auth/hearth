@@ -16,7 +16,7 @@ use crate::rbac::OperatorTurn;
 
 use super::scim_ids::ScimSubject;
 use super::user_write::Row;
-use super::{user_search, user_write::LinkedRows, EmbeddedIdentityEngine};
+use super::{access_cut::RowChange, user_search, EmbeddedIdentityEngine};
 
 pub(super) struct NewUser<'a> {
     pub(super) status: UserStatus,
@@ -286,7 +286,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         change: impl Fn(&mut User) -> Result<(), IdentityError>,
-        linked: impl Fn() -> Result<LinkedRows, IdentityError>,
+        linked: impl Fn() -> Result<RowChange, IdentityError>,
         audit_ctx: Option<&AuditContext>,
     ) -> Result<User, IdentityError> {
         self.require_active_realm(realm_id)?;
@@ -299,10 +299,10 @@ impl EmbeddedIdentityEngine {
                 rows.conditions.extend(waiting.conditions);
                 rows.puts.extend(waiting.puts);
                 rows.deletes.extend(waiting.deletes);
+                rows.ends_access |= waiting.ends_access;
                 Ok(rows)
             })?
             .ok_or(IdentityError::UserNotFound)?;
-        let status_disabled = user.status() == UserStatus::Disabled;
 
         self.record_audit(
             realm_id,
@@ -313,22 +313,6 @@ impl EmbeddedIdentityEngine {
         )?;
 
         self.record_removed_sign_in(realm_id, user_id)?;
-
-        self.end_sessions_of_changed_address(realm_id, user_id)?;
-
-        if status_disabled {
-            let _revoked = self
-                .revoke_all_user_sessions(realm_id, user_id, None)
-                .map_err(|e| {
-                    tracing::error!(
-                        user_id = %user_id.as_uuid(),
-                        error = %e,
-                        "revoke_all_user_sessions failed on user disable; \
-                         reporting the disable as failed"
-                    );
-                    e
-                })?;
-        }
 
         Ok(user)
     }
@@ -454,7 +438,7 @@ impl EmbeddedIdentityEngine {
             keys::encode_credential_history_key(user_id),
             keys::encode_password_reset_watermark(user_id),
             keys::encode_left_waiting(user_id),
-            keys::encode_address_change_sessions(user_id),
+            keys::encode_access_generation(user_id),
             keys::encode_link_mark(user_id),
             keys::encode_sign_in_removal(user_id),
             keys::encode_latest_session(user_id),

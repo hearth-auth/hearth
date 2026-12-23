@@ -1646,8 +1646,10 @@ fn functions(source: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-const GIVING_WRITES: [&str; 7] = [
+const GIVING_WRITES: [&str; 9] = [
     "::assign_role(",
+    "::assign_role_to_user(",
+    "::grant_permission_to_user(",
     ".assign_role(",
     ".grant_user_permission(",
     ".add_group_member(",
