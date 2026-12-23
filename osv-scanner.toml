@@ -278,7 +278,7 @@ reason = "chrono-tz-build is unmaintained (RustSec notice, 2026-11-18): all vers
 
 # Advisories published on 2026-12-04 and 2026-12-05. Same dev and build tooling
 # as the 2026-10-30 and 2026-12-01 batches above: the glob and tar copies are
-# bundled inside the npm CLI 11.21.3 and pinned by the reflex-search 2.2.0
+# bundled inside the npm CLI 11.21.3 and pinned by the reflex-search 2.8.4
 # shrinkwrap; the minimatch copy is a TypeScript SDK dev dependency. The glob and
 # tar fixes exist only in a new major version that no npm release bundles
 # (npm 11.21.3 is the newest 11.x, checked 2026-12-05). None of these packages
@@ -341,3 +341,51 @@ reason = "parse5 7.3.0 in build and test tooling only: docs-site (cheerio 1.2.0 
 [[IgnoredVulns]]
 id = "GHSA-fc4x-77cm-c82f"
 reason = "promzard 3.0.1 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only copy in a scanned lockfile. npm uses it through init-package-json, for the prompts of `npm init`. The flaw: a caller that lets outside input choose the property names of the promzard context can inject JavaScript. The release tooling never runs `npm init`, and init-package-json passes a fixed set of names. The advisory lists no fixed release: promzard 4.0.0, the newest, is in the affected range (checked 2026-12-21), and a lockfile cannot change a copy bundled in npm. Revisit when a fixed promzard exists and an npm release bundles it."
+
+# Advisories first reported here on 2026-12-23 against domutils in docs-site
+# (CVE-2026-145158 and CVE-2026-145164 to -145168) and postcss-selector-parser in
+# the npm CLI's bundle (CVE-2026-144684). The owner approved these exceptions on
+# 2026-12-23. They end by themselves on 2027-02-01: check then whether a fix can
+# be taken, and renew the date only when it cannot.
+
+# guard: package=domutils lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-pvqx-4ghw-x6gp"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "domutils 3.2.2 and 2.8.0 (the copy under renderkid, for dev-server error output) in docs-site build tooling only: cheerio 1.2.0 and 1.0.0-rc.12 (the blog plugin and the local search index), htmlparser2, css-select and cheerio-select. The flaw: compareDocumentPosition() and uniqueSort() take time quadratic in the depth of the document. Every document and selector these tools read comes from this repository, and the docs site ships as static HTML, so no outside input reaches domutils. The fix exists only in domutils 4.1.0, a major release: the newest cheerio (1.2.0) still requires ^3.2.2 (checked 2026-12-23), and there is no fixed 3.x or 2.x. Revisit when cheerio, css-select 5 and 4, htmlparser2 and renderkid releases that Docusaurus uses accept domutils >= 4.1.0."
+
+# guard: package=domutils lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-67qx-9g9r-35qr"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "domutils 3.2.2 and 2.8.0 (the copy under renderkid, for dev-server error output) in docs-site build tooling only: cheerio 1.2.0 and 1.0.0-rc.12 (the blog plugin and the local search index), htmlparser2, css-select and cheerio-select. The flaw: getFeed() collects the media of nested feed items again for each item around them, so a crafted feed can exhaust the heap. Every document and selector these tools read comes from this repository, and the docs site ships as static HTML, so no outside input reaches domutils. The fix exists only in domutils 4.1.0, a major release: the newest cheerio (1.2.0) still requires ^3.2.2 (checked 2026-12-23), and there is no fixed 3.x or 2.x. Revisit when cheerio, css-select 5 and 4, htmlparser2 and renderkid releases that Docusaurus uses accept domutils >= 4.1.0."
+
+# guard: package=domutils lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-42h4-gpjh-8xhf"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "domutils 3.2.2 and 2.8.0 (the copy under renderkid, for dev-server error output) in docs-site build tooling only: cheerio 1.2.0 and 1.0.0-rc.12 (the blog plugin and the local search index), htmlparser2, css-select and cheerio-select. The flaw: removeSubsets() takes time quadratic in the number of nodes, which css-select reaches when a query starts from many nodes. Every document and selector these tools read comes from this repository, and the docs site ships as static HTML, so no outside input reaches domutils. The fix exists only in domutils 4.1.0, a major release: the newest cheerio (1.2.0) still requires ^3.2.2 (checked 2026-12-23), and there is no fixed 3.x or 2.x. Revisit when cheerio, css-select 5 and 4, htmlparser2 and renderkid releases that Docusaurus uses accept domutils >= 4.1.0."
+
+# guard: package=domutils lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-5pwf-qwq7-cwxj"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "domutils 3.2.2 and 2.8.0 (the copy under renderkid, for dev-server error output) in docs-site build tooling only: cheerio 1.2.0 and 1.0.0-rc.12 (the blog plugin and the local search index), htmlparser2, css-select and cheerio-select. The flaw: findOne(), existsOne() and getElementById() recurse once per level, so a deeply nested document overflows the call stack. Every document and selector these tools read comes from this repository, and the docs site ships as static HTML, so no outside input reaches domutils. The fix exists only in domutils 4.1.0, a major release: the newest cheerio (1.2.0) still requires ^3.2.2 (checked 2026-12-23), and there is no fixed 3.x or 2.x. Revisit when cheerio, css-select 5 and 4, htmlparser2 and renderkid releases that Docusaurus uses accept domutils >= 4.1.0."
+
+# guard: package=domutils lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-f3vc-4w2g-4762"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "domutils 3.2.2 and 2.8.0 (the copy under renderkid, for dev-server error output) in docs-site build tooling only: cheerio 1.2.0 and 1.0.0-rc.12 (the blog plugin and the local search index), htmlparser2, css-select and cheerio-select. The flaw: getText(), textContent() and innerText() recurse once per level, so a deeply nested document overflows the call stack. Every document and selector these tools read comes from this repository, and the docs site ships as static HTML, so no outside input reaches domutils. The fix exists only in domutils 4.1.0, a major release: the newest cheerio (1.2.0) still requires ^3.2.2 (checked 2026-12-23), and there is no fixed 3.x or 2.x. Revisit when cheerio, css-select 5 and 4, htmlparser2 and renderkid releases that Docusaurus uses accept domutils >= 4.1.0."
+
+# guard: package=domutils lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-qx47-vpjg-465w"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "domutils 3.2.2 (2.8.0 is outside the affected range) in docs-site build tooling only: cheerio 1.2.0 and 1.0.0-rc.12 (the blog plugin and the local search index), htmlparser2, css-select and cheerio-select. The flaw: find(), findAll() and their helpers take time quadratic in the depth of the document. Every document and selector these tools read comes from this repository, and the docs site ships as static HTML, so no outside input reaches domutils. The fix exists only in domutils 4.1.0, a major release: the newest cheerio (1.2.0) still requires ^3.2.2 (checked 2026-12-23), and there is no fixed 3.x or 2.x. Revisit when cheerio, css-select 5 and 4, htmlparser2 and renderkid releases that Docusaurus uses accept domutils >= 4.1.0."
+
+# guard: package=postcss-selector-parser lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-67xj-gfww-g738"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "postcss-selector-parser 7.1.6 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only affected copy in a scanned lockfile. The flaw: parsing a crafted selector takes quadratic time; the advisory says that use on trusted input is not affected. npm parses a selector only for `npm query` and `npm sbom` (read in the 11.21.3 tarball, 2026-12-23), and in CI this npm runs only `npm version`. The fix is 7.1.8, but npm 11.21.3, the newest 11.x, bundles 7.1.6 (checked 2026-12-23), and a lockfile cannot change a bundled copy. Revisit when npm bundles postcss-selector-parser >= 7.1.8."
