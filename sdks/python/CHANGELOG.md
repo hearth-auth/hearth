@@ -44,6 +44,8 @@ All notable changes to `hearth-python` are documented here.
   or the client's own. Without one they raise `ConfigurationError`.
 - **Device sign-in works for a client with a secret** — `start_device_flow` sends
   `client_secret` when it is set.
+- **`poll_device_token(client_id=...)` for another client no longer sends the client's own
+  `client_secret`.** It goes out only with the client ID that it belongs to.
 - **`update_client` stores the trust level and authorization mode it is given** — the SDK
   sends the words that the route reads. The proto names were stored as `third_party` and
   `embedded`. `UpdateClientRequest` gains
