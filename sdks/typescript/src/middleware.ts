@@ -122,6 +122,7 @@ export interface HearthMiddlewareOptions extends AuthorizePermissionOptions {
   /**
    * When `true` (default), a request without a bearer token answers 401. When
    * `false`, it passes without claims; a token that is sent must still be valid.
+   * `false` cannot be combined with a scope, role or permission guard.
    */
   required?: boolean;
   /** Answer 403 unless the token's `scope` contains this value. */
@@ -198,6 +199,14 @@ function resolveMode(opts: HearthMiddlewareOptions): AccessTokenAuthorizationMod
 export function assertMiddlewareOptions(opts: HearthMiddlewareOptions): void {
   const mode = resolveMode(opts);
   const { client } = opts;
+  for (const guard of ["requiredScope", "requiredRole", "requiredPermission"] as const) {
+    if (opts[guard] === "") throw new ConfigurationError(`${guard} is empty`);
+    if (opts[guard] && opts.required === false) {
+      throw new ConfigurationError(
+        `required: false lets a request without a token pass, so it cannot go with ${guard}`,
+      );
+    }
+  }
   if (mode === "introspection" && (!client.clientId || !client.clientSecret)) {
     throw new ConfigurationError(
       "introspection mode needs a client with clientId and clientSecret",
@@ -390,23 +399,35 @@ export interface FastifyReplyLike {
 /**
  * Fastify `onRequest` / `preHandler` hook.
  *
- * On success it sets `request.hearthClaims`. Otherwise it sends 401, 403 or 503
- * with a JSON body and returns the reply, so that Fastify stops there: an async
- * hook that sends without returning the reply does not keep the handler from
- * running.
+ * On success it sets `request.hearthClaims` and calls `done()`. Otherwise it
+ * sends 401, 403 or 503 with a JSON body and never calls `done`, so the route
+ * handler cannot run. An async hook would not be safe: Fastify goes on when its
+ * promise settles, and before 5.12.10 also when the client hangs up early.
  *
  * @throws {@link ConfigurationError} when the client cannot serve the mode.
  */
 export function hearthFastifyHook(opts: HearthMiddlewareOptions) {
   assertMiddlewareOptions(opts);
-  return async (request: FastifyRequestLike, reply: FastifyReplyLike): Promise<unknown> => {
+  const mayProceed = async (
+    request: FastifyRequestLike,
+    reply: FastifyReplyLike,
+  ): Promise<boolean> => {
     const result = await authenticateRequest(headerValue(request.headers["authorization"]), opts);
     if (!result.ok) {
       for (const [name, value] of Object.entries(result.headers)) reply.header(name, value);
       reply.code(result.status).send(result.body);
-      return reply;
+      return false;
     }
     if (result.claims) request.hearthClaims = result.claims;
-    return undefined;
+    return true;
+  };
+  return (
+    request: FastifyRequestLike,
+    reply: FastifyReplyLike,
+    done: (err?: Error) => void,
+  ): void => {
+    mayProceed(request, reply).then((proceed) => {
+      if (proceed) done();
+    }, done);
   };
 }

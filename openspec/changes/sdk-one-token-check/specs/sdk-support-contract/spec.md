@@ -8,7 +8,8 @@ Within one SDK, every request adapter SHALL give the same answer for the same to
 3. In decision mode, every accepted request has asked `POST /oauth/authorize`. A guard that the endpoint cannot decide (a role), or a decision-mode setup without a permission, SHALL raise `ConfigurationError` at setup.
 4. A token that is sent SHALL be valid, also on a route where a token is optional. Only a request without a token is anonymous.
 5. When the token must be verified locally and the discovery document or the JWKS cannot be fetched, the middleware SHALL answer `503 Service Unavailable` without `WWW-Authenticate`. The token was not checked, so the answer SHALL NOT say that it is invalid.
-6. After a refusal, the framework SHALL NOT run the route handler, also when the application registers other hooks.
+6. After a refusal, the framework SHALL NOT run the route handler, also when the application registers other hooks, or the client closes the connection early.
+7. The TypeScript middleware SHALL raise `ConfigurationError` at setup for an empty scope, role or permission guard, and for a guard on a route where a token is optional.
 
 #### Scenario: Role removed after issuance, introspection mode
 - **WHEN** the token's `roles` claim holds `editor`, the introspection answer lists no roles, and the route requires the role `editor`
@@ -33,6 +34,14 @@ Within one SDK, every request adapter SHALL give the same answer for the same to
 #### Scenario: Fastify app with onSend hooks
 - **WHEN** a Fastify app has two async `onSend` hooks, and a request without a token reaches `hearthFastifyHook`
 - **THEN** the client gets `401`, and the route handler does not run
+
+#### Scenario: Client hangs up on a refused request
+- **WHEN** a Fastify 4 or 5 app has an `onSend` hook that waits, and a client sends a request without a token and closes the connection at once
+- **THEN** the route handler does not run
+
+#### Scenario: Guard on an optional route
+- **WHEN** an application sets up a TypeScript middleware with `required: false` and a required role
+- **THEN** setup fails with `ConfigurationError`
 
 #### Scenario: Next.js Route Handler in introspection mode
 - **WHEN** `getHearthClaims` runs with a client whose `expectedMode` is `introspection`, and the token's session was revoked

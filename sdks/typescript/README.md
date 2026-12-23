@@ -702,7 +702,7 @@ const allowed = await check(accessToken);
 |---|---|
 | `client` | The `HearthClient` to verify with. Create one per process so the JWKS cache is shared. |
 | `mode` | `"embedded"`, `"introspection"` or `"decision"`. Default: `client.expectedMode`, then `"embedded"`. |
-| `required` | Default `true`. When `false`, a request with no token goes through without claims. A token that is sent must still be valid. |
+| `required` | Default `true`. When `false`, a request with no token goes through without claims. A token that is sent must still be valid. Cannot be combined with a guard. |
 | `requiredScope` | Checked against the verified JWT in every mode. |
 | `requiredRole` | Embedded mode: checked against the verified JWT. Introspection mode: against the live roles. Not available in decision mode. |
 | `requiredPermission` | Checked per `mode` (see below). Decision mode needs it. |
