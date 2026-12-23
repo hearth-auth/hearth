@@ -582,7 +582,7 @@ Enable in `hearth.yaml`:
 agent_auth:
   capabilities:
     identity: true   # /v1/agents, /.well-known/agent.json
-    advanced: true   # /v1/aats, /v1/transaction-tokens, /v1/spiffe-mappings
+    advanced: true   # /v1/aats, /v1/transaction-tokens
 ```
 
 ### Agent CRUD + API keys

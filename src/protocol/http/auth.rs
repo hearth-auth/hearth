@@ -786,19 +786,11 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         | IdentityError::AatExpired
         | IdentityError::AatAudienceMismatch => (StatusCode::FORBIDDEN, "aat_validation_failed"),
         IdentityError::TransactionTokenReplayed => (StatusCode::CONFLICT, "txn_token_replayed"),
-        IdentityError::CrossRealmPolicyNotFound | IdentityError::SpiffeMappingNotFound => {
-            (StatusCode::NOT_FOUND, "not_found")
-        }
-        IdentityError::CrossRealmPolicyConflict | IdentityError::SpiffeMappingConflict => {
-            (StatusCode::CONFLICT, "already_exists")
-        }
+        IdentityError::CrossRealmPolicyNotFound => (StatusCode::NOT_FOUND, "not_found"),
+        IdentityError::CrossRealmPolicyConflict => (StatusCode::CONFLICT, "already_exists"),
         IdentityError::CrossRealmCapabilityNotAllowed { .. } => {
             (StatusCode::FORBIDDEN, "cross_realm_capability_not_allowed")
         }
-        IdentityError::SpiffeIdInvalid { .. } | IdentityError::SpiffeCertInvalid { .. } => {
-            (StatusCode::BAD_REQUEST, "spiffe_invalid")
-        }
-        IdentityError::SpiffeCertExpired => (StatusCode::UNAUTHORIZED, "spiffe_cert_expired"),
     }
 }
 

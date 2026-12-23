@@ -251,11 +251,6 @@ const UNGATED_ADMIN_ROUTES: &[(&str, &str, &str)] = &[
         "/v1/transaction-tokens/consume",
         r#"{"token":"not-a-real-token"}"#,
     ),
-    (
-        "GET",
-        "/v1/spiffe-mappings/agt_00000000-0000-0000-0000-0000000000a3",
-        "",
-    ),
     ("GET", "/v1/cross-realm-policies", ""),
     ("GET", "/v1/cross-realm-policies/no-such-policy", ""),
     (
