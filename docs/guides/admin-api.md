@@ -30,7 +30,7 @@ include those it holds only through an organization-scoped role or grant. The ru
   The `error_description` is `"this changes what a stronger administrator holds; an administrator
   with hearth.admin has to make this change"`;
 - sessions and consents: `GET /admin/users/{id}/sessions`, `DELETE /admin/sessions/{id}`,
-  `DELETE /admin/users/{id}/consents/{client_id}`;
+  `GET /admin/users/{id}/consents`, `DELETE /admin/users/{id}/consents/{client_id}`;
 - organizations: `DELETE /admin/organizations/{id}` and SCIM `DELETE /Groups/{id}` (every member
   of the organization), and SCIM `PUT`/`PATCH /Groups/{id}` (every member the change
   removes). Leaving an organization strips the admin permissions a user holds only in it;

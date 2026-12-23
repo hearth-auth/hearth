@@ -2,7 +2,7 @@
 
 - [x] 1.1 Test first: one table over every REST way to give somebody something.
 - [x] 1.2 A test over the source fails for a new write that does not name who receives it.
-- [x] 1.3 Test first: a user admin does not read the sessions of somebody who outranks them.
+- [x] 1.3 Test first: a user admin does not read the sessions or OAuth consents of somebody who outranks them.
 
 ## 2. Role edits and token limits
 
