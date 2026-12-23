@@ -165,16 +165,19 @@ describe("a hook that is not called the way Fastify calls it", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
-  it("passes an error on when the check fails without a reason", async () => {
-    const client = new HearthClient({ issuerUrl: issuer.issuer });
-    const headers = {
-      get authorization(): string {
-        throw undefined;
-      },
-    };
-    const done = vi.fn();
-    hearthFastifyHook({ client })({ headers } as never, {} as never, done);
-    await vi.waitFor(() => expect(done).toHaveBeenCalled());
-    expect(done.mock.calls[0]![0]).toBeInstanceOf(Error);
-  });
+  it.each([undefined, false, 0, ""])(
+    "passes an error on when the check fails with %j",
+    async (reason) => {
+      const client = new HearthClient({ issuerUrl: issuer.issuer });
+      const headers = {
+        get authorization(): string {
+          throw reason;
+        },
+      };
+      const done = vi.fn();
+      hearthFastifyHook({ client })({ headers } as never, {} as never, done);
+      await vi.waitFor(() => expect(done).toHaveBeenCalled());
+      expect(done.mock.calls[0]![0]).toBeInstanceOf(Error);
+    },
+  );
 });
