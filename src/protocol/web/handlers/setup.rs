@@ -170,14 +170,7 @@ pub async fn setup_submit(
 
     let password = CleartextPassword::new(form.admin_password.as_bytes().to_vec());
 
-    let base_url = derive_base_url(
-        state
-            .config
-            .as_ref()
-            .and_then(|c| c.onboarding.base_url.as_deref()),
-        &state.fallback_base_url(),
-        &headers,
-    );
+    let base_url = state.public_base_url();
     match state.onboarding.complete_setup(
         form.admin_email.trim(),
         form.admin_display_name.trim(),
@@ -249,79 +242,9 @@ pub(super) fn validate_setup_form(form: &SetupForm) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn derive_base_url(
-    configured_base_url: Option<&str>,
-    fallback_origin: &str,
-    _headers: &HeaderMap,
-) -> String {
-    configured_base_url
-        .unwrap_or(fallback_origin)
-        .trim_end_matches('/')
-        .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::header;
-
-    #[test]
-    fn derive_base_url_uses_configured_origin() {
-        let mut h = HeaderMap::new();
-        h.insert(
-            header::HOST,
-            "auth.example.com:8420".parse().expect("valid header"),
-        );
-        h.insert("x-forwarded-proto", "https".parse().expect("valid header"));
-        assert_eq!(
-            derive_base_url(
-                Some("https://canonical.example.com"),
-                "http://127.0.0.1:8420",
-                &h
-            ),
-            "https://canonical.example.com"
-        );
-    }
-
-    #[test]
-    fn derive_base_url_ignores_host_and_forwarded_proto_headers() {
-        let mut h = HeaderMap::new();
-        h.insert(
-            header::HOST,
-            "attacker.example".parse().expect("valid header"),
-        );
-        h.insert("x-forwarded-proto", "https".parse().expect("valid header"));
-        assert_eq!(
-            derive_base_url(
-                Some("https://auth.example.com"),
-                "http://127.0.0.1:8420",
-                &h
-            ),
-            "https://auth.example.com"
-        );
-    }
-
-    #[test]
-    fn derive_base_url_falls_back_to_bind_origin_with_port() {
-        let h = HeaderMap::new();
-        assert_eq!(
-            derive_base_url(None, "http://127.0.0.1:8420", &h),
-            "http://127.0.0.1:8420"
-        );
-    }
-
-    #[test]
-    fn derive_base_url_trims_trailing_slash() {
-        let h = HeaderMap::new();
-        assert_eq!(
-            derive_base_url(
-                Some("https://auth.example.com/"),
-                "http://127.0.0.1:8420",
-                &h
-            ),
-            "https://auth.example.com"
-        );
-    }
 
     #[test]
     fn validate_setup_form_requires_email_at_sign() {

@@ -507,11 +507,7 @@ async fn send_onboarding_invitation(
     realm_name: &str,
     email: &str,
 ) {
-    let base_url = state
-        .config
-        .as_ref()
-        .and_then(|c| c.onboarding.base_url.as_deref())
-        .unwrap_or("http://localhost:8420");
+    let base_url = state.public_base_url();
 
     if let Ok(Some(token)) = state.identity.request_password_reset(realm_id, email).await {
         let reset_url = format!(
@@ -725,12 +721,7 @@ pub async fn admin_onboarding_email_test_post(
         ),
         Some(email_service) => {
             let to = recipient.clone();
-            let base_url = state
-                .config
-                .as_ref()
-                .and_then(|c| c.onboarding.base_url.as_deref())
-                .unwrap_or("http://localhost:8420")
-                .to_string();
+            let base_url = state.public_base_url();
             let url = format!(
                 "{}/ui/setup?token=test-email-check",
                 base_url.trim_end_matches('/')
@@ -777,12 +768,7 @@ pub async fn admin_onboarding_complete_get(
     RequireAdmin(session): RequireAdmin,
     Query(params): Query<WizardStepParams>,
 ) -> Response {
-    let base_url = state
-        .config
-        .as_ref()
-        .and_then(|c| c.onboarding.base_url.as_deref())
-        .unwrap_or("http://localhost:8420")
-        .to_string();
+    let base_url = state.public_base_url();
 
     let app_name = if params.app.is_empty() {
         None
