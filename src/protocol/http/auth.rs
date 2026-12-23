@@ -3,9 +3,9 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
 
-use crate::core::{ClientId, RealmId, UserId};
+use crate::core::{RealmId, UserId};
 use crate::protocol::admin_auth::{
-    ExportRateLimitOutcome, RateLimitOutcome, TokenRateLimitOutcome, TokenRateLimiter,
+    ExportRateLimitOutcome, RateLimitOutcome, TokenRateLimitOutcome,
 };
 use crate::rbac::RbacError;
 
@@ -395,49 +395,7 @@ pub(crate) fn emit_export_watermark(
     );
 }
 
-pub(crate) fn check_token_rate_limit(
-    state: &AppState,
-    realm_id: &RealmId,
-    client_id: &ClientId,
-) -> Result<(), Response> {
-    token_rate_limit_outcome(&state.token_rate_limiter.check(
-        realm_id,
-        client_id,
-        state.clock.now().as_micros(),
-    ))
-}
-
-pub(crate) fn check_anonymous_token_rate_limit(
-    state: &AppState,
-    realm_id: &RealmId,
-    client_ip: &str,
-) -> Result<(), Response> {
-    let bucket = TokenRateLimiter::anonymous_ip_bucket(client_ip);
-    token_rate_limit_outcome(&state.token_rate_limiter.check_bucket(
-        realm_id,
-        &bucket,
-        state.clock.now().as_micros(),
-    ))
-}
-
-pub(crate) fn check_client_or_ip_rate_limit(
-    limiter: &TokenRateLimiter,
-    realm_id: &RealmId,
-    claimed_client: Option<&ClientId>,
-    peer_ip: &str,
-    now: crate::core::Timestamp,
-) -> Result<(), Response> {
-    token_rate_limit_outcome(&match claimed_client {
-        Some(client) => limiter.check(realm_id, client, now.as_micros()),
-        None => limiter.check_bucket(
-            realm_id,
-            &TokenRateLimiter::anonymous_ip_bucket(peer_ip),
-            now.as_micros(),
-        ),
-    })
-}
-
-fn token_rate_limit_outcome(outcome: &TokenRateLimitOutcome) -> Result<(), Response> {
+pub(crate) fn token_rate_limit_outcome(outcome: &TokenRateLimitOutcome) -> Result<(), Response> {
     match outcome {
         TokenRateLimitOutcome::Allowed => Ok(()),
         TokenRateLimitOutcome::Exceeded { retry_after_secs } => {

@@ -321,8 +321,8 @@ paths:
             authentication (carries `WWW-Authenticate: Basic`)
         "429":
           description: >-
-            The client's `security.rate_limiting.token_per_minute` budget
-            (keyed on the claimed `client_id`, else the client IP) is spent;
+            The `security.rate_limiting.token_per_minute` budget of the
+            source address, or of the confidential client, is spent;
             retry after `Retry-After` seconds
         "503":
           description: >-

@@ -2,18 +2,18 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 
-use crate::protocol::client_info::PeerAddr;
+use crate::core::RealmId;
+use crate::protocol::client_info::{extract_client_ip, PeerAddr};
 
 use super::super::{
     extract_realm_id, identity_error_to_response, validate_resource_token_with_dpop, AppState,
 };
 
 use super::client_auth::{
-    check_claimed_client_rate_limit, verify_introspection_client, verify_revocation_client,
-    ClientBudget,
+    claimed_client, verify_introspection_client, verify_revocation_client, RequestBudget,
 };
 use super::cors::apply_cors_to_response;
 use super::{HttpIntrospectionBody, HttpRevocationBody, JsonOrForm};
@@ -29,17 +29,30 @@ pub(super) async fn token_revocation(
         Err(e) => return e.into_response(),
     };
 
-    if let Err(resp) = check_claimed_client_rate_limit(
-        &state,
-        &realm_id,
+    let claimed = claimed_client(
         &headers,
         body.client_id.as_deref(),
-        peer_addr,
-        ClientBudget::Token,
-    ) {
-        return resp;
-    }
-    let client_id = match verify_revocation_client(&state, &realm_id, &headers, &body).await {
+        body.client_assertion_type.as_deref(),
+        body.client_assertion.as_deref(),
+    );
+    let client_ip = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
+    let limiter = &state.token_rate_limiter;
+    let budget = match RequestBudget::open(&state, limiter, &realm_id, claimed, &client_ip).await {
+        Ok(budget) => budget,
+        Err(resp) => return resp,
+    };
+    let resp = revoke(&state, &realm_id, &headers, body).await;
+    budget.settle(resp.status());
+    resp
+}
+
+async fn revoke(
+    state: &AppState,
+    realm_id: &RealmId,
+    headers: &HeaderMap,
+    body: HttpRevocationBody,
+) -> Response {
+    let client_id = match verify_revocation_client(state, realm_id, headers, &body).await {
         Ok(id) => id,
         Err(resp) => return resp,
     };
@@ -50,7 +63,7 @@ pub(super) async fn token_revocation(
         revoking_client_id: Some(client_id.clone()),
     };
 
-    let mut resp = match state.identity.revoke_token(&realm_id, &request).await {
+    let mut resp = match state.identity.revoke_token(realm_id, &request).await {
         Ok(session_ended) => {
             if session_ended {
                 crate::metrics::metrics().active_sessions.dec();
@@ -60,7 +73,7 @@ pub(super) async fn token_revocation(
         Err(crate::identity::IdentityError::InvalidToken) => StatusCode::OK.into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     };
-    apply_cors_to_response(&mut resp, &state, &realm_id, &client_id, &headers).await;
+    apply_cors_to_response(&mut resp, state, realm_id, &client_id, headers).await;
     resp
 }
 
@@ -75,17 +88,30 @@ pub(super) async fn token_introspection(
         Err(e) => return e.into_response(),
     };
 
-    if let Err(resp) = check_claimed_client_rate_limit(
-        &state,
-        &realm_id,
+    let claimed = claimed_client(
         &headers,
         body.client_id.as_deref(),
-        peer_addr,
-        ClientBudget::Token,
-    ) {
-        return resp;
-    }
-    let client_id = match verify_introspection_client(&state, &realm_id, &headers, &body).await {
+        body.client_assertion_type.as_deref(),
+        body.client_assertion.as_deref(),
+    );
+    let client_ip = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
+    let limiter = &state.token_rate_limiter;
+    let budget = match RequestBudget::open(&state, limiter, &realm_id, claimed, &client_ip).await {
+        Ok(budget) => budget,
+        Err(resp) => return resp,
+    };
+    let resp = introspect(&state, &realm_id, &headers, body).await;
+    budget.settle(resp.status());
+    resp
+}
+
+async fn introspect(
+    state: &AppState,
+    realm_id: &RealmId,
+    headers: &HeaderMap,
+    body: HttpIntrospectionBody,
+) -> Response {
+    let client_id = match verify_introspection_client(state, realm_id, headers, &body).await {
         Ok(id) => id,
         Err(resp) => return resp,
     };
@@ -96,11 +122,11 @@ pub(super) async fn token_introspection(
         introspecting_client_id: Some(client_id.clone()),
     };
 
-    let mut resp = match state.identity.introspect_token(&realm_id, &request).await {
+    let mut resp = match state.identity.introspect_token(realm_id, &request).await {
         Ok(response) => (StatusCode::OK, Json(response)).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     };
-    apply_cors_to_response(&mut resp, &state, &realm_id, &client_id, &headers).await;
+    apply_cors_to_response(&mut resp, state, realm_id, &client_id, headers).await;
     resp
 }
 

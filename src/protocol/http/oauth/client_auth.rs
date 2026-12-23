@@ -3,11 +3,10 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 
 use crate::core::{ClientId, RealmId};
-use crate::protocol::client_info::extract_client_ip;
+use crate::protocol::admin_auth::TokenRateLimiter;
 
 use super::super::{
-    check_anonymous_token_rate_limit, check_token_rate_limit, identity_error_to_response,
-    kdf_shed_json_response, AppState,
+    identity_error_to_response, kdf_shed_json_response, token_rate_limit_outcome, AppState,
 };
 
 use super::{AssertionCheck, ClientAssertion, HttpIntrospectionBody, HttpRevocationBody};
@@ -147,44 +146,67 @@ pub(super) fn client_auth_refusal(err: &crate::identity::IdentityError) -> Respo
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum ClientBudget {
-    Token,
-    Par,
-}
-
-pub(super) fn check_claimed_client_rate_limit(
-    state: &AppState,
-    realm_id: &RealmId,
+pub(super) fn claimed_client(
     headers: &HeaderMap,
     body_client_id: Option<&str>,
-    peer_addr: std::net::SocketAddr,
-    budget: ClientBudget,
-) -> Result<(), Response> {
-    let claimed = body_client_id
-        .and_then(non_empty_credential)
-        .map(str::to_string)
-        .or_else(|| parse_basic_auth(headers).map(|(id, _)| id));
-    let claimed = claimed
-        .and_then(|raw| raw.parse::<uuid::Uuid>().ok())
-        .map(ClientId::new);
-    match (budget, claimed) {
-        (ClientBudget::Par, claimed) => {
-            let client_ip = extract_client_ip(headers, peer_addr, &state.trusted_proxies);
-            super::auth::check_client_or_ip_rate_limit(
-                &state.par_rate_limiter,
-                realm_id,
-                claimed.as_ref(),
-                &client_ip,
-                state.clock.now(),
-            )
+    assertion_type: Option<&str>,
+    assertion: Option<&str>,
+) -> Option<ClientId> {
+    let mut claimed = body_client_id.unwrap_or_default().to_string();
+    backfill_client_id(headers, &mut claimed, assertion_type, assertion);
+    claimed.parse::<uuid::Uuid>().ok().map(ClientId::new)
+}
+
+pub(super) struct RequestBudget<'a> {
+    limiter: &'a TokenRateLimiter,
+    realm_id: &'a RealmId,
+    client: Option<String>,
+    source: String,
+}
+
+impl<'a> RequestBudget<'a> {
+    pub(super) async fn open(
+        state: &AppState,
+        limiter: &'a TokenRateLimiter,
+        realm_id: &'a RealmId,
+        claimed: Option<ClientId>,
+        client_ip: &str,
+    ) -> Result<Self, Response> {
+        let now = state.clock.now().as_micros();
+        let source = TokenRateLimiter::anonymous_ip_bucket(client_ip);
+        token_rate_limit_outcome(&limiter.check_bucket(realm_id, &source, now))?;
+        let mut budget = Self {
+            limiter,
+            realm_id,
+            client: None,
+            source,
+        };
+        let Some(claimed) = claimed else {
+            return Ok(budget);
+        };
+        let client = state.identity.get_client(realm_id, &claimed).await;
+        if matches!(client, Ok(Some(client)) if !client.is_public()) {
+            let outcome = limiter.check(realm_id, &claimed, now);
+            budget.client = Some(claimed.as_uuid().to_string());
+            if let Err(refusal) = token_rate_limit_outcome(&outcome) {
+                limiter.give_back(realm_id, &budget.source);
+                return Err(refusal);
+            }
         }
-        (ClientBudget::Token, Some(client_id)) => {
-            check_token_rate_limit(state, realm_id, &client_id)
+        Ok(budget)
+    }
+
+    pub(super) fn settle(mut self, status: StatusCode) {
+        if status.is_success() && self.client.take().is_some() {
+            self.limiter.give_back(self.realm_id, &self.source);
         }
-        (ClientBudget::Token, None) => {
-            let client_ip = extract_client_ip(headers, peer_addr, &state.trusted_proxies);
-            check_anonymous_token_rate_limit(state, realm_id, &client_ip)
+    }
+}
+
+impl Drop for RequestBudget<'_> {
+    fn drop(&mut self) {
+        if let Some(client) = &self.client {
+            self.limiter.give_back(self.realm_id, client);
         }
     }
 }

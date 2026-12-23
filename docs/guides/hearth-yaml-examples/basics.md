@@ -156,7 +156,9 @@ realms:
 - Rate limit fields live under `realms.<name>.auth.rate_limit`, not at the top level.
 - Lockout is per-account (not per-IP). Combine with a WAF or reverse proxy for IP-level rate
   limiting.
-- A locked account can be manually unlocked via the Admin UI or `PATCH /admin/users/{id}`.
+- After the lockout ends the count starts again from zero.
+- To unlock an account sooner, send `PATCH /admin/users/{id}` with `{"status": "active"}`, or have
+  the user complete a password reset.
 
 ---
 

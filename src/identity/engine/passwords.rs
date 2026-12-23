@@ -251,6 +251,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         self.set_password_reset_watermark(realm_id, user_id, now)?;
+        self.clear_attempts(realm_id, user_id);
 
         self.record_audit(
             realm_id,
