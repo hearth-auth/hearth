@@ -28,10 +28,10 @@ use super::{
     Webhook, WebhookId,
 };
 
+#[macro_use]
+mod calls;
 mod carried;
-mod define;
 use carried::Carried;
-use define::identity_facade;
 
 #[derive(Clone)]
 pub struct IdentityFacade {

@@ -171,7 +171,7 @@ pub(crate) fn not_found_authed(
             chrome: true,
             active: "",
             user_email: Some(session.user_email.clone()),
-            is_admin: true,
+            is_admin: super::handlers::is_admin(state, session),
             flash: None,
             csrf: session.csrf.clone(),
             narrow: true,

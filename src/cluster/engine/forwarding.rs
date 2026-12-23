@@ -5,7 +5,8 @@ use tracing::warn;
 
 use crate::cluster::network::ForwardFailure;
 use crate::cluster::types::{
-    ForwardedWriteOutcome, HearthLogResponse, HearthRaftConfig, RaftCommand,
+    FollowerStamp, ForwardDeadline, ForwardedWriteOutcome, HearthLogResponse, HearthRaftConfig,
+    RaftCommand,
 };
 use crate::cluster::wire::{self, MAX_COMMAND_BYTES};
 use crate::metrics::ForwardedWriteOutcomeLabel;
@@ -32,6 +33,7 @@ enum ForwardAttempt {
         response: HearthLogResponse,
     },
     Retryable(Option<u64>),
+    TooLate,
     Failed(ClusterError),
 }
 const MAX_ROUTING_ROUNDS: usize = 4;
@@ -52,6 +54,7 @@ impl ClusterEngine {
         let mut forwards = 0_u8;
         let mut refused_by: Option<u64> = None;
         let mut named: Option<u64> = None;
+        let mut stale: Option<FollowerStamp> = None;
 
         for _ in 0..MAX_ROUTING_ROUNDS {
             if !self.await_step_down(deadline).await {
@@ -77,10 +80,12 @@ impl ClusterEngine {
                 continue;
             }
             self.await_cluster_id(deadline).await?;
+            let Some(stamp) = forwarding.stamps.next(leader, stale, deadline).await else {
+                continue;
+            };
             let leader_addr = self.node_addr(leader);
-            forwards += 1;
             match self
-                .forward_once(forwarding, leader, &leader_addr, &cmd, deadline)
+                .forward_once(forwarding, (leader, stamp), &leader_addr, &cmd, deadline)
                 .await
             {
                 ForwardAttempt::Committed {
@@ -96,7 +101,12 @@ impl ClusterEngine {
                     applied?;
                     return Ok(response);
                 }
-                ForwardAttempt::Retryable(next) if forwards < 2 => {
+                ForwardAttempt::TooLate => {
+                    stale = Some(stamp);
+                    named = Some(leader);
+                }
+                ForwardAttempt::Retryable(next) if forwards == 0 => {
+                    forwards += 1;
                     refused_by = Some(leader);
                     named = next;
                 }
@@ -192,13 +202,19 @@ impl ClusterEngine {
     async fn forward_once(
         &self,
         forwarding: &Forwarding,
-        leader: u64,
+        (leader, leader_stamp): (u64, FollowerStamp),
         leader_addr: &str,
         cmd: &RaftCommand,
         deadline: tokio::time::Instant,
     ) -> ForwardAttempt {
         let (attempt, label) = self
-            .forward_once_unrecorded(forwarding, leader, leader_addr, cmd, deadline)
+            .forward_once_unrecorded(
+                forwarding,
+                (leader, leader_stamp),
+                leader_addr,
+                cmd,
+                deadline,
+            )
             .await;
         if let Some(label) = label {
             crate::metrics::metrics().record_forwarded_write(label);
@@ -209,7 +225,7 @@ impl ClusterEngine {
     async fn forward_once_unrecorded(
         &self,
         forwarding: &Forwarding,
-        leader: u64,
+        (leader, leader_stamp): (u64, FollowerStamp),
         leader_addr: &str,
         cmd: &RaftCommand,
         deadline: tokio::time::Instant,
@@ -235,7 +251,13 @@ impl ClusterEngine {
         };
         let answer = match forwarding
             .client
-            .forward(leader, leader_addr, payload, timeout)
+            .forward(
+                leader,
+                leader_addr,
+                payload,
+                ForwardDeadline::after(leader_stamp, timeout),
+                timeout,
+            )
             .await
         {
             Ok(answer) => answer,
@@ -279,6 +301,7 @@ impl ClusterEngine {
             Ok(ForwardedWriteOutcome::NotLeader { leader_id }) => {
                 (ForwardAttempt::Retryable(leader_id), Some(L::NotLeader))
             }
+            Ok(ForwardedWriteOutcome::TooLate) => (ForwardAttempt::TooLate, None),
             Ok(ForwardedWriteOutcome::Busy) => (
                 ForwardAttempt::Failed(ClusterError::LeaderBusy {
                     leader_addr: leader_addr.to_string(),
@@ -324,8 +347,16 @@ impl ClusterEngine {
         }
     }
 
-    pub(super) async fn serve_forwarded_write(&self, payload: &[u8]) -> ForwardedWriteOutcome {
-        let (Some(raft), Some(forwarding)) = (self.raft.as_ref(), self.forwarding.as_ref()) else {
+    pub(super) async fn serve_forwarded_write(
+        &self,
+        payload: &[u8],
+        deadline: Option<ForwardDeadline>,
+    ) -> ForwardedWriteOutcome {
+        let (Some(raft), Some(forwarding), Some(gate)) = (
+            self.raft.as_ref(),
+            self.forwarding.as_ref(),
+            self.read_gate.as_ref(),
+        ) else {
             return ForwardedWriteOutcome::Rejected {
                 reason: "this node does not run in cluster mode".to_string(),
             };
@@ -349,6 +380,11 @@ impl ClusterEngine {
             return ForwardedWriteOutcome::NotLeader { leader_id: None };
         }
         let cmd = cmd.restamped(self.leader_timestamp_now());
+        if !gate.in_time(deadline) {
+            warn!("a forwarded write arrived too late to be proposed; it was not written");
+            crate::metrics::metrics().record_forwarded_write(ForwardedWriteOutcomeLabel::TooLate);
+            return ForwardedWriteOutcome::TooLate;
+        }
         match self.propose_local(raft, cmd).await {
             Ok(resp) => ForwardedWriteOutcome::Committed {
                 log_index: resp.log_id.index,

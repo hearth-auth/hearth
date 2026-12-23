@@ -74,6 +74,7 @@ pub enum ForwardedMembersOutcome {
         view: MembersView,
     },
     Refused(Refusal),
+    TooLate,
     NotLeader {
         leader_id: u64,
     },
@@ -171,6 +172,7 @@ mod tests {
             ForwardedMembersOutcome::Done { change: None, view },
             ForwardedMembersOutcome::Refused(Refusal::LearnerNotReady(NotReady::KekMismatch)),
             ForwardedMembersOutcome::Refused(Refusal::WrongRole { node_id: 9 }),
+            ForwardedMembersOutcome::TooLate,
             ForwardedMembersOutcome::NotLeader { leader_id: 2 },
             ForwardedMembersOutcome::Refused(Refusal::Unavailable),
             ForwardedMembersOutcome::Unknown {
