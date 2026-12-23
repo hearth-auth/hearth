@@ -476,9 +476,7 @@ pub async fn mfa_passkey_challenge_complete(
         );
     }
 
-    let exp_secs = u64::try_from(state.clock.now().as_secs())
-        .unwrap_or_default()
-        .saturating_add(super::auth::MFA_PENDING_TTL_SECS);
+    let exp_secs = super::auth::spent_mfa_nonce_until(state.clock.now());
     match state
         .identity
         .redeem_mfa_nonce(&pending.realm_id, &pending.nonce, exp_secs)

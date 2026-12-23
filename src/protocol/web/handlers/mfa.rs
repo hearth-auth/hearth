@@ -246,9 +246,7 @@ pub async fn mfa_challenge_submit(
 
     {
         let nonce = &pending.nonce;
-        let exp_secs = u64::try_from(state.clock.now().as_secs())
-            .unwrap_or_default()
-            .saturating_add(super::auth::MFA_PENDING_TTL_SECS);
+        let exp_secs = super::auth::spent_mfa_nonce_until(state.clock.now());
         match state
             .identity
             .redeem_mfa_nonce(&pending.realm_id, nonce, exp_secs)
@@ -743,9 +741,7 @@ pub async fn mfa_enroll_required_submit(
     .await;
 
     {
-        let exp_secs = u64::try_from(state.clock.now().as_secs())
-            .unwrap_or_default()
-            .saturating_add(super::auth::MFA_PENDING_TTL_SECS);
+        let exp_secs = super::auth::spent_mfa_nonce_until(state.clock.now());
         match state
             .identity
             .redeem_mfa_nonce(&pending.realm_id, &pending.nonce, exp_secs)

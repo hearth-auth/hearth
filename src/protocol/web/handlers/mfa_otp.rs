@@ -215,17 +215,28 @@ pub async fn mfa_otp_challenge_form(
     if let Some(cookie) = fresh_cookie {
         append_cookie(&mut resp, &cookie);
     }
-    append_cookie(
-        &mut resp,
-        &super::auth::issue_mfa_otp_cookie(
-            &state.cookie_secret,
-            &pending,
-            factor.as_str(),
-            &nonce,
-            secure,
-        ),
-    );
+    append_code_cookies(&state, &mut resp, &realm, &pending, factor, &nonce, secure);
     resp
+}
+
+fn append_code_cookies(
+    state: &WebState,
+    resp: &mut Response,
+    realm: &crate::identity::Realm,
+    pending: &super::auth::MfaPending,
+    factor: OtpFactor,
+    nonce: &str,
+    secure: bool,
+) {
+    let secret = &state.cookie_secret;
+    let ttl = super::auth::mfa_pending_ttl_for_code(realm.config().email_code_ttl_secs());
+    let now = state.clock.now();
+    for cookie in [
+        super::auth::issue_mfa_otp_cookie(secret, pending, factor.as_str(), nonce, ttl, secure),
+        super::auth::mfa_pending_cookie(secret, pending, ttl, secure, now),
+    ] {
+        append_cookie(resp, &cookie);
+    }
 }
 
 fn otp_issue_failure_response(
@@ -330,7 +341,7 @@ pub async fn mfa_otp_challenge_submit(
         );
     }
 
-    let now_ts = match verify_otp_attempt(
+    if let Err(response) = verify_otp_attempt(
         &state,
         &headers,
         &pending,
@@ -342,11 +353,10 @@ pub async fn mfa_otp_challenge_submit(
     )
     .await
     {
-        Ok(now_ts) => now_ts,
-        Err(response) => return response,
-    };
+        return response;
+    }
 
-    let exp_secs = now_ts.saturating_add(super::auth::MFA_PENDING_TTL_SECS);
+    let exp_secs = super::auth::spent_mfa_nonce_until(state.clock.now());
     match state
         .identity
         .redeem_mfa_nonce(&pending.realm_id, &pending.nonce, exp_secs)
@@ -413,7 +423,7 @@ async fn verify_otp_attempt(
     otp_nonce: &str,
     code: &str,
     client_ip: Option<&str>,
-) -> Result<u64, Response> {
+) -> Result<(), Response> {
     if state
         .identity
         .check_second_factor_budget(&pending.realm_id, &pending.user_id)
@@ -457,7 +467,7 @@ async fn verify_otp_attempt(
         .identity
         .clear_second_factor_failures(&pending.realm_id, &pending.user_id)
         .await;
-    Ok(now_ts)
+    Ok(())
 }
 
 async fn verify_login_otp(
