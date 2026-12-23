@@ -101,7 +101,7 @@ function extendRunningTest(waitMs: number): void {
   } catch {
     return; // global setup: no test runs
   }
-  info.setTimeout(info.timeout + waitMs);
+  if (info.timeout > 0) info.setTimeout(info.timeout + waitMs); // 0 is "no limit"
 }
 
 /**

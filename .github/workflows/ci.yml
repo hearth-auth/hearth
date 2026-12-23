@@ -1064,6 +1064,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
 
+    env:
+      # The server and the tests read it: the password of the dev mail inbox.
+      HEARTH_MAILCATCHER_PASSWORD: ci-mailcatcher
+
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -1101,8 +1105,8 @@ jobs:
       - name: Wait for server to be ready
         run: cd tests/ui && npx wait-on http://127.0.0.1:8420/health --timeout 60000
 
-      - name: Run smoke + regression + components + accessibility (blocking)
-        run: bash tests/ui/pw-run.sh test --project=smoke --project=regression --project=components --project=destructive --project=accessibility
+      - name: Run smoke + flows + regression + components + accessibility (blocking)
+        run: bash tests/ui/pw-run.sh test --project=smoke --project=flows --project=regression --project=components --project=destructive --project=accessibility
 
       - name: Generate coverage gaps report
         if: always()
