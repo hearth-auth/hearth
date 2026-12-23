@@ -284,6 +284,8 @@ struct BackupClient {
     require_pkce: bool,
     #[serde(default)]
     agent: bool,
+    #[serde(default)]
+    yaml_managed: bool,
 }
 
 fn default_true() -> bool {
@@ -369,6 +371,7 @@ impl BackupClient {
             created_at: self.created_at,
             require_pkce: Some(self.require_pkce),
             agent: self.agent,
+            yaml_managed: self.yaml_managed,
         }
     }
 }

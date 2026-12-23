@@ -441,7 +441,7 @@ async fn a_deny_added_later_reaches_the_places_that_answer_live() {
 #[tokio::test]
 async fn a_tool_call_needs_the_permission_in_the_token_and_now() {
     let f = fixture().await;
-    let old = f.token();
+    let old = f.token_for(TokenIssuanceContext::default());
     let fax = f.role(&["tool.fax.invoke"], &[]);
     f.assign(Subject::User(f.user.clone()), fax, Scope::Realm);
     assert!(!f.calls(&old, "fax").await, "not in the token");

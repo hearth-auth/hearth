@@ -83,10 +83,7 @@ async fn seed_realm(
         .register_confidential_client("hearth-loadtest-cc")
         .await?;
     client.set_introspection_mode(&cc_client_id).await?;
-    println!(
-        "    registered confidential client_credentials client {} (issuance plane)",
-        &cc_client_id[..8]
-    );
+    println!("    registered confidential client_credentials client (issuance plane)");
 
     let mut users = Vec::with_capacity(params.users_per_realm as usize);
     for user_index in 0..params.users_per_realm {

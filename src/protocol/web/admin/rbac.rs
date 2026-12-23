@@ -725,7 +725,7 @@ pub async fn admin_rbac_permissions(
 
     let roles_page = state
         .rbac
-        .list_roles(target.id(), None, 200)
+        .list_roles(target.id(), None, usize::MAX)
         .unwrap_or_default();
 
     let mut by_name: std::collections::BTreeMap<String, PermissionRow> =
@@ -1289,7 +1289,7 @@ pub async fn admin_rbac_roles(
 ) -> Response {
     let page = state
         .rbac
-        .list_roles(target.id(), None, 200)
+        .list_roles(target.id(), None, usize::MAX)
         .unwrap_or_default();
 
     let roles = page

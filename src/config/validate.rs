@@ -836,16 +836,15 @@ fn validate_realm_protected_resources_all(
     }
 }
 
-fn warn_about_reserved_realm_name(name: &str, config: &Config) {
+fn check_realm_name(name: &str, config: &Config) -> Result<(), crate::identity::IdentityError> {
+    crate::identity::validate_realm_name(name)?;
     let reserved = &config.security.reserved_slugs;
-    if crate::identity::validate_realm_name(name).is_err()
-        || reserved.iter().any(|slug| slug.eq_ignore_ascii_case(name))
-    {
-        tracing::warn!(
-            realm = name,
-            "this realm name is reserved: an existing realm keeps it, a new one is not created"
-        );
+    if reserved.iter().any(|slug| slug.eq_ignore_ascii_case(name)) {
+        return Err(crate::identity::IdentityError::ReservedSlug {
+            slug: name.to_string(),
+        });
     }
+    Ok(())
 }
 
 fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue>) {
@@ -853,12 +852,11 @@ fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue
         if name == "system" || realm.archive_drop.unwrap_or(false) {
             continue;
         }
-        match crate::identity::validate_realm_name_form(name) {
-            Err(e) => issues.push(ValidationIssue {
+        if let Err(e) = check_realm_name(name, config) {
+            issues.push(ValidationIssue {
                 field: format!("realms.{name}"),
                 reason: e.to_string(),
-            }),
-            Ok(()) => warn_about_reserved_realm_name(name, config),
+            });
         }
         for issue in super::reconcile::check_realm(name, realm) {
             let covered = issues.iter().any(|known| {
@@ -1225,6 +1223,60 @@ fn validate_app_require_pkce(
     }
 }
 
+fn validate_app_uris(
+    prefix: &str,
+    app: &super::types::ApplicationYamlConfig,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    for (key, uri, loopback) in [
+        ("backchannel_logout_uri", &app.backchannel_logout_uri, false),
+        (
+            "frontchannel_logout_uri",
+            &app.frontchannel_logout_uri,
+            true,
+        ),
+    ] {
+        if let Some(Err(e)) = uri
+            .as_deref()
+            .map(|uri| crate::identity::validate_logout_uri(key, uri, loopback))
+        {
+            issues.push(ValidationIssue {
+                field: format!("{prefix}.{key}"),
+                reason: e.to_string(),
+            });
+        }
+    }
+    for origin in app.cors_origins.iter().flatten() {
+        if let Err(e) = crate::identity::validate_cors_origin(origin) {
+            issues.push(ValidationIssue {
+                field: format!("{prefix}.cors_origins"),
+                reason: e.to_string(),
+            });
+        }
+    }
+}
+
+fn validate_app_consent(
+    prefix: &str,
+    app: &super::types::ApplicationYamlConfig,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    use crate::identity::ClientTrustLevel::{FirstParty, ThirdParty};
+    let reason = match (app.trust_level, app.require_consent) {
+        (Some(ThirdParty), Some(false)) => {
+            "false is not possible for a third_party application: Hearth always asks the user"
+        }
+        (Some(FirstParty), Some(true)) => {
+            "true is not possible for a first_party application: set trust_level: third_party"
+        }
+        _ => return,
+    };
+    issues.push(ValidationIssue {
+        field: format!("{prefix}.require_consent"),
+        reason: reason.to_string(),
+    });
+}
+
 fn validate_app_jwks(
     prefix: &str,
     app: &super::types::ApplicationYamlConfig,
@@ -1274,6 +1326,8 @@ fn validate_realm_applications_all(
             validate_app_id_token_alg(&prefix, app, issues);
             validate_app_jwks(&prefix, app, issues);
             validate_app_require_pkce(&prefix, app, issues);
+            validate_app_uris(&prefix, app, issues);
+            validate_app_consent(&prefix, app, issues);
             if app.confidential == Some(true) {
                 if let Some(secret) = &app.client_secret {
                     if secret.trim().is_empty() {

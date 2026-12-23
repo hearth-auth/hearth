@@ -101,6 +101,7 @@ pub struct ImportClientRequest {
     pub created_at: Option<Timestamp>,
     pub require_pkce: Option<bool>,
     pub agent: bool,
+    pub yaml_managed: bool,
 }
 
 #[derive(Clone, Debug)]

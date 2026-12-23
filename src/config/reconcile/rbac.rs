@@ -91,15 +91,26 @@ fn reconcile_yaml_roles(
                 },
             })
             .collect();
-        for spec in &specs {
-            if let Err(e) = rbac.reconcile_roles(realm_id, std::slice::from_ref(spec)) {
-                tracing::warn!(
-                    realm = realm_name,
-                    role = %spec.name,
-                    error = %e,
-                    "failed to reconcile YAML role"
-                );
+        let mut pending: Vec<&crate::rbac::RoleSpec> = specs.iter().collect();
+        loop {
+            let mut refused = Vec::new();
+            for spec in &pending {
+                if let Err(e) = rbac.reconcile_roles(realm_id, std::slice::from_ref(*spec)) {
+                    refused.push((*spec, e));
+                }
             }
+            if refused.len() == pending.len() {
+                for (spec, e) in refused {
+                    tracing::warn!(
+                        realm = realm_name,
+                        role = %spec.name,
+                        error = %e,
+                        "failed to reconcile YAML role"
+                    );
+                }
+                break;
+            }
+            pending = refused.into_iter().map(|(spec, _)| spec).collect();
         }
     }
 
