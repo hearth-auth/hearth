@@ -11,7 +11,6 @@ use crate::cli::engines::build_all_engines;
 use crate::cli::engines::build_all_engines_with;
 use crate::cli::engines::cli_storage_config;
 use crate::cli::engines::cli_webhook_engine;
-use crate::cli::engines::AllEngines;
 use crate::cli::keys::resolve_cli_kek;
 use crate::cli::restore_marker;
 
@@ -370,7 +369,7 @@ fn resolve_restore_verify_key(
 fn restore_engines(
     storage: &Arc<EmbeddedStorageEngine>,
     config_path: Option<&std::path::Path>,
-) -> Result<AllEngines, Box<dyn std::error::Error>> {
+) -> Result<crate::cli::engines::AllEngines, Box<dyn std::error::Error>> {
     build_all_engines_with(
         &(Arc::clone(storage) as Arc<dyn StorageEngine>),
         IdentityConfig {

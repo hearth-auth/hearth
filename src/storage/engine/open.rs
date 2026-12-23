@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use fs2::FileExt as _;
@@ -75,7 +75,7 @@ pub(super) fn torn_restore<'f>(
     Ok(torn)
 }
 
-fn sealed_file(fs: &dyn Fs, data_dir: &Path) -> Result<Option<PathBuf>, StorageError> {
+fn sealed_file(fs: &dyn Fs, data_dir: &Path) -> Result<Option<std::path::PathBuf>, StorageError> {
     for path in fs.read_dir(data_dir)? {
         let is_wal = path.file_name().is_some_and(|name| name == "hearth.wal");
         if path.extension().is_some_and(|ext| ext == "sst")

@@ -23,14 +23,14 @@ pub(crate) use seed::is_seed_role;
 pub use seed::seed_permission_description;
 #[cfg(test)]
 pub(crate) use seed::SEED_PERMISSIONS;
+pub use types::OrganizationRoleGrant;
 pub use types::{
     AssignRoleRequest, AssignmentId, CreateGroupRequest, CreateRoleRequest, CycleKind, Group,
-    GroupId, GroupMember, GroupMembership, GroupMembershipEdge, OrganizationRoleGrant, OrphanKind,
-    OrphanRef, Page, Permission, PermissionDefinition, PermissionRecord, PermissionStatus,
-    ProtectedResource, RbacImportRecords, ResolvedPermissions, Role, RoleAssignment, RoleId,
-    RoleScopeKind, RoleSpec, RoleStatus, RoleSubject, Scope, ScopeBundle, ScopeExport, ScopeMode,
-    ScopeRequest, ScopeSpec, Subject, TraversalKind, UpdateGroupRequest, UpdateRoleRequest,
-    UserPermissionGrant,
+    GroupId, GroupMember, GroupMembership, GroupMembershipEdge, OrphanKind, OrphanRef, Page,
+    Permission, PermissionDefinition, PermissionRecord, PermissionStatus, ProtectedResource,
+    RbacImportRecords, ResolvedPermissions, Role, RoleAssignment, RoleId, RoleScopeKind, RoleSpec,
+    RoleStatus, RoleSubject, Scope, ScopeBundle, ScopeExport, ScopeMode, ScopeRequest, ScopeSpec,
+    Subject, TraversalKind, UpdateGroupRequest, UpdateRoleRequest, UserPermissionGrant,
 };
 
 pub trait RbacEngine:

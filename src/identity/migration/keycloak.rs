@@ -301,9 +301,9 @@ impl KeycloakImporter {
         let credential = match ku.credentials.iter().find(|c| c.kind == "password") {
             Some(password_cred) => match parse_keycloak_credential(password_cred) {
                 Ok(parsed) => Some(RawCredential {
+                    pepper_version: None,
                     phc_string: parsed.phc_string,
                     created_at_micros: password_cred.created_date.map(|ms| ms * 1_000),
-                    pepper_version: None,
                 }),
                 Err(MigrationError::UnsupportedAlgorithm { algorithm }) => {
                     credential_skipped = true;

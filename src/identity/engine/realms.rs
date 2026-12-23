@@ -452,6 +452,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
         }
 
         let ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+
         let Some(running) = RunningDelete::start(&self.running_realm_deletes, realm_id) else {
             return Ok(());
         };
