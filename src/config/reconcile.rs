@@ -164,12 +164,7 @@ pub fn reconcile_realms(
             let page = engine.list_realms(&crate::core::PageRequest::new(0, 1))?;
             if page.items.is_empty() {
                 let realm_config = default_realm_config(&config.auth, config);
-                let realm = engine.create_realm(&CreateRealmRequest {
-                    name: "default".to_string(),
-                    config: Some(realm_config),
-                })?;
-                seed_realm_or_log(rbac, realm.id(), "default");
-                report.created.push("default".to_string());
+                store_declared_realm(engine, rbac, "default", realm_config, &mut report)?;
             }
         }
         Some(yaml_realms) => {
