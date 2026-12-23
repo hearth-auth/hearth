@@ -3,7 +3,7 @@ use openraft::metrics::WaitError;
 use openraft::raft::ClientWriteResponse;
 use tracing::warn;
 
-use crate::cluster::network::ForwardFailure;
+use crate::cluster::network::{ForwardFailure, ForwardedCall};
 use crate::cluster::types::{
     ForwardedWriteOutcome, HearthLogResponse, HearthRaftConfig, RaftCommand,
 };
@@ -133,7 +133,7 @@ impl ClusterEngine {
         })
     }
 
-    async fn await_leader(
+    pub(super) async fn await_leader(
         &self,
         raft: &openraft::Raft<HearthRaftConfig>,
         exclude: Option<u64>,
@@ -155,7 +155,10 @@ impl ClusterEngine {
         }
     }
 
-    async fn await_cluster_id(&self, deadline: tokio::time::Instant) -> Result<(), ClusterError> {
+    pub(super) async fn await_cluster_id(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), ClusterError> {
         let Some(identity) = self.cluster_identity.as_ref() else {
             return Ok(());
         };
@@ -230,7 +233,7 @@ impl ClusterEngine {
         };
         let answer = match forwarding
             .client
-            .forward(leader, leader_addr, payload, timeout)
+            .forward(ForwardedCall::Write, leader, leader_addr, payload, timeout)
             .await
         {
             Ok(answer) => answer,
@@ -297,7 +300,7 @@ impl ClusterEngine {
         }
     }
 
-    async fn await_applied(
+    pub(super) async fn await_applied(
         &self,
         raft: &openraft::Raft<HearthRaftConfig>,
         log_index: u64,

@@ -19,10 +19,10 @@ use crate::cluster::types::{ClusterId, FollowerStamp};
 use crate::cluster::rpc::{
     self,
     raft_service_server::{RaftService, RaftServiceServer},
-    AppendEntriesRequest, AppendEntriesResponse, ForwardMembershipChangeRequest,
-    ForwardMembershipChangeResponse, ForwardWriteRequest, ForwardWriteResponse, GetNodeInfoRequest,
-    GetNodeInfoResponse, InstallSnapshotRequest, InstallSnapshotResponse, VoteRequest,
-    VoteResponse,
+    AppendEntriesRequest, AppendEntriesResponse, ForwardAuditedWriteRequest,
+    ForwardAuditedWriteResponse, ForwardMembershipChangeRequest, ForwardMembershipChangeResponse,
+    ForwardWriteRequest, ForwardWriteResponse, GetNodeInfoRequest, GetNodeInfoResponse,
+    InstallSnapshotRequest, InstallSnapshotResponse, VoteRequest, VoteResponse,
 };
 use crate::cluster::wire::MAX_PEER_MESSAGE_BYTES;
 use crate::cluster::ClusterConfig;
@@ -58,6 +58,11 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
     ) -> impl std::future::Future<Output = Result<LeaderRpcAnswer, String>> + Send;
 
     fn forward_write(
+        &self,
+        payload: &[u8],
+    ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
+
+    fn forward_audited_write(
         &self,
         payload: &[u8],
     ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
@@ -303,6 +308,24 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
             })
     }
 
+    pub(crate) async fn serve_forward_audited_write(
+        &self,
+        metadata: &MetadataMap,
+        peer_certs: Option<&[CertificateDer<'static>]>,
+        request: ForwardAuditedWriteRequest,
+    ) -> Result<ForwardAuditedWriteResponse, Status> {
+        self.admit(metadata, peer_certs, PeerRpc::ForwardAuditedWrite)?;
+        debug!("received ForwardAuditedWrite from peer");
+        self.dispatch
+            .forward_audited_write(&request.payload)
+            .await
+            .map(|payload| ForwardAuditedWriteResponse { payload })
+            .map_err(|e| {
+                warn!(error = %e, "ForwardAuditedWrite dispatch error");
+                Status::internal(e)
+            })
+    }
+
     pub(crate) async fn serve_forward_membership_change(
         &self,
         metadata: &MetadataMap,
@@ -379,6 +402,17 @@ impl<D: IncomingRpcDispatch> RaftService for RaftRpcHandler<D> {
         let certs = request.peer_certs();
         let (metadata, _, body) = request.into_parts();
         self.serve_forward_write(&metadata, certs.as_deref().map(Vec::as_slice), body)
+            .await
+            .map(Response::new)
+    }
+
+    async fn forward_audited_write(
+        &self,
+        request: Request<ForwardAuditedWriteRequest>,
+    ) -> Result<Response<ForwardAuditedWriteResponse>, Status> {
+        let certs = request.peer_certs();
+        let (metadata, _, body) = request.into_parts();
+        self.serve_forward_audited_write(&metadata, certs.as_deref().map(Vec::as_slice), body)
             .await
             .map(Response::new)
     }
@@ -546,6 +580,10 @@ impl IncomingRpcDispatch for NoopDispatch {
         Err("Raft engine not initialised".to_string())
     }
 
+    async fn forward_audited_write(&self, _payload: &[u8]) -> Result<Vec<u8>, String> {
+        Err("Raft engine not initialised".to_string())
+    }
+
     async fn node_info(&self) -> Result<NodeInfo, String> {
         Err("Raft engine not initialised".to_string())
     }
@@ -692,6 +730,10 @@ mod tests {
             self.serve()
         }
 
+        async fn forward_audited_write(&self, _: &[u8]) -> Result<Vec<u8>, String> {
+            self.serve()
+        }
+
         async fn node_info(&self) -> Result<NodeInfo, String> {
             self.serve()?;
             Ok(NodeInfo {
@@ -814,6 +856,13 @@ mod tests {
         let forward = handler
             .serve_forward_write(&md, Some(&certs), ForwardWriteRequest { payload: vec![] })
             .await;
+        let audited = handler
+            .serve_forward_audited_write(
+                &md,
+                Some(&certs),
+                ForwardAuditedWriteRequest { payload: vec![] },
+            )
+            .await;
         let node_info = handler
             .serve_get_node_info(&md, Some(&certs), GetNodeInfoRequest {})
             .await;
@@ -828,6 +877,7 @@ mod tests {
             vote.err(),
             snapshot.err(),
             forward.err(),
+            audited.err(),
             node_info.err(),
             members.err(),
         ] {
@@ -886,6 +936,19 @@ mod tests {
                 ),
             ),
             (
+                PeerRpc::ForwardAuditedWrite,
+                refused(
+                    handler
+                        .serve_forward_audited_write(
+                            md,
+                            certs,
+                            ForwardAuditedWriteRequest { payload: vec![] },
+                        )
+                        .await
+                        .err(),
+                ),
+            ),
+            (
                 PeerRpc::ForwardMembershipChange,
                 refused(
                     handler
@@ -925,6 +988,7 @@ mod tests {
                 (PeerRpc::InstallSnapshot, None),
                 (PeerRpc::Vote, None),
                 (PeerRpc::ForwardWrite, Some(PeerRefusal::NotAMember)),
+                (PeerRpc::ForwardAuditedWrite, Some(PeerRefusal::NotAMember)),
                 (
                     PeerRpc::ForwardMembershipChange,
                     Some(PeerRefusal::NotAMember)

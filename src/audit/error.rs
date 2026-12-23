@@ -7,9 +7,31 @@ pub enum AuditError {
     Storage(Box<dyn std::error::Error + Send + Sync>),
     Serialization { reason: String },
     MergedAppendNotSupported,
+    WriteRefused,
 
     UnknownRealm,
     InvalidQuery { reason: String },
+}
+
+impl AuditError {
+    pub(super) fn chain_busy() -> Self {
+        Self::from(crate::storage::StorageError::ClusterUnavailable {
+            cause: crate::storage::ClusterUnavailableCause::LeaderBusy,
+            reason: "other nodes kept changing the audit chain; nothing was written".to_string(),
+        })
+    }
+
+    pub(crate) fn into_storage(self) -> crate::storage::StorageError {
+        use crate::storage::StorageError;
+        let other = |message| StorageError::Io(std::io::Error::other(message));
+        match self {
+            Self::Storage(e) => match e.downcast::<StorageError>() {
+                Ok(e) => *e,
+                Err(e) => other(e.to_string()),
+            },
+            e => other(e.to_string()),
+        }
+    }
 }
 
 impl fmt::Display for AuditError {
@@ -24,6 +46,7 @@ impl fmt::Display for AuditError {
             Self::MergedAppendNotSupported => {
                 write!(f, "merged append not supported by this audit engine")
             }
+            Self::WriteRefused => write!(f, "a condition of the audited write does not hold"),
             Self::UnknownRealm => write!(f, "audit event names a realm that does not exist"),
         }
     }
@@ -37,6 +60,7 @@ impl std::error::Error for AuditError {
             | Self::Serialization { .. }
             | Self::InvalidQuery { .. }
             | Self::MergedAppendNotSupported
+            | Self::WriteRefused
             | Self::UnknownRealm => None,
         }
     }

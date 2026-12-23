@@ -145,6 +145,7 @@ pub enum PeerRpc {
     Vote,
     InstallSnapshot,
     ForwardWrite,
+    ForwardAuditedWrite,
     GetNodeInfo,
     ForwardMembershipChange,
 }
@@ -468,8 +469,9 @@ mod tests {
         PeerRpc::InstallSnapshot,
         PeerRpc::Vote,
     ];
-    const FORWARDED_RPCS: [PeerRpc; 3] = [
+    const FORWARDED_RPCS: [PeerRpc; 4] = [
         PeerRpc::ForwardWrite,
+        PeerRpc::ForwardAuditedWrite,
         PeerRpc::ForwardMembershipChange,
         PeerRpc::GetNodeInfo,
     ];
@@ -572,6 +574,7 @@ mod tests {
         for rpc in [
             PeerRpc::Vote,
             PeerRpc::ForwardWrite,
+            PeerRpc::ForwardAuditedWrite,
             PeerRpc::GetNodeInfo,
             PeerRpc::ForwardMembershipChange,
         ] {
@@ -599,6 +602,7 @@ mod tests {
         for rpc in [
             PeerRpc::Vote,
             PeerRpc::ForwardWrite,
+            PeerRpc::ForwardAuditedWrite,
             PeerRpc::GetNodeInfo,
             PeerRpc::ForwardMembershipChange,
         ] {
@@ -615,6 +619,7 @@ mod tests {
             PeerRpc::InstallSnapshot,
             PeerRpc::Vote,
             PeerRpc::ForwardWrite,
+            PeerRpc::ForwardAuditedWrite,
             PeerRpc::GetNodeInfo,
             PeerRpc::ForwardMembershipChange,
         ];

@@ -1,8 +1,9 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use crate::cluster::types::AuditedWrite;
 use crate::core::RealmId;
-use crate::storage::{EmbeddedStorageEngine, Precondition, ScanEntry, StorageEngine};
+use crate::storage::{EmbeddedStorageEngine, LeaderChain, Precondition, ScanEntry, StorageEngine};
 
 use super::{ClusterEngine, ClusterError, DEFAULT_MAX_WRITES_IN_FLIGHT};
 
@@ -362,17 +363,40 @@ impl StorageEngine for ClusterStorageAdapter {
         ))
     }
 
+    fn chain_on_leader(
+        &self,
+        realm_id: &RealmId,
+        event: &[u8],
+        conditions: &[Precondition],
+        rows: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<LeaderChain, crate::storage::StorageError> {
+        if self.engine.raft.is_none() {
+            return Ok(LeaderChain::NoCluster);
+        }
+        let write = AuditedWrite {
+            realm: realm_id.clone(),
+            event: event.to_vec(),
+            conditions: conditions.to_vec(),
+            rows: rows.to_vec(),
+        };
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(self.engine.chain_on_leader(&write))
+        })
+        .map_err(cluster_to_storage_err)
+    }
+
     fn enqueue_audit_batch(
         &self,
         realm_id: &RealmId,
+        head: &Precondition,
         entries: &[(Vec<u8>, Vec<u8>)],
-    ) -> Result<crate::storage::StorageDurabilityHandle, crate::storage::StorageError> {
+    ) -> Result<Option<crate::storage::StorageDurabilityHandle>, crate::storage::StorageError> {
         if let Some(done) = self.single_node_write_below(self.audit_write_ceiling(), |inner| {
-            inner.enqueue_batch(realm_id, entries)
+            inner.enqueue_audit_batch(realm_id, head, entries)
         }) {
             return done;
         }
-        self.enqueue_batch(realm_id, entries)
+        self.enqueue_write_batch_if(realm_id, std::slice::from_ref(head), entries, &[])
     }
 
     fn await_batch_durable(

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tracing::{info, warn};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
+use hearth::cluster::AuditChainWriter;
 use hearth::config::{Config, GlobalRateLimitYaml};
 use hearth::identity::{
     EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RateLimitConfig, StartUpWindow,
@@ -52,17 +53,18 @@ pub(super) async fn load_identity<'a>(
     let rbac_engine: Arc<dyn RbacEngine> = Arc::clone(&raw_rbac_engine) as Arc<dyn RbacEngine>;
 
     let (webhook_tx, webhook_rx) = hearth::webhook::dispatcher::audit_event_channel();
-    let audit_engine: Arc<dyn AuditEngine> = Arc::new(NotifyingAuditEngine::new(
-        Arc::new(
-            EmbeddedAuditEngine::new(
-                Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
-                Arc::clone(&node.clock),
-            )
-            .with_kek(audit_kek)
-            .with_known_realms_only(),
-        ),
-        webhook_tx,
-    ));
+    let audit_chain = Arc::new(
+        EmbeddedAuditEngine::new(
+            Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
+            Arc::clone(&node.clock),
+        )
+        .with_kek(audit_kek)
+        .with_known_realms_only(),
+    );
+    node.cluster
+        .set_audit_chain_writer(Arc::clone(&audit_chain) as Arc<dyn AuditChainWriter>);
+    let audit_engine: Arc<dyn AuditEngine> =
+        Arc::new(NotifyingAuditEngine::new(audit_chain, webhook_tx));
 
     let mut window = match (config.cluster.as_ref(), add_command) {
         (Some(_), Some(add_command)) => StartUpWindow::join(add_command, joined),

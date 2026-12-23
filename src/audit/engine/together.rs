@@ -1,0 +1,332 @@
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use tokio::sync::oneshot;
+
+use crate::audit::error::AuditError;
+use crate::audit::keys;
+use crate::audit::types::{AuditEvent, CreateAuditEvent};
+use crate::core::RealmId;
+use crate::storage::{Precondition, StorageError};
+
+use super::append::{Row, MAX_HEAD_CHANGES};
+use super::{ChainHead, EmbeddedAuditEngine};
+
+const MAX_EVENTS_PER_ENTRY: usize = 512;
+
+pub(super) const PEER_WRITERS: usize = 64;
+
+const MAX_BYTES_PER_ENTRY: usize = 1024 * 1024;
+
+#[derive(Debug)]
+enum Answer {
+    Written(AuditEvent),
+    Refused,
+    Alone,
+    Failed(StorageError),
+}
+
+enum Message {
+    Answered(Answer),
+    YourTurn(Turn),
+}
+
+struct Waiting {
+    bytes: usize,
+    request: CreateAuditEvent,
+    conditions: Vec<Precondition>,
+    rows: Vec<Row>,
+    reply: Option<oneshot::Sender<Message>>,
+}
+
+#[derive(Default)]
+struct QueueState {
+    writing: bool,
+    waiting: Vec<Waiting>,
+}
+
+#[derive(Default)]
+pub(super) struct ChainQueue(Mutex<QueueState>);
+
+impl ChainQueue {
+    fn state(&self) -> MutexGuard<'_, QueueState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn join(self: &Arc<Self>, mut write: Waiting) -> oneshot::Receiver<Message> {
+        let (reply, answer) = oneshot::channel();
+        write.bytes = write.rows.iter().map(|(k, v)| k.len() + v.len()).sum();
+        write.reply = Some(reply);
+        let mut state = self.state();
+        state.waiting.push(write);
+        if !state.writing {
+            state.writing = true;
+            drop(state);
+            drop(Turn(Some(Arc::clone(self))));
+        }
+        answer
+    }
+}
+
+struct Turn(Option<Arc<ChainQueue>>);
+
+impl Turn {
+    fn take_batch(&self) -> Vec<Waiting> {
+        let Some(queue) = &self.0 else {
+            return Vec::new();
+        };
+        let mut state = queue.state();
+        let mut bytes = 0;
+        let fits = state
+            .waiting
+            .iter()
+            .take(MAX_EVENTS_PER_ENTRY)
+            .take_while(|write| {
+                bytes += write.bytes;
+                bytes <= MAX_BYTES_PER_ENTRY
+            })
+            .count()
+            .max(1)
+            .min(state.waiting.len());
+        state.waiting.drain(..fits).collect()
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let Some(queue) = self.0.take() else { return };
+        loop {
+            let next = {
+                let mut state = queue.state();
+                state
+                    .waiting
+                    .retain(|write| write.reply.as_ref().is_some_and(|reply| !reply.is_closed()));
+                let next = state
+                    .waiting
+                    .first_mut()
+                    .and_then(|first| first.reply.take());
+                state.writing = next.is_some();
+                next
+            };
+            let Some(next) = next else { return };
+            match next.send(Message::YourTurn(Turn(Some(Arc::clone(&queue))))) {
+                Ok(()) => return,
+                Err(Message::YourTurn(mut unused)) => unused.0 = None,
+                Err(Message::Answered(_)) => {}
+            }
+        }
+    }
+}
+
+impl EmbeddedAuditEngine {
+    pub(super) fn append_together(
+        &self,
+        request: &CreateAuditEvent,
+        conditions: &[Precondition],
+        rows: &[Row],
+    ) -> Result<AuditEvent, AuditError> {
+        let waiting = self.wait_for_turn(request, conditions, rows);
+        let answer = match tokio::task::block_in_place(|| waiting.blocking_recv()) {
+            Ok(Message::Answered(answer)) => answer,
+            Ok(Message::YourTurn(turn)) => self.write_waiting(turn, &request.realm_id),
+            Err(_) => Answer::Failed(writer_stopped()),
+        };
+        self.finish(answer, request, conditions, rows)
+    }
+
+    pub(super) async fn append_together_async(
+        self: Arc<Self>,
+        request: CreateAuditEvent,
+        conditions: Vec<Precondition>,
+        rows: Vec<Row>,
+    ) -> Result<AuditEvent, AuditError> {
+        let waiting = self.wait_for_turn(&request, &conditions, &rows);
+        let message = match waiting.await {
+            Ok(Message::Answered(Answer::Written(event))) => return Ok(event),
+            Ok(Message::Answered(Answer::Refused)) => return Err(AuditError::WriteRefused),
+            Ok(Message::Answered(Answer::Failed(e))) => return Err(AuditError::from(e)),
+            Ok(message) => message,
+            Err(_) => return Err(AuditError::from(writer_stopped())),
+        };
+        let _one_of_few = self.peer_writers.acquire().await;
+        let engine = Arc::clone(&self);
+        tokio::task::spawn_blocking(move || {
+            let answer = match message {
+                Message::Answered(answer) => answer,
+                Message::YourTurn(turn) => engine.write_waiting(turn, &request.realm_id),
+            };
+            engine.finish(answer, &request, &conditions, &rows)
+        })
+        .await
+        .unwrap_or_else(|_| Err(AuditError::from(writer_stopped())))
+    }
+
+    fn wait_for_turn(
+        &self,
+        request: &CreateAuditEvent,
+        conditions: &[Precondition],
+        rows: &[Row],
+    ) -> oneshot::Receiver<Message> {
+        let queue = {
+            let mut queues = self
+                .chain_queues
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            queues.retain(|_, queue| Arc::strong_count(queue) > 1);
+            Arc::clone(queues.entry(request.realm_id.clone()).or_default())
+        };
+        queue.join(Waiting {
+            bytes: 0,
+            request: request.clone(),
+            conditions: conditions.to_vec(),
+            rows: rows.to_vec(),
+            reply: None,
+        })
+    }
+
+    fn finish(
+        &self,
+        answer: Answer,
+        request: &CreateAuditEvent,
+        conditions: &[Precondition],
+        rows: &[Row],
+    ) -> Result<AuditEvent, AuditError> {
+        match answer {
+            Answer::Written(event) => Ok(event),
+            Answer::Refused => Err(AuditError::WriteRefused),
+            Answer::Failed(e) => Err(AuditError::from(e)),
+            Answer::Alone => self.settle(self.append_here(request, conditions, rows)?),
+        }
+    }
+
+    fn write_waiting(&self, turn: Turn, realm_id: &RealmId) -> Answer {
+        let batch = turn.take_batch();
+        let answers = self.write_together(realm_id, &batch);
+        drop(turn);
+        let mut own = Answer::Alone;
+        for (write, answer) in batch.into_iter().zip(answers) {
+            match write.reply {
+                Some(reply) => drop(reply.send(Message::Answered(answer))),
+                None => own = answer,
+            }
+        }
+        own
+    }
+
+    fn write_together(&self, realm_id: &RealmId, batch: &[Waiting]) -> Vec<Answer> {
+        let all_alone = || batch.iter().map(|_| Answer::Alone).collect();
+        if let [only] = batch {
+            let written = self
+                .append_here(&only.request, &only.conditions, &only.rows)
+                .and_then(|pending| self.settle(pending));
+            return match written {
+                Ok(event) => vec![Answer::Written(event)],
+                Err(AuditError::WriteRefused) => vec![Answer::Refused],
+                Err(AuditError::Storage(e)) => {
+                    vec![Answer::Failed(AuditError::Storage(e).into_storage())]
+                }
+                Err(_) => all_alone(),
+            };
+        }
+        let chain_lock = self.realm_chain_lock(realm_id);
+        let mut cached = chain_lock.lock().expect("realm chain lock poisoned");
+        match self.chain_batch(realm_id, batch, &mut cached) {
+            Ok(answers) => answers,
+            Err(AuditError::Storage(e)) => {
+                let e = AuditError::Storage(e).into_storage();
+                batch.iter().map(|_| Answer::Failed(copy_of(&e))).collect()
+            }
+            Err(_) => all_alone(),
+        }
+    }
+
+    fn chain_batch(
+        &self,
+        realm_id: &RealmId,
+        batch: &[Waiting],
+        cached: &mut Option<ChainHead>,
+    ) -> Result<Vec<Answer>, AuditError> {
+        let hmac_key = self.get_realm_hmac_key(realm_id)?;
+        for _ in 0..MAX_HEAD_CHANGES {
+            let (mut head, unchanged) = self.head_to_extend(realm_id, &hmac_key, cached.take())?;
+            let mut conditions = vec![unchanged];
+            let mut rows = Vec::new();
+            let mut written = HashSet::new();
+            let mut answers = Vec::with_capacity(batch.len());
+            for write in batch {
+                if !self.joins(realm_id, write, &written)? {
+                    answers.push(Answer::Alone);
+                    continue;
+                }
+                let staged = self.stage(&write.request, &hmac_key, &head)?;
+                head = staged.head;
+                conditions.extend_from_slice(&write.conditions);
+                rows.extend_from_slice(&write.rows);
+                rows.extend(staged.event_rows);
+                written.extend(write.rows.iter().map(|(key, _)| key.as_slice()));
+                answers.push(Answer::Written(staged.event));
+            }
+            if rows.is_empty() {
+                return Ok(answers);
+            }
+            rows.push((keys::chain_head_key(), Self::head_bytes(&head)?));
+            let enqueued =
+                self.storage
+                    .enqueue_write_batch_if(realm_id, &conditions, &rows, &[])?;
+            if let Some(handle) = enqueued {
+                self.storage.await_batch_durable(handle)?;
+                *cached = Some(head);
+                Self::record_chain_anchor(self.storage.as_ref(), realm_id);
+                return Ok(answers);
+            }
+        }
+        Err(AuditError::chain_busy())
+    }
+
+    fn joins(
+        &self,
+        realm_id: &RealmId,
+        write: &Waiting,
+        written: &HashSet<&[u8]>,
+    ) -> Result<bool, AuditError> {
+        let touched = write.rows.iter().map(|(key, _)| key);
+        let read = write.conditions.iter().map(|c| &c.key);
+        if touched
+            .chain(read)
+            .any(|key| written.contains(key.as_slice()))
+        {
+            return Ok(false);
+        }
+        for condition in &write.conditions {
+            let stored = self.storage.get(realm_id, &condition.key)?;
+            if !condition.holds(stored.as_deref()) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+fn writer_stopped() -> StorageError {
+    StorageError::ClusterWriteOutcomeUnknown {
+        reason: "the writer of the audit chain stopped".to_string(),
+    }
+}
+
+fn copy_of(e: &StorageError) -> StorageError {
+    match e {
+        StorageError::ClusterUnavailable { cause, reason } => StorageError::ClusterUnavailable {
+            cause: *cause,
+            reason: reason.clone(),
+        },
+        StorageError::ClusterWriteOutcomeUnknown { reason } => {
+            StorageError::ClusterWriteOutcomeUnknown {
+                reason: reason.clone(),
+            }
+        }
+        e => StorageError::Io(std::io::Error::other(e.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests;

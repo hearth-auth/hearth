@@ -8,6 +8,7 @@ use crate::audit::AuditImportOutcome;
 use crate::core::{AuditEventId, RealmId, Timestamp};
 use crate::storage::StorageDurabilityHandle;
 
+use super::append::MAX_HEAD_CHANGES;
 use super::{encode_event, restore_marked_metadata, ChainHead, EmbeddedAuditEngine};
 
 pub(super) struct ImportRun<'a> {
@@ -35,53 +36,48 @@ impl ImportRun<'_> {
     ) -> Result<Option<WrittenChunk>, AuditError> {
         let chain_lock = self.chain_lock;
         let mut cached = chain_lock.lock().expect("realm chain lock poisoned");
-        let mut head = match cached.as_ref() {
-            Some(h) => h.clone(),
-            None => self
-                .engine
-                .load_or_init_head(self.realm_id, self.hmac_key)?,
-        };
-        let interleaved = match self.our_seq {
-            None => head.count > 0,
-            Some(seq) => head.seq != seq,
-        };
-        self.restamp |= interleaved;
-        let import_time = self.restamp.then(|| self.engine.clock.now());
-        let mut written = 0u64;
-        for source in chunk {
-            if self.known.contains(&source.id) {
-                self.outcome.duplicates += 1;
-                continue;
-            }
-            let timestamp = import_time.unwrap_or(source.timestamp);
-            head = self.stage_event(imported_event(source, self.realm_id, timestamp), &head)?;
-            written += 1;
-        }
-        if written == 0 {
+        let new: Vec<&AuditEvent> = chunk
+            .iter()
+            .filter(|event| !self.known.contains(&event.id))
+            .collect();
+        self.outcome.duplicates += (chunk.len() - new.len()) as u64;
+        if new.is_empty() {
             return Ok(None);
         }
-        self.batch.push((
-            keys::chain_head_key(),
-            EmbeddedAuditEngine::head_bytes(&head)?,
-        ));
-        let enqueued = self
-            .engine
-            .storage
-            .enqueue_batch(self.realm_id, &self.batch);
-        self.batch.clear();
-        let handle = match enqueued {
-            Ok(h) => h,
-            Err(e) => {
-                *cached = None;
-                return Err(AuditError::from(e));
+        for _ in 0..MAX_HEAD_CHANGES {
+            let (mut head, unchanged) =
+                self.engine
+                    .head_to_extend(self.realm_id, self.hmac_key, cached.take())?;
+            self.restamp |= match self.our_seq {
+                None => head.count > 0,
+                Some(seq) => head.seq != seq,
+            };
+            let import_time = self.restamp.then(|| self.engine.clock.now());
+            self.batch.clear();
+            for source in &new {
+                let timestamp = import_time.unwrap_or(source.timestamp);
+                head = self.stage_event(imported_event(source, self.realm_id, timestamp), &head)?;
             }
-        };
-        *cached = Some(head.clone());
-        Ok(Some(WrittenChunk {
-            head,
-            written,
-            handle,
-        }))
+            self.batch.push((
+                keys::chain_head_key(),
+                EmbeddedAuditEngine::head_bytes(&head)?,
+            ));
+            let enqueued = self.engine.storage.enqueue_write_batch_if(
+                self.realm_id,
+                &[unchanged],
+                &self.batch,
+                &[],
+            )?;
+            if let Some(handle) = enqueued {
+                *cached = Some(head.clone());
+                return Ok(Some(WrittenChunk {
+                    head,
+                    written: new.len() as u64,
+                    handle,
+                }));
+            }
+        }
+        Err(AuditError::chain_busy())
     }
 
     fn stage_event(

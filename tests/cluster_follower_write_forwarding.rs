@@ -470,6 +470,12 @@ async fn an_audit_event_appended_on_a_follower_replicates_and_verifies_everywher
     };
     let realm = realm();
     let follower = cluster.followers()[0];
+    let on_leader =
+        EmbeddedAuditEngine::new(Arc::clone(&cluster.leader().storage), Arc::clone(&clock));
+    cluster
+        .leader()
+        .cluster
+        .set_audit_chain_writer(Arc::new(on_leader));
 
     let audit = audit_on(follower);
     let request = CreateAuditEvent {
@@ -809,6 +815,10 @@ impl IncomingRpcDispatch for HeldAdoption {
 
     async fn forward_write(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
         IncomingRpcDispatch::forward_write(&*self.engine, payload).await
+    }
+
+    async fn forward_audited_write(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        IncomingRpcDispatch::forward_audited_write(&*self.engine, payload).await
     }
 
     async fn node_info(&self) -> Result<NodeInfo, String> {

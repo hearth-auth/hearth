@@ -19,7 +19,7 @@ use crate::cluster::state_machine::{HearthStateMachine, RetiredNodes};
 use crate::cluster::types::{ClusterId, FollowerStamp, HearthNode, HearthRaftConfig, RaftCommand};
 use crate::cluster::wire::{self, SNAPSHOT_CHUNK_BYTES};
 use crate::cluster::ClusterConfig;
-use crate::cluster::ReplicatedWriteObserver;
+use crate::cluster::{AuditChainWriter, ReplicatedWriteObserver};
 use crate::core::{Clock, RealmId};
 use crate::storage::{
     ClusterUnavailableCause, EmbeddedStorageEngine, Precondition, ScanEntry, StorageConfig,
@@ -34,6 +34,7 @@ mod membership;
 mod preflight;
 
 mod adapter;
+mod audited;
 mod clock_offset;
 mod forwarding;
 mod lag_monitor;
@@ -127,6 +128,7 @@ pub enum ClusterError {
 struct Forwarding {
     client: LeaderForwarder,
     permits: tokio::sync::Semaphore,
+    chain_writer: std::sync::OnceLock<Arc<dyn AuditChainWriter>>,
 }
 
 pub const MAX_CONCURRENT_FORWARDED_WRITES: usize = 256;
@@ -252,6 +254,14 @@ impl ClusterEngine {
         }
     }
 
+    pub fn set_audit_chain_writer(&self, writer: Arc<dyn AuditChainWriter>) {
+        if let Some(forwarding) = &self.forwarding {
+            if forwarding.chain_writer.set(writer).is_err() {
+                warn!("audit-chain writer already set; ignoring second registration");
+            }
+        }
+    }
+
     pub async fn build_clustered(
         inner: Arc<EmbeddedStorageEngine>,
         config: &ClusterConfig,
@@ -317,6 +327,7 @@ impl ClusterEngine {
         let forwarding = Forwarding {
             client: network_factory.leader_forwarder(),
             permits: tokio::sync::Semaphore::new(MAX_CONCURRENT_FORWARDED_WRITES),
+            chain_writer: std::sync::OnceLock::new(),
         };
 
         let raft = new_raft(config.node_id, network_factory, log_store, state_machine).await?;
@@ -1024,6 +1035,11 @@ impl IncomingRpcDispatch for ClusterEngine {
 
     async fn forward_write(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
         let outcome = self.serve_forwarded_write(payload).await;
+        wire::encode(&outcome)
+    }
+
+    async fn forward_audited_write(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let outcome = self.serve_audited_write(payload).await;
         wire::encode(&outcome)
     }
 

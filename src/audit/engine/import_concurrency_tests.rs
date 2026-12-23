@@ -16,7 +16,39 @@ struct ParkingStorage {
     enqueues_before_failure: Mutex<Option<usize>>,
 }
 
+impl ParkingStorage {
+    fn spend_budget(&self) -> Result<(), StorageError> {
+        match self
+            .enqueues_before_failure
+            .lock()
+            .expect("budget")
+            .as_mut()
+        {
+            Some(0) => {
+                return Err(StorageError::Io(std::io::Error::other(
+                    "injected enqueue failure",
+                )))
+            }
+            Some(n) => *n -= 1,
+            None => {}
+        }
+        Ok(())
+    }
+}
+
 impl StorageEngine for ParkingStorage {
+    fn enqueue_write_batch_if(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        self.spend_budget()?;
+        self.inner
+            .enqueue_write_batch_if(realm_id, conditions, puts, deletes)
+    }
+
     fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         self.inner.get(realm_id, key)
     }
@@ -51,18 +83,7 @@ impl StorageEngine for ParkingStorage {
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<StorageDurabilityHandle, StorageError> {
-        {
-            let mut budget = self.enqueues_before_failure.lock().expect("budget");
-            match budget.as_mut() {
-                Some(0) => {
-                    return Err(StorageError::Io(std::io::Error::other(
-                        "injected enqueue failure",
-                    )))
-                }
-                Some(n) => *n -= 1,
-                None => {}
-            }
-        }
+        self.spend_budget()?;
         self.inner.enqueue_batch(realm_id, entries)
     }
 

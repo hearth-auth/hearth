@@ -1,0 +1,137 @@
+use super::*;
+use crate::audit::{AuditAction, AuditEngine};
+use crate::core::{Clock, SystemClock};
+use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+
+fn engine() -> (tempfile::TempDir, Arc<EmbeddedAuditEngine>, RealmId) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let storage = Arc::new(
+        EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf())).expect("storage"),
+    ) as Arc<dyn StorageEngine>;
+    let engine = EmbeddedAuditEngine::new(storage, Arc::new(SystemClock) as Arc<dyn Clock>);
+    (dir, Arc::new(engine), RealmId::generate())
+}
+
+fn claiming(realm: &RealmId, key: &str, resource: &str) -> Waiting {
+    Waiting {
+        bytes: 0,
+        request: CreateAuditEvent {
+            realm_id: realm.clone(),
+            actor: "system".to_string(),
+            action: AuditAction::TokenRefreshed,
+            resource_type: "token".to_string(),
+            resource_id: resource.to_string(),
+            metadata: None,
+        },
+        conditions: vec![Precondition::absent(key.as_bytes().to_vec())],
+        rows: vec![(key.as_bytes().to_vec(), resource.as_bytes().to_vec())],
+        reply: None,
+    }
+}
+
+fn written(answers: &[Answer]) -> Vec<bool> {
+    answers
+        .iter()
+        .map(|answer| matches!(answer, Answer::Written(_)))
+        .collect()
+}
+
+#[test]
+fn a_claim_taken_earlier_in_the_same_entry_does_not_join_it() {
+    let (_dir, engine, realm) = engine();
+    let batch = [
+        claiming(&realm, "a", "first"),
+        claiming(&realm, "a", "second"),
+        claiming(&realm, "b", "third"),
+    ];
+    let answers = engine.write_together(&realm, &batch);
+    assert_eq!(written(&answers), [true, false, true]);
+    let claimed = engine.storage.get(&realm, b"a").expect("claim");
+    assert_eq!(claimed.as_deref(), Some(b"first".as_slice()));
+
+    let batch = [
+        claiming(&realm, "a", "late"),
+        claiming(&realm, "c", "fourth"),
+    ];
+    let answers = engine.write_together(&realm, &batch);
+    assert_eq!(written(&answers), [false, true]);
+    assert_eq!(engine.count_events(&realm).expect("count"), 3);
+    assert!(engine.verify_integrity(&realm, None, None).expect("verify"));
+}
+
+#[test]
+fn claims_from_many_threads_are_won_once() {
+    let (_dir, engine, realm) = engine();
+    let won: usize = std::thread::scope(|scope| {
+        let claims: Vec<_> = (0..16)
+            .map(|n| {
+                let (engine, realm) = (&engine, &realm);
+                scope.spawn(move || {
+                    let write = claiming(realm, "one", &n.to_string());
+                    let answer =
+                        engine.append_together(&write.request, &write.conditions, &write.rows);
+                    match answer {
+                        Ok(_) => 1,
+                        Err(AuditError::WriteRefused) => 0,
+                        Err(e) => panic!("claim {n}: {e}"),
+                    }
+                })
+            })
+            .collect();
+        claims.into_iter().map(|c| c.join().expect("claim")).sum()
+    });
+    assert_eq!(won, 1);
+    assert_eq!(engine.count_events(&realm).expect("count"), 1);
+    assert!(engine.verify_integrity(&realm, None, None).expect("verify"));
+}
+
+#[test]
+fn a_waiter_that_goes_away_passes_its_turn_on() {
+    let (_dir, engine, realm) = engine();
+    let queue = Arc::new(ChainQueue::default());
+    let holds_the_turn = queue.join(claiming(&realm, "a", "gone"));
+    let gone_too = queue.join(claiming(&realm, "b", "gone too"));
+    let mut next = queue.join(claiming(&realm, "c", "next"));
+    assert!(next.try_recv().is_err(), "it is not its turn yet");
+
+    drop(gone_too);
+    drop(holds_the_turn);
+
+    let Ok(Message::YourTurn(turn)) = next.try_recv() else {
+        panic!("the turn was lost");
+    };
+    let waiting: Vec<String> = turn
+        .take_batch()
+        .into_iter()
+        .map(|write| write.request.resource_id)
+        .collect();
+    assert_eq!(waiting, ["next"]);
+    drop(turn);
+    assert!(!queue.state().writing);
+    drop(engine);
+}
+
+#[test]
+fn one_entry_holds_a_limited_number_of_bytes_and_events() {
+    let (_dir, _engine, realm) = engine();
+    let queue = Arc::new(ChainQueue::default());
+    let big = |key: &str| {
+        let mut write = claiming(&realm, key, key);
+        write.rows[0].1 = vec![0; MAX_BYTES_PER_ENTRY / 2 + 1];
+        write
+    };
+    let mut first = queue.join(big("a"));
+    let mut second = queue.join(big("b"));
+    let _rest: Vec<_> = (0..=MAX_EVENTS_PER_ENTRY)
+        .map(|n| queue.join(claiming(&realm, &n.to_string(), "small")))
+        .collect();
+    let Ok(Message::YourTurn(turn)) = first.try_recv() else {
+        panic!("the first has the turn");
+    };
+    assert_eq!(turn.take_batch().len(), 1, "two do not fit");
+    drop(turn);
+    let Ok(Message::YourTurn(turn)) = second.try_recv() else {
+        panic!("the second has the turn");
+    };
+    assert_eq!(turn.take_batch().len(), MAX_EVENTS_PER_ENTRY);
+}

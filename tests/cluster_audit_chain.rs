@@ -1,0 +1,219 @@
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use hearth::audit::{
+    AuditAction, AuditEngine, AuditError, AuditQuery, CreateAuditEvent, EmbeddedAuditEngine,
+};
+use hearth::cluster::{AuditChainWriter, ClusterEngine};
+use hearth::core::{RealmId, SystemClock};
+use hearth::storage::{RetryClass, StorageError};
+use hearth_test_support::cluster_fixture::{
+    blocking, realm, wait_converged, wait_for_leader, Node, ThreeNodes,
+};
+use hearth_test_support::poll;
+
+fn audit_on(node: &Node) -> Arc<EmbeddedAuditEngine> {
+    Arc::new(EmbeddedAuditEngine::new(
+        Arc::clone(&node.storage),
+        Arc::new(SystemClock),
+    ))
+}
+
+fn audit_that_serves_peers(node: &Node) -> Arc<EmbeddedAuditEngine> {
+    let audit = audit_on(node);
+    node.cluster
+        .set_audit_chain_writer(Arc::clone(&audit) as Arc<dyn AuditChainWriter>);
+    audit
+}
+
+fn event(realm: &RealmId, resource: &str) -> CreateAuditEvent {
+    CreateAuditEvent {
+        realm_id: realm.clone(),
+        actor: "system".to_string(),
+        action: AuditAction::UserCreated,
+        resource_type: "user".to_string(),
+        resource_id: resource.to_string(),
+        metadata: None,
+    }
+}
+
+async fn times_recorded(node: &Node, realm: &RealmId) -> BTreeMap<String, usize> {
+    let audit = audit_on(node);
+    let realm = realm.clone();
+    let (events, intact) = blocking(move || {
+        (
+            audit.query(&AuditQuery::for_realm(realm.clone())).unwrap(),
+            audit.verify_integrity(&realm, None, None).unwrap(),
+        )
+    })
+    .await;
+    assert!(intact, "node {}: the chain does not verify", node.id);
+    let mut times = BTreeMap::new();
+    for event in events {
+        *times.entry(event.resource_id).or_default() += 1;
+    }
+    times
+}
+
+fn retry_class(refused: &AuditError) -> Option<RetryClass> {
+    let AuditError::Storage(e) = refused else {
+        return None;
+    };
+    e.downcast_ref::<StorageError>()?.retry_class()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_event_whose_answer_is_lost_is_in_the_chain_once() {
+    let cluster = ThreeNodes::start().await;
+    let realm = realm();
+    let _on_leader = audit_that_serves_peers(cluster.leader());
+    let follower = cluster.followers()[0];
+    let audit = audit_that_serves_peers(follower);
+    follower.faults.lose_forward_replies(cluster.leader_id);
+
+    let request = event(&realm, "u-1");
+    let refused = blocking(move || audit.append(&request))
+        .await
+        .expect_err("the answer was lost");
+    assert_eq!(retry_class(&refused), Some(RetryClass::OutcomeUnknown));
+
+    follower.faults.heal_all();
+    cluster.converge().await;
+    for node in &cluster.nodes {
+        let times = times_recorded(node, &realm).await;
+        assert_eq!(times, BTreeMap::from([("u-1".to_string(), 1)]));
+    }
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_follower_records_nothing_while_its_leader_cannot_chain() {
+    let cluster = ThreeNodes::start().await;
+    let realm = realm();
+    let audit = audit_that_serves_peers(cluster.followers()[0]);
+
+    let request = event(&realm, "u-1");
+    let refused = blocking(move || audit.append(&request))
+        .await
+        .expect_err("the leader has no chain writer");
+    assert_eq!(retry_class(&refused), Some(RetryClass::Unavailable));
+
+    cluster.converge().await;
+    for node in &cluster.nodes {
+        assert!(times_recorded(node, &realm).await.is_empty());
+    }
+    cluster.shutdown();
+}
+
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+type Answers = Arc<Mutex<Vec<(String, bool)>>>;
+
+struct Writers {
+    answers: Answers,
+    recorded: Arc<AtomicUsize>,
+    stop: StopOnDrop,
+    running: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Writers {
+    fn start(nodes: &[(&Node, Arc<EmbeddedAuditEngine>)], realm: &RealmId) -> Self {
+        let answers = Answers::default();
+        let recorded = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut running = Vec::new();
+        for (node, audit) in nodes {
+            for writer in 0..8 {
+                let (audit, realm, id) = (Arc::clone(audit), realm.clone(), node.id);
+                let (answers, recorded) = (Arc::clone(&answers), Arc::clone(&recorded));
+                let stop = Arc::clone(&stop);
+                running.push(tokio::task::spawn_blocking(move || {
+                    for n in 0.. {
+                        if stop.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let resource = format!("{id}-{writer}-{n}");
+                        let written = audit.append(&event(&realm, &resource)).is_ok();
+                        recorded.fetch_add(usize::from(written), Ordering::SeqCst);
+                        answers.lock().unwrap().push((resource, written));
+                    }
+                }));
+            }
+        }
+        Self {
+            answers,
+            recorded,
+            stop: StopOnDrop(stop),
+            running,
+        }
+    }
+
+    async fn record_more(&self, events: usize) {
+        let target = self.recorded.load(Ordering::SeqCst) + events;
+        poll::eventually(Duration::from_secs(40), async || {
+            let recorded = self.recorded.load(Ordering::SeqCst);
+            if recorded >= target {
+                Ok(())
+            } else {
+                Err(format!("{recorded} of {target} events recorded"))
+            }
+        })
+        .await;
+    }
+
+    async fn finish(self) -> Vec<(String, bool)> {
+        drop(self.stop);
+        for writer in self.running {
+            writer.await.unwrap();
+        }
+        std::mem::take(&mut *self.answers.lock().unwrap())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn events_that_wait_when_the_leader_dies_are_never_in_the_chain_twice() {
+    let cluster = ThreeNodes::start().await;
+    let realm = realm();
+    let dead = cluster.leader_id;
+    let _on_leader = audit_that_serves_peers(cluster.leader());
+    let survivors: Vec<_> = cluster
+        .followers()
+        .into_iter()
+        .map(|node| (node, audit_that_serves_peers(node)))
+        .collect();
+    let writers = Writers::start(&survivors, &realm);
+    writers.record_more(50).await;
+
+    cluster.leader().server.abort();
+    cluster.leader().cluster.shutdown().await;
+    for (node, _) in &survivors {
+        node.faults.isolate(dead);
+    }
+    let engines: Vec<Arc<ClusterEngine>> = survivors
+        .iter()
+        .map(|(node, _)| Arc::clone(&node.cluster))
+        .collect();
+    let leader = wait_for_leader(&engines, &[dead], Duration::from_secs(30)).await;
+    assert_ne!(leader, dead);
+    writers.record_more(200).await;
+    let answers = writers.finish().await;
+    wait_converged(&engines, Duration::from_secs(20)).await;
+
+    for (node, _) in &survivors {
+        let times = times_recorded(node, &realm).await;
+        for (resource, written) in &answers {
+            let times = times.get(resource).copied().unwrap_or(0);
+            assert!(times <= 1, "{resource} is in the chain {times} times");
+            assert!(!written || times == 1, "{resource} was answered and lost");
+        }
+    }
+    cluster.shutdown();
+}

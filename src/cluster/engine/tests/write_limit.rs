@@ -195,9 +195,11 @@ fn an_audit_batch_is_admitted_above_the_write_limit_up_to_twice_the_limit() {
         "the write limit of 2 is full"
     );
 
+    let head = crate::storage::Precondition::absent(b"head".to_vec());
     let admitted = adapter
-        .enqueue_audit_batch(&realm, &[(b"audit".to_vec(), b"v".to_vec())])
-        .expect("an audit batch at a full write limit must be admitted");
+        .enqueue_audit_batch(&realm, &head, &[(b"audit".to_vec(), b"v".to_vec())])
+        .expect("an audit batch at a full write limit must be admitted")
+        .expect("the head is unchanged");
     adapter
         .await_batch_durable(admitted)
         .expect("the admitted audit batch is durable");
@@ -210,7 +212,8 @@ fn an_audit_batch_is_admitted_above_the_write_limit_up_to_twice_the_limit() {
                 .expect("an audit place below twice the limit")
         })
         .collect();
-    let refused = adapter.enqueue_audit_batch(&realm, &[(b"a-over".to_vec(), b"v".to_vec())]);
+    let refused =
+        adapter.enqueue_audit_batch(&realm, &head, &[(b"a-over".to_vec(), b"v".to_vec())]);
     assert!(
         matches!(
             refused,

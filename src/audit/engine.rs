@@ -9,15 +9,17 @@ use zeroize::Zeroizing;
 
 use crate::codec;
 use crate::core::{AuditEventId, Clock, RealmId, Timestamp};
-use crate::storage::{ScanEntry, StorageEngine};
+use crate::storage::{Precondition, ScanEntry, StorageEngine};
 
 use super::error::AuditError;
 use super::keys;
 use super::types::{AuditAction, AuditEvent, AuditQuery, AuditRetentionConfig, CreateAuditEvent};
 use super::AuditEngine;
 
+mod append;
 mod chain_order;
 mod import_stream;
+mod together;
 
 use import_stream::{ImportRun, WrittenChunk};
 
@@ -122,6 +124,8 @@ pub struct EmbeddedAuditEngine {
     storage: Arc<dyn StorageEngine>,
     clock: Arc<dyn Clock>,
     chain_locks: Mutex<HashMap<RealmId, Arc<Mutex<Option<ChainHead>>>>>,
+    chain_queues: Mutex<HashMap<RealmId, Arc<together::ChainQueue>>>,
+    peer_writers: tokio::sync::Semaphore,
     import_locks: RealmLocks,
     check_locks: RealmLocks,
     kek: Option<[u8; 32]>,
@@ -135,6 +139,8 @@ impl EmbeddedAuditEngine {
             storage,
             clock,
             chain_locks: Mutex::new(HashMap::new()),
+            chain_queues: Mutex::new(HashMap::new()),
+            peer_writers: tokio::sync::Semaphore::new(together::PEER_WRITERS),
             import_locks: Mutex::new(HashMap::new()),
             check_locks: Mutex::new(HashMap::new()),
             kek: None,
@@ -173,48 +179,23 @@ impl EmbeddedAuditEngine {
     }
 
     fn get_realm_hmac_key(&self, realm_id: &RealmId) -> Result<[u8; 32], AuditError> {
-        {
-            let cache = self.hmac_key_cache.lock().expect("hmac_key_cache poisoned");
-            if let Some(k) = cache.get(realm_id) {
-                return Ok(*k);
-            }
+        if let Some(key) = self.peek_realm_hmac_key(realm_id)? {
+            return Ok(key);
         }
-
-        let storage_key = keys::audit_hmac_key();
-        let key_bytes: [u8; 32] = if let Some(raw) = self.storage.get(realm_id, &storage_key)? {
-            let plaintext = crate::storage::kek::unwrap_key_strict(&raw, self.kek.as_ref())
-                .map_err(|e| AuditError::Serialization {
-                    reason: format!("audit HMAC key unwrap failed: {e}"),
-                })?;
-            if plaintext.len() != 32 {
-                return Err(AuditError::Serialization {
-                    reason: format!(
-                        "audit HMAC key has wrong length: {} (expected 32)",
-                        plaintext.len()
-                    ),
-                });
+        let rng = ring::rand::SystemRandom::new();
+        let mut key = [0u8; 32];
+        rng.fill(&mut key).map_err(|_| AuditError::Serialization {
+            reason: "failed to generate audit HMAC key".into(),
+        })?;
+        let wrapped = crate::storage::kek::wrap_key(&key, self.kek.as_ref()).map_err(|e| {
+            AuditError::Serialization {
+                reason: format!("audit HMAC key wrap failed: {e}"),
             }
-            let mut arr = [0u8; 32];
-            arr.copy_from_slice(&plaintext);
-            arr
-        } else {
-            let rng = ring::rand::SystemRandom::new();
-            let mut key = [0u8; 32];
-            rng.fill(&mut key).map_err(|_| AuditError::Serialization {
-                reason: "failed to generate audit HMAC key".into(),
-            })?;
-            let wrapped = crate::storage::kek::wrap_key(&key, self.kek.as_ref()).map_err(|e| {
-                AuditError::Serialization {
-                    reason: format!("audit HMAC key wrap failed: {e}"),
-                }
-            })?;
-            self.storage.put(realm_id, &storage_key, &wrapped)?;
-            key
-        };
-
-        let mut cache = self.hmac_key_cache.lock().expect("hmac_key_cache poisoned");
-        cache.insert(realm_id.clone(), key_bytes);
-        Ok(key_bytes)
+        })?;
+        self.storage
+            .put_if_absent(realm_id, &keys::audit_hmac_key(), &wrapped)?;
+        self.peek_realm_hmac_key(realm_id)?
+            .ok_or_else(AuditError::chain_busy)
     }
 
     fn peek_realm_hmac_key(&self, realm_id: &RealmId) -> Result<Option<[u8; 32]>, AuditError> {
@@ -383,29 +364,28 @@ impl EmbeddedAuditEngine {
         realm_id: &RealmId,
         hmac_key: &[u8],
     ) -> Result<Option<ChainHead>, AuditError> {
-        let key = keys::chain_head_key();
-        match self.storage.get(realm_id, &key)? {
-            Some(bytes) => {
-                let head: ChainHead =
-                    serde_json::from_slice(&bytes).map_err(|e| AuditError::Serialization {
-                        reason: e.to_string(),
-                    })?;
-                let input =
-                    Self::head_mac_input(&head.anchor, &head.last_hash, head.seq, head.count);
-                let stored_tag =
-                    hex_decode(&head.mac).ok_or_else(|| AuditError::IntegrityViolation {
-                        reason: "audit chain head MAC is not valid hex".to_string(),
-                    })?;
-                let key = hmac::Key::new(hmac::HMAC_SHA256, hmac_key);
-                if hmac::verify(&key, input.as_bytes(), &stored_tag).is_err() {
-                    return Err(AuditError::IntegrityViolation {
-                        reason: "audit chain head MAC mismatch".to_string(),
-                    });
-                }
-                Ok(Some(head))
-            }
-            None => Ok(None),
+        self.storage
+            .get(realm_id, &keys::chain_head_key())?
+            .map(|bytes| Self::read_head(&bytes, hmac_key))
+            .transpose()
+    }
+
+    fn read_head(bytes: &[u8], hmac_key: &[u8]) -> Result<ChainHead, AuditError> {
+        let head: ChainHead =
+            serde_json::from_slice(bytes).map_err(|e| AuditError::Serialization {
+                reason: e.to_string(),
+            })?;
+        let input = Self::head_mac_input(&head.anchor, &head.last_hash, head.seq, head.count);
+        let stored_tag = hex_decode(&head.mac).ok_or_else(|| AuditError::IntegrityViolation {
+            reason: "audit chain head MAC is not valid hex".to_string(),
+        })?;
+        let key = hmac::Key::new(hmac::HMAC_SHA256, hmac_key);
+        if hmac::verify(&key, input.as_bytes(), &stored_tag).is_err() {
+            return Err(AuditError::IntegrityViolation {
+                reason: "audit chain head MAC mismatch".to_string(),
+            });
         }
+        Ok(head)
     }
 
     fn load_or_init_head(
@@ -413,10 +393,17 @@ impl EmbeddedAuditEngine {
         realm_id: &RealmId,
         hmac_key: &[u8],
     ) -> Result<ChainHead, AuditError> {
-        if let Some(head) = self.load_head(realm_id, hmac_key)? {
-            return Ok(head);
+        match self.load_head(realm_id, hmac_key)? {
+            Some(head) => Ok(head),
+            None => self.head_without_row(realm_id, hmac_key),
         }
+    }
 
+    fn head_without_row(
+        &self,
+        realm_id: &RealmId,
+        hmac_key: &[u8],
+    ) -> Result<ChainHead, AuditError> {
         let (last_hash, seq, count) = self.head_of_stored_events(realm_id)?;
         let anchor = GENESIS_HASH.to_string();
         Ok(Self::signed_head(hmac_key, anchor, last_hash, seq, count))
@@ -572,124 +559,20 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn append(&self, request: &CreateAuditEvent) -> Result<AuditEvent, AuditError> {
-        let storage = Arc::clone(&self.storage);
-        let realm_id = request.realm_id.clone();
-        let pending = self.with_pending_append(
-            request,
-            Box::new(move |audit_kvs| storage.enqueue_audit_batch(&realm_id, audit_kvs)),
-        )?;
-
-        let durable_result = self.storage.await_batch_durable(pending.handle);
-        if durable_result.is_err() {
-            (pending.on_failure)();
-        } else {
-            (pending.on_success)();
-        }
-        durable_result?;
-
-        Ok(pending.event)
+        self.settle(self.with_pending_append(request, &[], &[])?)
     }
 
     fn with_pending_append(
         &self,
         request: &CreateAuditEvent,
-        enqueue_fn: super::AuditEnqueueFn<'_>,
+        conditions: &[Precondition],
+        rows: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<super::AuditPendingWrite, AuditError> {
-        let request = &super::acting::attribute(request.clone());
+        let request = super::acting::attribute(request.clone());
         if self.known_realms_only && !self.realm_is_known(&request.realm_id)? {
             return Err(AuditError::UnknownRealm);
         }
-
-        let chain_lock = self.realm_chain_lock(&request.realm_id);
-        let chain_lock_for_rollback = Arc::clone(&chain_lock);
-
-        let (event, durable_handle) = {
-            let mut cached = chain_lock.lock().expect("realm chain lock poisoned");
-
-            let hmac_key = self.get_realm_hmac_key(&request.realm_id)?;
-
-            let head = match cached.as_ref() {
-                Some(h) => h.clone(),
-                None => self.load_or_init_head(&request.realm_id, &hmac_key)?,
-            };
-            let prev_hash = head.last_hash.clone();
-            let seq = head.seq + 1;
-
-            let event_id = AuditEventId::generate();
-            let timestamp = self.clock.now().max(Timestamp::from_micros(0));
-
-            let mut event = AuditEvent {
-                id: event_id,
-                realm_id: request.realm_id.clone(),
-                actor: request.actor.clone(),
-                action: request.action.clone(),
-                resource_type: request.resource_type.clone(),
-                resource_id: request.resource_id.clone(),
-                timestamp,
-                metadata: request
-                    .metadata
-                    .clone()
-                    .map(crate::audit::AuditMetadata::into_json),
-                integrity_hash: String::new(),
-            };
-
-            event.integrity_hash = Self::compute_hmac_hash(&hmac_key, &prev_hash, &event);
-
-            let value = encode_event(&event)?;
-
-            let primary_key = keys::encode_event_key(timestamp, seq, &event.id);
-            let actor_key = keys::encode_actor_index(&request.actor, timestamp, &event.id);
-            let action_key =
-                keys::encode_action_index(request.action.as_str(), timestamp, &event.id);
-
-            let new_head = Self::signed_head(
-                &hmac_key,
-                head.anchor.clone(),
-                event.integrity_hash.clone(),
-                seq,
-                head.count + 1,
-            );
-            let head_value = Self::head_bytes(&new_head)?;
-
-            *cached = Some(new_head);
-
-            let audit_kvs = [
-                (primary_key.clone(), value),
-                (actor_key, primary_key.clone()),
-                (action_key, primary_key),
-                (keys::chain_head_key(), head_value),
-            ];
-
-            let durable_handle = match enqueue_fn(&audit_kvs) {
-                Ok(h) => h,
-                Err(e) => {
-                    *cached = None;
-                    return Err(AuditError::from(e));
-                }
-            };
-
-            (event, durable_handle)
-        };
-
-        let on_failure: Box<dyn FnOnce() + Send> = Box::new(move || {
-            let mut c = chain_lock_for_rollback
-                .lock()
-                .expect("realm chain lock poisoned");
-            *c = None;
-        });
-
-        let anchor_storage = Arc::clone(&self.storage);
-        let anchor_realm_id = request.realm_id.clone();
-        let on_success: Box<dyn FnOnce() + Send> = Box::new(move || {
-            Self::record_chain_anchor(anchor_storage.as_ref(), &anchor_realm_id);
-        });
-
-        Ok(super::AuditPendingWrite {
-            event,
-            handle: durable_handle,
-            on_failure,
-            on_success,
-        })
+        self.append_in_cluster(&request, conditions, rows)
     }
 
     fn export_chain_material(
@@ -1169,6 +1052,8 @@ mod chain_order_tests;
 
 #[cfg(test)]
 mod prune_lock_tests;
+#[cfg(test)]
+mod shared_store_tests;
 
 #[cfg(test)]
 mod bounded_read_tests;

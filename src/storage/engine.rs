@@ -940,6 +940,15 @@ impl StorageEngine for EmbeddedStorageEngine {
         self.enqueue_checked(realm_id, conditions, puts, deletes)
     }
 
+    fn enqueue_audit_batch(
+        &self,
+        realm_id: &RealmId,
+        head: &Precondition,
+        entries: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        self.enqueue_checked(realm_id, std::slice::from_ref(head), entries, &[])
+    }
+
     fn increment_u64(&self, realm_id: &RealmId, key: &[u8]) -> Result<u64, StorageError> {
         let Ok(_guard) = self.counter_lock.lock() else {
             return Err(StorageError::Io(std::io::Error::other(

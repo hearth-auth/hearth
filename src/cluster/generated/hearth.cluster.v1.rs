@@ -86,6 +86,20 @@ pub struct ForwardWriteResponse {
     #[prost(bytes = "vec", tag = "1")]
     pub payload: ::prost::alloc::vec::Vec<u8>,
 }
+/// ForwardAuditedWrite RPC request.
+/// Payload is CBOR-encoded hearth::cluster::AuditedWrite.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ForwardAuditedWriteRequest {
+    #[prost(bytes = "vec", tag = "1")]
+    pub payload: ::prost::alloc::vec::Vec<u8>,
+}
+/// ForwardAuditedWrite RPC response.
+/// Payload is CBOR-encoded hearth::cluster::ForwardedAuditOutcome.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ForwardAuditedWriteResponse {
+    #[prost(bytes = "vec", tag = "1")]
+    pub payload: ::prost::alloc::vec::Vec<u8>,
+}
 /// ForwardMembershipChange RPC request.
 /// Payload is CBOR-encoded hearth::cluster::members::MembersCall.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -371,6 +385,40 @@ pub mod raft_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// A follower sends the leader one write together with the audit event that
+        /// records it. The leader puts the event at the end of the realm's audit
+        /// chain and proposes the event and the write as one entry, so that events of
+        /// every node form one chain. Answers and waits like ForwardWrite.
+        /// Node-to-node only: it has no google.api.http binding and no REST route.
+        pub async fn forward_audited_write(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ForwardAuditedWriteRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ForwardAuditedWriteResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/hearth.cluster.v1.RaftService/ForwardAuditedWrite",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "hearth.cluster.v1.RaftService",
+                        "ForwardAuditedWrite",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         /// The leader asks a learner about itself before it promotes the learner to
         /// voter or lets it replace a voter (the promotion preflight). Node-to-node
         /// only: it has no google.api.http binding and no REST route. It passes the
@@ -485,6 +533,18 @@ pub mod raft_service_server {
             request: tonic::Request<super::ForwardWriteRequest>,
         ) -> std::result::Result<
             tonic::Response<super::ForwardWriteResponse>,
+            tonic::Status,
+        >;
+        /// A follower sends the leader one write together with the audit event that
+        /// records it. The leader puts the event at the end of the realm's audit
+        /// chain and proposes the event and the write as one entry, so that events of
+        /// every node form one chain. Answers and waits like ForwardWrite.
+        /// Node-to-node only: it has no google.api.http binding and no REST route.
+        async fn forward_audited_write(
+            &self,
+            request: tonic::Request<super::ForwardAuditedWriteRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ForwardAuditedWriteResponse>,
             tonic::Status,
         >;
         /// The leader asks a learner about itself before it promotes the learner to
@@ -765,6 +825,52 @@ pub mod raft_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ForwardWriteSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/hearth.cluster.v1.RaftService/ForwardAuditedWrite" => {
+                    #[allow(non_camel_case_types)]
+                    struct ForwardAuditedWriteSvc<T: RaftService>(pub Arc<T>);
+                    impl<
+                        T: RaftService,
+                    > tonic::server::UnaryService<super::ForwardAuditedWriteRequest>
+                    for ForwardAuditedWriteSvc<T> {
+                        type Response = super::ForwardAuditedWriteResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ForwardAuditedWriteRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as RaftService>::forward_audited_write(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ForwardAuditedWriteSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

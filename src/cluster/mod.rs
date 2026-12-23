@@ -39,6 +39,10 @@ pub trait MembershipAuditor: Send + Sync {
     fn record(&self, change: &members::MembershipAudit);
 }
 
+pub trait AuditChainWriter: Send + Sync {
+    fn write(self: std::sync::Arc<Self>, write: AuditedWrite) -> ChainedWrite;
+}
+
 pub use config::{ClusterConfig, PeerConfig};
 pub use engine::{
     is_not_leader, ClusterBuildError, ClusterEngine, ClusterError, ClusterStorageAdapter,
@@ -53,8 +57,9 @@ pub use server::{
 };
 pub use state_machine::HearthStateMachine;
 pub use types::{
-    ClusterId, FollowerStamp, ForwardedWriteOutcome, HearthLogData, HearthLogResponse, HearthNode,
-    HearthRaftConfig, RaftCommand,
+    AuditedWrite, ChainedWrite, ClusterId, FollowerStamp, ForwardedAuditOutcome,
+    ForwardedWriteOutcome, HearthLogData, HearthLogResponse, HearthNode, HearthRaftConfig,
+    RaftCommand,
 };
 pub use wire::{
     APPEND_BATCH_BYTES, MAX_COMMAND_BYTES, MAX_PEER_MESSAGE_BYTES, SNAPSHOT_CHUNK_BYTES,

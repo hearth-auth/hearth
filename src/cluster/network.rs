@@ -26,9 +26,9 @@ use crate::cluster::read_gate::ReadGate;
 use crate::cluster::removal::Removal;
 use crate::cluster::rpc::{
     raft_service_client::RaftServiceClient, AppendEntriesRequest as GrpcAer,
-    FollowerStamp as GrpcStamp, ForwardMembershipChangeRequest as GrpcFmc,
-    ForwardWriteRequest as GrpcFwr, GetNodeInfoRequest as GrpcGni,
-    InstallSnapshotRequest as GrpcIsr, VoteRequest as GrpcVr,
+    FollowerStamp as GrpcStamp, ForwardAuditedWriteRequest as GrpcFaw,
+    ForwardMembershipChangeRequest as GrpcFmc, ForwardWriteRequest as GrpcFwr,
+    GetNodeInfoRequest as GrpcGni, InstallSnapshotRequest as GrpcIsr, VoteRequest as GrpcVr,
 };
 use crate::cluster::types::{FollowerStamp, HearthNode, HearthRaftConfig};
 use crate::cluster::wire::{self, APPEND_BATCH_BYTES, MAX_PEER_MESSAGE_BYTES};
@@ -643,9 +643,16 @@ pub(crate) struct LeaderForwarder {
     refusals: RefusalReporter,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ForwardedCall {
+    Write,
+    AuditedWrite,
+}
+
 impl LeaderForwarder {
     pub(crate) async fn forward(
         &self,
+        call: ForwardedCall,
         leader_id: u64,
         addr: &str,
         payload: Vec<u8>,
@@ -669,10 +676,21 @@ impl LeaderForwarder {
         let mut client = RaftServiceClient::new(channel)
             .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES);
-        let request = self.local.request(leader_id, GrpcFwr { payload });
-        let answer = tokio::time::timeout(timeout, client.forward_write(request)).await;
+        let answer = tokio::time::timeout(timeout, async {
+            match call {
+                ForwardedCall::Write => client
+                    .forward_write(self.local.request(leader_id, GrpcFwr { payload }))
+                    .await
+                    .map(|resp| resp.into_inner().payload),
+                ForwardedCall::AuditedWrite => client
+                    .forward_audited_write(self.local.request(leader_id, GrpcFaw { payload }))
+                    .await
+                    .map(|resp| resp.into_inner().payload),
+            }
+        })
+        .await;
         let reply = match answer {
-            Ok(Ok(resp)) => resp.into_inner().payload,
+            Ok(Ok(payload)) => payload,
             Ok(Err(status)) if status.code() == tonic::Code::Unimplemented => {
                 return Err(ForwardFailure::Unsupported(TransportError::Rpc(status)));
             }

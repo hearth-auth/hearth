@@ -103,10 +103,11 @@ impl AuditEngine for FailsDelegationAudit {
     fn with_pending_append(
         &self,
         request: &crate::audit::CreateAuditEvent,
-        enqueue_fn: crate::audit::AuditEnqueueFn<'_>,
+        conditions: &[crate::storage::Precondition],
+        rows: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<crate::audit::AuditPendingWrite, AuditError> {
         refuse_delegation(&request.action)?;
-        self.inner.with_pending_append(request, enqueue_fn)
+        self.inner.with_pending_append(request, conditions, rows)
     }
 }
 

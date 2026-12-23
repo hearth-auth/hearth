@@ -27,6 +27,14 @@ impl Precondition {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeaderChain {
+    NoCluster,
+    ThisNode,
+    Written(Vec<u8>),
+    ConditionUnmet,
+}
+
 pub(crate) fn existing_or_created<T, E>(
     find: impl Fn() -> Result<Option<T>, E>,
     create: impl FnOnce() -> Result<T, E>,

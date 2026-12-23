@@ -106,10 +106,10 @@ machine's replicated-write observer (`impl ReplicatedWriteObserver for EmbeddedI
 - the row to the **RBAC engine**, which bumps the realm's decision-cache generation for role,
   permission and assignment rows (task 23.16) — so a role unassignment or permission revocation on
   the leader stops resolving on followers;
-- the row to the **audit engine**, which drops its cached signed chain head (task 26.47). This
-  does not stop two nodes from chaining an event from the same head at the same time: in the
-  Jepsen `audit` test (2026-10-06), audited admin changes on all five nodes at once left a chain
-  that verifies on no node ([CONSISTENCY.md](../dev/CONSISTENCY.md) G4);
+- the row to the **audit engine**, which drops its cached signed chain head (task 26.47). The
+  leader alone continues a realm's audit chain; a follower sends it the event
+  (`ForwardAuditedWrite`), so events recorded on several nodes at once stay in one chain
+  ([CONSISTENCY.md](../dev/CONSISTENCY.md) W7);
 - **revoked-token (JTI) rows** into the node's revocation cache;
 - the replicated **control epoch**, which makes the node reload its control caches.
 
@@ -263,7 +263,7 @@ after one round trip with the leader.
 
 ### Peer transport and message sizes
 
-Peer RPCs (`AppendEntries`, `Vote`, `InstallSnapshot`, `ForwardWrite`) are **CBOR**, with keys,
+Peer RPCs (`AppendEntries`, `Vote`, `InstallSnapshot`, `ForwardWrite`, `ForwardAuditedWrite`) are **CBOR**, with keys,
 values and snapshot chunks written as byte strings (one byte per byte). The limits fit together
 so that no message a node builds exceeds what its peers accept (`src/cluster/wire.rs`):
 
