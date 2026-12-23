@@ -13,4 +13,4 @@
 ## 3. Close-out
 
 - [x] 3.1 `docs/dev/CONSISTENCY.md`, the clustering guide, the error codes.
-- [ ] 3.2 Jepsen `register`, `set`, `same-node` and `single-use` with 600 s of faults each.
+- [x] 3.2 Jepsen `register`, `membership`, `set`, `same-node` and `single-use` with 600 s of faults each, twice.
