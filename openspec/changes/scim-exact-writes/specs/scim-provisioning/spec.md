@@ -4,7 +4,11 @@
 
 Hearth SHALL carry out a SCIM write in full, or answer a SCIM error (RFC 7644 §3.12) and change nothing. A body that is not a valid SCIM request, and a PATCH without a non-empty `Operations` list, SHALL answer `400` with `invalidSyntax`. A PATCH path that Hearth does not support SHALL answer `400` with `invalidPath`, and a `remove` without a path `400` with `noTarget`. `POST` and `PUT` MAY ignore attributes that Hearth does not store, and SHALL ignore `meta`. Hearth SHALL read attribute names in any letter case, with or without the core schema URN in front (RFC 7643 §2.1).
 
-Hearth SHALL store the name, the `externalId` and up to 1,000 member changes of a group in one step. It MAY store a larger member change in several steps. If a later step fails, the request SHALL answer an error that says that a part is stored, and the same request sent again SHALL finish the change.
+Hearth SHALL store the name, the `externalId` and up to 1,000 member changes of a group in one step. It MAY store a larger member change in several steps. If a later step fails, the request SHALL answer an error that says that a part is stored, and the same request sent again SHALL finish the change. If the request has `If-Match`, the client SHALL first read the group again and send its current `ETag`. A member who leaves a group SHALL lose the organization roles of that group in the same step. When two requests replace the whole member list at once, one list SHALL win as a whole.
+
+#### Scenario: Two directories replace a group at once
+- **WHEN** two `PUT` requests with different member lists arrive at the same moment
+- **THEN** the group has the members of one of the two requests, and no mix of both
 
 #### Scenario: The operation list has the wrong name
 - **WHEN** a client sends a PATCH without `Operations`

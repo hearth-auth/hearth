@@ -24,6 +24,7 @@ const MEMBERS_PER_WRITE: usize = 1_000;
 pub(super) struct MemberStep {
     joining: Vec<UserId>,
     leaving: Vec<UserId>,
+    role_rows: Vec<Vec<u8>>,
     pub(super) complete: bool,
 }
 
@@ -46,7 +47,8 @@ impl EmbeddedIdentityEngine {
         let fwd_key = keys::encode_membership_by_org(org_id, user_id);
 
         self.modify_organization(realm_id, org_id, Self::require_active_organization, |org| {
-            self.get_user(realm_id, user_id)?
+            let (_, still_a_user) = self
+                .load_user_row(realm_id, user_id)?
                 .ok_or(IdentityError::UserNotFound)?;
             if self
                 .storage
@@ -69,7 +71,7 @@ impl EmbeddedIdentityEngine {
                 }
             }
             let mut rows = LinkedRows::default();
-            Self::push_joining_member(&mut rows, &membership)?;
+            Self::push_joining_member(&mut rows, &membership, still_a_user)?;
             Ok(rows)
         })?;
 
@@ -132,8 +134,10 @@ impl EmbeddedIdentityEngine {
     fn push_joining_member(
         rows: &mut LinkedRows,
         membership: &OrganizationMembership,
+        still_a_user: Precondition,
     ) -> Result<(), IdentityError> {
         let (org_id, user_id) = (membership.org_id(), membership.user_id());
+        rows.conditions.push(still_a_user);
         let fwd_key = keys::encode_membership_by_org(org_id, user_id);
         let bytes = serde_json::to_vec(membership).map_err(|e| IdentityError::Serialization {
             reason: e.to_string(),
@@ -167,14 +171,14 @@ impl EmbeddedIdentityEngine {
             let unchanged = Precondition::unchanged(entry.key, entry.value);
             current.insert(member.user_id().clone(), (member.role(), unchanged));
         }
-        let mut joining: Vec<UserId> = Vec::new();
+        let mut joining = Vec::new();
         for user_id in add.iter().filter(|id| !current.contains_key(id)) {
-            if self.get_user(realm_id, user_id)?.is_none() {
+            let Some((_, still_a_user)) = self.load_user_row(realm_id, user_id)? else {
                 return Err(IdentityError::InvalidInput {
                     reason: format!("member {} is not a user of this realm", user_id.as_uuid()),
                 });
-            }
-            joining.push(user_id.clone());
+            };
+            joining.push((user_id.clone(), still_a_user));
         }
         let mut leaving: Vec<UserId> = Vec::new();
         for user_id in remove {
@@ -213,7 +217,15 @@ impl EmbeddedIdentityEngine {
             rows.deletes
                 .push(keys::encode_membership_by_user(user_id, org.id()));
         }
-        for user_id in &joining {
+        let role_rows = self
+            .rbac
+            .org_role_rows(realm_id, org.id(), &leaving)
+            .map_err(|e| IdentityError::Internal {
+                reason: format!("reading the organization roles of a member failed: {e}"),
+            })?;
+        rows.deletes.extend(role_rows.iter().cloned());
+        let mut joined = Vec::with_capacity(joining.len());
+        for (user_id, still_a_user) in joining {
             let membership = OrganizationMembership::new(
                 org.id().clone(),
                 user_id.clone(),
@@ -221,27 +233,24 @@ impl EmbeddedIdentityEngine {
                 self.clock.now(),
                 None,
             );
-            Self::push_joining_member(rows, &membership)?;
+            Self::push_joining_member(rows, &membership, still_a_user)?;
+            joined.push(user_id);
         }
         Ok(MemberStep {
-            joining,
+            joining: joined,
             leaving,
+            role_rows,
             complete,
         })
     }
 
-    pub(super) fn finish_member_changes(
+    pub(super) fn record_member_changes(
         &self,
         realm_id: &RealmId,
-        org_id: &OrganizationId,
         step: &MemberStep,
     ) -> Result<(), IdentityError> {
-        for user_id in &step.leaving {
-            self.rbac
-                .purge_org_roles_for_user(realm_id, org_id, user_id)
-                .map_err(|e| IdentityError::Internal {
-                    reason: format!("rbac cascade failed during a SCIM member change: {e}"),
-                })?;
+        for key in &step.role_rows {
+            self.rbac.on_replicated_row(realm_id, key);
         }
         let removed = step
             .leaving

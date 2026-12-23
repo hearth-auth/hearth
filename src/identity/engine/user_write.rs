@@ -9,7 +9,7 @@ use super::scim_ids::LinkedRows;
 use super::{EmbeddedIdentityEngine, StoredEmailReservation};
 
 impl EmbeddedIdentityEngine {
-    fn load_user_row(
+    pub(super) fn load_user_row(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -129,6 +129,7 @@ impl EmbeddedIdentityEngine {
                 .write_batch_if(realm_id, &[unchanged], &puts, &deletes)
                 .map_err(Self::storage_err)?
             {
+                self.cascade_user_sessions_and_memberships(realm_id, user_id)?;
                 return Ok(true);
             }
         }

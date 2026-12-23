@@ -982,3 +982,30 @@ async fn a_group_change_larger_than_one_step_is_carried_out() {
     d.call("PUT", &path, group("Team", &all[..1])).await.ok();
     assert_eq!(d.get(&path).await.members(), ids(&all[..1]));
 }
+
+#[tokio::test]
+async fn of_several_replacements_at_once_one_wins_as_a_whole() {
+    let d = Directory::new().await;
+    let mut lists = Vec::new();
+    for i in 0..6 {
+        let first = d.user(&format!("a{i}@example.com")).await;
+        lists.push([first, d.user(&format!("b{i}@example.com")).await]);
+    }
+    let lists: Vec<[&str; 2]> = lists
+        .iter()
+        .map(|[a, b]| [a.as_str(), b.as_str()])
+        .collect();
+    let path = format!("/Groups/{}", d.group("Team", &[]).await);
+    let put = |i: usize| d.call("PUT", &path, group("Team", &lists[i]));
+    for round in 0..10 {
+        let answers = tokio::join!(put(0), put(1), put(2), put(3), put(4), put(5));
+        for answer in <[Answer; 6]>::from(answers) {
+            answer.ok();
+        }
+        let members = d.get(&path).await.ok().members();
+        assert!(
+            lists.iter().any(|list| members == ids(list)),
+            "round {round}: the lists are mixed: {members:?}"
+        );
+    }
+}

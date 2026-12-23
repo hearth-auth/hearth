@@ -11,6 +11,7 @@ struct HookedStorage {
     inner: Arc<dyn StorageEngine>,
     after_read: Mutex<Option<AfterRead>>,
     fail_batch: AtomicBool,
+    fail_deletes: AtomicBool,
 }
 
 impl HookedStorage {
@@ -43,6 +44,11 @@ impl StorageEngine for HookedStorage {
     }
 
     fn delete(&self, realm_id: &RealmId, key: &[u8]) -> Result<(), StorageError> {
+        if self.fail_deletes.load(Ordering::SeqCst) {
+            return Err(StorageError::Io(std::io::Error::other(
+                "test: the delete failed",
+            )));
+        }
         self.inner.delete(realm_id, key)
     }
 
@@ -131,6 +137,7 @@ impl Fixture {
             ),
             after_read: Mutex::new(None),
             fail_batch: AtomicBool::new(false),
+            fail_deletes: AtomicBool::new(false),
         });
         let shared = Arc::clone(&storage) as Arc<dyn StorageEngine>;
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
@@ -169,6 +176,10 @@ impl Fixture {
         let (engine, realm) = (Arc::clone(&self.engine), self.realm.clone());
         *self.storage.after_read.lock().expect("after_read") =
             Some((key, Box::new(move || act(&engine, &realm))));
+    }
+
+    pub(super) fn fail_single_deletes(&self) {
+        self.storage.fail_deletes.store(true, Ordering::SeqCst);
     }
 
     pub(super) fn assert_hook_ran(&self) {

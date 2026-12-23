@@ -363,6 +363,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                 Ok(rows)
             },
         )?;
+        self.record_member_changes(realm_id, &step)?;
         self.record_audit(
             realm_id,
             None,
@@ -370,7 +371,6 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             "org",
             &org_id.as_uuid().to_string(),
         )?;
-        self.finish_member_changes(realm_id, org_id, &step)?;
         Ok(if step.complete {
             ScimMembersStored::All
         } else {
