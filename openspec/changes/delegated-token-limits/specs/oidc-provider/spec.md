@@ -27,9 +27,9 @@ The JSON authorize routes SHALL refuse a request whose granted scope holds a val
 - **WHEN** a token with `scope` `openid docs.view` asks for a code with `openid`
 - **THEN** the response is `400 invalid_scope`
 
-### Requirement: A non-interactive authorize stays at the bearer's resource
-The JSON authorize routes SHALL give a Bearer token for a protected resource a code for that resource only, and SHALL refuse any other request with `400 invalid_target`.
+### Requirement: A token for a protected resource cannot start a non-interactive authorize
+The JSON authorize routes SHALL refuse a Bearer token for a protected resource with `401 invalid_token`, whatever `resource` the request names.
 
-#### Scenario: A token for one resource asks without a resource
-- **WHEN** a token for a protected resource asks for a code without `resource`, or for another one
-- **THEN** the response is `400 invalid_target`
+#### Scenario: A token for one resource asks for a code
+- **WHEN** a token for a protected resource asks for a code for that resource, for another one or without `resource`
+- **THEN** the response is `401 invalid_token`

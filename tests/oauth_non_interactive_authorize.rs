@@ -1140,27 +1140,41 @@ async fn json_authorize_compares_what_a_scope_means_at_each_resource() {
     let at_notes = f.browser_token(&client, scope, Some(NOTES_API), None);
     let at_realm = f.browser_token(&client, scope, None, None);
 
-    for (what, token, resource, refusal) in [
-        ("same resource", &at_notes, Some(NOTES_API), None),
-        ("no resource", &at_notes, None, Some("invalid_target")),
+    let (ok, bad, no) = (
+        StatusCode::OK,
+        StatusCode::BAD_REQUEST,
+        StatusCode::UNAUTHORIZED,
+    );
+    for (what, token, resource, expected, error) in [
+        (
+            "same resource",
+            &at_notes,
+            Some(NOTES_API),
+            no,
+            "invalid_token",
+        ),
+        ("no resource", &at_notes, None, no, "invalid_token"),
         (
             "another resource",
             &at_notes,
             Some(FILES_API),
-            Some("invalid_target"),
+            no,
+            "invalid_token",
         ),
-        ("realm to realm", &at_realm, None, None),
+        ("realm to realm", &at_realm, None, ok, ""),
         (
             "realm to a resource with the same permission",
             &at_realm,
             Some(NOTES_API),
-            None,
+            ok,
+            "",
         ),
         (
             "realm to a resource with another permission",
             &at_realm,
             Some(FILES_API),
-            Some("invalid_scope"),
+            bad,
+            "invalid_scope",
         ),
     ] {
         let pushed = ("pushed", f.push(&client, scope, resource, None));
@@ -1169,12 +1183,9 @@ async fn json_authorize_compares_what_a_scope_means_at_each_resource() {
             .then(|| ("plain", authorize_body(&client, scope)));
         for (how, body) in std::iter::once(pushed).chain(plain) {
             let (status, body) = post_authorize(&f, "/authorize", token, body, None).await;
-            match refusal {
-                None => assert_eq!(status, StatusCode::OK, "{what}, {how}: {body}"),
-                Some(error) => {
-                    assert_eq!(status, StatusCode::BAD_REQUEST, "{what}, {how}: {body}");
-                    assert_eq!(body["error"], error, "{what}, {how}");
-                }
+            assert_eq!(status, expected, "{what}, {how}: {body}");
+            if status != StatusCode::OK {
+                assert_eq!(body["error"], error, "{what}, {how}");
             }
         }
     }

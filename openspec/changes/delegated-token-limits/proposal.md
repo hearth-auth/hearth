@@ -9,7 +9,7 @@ that asked for it, so the new grant holds at most what that token holds.
 - **BREAKING** The JSON authorize routes, the consent endpoints and the passkey endpoints refuse a
   token that carries `act`.
 - **BREAKING** The JSON authorize routes refuse a scope or a permission that the bearer token does not
-  have. A bearer token for one resource gets a code for that resource only.
+  have. A bearer token for one resource gets no code.
 - **BREAKING** The JSON authorize routes keep the organization of the bearer token. A user changes the
   organization in the browser flow.
 
