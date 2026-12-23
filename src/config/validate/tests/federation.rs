@@ -165,6 +165,22 @@ fn apple_private_key_must_be_a_usable_p256_key_at_load() {
 }
 
 #[test]
+fn federation_is_a_sign_in_method_that_a_realm_can_allow() {
+    let provider = "          type: google\n          client_id: a\n          client_secret: b\n";
+    let yaml = |method: &str| {
+        let auth = format!("    auth:\n      allowed_auth_methods: [password, {method}]\n");
+        yaml_with_federation_provider(&format!("{provider}{auth}"))
+    };
+    let refused = |method: &str| Config::from_yaml_str(&yaml(method)).err();
+    assert!(
+        refused("federation").is_none(),
+        "{:?}",
+        refused("federation")
+    );
+    assert!(refused("google").is_some(), "one name for all providers");
+}
+
+#[test]
 fn microsoft_and_an_unusable_provider_key_are_refused() {
     let provider = |kind: &str| {
         yaml_with_federation_provider(&format!(

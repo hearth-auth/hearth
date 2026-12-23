@@ -10,14 +10,14 @@ use axum::Form;
 use serde::Deserialize;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::core::{FormSecret, IdpId, RealmId, UserId};
+use crate::core::{FormSecret, IdpId, RealmId, Timestamp, UserId};
 use crate::identity::federation::{
     compute_confirm_ticket_mac, compute_federation_state_mac, verify_confirm_ticket_mac,
     verify_federation_state_mac, ConfirmLinkTicket, ExternalIdentity, FederationOutcome,
     FederationService, IdpKind,
 };
-use crate::identity::SessionContext;
 use crate::identity::{CreateUserRequest, IdentityError, UserStatus};
+use crate::identity::{ProviderSignIn, SessionContext};
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
 use super::auth;
@@ -123,6 +123,9 @@ async fn begin_impl(
     realm_name: &str,
     q: BeginQuery,
 ) -> Response {
+    if !providers_allowed(&state, &realm_id).await {
+        return login_error(realm_name, "federation_not_allowed", None);
+    }
     if let Ok(Some(cfg)) = state.identity.get_idp_by_name(&realm_id, &q.idp).await {
         if cfg.kind == IdpKind::Saml {
             let return_to = q.return_to.as_deref();
@@ -158,6 +161,11 @@ async fn begin_impl(
             handlers_common::server_error()
         }
     }
+}
+
+pub(super) async fn providers_allowed(state: &WebState, realm_id: &RealmId) -> bool {
+    let realm = state.identity.get_realm(realm_id).await;
+    matches!(realm, Ok(Some(realm)) if realm.config().allows_auth_method("federation"))
 }
 
 pub(super) fn redirect_bound_to_browser(
@@ -322,6 +330,7 @@ async fn callback_impl(
         &realm_id,
         realm_name,
         &bag.idp_id,
+        None,
         outcome,
         &bag.return_to,
         secure,
@@ -342,6 +351,7 @@ pub(super) fn login_error(realm_name: &str, code: &str, return_to: Option<&str>)
 pub(super) fn link_error_code(error: &IdentityError) -> &'static str {
     match error {
         IdentityError::FederationAlreadyLinked => "fed_already_linked",
+        IdentityError::AuthMethodNotAllowed { .. } => "federation_not_allowed",
         _ => "federation_failed",
     }
 }
@@ -353,6 +363,7 @@ pub(super) async fn complete_federation_outcome(
     realm_id: &RealmId,
     realm_name: &str,
     bag_idp_id: &IdpId,
+    session_until: Option<Timestamp>,
     outcome: FederationOutcome,
     return_to: &str,
     secure: bool,
@@ -366,15 +377,22 @@ pub(super) async fn complete_federation_outcome(
         tracing::warn!(error = %e, "federation: refused by the realm's network policy");
         return login_error(realm_name, "fed_link_failed", None);
     }
+    let provider = ProviderSignIn::new(bag_idp_id, session_until);
     match outcome {
         FederationOutcome::ExistingUser(user_id) => {
             audit_federation_completed(state, realm_id, bag_idp_id, &user_id, false);
-            complete_login(state, headers, peer_addr, realm_id, &user_id, return_to).await
+            complete_login(
+                state, headers, peer_addr, realm_id, &user_id, provider, return_to,
+            )
+            .await
         }
         FederationOutcome::AutoLinked(user_id) => {
             audit_federation_linked(state, realm_id, bag_idp_id, &user_id, "auto");
             audit_federation_completed(state, realm_id, bag_idp_id, &user_id, true);
-            complete_login(state, headers, peer_addr, realm_id, &user_id, return_to).await
+            complete_login(
+                state, headers, peer_addr, realm_id, &user_id, provider, return_to,
+            )
+            .await
         }
         FederationOutcome::JitProvision(identity) => {
             provision_jit_user_and_login(
@@ -471,6 +489,7 @@ async fn provision_jit_user_and_login(
         peer_addr,
         realm_id,
         new_user.id(),
+        ProviderSignIn::new(&identity.idp_id, identity.session_until),
         return_to,
     )
     .await
@@ -721,7 +740,8 @@ async fn offered_ticket(
         &offered.ticket,
         mac,
     );
-    (genuine && connector.issuer == offered.identity.issuer)
+    let allowed = realm.config().allows_auth_method("federation");
+    (genuine && allowed && connector.issuer == offered.identity.issuer)
         .then(|| (realm.id().clone(), realm.name().to_string(), offered))
 }
 
@@ -831,6 +851,10 @@ async fn confirm_link_submit_impl(
         peer_addr,
         &realm_id,
         &ticket_rec.user_id,
+        ProviderSignIn::new(
+            &ticket_rec.identity.idp_id,
+            ticket_rec.identity.session_until,
+        ),
         &ticket_rec.return_to,
     )
     .await
@@ -858,6 +882,7 @@ async fn complete_login(
     peer_addr: SocketAddr,
     realm_id: &RealmId,
     user_id: &UserId,
+    provider: ProviderSignIn,
     return_to: &str,
 ) -> Response {
     let secure = state.is_secure_request(headers);
@@ -871,7 +896,7 @@ async fn complete_login(
         return handlers_common::server_error();
     };
 
-    let first = auth::FirstFactor::Federated;
+    let first = auth::FirstFactor::Federated(provider);
     match super::second_factor::second_factor_step(state, &realm, &user, first).await {
         Ok(Some(step)) => {
             let mut response = super::second_factor::redirect_to_second_factor(
@@ -893,17 +918,18 @@ async fn complete_login(
         }
     }
 
+    let ctx = SessionContext {
+        sign_in: first.sign_in_method(),
+        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
+    };
     let now = state.clock.now();
     if let Some(mut ra) = super::required_action::required_action_check_browser(
         state,
         realm_id,
         user_id,
         Some(return_to),
-        &SessionContext {
-            sign_in: crate::identity::SignInMethod::Federated,
-            ..build_session_context(headers, peer_addr, &state.trusted_proxies)
-        },
-        auth::FirstFactor::Federated,
+        &ctx,
+        first,
         headers,
         now,
     )
@@ -914,10 +940,6 @@ async fn complete_login(
         return ra;
     }
 
-    let ctx = SessionContext {
-        sign_in: crate::identity::SignInMethod::Federated,
-        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
-    };
     auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
     let session = match state.identity.create_session(realm_id, user_id, &ctx).await {
         Ok(s) => s,

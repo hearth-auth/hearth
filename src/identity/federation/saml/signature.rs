@@ -11,6 +11,7 @@ use super::xml::{
     find_child_element_range_in, find_element_range, in_scope_namespaces, ns, parse_err,
     read_small_element, root_attr, Element, Namespaces,
 };
+use crate::core::Timestamp;
 use crate::identity::error::IdentityError;
 use crate::identity::federation::saml::SamlError;
 use crate::identity::tokens::RsaSigningKey;
@@ -212,6 +213,31 @@ pub fn validate_idp_certificate_bundle(pem: &str) -> Result<usize, IdentityError
         })?;
     }
     Ok(total)
+}
+
+const EXPIRY_NOTICE_SECS: i64 = 30 * 86_400;
+
+#[must_use]
+pub fn certificate_expiry_notices(pem: &str, now: Timestamp) -> Vec<String> {
+    let blocks = split_pem_certificates(pem);
+    let total = blocks.len();
+    let notice = |(i, block): (usize, &String)| {
+        let der = decode_pem(block)?;
+        let (_, certificate) = x509_parser::parse_x509_certificate(&der).ok()?;
+        let end = certificate.validity().not_after.to_datetime();
+        let left = end.unix_timestamp() - now.as_secs();
+        let verb = match left {
+            ..=0 => "expired",
+            1..=EXPIRY_NOTICE_SECS => "expires",
+            _ => return None,
+        };
+        Some(format!(
+            "certificate {} of {total} {verb} on {}",
+            i + 1,
+            end.date()
+        ))
+    };
+    blocks.iter().enumerate().filter_map(notice).collect()
 }
 
 struct SignatureFields {
@@ -545,6 +571,36 @@ mod tests {
         }
         out.push_str("-----END CERTIFICATE-----\n");
         out
+    }
+
+    #[test]
+    fn an_idp_certificate_is_announced_from_30_days_before_it_expires() {
+        const DAY: i64 = 86_400_000_000;
+        let start = Timestamp::from_micros(1_800_000_000_000_000);
+        let after = |days: i64| start.add_micros(days * DAY);
+        let pem = |days: u32| {
+            let key = RsaSigningKey::generate("idp", days, start).expect("key");
+            cert_der_to_pem(key.cert_der())
+        };
+        let short = pem(100);
+        let notices = |days: i64| certificate_expiry_notices(&short, after(days));
+
+        assert_eq!(notices(60), Vec::<String>::new());
+        let soon = notices(75).pop().expect("a notice 25 days before");
+        assert!(
+            soon.contains("certificate 1 of 1 expires on 2027-04-25"),
+            "{soon}"
+        );
+        let late = notices(110).pop().expect("a notice afterwards");
+        assert!(
+            late.contains("certificate 1 of 1 expired on 2027-04-25"),
+            "{late}"
+        );
+
+        let bundle = format!("{}{short}", pem(400));
+        let notices = certificate_expiry_notices(&bundle, after(110));
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("certificate 2 of 2"), "{notices:?}");
     }
 
     fn signed_assertion() -> (Vec<u8>, String) {

@@ -1947,3 +1947,86 @@ fn on_https_the_binding_cookie_is_one_that_no_other_host_can_set() {
         assert_eq!(location(&resp) == "/ui/account", signed_in, "{cookie}");
     }
 }
+
+fn allow_methods(rig: &Rig, methods: &[&str]) {
+    let config = RealmConfig {
+        federation_link_mode: Some(LinkMode::Auto),
+        allowed_auth_methods: Some(methods.iter().map(ToString::to_string).collect()),
+        ..RealmConfig::default()
+    };
+    let request = UpdateRealmRequest {
+        name: None,
+        status: None,
+        config: Some(config),
+    };
+    rig.identity
+        .update_realm(&rig.realm_id, &request)
+        .expect("update realm");
+}
+
+#[test]
+fn a_realm_whose_methods_leave_out_federation_refuses_providers() {
+    const REFUSED: &str = "/ui/realms/demo/login?error=federation_not_allowed";
+    for (methods, allowed) in [
+        (&["password", "federation"][..], true),
+        (&["password"][..], false),
+    ] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        let request = confirm_with_password(&rig, &stub);
+        allow_methods(&rig, methods);
+
+        let page = body_text(get(&rig, "/ui/realms/demo/login", ""));
+        assert_eq!(page.contains("/federation/begin"), allowed, "{methods:?}");
+
+        let begun = get(&rig, "/ui/realms/demo/federation/begin?idp=upstream", "");
+        assert_eq!(location(&begun).starts_with(REFUSED), !allowed);
+
+        seed_state(&rig, "methods", "nonce");
+        let resp = answer(&rig, &stub, "methods", "methods-1", "new@example.com");
+        assert_eq!(location(&resp).starts_with(REFUSED), !allowed);
+        assert_eq!(linked(&rig, "methods-1").is_some(), allowed);
+        let account = rig
+            .identity
+            .get_user_by_email(&rig.realm_id, "new@example.com")
+            .expect("lookup");
+        assert_eq!(account.is_some(), allowed, "no account is left behind");
+
+        let user = rig
+            .identity
+            .get_user_by_email(&rig.realm_id, "scoped@example.com")
+            .expect("lookup")
+            .expect("user");
+        send(&rig.app, request);
+        let links = rig
+            .identity
+            .list_external_identities_for_user(&rig.realm_id, user.id())
+            .expect("links");
+        assert_eq!(!links.is_empty(), allowed, "an offered link");
+    }
+    let shown = body_text(get(
+        &build_rig(Arc::new(StubFederationTransport::new())),
+        REFUSED,
+        "",
+    ));
+    assert!(shown.contains("does not allow"), "{shown}");
+}
+
+#[test]
+fn a_provider_sign_in_records_the_connector_on_the_session() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    seed_state(&rig, "record", "nonce");
+    answer(&rig, &stub, "record", "record-1", "record@example.com");
+    let user = linked(&rig, "record-1").expect("an account");
+    let page = hearth::core::PageRequest::new(0, 10);
+    let sessions = rig
+        .identity
+        .list_sessions_by_user(&rig.realm_id, &user, &page)
+        .expect("sessions");
+    let provider = hearth::identity::ProviderSignIn::new(&rig.idp_id, None);
+    assert_eq!(
+        sessions.items[0].sign_in(),
+        hearth::identity::SignInMethod::FederatedBy(provider)
+    );
+}

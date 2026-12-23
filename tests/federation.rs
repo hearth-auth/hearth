@@ -391,6 +391,7 @@ async fn confirm_link_ticket_is_single_use() {
         identity: ExternalIdentity {
             idp_id: idp.clone(),
             issuer: ISSUER.to_string(),
+            session_until: None,
             external_sub: "s".to_string(),
             email: "a@x.c".to_string(),
             email_verified: true,
@@ -526,6 +527,7 @@ fn unverified_or_missing_email_identity_is_not_linkable_by_email() {
     let base = ExternalIdentity {
         idp_id: IdpId::generate(),
         issuer: ISSUER.to_string(),
+        session_until: None,
         external_sub: "sub-1".to_string(),
         email: "alice@example.com".to_string(),
         email_verified: true,

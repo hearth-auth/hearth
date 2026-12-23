@@ -75,3 +75,21 @@ The server SHALL refuse `type: microsoft` when it reads the configuration, and S
 #### Scenario: Startup with a Microsoft connector
 - **WHEN** `hearth.yaml` contains a connector with `type: microsoft`
 - **THEN** the configuration is refused with that message
+
+### Requirement: A realm's methods cover providers
+When a realm lists its sign-in methods, the server SHALL allow sign-in through a provider only if the list holds `federation`. This SHALL cover every connector type, the start of a sign-in, the answer of the provider and an offered link.
+
+#### Scenario: The list leaves providers out
+- **WHEN** the list of a realm with providers does not hold `federation`
+- **THEN** the login page shows no provider button, a sign-in that is started or answered returns to the login page with a message, and no account, link or session is created
+
+### Requirement: Sessions end with their link
+A session SHALL record the connector that it began through. When the link between the account and that connector ends, because it was removed, the connector was removed or its issuer changed, the server SHALL end those sessions. Other sessions of the user SHALL stay.
+
+#### Scenario: The user unlinks a provider
+- **WHEN** a user has one session through a provider and one through a password, and the link is removed
+- **THEN** the session through the provider ends and the other one stays
+
+#### Scenario: The link goes during a sign-in
+- **WHEN** the link is removed while a session through it is being created
+- **THEN** no session through it remains

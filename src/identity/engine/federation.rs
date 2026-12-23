@@ -68,9 +68,11 @@ impl EmbeddedIdentityEngine {
             .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
             .map_err(Self::storage_err)?;
         for entry in &entries {
-            if let Ok(user) = <[u8; 16]>::try_from(entry.value.as_slice()) {
-                let user_id = UserId::new(uuid::Uuid::from_bytes(user));
-                let fwd_key = keys::encode_federation_ext_fwd_key(&user_id, idp_id);
+            let owner = <[u8; 16]>::try_from(entry.value.as_slice()).ok();
+            let owner = owner.map(|user| UserId::new(uuid::Uuid::from_bytes(user)));
+            if let Some(user_id) = &owner {
+                self.end_sessions_through(realm_id, user_id, idp_id)?;
+                let fwd_key = keys::encode_federation_ext_fwd_key(user_id, idp_id);
                 self.storage
                     .delete(realm_id, &fwd_key)
                     .map_err(Self::storage_err)?;
@@ -78,6 +80,9 @@ impl EmbeddedIdentityEngine {
             self.storage
                 .delete(realm_id, &entry.key)
                 .map_err(Self::storage_err)?;
+            if let Some(user_id) = &owner {
+                self.end_sessions_through(realm_id, user_id, idp_id)?;
+            }
         }
         Ok(entries.len())
     }
@@ -384,6 +389,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
         let forward_key = keys::encode_federation_ext_fwd_key(user_id, idp_id);
+        self.end_sessions_through(realm_id, user_id, idp_id)?;
         loop {
             let held = self
                 .storage
@@ -409,6 +415,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
                 break;
             }
         }
+        self.end_sessions_through(realm_id, user_id, idp_id)?;
         self.record_audit(
             realm_id,
             None,

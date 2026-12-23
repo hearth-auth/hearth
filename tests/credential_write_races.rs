@@ -4,15 +4,15 @@ use std::sync::Arc;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
-use hearth::core::{Clock, FakeClock, IdpId, RealmId, Timestamp, UserId};
+use hearth::core::{Clock, FakeClock, IdpId, PageRequest, RealmId, Timestamp, UserId};
 use hearth::identity::federation::{FederationSecret, IdpConfig, IdpKind};
 use hearth::identity::prelude::*;
 use hearth::identity::{
     AuthenticationOptions, CleartextPassword, ClientExtensionResults, CompleteAuthenticationParams,
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmailBranding, EmailError,
     EmailMessage, EmailSender, EmailService, EmbeddedIdentityEngine, IdentityConfig, IdentityError,
-    ImportUserRequest, PasswordPolicy, RawCredential, RealmConfig, RegistrationOptions,
-    UpdateRealmRequest, UserStatus,
+    ImportUserRequest, PasswordPolicy, ProviderSignIn, RawCredential, RealmConfig,
+    RegistrationOptions, SessionContext, SignInMethod, UpdateRealmRequest, UserStatus,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use hearth_test_support::hooked_storage::HookedStorage;
@@ -690,4 +690,34 @@ fn a_connector_change_also_removes_the_link_that_came_in_between() {
         f.storage.assert_hook_ran();
         assert_eq!(owner(&f, &idp, "sub-a"), None, "removed: {remove}");
     }
+}
+
+#[test]
+fn a_sign_in_that_loses_its_link_gets_no_session() {
+    let f = Fixture::new();
+    let idp = connector(&f).id;
+    link(&f, &idp, "sub-a").unwrap();
+    let same = idp.clone();
+    f.during_next_read("usr:id:", move |engine, realm, user| {
+        engine.unlink_external_identity(realm, user, &same).unwrap();
+    });
+    let context = SessionContext {
+        sign_in: SignInMethod::FederatedBy(ProviderSignIn::new(&idp, None)),
+        ..SessionContext::default()
+    };
+
+    let refused = f.engine.create_session(&f.realm, &f.user, &context);
+
+    f.storage.assert_hook_ran();
+    assert!(
+        matches!(refused, Err(IdentityError::FederationNotLinked)),
+        "{refused:?}"
+    );
+    let page = PageRequest::new(0, 10);
+    let sessions = f.engine.list_sessions_by_user(&f.realm, &f.user, &page);
+    let live = sessions.unwrap().items.into_iter().filter(|session| {
+        let found = f.engine.get_session(&f.realm, session.id()).unwrap();
+        found.is_some()
+    });
+    assert_eq!(live.count(), 0, "the session that was written is ended");
 }

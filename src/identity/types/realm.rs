@@ -483,6 +483,15 @@ pub struct UpdateRealmRequest {
     pub config: Option<RealmConfig>,
 }
 
+impl RealmConfig {
+    #[must_use]
+    pub fn allows_auth_method(&self, method: &str) -> bool {
+        self.allowed_auth_methods
+            .as_ref()
+            .is_none_or(|allowed| allowed.iter().any(|m| m == method))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

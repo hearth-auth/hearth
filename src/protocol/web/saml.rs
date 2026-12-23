@@ -13,8 +13,8 @@ use crate::identity::federation::saml::types::{
 };
 use crate::identity::federation::saml::SamlError;
 use crate::identity::federation::saml::{
-    build_authn_request_xml, build_redirect_url, build_sp_metadata, parse_post_form_saml,
-    parse_response, SamlSpOutcome, SamlSpService, SpMetadataParams,
+    build_authn_request_xml, build_redirect_url, build_sp_metadata, certificate_expiry_notices,
+    parse_post_form_saml, parse_response, SamlSpOutcome, SamlSpService, SpMetadataParams,
 };
 use crate::identity::federation::{IdpConfig, IdpKind};
 use crate::identity::IdentityError;
@@ -161,6 +161,10 @@ pub async fn sp_acs(
                 assertion,
                 ..
             } => {
+                let pem = idp_cfg.client_secret.expose_secret();
+                for notice in certificate_expiry_notices(pem, now) {
+                    tracing::warn!(idp = %idp_cfg.name, "{notice}; the sign-in was accepted");
+                }
                 let mut response = accept_saml_assertion(
                     &state,
                     &headers,
@@ -269,6 +273,7 @@ async fn accept_saml_assertion(
         realm,
         realm_name,
         &bag.idp_id,
+        assertion.session_until,
         fed_outcome,
         &return_to,
         secure,
@@ -512,6 +517,9 @@ pub(super) async fn begin_sign_in(
     idp_cfg: &IdpConfig,
     return_to: Option<&str>,
 ) -> Response {
+    if !super::federation::providers_allowed(state, realm).await {
+        return super::federation::login_error(realm_name, "federation_not_allowed", None);
+    }
     let Some(realm_url) = realm_base_url_from_headers(state, headers, realm_name) else {
         return saml_origin_unconfigured();
     };

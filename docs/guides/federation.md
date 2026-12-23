@@ -411,6 +411,21 @@ signed in there, so this usually ends without a question, on the account page.
   Hearth refuses it with `400`, so that the browser does not go round in circles. The user can
   try again after one minute.
 
+### How long a SAML session lasts
+
+If the provider's answer says when its session ends (`SessionNotOnOrAfter`), the Hearth session ends
+at that time too, or earlier if the realm's own limits say so. Using the session does not move that
+time. An answer whose session is already over is refused. OpenID Connect has no such value, so only
+the realm's limits apply there.
+
+### When the provider's certificate expires
+
+Hearth trusts the exact key that you configured, not the dates in the certificate, so sign-in goes on
+after the certificate expires. From 30 days before, Hearth logs a warning at startup, when it reads
+the configuration again, and at each sign-in through that provider. The warning names the
+provider and the date. Ask the provider for the new certificate and add it to
+`idp_certificate_pem`.
+
 ### SAML built-in security behaviors
 
 Regardless of configuration, Hearth enforces the following SAML protections:
@@ -495,6 +510,10 @@ links do not come back if you change the value back, so check it before you rest
 - A user who had no other way to sign in needs an administrator, who can send a password e-mail.
 - An account that was made without a usable address is not found again. The user starts with a new
   account.
+
+**Sessions end with the link.** When a user or an administrator removes a link, when a provider
+leaves the configuration, or when its issuer changes, the sessions that began through that provider
+end at once. Sessions that began another way stay.
 
 ---
 

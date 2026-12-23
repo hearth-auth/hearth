@@ -12,6 +12,9 @@ Sign-in through an outside provider stopped short in several places. The button 
 - **BREAKING:** an address that `claim_mappings` takes from another claim counts as unverified, unless `email_verified` is mapped too.
 - **BREAKING:** one account holds one identity of each provider.
 - **BREAKING:** a provider key that points at another issuer loses its links.
+- **BREAKING:** `allowed_auth_methods` covers providers, under the name `federation`.
+- Sessions end with the link or connector they began through, and no later than the provider's own SAML session.
+- An expired certificate of a SAML provider gives a warning.
 - An administrator's account is never linked without asking.
 - A SAML name that changes at each sign-in is refused, unless `external_sub` is mapped.
 - `return_to` refuses every value that a browser could read as another host.

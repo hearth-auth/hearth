@@ -172,6 +172,7 @@ impl IdpConnector for GithubConnector {
         Ok(ExternalIdentity {
             idp_id: self.config.id.clone(),
             issuer: self.config.issuer.clone(),
+            session_until: None,
             external_sub: user.external_sub(),
             email,
             email_verified,

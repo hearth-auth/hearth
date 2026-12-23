@@ -11,7 +11,7 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-use crate::core::{RealmId, SessionId, Timestamp, UserId};
+use crate::core::{IdpId, RealmId, SessionId, Timestamp, UserId};
 use crate::identity::{IdentityFacade, Session};
 
 use super::handlers_common::ForbiddenTemplate;
@@ -73,7 +73,7 @@ impl std::fmt::Debug for CookieSecret {
 pub enum FirstFactor {
     Password,
     Passkey,
-    Federated,
+    Federated(crate::identity::ProviderSignIn),
     Inbox,
     VerifiedPasskey,
 }
@@ -83,7 +83,7 @@ impl FirstFactor {
     pub fn proof_after_email_otp(self) -> crate::identity::MfaProof {
         match self {
             Self::VerifiedPasskey => crate::identity::MfaProof::ProvedWebAuthn,
-            Self::Password | Self::Passkey | Self::Federated | Self::Inbox => {
+            Self::Password | Self::Passkey | Self::Federated(_) | Self::Inbox => {
                 crate::identity::MfaProof::EmailOtp
             }
         }
@@ -100,18 +100,23 @@ impl FirstFactor {
         match self {
             Self::Password => SignInMethod::Password,
             Self::Passkey | Self::VerifiedPasskey => SignInMethod::Passkey,
-            Self::Federated => SignInMethod::Federated,
+            Self::Federated(provider) => SignInMethod::FederatedBy(provider),
             Self::Inbox => SignInMethod::Inbox,
         }
     }
 
-    fn wire(self) -> &'static str {
+    fn wire(self) -> String {
         match self {
-            Self::Password => "p",
-            Self::Passkey => "k",
-            Self::Federated => "f",
-            Self::Inbox => "i",
-            Self::VerifiedPasskey => "v",
+            Self::Password => "p".to_string(),
+            Self::Passkey => "k".to_string(),
+            Self::Federated(provider) => {
+                let connector = provider.connector();
+                let until = provider.until().map(|at| at.as_micros());
+                let until = until.map(|micros| micros.to_string()).unwrap_or_default();
+                format!("f~{}~{until}", connector.as_uuid())
+            }
+            Self::Inbox => "i".to_string(),
+            Self::VerifiedPasskey => "v".to_string(),
         }
     }
 
@@ -119,10 +124,18 @@ impl FirstFactor {
         match s {
             "p" => Some(Self::Password),
             "k" => Some(Self::Passkey),
-            "f" => Some(Self::Federated),
             "i" => Some(Self::Inbox),
             "v" => Some(Self::VerifiedPasskey),
-            _ => None,
+            provider => {
+                let (connector, until) = provider.strip_prefix("f~")?.split_once('~')?;
+                let connector = IdpId::new(connector.parse().ok()?);
+                let until = match until {
+                    "" => None,
+                    micros => Some(Timestamp::from_micros(micros.parse().ok()?)),
+                };
+                let provider = crate::identity::ProviderSignIn::new(&connector, until);
+                Some(Self::Federated(provider))
+            }
         }
     }
 }
@@ -188,7 +201,7 @@ pub fn issue_mfa_pending_cookie_after(
         expires,
         &return_to_b64,
         &nonce,
-        first,
+        &first,
     );
     let value = format!(
         "{}.{}.{expires}.{return_to_b64}.{nonce}.{first}.{mac}",
@@ -1305,6 +1318,25 @@ mod tests {
         let parsed = parse_mfa_pending_cookie(&secret, pending_value(&full), SystemClock.now())
             .expect("valid");
         assert_eq!(parsed.first_factor, FirstFactor::Password);
+    }
+
+    #[test]
+    fn mfa_pending_cookie_keeps_the_provider_and_its_session_end() {
+        let secret = CookieSecret::from_bytes([10u8; 32]);
+        let (uid, tid) = (UserId::generate(), RealmId::generate());
+        for until in [None, Some(Timestamp::from_micros(1_900_000_000_000_000))] {
+            let provider = crate::identity::ProviderSignIn::new(&IdpId::generate(), until);
+            let first = FirstFactor::Federated(provider);
+            let now = SystemClock.now();
+            let full = issue_mfa_pending_cookie_after(&secret, &tid, &uid, None, first, false, now);
+            let parsed =
+                parse_mfa_pending_cookie(&secret, pending_value(&full), now).expect("valid");
+            assert_eq!(parsed.first_factor, first);
+            assert_eq!(
+                parsed.first_factor.sign_in_method(),
+                crate::identity::SignInMethod::FederatedBy(provider)
+            );
+        }
     }
 
     #[test]

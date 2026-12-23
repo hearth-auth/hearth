@@ -547,6 +547,7 @@ oidc:
 #         - password
 #         - magic_link
 #         - passkey
+#         - federation                  # all providers under `federation:`
 #       password_policy:
 #         min_length: 12
 #         require_uppercase: true

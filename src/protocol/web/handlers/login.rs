@@ -156,6 +156,9 @@ fn sign_in_error_text(code: &str) -> Option<String> {
     let text = match code {
         "federation_denied" => "The sign-in was cancelled, or your provider refused it.",
         "federation_failed" => "The sign-in with your provider did not finish. Try again.",
+        "federation_not_allowed" => {
+            "This service does not allow sign-in with a provider. Use another way to sign in."
+        }
         "fed_link_failed" => "The accounts were not linked. Sign in and try again.",
         "fed_already_linked" => {
             "One of these accounts is already linked to another one. Unlink it on your account \
@@ -275,6 +278,9 @@ pub(in crate::protocol::web) async fn federation_buttons_for(
     action_prefix: &str,
     return_to: Option<&str>,
 ) -> Vec<FederationButton> {
+    if !super::super::federation::providers_allowed(state, realm_id).await {
+        return Vec::new();
+    }
     let idps = match state.identity.list_idps(realm_id).await {
         Ok(v) => v,
         Err(e) => {
@@ -678,11 +684,9 @@ fn check_login_request_allowed(
         }
     }
 
-    if let Some(ref methods) = realm.config().allowed_auth_methods {
-        if !methods.iter().any(|m| m == "password") {
-            tracing::warn!(realm = %realm.id(), "login: password auth blocked by realm policy");
-            return Err(render_ctx.generic_error(email));
-        }
+    if !realm.config().allows_auth_method("password") {
+        tracing::warn!(realm = %realm.id(), "login: password auth blocked by realm policy");
+        return Err(render_ctx.generic_error(email));
     }
     Ok(())
 }

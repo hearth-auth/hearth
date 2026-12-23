@@ -135,6 +135,16 @@ impl FederationService {
             identity.email_verified = false;
         }
 
+        let realm = self.engine.get_realm(realm_id)?;
+        if !realm.is_some_and(|r| r.config().allows_auth_method("federation")) {
+            return Err(IdentityError::AuthMethodNotAllowed {
+                method: "federation",
+            });
+        }
+        if identity.session_until.is_some_and(|until| until <= now) {
+            return Err(IdentityError::FederationInvalidState);
+        }
+
         let connector = self.engine.get_idp(realm_id, &identity.idp_id)?;
         if connector.is_none_or(|c| c.issuer != identity.issuer) {
             return Err(IdentityError::FederationInvalidState);

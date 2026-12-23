@@ -494,6 +494,13 @@ providers are not affected.
 If a provider takes only one address, change it right after the upgrade. Sign-in through that
 provider may not work between the two steps.
 
+### Realms that list their sign-in methods
+
+`allowed_auth_methods` now covers sign-in through a provider (`federation:`) too. If a realm sets the
+list and uses providers, add `federation` to the list before the upgrade. Otherwise their buttons
+disappear and those sign-ins are refused. At startup Hearth logs a warning for such a realm. A realm
+without the list needs no change.
+
 ## Cluster upgrades
 
 Cluster mode is experimental. A release that changes the Raft log format or the peer transport

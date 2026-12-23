@@ -4,12 +4,14 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata, CreateAuditEvent};
-use crate::core::{RealmId, SessionId, UserId};
+use crate::core::{IdpId, PageRequest, RealmId, SessionId, UserId, MAX_PAGE_LIMIT};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::StoredGrantFamily;
 use crate::identity::prelude::*;
-use crate::identity::types::{Session, SessionContext, SessionLimitPolicy, UserStatus};
+use crate::identity::types::{
+    Session, SessionContext, SessionLimitPolicy, SignInMethod, UserStatus,
+};
 use crate::storage::{Precondition, StorageError};
 
 use super::{advisory_lock, audit_metadata, EmbeddedIdentityEngine};
@@ -541,6 +543,14 @@ impl EmbeddedIdentityEngine {
             }
         }
 
+        if let SignInMethod::FederatedBy(provider) = context.sign_in {
+            self.check_allowed_auth_method(realm_id, "federation")?;
+            let now = self.clock.now();
+            if provider.until().is_some_and(|until| until <= now) {
+                return Err(IdentityError::FederationInvalidState);
+            }
+        }
+
         if !derived {
             self.check_session_mfa_policy(realm_id, user_id, context)?;
         }
@@ -562,7 +572,135 @@ impl EmbeddedIdentityEngine {
             let admission = self.enforce_session_limit(realm_id, user_id)?;
             let session = self.new_session(realm_id, user_id, context);
             if self.persist_new_session(realm_id, user_id, context, &session, admission.as_ref())? {
+                self.require_link_of_new_session(realm_id, &session)?;
                 return Ok(session);
+            }
+        }
+    }
+
+    fn end_session(&self, realm_id: &RealmId, session_id: &SessionId) -> Result<(), IdentityError> {
+        let session = {
+            let row_lock = self.session_row_lock(realm_id, session_id);
+            // INVARIANT: guard held only across the sync load + revoke + persist; no .await in scope.
+            let _row = row_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut session = self
+                .load_session_raw(realm_id, session_id)?
+                .ok_or(IdentityError::SessionNotFound)?;
+            session.revoke();
+            self.persist_session(realm_id, &session)?;
+            session
+        };
+        self.bump_ra_generation(realm_id, session.user_id())?;
+
+        let sfam_prefix = keys::encode_session_grant_family_prefix(session_id);
+        let sfam_end = keys::prefix_end(&sfam_prefix);
+        if let Ok(entries) = self.storage.scan(realm_id, &sfam_prefix, &sfam_end) {
+            for entry in &entries {
+                let family_id =
+                    std::str::from_utf8(&entry.key[sfam_prefix.len()..]).unwrap_or_default();
+                if family_id.is_empty() {
+                    continue;
+                }
+                let family_key = keys::encode_grant_family(family_id);
+                let lock = self.grant_family_lock(realm_id, family_id);
+                // INVARIANT: guard held only across the sync re-read + revoke-write; no .await in scope.
+                let Ok(_guard) = lock.lock() else {
+                    continue;
+                };
+                if let Ok(Some(fbytes)) = self.storage.get(realm_id, &family_key) {
+                    if let Ok(mut fam) = serde_json::from_slice::<StoredGrantFamily>(&fbytes) {
+                        if !fam.revoked {
+                            if let Err(e) = self.mark_grant_family_revoked(realm_id, &fam) {
+                                tracing::warn!(
+                                    error = %e,
+                                    "session revoke: grant family tombstone not written"
+                                );
+                            }
+                            fam.revoked = true;
+                            if let Ok(updated) = serde_json::to_vec(&fam) {
+                                let _ = self.storage.put(realm_id, &family_key, &updated);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(Some(realm)) = self.get_realm(realm_id) {
+            if realm.config().session_version.enabled {
+                let retention = realm.config().session_version.delta_retention_seconds;
+                if let Err(e) = self.sv_store.bump(realm_id, session_id, retention) {
+                    tracing::warn!(
+                        session = %session_id.as_uuid(),
+                        error = %e,
+                        "sv bump failed on session revoke"
+                    );
+                }
+            }
+        }
+
+        let audit_ctx = AuditContext {
+            actor: Actor::User(session.user_id().clone()),
+            metadata: None,
+        };
+        self.record_audit(
+            realm_id,
+            Some(&audit_ctx),
+            AuditAction::SessionRevoked,
+            "session",
+            &session_id.as_uuid().to_string(),
+        )?;
+
+        self.bump_control_epoch();
+
+        Ok(())
+    }
+
+    fn require_link_of_new_session(
+        &self,
+        realm_id: &RealmId,
+        session: &Session,
+    ) -> Result<(), IdentityError> {
+        let SignInMethod::FederatedBy(provider) = session.sign_in() else {
+            return Ok(());
+        };
+        let link = keys::encode_federation_ext_fwd_key(session.user_id(), &provider.connector());
+        let linked = self
+            .storage
+            .get(realm_id, &link)
+            .map_err(Self::storage_err)?;
+        if linked.is_none() {
+            self.end_session(realm_id, session.id())?;
+            return Err(IdentityError::FederationNotLinked);
+        }
+        Ok(())
+    }
+
+    pub(super) fn end_sessions_through(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        connector: &IdpId,
+    ) -> Result<(), IdentityError> {
+        let now = self.clock.now();
+        let mut page = PageRequest::new(0, MAX_PAGE_LIMIT);
+        loop {
+            let found = self.list_sessions_by_user(realm_id, user_id, &page)?;
+            for session in found.items.iter().filter(|session| session.is_valid(now)) {
+                let through = match session.sign_in() {
+                    SignInMethod::FederatedBy(provider) => provider.connector() == *connector,
+                    SignInMethod::Federated => true,
+                    _ => false,
+                };
+                if through {
+                    self.end_session(realm_id, session.id())?;
+                }
+            }
+            page.offset += u64::from(MAX_PAGE_LIMIT);
+            if page.offset >= found.total {
+                return Ok(());
             }
         }
     }
@@ -899,83 +1037,7 @@ impl SessionEngine for EmbeddedIdentityEngine {
         session_id: &SessionId,
     ) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
-        let session = {
-            let row_lock = self.session_row_lock(realm_id, session_id);
-            // INVARIANT: guard held only across the sync load + revoke + persist; no .await in scope.
-            let _row = row_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut session = self
-                .load_session_raw(realm_id, session_id)?
-                .ok_or(IdentityError::SessionNotFound)?;
-            session.revoke();
-            self.persist_session(realm_id, &session)?;
-            session
-        };
-        self.bump_ra_generation(realm_id, session.user_id())?;
-
-        let sfam_prefix = keys::encode_session_grant_family_prefix(session_id);
-        let sfam_end = keys::prefix_end(&sfam_prefix);
-        if let Ok(entries) = self.storage.scan(realm_id, &sfam_prefix, &sfam_end) {
-            for entry in &entries {
-                let family_id =
-                    std::str::from_utf8(&entry.key[sfam_prefix.len()..]).unwrap_or_default();
-                if family_id.is_empty() {
-                    continue;
-                }
-                let family_key = keys::encode_grant_family(family_id);
-                let lock = self.grant_family_lock(realm_id, family_id);
-                // INVARIANT: guard held only across the sync re-read + revoke-write; no .await in scope.
-                let Ok(_guard) = lock.lock() else {
-                    continue;
-                };
-                if let Ok(Some(fbytes)) = self.storage.get(realm_id, &family_key) {
-                    if let Ok(mut fam) = serde_json::from_slice::<StoredGrantFamily>(&fbytes) {
-                        if !fam.revoked {
-                            if let Err(e) = self.mark_grant_family_revoked(realm_id, &fam) {
-                                tracing::warn!(
-                                    error = %e,
-                                    "session revoke: grant family tombstone not written"
-                                );
-                            }
-                            fam.revoked = true;
-                            if let Ok(updated) = serde_json::to_vec(&fam) {
-                                let _ = self.storage.put(realm_id, &family_key, &updated);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            if realm.config().session_version.enabled {
-                let retention = realm.config().session_version.delta_retention_seconds;
-                if let Err(e) = self.sv_store.bump(realm_id, session_id, retention) {
-                    tracing::warn!(
-                        session = %session_id.as_uuid(),
-                        error = %e,
-                        "sv bump failed on session revoke"
-                    );
-                }
-            }
-        }
-
-        let audit_ctx = AuditContext {
-            actor: Actor::User(session.user_id().clone()),
-            metadata: None,
-        };
-        self.record_audit(
-            realm_id,
-            Some(&audit_ctx),
-            AuditAction::SessionRevoked,
-            "session",
-            &session_id.as_uuid().to_string(),
-        )?;
-
-        self.bump_control_epoch();
-
-        Ok(())
+        self.end_session(realm_id, session_id)
     }
 
     fn refresh_session(

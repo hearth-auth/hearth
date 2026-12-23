@@ -26,7 +26,19 @@ pub(crate) fn reconcile_federation_for_realm(
 
         let cfg = build_idp_config(realm_id, &idp_id, idp_name, provider)?;
         engine.register_idp(&cfg)?;
+        warn_about_certificates(realm_name, &cfg);
         info!(realm = %realm_name, idp = %idp_name, "reconciled federation connector");
+    }
+
+    let realm = engine.get_realm(realm_id)?;
+    if !fed.providers.is_empty()
+        && realm.is_some_and(|r| !r.config().allows_auth_method("federation"))
+    {
+        tracing::warn!(
+            realm = %realm_name,
+            "`allowed_auth_methods` leaves out `federation`: sign-in through the realm's providers \
+             is refused"
+        );
     }
 
     let storage_idps = engine.list_idps(realm_id)?;
@@ -38,6 +50,19 @@ pub(crate) fn reconcile_federation_for_realm(
     }
 
     Ok(())
+}
+
+fn warn_about_certificates(realm: &str, cfg: &crate::identity::federation::IdpConfig) {
+    use crate::core::Clock as _;
+    use crate::identity::federation::{saml::certificate_expiry_notices, IdpKind};
+
+    if cfg.kind != IdpKind::Saml {
+        return;
+    }
+    let now = crate::core::SystemClock.now();
+    for notice in certificate_expiry_notices(cfg.client_secret.expose_secret(), now) {
+        tracing::warn!(%realm, idp = %cfg.name, "{notice}; sign-in still works: Hearth trusts the key");
+    }
 }
 
 const MICROSOFT_REFUSAL: &str = "`type: microsoft` is not supported yet. Use \

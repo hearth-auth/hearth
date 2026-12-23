@@ -66,7 +66,7 @@ realms:
 ```
 
 - Restricting `allowed_auth_methods` to `[passkey]` disables all other login methods for this
-  realm; Hearth will reject password and magic-link login attempts with `401`.
+  realm, sign-in through a provider included (add `federation` to keep it); Hearth will reject password and magic-link login attempts with `401`.
 - WebAuthn relying-party policy (user verification requirement, resident-key preference) is
   configured at runtime via the Admin API — these are not `hearth.yaml` keys.
 - Passkey enrollment requires the user to complete at least one prior authentication; provision

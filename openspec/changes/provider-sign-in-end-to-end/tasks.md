@@ -5,3 +5,6 @@
 - [x] 2.2 Accounts for user IDs that are not usable addresses.
 - [x] 3.1 Refuse `type: microsoft`; update the guides.
 - [x] 3.2 Keep the way back to the app through the e-mail verification of a new account.
+- [x] 4.1 `federation` as a sign-in method that a realm can allow.
+- [x] 4.2 Sessions remember their connector, end with the link, and end with the provider's SAML session.
+- [x] 4.3 Warn about certificates that expire.

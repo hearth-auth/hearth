@@ -207,6 +207,17 @@ fn signed_saml_response_b64(
     idp_entity_id: &str,
     email: &str,
 ) -> String {
+    let parties = [acs_url, sp_entity_id, idp_entity_id];
+    signed_saml_response_with(key, request_id, parties, email, "")
+}
+
+fn signed_saml_response_with(
+    key: &hearth::identity::tokens::RsaSigningKey,
+    request_id: &str,
+    [acs_url, sp_entity_id, idp_entity_id]: [&str; 3],
+    email: &str,
+    session_end: &str,
+) -> String {
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine as _;
     use hearth::identity::federation::saml::{build_response_xml, sign_element, ResponseBuilder};
@@ -229,6 +240,8 @@ fn signed_saml_response_b64(
         not_on_or_after: hearth::core::Timestamp::from_micros(now.as_micros() + 600_000_000),
         attributes: &attrs,
     });
+    let statement = format!("<saml:AuthnStatement{session_end} ");
+    let xml = xml.replace("<saml:AuthnStatement ", &statement);
     let signed = sign_element(xml.as_bytes(), "_resp_19_5", key).expect("sign response");
     B64.encode(signed)
 }
@@ -1198,4 +1211,60 @@ fn a_cancelled_saml_sign_in_returns_to_the_login_page() {
         location_of(&resp),
         "/ui/realms/demo/login?error=federation_denied&return_to=%2Fui%2Faccount"
     );
+}
+
+#[test]
+fn a_saml_session_is_limited_by_the_providers_session_end() {
+    let hour = 3_600_000_000;
+    for (offset, refused) in [(Some(hour), false), (Some(-hour), true), (None, false)] {
+        let corp = corp_with(|_| {});
+        let idp = corp
+            .identity
+            .get_idp_by_name(&corp.realm_id, "corp")
+            .expect("read")
+            .expect("connector");
+        seed_saml_state(
+            corp.identity.as_ref(),
+            &corp.realm_id,
+            &idp.id,
+            "relay",
+            "_req",
+        );
+        let until = offset.map(|micros| SystemClock.now().add_micros(micros));
+        let session_end = until.map_or(String::new(), |until| {
+            let at = hearth::identity::federation::saml::authn_request::format_xsd_datetime(until);
+            format!(" SessionNotOnOrAfter=\"{at}\"")
+        });
+        let sp = "http://localhost:8420/ui/realms/demo";
+        let acs = format!("{sp}/federation/saml/acs");
+        let message = signed_saml_response_with(
+            &corp.key,
+            "_req",
+            [&acs, sp, CORP],
+            "limited@corp.example",
+            &session_end,
+        );
+        let resp = post_acs(&corp.app, &message, "relay", &[]);
+        assert_eq!(signs_in(&resp), !refused, "{offset:?}: {}", resp.status());
+        let user = corp
+            .identity
+            .get_user_by_email(&corp.realm_id, "limited@corp.example")
+            .expect("lookup");
+        if refused {
+            assert!(user.is_none(), "no account is left behind");
+            continue;
+        }
+        let page = hearth::core::PageRequest::new(0, 10);
+        let sessions = corp
+            .identity
+            .list_sessions_by_user(&corp.realm_id, user.expect("account").id(), &page)
+            .expect("sessions");
+        let hearth::identity::SignInMethod::FederatedBy(provider) = sessions.items[0].sign_in()
+        else {
+            panic!("{:?}", sessions.items[0].sign_in());
+        };
+        assert_eq!(provider.connector(), idp.id);
+        let seconds = |at: hearth::core::Timestamp| at.as_micros() / 1_000_000;
+        assert_eq!(provider.until().map(seconds), until.map(seconds));
+    }
 }

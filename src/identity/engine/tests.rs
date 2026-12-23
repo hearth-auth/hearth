@@ -83,6 +83,7 @@ mod email_links;
 mod login_rate_limit;
 mod mfa_verification;
 mod password_auth;
+mod provider_sessions;
 mod realm_lifecycle;
 mod scim_external_ids;
 mod session_lifecycle;
