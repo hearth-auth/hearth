@@ -1194,11 +1194,7 @@ async fn nodes_that_start_or_reload_together_create_a_new_realm_once() {
         declare(config, "  acme: {}\n  late: {}\n");
     }
     for server in &servers {
-        let sent = Command::new("kill")
-            .args(["-HUP", &server.0.id().to_string()])
-            .status()
-            .expect("run kill");
-        assert!(sent.success());
+        ask_for_a_reload(server);
     }
     f.await_realms(&nodes[0], &token, &["acme", "late"]).await;
     f.await_all(nodes, (200, "\"ready\"")).await;
@@ -1369,13 +1365,112 @@ async fn a_new_leader_does_not_apply_a_file_that_changed_after_its_start() {
     f.await_all(&serving, (503, "config_differs")).await;
     f.await_realms(&serving[ahead], &token, &["acme"]).await;
 
-    let running = servers[followers[ahead]].as_ref().expect("the new leader");
-    let sent = Command::new("kill")
-        .args(["-HUP", &running.0.id().to_string()])
-        .status()
-        .expect("run kill");
-    assert!(sent.success());
+    ask_for_a_reload(servers[followers[ahead]].as_ref().expect("the new leader"));
     f.await_realms(&serving[ahead], &token, &["acme", "newer"])
         .await;
     f.await_all(&serving, (200, "\"ready\"")).await;
+}
+
+fn ask_for_a_reload(server: &Server) {
+    let sent = Command::new("kill")
+        .args(["-HUP", &server.0.id().to_string()])
+        .status()
+        .expect("run kill");
+    assert!(sent.success());
+}
+
+async fn a_reload_without_the_leader(reload_reaches_the_leader: bool) {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let leader = f.leader(nodes, &token).await;
+    for config in &configs {
+        declare(config, "  acme: {}\n  late: {}\n");
+    }
+    let old_leader = servers.remove(leader);
+    if reload_reaches_the_leader {
+        ask_for_a_reload(&old_leader);
+    }
+    drop(old_leader);
+    for server in &servers {
+        ask_for_a_reload(server);
+    }
+
+    let mut serving = nodes.to_vec();
+    serving.remove(leader);
+    f.leader(&serving, &token).await;
+    f.await_all(&serving, (200, "\"ready\"")).await;
+    for node in &serving {
+        f.await_realms(node, &token, &["acme", "late"]).await;
+    }
+
+    let (_back, _) = spawn_node(f.path(), &nodes[leader], &configs[leader]);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    f.await_realms(&nodes[leader], &token, &["acme", "late"])
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_during_an_election_is_applied_once_by_the_new_leader() {
+    a_reload_without_the_leader(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_whose_leader_dies_is_finished_by_the_new_leader() {
+    a_reload_without_the_leader(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_refuses_the_applied_file_is_not_ready_until_it_can_load_it() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+    let (servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let leader = f.leader(nodes, &token).await;
+    let follower = (leader + 1) % 3;
+    let css = f.path().join("late.css");
+    for (i, config) in configs.iter().enumerate() {
+        let web = if i == follower {
+            format!("web: {{ custom_css: \"{}\" }}", css.display())
+        } else {
+            String::new()
+        };
+        declare(config, &format!("  acme: {{}}\n  late: {{ {web} }}\n"));
+    }
+    ask_for_a_reload(&servers[follower]);
+    ask_for_a_reload(&servers[leader]);
+    f.await_realms(&nodes[leader], &token, &["acme", "late"])
+        .await;
+    f.await_all(&nodes[follower..=follower], (503, "config_differs"))
+        .await;
+    let mut others = nodes.to_vec();
+    others.remove(follower);
+    f.await_all(&others, (200, "\"ready\"")).await;
+    let log = f.log_of(nodes[follower].id);
+    assert!(log.contains("hearth.yaml was not loaded"), "{log}");
+
+    std::fs::write(&css, "body { color: red; }").expect("write the style sheet");
+    ask_for_a_reload(&servers[follower]);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    f.await_realms(&nodes[follower], &token, &["acme", "late"])
+        .await;
 }

@@ -59,6 +59,10 @@ fn collect(
     wanted: fn(&[String]) -> bool,
     found: &mut BTreeMap<String, [u8; 32]>,
 ) {
+    let is_realm = matches!(path.as_slice(), [block, _] if block == "realms");
+    if is_realm && wanted(path) {
+        found.insert(path.join("."), [0; 32]);
+    }
     if let Value::Mapping(map) = value {
         for (key, child) in map {
             if let Some(key) = key.as_str() {
@@ -71,7 +75,7 @@ fn collect(
             return;
         }
     }
-    if wanted(path) {
+    if wanted(path) && !is_realm {
         let text = serde_norway::to_string(value).unwrap_or_default();
         found.insert(path.join("."), Sha256::digest(text).into());
     }
@@ -151,6 +155,17 @@ realms: { acme: { session_ttl: 1h, web: { product_name: One } } }
         ] {
             assert_ne!(digest_of(&RUNNING.replace(from, to)), digest, "{to}");
         }
+    }
+
+    #[test]
+    fn the_shared_digest_names_a_realm_that_only_has_web_settings() {
+        let with = |realm: &str| digest_of(&RUNNING.replace("acme: {", realm));
+        let bare = with("late: {}, acme: {");
+        assert_eq!(with("late: { web: { product_name: Two } }, acme: {"), bare);
+        assert_ne!(
+            with("late: { web: { product_name: Two } }, acme: {"),
+            digest_of(RUNNING)
+        );
     }
 
     #[test]
