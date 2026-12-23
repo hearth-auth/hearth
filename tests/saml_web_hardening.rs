@@ -100,7 +100,8 @@ fn build_app_audited() -> (
         Some(null_email_service()),
         Arc::clone(&clock),
     )
-    .with_dev_mode(true);
+    .with_dev_mode(true)
+    .with_trust_forwarded_proto(true);
 
     (
         web::router(state),
@@ -723,6 +724,33 @@ fn sp_acs_audits_completed_only_for_a_login_that_happened() {
     );
 }
 
+#[test]
+fn an_empty_saml_name_signs_nobody_in() {
+    let (app, identity, realm_id, _audit) = build_app_audited();
+    let key = hearth::identity::tokens::RsaSigningKey::generate("corp", 365, SystemClock.now())
+        .expect("key");
+    let issuer = "https://corp-idp.example";
+    let pem = cert_der_to_pem(key.cert_der());
+    let idp_id = register_saml_idp(identity.as_ref(), &realm_id, "corp", issuer, pem);
+    let sp = "http://localhost:8420/ui/realms/demo";
+    let acs = format!("{sp}/federation/saml/acs");
+    for (relay, name) in [("relay-empty", ""), ("relay-blank", " ")] {
+        seed_saml_state(identity.as_ref(), &realm_id, &idp_id, relay, "_req");
+        let answer = signed_saml_response_b64(&key, "_req", &acs, sp, issuer, name);
+        let resp = post_acs(&app, &answer, relay, &[]);
+        let at = resp.headers().get("location").and_then(|v| v.to_str().ok());
+        let at = at.unwrap_or_default();
+        assert!(
+            at.starts_with("/ui/realms/demo/login?error=federation_failed"),
+            "{name:?}: {} {at}",
+            resp.status()
+        );
+        let page = hearth::core::PageRequest::new(0, 1);
+        let users = identity.list_users(&realm_id, &page).expect("users");
+        assert_eq!(users.total, 0, "{name:?}");
+    }
+}
+
 fn csp_of(resp: &axum::http::Response<Body>) -> String {
     resp.headers()
         .get("content-security-policy")
@@ -1078,7 +1106,9 @@ fn a_portal_message_starts_a_fresh_sign_in_for_the_providers_user() {
     assert!(user("mallory@corp.example").expect("lookup").is_none());
     let ends_the_round = resp.headers().get_all("set-cookie").iter().any(|v| {
         let cookie = v.to_str().expect("ascii cookie");
-        cookie.starts_with("hearth_saml_portal=;") && cookie.contains("Max-Age=0")
+        cookie.starts_with("hearth_saml_portal")
+            && cookie.contains("=;")
+            && cookie.contains("Max-Age=0")
     });
     assert!(
         ends_the_round,
@@ -1099,6 +1129,30 @@ fn a_second_portal_message_in_a_row_is_refused() {
         &[("cookie", &cookies)],
     );
     assert_saml_refusal(second, 400, "HEARTH_SAML_INVALID", "a second round");
+}
+
+#[test]
+fn a_portal_round_of_one_connector_does_not_block_another() {
+    let corp = corp_with(|config| config.portal_sign_in = true);
+    let mut other = corp
+        .identity
+        .get_idp_by_name(&corp.realm_id, "corp")
+        .expect("read")
+        .expect("connector");
+    other.id = hearth::core::IdpId::generate();
+    other.name = "other".to_string();
+    other.issuer = "https://other-idp.example".to_string();
+    corp.identity.register_idp(&other).expect("register");
+
+    let first = post_acs_from(&corp.app, &portal_message(CORP, None), "", &[]);
+    let cookies = cookie_pairs(&first);
+    let second = post_acs_from(
+        &corp.app,
+        &portal_message(&other.issuer, None),
+        "",
+        &[("cookie", &cookies)],
+    );
+    assert_eq!(second.status(), 303, "the other provider's portal works");
 }
 
 #[test]
@@ -1141,4 +1195,89 @@ fn a_portal_message_is_refused_unless_one_connector_allows_it() {
         assert!(resp.headers().get("location").is_none(), "{case}");
         assert_saml_refusal(resp, 400, "HEARTH_SAML_INVALID", case);
     }
+}
+
+fn saml_answer(
+    corp: &Corp,
+    id: &hearth::core::IdpId,
+    token: &str,
+    name_id: &str,
+) -> axum::http::Response<Body> {
+    seed_saml_state(corp.identity.as_ref(), &corp.realm_id, id, token, "_req");
+    let acs = format!("{PORTAL_SP}/federation/saml/acs");
+    let message = signed_saml_response_b64(&corp.key, "_req", &acs, PORTAL_SP, CORP, name_id);
+    post_acs(&corp.app, &message, token, &[])
+}
+
+#[test]
+fn the_login_page_button_of_a_saml_connector_reaches_the_provider() {
+    let corp = corp_with(|_| {});
+    let html = body_text(get(&corp.app, "/ui/realms/demo/login?return_to=%2Fui%2Fx"));
+    let start = html.find("/ui/realms/demo/federation/").expect("button");
+    let href = html[start..].split('"').next().unwrap();
+    let href = href.replace("&amp;", "&").replace("&#38;", "&");
+    let to = location_of(&get(&corp.app, &href));
+    assert!(to.starts_with("https://corp-idp.example/sso?"), "got {to}");
+    let state = corp
+        .identity
+        .take_saml_state(&corp.realm_id, &query_of(&to)["RelayState"])
+        .expect("state");
+    assert_eq!(state.return_to.as_deref(), Some("/ui/x"));
+}
+
+#[test]
+fn a_saml_name_that_is_no_address_gets_its_own_account() {
+    for name_id in ["alice@corp.example", "opaque-id-1", "f:1:alice"] {
+        let corp = corp_with(|idp| idp.trust_asserted_email = false);
+        let id = corp.identity.list_idps(&corp.realm_id).expect("list")[0]
+            .id
+            .clone();
+        let local = corp
+            .identity
+            .create_user(
+                &corp.realm_id,
+                &hearth::identity::CreateUserRequest {
+                    email: "alice@corp.example".to_string(),
+                    display_name: "Alice".to_string(),
+                    first_name: String::new(),
+                    last_name: String::new(),
+                    attributes: BTreeMap::new(),
+                },
+            )
+            .expect("local user");
+        let resp = saml_answer(&corp, &id, name_id, name_id);
+        assert_eq!(
+            resp.status(),
+            axum::http::StatusCode::SEE_OTHER,
+            "{name_id}"
+        );
+        let user = corp
+            .identity
+            .find_user_by_external_identity(&corp.realm_id, &id, name_id)
+            .expect("lookup");
+        if name_id.contains('@') {
+            assert_eq!(user, None, "{name_id}");
+            assert_eq!(location_of(&resp), "/ui/realms/demo/register/sent");
+        } else {
+            assert_ne!(&user.expect("linked"), local.id(), "{name_id}");
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_saml_sign_in_returns_to_the_login_page() {
+    use base64::Engine as _;
+    let corp = corp_with(|_| {});
+    let id = corp.identity.list_idps(&corp.realm_id).expect("list")[0]
+        .id
+        .clone();
+    seed_saml_state(corp.identity.as_ref(), &corp.realm_id, &id, "relay", "_req");
+    let xml = r#"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_r" Version="2.0" IssueInstant="2026-01-01T00:00:00Z" InResponseTo="_req"><saml:Issuer>https://corp-idp.example</saml:Issuer><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Responder"><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:AuthnFailed"></samlp:StatusCode></samlp:StatusCode></samlp:Status></samlp:Response>"#;
+    let message = base64::engine::general_purpose::STANDARD.encode(xml);
+    let resp = post_acs(&corp.app, &message, "relay", &[]);
+    assert_eq!(resp.status(), axum::http::StatusCode::SEE_OTHER);
+    assert_eq!(
+        location_of(&resp),
+        "/ui/realms/demo/login?error=federation_denied&return_to=%2Fui%2Faccount"
+    );
 }

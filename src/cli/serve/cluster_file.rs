@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tracing::{error, info, warn};
@@ -7,6 +7,7 @@ use tracing::{error, info, warn};
 use hearth::cluster::{ClusterEngine, CONFIG_DIFFERS_WAY_OUT};
 use hearth::config::reconcile::{Applied, AppliedFiles, ConfigStatus};
 use hearth::config::{shared_digest, Config};
+use hearth::core::LockUnpoisoned as _;
 use hearth::storage::{StorageEngine, StorageError};
 
 use super::storage::NodeStorage;
@@ -104,7 +105,7 @@ impl ClusterFile {
     }
 
     pub(super) async fn turn_at_start(&self) -> Turn {
-        let loaded = self.lock().loaded.clone();
+        let loaded = self.files.lock_unpoisoned().loaded.clone();
         let deadline = tokio::time::Instant::now() + START_WAIT;
         loop {
             match self.turn(&loaded) {
@@ -117,11 +118,11 @@ impl ClusterFile {
     }
 
     pub(super) fn apply_at_start(&self, apply: impl FnOnce() -> Applied) -> Applied {
-        self.apply(&mut self.lock(), apply)
+        self.apply(&mut self.files.lock_unpoisoned(), apply)
     }
 
     pub(crate) fn reload(&self, apply: impl FnOnce() -> Applied) -> Result<String, String> {
-        let mut files = self.lock();
+        let mut files = self.files.lock_unpoisoned();
         files.loaded = shared_digest(&self.path)
             .map_err(|e| format!("hearth.yaml could not be read again: {e}"))?;
         if self.leads() {
@@ -188,7 +189,7 @@ impl ClusterFile {
     }
 
     pub(crate) fn follow(&self, apply: impl FnOnce() -> Applied, adopt: impl FnOnce() -> bool) {
-        let mut files = self.lock();
+        let mut files = self.files.lock_unpoisoned();
         match self.turn(&files.loaded) {
             None => return,
             Some(Turn::Apply | Turn::Retry) if self.leads() => {
@@ -253,10 +254,6 @@ impl ClusterFile {
         } else {
             info!("hearth.yaml of this node is the file that the cluster applied");
         }
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Files> {
-        self.files.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

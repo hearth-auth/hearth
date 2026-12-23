@@ -15,7 +15,7 @@
 #   SENDGRID_API_KEY / POSTMARK_SERVER_TOKEN / MAILGUN_API_KEY / MAILTRAP_API_KEY
 #   TWILIO_AUTH_TOKEN / AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
 #   INTERNAL_API_SECRET / DASHBOARD_CLIENT_SECRET / API_GATEWAY_SECRET
-#   GOOGLE_CLIENT_SECRET / MICROSOFT_CLIENT_SECRET / GITHUB_CLIENT_SECRET
+#   GOOGLE_CLIENT_SECRET / OKTA_CLIENT_SECRET / GITHUB_CLIENT_SECRET
 #   OKTA_CLIENT_SECRET
 #   SCIM_BEARER_CUSTOMER / SCIM_BEARER_INTERNAL
 # Generate any HMAC/master key with: openssl rand -hex 32
@@ -441,16 +441,16 @@ realms:
           client_id: "1234567890.apps.googleusercontent.com"
           client_secret: "${GOOGLE_CLIENT_SECRET}"
           scopes: [openid, email, profile]
-        microsoft:
+        workforce:
           type: oidc
-          display_name: "Sign in with Microsoft"
-          issuer: "https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/v2.0"
-          authorization_endpoint: "https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/oauth2/v2.0/authorize"
-          token_endpoint: "https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/oauth2/v2.0/token"
-          jwks_uri: "https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/discovery/v2.0/keys"
-          client_id: "00000000-0000-0000-0000-000000000000"
-          client_secret: "${MICROSOFT_CLIENT_SECRET}"
-          claim_mappings: { email: upn, name: preferred_username }
+          display_name: "Sign in with Okta"
+          issuer: "https://acme.okta.com"
+          authorization_endpoint: "https://acme.okta.com/oauth2/v1/authorize"
+          token_endpoint: "https://acme.okta.com/oauth2/v1/token"
+          jwks_uri: "https://acme.okta.com/oauth2/v1/keys"
+          client_id: "0oa1example"
+          client_secret: "${OKTA_CLIENT_SECRET}"
+          claim_mappings: { name: preferred_username }
         github:
           type: github
           client_id: "Iv1.github_client_id"

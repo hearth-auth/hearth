@@ -4,7 +4,8 @@ use std::sync::Arc;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, EmbeddedAuditEngine};
-use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
+use hearth::core::{Clock, FakeClock, IdpId, RealmId, Timestamp, UserId};
+use hearth::identity::federation::{FederationSecret, IdpConfig, IdpKind};
 use hearth::identity::prelude::*;
 use hearth::identity::{
     AuthenticationOptions, CleartextPassword, ClientExtensionResults, CompleteAuthenticationParams,
@@ -730,4 +731,183 @@ fn a_refused_password_change_is_not_recorded_as_a_change() {
         .change_password(&f.realm, &f.user, &password(OLD), &password(NEW))
         .unwrap();
     assert_eq!(changes(), before + 1, "the test sees a recorded change");
+}
+
+const ISSUER: &str = "https://idp.example";
+
+fn connector(f: &Fixture) -> IdpConfig {
+    let config = IdpConfig {
+        disabled: false,
+        id: IdpId::generate(),
+        realm_id: f.realm.clone(),
+        name: "corp".to_string(),
+        kind: IdpKind::Oidc,
+        display_name: "Corp".to_string(),
+        issuer: ISSUER.to_string(),
+        authorization_endpoint: String::new(),
+        token_endpoint: String::new(),
+        userinfo_endpoint: None,
+        jwks_uri: None,
+        scopes: Vec::new(),
+        client_id: String::new(),
+        client_secret: FederationSecret::new(String::new()),
+        claim_mappings: BTreeMap::new(),
+        leeway_seconds: 60,
+        sign_authn_requests: false,
+        portal_sign_in: false,
+        want_assertions_signed: false,
+        trust_asserted_email: false,
+        allow_new_users: true,
+        apple: None,
+        created_at: Timestamp::from_micros(0),
+        updated_at: Timestamp::from_micros(0),
+    };
+    f.engine.register_idp(&config).unwrap();
+    config
+}
+
+fn link(f: &Fixture, idp: &IdpId, sub: &str) -> Result<(), IdentityError> {
+    f.engine
+        .link_external_identity(&f.realm, &f.user, idp, ISSUER, sub)
+}
+
+fn before_the_next_write(
+    f: &Fixture,
+    prefix: &str,
+    act: impl FnOnce(&EmbeddedIdentityEngine, &RealmId, &UserId) + Send + 'static,
+) {
+    let (engine, realm, user) = (Arc::clone(&f.engine), f.realm.clone(), f.user.clone());
+    f.storage
+        .before_next_write(prefix, move || act(&engine, &realm, &user));
+}
+
+fn owner(f: &Fixture, idp: &IdpId, sub: &str) -> Option<UserId> {
+    f.engine
+        .find_user_by_external_identity(&f.realm, idp, sub)
+        .unwrap()
+}
+
+#[test]
+fn two_links_of_one_provider_at_the_same_time_leave_one() {
+    for prefix in ["fed:ext:", "fed:ext_fwd:"] {
+        let f = Fixture::new();
+        let idp = connector(&f).id;
+        let same = idp.clone();
+        before_the_next_write(&f, prefix, move |engine, realm, user| {
+            engine
+                .link_external_identity(realm, user, &same, ISSUER, "sub-b")
+                .unwrap();
+        });
+
+        let second = link(&f, &idp, "sub-a");
+
+        f.storage.assert_hook_ran();
+        assert!(
+            matches!(second, Err(IdentityError::FederationAlreadyLinked)),
+            "{second:?}"
+        );
+        assert_eq!(owner(&f, &idp, "sub-a"), None, "a link that no list shows");
+        assert_eq!(owner(&f, &idp, "sub-b"), Some(f.user.clone()));
+    }
+}
+
+#[test]
+fn a_link_is_refused_when_the_connector_changes_under_it() {
+    for remove in [false, true] {
+        let f = Fixture::new();
+        let mut config = connector(&f);
+        let idp = config.id.clone();
+        config.issuer = "https://other-issuer.example".to_string();
+        before_the_next_write(&f, "fed:ext:", move |engine, realm, _| {
+            if remove {
+                engine.disable_idp(realm, &config.id).unwrap();
+            } else {
+                engine.register_idp(&config).unwrap();
+            }
+        });
+
+        let refused = link(&f, &idp, "sub-a");
+
+        f.storage.assert_hook_ran();
+        assert!(
+            matches!(refused, Err(IdentityError::FederationInvalidState)),
+            "removed: {remove}: {refused:?}"
+        );
+        assert_eq!(owner(&f, &idp, "sub-a"), None);
+    }
+}
+
+#[test]
+fn a_connector_change_also_removes_the_link_that_came_in_between() {
+    let f = Fixture::new();
+    let mut config = connector(&f);
+    let idp = config.id.clone();
+    let same = idp.clone();
+    before_the_next_write(&f, "fed:idp:", move |engine, realm, user| {
+        engine
+            .link_external_identity(realm, user, &same, ISSUER, "sub-a")
+            .unwrap();
+    });
+
+    config.issuer = "https://other-issuer.example".to_string();
+    f.engine.register_idp(&config).unwrap();
+
+    f.storage.assert_hook_ran();
+    assert_eq!(owner(&f, &idp, "sub-a"), None);
+}
+
+#[test]
+fn a_connector_that_was_switched_off_keeps_its_links_only_for_the_same_issuer() {
+    for (issuer, kept) in [(ISSUER, true), ("https://other-issuer.example", false)] {
+        let f = Fixture::new();
+        let mut config = connector(&f);
+        let idp = config.id.clone();
+        link(&f, &idp, "sub-a").unwrap();
+        f.engine.disable_idp(&f.realm, &idp).unwrap();
+
+        config.issuer = issuer.to_string();
+        f.engine.register_idp(&config).unwrap();
+
+        assert_eq!(owner(&f, &idp, "sub-a").is_some(), kept, "{issuer}");
+    }
+}
+
+#[test]
+fn an_unlink_also_removes_the_link_that_came_in_between() {
+    let f = Fixture::new();
+    let idp = connector(&f).id;
+    link(&f, &idp, "sub-a").unwrap();
+    let same = idp.clone();
+    before_the_next_write(&f, "fed:ext:", move |engine, realm, user| {
+        engine.unlink_external_identity(realm, user, &same).unwrap();
+        engine
+            .link_external_identity(realm, user, &same, ISSUER, "sub-b")
+            .unwrap();
+    });
+
+    f.engine
+        .unlink_external_identity(&f.realm, &f.user, &idp)
+        .unwrap();
+
+    f.storage.assert_hook_ran();
+    assert_eq!(owner(&f, &idp, "sub-a"), None);
+    assert_eq!(owner(&f, &idp, "sub-b"), None, "a link that no list shows");
+}
+
+#[test]
+fn a_user_who_is_deleted_during_a_link_leaves_no_link() {
+    let f = Fixture::new();
+    let idp = connector(&f).id;
+    before_the_next_write(&f, "fed:ext:", |engine, realm, user| {
+        engine.delete_user(realm, user).unwrap();
+    });
+
+    let refused = link(&f, &idp, "sub-a");
+
+    f.storage.assert_hook_ran();
+    assert!(
+        matches!(refused, Err(IdentityError::UserNotFound)),
+        "{refused:?}"
+    );
+    assert_eq!(owner(&f, &idp, "sub-a"), None, "a link to nobody");
 }

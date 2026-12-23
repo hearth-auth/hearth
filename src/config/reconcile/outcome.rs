@@ -1,10 +1,10 @@
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::core::{Clock as _, SystemClock};
+use crate::core::{Clock as _, LockUnpoisoned as _, SystemClock};
 use crate::identity::error::IdentityError;
 use crate::identity::keys::{config_applied_files_key, system_realm_id};
 use crate::storage::{StorageEngine, StorageError};
@@ -88,15 +88,15 @@ pub struct ConfigStatus {
 
 impl ConfigStatus {
     pub fn not_applied(&self) -> Vec<String> {
-        self.lock().clone()
+        self.not_applied.lock_unpoisoned().clone()
     }
 
     pub fn is_applied(&self) -> bool {
-        self.lock().is_empty()
+        self.not_applied.lock_unpoisoned().is_empty()
     }
 
     pub fn set(&self, not_applied: &[String]) -> bool {
-        let mut known = self.lock();
+        let mut known = self.not_applied.lock_unpoisoned();
         if known.as_slice() == not_applied {
             return false;
         }
@@ -116,11 +116,5 @@ impl ConfigStatus {
             .await
             .ok()?;
         answered.clone()
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
-        self.not_applied
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
     }
 }

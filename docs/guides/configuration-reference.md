@@ -1565,7 +1565,7 @@ Declarative external IdP connector configuration, applied at startup and on relo
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `link_existing_accounts` | string | `"confirm"` | How to handle an external identity that matches an existing local user by email. One of: `disabled` (always JIT-provision a new account), `confirm` (require local-credential re-auth before linking — Keycloak-equivalent default), `auto` (auto-link on verified email match — **account-takeover risk, see the warning below**). |
+| `link_existing_accounts` | string | `"confirm"` | How to handle an external identity that matches an existing local user by email. One of: `disabled` (always JIT-provision a new account), `confirm` (require a sign-in to the local account before linking — Keycloak-equivalent default), `auto` (auto-link on verified email match — **account-takeover risk, see the warning below**). |
 | `providers` | map | `{}` | Connector definitions keyed by a slug used as the `?idp=<slug>` query parameter on the login page. |
 
 > ⚠️ **`link_existing_accounts: auto` is an account-takeover risk.** In `auto` mode Hearth
@@ -1578,7 +1578,7 @@ Declarative external IdP connector configuration, applied at startup and on relo
 > over the victim's existing Hearth account, including its roles, groups and permissions.
 > The setting is realm-wide, so a single low-trust connector weakens every account in the
 > realm. Use `auto` only when the realm federates to exactly one high-trust IdP that verifies
-> email addresses (Google, Microsoft Entra ID). Otherwise keep the `confirm` default.
+> email addresses (such as Google). Otherwise keep the `confirm` default.
 
 #### `realms.<name>.federation.providers.<idp>`
 
@@ -1586,11 +1586,11 @@ Each entry under `providers` declares one external identity provider. The `type`
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `type` | string | *required* | Protocol selector: `oidc` (generic), `google`, `apple`, `github`, or `saml`. For Microsoft Entra ID use `oidc` with your tenant. Presets (`google`, etc.) have discovery URLs and scopes pre-filled. |
+| `type` | string | *required* | Protocol selector: `oidc` (generic), `google`, `apple`, `github`, or `saml`. Presets (`google`, `github`, etc.) have discovery URLs and scopes pre-filled. |
 | `display_name` | string | preset default | Human-readable label shown on the login button. Overrides the preset default. |
 | `client_id` | string | — | OAuth client ID registered at the upstream IdP. |
 | `client_secret` | string | — | OAuth client secret. Use `${ENV_VAR}` substitution — never commit plaintext. |
-| `issuer` | string | — | OIDC issuer URL. **Required** for `type: oidc`; optional for presets (use to pin to a specific Azure AD tenant). |
+| `issuer` | string | — | OIDC issuer URL. **Required** for `type: oidc`; optional for presets. |
 | `allow_new_users` | bool | `false` | Whether somebody without an account here gets one at their first sign-in through this provider. With `true`, this provider admits every user it signs in, whatever `auth.registration` says. With `false`, `auth.registration` decides: `open` admits everybody, `domain_restricted` admits addresses in `allowed_domains`, and `invite_only` and `disabled` (the default) admit nobody. A user who already has an account linked to this provider signs in either way. |
 | `scopes` | list | preset default | OAuth scopes to request. Defaults to `["openid", "email", "profile"]` for OIDC types. |
 | `claim_mappings` | map | — | Per-claim renames for IdPs that use non-standard claim names. Maps a Hearth field name (e.g. `"email"`) to the upstream claim name the IdP sends (e.g. `"upn"`). Useful for Azure AD (`"email": "upn"`) and custom Okta apps. |

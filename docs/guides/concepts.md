@@ -228,7 +228,7 @@ When a user's token is issued in an org context, the `oid` claim is set and org-
 
 ## Federation (Social Login / SSO)
 
-Hearth supports external IdP federation — Google, GitHub, Microsoft, Apple, generic OIDC, and SAML — via declarative connectors in `hearth.yaml`.
+Hearth supports external IdP federation — Google, GitHub, Apple, generic OIDC, and SAML — via declarative connectors in `hearth.yaml`.
 
 ### YAML owns the connectors
 
@@ -260,6 +260,6 @@ When a federated login arrives with an email that matches an existing local acco
 - [Getting Started](getting-started.mdx) — SDK quickstart and PKCE walkthrough
 - [RBAC guide](rbac.md) — creating roles, assigning permissions, managing groups, SDK helpers
 - [Organizations guide](organizations.md) — B2B multi-tenancy within a realm
-- [Federation examples](hearth-yaml-examples/federation.md) — Google, GitHub, Microsoft, Apple, SAML YAML config
+- [Federation examples](hearth-yaml-examples/federation.md) — Google, GitHub, Apple, SAML YAML config
 - [Security hardening](security-hardening.md) — production TLS, token TTLs, rate limiting
 - [Configuration reference](configuration-reference.md#realmsnamefederation) — full federation field reference

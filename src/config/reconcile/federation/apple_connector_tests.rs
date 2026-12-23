@@ -115,3 +115,14 @@ fn unknown_type_is_still_refused() {
     let err = build(&y).expect_err("unknown type must be refused");
     assert!(err.to_string().contains("unknown federation provider type"));
 }
+
+#[test]
+fn microsoft_is_refused_until_it_is_tested() {
+    let y = FederationProviderYaml {
+        kind: "microsoft".to_string(),
+        client_id: Some("cid".to_string()),
+        ..FederationProviderYaml::default_oidc()
+    };
+    let err = build(&y).expect_err("not in the launch set");
+    assert!(err.to_string().contains("type: oidc"), "got: {err}");
+}

@@ -956,6 +956,14 @@ fn validate_realm_federation_keys_all(
         };
         for (idp, provider) in &federation.providers {
             let base = format!("realms.{realm}.federation.providers.{idp}");
+            if matches!(idp.as_str(), "" | "." | "..") {
+                issues.push(ValidationIssue {
+                    field: base.clone(),
+                    reason: "a provider key is part of the callback address, so it cannot be \
+                             empty, `.` or `..`"
+                        .to_string(),
+                });
+            }
             let present = |v: &Option<String>| v.clone().filter(|p| !p.trim().is_empty());
             match provider.kind.as_str() {
                 "saml" => match present(&provider.idp_certificate_pem) {

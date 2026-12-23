@@ -1,6 +1,6 @@
 use crate::audit::AuditContext;
-use crate::core::{IdpId, PageRequest, PagedResult, RealmId, UserId};
-use crate::identity::federation::FederatedAddress;
+use crate::core::{PageRequest, PagedResult, RealmId, UserId};
+use crate::identity::federation::{ExternalIdentity, FederatedAddress};
 use crate::identity::{
     BeforeUserWrite, BulkResult, CleartextPassword, CreateScimUserRequest, CreateUserRequest,
     DeclaredUser, DemoSeedOutcome, DemoSeedSpec, IdentityError, UpdateScimUserRequest,
@@ -18,7 +18,7 @@ pub trait UserEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         request: &CreateUserRequest,
-        idp_id: &IdpId,
+        identity: &ExternalIdentity,
         address: FederatedAddress,
     ) -> Result<User, IdentityError>;
 
@@ -45,6 +45,8 @@ pub trait UserEngine: Send + Sync {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<Vec<&'static str>, IdentityError>;
+
+    fn awaits_first_proof(&self, realm_id: &RealmId, user: &User) -> Result<bool, IdentityError>;
 
     fn unproven_sign_in_methods(
         &self,

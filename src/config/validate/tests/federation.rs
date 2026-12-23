@@ -163,3 +163,23 @@ fn apple_private_key_must_be_a_usable_p256_key_at_load() {
         "a real P-256 PKCS#8 key must be accepted"
     );
 }
+
+#[test]
+fn microsoft_and_an_unusable_provider_key_are_refused() {
+    let provider = |kind: &str| {
+        yaml_with_federation_provider(&format!(
+            "          type: {kind}\n          client_id: a\n          client_secret: b\n"
+        ))
+    };
+    let refused = |yaml: &str| Config::from_yaml_str(yaml).err().map(|e| e.to_string());
+
+    assert_eq!(refused(&provider("google")), None);
+    let microsoft = refused(&provider("microsoft")).expect("refused");
+    assert!(microsoft.contains("providers.corp"), "{microsoft}");
+    assert!(microsoft.contains("type: oidc"), "{microsoft}");
+    for key in ["", ".", ".."] {
+        let yaml = provider("google").replace("        corp:", &format!("        {key:?}:"));
+        let error = refused(&yaml).expect("refused");
+        assert!(error.contains("provider key"), "{key:?}: {error}");
+    }
+}

@@ -133,6 +133,8 @@ pub enum FederatedAddress {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExternalIdentity {
     pub idp_id: IdpId,
+    #[serde(default)]
+    pub issuer: String,
     pub external_sub: String,
     pub email: String,
     pub email_verified: bool,
@@ -163,7 +165,33 @@ pub struct ConfirmLinkTicket {
     pub realm_id: RealmId,
     pub user_id: UserId,
     pub identity: ExternalIdentity,
+    pub return_to: String,
     pub expires_at: Timestamp,
+}
+
+const CONFIRM_LINK_TTL_MICROS: i64 = 10 * 60 * 1_000_000;
+
+impl ConfirmLinkTicket {
+    pub fn issue(
+        realm_id: RealmId,
+        user_id: UserId,
+        identity: ExternalIdentity,
+        return_to: String,
+        now: Timestamp,
+    ) -> Self {
+        Self {
+            ticket: crate::core::random_secret_hex(),
+            realm_id,
+            user_id,
+            identity,
+            return_to,
+            expires_at: Timestamp::from_micros(now.as_micros() + CONFIRM_LINK_TTL_MICROS),
+        }
+    }
+
+    pub fn issued_at(&self) -> Timestamp {
+        Timestamp::from_micros(self.expires_at.as_micros() - CONFIRM_LINK_TTL_MICROS)
+    }
 }
 
 impl ExternalIdentity {
@@ -185,6 +213,7 @@ mod tests {
     fn sample_identity(verified: bool, email: &str) -> ExternalIdentity {
         ExternalIdentity {
             idp_id: IdpId::generate(),
+            issuer: "https://idp.example".to_string(),
             external_sub: "sub-123".to_string(),
             email: email.to_string(),
             email_verified: verified,
@@ -363,6 +392,7 @@ mod tests {
             realm_id: RealmId::new(Uuid::nil()),
             user_id: UserId::new(Uuid::nil()),
             identity: sample_identity(true, "alice@example.com"),
+            return_to: "/ui/account".to_string(),
             expires_at: Timestamp::from_micros(1),
         };
         let j = serde_json::to_string(&t).expect("ser");

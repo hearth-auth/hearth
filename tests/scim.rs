@@ -884,6 +884,7 @@ fn set_active(active: impl Into<Value>) -> Value {
 
 #[tokio::test]
 async fn a_waiting_account_that_the_directory_activates_loses_the_password_set_before() {
+    use hearth_test_support::connector::{register_connector, ISSUER};
     let email = "new@corp.example";
     let put = json!({"userName": email, "name": {"givenName": "New", "familyName": "Hire"}});
     let mut put_active = put;
@@ -902,9 +903,9 @@ async fn a_waiting_account_that_the_directory_activates_loses_the_password_set_b
         let (realm, token) = setup_admin(&rig);
         let user = waiting_account(&rig, &realm, email);
         assert!(password_opens(&rig, &realm, &user), "before activation");
-        let provider = hearth::core::IdpId::generate();
+        let provider = register_connector(rig.identity.as_ref(), &realm);
         rig.identity
-            .link_external_identity(&realm, &user, &provider, "ext-registrant")
+            .link_external_identity(&realm, &user, &provider, ISSUER, "ext-registrant")
             .expect("link");
 
         let id = user.as_uuid().to_string();

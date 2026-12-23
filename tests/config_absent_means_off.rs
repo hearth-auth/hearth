@@ -71,7 +71,13 @@ async fn a_connector_that_leaves_the_file_is_off_and_keeps_the_links_of_its_user
             )
             .unwrap();
         h.identity()
-            .link_external_identity(&realm, user.id(), &connector.id, "upstream-1")
+            .link_external_identity(
+                &realm,
+                user.id(),
+                &connector.id,
+                &connector.issuer,
+                "upstream-1",
+            )
             .unwrap();
 
         apply(&h, without).unwrap();

@@ -402,16 +402,25 @@ pub(crate) fn audience_contains(aud: Option<&IdpAudience>, client_id: &str) -> b
 }
 
 fn apply_claim_mappings(payload: &mut CustomClaims, cfg: &IdpConfig) {
+    let own_email = payload.text("email").map(str::to_owned);
     for (target, source) in &cfg.claim_mappings {
         if let Some(value) = payload.get(source).cloned() {
             payload.insert(target.clone(), value);
         }
+    }
+    let same_email = match (&own_email, payload.text("email")) {
+        (Some(own), Some(mapped)) => own.eq_ignore_ascii_case(mapped),
+        (own, mapped) => own.as_deref() == mapped,
+    };
+    if !same_email && !cfg.claim_mappings.contains_key("email_verified") {
+        payload.remove("email_verified");
     }
 }
 
 fn claims_to_identity(claims: &IdTokenClaims, cfg: &IdpConfig) -> ExternalIdentity {
     ExternalIdentity {
         idp_id: cfg.id.clone(),
+        issuer: cfg.issuer.clone(),
         external_sub: claims.sub.clone(),
         email: claims.email.clone().unwrap_or_default(),
         email_verified: claims.email_verified.unwrap_or(false),
@@ -771,6 +780,14 @@ mod tests {
         let mut claims = sample_claims("nnn", 1_700_000_000);
         claims.exp = 1_700_000_000;
         verify_id_token_claims(&claims, &cfg, &state, 1_700_000_030).expect("skew ok");
+    }
+
+    #[test]
+    fn claims_accept_the_largest_expiry() {
+        let state = sample_state("nnn", "vvv");
+        let mut claims = sample_claims("nnn", 1_700_000_000);
+        claims.exp = i64::MAX;
+        verify_id_token_claims(&claims, &sample_config(), &state, 1_700_000_000).expect("valid");
     }
 
     #[test]

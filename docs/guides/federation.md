@@ -1,7 +1,7 @@
 # How to Configure Federation and Social Login
 
 **Reader:** operators deploying Hearth who want to let users log in via an external identity
-provider (Google, GitHub, Microsoft, Apple, a generic OIDC provider, or a SAML 2.0 IdP).
+provider (Google, GitHub, Apple, a generic OIDC provider, or a SAML 2.0 IdP).
 
 **What you need:** shell access to `hearth.yaml`, a running Hearth instance, and credentials
 from the upstream IdP you are connecting.
@@ -44,6 +44,11 @@ that initiates federation is:
 |---|---|
 | Default realm | `https://auth.example.com/ui/federation/begin?idp=<name>` |
 | Named realm | `https://auth.example.com/ui/realms/<realm>/federation/begin?idp=<name>` |
+
+These addresses work for every provider type, SAML included. The buttons also appear on the
+registration page when anyone may register. After the sign-in, the user returns to the app they
+came from. If they cancel at the provider, or the sign-in fails, they return to the realm's login
+page, which says what happened.
 
 After the upstream IdP completes authentication it redirects back to the Hearth callback:
 
@@ -159,34 +164,17 @@ kill -HUP $(pidof hearth)
 
 ---
 
-## Setting up Microsoft Azure AD (Entra ID)
+## Microsoft Entra ID (Azure AD)
 
-**Use case:** authenticating Microsoft 365 or Entra ID users from a specific corporate tenant.
-
-### Step 1 — Register the app in Azure
-
-1. Open **Azure Portal → Microsoft Entra ID → App registrations → New registration**.
-2. Under **Redirect URIs**, add:
-   - `https://auth.example.com/ui/realms/<realm>/federation/callback/azure`
-3. Under **Certificates & secrets**, create a new **Client secret**. Copy its value.
-4. Copy the **Application (client) ID** and the **Directory (tenant) ID**.
-
-### Step 2 — Add to hearth.yaml
+Hearth refuses `type: microsoft` when it reads the configuration, because sign-in with Microsoft
+is not tested yet. A `type: oidc` provider with the endpoints of your own tenant is accepted, but
+it is not tested with Entra ID either:
 
 ```yaml
-oidc:
-  issuer: "https://auth.example.com"
-
-realms:
-  default:
-    federation:
-      link_existing_accounts: confirm
-      providers:
         azure:
           type: oidc
           allow_new_users: true    # staff get an account at their first sign-in
           display_name: "Microsoft (Contoso)"
-          # Always pin to your tenant to prevent cross-tenant token acceptance.
           issuer: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/v2.0"
           authorization_endpoint: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/authorize"
           token_endpoint: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/token"
@@ -195,20 +183,8 @@ realms:
           client_secret: "${AZURE_CLIENT_SECRET}"
 ```
 
-> **Name your tenant.** Use the tenant ID in all four addresses, not `common` or
-> `organizations`. `type: microsoft`, which accepted every tenant, is refused.
-
-### Azure UPN claim mapping
-
-Some Azure AD tenants do not populate the standard OIDC `email` claim; they use `upn`
-instead. If users cannot log in and you see an empty email error in the audit log:
-
-```yaml
-          claim_mappings:
-            email: "upn"
-```
-
-See [Custom claim mappings](#custom-claim-mappings) for more detail.
+Use the ID of your tenant, never `common`: Entra ID signs with the ID of the user's tenant as the
+issuer, and Hearth compares the issuer exactly.
 
 ---
 
@@ -416,7 +392,7 @@ The sign-in finishes only in the browser that opened this address. Hearth checks
 | `sign_authn_requests` | No | Sign outbound AuthnRequests with RSA-SHA256 (default: false). The certificate is in Hearth's SP metadata, which then says `AuthnRequestsSigned="true"`. Import it at the IdP before you require signed requests there. The certificate is valid for ten years and stays the same across restarts and upgrades. Hearth has no command to replace it. |
 | `portal_sign_in` | No | Let users start from the IdP's portal, such as an Okta or Google Workspace tile (default: false). See [Sign-in from the company portal](#sign-in-from-the-company-portal). |
 | `want_assertions_signed` | No | Reject assertions not individually signed (default: false; **strongly recommended `true` in production**) |
-| `attribute_map` | No | Maps Hearth field names (`email`, `display_name`, `first_name`, `last_name`, `external_sub`) to SAML attribute names; the value `NameID` takes the assertion's subject `NameID` instead of an attribute |
+| `attribute_map` | No | Maps Hearth field names (`email`, `display_name`, `first_name`, `last_name`, `external_sub`) to SAML attribute names; the value `NameID` takes the assertion's subject `NameID` instead of an attribute. If the IdP sends a transient `NameID`, which changes at each sign-in, map `external_sub` to an attribute that stays the same: Hearth refuses the sign-in otherwise |
 
 > **`want_assertions_signed` is enforced.** When set to `true`, the ACS rejects any inbound
 > assertion that is not individually signed. A Response-level signature alone is not
@@ -442,8 +418,8 @@ signed in there, so this usually ends without a question, on the account page.
 
 Regardless of configuration, Hearth enforces the following SAML protections:
 
-- **DEFLATE decompression limit:** inbound `SAMLRequest`/`SAMLResponse` payloads are
-  bounded to 1 MiB of decompressed output, preventing decompression bomb denial-of-service.
+- **No compressed messages come in:** Hearth reads a `SAMLResponse` from a form post only and never
+  decompresses it, so a small message cannot unpack into a large one.
 - **`Conditions/NotOnOrAfter` required:** assertions without an expiry upper bound are
   rejected unconditionally — an unbounded assertion is replayable indefinitely.
 - **One source per user field:** an attribute may occur more than once in an assertion, as
@@ -514,8 +490,8 @@ realms:
 | Value | Behavior | When to use |
 |---|---|---|
 | `disabled` | Never link — a new account, even if a verified email matches | Strict isolation; users get separate accounts per IdP |
-| `confirm` | Ask for the local password before linking. An account without a password or passkey, for example that of an invited person, gets a link by email instead **(default; Keycloak-equivalent safety posture)** | Any public-facing realm |
-| `auto` | Silently link on verified email match — no re-auth step | Single high-trust IdP where the IdP verifies email (Google, Microsoft) — **account-takeover risk otherwise** |
+| `confirm` | Ask the user to prove that the local account is theirs: with its password, or by signing in to it with a passkey, a magic link or a provider that is already linked. An account without a password or passkey, for example that of an invited person, also gets a link by email **(default; Keycloak-equivalent safety posture)** | Any public-facing realm |
+| `auto` | Silently link on verified email match — no re-auth step, except for the account of an administrator of the realm or of an organization, which always asks as `confirm` does | Single high-trust IdP where the IdP verifies email (such as Google) — **account-takeover risk otherwise** |
 
 **An account without a password or passkey confirms by email.** Hearth sends a link to the
 account's own address. It works once, for 10 minutes, and only in the browser where the person
@@ -561,7 +537,7 @@ any address from pre-creating — and keeping a way into — an account on someo
 > the victim's password. A compromised upstream account gives the same access. The setting is
 > realm-wide, so a single low-trust connector weakens every account in the realm. Only use
 > `auto` when: (1) the upstream IdP verifies email addresses, and (2) your realm federates to
-> exactly one IdP. Google and Microsoft verify email; GitHub does **not** by default.
+> exactly one IdP. Google verifies email; GitHub does **not** by default.
 
 > **Keycloak equivalent:** Keycloak's **First Broker Login** authentication flow with the
 > "Detect Existing Account" and "Confirm Link Existing Account" steps maps to Hearth's
@@ -569,6 +545,24 @@ any address from pre-creating — and keeping a way into — an account on someo
 
 A signed-in user lists and unlinks their external identities at
 `/ui/account/linked-accounts`.
+
+**A disabled account stays closed.** If the address that the provider sends belongs to a disabled
+account, the sign-in is refused in every mode, also with `disabled`: Hearth makes no second account
+for it. A disabled account and a suspended realm end on the sign-in page with a message.
+
+**One account holds one identity of each provider.** A second one, for example because the address
+moved to another person at the provider, is refused until the first is unlinked.
+
+**Links belong to the issuer.** If you change the `issuer` (for SAML, the `entity_id`) or the `type`
+of a provider and keep its key, Hearth removes the links to its accounts when it reads the
+configuration, and logs a warning. Someone else may have the same user ID at the new issuer. The
+links do not come back if you change the value back, so check it before you restart. Afterwards:
+
+- With `confirm`, a user whose verified address is the one of the account links again after a
+  sign-in to it with a password, a passkey or a magic link.
+- A user who had no other way to sign in needs an administrator, who can send a password e-mail.
+- An account that was made without a usable address is not found again. The user starts with a new
+  account.
 
 ---
 
@@ -579,21 +573,22 @@ token. Some IdPs use non-standard claim names. Use `claim_mappings` to remap the
 
 ```yaml
 providers:
-  azure:
+  okta:
     type: oidc
-    issuer: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/v2.0"
-    authorization_endpoint: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/authorize"
-    token_endpoint: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/token"
-    jwks_uri: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/discovery/v2.0/keys"
-    client_id:     "${AZURE_CLIENT_ID}"
-    client_secret: "${AZURE_CLIENT_SECRET}"
+    # issuer, endpoints and client as above
     claim_mappings:
-      email: "upn"            # Azure AD: map Hearth's "email" to the "upn" claim
+      email: "email_address"  # map Hearth's "email" to the "email_address" claim
       name:  "display_name"   # optional: map Hearth's "name" to "display_name"
 ```
 
 The key is the **Hearth field name** (`email`, `name`); the value is the **upstream claim
 name** as it appears in the ID token or userinfo response.
+
+**A mapped address counts as unverified.** `email_verified` in the token speaks about the token's
+own `email`. When `claim_mappings` takes the address from another claim and the two differ, Hearth
+does not use it: the address is not linked to an existing account, and a new account has to verify
+it. If your provider guarantees the other claim too, say so by mapping `email_verified` as well, to
+the claim that proves it.
 
 Common remappings:
 
@@ -616,7 +611,7 @@ Common remappings:
 | **Identity Providers** (Admin Console → Identity Providers → Add) | `realms.<name>.federation.providers` in `hearth.yaml` | Hearth's providers are YAML-only; UI is read-only |
 | **Identity Provider type: Google** | `type: google` | Same OAuth 2.0 / OIDC flow |
 | **Identity Provider type: GitHub** | `type: github` | Same OAuth 2.0 flow (no OIDC) |
-| **Identity Provider type: Microsoft** | `type: oidc` | Name your tenant in the issuer and the endpoints |
+| **Identity Provider type: Microsoft** | `type: oidc` with your tenant's endpoints | Not tested yet, see [Microsoft Entra ID](#microsoft-entra-id-azure-ad) |
 | **Identity Provider type: OIDC v1.0** | `type: oidc` | Supply `issuer`, `authorization_endpoint`, `token_endpoint`, `jwks_uri` |
 | **Identity Provider type: SAML v2.0** | `type: saml` | Supply `entity_id`, `sso_url`, `idp_certificate_pem` |
 | **Display Name** | `display_name` | Optional; defaults to the provider key |
@@ -642,7 +637,7 @@ Common remappings:
 |---|---|---|
 | **Connections → Social → Google** | `type: google` | |
 | **Connections → Social → GitHub** | `type: github` | |
-| **Connections → Enterprise → Microsoft Entra ID** | `type: oidc` with the tenant in the issuer and the endpoints | |
+| **Connections → Enterprise → Microsoft Entra ID** | `type: oidc` with your tenant's endpoints | Not tested yet, see [Microsoft Entra ID](#microsoft-entra-id-azure-ad) |
 | **Connections → Enterprise → OIDC** | `type: oidc` with explicit endpoints | |
 | **Connections → Enterprise → SAML** | `type: saml` | |
 | **Connection Name** | Provider key (the map key under `providers:`) | Becomes the `?idp=` URL parameter |

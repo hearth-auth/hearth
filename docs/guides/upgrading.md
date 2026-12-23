@@ -608,7 +608,8 @@ new version before you upgrade. New refusals:
 - an identity provider without `client_id`, `client_secret`, an endpoint or `jwks_uri` that its type
   needs;
 - `type: microsoft`, which accepted every Microsoft tenant. Use `type: oidc` with your tenant, as in
-  the [federation guide](./federation.md), and keep the provider's key: your users then stay linked;
+  the [federation guide](./federation.md). The issuer changes with it, so the links of your users
+  end, and each user links the provider again;
 - a provider whose `client_id` is empty, whose endpoint is not an `http` or `https` URL, or whose
   Microsoft endpoint names `common`, `organizations` or `consumers` instead of your tenant;
 - a role name with a character other than letters, digits, `.`, `_` and `-`, a group without a name,

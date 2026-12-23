@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
 use crate::audit::{Actor, AuditAction, AuditContext};
-use crate::core::{AgentId, IdpId, RealmId, SessionId, UserId};
+use crate::core::{AgentId, RealmId, SessionId, UserId};
 use crate::identity::credentials::{self, CleartextPassword};
 use crate::identity::error::IdentityError;
-use crate::identity::federation::FederatedAddress;
+use crate::identity::federation::{ExternalIdentity, FederatedAddress};
 use crate::identity::prelude::*;
 use crate::identity::types::{
     AgentOwner, BeforeUserWrite, BulkResult, CreateScimUserRequest, CreateUserRequest,
@@ -26,6 +26,7 @@ pub(super) struct NewUser<'a> {
     pub(super) password: Option<&'a CleartextPassword>,
     pub(super) no_required_actions: bool,
     pub(super) before_write: Option<&'a BeforeUserWrite<'a>>,
+    pub(super) link: Option<&'a ExternalIdentity>,
 }
 
 impl NewUser<'_> {
@@ -38,6 +39,7 @@ impl NewUser<'_> {
             password: None,
             no_required_actions: false,
             before_write: None,
+            link: None,
         }
     }
 }
@@ -141,6 +143,13 @@ impl EmbeddedIdentityEngine {
             let subject = ScimSubject::User(&user_id);
             let mut rows = self.external_id_rows(realm_id, subject, &new.external_id)?;
             rows.puts.extend(password.clone());
+            if let Some(ext) = new.link {
+                let link =
+                    self.link_write(realm_id, &user, &ext.idp_id, &ext.issuer, &ext.external_sub)?;
+                rows.conditions.extend(link.conditions);
+                rows.puts.extend(link.puts);
+                rows.deletes.extend(link.deletes);
+            }
             Ok(rows)
         })?;
 
@@ -704,12 +713,12 @@ impl UserEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         request: &CreateUserRequest,
-        idp_id: &IdpId,
+        identity: &ExternalIdentity,
         address: FederatedAddress,
     ) -> Result<User, IdentityError> {
         self.check_user_creation(realm_id, "provision_federated_user")?;
         let connector = self
-            .get_idp(realm_id, idp_id)?
+            .get_idp(realm_id, &identity.idp_id)?
             .ok_or(IdentityError::FederationUnknownConnector)?;
         if !connector.allow_new_users {
             self.require_jit_registration_allowed(realm_id, &request.email)?;
@@ -722,9 +731,12 @@ impl UserEngine for EmbeddedIdentityEngine {
         };
         let new = NewUser {
             email_verified: address == FederatedAddress::Verified,
+            link: Some(identity),
             ..NewUser::with_status(status)
         };
-        self.create_user_record(realm_id, request, &new, None)
+        let user = self.create_user_record(realm_id, request, &new, None)?;
+        self.record_link_made(realm_id, &identity.idp_id)?;
+        Ok(user)
     }
 
     fn create_admin_user(&self, request: &CreateUserRequest) -> Result<User, IdentityError> {
@@ -799,6 +811,10 @@ impl UserEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
     ) -> Result<Vec<&'static str>, IdentityError> {
         self.sign_in_kinds(realm_id, user_id)
+    }
+
+    fn awaits_first_proof(&self, realm_id: &RealmId, user: &User) -> Result<bool, IdentityError> {
+        self.is_unproven(realm_id, user)
     }
 
     fn unproven_sign_in_methods(

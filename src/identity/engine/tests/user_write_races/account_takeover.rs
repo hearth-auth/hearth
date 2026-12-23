@@ -145,6 +145,7 @@ impl Waiting {
 fn sign_in_of_the_owner(idp: &IdpId, verified: bool) -> ExternalIdentity {
     ExternalIdentity {
         idp_id: idp.clone(),
+        issuer: "https://idp.example".to_string(),
         external_sub: "owner".to_string(),
         email: OLD.to_string(),
         email_verified: verified,
@@ -195,9 +196,14 @@ fn every_way_in_that_was_set_before_goes_and_the_audit_log_says_so() {
     let without_forward_row = keys::encode_federation_ext_key(&w.idp, "stranger");
     w.put(&without_forward_row, id.as_uuid().as_bytes());
     let unknown_provider = IdpId::generate();
-    w.f.engine
-        .link_external_identity(&w.f.realm, id, &unknown_provider, "stranger")
-        .expect("link");
+    w.put(
+        &keys::encode_federation_ext_fwd_key(id, &unknown_provider),
+        b"stranger",
+    );
+    w.put(
+        &keys::encode_federation_ext_key(&unknown_provider, "stranger"),
+        id.as_uuid().as_bytes(),
+    );
     let of_somebody_else = keys::encode_federation_ext_key(&w.idp, "another");
     w.put(&of_somebody_else, UserId::generate().as_uuid().as_bytes());
 
@@ -254,7 +260,7 @@ fn a_provider_linked_while_the_mail_is_opened_goes_too() {
         keys::encode_federation_ext_fwd_key(w.user.id(), &w.idp),
         move |engine, realm| {
             engine
-                .link_external_identity(realm, &user, &idp, "stranger")
+                .link_external_identity(realm, &user, &idp, "https://idp.example", "stranger")
                 .expect("link");
         },
     );

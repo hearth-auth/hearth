@@ -89,6 +89,9 @@ fn disable_undeclared_idps(
     Ok(())
 }
 
+const MICROSOFT_REFUSAL: &str = "`type: microsoft` is not supported yet. Use \
+     `type: oidc` with the endpoints of your own tenant";
+
 #[must_use]
 fn providers_closed_to_new_users<'a>(
     policy: Option<&RegistrationPolicy>,
@@ -122,23 +125,6 @@ pub(super) fn check_provider(
         provider,
     )
     .map(|_| ())
-}
-
-fn refuse_microsoft(
-    idp_name: &str,
-    provider: &FederationProviderYaml,
-) -> Result<(), IdentityError> {
-    if provider.kind == "microsoft" {
-        return Err(IdentityError::InvalidInput {
-            reason: format!(
-                "federation connector '{idp_name}': `type: microsoft` is not available, because \
-                 it accepts every Microsoft tenant. Name your tenant with `type: oidc` and its \
-                 issuer, endpoints and jwks_uri; keep the key '{idp_name}', so that the links of \
-                 your users stay"
-            ),
-        });
-    }
-    Ok(())
 }
 
 fn build_idp_config(
@@ -200,6 +186,26 @@ fn refuse_unusable(config: &crate::identity::federation::IdpConfig) -> Result<()
     Ok(())
 }
 
+fn provider_kind(kind: &str) -> Result<crate::identity::federation::IdpKind, IdentityError> {
+    use crate::identity::federation::{preset_lookup, IdpKind};
+
+    if let Some(preset) = preset_lookup(kind) {
+        return Ok(preset.kind);
+    }
+    match kind {
+        "oidc" => Ok(IdpKind::Oidc),
+        "microsoft" => Err(IdentityError::InvalidInput {
+            reason: MICROSOFT_REFUSAL.to_string(),
+        }),
+        other => Err(IdentityError::InvalidInput {
+            reason: format!(
+                "unknown federation provider type '{other}' \
+                 (expected: oidc|google|apple|github|saml)"
+            ),
+        }),
+    }
+}
+
 fn read_idp_config(
     realm_id: &RealmId,
     idp_id: &IdpId,
@@ -213,20 +219,8 @@ fn read_idp_config(
         return build_saml_idp_config(realm_id, idp_id, idp_name, provider);
     }
 
-    refuse_microsoft(idp_name, provider)?;
     let preset = preset_lookup(&provider.kind);
-    let kind = match (preset, provider.kind.as_str()) {
-        (Some(p), _) => p.kind,
-        (None, "oidc") => IdpKind::Oidc,
-        (None, other) => {
-            return Err(IdentityError::InvalidInput {
-                reason: format!(
-                    "unknown federation provider type '{other}' \
-                     (expected: oidc|google|apple|github|saml)"
-                ),
-            });
-        }
-    };
+    let kind = provider_kind(&provider.kind)?;
 
     let display_name = provider
         .display_name
