@@ -1431,8 +1431,10 @@ async fn a_metadata_document_is_read_again_after_an_hour() {
     assert_eq!(rig.web.recorded().len(), 1);
     rig.clock.advance(3_600 * 1_000_000);
     rig.sign_in(&mut browser);
-    assert!(browser.get(&uri).await.status().is_redirection());
-    assert_eq!(rig.web.recorded().len(), 2);
+    for _ in 0..2 {
+        assert!(browser.get(&uri).await.status().is_redirection());
+        assert_eq!(rig.web.recorded().len(), 2);
+    }
 }
 
 #[tokio::test]

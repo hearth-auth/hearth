@@ -399,12 +399,13 @@ async fn audit_events_and_prune_act_on_the_realm_in_the_path() {
 #[tokio::test]
 async fn a_manual_prune_keeps_what_the_retention_of_the_realm_keeps() {
     let rig = build_rig();
+    let realm = RealmId::new(uuid::Uuid::new_v4());
     let hundred_days_ago =
         hearth::core::SystemClock.now().as_micros() - 100 * 24 * 60 * 60 * 1_000_000;
     let past = hearth::core::FakeClock::new(Timestamp::from_micros(hundred_days_ago));
     hearth::audit::EmbeddedAuditEngine::new(Arc::clone(&rig.storage), Arc::new(past))
         .append(&hearth::audit::CreateAuditEvent {
-            realm_id: rig.tenant_realm_id.clone(),
+            realm_id: realm.clone(),
             actor: "test".to_string(),
             action: hearth::audit::AuditAction::UserUpdated,
             resource_type: "user".to_string(),
@@ -412,7 +413,14 @@ async fn a_manual_prune_keeps_what_the_retention_of_the_realm_keeps() {
             metadata: None,
         })
         .expect("an old event");
-    let uri = format!("/ui/admin/api/realms/{}/audit/prune", rig.tenant_realm_name);
+    let request = CreateRealmRequest {
+        name: "oldlog".to_string(),
+        config: None,
+    };
+    rig.identity
+        .import_realm(&request, Some(realm.clone()), None)
+        .expect("the realm of the event");
+    let uri = "/ui/admin/api/realms/oldlog/audit/prune";
     for (days, deleted) in [(Some(365), 0), (None, 1)] {
         let config = RealmConfig {
             audit_retention_days: days,
@@ -420,14 +428,14 @@ async fn a_manual_prune_keeps_what_the_retention_of_the_realm_keeps() {
         };
         rig.identity
             .update_realm(
-                &rig.tenant_realm_id,
+                &realm,
                 &UpdateRealmRequest {
                     config: Some(config),
                     ..UpdateRealmRequest::default()
                 },
             )
             .expect("retention");
-        let answer = admin_request(&rig, "POST", &uri, "").await;
+        let answer = admin_request(&rig, "POST", uri, "").await;
         let expected = format!(r#"{{"deleted":{deleted}}}"#);
         assert_eq!(answer, (StatusCode::OK, expected), "{days:?}");
     }
