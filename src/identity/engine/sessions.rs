@@ -599,9 +599,7 @@ impl EmbeddedIdentityEngine {
         let session = {
             let row_lock = self.session_row_lock(realm_id, session_id);
             // INVARIANT: guard held only across the sync load + revoke + persist; no .await in scope.
-            let _row = row_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _row = row_lock.hold();
             let mut session = self
                 .load_session_raw(realm_id, session_id)?
                 .ok_or(IdentityError::SessionNotFound)?;
@@ -624,9 +622,7 @@ impl EmbeddedIdentityEngine {
                 let family_key = keys::encode_grant_family(family_id);
                 let lock = self.grant_family_lock(realm_id, family_id);
                 // INVARIANT: guard held only across the sync re-read + revoke-write; no .await in scope.
-                let Ok(_guard) = lock.lock() else {
-                    continue;
-                };
+                let _guard = lock.hold();
                 if let Ok(Some(fbytes)) = self.storage.get(realm_id, &family_key) {
                     if let Ok(mut fam) = serde_json::from_slice::<StoredGrantFamily>(&fbytes) {
                         if !fam.revoked {
