@@ -891,13 +891,23 @@ def _is_loopback(host: str | None) -> bool:
         return False
 
 
+def _effective_port(u: SplitResult) -> int | None:
+    if u.port is not None:
+        return u.port
+    return {"https": 443, "http": 80}.get(u.scheme)
+
+
 def _same_origin(u: SplitResult, base: SplitResult) -> bool:
-    if (u.scheme, u.hostname, u.port) == (base.scheme, base.hostname, base.port):
+    if (u.scheme, u.hostname, _effective_port(u)) == (
+        base.scheme,
+        base.hostname,
+        _effective_port(base),
+    ):
         return True
     return (
         _is_loopback(u.hostname)
         and _is_loopback(base.hostname)
-        and u.port == base.port
+        and _effective_port(u) == _effective_port(base)
     )
 
 

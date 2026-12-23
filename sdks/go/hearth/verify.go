@@ -215,10 +215,29 @@ func validateDiscoveryEndpoints(doc *oidcDiscovery, baseURL string) error {
 // accepted for the other on the same port (a token issued under one is still
 // checked against the configured issuer elsewhere).
 func sameOrigin(u, base *url.URL) bool {
-	if u.Scheme == base.Scheme && u.Host == base.Host {
+	if originKey(u) == originKey(base) {
 		return true
 	}
-	return isLoopbackHost(u.Hostname()) && isLoopbackHost(base.Hostname()) && u.Port() == base.Port()
+	return isLoopbackHost(u.Hostname()) && isLoopbackHost(base.Hostname()) &&
+		effectivePort(u) == effectivePort(base)
+}
+
+func originKey(u *url.URL) string {
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Hostname()) + ":" + effectivePort(u)
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
 }
 
 func isLoopbackHost(host string) bool {

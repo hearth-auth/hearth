@@ -845,6 +845,12 @@ def test_validate_discovery_endpoints():
     }
     _validate_discovery_endpoints(good, base, base)
 
+    _validate_discovery_endpoints(
+        {"issuer": "https://auth.example.com:443", "token_endpoint": base + "/token"},
+        base,
+        base,
+    )
+
     with pytest.raises(DiscoveryError):
         _validate_discovery_endpoints(
             {"issuer": base, "token_endpoint": "https://evil.example.com/token"}, base, base

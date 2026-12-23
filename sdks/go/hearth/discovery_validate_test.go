@@ -30,6 +30,15 @@ func TestValidateDiscoveryEndpoints(t *testing.T) {
 		t.Fatal("a plain-http endpoint on a non-loopback host must be rejected")
 	}
 
+	normalized := &oidcDiscovery{
+		Issuer:        "https://auth.example.com:443",
+		JwksURI:       "https://AUTH.example.com/jwks",
+		TokenEndpoint: base + "/token",
+	}
+	if err := validateDiscoveryEndpoints(normalized, base); err != nil {
+		t.Fatalf("an explicit :443 and a mixed-case host are the same origin: %v", err)
+	}
+
 	const loop = "http://127.0.0.1:8420"
 	loopback := &oidcDiscovery{
 		Issuer:        loop,

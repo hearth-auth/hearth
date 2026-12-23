@@ -85,6 +85,16 @@ describe("HearthClient — OIDC discovery", () => {
     await expect(client.discover()).rejects.toThrow(DiscoveryError);
   });
 
+  it("treats an explicit :443 and a mixed-case host as the same origin", async () => {
+    mockFetch({
+      issuer: "https://auth.example.com",
+      jwks_uri: "https://AUTH.example.com/jwks",
+      token_endpoint: "https://auth.example.com:443/token",
+    });
+    const client = new HearthClient({ issuerUrl: "https://auth.example.com" });
+    await expect(client.discover()).resolves.toBeDefined();
+  });
+
   it("accepts loopback http and treats localhost and 127.0.0.1 as one origin", async () => {
     mockFetch({
       issuer: "http://localhost:8420",
