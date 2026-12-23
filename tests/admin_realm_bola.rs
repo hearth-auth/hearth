@@ -286,29 +286,6 @@ async fn cross_realm_rotate_signing_key_is_forbidden() {
 }
 
 #[tokio::test]
-async fn cross_realm_sv_bump_all_is_forbidden() {
-    let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm_a, token_a) = setup_realm_admin(&h, "sba-a");
-    let (realm_b, _) = setup_realm_admin(&h, "sba-b");
-
-    let resp = build_app(&h)
-        .oneshot(req(
-            "POST",
-            format!("/admin/realms/{}/sv-bump-all", realm_b.as_uuid()),
-            &token_a,
-            &realm_a,
-            "",
-        ))
-        .await
-        .expect("request");
-    assert_eq!(
-        resp.status(),
-        StatusCode::FORBIDDEN,
-        "realm-A admin must not sv-bump-all in realm-B (session-invalidation DoS)"
-    );
-}
-
-#[tokio::test]
 async fn cross_realm_delete_realm_is_forbidden() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let (realm_a, token_a) = setup_realm_admin(&h, "dr-a");

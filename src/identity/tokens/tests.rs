@@ -59,7 +59,6 @@ fn test_claims(now_secs: i64) -> TokenClaims {
         custom: CustomClaims::new(),
         act: None,
         amr: Vec::new(),
-        sv: None,
     }
 }
 
@@ -77,7 +76,7 @@ fn issue_jwt_has_correct_standard_claims() {
     let header_bytes = URL_SAFE_NO_PAD.decode(parts[0]).expect("header decode");
     let header: JwtHeader = serde_json::from_slice(&header_bytes).expect("header parse");
     assert_eq!(header.alg, "EdDSA");
-    assert_eq!(header.typ, "JWT");
+    assert_eq!(header.typ, "at+jwt");
     assert_eq!(header.kid, key.key_id());
 
     let decoded_bytes = URL_SAFE_NO_PAD.decode(parts[1]).expect("claims decode");
@@ -197,7 +196,6 @@ fn token_pair_refresh_has_extended_expiration() {
             custom: CustomClaims::new(),
             resource: None,
             dpop_jkt: None,
-            sv: None,
             scope: None,
             fid: None,
         })
@@ -236,7 +234,6 @@ fn token_pair_refresh_has_extended_expiration() {
             custom: CustomClaims::new(),
             resource: None,
             dpop_jkt: None,
-            sv: None,
             scope: None,
             fid: None,
         })
@@ -663,7 +660,6 @@ fn sec27_issue_token_pair_access_always_has_jti() {
             custom: CustomClaims::new(),
             resource: None,
             dpop_jkt: None,
-            sv: None,
             scope: None,
             fid: None,
         })
@@ -696,7 +692,6 @@ fn sec27_issue_token_pair_access_always_has_jti() {
             custom: CustomClaims::new(),
             resource: None,
             dpop_jkt: None,
-            sv: None,
             scope: None,
             fid: None,
         })
@@ -990,15 +985,22 @@ fn delegation_chain_lists_sub_then_actors_earliest_first() {
 }
 
 #[test]
-fn audience_resource_is_the_entry_after_the_base_audience() {
-    assert_eq!(Audience::single("hearth").resource(), None);
-    assert_eq!(Audience::Multi(vec!["hearth".to_string()]).resource(), None);
+fn audience_resource_is_the_entry_that_is_not_hearths_own() {
+    assert_eq!(Audience::single("hearth").resource("hearth"), None);
+    assert_eq!(
+        Audience::Multi(vec!["hearth".to_string()]).resource("hearth"),
+        None
+    );
     assert_eq!(
         Audience::Multi(vec![
             "hearth".to_string(),
             "https://api.example/".to_string()
         ])
-        .resource(),
+        .resource("hearth"),
+        Some("https://api.example/")
+    );
+    assert_eq!(
+        Audience::single("https://api.example/").resource("hearth"),
         Some("https://api.example/")
     );
 }
@@ -1033,4 +1035,35 @@ fn rs256_verifier_refuses_a_header_with_another_typ() {
         verify_rs256_id_token_signature(&other_typ, key.public_key_der()),
         Err(IdentityError::InvalidToken)
     ));
+}
+
+#[test]
+fn a_header_type_that_contradicts_the_token_type_is_refused() {
+    let key = test_signing_key();
+    let mut claims = test_claims(1_700_000_000);
+    for (token_type, header_type, accepted) in [
+        ("access", "at+jwt", true),
+        ("refresh", "rt+jwt", true),
+        ("id_token", "JWT", true),
+        ("capability", "cap+jwt", true),
+        ("capability", "JWT", false),
+        ("access", "JWT", false),
+        ("refresh", "JWT", false),
+        ("refresh", "at+jwt", false),
+        ("access", "rt+jwt", false),
+        ("id_token", "at+jwt", false),
+        ("access", "aat+jwt", false),
+        ("access", "AT+JWT", false),
+        ("access", "unknown", false),
+        ("access", "", false),
+    ] {
+        claims.token_type = token_type.to_string();
+        let token = key.sign_jwt(&claims, header_type).expect("sign");
+        let result = verify_token_signature(&token, key.public_key_bytes());
+        assert_eq!(
+            result.map(|c| c.token_type).ok().as_deref(),
+            accepted.then_some(token_type),
+            "token_type {token_type} under typ {header_type}"
+        );
+    }
 }

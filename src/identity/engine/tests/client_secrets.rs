@@ -183,9 +183,10 @@ fn equalised_client_auth_still_decides_correctly() {
     assert!(engine
         .authenticate_client(&realm, public.client_id(), None)
         .is_ok());
-    assert!(engine
-        .authenticate_client(&realm, public.client_id(), Some("stray"))
-        .is_ok());
+    assert!(matches!(
+        engine.authenticate_client(&realm, public.client_id(), Some("stray")),
+        Err(IdentityError::InvalidClientSecret)
+    ));
 }
 
 #[test]

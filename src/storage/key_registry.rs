@@ -91,7 +91,7 @@ impl KeyRegistry {
                     "HEARTH_PREVIOUS_MASTER_KEY: re-encrypting realm KEKs under new master key"
                 );
                 Some(rewrite_keys_file(&key_file_path, &keks, &host_key, &*fs)?)
-            } else if key_file_path.exists() {
+            } else if load_result.has_file {
                 Some(fs.open_append(&key_file_path)?)
             } else {
                 None
@@ -203,30 +203,13 @@ impl KeyRegistry {
 
         let mut file_guard = self.key_file.lock_or_refuse()?;
 
-        let created = file_guard.is_none();
-        if created {
-            *file_guard = Some(self.fs.create(&self.key_file_path)?);
-            let version_bytes = KEY_FILE_VERSION.to_le_bytes();
-            file_guard
-                .as_mut()
-                .ok_or_else(|| StorageError::Crypto {
-                    reason: "failed to create key file".to_string(),
-                })?
-                .write_all(&version_bytes)?;
-        }
-
-        let f = file_guard.as_mut().ok_or_else(|| StorageError::Crypto {
-            reason: "key file handle lost".to_string(),
-        })?;
-        f.write_all(&entry)?;
-        f.sync_all()?;
-
-        if created {
-            let parent = self
-                .key_file_path
-                .parent()
-                .unwrap_or_else(|| Path::new("."));
-            self.fs.sync_dir(parent)?;
+        if let Some(f) = file_guard.as_mut() {
+            f.write_all(&entry)?;
+            f.sync_all()?;
+        } else {
+            let mut content = KEY_FILE_VERSION.to_le_bytes().to_vec();
+            content.extend_from_slice(&entry);
+            *file_guard = Some(replace_keys_file(&self.key_file_path, &content, &*self.fs)?);
         }
 
         Ok(())
@@ -248,6 +231,7 @@ struct LoadKeksResult {
     needs_reencrypt: Vec<RealmId>,
     failed: Vec<RealmId>,
     corrupted: Vec<RealmId>,
+    has_file: bool,
 }
 
 impl LoadKeksResult {
@@ -257,6 +241,7 @@ impl LoadKeksResult {
             needs_reencrypt: Vec::new(),
             failed: Vec::new(),
             corrupted: Vec::new(),
+            has_file: false,
         }
     }
 }
@@ -451,12 +436,20 @@ fn rewrite_keys_file(
         content.extend_from_slice(&entry);
     }
 
+    replace_keys_file(path, &content, fs)
+}
+
+fn replace_keys_file(
+    path: &Path,
+    content: &[u8],
+    fs: &dyn Fs,
+) -> Result<Box<dyn crate::storage::fs::FsFile>, StorageError> {
     let parent = path.parent().unwrap_or(Path::new("."));
     let tmp_path = parent.join("hearth.keys.tmp");
 
     {
         let mut tmp_file = fs.create(&tmp_path)?;
-        tmp_file.write_all(&content)?;
+        tmp_file.write_all(content)?;
         tmp_file.sync_all()?;
     }
 
@@ -489,6 +482,7 @@ fn load_keks_from_file(
     }
 
     let mut result = LoadKeksResult::empty();
+    result.has_file = true;
     let mut pos = KEY_FILE_VERSION_SIZE;
 
     while pos + 20 + 4 <= data.len() {

@@ -165,6 +165,7 @@ impl Rig {
                 &DeviceAuthorizationRequest {
                     client_id: client.client_id().clone(),
                     scope: Some("openid profile".into()),
+                    resource: None,
                 },
             )
             .await
@@ -201,7 +202,7 @@ impl Rig {
     async fn poll(&self, client: &ClientId, device_code: &str) -> Result<(), IdentityError> {
         self.state
             .identity
-            .poll_device_token(&self.realm, device_code, client, None)
+            .poll_device_token(&self.realm, device_code, client, None, None)
             .await
             .map(|_| ())
     }
@@ -395,7 +396,7 @@ impl Rig {
         let tokens = self
             .state
             .identity
-            .poll_device_token(&self.realm, device_code, client, None)
+            .poll_device_token(&self.realm, device_code, client, None, None)
             .await
             .expect("the device collects its tokens");
         let claims = self

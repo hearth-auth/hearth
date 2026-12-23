@@ -422,10 +422,6 @@ impl CredentialEngine for EmbeddedIdentityEngine {
             &user_id.as_uuid().to_string(),
         )?;
         self.set_password(realm_id, user_id, new_password)?;
-        let retention = self.sv_retention_secs(realm_id);
-        if let Err(e) = self.bump_user_sv_inner(realm_id, user_id, retention) {
-            tracing::warn!(realm=%realm_id, user=%user_id.as_uuid(), error=%e, "sv bump on password change failed");
-        }
         Ok(())
     }
 

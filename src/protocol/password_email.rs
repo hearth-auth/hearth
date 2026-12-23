@@ -73,14 +73,13 @@ pub async fn send_password_email(
     let templates = &realm.config().email_templates;
     let sent = match mail.kind {
         PasswordEmailKind::Setup => {
-            email.send_welcome_email(&mail.email, &url, branding, templates.get("welcome"), None)
+            email.send_welcome_email(&mail.email, &url, branding, templates.get("welcome"))
         }
         PasswordEmailKind::Reset => email.send_password_reset_email(
             &mail.email,
             &url,
             branding,
             templates.get("password_reset"),
-            None,
         ),
     };
     sent.map_err(PasswordEmailError::Delivery)?;

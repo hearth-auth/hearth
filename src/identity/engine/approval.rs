@@ -150,7 +150,6 @@ impl EmbeddedIdentityEngine {
             ],
             act: None,
             amr: Vec::new(),
-            sv: None,
             custom,
         };
 

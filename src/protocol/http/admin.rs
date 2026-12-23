@@ -41,12 +41,11 @@ use groups::{
     parse_group_id,
 };
 use realm_branding::{
-    admin_delete_realm_email_template, admin_get_realm_branding, admin_get_realm_email_template,
-    admin_list_realm_email_templates, admin_patch_realm_branding, admin_put_realm_email_template,
+    admin_get_realm_branding, admin_get_realm_email_template, admin_list_realm_email_templates,
 };
 use realms::{
     admin_create_realm, admin_delete_realm, admin_get_realm, admin_list_realms,
-    admin_patch_realm_config, admin_rotate_realm_signing_key, admin_suspend_realm,
+    admin_refuse_realm_setting, admin_rotate_realm_signing_key, admin_suspend_realm,
     admin_unsuspend_realm, admin_update_realm,
 };
 use roles::{
@@ -54,9 +53,7 @@ use roles::{
     admin_list_user_assignments, admin_unassign_role, admin_update_role, audit_role_change,
     parse_role_id, parse_user_id_path, resolve_org_scope, ChangedRole,
 };
-use sessions::{
-    admin_list_user_sessions, admin_revoke_session, admin_sv_bump_all, admin_sv_bump_session,
-};
+use sessions::{admin_list_user_sessions, admin_revoke_session};
 use user_import_export::{admin_export_users, admin_import_users};
 use users::{
     admin_bulk_users, admin_create_user, admin_delete_user, admin_get_user, admin_list_users,
@@ -129,7 +126,7 @@ fn user_and_realm_routes(router: axum::Router<Arc<AppState>>) -> axum::Router<Ar
         .route("/realms/{id}/unsuspend", post(admin_unsuspend_realm))
         .route(
             "/realms/{id}/branding",
-            get(admin_get_realm_branding).patch(admin_patch_realm_branding),
+            get(admin_get_realm_branding).patch(admin_refuse_realm_setting),
         )
         .route(
             "/realms/{id}/email-templates",
@@ -138,8 +135,8 @@ fn user_and_realm_routes(router: axum::Router<Arc<AppState>>) -> axum::Router<Ar
         .route(
             "/realms/{id}/email-templates/{kind}",
             get(admin_get_realm_email_template)
-                .put(admin_put_realm_email_template)
-                .delete(admin_delete_realm_email_template),
+                .put(admin_refuse_realm_setting)
+                .delete(admin_refuse_realm_setting),
         )
 }
 
@@ -274,7 +271,7 @@ fn backup_config_and_session_routes(
             "/realms/{realm_id}/users/{user_id}/required-actions",
             patch(admin_patch_user_required_actions),
         )
-        .route("/realms/{realm_id}/config", patch(admin_patch_realm_config))
+        .route("/realms/{id}/config", patch(admin_refuse_realm_setting))
         .route(
             "/realms/{realm_id}/cross-realm-policies",
             get(admin_list_cross_realm_policies).post(admin_create_cross_realm_policy),
@@ -283,13 +280,8 @@ fn backup_config_and_session_routes(
             "/realms/{realm_id}/cross-realm-policies/{policy_id}",
             delete(admin_delete_cross_realm_policy),
         )
-        .route(
-            "/sessions/{session_id}/sv-bump",
-            post(admin_sv_bump_session),
-        )
         .route("/sessions/{id}", delete(admin_revoke_session))
         .route("/users/{id}/sessions", get(admin_list_user_sessions))
-        .route("/realms/{realm_id}/sv-bump-all", post(admin_sv_bump_all))
 }
 
 fn cluster_routes(router: axum::Router<Arc<AppState>>) -> axum::Router<Arc<AppState>> {

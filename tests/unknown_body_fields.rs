@@ -286,16 +286,6 @@ fn body_cases(realm: &RealmId) -> Vec<(&'static str, String, &'static str)> {
             r#""role_name":"viewer""#,
         ),
         (
-            "PUT",
-            format!("/admin/realms/{r}/email-templates/verification"),
-            r#""default":{"subject":"Hi"}"#,
-        ),
-        (
-            "PUT",
-            format!("/admin/realms/{r}/email-templates/verification"),
-            r#""default":{"subject":"Hi"},"locales":{"fr":{"x":1}}"#,
-        ),
-        (
             "PATCH",
             format!("/admin/realms/{r}/users/{id}/required-actions"),
             r#""add":[]"#,
@@ -351,7 +341,6 @@ fn body_cases(realm: &RealmId) -> Vec<(&'static str, String, &'static str)> {
 #[test]
 fn a47_console_json_bodies_refuse_unknown_fields() {
     use hearth::protocol::web::account::RenamePasskeyBody;
-    use hearth::protocol::web::admin::realms::UpdateAuditRetentionBody;
     use hearth::protocol::web::admin::users::PatchRequiredActionsBody;
     use hearth::protocol::web::admin::webhooks::TestPingBody;
 
@@ -370,9 +359,6 @@ fn a47_console_json_bodies_refuse_unknown_fields() {
     )));
     assert!(refused::<TestPingBody>(&format!(
         r#"{{{extra},"url":"https://hooks.example.com"}}"#
-    )));
-    assert!(refused::<UpdateAuditRetentionBody>(&format!(
-        r#"{{{extra},"retention_days":30}}"#
     )));
     assert!(refused::<PatchRequiredActionsBody>(&format!(
         r#"{{{extra},"add":[]}}"#

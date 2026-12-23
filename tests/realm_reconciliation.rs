@@ -4,7 +4,9 @@ use std::collections::HashMap;
 
 use hearth::config::reconcile::reconcile_realms;
 use hearth::config::{AuthConfig, Config, RealmYamlConfig};
-use hearth::identity::{CreateRealmRequest, RealmConfig, RealmStatus};
+use hearth::identity::{
+    CreateOrganizationRequest, CreateRealmRequest, OrganizationStatus, RealmConfig, RealmStatus,
+};
 
 fn config_with_realms(realms: Option<HashMap<String, RealmYamlConfig>>) -> Config {
     let mut config = Config::dev();
@@ -694,30 +696,39 @@ realms:
 }
 
 #[tokio::test]
-async fn a_long_group_name_outside_ascii_gets_a_shorter_slug() {
+async fn no_file_can_archive_an_organization_that_was_created_at_runtime() {
     let harness = common::TestHarness::in_process().await.expect("harness");
-    let ascii = "a".repeat(70);
-    let accented = "\u{e9}".repeat(40);
-    let yaml = format!(
-        "realms:\n  acme:\n    groups:\n      - name: \"{ascii}\"\n      - name: \"{accented}\"\n"
-    );
-    let config = hearth::config::Config::from_yaml_str_unchecked(&yaml).expect("config");
-    reconcile_realms(harness.identity(), harness.rbac(), &config).expect("reconcile");
-    let realm = harness
-        .identity()
-        .get_realm_by_name("acme")
-        .expect("get realm")
-        .expect("realm exists");
-    let slugs: std::collections::BTreeSet<String> = harness
-        .rbac()
-        .list_groups(realm.id(), &hearth::core::PageRequest::default())
-        .expect("list groups")
-        .items
-        .into_iter()
-        .map(|group| group.slug)
-        .collect();
-    assert_eq!(
-        slugs,
-        std::collections::BTreeSet::from(["a".repeat(63), "\u{e9}".repeat(31)])
-    );
+    let identity = harness.identity();
+    let realm = identity
+        .create_realm(&CreateRealmRequest {
+            name: "acme".to_string(),
+            config: None,
+        })
+        .expect("create realm");
+    let org = identity
+        .create_organization(
+            realm.id(),
+            &CreateOrganizationRequest {
+                name: "Customer".to_string(),
+                slug: "customer".to_string(),
+                ..Default::default()
+            },
+        )
+        .expect("create organization");
+
+    for file in [
+        "realms: { acme: { organizations: { corp: { name: Corp } } } }",
+        "realms: { acme: { organizations: {} } }",
+        "realms: { acme: {} }",
+    ] {
+        if let Ok(mut config) = Config::from_yaml_str_unchecked(file) {
+            config.dev_mode = true;
+            reconcile_realms(identity, harness.authz(), &config).expect("reconcile");
+        }
+        let stored = identity
+            .get_organization(realm.id(), org.id())
+            .expect("read organization")
+            .expect("the organization is still there");
+        assert_eq!(stored.status(), OrganizationStatus::Active, "{file}");
+    }
 }

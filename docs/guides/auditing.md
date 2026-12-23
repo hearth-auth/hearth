@@ -42,9 +42,12 @@ To keep an attack from filling the disk, a realm records at most 600 failed sign
 
 `GET /admin/realms/{realm}/audit` — the audit log page. Filter by actor, action, or date range. Each row expands to show full metadata. The page shows the newest events first.
 
-### REST API
+### Console API
 
-`GET /admin/api/realms/{realm}/audit/events`
+This route takes a console session, see [Retention](#retention). For a bearer token, use
+[`GET /admin/audit`](#admin-api-bearer-token).
+
+`GET /ui/admin/api/realms/{realm}/audit/events`
 
 Returns a JSON object:
 
@@ -85,8 +88,8 @@ script can read the log page by page: start the next request at the timestamp of
 **Example:**
 
 ```bash
-curl https://auth.example.com/admin/api/realms/production/audit/events \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
+curl https://auth.example.com/ui/admin/api/realms/production/audit/events \
+  -b "hearth_ui_session=$SESSION; hearth_ui_csrf=$CSRF" \
   -G \
   --data-urlencode "action=user.created" \
   --data-urlencode "start_date=2026-05-01" \
@@ -130,13 +133,24 @@ Accepts the same `actor`, `action`, `start_date`, `end_date`, and `limit` query 
 
 ## Retention
 
-### Read the current retention policy
-
-`GET /admin/api/realms/{realm}/audit/config`
+The retention, prune and events routes under `/ui/admin/api/` belong to the admin console. They take the
+session of a signed-in operator, not a bearer token, and a `POST` also needs the console's
+CSRF value in `X-CSRF-Token`. Copy both from the browser's cookies after you sign in:
 
 ```bash
-curl https://auth.example.com/admin/api/realms/production/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
+SESSION="<value of the hearth_ui_session cookie>"
+CSRF="<value of the hearth_ui_csrf cookie>"
+```
+
+`{realm}` is the realm's name. The period is set in `hearth.yaml`; the console and its API only read it.
+
+### Read the current retention policy
+
+`GET /ui/admin/api/realms/{realm}/audit/config`
+
+```bash
+curl https://auth.example.com/ui/admin/api/realms/production/audit/config \
+  -b "hearth_ui_session=$SESSION; hearth_ui_csrf=$CSRF"
 ```
 
 Response:
@@ -147,21 +161,15 @@ Response:
 
 A value of `0` means unlimited retention — events are never automatically pruned.
 
-### Update the retention policy
+### Change the retention policy
 
-`PUT /admin/api/realms/{realm}/audit/config`
+Set it in `hearth.yaml`, then restart or reload Hearth:
 
-```bash
-curl -X PUT https://auth.example.com/admin/api/realms/production/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"retention_days": 365}'
-```
-
-The server responds with the updated config object:
-
-```json
-{ "retention_days": 365 }
+```yaml
+realms:
+  my-realm:
+    audit:
+      retention_days: 365   # 0 = never prune automatically
 ```
 
 **Special values:**
@@ -180,13 +188,14 @@ Automatic background pruning runs according to Hearth's internal maintenance sch
 
 ## Manual prune
 
-`POST /admin/api/realms/{realm}/audit/prune`
+`POST /ui/admin/api/realms/{realm}/audit/prune`
 
 Immediately deletes all audit events older than `retention_days`. Returns the count of deleted records.
 
 ```bash
-curl -X POST https://auth.example.com/admin/api/realms/production/audit/prune \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
+curl -X POST https://auth.example.com/ui/admin/api/realms/production/audit/prune \
+  -b "hearth_ui_session=$SESSION; hearth_ui_csrf=$CSRF" \
+  -H "X-CSRF-Token: $CSRF"
 ```
 
 Response:
@@ -284,16 +293,12 @@ curl -sf "https://auth.example.com/admin/realms/$REALM/audit/export" \
 
 Each realm has its own retention policy. A multi-tenant deployment might set a short window for dev realms and a longer one for production:
 
-```bash
-# Short retention for dev
-curl -X PUT https://auth.example.com/admin/api/realms/dev/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"retention_days": 14}'
-
-# 1-year retention for production
-curl -X PUT https://auth.example.com/admin/api/realms/production/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"retention_days": 365}'
+```yaml
+realms:
+  dev:
+    audit:
+      retention_days: 14
+  production:
+    audit:
+      retention_days: 365
 ```

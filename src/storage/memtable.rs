@@ -197,43 +197,55 @@ impl Memtable {
         Ok(())
     }
 
-    pub(crate) fn flush_streaming<F>(&self, write_sst: F) -> Result<bool, StorageError>
+    pub(crate) fn park(&self) -> Result<Option<Arc<MemtableMap>>, StorageError> {
+        let mut published = self.write_lock.lock_or_refuse()?;
+
+        let current = self.data.load_full();
+        if current.is_empty() {
+            return Ok(None);
+        }
+
+        self.flushing.store(Some(Arc::clone(&current)));
+        self.data.store(Arc::new(SkipMap::new()));
+        let parked_bytes = self.approximate_size.swap(0, Ordering::Relaxed);
+        published.set(MemtableStateLabel::Active, 0, 0);
+        published.set(MemtableStateLabel::Flushing, current.len(), parked_bytes);
+        Ok(Some(current))
+    }
+
+    pub(crate) fn finish_flush<F>(
+        &self,
+        parked: Arc<MemtableMap>,
+        write_sst: F,
+    ) -> Result<(), StorageError>
     where
-        F: FnOnce(&SkipMap<CompositeKey, MemtableValue>) -> Result<(), StorageError>,
+        F: FnOnce(&MemtableMap) -> Result<(), StorageError>,
     {
-        let parked = {
-            let mut published = self.write_lock.lock_or_refuse()?;
-
-            let current = self.data.load_full();
-            if current.is_empty() {
-                return Ok(false);
+        let outcome = write_sst(&parked);
+        if outcome.is_ok() {
+            self.flushing.store(None);
+            if let Ok(mut published) = self.write_lock.lock_or_refuse() {
+                published.set(MemtableStateLabel::Flushing, 0, 0);
             }
-
-            self.flushing.store(Some(Arc::clone(&current)));
-            self.data.store(Arc::new(SkipMap::new()));
-            let parked_bytes = self.approximate_size.swap(0, Ordering::Relaxed);
-            published.set(MemtableStateLabel::Active, 0, 0);
-            published.set(MemtableStateLabel::Flushing, current.len(), parked_bytes);
-            current
-        };
-
-        let outcome = match write_sst(&parked) {
-            Ok(()) => {
-                self.flushing.store(None);
-                self.write_lock
-                    .lock_or_refuse()?
-                    .set(MemtableStateLabel::Flushing, 0, 0);
-                Ok(true)
-            }
-            Err(e) => {
-                self.reabsorb(&parked)?;
-                self.flushing.store(None);
-                Err(e)
-            }
-        };
+        } else {
+            self.reabsorb(&parked)?;
+            self.flushing.store(None);
+        }
+        drop(parked);
         self.data.reclaim();
         self.flushing.reclaim();
         outcome
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flush_streaming<F>(&self, write_sst: F) -> Result<bool, StorageError>
+    where
+        F: FnOnce(&MemtableMap) -> Result<(), StorageError>,
+    {
+        let Some(parked) = self.park()? else {
+            return Ok(false);
+        };
+        self.finish_flush(parked, write_sst).map(|()| true)
     }
 
     fn reabsorb(&self, parked: &SkipMap<CompositeKey, MemtableValue>) -> Result<(), StorageError> {

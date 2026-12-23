@@ -49,7 +49,8 @@ pub(crate) use auth::{
     check_anonymous_token_rate_limit, check_export_capability, check_export_rate_limit,
     check_token_rate_limit, emit_export_watermark, extract_bearer_token, extract_realm_id,
     identity_error_to_response, make_ip_rate_limit_response, proto_to_rest_json,
-    rbac_error_to_response, resolve_realm_by_name, validate_user_token_with_dpop,
+    rbac_error_to_response, resolve_realm_by_name, validate_resource_token_with_dpop,
+    validate_user_token_with_dpop,
 };
 
 const FALLBACK_PEER: std::net::SocketAddr =
@@ -465,7 +466,7 @@ pub fn router_with(state: Arc<AppState>, extra: Router) -> Router {
             Arc::clone(&state),
             crate::protocol::scim::mount::bind_path_realm,
         ));
-    let realm_routes = oauth::realm_routes()
+    let realm_routes = oauth::realm_routes(&state, oauth::admin_routes().route_layer(admin_dpop()))
         .merge(session::realm_routes())
         .nest("/scim/v2", realm_scim_routes)
         .route_layer(axum::middleware::from_fn_with_state(

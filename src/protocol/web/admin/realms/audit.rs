@@ -1,4 +1,5 @@
 use super::*;
+use crate::identity::audit_prune::realm_retention;
 
 pub struct AuditRow {
     pub event: crate::audit::AuditEvent,
@@ -680,39 +681,10 @@ pub async fn admin_api_audit_config_get(
     target: TargetRealm,
     AxumPath(_realm_name): AxumPath<String>,
 ) -> Response {
-    match state.audit.get_retention_config(target.id()) {
+    match realm_retention(state.audit.as_ref(), &target.0) {
         Ok(config) => axum::response::Json(config).into_response(),
         Err(e) => {
             tracing::warn!(error = %e, "audit config get failed");
-            super::handlers_common::server_error()
-        }
-    }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateAuditRetentionBody {
-    pub retention_days: u32,
-    #[serde(default)]
-    pub max_rows: Option<u64>,
-}
-
-pub async fn admin_api_audit_config_put(
-    State(state): State<Arc<WebState>>,
-    RequireAdmin(_session): RequireAdmin,
-    _csrf: RequireCsrf,
-    target: TargetRealm,
-    AxumPath(_realm_name): AxumPath<String>,
-    axum::Json(body): axum::Json<UpdateAuditRetentionBody>,
-) -> Response {
-    let config = crate::audit::AuditRetentionConfig {
-        retention_days: body.retention_days,
-        max_rows: body.max_rows,
-    };
-    match state.audit.set_retention_config(target.id(), &config) {
-        Ok(()) => axum::response::Json(config).into_response(),
-        Err(e) => {
-            tracing::warn!(error = %e, "audit config update failed");
             super::handlers_common::server_error()
         }
     }
@@ -725,7 +697,7 @@ pub async fn admin_api_audit_prune(
     target: TargetRealm,
     AxumPath(_realm_name): AxumPath<String>,
 ) -> Response {
-    let config = match state.audit.get_retention_config(target.id()) {
+    let config = match realm_retention(state.audit.as_ref(), &target.0) {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!(error = %e, "audit prune: config fetch failed");

@@ -173,10 +173,6 @@ impl EmbeddedIdentityEngine {
         let old_name = realm.name().to_string();
 
         if let Some(ref config) = request.config {
-            if let Some(ref wh) = config.pre_token_webhook {
-                wh.validate()
-                    .map_err(|reason| IdentityError::InvalidInput { reason })?;
-            }
             if let Some(ref wh) = config.approval_webhook {
                 wh.validate()
                     .map_err(|reason| IdentityError::InvalidInput { reason })?;
@@ -302,10 +298,6 @@ impl RealmEngine for EmbeddedIdentityEngine {
         let realm_id = RealmId::generate();
         let config = request.config.clone().unwrap_or_default();
 
-        if let Some(ref wh) = config.pre_token_webhook {
-            wh.validate()
-                .map_err(|reason| IdentityError::InvalidInput { reason })?;
-        }
         if let Some(ref wh) = config.approval_webhook {
             wh.validate()
                 .map_err(|reason| IdentityError::InvalidInput { reason })?;

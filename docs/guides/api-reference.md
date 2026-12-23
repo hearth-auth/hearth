@@ -254,7 +254,7 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 | WebAuthn | `POST` | `/webauthn/register/begin` | Start passkey registration ceremony |
 | WebAuthn | `POST` | `/webauthn/register/complete` | Complete passkey registration |
 | WebAuthn | `POST` | `/webauthn/auth/begin` | Start passkey authentication ceremony |
-| WebAuthn | `POST` | `/webauthn/auth/complete` | Complete passkey authentication |
+| WebAuthn | `POST` | `/webauthn/auth/complete` | Check a passkey assertion and name its user (issues no token) |
 | WebAuthn | `GET` | `/webauthn/credentials` | List the caller's registered credentials |
 | WebAuthn | `DELETE` | `/webauthn/credentials/{credential_id}` | Remove a passkey credential |
 | SCIM 2.0 | `GET` | `/realms/{realm_name}/scim/v2/ServiceProviderConfig` | SCIM capability advertisement |
@@ -270,7 +270,7 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 
 All `/admin/*` routes require a bearer token whose `permissions` claim contains `hearth.admin` for the target realm (typically via the seed `realm.admin` role). SCIM routes use a realm-scoped bearer token. The path names the realm, so an IdP needs only the base URL `/realms/{realm_name}/scim/v2` and the token. The same SCIM routes are also served under `/scim/v2`, where the `X-Realm-ID` header selects the realm (see the [SCIM Provisioning guide](scim-provisioning.md)).
 
-Per-realm variants of the core OAuth/OIDC endpoints are available at `/realms/{realm_name}/{endpoint}` for multi-realm deployments where callers cannot send `X-Realm-ID`.
+Every OAuth endpoint also answers under the realm's own address, `/realms/{realm_name}/{endpoint}`, without `X-Realm-ID` and with the same behaviour: `/authorize`, `/as/par`, `/token`, `/revoke`, `/introspect`, `/device_authorization`, `/userinfo`, `/end_session`, `/register`, `/clients`, `/v1/me/permissions`, `/oauth/authorize` and `/oauth/consents`.
 
 ---
 
@@ -392,7 +392,7 @@ the `PATCH` is refused with `409`; set it in `hearth.yaml` as
 With `false`, a request that carries `code_challenge` is still checked as for every other
 client. A token request that sends `code_verifier` for a code issued without `code_challenge` is
 refused with `invalid_grant` (RFC 9700 §4.8.2). Dynamic client registration (`POST /register`)
-does not accept `require_pkce`: a registered client always needs PKCE.
+refuses `require_pkce`: a client that registers itself always needs PKCE.
 
 ### Unauthenticated dynamic client registration
 
@@ -410,10 +410,22 @@ curl -s -X POST http://127.0.0.1:8420/register \
   }'
 ```
 
-The realm-scoped equivalent is `POST /realms/<realm-name>/register`. Whether DCR is
+`POST /realms/<realm-name>/register` does the same without `X-Realm-ID`. The answer holds a
+`client_secret`, shown once: without `token_endpoint_auth_method` a client is registered as
+`client_secret_basic`. An app that cannot keep a secret, such as a browser or native app, sends
+`"token_endpoint_auth_method": "none"`. Metadata that Hearth does not know is ignored.
+The settings of an administrator (`require_pkce`, `trust_level`, `require_consent`,
+`access_token_authorization`, `declared_scopes`, `consent_spans_orgs`, `mfa_required`,
+`cors_origins`) are refused with `400 invalid_client_metadata`.
+
+A registered client works for users who sign in. `client_credentials`, `jwt-bearer` and
+`token-exchange` in `grant_types` are refused with `400 invalid_client_metadata`, whatever the
+`dcr_policy`: an administrator registers such a client with `POST /admin/applications`, in the
+console or in `hearth.yaml`.
+
+Whether DCR is
 open, token-gated, or disabled is controlled by `realms.<name>.auth.dcr.mode` in
-`hearth.yaml` (see [docs/guides/configuration-reference.md — `realms.<name>.auth.dcr`](configuration-reference.md#realmsnameauthdcr))
-or at runtime via `PATCH /admin/realms/{realm_id}/config` with the `dcr_policy` field.
+`hearth.yaml` (see [docs/guides/configuration-reference.md — `realms.<name>.auth.dcr`](configuration-reference.md#realmsnameauthdcr)).
 
 ### ID-token signing algorithm (`id_token_signed_response_alg`)
 
@@ -764,7 +776,9 @@ Content-Type: application/json
 }
 ```
 
-On success, issue a Hearth session or token using the returned `user_id`.
+The answer tells your server which user holds the passkey. It carries no token and starts no Hearth
+session. To sign a user in to Hearth with a passkey, send the browser through the authorization code
+flow: the hosted sign-in page accepts passkeys.
 
 **Common error responses:**
 

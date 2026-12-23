@@ -15,6 +15,7 @@ pub mod kek;
 mod key_count;
 mod key_merge;
 pub(crate) mod key_registry;
+mod manifest;
 pub(crate) mod memtable;
 pub mod migrations;
 mod paging;

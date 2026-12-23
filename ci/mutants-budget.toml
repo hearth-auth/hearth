@@ -66,7 +66,7 @@ re = [
     '^src/identity/engine/oauth_authorize\.rs:.*<impl AuthorizeEngine for EmbeddedIdentityEngine>::(active_org_context|verify_jar|push_authorization_request|consume_par|put_pending_authorization|get_pending_authorization|take_pending_authorization|issue_authorization_code)( |$)',
     '^src/identity/engine/oauth_device\.rs:.*<impl DeviceFlowEngine for EmbeddedIdentityEngine>::(device_authorize|pending_device_authorization|deny_device|poll_device_token)( |$)',
     '^src/identity/engine/oauth_endpoints\.rs:.*<impl OidcEndpointEngine for EmbeddedIdentityEngine>::(oidc_discovery|realm_oidc_discovery|live_token_authority|userinfo|initiate_logout)( |$)',
-    '^src/identity/engine/(token_claims|grant_family|token_validation|token_issue|token_exchange|approval)\.rs:.*[: ](issue_tokens_with_context|refresh_tokens_for_resource|rotate_grant_family|revoke_replayed_family|rfc8693_token_exchange|exchange_rfc8693_token|effective_token_ttl_secs|apply_claim_profile|claim_profile_overrides|validate_claim_payload|fire_pre_token_webhook|validate_token|verify_token_signature_for_realm|verify_token_signature_for_realm_detailed|refresh_token_matches_hash|is_token_jti_revoked|verify_client_credentials_token)( |$)',
+    '^src/identity/engine/(token_claims|grant_family|token_validation|token_issue|token_exchange|approval)\.rs:.*[: ](issue_tokens_with_context|refresh_tokens_for_resource|rotate_grant_family|revoke_replayed_family|rfc8693_token_exchange|exchange_rfc8693_token|effective_token_ttl_secs|apply_claim_profile|claim_profile_overrides|validate_claim_payload|validate_token|verify_token_signature_for_realm|verify_token_signature_for_realm_detailed|refresh_token_matches_hash|is_token_jti_revoked|verify_client_credentials_token)( |$)',
 ]
 tests = [
     "tokens",
@@ -76,7 +76,6 @@ tests = [
     "token_exchange",
     "issue_token_rbac",
     "entry_point_invariants",
-    "pre_token_webhook",
     "resource_aud_refresh",
     # Each of these catches 3 or more survivors of the first run (#641).
     "access_token_authorization",
@@ -99,20 +98,17 @@ survivors = 103
 [modules.sessions]
 files = [
     "src/identity/sessions.rs",
-    "src/identity/session_version.rs",
     "src/identity/types/session.rs",
     "src/identity/engine/users.rs",
     "src/identity/engine/sessions.rs",
-    "src/identity/engine/session_versions.rs",
     "src/identity/engine/token_validation.rs",
 ]
 re = [
-    '^src/identity/(sessions|session_version|types/session)\.rs:',
-    '^src/identity/engine/(users|sessions|session_versions|token_validation)\.rs:.*[: ](create_session_gated|create_derived_session|refresh_session|get_session|get_session_arc|get_session_sv|revoke_session|revoke_all_user_sessions|bulk_revoke_sessions|sweep_expired_sessions|cascade_user_sessions_and_memberships|persist_session|persist_session_with|serialize_session|deserialize_session|load_session_raw|session_cache_insert|session_cache_fill|session_cache_evict|session_cache_invalidate|evict_session_by_policy|parse_session_id_claim|sv_bump_session|bump_session_sv|bump_user_sessions)( |$)',
+    '^src/identity/(sessions|types/session)\.rs:',
+    '^src/identity/engine/(users|sessions|token_validation)\.rs:.*[: ](create_session_gated|create_derived_session|refresh_session|get_session|get_session_arc|revoke_session|revoke_all_user_sessions|bulk_revoke_sessions|sweep_expired_sessions|cascade_user_sessions_and_memberships|persist_session|persist_session_with|serialize_session|deserialize_session|load_session_raw|session_cache_insert|session_cache_fill|session_cache_evict|session_cache_invalidate|evict_session_by_policy|parse_session_id_claim)( |$)',
 ]
 tests = [
     "sessions",
-    "session_version",
     "session_limits",
     "hea_1752_session_invalidation",
     "logout_ends_sso_session",

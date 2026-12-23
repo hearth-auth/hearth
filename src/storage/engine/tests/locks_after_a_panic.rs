@@ -18,7 +18,7 @@ type Poison = fn(&EmbeddedStorageEngine);
 #[test]
 fn a_panic_that_can_leave_a_write_half_done_refuses_every_later_write() {
     let locks: [(&str, Poison); 3] = [
-        ("flush", |e| panic_under(&e.flush_lock)),
+        ("flush", |e| panic_under(&e.files.manifest)),
         ("memtable", |e| e.active_memtable.panic_under_its_lock()),
         ("key file", |e| e.key_registry.panic_under_its_file_lock()),
     ];
@@ -127,7 +127,7 @@ fn a_write_that_is_in_the_log_is_acknowledged_when_the_flush_panicked() {
         .expect("a write that passed the check");
     assert!(engine.active_memtable.should_flush());
 
-    panic_under(&engine.flush_lock);
+    panic_under(&engine.files.manifest);
 
     engine
         .flush_after_write()
