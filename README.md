@@ -39,7 +39,7 @@ Download pre-built v4.18.7 artifacts from the [Releases page](https://github.com
 #   hearth-darwin-amd64 | hearth-darwin-arm64
 ARTIFACT=hearth-linux-amd64
 
-BASE=https://github.com/hearth-auth/hearth/releases/download/v3.5.13
+BASE=https://github.com/hearth-auth/hearth/releases/download/v4.18.6
 
 curl -LO "${BASE}/${ARTIFACT}"
 curl -LO "${BASE}/SHA256SUMS"
