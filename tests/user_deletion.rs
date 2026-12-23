@@ -245,3 +245,18 @@ fn a_revocation_during_a_refresh_spends_the_newest_token() {
     assert_ne!(refreshed, revoked);
     assert_eq!(rig.rows(FAMILY_ROW)[0].1, revoked);
 }
+
+#[test]
+fn a_lost_audit_event_does_not_hide_a_grant_that_could_not_be_ended() {
+    let rig = Rig::new();
+    let signed_in = rig.sign_in();
+
+    rig.storage.refuse_next_write(FAMILY_ROW);
+    rig.storage.refuse_next_write("audit:");
+    let refused = rig.engine.revoke_session(&rig.realm, &signed_in.session);
+    rig.storage.assert_hook_ran();
+    assert!(
+        matches!(refused, Err(IdentityError::Storage(_))),
+        "{refused:?}"
+    );
+}

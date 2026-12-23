@@ -698,14 +698,15 @@ impl EmbeddedIdentityEngine {
             actor: Actor::User(session.user_id().clone()),
             metadata: None,
         };
-        self.record_audit(
+        let audited = self.record_audit(
             realm_id,
             Some(&audit_ctx),
             AuditAction::SessionRevoked,
             "session",
             &session_id.as_uuid().to_string(),
-        )?;
-        revoked
+        );
+        revoked?;
+        Ok(audited?)
     }
 
     pub(super) fn sessions_of_user(

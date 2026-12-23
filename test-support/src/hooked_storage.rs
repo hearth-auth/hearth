@@ -22,7 +22,7 @@ pub struct HookedStorage {
     inner: Arc<dyn StorageEngine>,
     hook: Mutex<Option<Hook>>,
     lose_answer: Mutex<Option<Vec<u8>>>,
-    refuse_write: Mutex<Option<Vec<u8>>>,
+    refuse_writes: Mutex<Vec<Vec<u8>>>,
 }
 
 impl HookedStorage {
@@ -32,7 +32,7 @@ impl HookedStorage {
             inner,
             hook: Mutex::new(None),
             lose_answer: Mutex::new(None),
-            refuse_write: Mutex::new(None),
+            refuse_writes: Mutex::new(Vec::new()),
         }
     }
 
@@ -53,7 +53,10 @@ impl HookedStorage {
     }
 
     pub fn refuse_next_write(&self, prefix: &str) {
-        *self.refuse_write.lock().expect("refuse_write") = Some(prefix.as_bytes().to_vec());
+        self.refuse_writes
+            .lock()
+            .expect("refuse_writes")
+            .push(prefix.as_bytes().to_vec());
     }
 
     fn before_write<'k>(
@@ -63,17 +66,17 @@ impl HookedStorage {
         for key in keys.clone() {
             self.run_hook(Moment::BeforeWrite, key);
         }
-        let refused = self
-            .refuse_write
-            .lock()
-            .expect("refuse_write")
-            .take_if(|prefix| keys.clone().any(|key| key.starts_with(prefix)));
-        match refused {
-            None => Ok(()),
-            Some(_) => Err(StorageError::Io(std::io::Error::other(
-                "test: the write was refused",
-            ))),
-        }
+        let mut refusals = self.refuse_writes.lock().expect("refuse_writes");
+        let refused = refusals
+            .iter()
+            .position(|prefix| keys.clone().any(|key| key.starts_with(prefix)));
+        let Some(refused) = refused else {
+            return Ok(());
+        };
+        refusals.remove(refused);
+        Err(StorageError::Io(std::io::Error::other(
+            "test: the write was refused",
+        )))
     }
 
     fn arm(&self, moment: Moment, prefix: &str, act: impl FnOnce() + Send + 'static) {
@@ -98,7 +101,7 @@ impl HookedStorage {
     pub fn assert_hook_ran(&self) {
         assert!(
             self.hook.lock().expect("hook").is_none()
-                && self.refuse_write.lock().expect("refuse_write").is_none(),
+                && self.refuse_writes.lock().expect("refuse_writes").is_empty(),
             "the test never reached the read or write it waits for"
         );
     }
