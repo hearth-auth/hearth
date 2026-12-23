@@ -1,9 +1,11 @@
 use axum::body::{Body, Bytes};
+use axum::http::StatusCode;
 use hearth::core::RealmId;
 use hearth::identity::{CreateUserRequest, MfaProof, SessionContext};
 use hearth::protocol::http::AppState;
-use hearth::rbac::{AssignRoleRequest, Scope, Subject};
+use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Scope, Subject};
 use hearth_test_support::common::TestHarness;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
@@ -340,4 +342,73 @@ async fn every_admin_and_scim_route_refuses_a_request_that_would_work() {
         }
     }
     assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
+}
+
+async fn refused_unread(rig: &Rig, prefix: &str, callers: &[Caller]) {
+    let routes = admin_routes(&rig.h.create_realm());
+    let routes: Vec<_> = routes
+        .iter()
+        .filter(|route| route.uri.starts_with(prefix))
+        .collect();
+    assert!(!routes.is_empty(), "no route under {prefix}");
+    for route in routes {
+        for caller in callers {
+            let read = Arc::new(AtomicBool::new(false));
+            let seen = Arc::clone(&read);
+            let body = tokio_stream::iter(std::iter::from_fn(move || {
+                seen.store(true, Ordering::Relaxed);
+                None::<Result<Bytes, std::io::Error>>
+            }));
+            let bearer = caller.bearer.as_deref().expect("signed in");
+            let request = axum::http::Request::builder()
+                .method(&*route.method)
+                .uri(&route.uri)
+                .header("x-realm-id", caller.realm.as_uuid().to_string())
+                .header("content-type", "multipart/form-data; boundary=b")
+                .header("authorization", format!("Bearer {bearer}"))
+                .body(Body::from_stream(body))
+                .expect("request");
+            let answer = rig.app.clone().oneshot(request).await.expect("answer");
+            let case = format!("{} as {}", route.template, caller.name);
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{case}");
+            assert!(!read.load(Ordering::Relaxed), "{case}: the body was read");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_realm_admin_is_refused_at_the_cluster_before_the_body_is_read() {
+    let rig = Rig::new().await;
+    let tenant = rig.h.create_realm();
+    let system = RealmId::new(uuid::Uuid::nil());
+    let callers = [
+        rig.user("the admin of a realm", &tenant, Some("realm.admin")),
+        rig.user("a system realm admin", &system, Some("hearth.realm.admin")),
+    ];
+    refused_unread(&rig, "/admin/cluster", &callers).await;
+}
+
+#[tokio::test]
+async fn a_realm_admin_is_refused_at_the_backup_before_the_body_is_read() {
+    let rig = Rig::new().await;
+    let tenant = rig.h.create_realm();
+    let system = RealmId::new(uuid::Uuid::nil());
+    let rbac = rig.h.rbac();
+    rbac.seed_realm(&system).expect("seed");
+    let both = ["hearth.realm.admin", "hearth.export"].map(|name| {
+        let role = rbac.get_role_by_name(&system, name).expect("lookup");
+        role.expect("seed role").id
+    });
+    let role = CreateRoleRequest {
+        name: "export.admin".into(),
+        parent_roles: both.into(),
+        ..CreateRoleRequest::default()
+    };
+    rbac.create_role(&system, &role).expect("role");
+    let callers = [
+        rig.user("a realm admin", &tenant, Some("hearth.realm.admin")),
+        rig.user("a system realm admin", &system, Some("hearth.realm.admin")),
+        rig.user("a system realm exporter", &system, Some("export.admin")),
+    ];
+    refused_unread(&rig, "/admin/backup", &callers).await;
 }

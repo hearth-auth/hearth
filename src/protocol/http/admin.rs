@@ -73,6 +73,7 @@ mod cross_realm;
 #[cfg(feature = "dev-endpoints")]
 mod dev;
 mod gate;
+pub(crate) use gate::{Admin, ClusterOperator};
 mod groups;
 mod orgs;
 mod rbac_extras;

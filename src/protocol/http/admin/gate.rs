@@ -18,41 +18,84 @@ use crate::protocol::admin_auth::{
 use crate::protocol::role_ceiling::{permission_beyond_caller, Grant, Recipient};
 
 use super::super::{
-    ceiling_refusal, extract_admin_auth, rbac_error_to_response, require_admin_permission,
-    require_any_admin_permission, AdminAuth, AppState,
+    ceiling_refusal, check_export_capability, extract_admin_auth, rbac_error_to_response,
+    require_admin_permission, require_any_admin_permission, require_cluster_operator, AdminAuth,
+    AppState,
 };
-use super::common::{parse_realm_id, reject_system_realm_write, scoped_realm};
+use super::common::{
+    parse_realm_id, reject_system_realm_write, require_restore_superuser,
+    require_system_backup_superuser, scoped_realm,
+};
+
+type PermissionRefusal = (StatusCode, Json<serde_json::Value>);
 
 pub(crate) trait AdminPermission: Send + Sync + 'static {
-    const ACCEPTED: &'static [&'static str];
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal>;
 }
 
 #[derive(Debug)]
 pub(crate) struct RealmAdmin;
 
 impl AdminPermission for RealmAdmin {
-    const ACCEPTED: &'static [&'static str] = &["hearth.realm.admin"];
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        require_admin_permission(auth, "hearth.realm.admin")
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct UsersAdmin;
 
 impl AdminPermission for UsersAdmin {
-    const ACCEPTED: &'static [&'static str] = &["hearth.users.admin"];
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        require_admin_permission(auth, "hearth.users.admin")
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct ClientsAdmin;
 
 impl AdminPermission for ClientsAdmin {
-    const ACCEPTED: &'static [&'static str] = &["hearth.clients.admin"];
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        require_admin_permission(auth, "hearth.clients.admin")
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct RealmOrUsersAdmin;
 
 impl AdminPermission for RealmOrUsersAdmin {
-    const ACCEPTED: &'static [&'static str] = &["hearth.realm.admin", "hearth.users.admin"];
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        require_any_admin_permission(auth, &["hearth.realm.admin", "hearth.users.admin"])
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ClusterOperator;
+
+impl AdminPermission for ClusterOperator {
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        require_cluster_operator(auth)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct BackupCreator;
+
+impl AdminPermission for BackupCreator {
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        check_export_capability(auth)?;
+        require_system_backup_superuser(auth)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct BackupRestorer;
+
+impl AdminPermission for BackupRestorer {
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        check_export_capability(auth)?;
+        require_restore_superuser(auth)
+    }
 }
 
 pub(crate) trait RealmRule: Send + Sync + 'static {
@@ -141,11 +184,7 @@ impl<P: AdminPermission, R: RealmRule> FromRequestParts<Arc<AppState>> for Admin
         let auth = extract_admin_auth(&parts.headers, state)
             .await
             .map_err(IntoResponse::into_response)?;
-        match P::ACCEPTED {
-            [one] => require_admin_permission(&auth, one),
-            any => require_any_admin_permission(&auth, any),
-        }
-        .map_err(IntoResponse::into_response)?;
+        P::check(&auth).map_err(IntoResponse::into_response)?;
         let realm_id = R::target(parts, state, &auth).await?;
         Ok(Self {
             auth,

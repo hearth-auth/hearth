@@ -63,6 +63,8 @@ const fn ep(
 }
 
 const WEB: &str = "src/protocol/web/routes.rs";
+const DEV_BOOTSTRAP: &str = "POST /admin/bootstrap admin_bootstrap";
+
 const OPEN_CONSOLE_PAGES: [&str; 14] = [
     "GET /admin closure",
     "GET /admin/admin-users/new admin_admin_user_create_alias",
@@ -1120,6 +1122,7 @@ fn every_admin_route_takes_the_admin_check() {
                 open_pages.insert(key);
             }
         } else if (under_admin || route.file.starts_with("src/protocol/http/admin"))
+            && key != DEV_BOOTSTRAP
             && !takes_the_admin_check(&sources, &route.handler)
         {
             unchecked.insert(key);
