@@ -166,7 +166,7 @@ fn create_user_needing_email_verify(rig: &Rig, email: &str) -> (UserId, String) 
             user.id(),
             &UpdateUserRequest {
                 status: Some(UserStatus::Active),
-                required_actions: Some(vec![RequiredAction::VerifyEmail]),
+                add_required_actions: vec![RequiredAction::VerifyEmail],
                 ..Default::default()
             },
         )

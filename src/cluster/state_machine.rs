@@ -21,7 +21,7 @@ use crate::cluster::snapshot_stream::{Record, StreamReader, StreamWriter};
 use crate::cluster::types::{HearthLogResponse, HearthNode, HearthRaftConfig, RaftCommand};
 use crate::cluster::ReplicatedWriteObserver;
 use crate::core::{RealmId, SwapCell};
-use crate::storage::{EmbeddedStorageEngine, StorageEngine, SEALED_CHUNK_LEN};
+use crate::storage::{EmbeddedStorageEngine, Precondition, StorageEngine, SEALED_CHUNK_LEN};
 
 fn io_write_err(e: impl std::error::Error + Send + Sync + 'static) -> StorageError<u64> {
     StorageError::IO {
@@ -511,39 +511,47 @@ impl HearthStateMachine {
     ) -> Result<HearthLogResponse, StorageError<u64>> {
         let engine = Arc::clone(&self.engine);
 
-        let (realm, puts, deletes) = match cmd {
+        let (realm, conditions, puts, deletes) = match cmd {
             RaftCommand::Put {
                 leader_timestamp: _,
                 realm,
                 key,
                 value,
-            } => (realm, vec![(key, value)], Vec::new()),
+            } => (realm, Vec::new(), vec![(key, value)], Vec::new()),
             RaftCommand::Delete {
                 leader_timestamp: _,
                 realm,
                 key,
-            } => (realm, Vec::new(), vec![key]),
+            } => (realm, Vec::new(), Vec::new(), vec![key]),
             RaftCommand::Batch {
                 leader_timestamp: _,
                 realm,
                 entries,
-            } => (realm, entries, Vec::new()),
+            } => (realm, Vec::new(), entries, Vec::new()),
             RaftCommand::WriteBatch {
                 leader_timestamp: _,
                 realm,
                 puts,
                 deletes,
-            } => (realm, puts, deletes),
+            } => (realm, Vec::new(), puts, deletes),
+            RaftCommand::WriteBatchIf {
+                leader_timestamp: _,
+                realm,
+                conditions,
+                puts,
+                deletes,
+            } => (realm, conditions, puts, deletes),
             RaftCommand::PutIfAbsent {
                 leader_timestamp: _,
                 realm,
                 key,
                 value,
-            } => {
-                return self
-                    .apply_put_if_absent(log_index, applied_row, realm, key, value)
-                    .await
-            }
+            } => (
+                realm,
+                vec![Precondition::absent(key.clone())],
+                vec![(key, value)],
+                Vec::new(),
+            ),
             RaftCommand::IncrementU64 {
                 leader_timestamp: _,
                 realm,
@@ -560,7 +568,15 @@ impl HearthStateMachine {
         };
 
         let (e_realm, e_puts, e_deletes) = (realm.clone(), puts.clone(), deletes.clone());
-        spawn_blocking(move || {
+        let success = spawn_blocking(move || {
+            let marker = conditional_marker_key(log_index);
+            let replayed = !conditions.is_empty() && engine.get(&e_realm, &marker)?.is_some();
+            for condition in conditions.iter().filter(|_| !replayed) {
+                if !condition.holds(engine.get(&e_realm, &condition.key)?.as_deref()) {
+                    engine.write_batch(&e_realm, &[(SM_APPLIED_KEY.to_vec(), applied_row)], &[])?;
+                    return Ok(false);
+                }
+            }
             let moved = moved_sidecars(
                 engine.as_ref(),
                 &e_realm,
@@ -568,56 +584,25 @@ impl HearthStateMachine {
                 log_index,
             )?;
             let mut rows = e_puts;
+            let mut stale = e_deletes;
+            if !conditions.is_empty() {
+                stale.extend(engine.scan_keys(&e_realm, SM_CONDITIONAL_PREFIX, &marker)?);
+                rows.push((marker, Vec::new()));
+            }
             rows.extend(moved);
             rows.push((SM_APPLIED_KEY.to_vec(), applied_row));
-            engine.write_batch(&e_realm, &rows, &e_deletes)
+            engine.write_batch(&e_realm, &rows, &stale)?;
+            Ok::<bool, crate::storage::StorageError>(true)
         })
         .await
         .map_err(|e| io_write_err(std::io::Error::other(e.to_string())))?
         .map_err(to_write_err)?;
-        if let Some(obs) = self.observer.get() {
+        if let Some(obs) = self.observer.get().filter(|_| success) {
             for (key, value) in &puts {
                 obs.on_replicated_put(&realm, key, value);
             }
             for key in &deletes {
                 obs.on_replicated_delete(&realm, key);
-            }
-        }
-        Ok(HearthLogResponse::default())
-    }
-
-    async fn apply_put_if_absent(
-        &mut self,
-        log_index: u64,
-        applied_row: Vec<u8>,
-        realm: RealmId,
-        key: Vec<u8>,
-        value: Vec<u8>,
-    ) -> Result<HearthLogResponse, StorageError<u64>> {
-        let engine = Arc::clone(&self.engine);
-        let (e_realm, e_key, e_value) = (realm.clone(), key.clone(), value.clone());
-        let success = spawn_blocking(move || {
-            let absent = engine.get(&e_realm, &e_key)?.is_none();
-            let mut rows = Vec::with_capacity(3);
-            if absent {
-                rows.extend(moved_sidecars(
-                    engine.as_ref(),
-                    &e_realm,
-                    std::iter::once(&e_key),
-                    log_index,
-                )?);
-                rows.push((e_key, e_value));
-            }
-            rows.push((SM_APPLIED_KEY.to_vec(), applied_row));
-            engine.write_batch(&e_realm, &rows, &[])?;
-            Ok::<bool, crate::storage::StorageError>(absent)
-        })
-        .await
-        .map_err(|e| io_write_err(std::io::Error::other(e.to_string())))?
-        .map_err(to_write_err)?;
-        if success {
-            if let Some(obs) = self.observer.get() {
-                obs.on_replicated_put(&realm, &key, &value);
             }
         }
         Ok(HearthLogResponse {
@@ -697,6 +682,12 @@ const SM_APPLIED_KEY: &[u8] = b"\0raft:sm:applied";
 const SM_MEMBERSHIP_KEY: &[u8] = b"\0raft:sm:membership";
 
 const SM_RETIRED_KEY: &[u8] = b"\0raft:retired";
+
+const SM_CONDITIONAL_PREFIX: &[u8] = b"\0raft:cond:";
+
+fn conditional_marker_key(log_index: u64) -> Vec<u8> {
+    [SM_CONDITIONAL_PREFIX, &log_index.to_be_bytes()].concat()
+}
 
 fn meta_realm() -> RealmId {
     RealmId::new(uuid::Uuid::nil())

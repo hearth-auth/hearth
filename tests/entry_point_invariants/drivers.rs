@@ -525,7 +525,7 @@ fn set_actions(fx: &Fx, actions: Vec<RequiredAction>) {
             &fx.realm,
             fx.uid(),
             &UpdateUserRequest {
-                required_actions: Some(actions),
+                add_required_actions: actions,
                 ..Default::default()
             },
         )
