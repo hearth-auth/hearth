@@ -96,30 +96,22 @@ pub(super) async fn record_password_updated(
     realm: &RealmId,
     user_id: &UserId,
 ) {
-    if let Ok(Some(user)) = state.identity.get_user(realm, user_id) {
-        let updated_actions: Vec<RequiredAction> = user
-            .required_actions()
-            .iter()
-            .filter(|&&a| a != RequiredAction::UpdatePassword)
-            .copied()
-            .collect();
-        if let Err(e) = state
-            .identity
-            .update_user(
-                realm,
-                user_id,
-                &UpdateUserRequest {
-                    required_actions: Some(updated_actions),
-                    ..Default::default()
-                },
-            )
-            .await
-        {
-            tracing::warn!(
-                error = %e,
-                "update_password_submit: failed to clear UPDATE_PASSWORD from user record"
-            );
-        }
+    if let Err(e) = state
+        .identity
+        .update_user(
+            realm,
+            user_id,
+            &UpdateUserRequest {
+                remove_required_actions: vec![RequiredAction::UpdatePassword],
+                ..Default::default()
+            },
+        )
+        .await
+    {
+        tracing::warn!(
+            error = %e,
+            "update_password_submit: failed to clear UPDATE_PASSWORD from user record"
+        );
     }
 
     if let Err(e) = state.audit.append(&CreateAuditEvent {

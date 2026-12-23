@@ -5,7 +5,8 @@ use crate::abuse::challenge::ChallengeConfig;
 use crate::abuse::detector::{CrossRealmAggCapConfig, DetectorConfig, VolumeShieldConfig};
 use crate::abuse::device_approval::{DeviceApprovalConfig, DeviceApprovalGuard};
 use crate::abuse::runtime::{AbuseGuards, AbuseGuardsConfig};
-use crate::config::{parse_duration_to_micros, SecurityYaml};
+use crate::config::durations::positive_duration_micros;
+use crate::config::SecurityYaml;
 
 #[must_use]
 pub fn build_abuse_guards(security: &SecurityYaml) -> AbuseGuards {
@@ -30,7 +31,7 @@ fn challenge_config(security: &SecurityYaml) -> Option<ChallengeConfig> {
 fn detector_config(security: &SecurityYaml) -> Option<DetectorConfig> {
     let yaml = &security.distributed_attack_detector;
     yaml.enabled.then(|| DetectorConfig {
-        window: parse_window(&yaml.window, Duration::from_secs(300)),
+        window: positive_duration(&yaml.window).unwrap_or(Duration::from_secs(300)),
         username_per_ip_threshold: yaml.username_per_ip_threshold,
         ip_per_username_threshold: yaml.ip_per_username_threshold,
     })
@@ -43,29 +44,18 @@ pub fn build_device_approval_guard(security: &SecurityYaml) -> DeviceApprovalGua
     let parsed: Option<Vec<Duration>> = yaml
         .durations
         .iter()
-        .map(|text| {
-            parse_duration_to_micros(text)
-                .ok()
-                .and_then(|micros| u64::try_from(micros).ok())
-                .filter(|micros| *micros > 0)
-                .map(Duration::from_micros)
-        })
+        .map(|text| positive_duration(text))
         .collect();
     let durations = match parsed {
         Some(d) if d.is_empty() => compiled.durations.iter().take(1).copied().collect(),
         Some(d) => d,
-        None => {
-            tracing::warn!(
-                "security.adaptive_backoff.durations has an entry that is not a positive \
-                 duration; using the compiled schedule"
-            );
-            compiled.durations.clone()
-        }
+        None => compiled.durations.clone(),
     };
     DeviceApprovalGuard::with_config(DeviceApprovalConfig {
         backoff: BackoffConfig {
             durations,
-            offense_cooldown: parse_window(&yaml.offense_cooldown, compiled.offense_cooldown),
+            offense_cooldown: positive_duration(&yaml.offense_cooldown)
+                .unwrap_or(compiled.offense_cooldown),
         },
         ..DeviceApprovalConfig::default()
     })
@@ -74,7 +64,7 @@ pub fn build_device_approval_guard(security: &SecurityYaml) -> DeviceApprovalGua
 fn volume_shield_config(security: &SecurityYaml) -> Option<VolumeShieldConfig> {
     let yaml = &security.outbound_volume_shield;
     yaml.enabled.then(|| VolumeShieldConfig {
-        window: parse_window(&yaml.window, Duration::from_secs(3_600)),
+        window: positive_duration(&yaml.window).unwrap_or(Duration::from_secs(3_600)),
         email_soft_cap: yaml.email_soft_cap,
         email_hard_cap: yaml.email_hard_cap,
     })
@@ -83,18 +73,16 @@ fn volume_shield_config(security: &SecurityYaml) -> Option<VolumeShieldConfig> {
 fn agg_cap_config(security: &SecurityYaml) -> Option<CrossRealmAggCapConfig> {
     let yaml = &security.cross_realm_aggregation_cap;
     yaml.enabled.then(|| CrossRealmAggCapConfig {
-        window: parse_window(&yaml.window, Duration::from_secs(3_600)),
+        window: positive_duration(&yaml.window).unwrap_or(Duration::from_secs(3_600)),
         alert_threshold: yaml.alert_threshold,
         email_realm_soft_cap: yaml.email_realm_soft_cap,
         email_realm_hard_cap: yaml.email_realm_hard_cap,
     })
 }
 
-fn parse_window(text: &str, default: Duration) -> Duration {
-    parse_duration_to_micros(text)
-        .ok()
-        .and_then(|micros| u64::try_from(micros).ok())
-        .map_or(default, Duration::from_micros)
+fn positive_duration(text: &str) -> Option<Duration> {
+    let micros = positive_duration_micros(text).ok()?;
+    u64::try_from(micros).ok().map(Duration::from_micros)
 }
 
 #[cfg(test)]
@@ -253,18 +241,6 @@ mod tests {
                 PreAuthVerdict::Challenge { .. }
             ),
             "the A-16 threshold must demand a challenge once reached"
-        );
-    }
-
-    #[test]
-    fn parse_window_falls_back_on_garbage() {
-        assert_eq!(
-            parse_window("not-a-duration", Duration::from_secs(300)),
-            Duration::from_secs(300)
-        );
-        assert_eq!(
-            parse_window("300s", Duration::from_secs(1)),
-            Duration::from_secs(300)
         );
     }
 

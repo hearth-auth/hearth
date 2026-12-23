@@ -441,6 +441,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
                 reason: format!("invalid stored user_id: {e}"),
             })?;
         let user_id = UserId::new(uuid);
+        self.end_sessions_of_changed_address(realm_id, &user_id)?;
 
         let new_email_key = keys::encode_user_email(&stored.new_email);
         if self
@@ -494,13 +495,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
             &user_id.as_uuid().to_string(),
         )?;
 
-        if let Err(e) = self.revoke_all_user_sessions(realm_id, &user_id, None) {
-            tracing::warn!(
-                user_id = %user_id.as_uuid(),
-                error = %e,
-                "confirm_email_change: revoke_all_user_sessions failed"
-            );
-        }
+        self.end_sessions_of_changed_address(realm_id, &user_id)?;
 
         Ok(user)
     }

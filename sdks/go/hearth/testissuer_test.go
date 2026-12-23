@@ -55,8 +55,9 @@ func newTestIssuer(t *testing.T) *testIssuer {
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer":   ti.server.URL,
-			"jwks_uri": ti.server.URL + "/.well-known/jwks.json",
+			"issuer":                 ti.server.URL,
+			"jwks_uri":               ti.server.URL + "/.well-known/jwks.json",
+			"introspection_endpoint": ti.server.URL + "/introspect",
 		})
 	})
 	ti.mux = mux

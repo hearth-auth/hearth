@@ -35,38 +35,11 @@ impl EmbeddedIdentityEngine {
                 }
             }
         }
-        let slug = validation::validate_slug(&request.slug)?;
-        let name = validation::validate_display_name(&request.name)?;
+        let (slug, name) = validation::validate_organization(&request.slug, &request.name)?;
 
         let slug_lower = slug.to_ascii_lowercase();
         if self.config.reserved_slugs.iter().any(|r| r == &slug_lower) {
             return Err(IdentityError::ReservedSlug { slug: slug.clone() });
-        }
-
-        let _slug_guard = self.org_write_lock.lock().expect("org write lock");
-        let slug_key = keys::encode_org_slug(&slug);
-        if self
-            .storage
-            .get(realm_id, &slug_key)
-            .map_err(Self::storage_err)?
-            .is_some()
-        {
-            return Err(IdentityError::DuplicateOrgSlug);
-        }
-
-        let reservation_key = keys::encode_org_slug_reservation(realm_id, &slug);
-        if let Some(bytes) = self
-            .storage
-            .get(realm_id, &reservation_key)
-            .map_err(Self::storage_err)?
-        {
-            if let Ok(reservation) = serde_json::from_slice::<StoredSlugReservation>(&bytes) {
-                let now_micros = self.clock.now().as_micros();
-                if now_micros < reservation.expires_at_micros {
-                    return Err(IdentityError::SlugInCooldown { slug: slug.clone() });
-                }
-                let _ = self.storage.delete(realm_id, &reservation_key);
-            }
         }
 
         let realm = self
@@ -102,23 +75,46 @@ impl EmbeddedIdentityEngine {
             let change = scim_external_id.unwrap_or(&ExternalIdChange::Keep);
             self.external_id_rows(realm_id, ScimSubject::Group(&org_id), change)
         };
-        let mut rows = link()?;
-
         let id_key = keys::encode_org_id(&org_id);
         let org_bytes = serde_json::to_vec(&org).map_err(|e| IdentityError::Serialization {
             reason: e.to_string(),
         })?;
-        rows.conditions.push(Precondition::absent(slug_key.clone()));
-        rows.puts.push((id_key, org_bytes));
-        rows.puts
-            .push((slug_key, org_id.as_uuid().as_bytes().to_vec()));
-        if !self
-            .storage
-            .write_batch_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)
-            .map_err(Self::storage_err)?
-        {
-            link()?;
-            return Err(IdentityError::DuplicateOrgSlug);
+        let slug_key = keys::encode_org_slug(&slug);
+        let reservation_key = keys::encode_org_slug_reservation(realm_id, &slug);
+        let puts = [
+            (id_key, org_bytes),
+            (slug_key.clone(), org_id.as_uuid().as_bytes().to_vec()),
+        ];
+        loop {
+            if self
+                .storage
+                .get(realm_id, &slug_key)
+                .map_err(Self::storage_err)?
+                .is_some()
+            {
+                return Err(IdentityError::DuplicateOrgSlug);
+            }
+            let reserved = self
+                .storage
+                .get(realm_id, &reservation_key)
+                .map_err(Self::storage_err)?;
+            if self.slug_in_cooldown(reserved.as_deref()) {
+                return Err(IdentityError::SlugInCooldown { slug });
+            }
+            let mut rows = link()?;
+            rows.puts.extend(puts.clone());
+            rows.deletes
+                .extend(reserved.iter().map(|_| reservation_key.clone()));
+            rows.conditions.extend([
+                Precondition::absent(slug_key.clone()),
+                Precondition {
+                    key: reservation_key.clone(),
+                    expected: reserved,
+                },
+            ]);
+            if self.write_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)? {
+                break;
+            }
         }
 
         self.record_audit(
@@ -199,7 +195,8 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             if let Some(ref description) = request.description {
                 org.set_description(description.clone());
             }
-            if let Some(status) = request.status {
+            let from = request.only_from_status.unwrap_or(org.status());
+            if let Some(status) = request.status.filter(|_| org.status() == from) {
                 org.set_status(status);
             }
             if let Some(ref config) = request.config {
@@ -494,11 +491,7 @@ impl EmbeddedIdentityEngine {
             self.delete_org_memberships(realm_id, org_id)?;
             self.delete_org_scim_link(realm_id, org_id)?;
             let unchanged = Precondition::unchanged(id_key.clone(), row);
-            if self
-                .storage
-                .write_batch_if(realm_id, &[unchanged], &[], std::slice::from_ref(&id_key))
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(realm_id, &[unchanged], &[], std::slice::from_ref(&id_key))? {
                 break;
             }
         }
@@ -589,10 +582,6 @@ impl EmbeddedIdentityEngine {
         org: &Organization,
     ) -> Result<(), IdentityError> {
         let slug_key = keys::encode_org_slug(org.slug());
-        self.storage
-            .delete(realm_id, &slug_key)
-            .map_err(Self::storage_err)?;
-
         let now_micros = self.clock.now().as_micros();
         let cooldown_micros = i64::try_from(self.config.slug_cooldown_secs)
             .unwrap_or(i64::MAX)
@@ -601,10 +590,17 @@ impl EmbeddedIdentityEngine {
             slug: org.slug().to_string(),
             expires_at_micros: now_micros.saturating_add(cooldown_micros),
         };
-        if let Ok(bytes) = serde_json::to_vec(&reservation) {
-            let reservation_key = keys::encode_org_slug_reservation(realm_id, org.slug());
-            let _ = self.storage.put(realm_id, &reservation_key, &bytes);
-        }
+        let bytes = serde_json::to_vec(&reservation).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
+        let owner = org.id().as_uuid().as_bytes().to_vec();
+        let reservation_key = keys::encode_org_slug_reservation(realm_id, org.slug());
+        self.write_if(
+            realm_id,
+            &[Precondition::unchanged(slug_key.clone(), owner)],
+            &[(reservation_key, bytes)],
+            &[slug_key],
+        )?;
         Ok(())
     }
 

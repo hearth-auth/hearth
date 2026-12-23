@@ -77,8 +77,56 @@ impl<'a> DesiredApp<'a> {
         }
     }
 
-    pub(super) fn client_id(&self) -> &ClientId {
-        &self.client_id
+    pub(super) fn import_request(self) -> ImportClientRequest {
+        let DesiredApp {
+            app_key,
+            app_cfg,
+            client_id,
+            grant_types,
+            redirect_uris,
+            cfg_require_consent,
+            cfg_logo,
+            cfg_post_logout,
+            cfg_id_token_alg,
+            cfg_jwks,
+            cfg_dpop,
+            cfg_require_pkce,
+            cfg_mode,
+        } = self;
+        let secret = if app_cfg.confidential.unwrap_or(false) {
+            app_cfg.client_secret.clone()
+        } else {
+            None
+        };
+
+        let needs_consent_override = !cfg_require_consent
+            || cfg_logo.is_some()
+            || cfg_dpop
+            || cfg_jwks.is_some()
+            || !cfg_post_logout.is_empty();
+        ImportClientRequest {
+            id: Some(client_id.clone()),
+            client_name: app_cfg.name.clone(),
+            redirect_uris,
+            client_secret: secret,
+            grant_types,
+            slug: Some(app_cfg.slug.clone().unwrap_or_else(|| app_key.to_string())),
+            trust_level: app_cfg
+                .trust_level
+                .unwrap_or(crate::identity::ClientTrustLevel::FirstParty),
+            declared_scopes: app_cfg.declared_scopes.clone().unwrap_or_default(),
+            consent_spans_orgs: app_cfg.consent_spans_orgs.unwrap_or(false),
+            id_token_signed_response_alg: Some(cfg_id_token_alg.clone()),
+            require_consent: (needs_consent_override && app_cfg.trust_level.is_none())
+                .then_some(cfg_require_consent),
+            client_logo_url: cfg_logo.clone(),
+            dpop_bound_access_tokens: cfg_dpop,
+            access_token_authorization: cfg_mode,
+            jwks: cfg_jwks.clone(),
+            post_logout_redirect_uris: cfg_post_logout.clone(),
+            require_pkce: Some(cfg_require_pkce),
+            ..Default::default()
+        }
     }
 }
 
@@ -313,59 +361,9 @@ pub(super) fn create_application(
     realm_name: &str,
     desired: DesiredApp<'_>,
     report: &mut ReconcileReport,
-) -> Result<(), IdentityError> {
-    let DesiredApp {
-        app_key,
-        app_cfg,
-        client_id,
-        grant_types,
-        redirect_uris,
-        cfg_require_consent,
-        cfg_logo,
-        cfg_post_logout,
-        cfg_id_token_alg,
-        cfg_jwks,
-        cfg_dpop,
-        cfg_require_pkce,
-        cfg_mode,
-    } = desired;
-    let secret = if app_cfg.confidential.unwrap_or(false) {
-        app_cfg.client_secret.clone()
-    } else {
-        None
-    };
-
-    let needs_consent_override = !cfg_require_consent
-        || cfg_logo.is_some()
-        || cfg_dpop
-        || cfg_jwks.is_some()
-        || !cfg_post_logout.is_empty();
-    engine.import_client(
-        realm_id,
-        &ImportClientRequest {
-            id: Some(client_id.clone()),
-            client_name: app_cfg.name.clone(),
-            redirect_uris,
-            client_secret: secret,
-            grant_types,
-            slug: Some(app_cfg.slug.clone().unwrap_or_else(|| app_key.to_string())),
-            trust_level: app_cfg
-                .trust_level
-                .unwrap_or(crate::identity::ClientTrustLevel::FirstParty),
-            declared_scopes: app_cfg.declared_scopes.clone().unwrap_or_default(),
-            consent_spans_orgs: app_cfg.consent_spans_orgs.unwrap_or(false),
-            id_token_signed_response_alg: Some(cfg_id_token_alg.clone()),
-            require_consent: (needs_consent_override && app_cfg.trust_level.is_none())
-                .then_some(cfg_require_consent),
-            client_logo_url: cfg_logo.clone(),
-            dpop_bound_access_tokens: cfg_dpop,
-            access_token_authorization: cfg_mode,
-            jwks: cfg_jwks.clone(),
-            post_logout_redirect_uris: cfg_post_logout.clone(),
-            require_pkce: Some(cfg_require_pkce),
-            ..Default::default()
-        },
-    )?;
+) -> Result<OAuthClient, IdentityError> {
+    let app_key = desired.app_key;
+    let client = engine.import_client(realm_id, &desired.import_request())?;
     info!(
         realm = realm_name,
         app = app_key,
@@ -376,7 +374,7 @@ pub(super) fn create_application(
         app_key: app_key.to_string(),
         action: AppReconcileAction::Created,
     });
-    Ok(())
+    Ok(client)
 }
 
 pub(super) fn archive_removed_applications(

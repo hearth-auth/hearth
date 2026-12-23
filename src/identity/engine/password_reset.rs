@@ -18,19 +18,43 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         at_micros: i64,
     ) -> Result<(), IdentityError> {
-        let current = self.password_reset_watermark(realm_id, user_id)?;
-        if at_micros <= current {
-            return Ok(());
-        }
-        let key = keys::encode_password_reset_watermark(user_id);
-        let bytes = serde_json::to_vec(&PasswordResetWatermark { at_micros }).map_err(|e| {
-            IdentityError::Serialization {
-                reason: e.to_string(),
+        loop {
+            let seen =
+                self.row_as_seen(realm_id, keys::encode_password_reset_watermark(user_id))?;
+            let Some(row) = Self::later_reset_watermark(seen.expected.as_deref(), at_micros)?
+            else {
+                return Ok(());
+            };
+            let rows = [(seen.key.clone(), row)];
+            if self.write_if(realm_id, &[seen], &rows, &[])? {
+                return Ok(());
             }
-        })?;
-        self.storage
-            .put(realm_id, &key, &bytes)
-            .map_err(Self::storage_err)
+        }
+    }
+
+    pub(super) fn later_reset_watermark(
+        current: Option<&[u8]>,
+        at_micros: i64,
+    ) -> Result<Option<Vec<u8>>, IdentityError> {
+        if at_micros <= Self::reset_watermark_of(current)? {
+            return Ok(None);
+        }
+        serde_json::to_vec(&PasswordResetWatermark { at_micros })
+            .map(Some)
+            .map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })
+    }
+
+    fn reset_watermark_of(row: Option<&[u8]>) -> Result<i64, IdentityError> {
+        let Some(bytes) = row else {
+            return Ok(0);
+        };
+        let watermark: PasswordResetWatermark =
+            serde_json::from_slice(bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        Ok(watermark.at_micros)
     }
 
     pub(super) fn password_reset_watermark(
@@ -39,18 +63,8 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
     ) -> Result<i64, IdentityError> {
         let key = keys::encode_password_reset_watermark(user_id);
-        let Some(bytes) = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?
-        else {
-            return Ok(0);
-        };
-        let watermark: PasswordResetWatermark =
-            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        Ok(watermark.at_micros)
+        let row = self.row_as_seen(realm_id, key)?;
+        Self::reset_watermark_of(row.expected.as_deref())
     }
 
     pub(super) fn password_reset_tracker_key(realm_id: &RealmId, email: &str) -> String {
@@ -274,6 +288,40 @@ impl EmbeddedIdentityEngine {
         }))
     }
 
+    fn check_password_link_usable(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        stored: &StoredPasswordReset,
+        key: &[u8],
+    ) -> Result<Timestamp, IdentityError> {
+        if stored.created_at_micros < self.password_reset_watermark(realm_id, user_id)?
+            || self.link_ended(realm_id, user_id, stored.created_at_micros)?
+        {
+            return Err(IdentityError::PasswordResetTokenInvalid);
+        }
+
+        let current_email = self
+            .get_user(realm_id, user_id)?
+            .ok_or(IdentityError::PasswordResetTokenInvalid)?
+            .email()
+            .to_string();
+        if !current_email.eq_ignore_ascii_case(&stored.email) {
+            return Err(IdentityError::PasswordResetTokenInvalid);
+        }
+
+        let expiry_micros = self.password_link_ttl_micros(realm_id, stored.purpose);
+        if self.clock.now().as_micros() - stored.created_at_micros > expiry_micros {
+            self.storage
+                .delete(realm_id, key)
+                .map_err(Self::storage_err)?;
+            return Err(IdentityError::PasswordResetTokenInvalid);
+        }
+        Ok(Timestamp::from_micros(
+            stored.created_at_micros.saturating_add(expiry_micros),
+        ))
+    }
+
     pub(super) fn redeem_password_link(
         &self,
         realm_id: &RealmId,
@@ -307,40 +355,25 @@ impl EmbeddedIdentityEngine {
                 reason: format!("invalid stored user_id: {e}"),
             })?;
         let user_id = UserId::new(uuid);
-        if stored.created_at_micros < self.password_reset_watermark(realm_id, &user_id)?
-            || self.link_ended(realm_id, &user_id, stored.created_at_micros)?
-        {
-            return Err(IdentityError::PasswordResetTokenInvalid);
+        let mut claimed = false;
+        loop {
+            let seen = self.password_rows(realm_id, &user_id)?;
+            let expires_at = self.check_password_link_usable(realm_id, &user_id, &stored, &key)?;
+            let history_depth = self.vet_new_password(realm_id, &user_id, new_password)?;
+            if !claimed
+                && !self.claim_single_use(
+                    realm_id,
+                    &keys::encode_consumed_password_reset(&token_hash),
+                    expires_at,
+                )?
+            {
+                return Err(IdentityError::PasswordResetTokenInvalid);
+            }
+            claimed = true;
+            if self.store_vetted_password(realm_id, &user_id, new_password, history_depth, seen)? {
+                break;
+            }
         }
-
-        let current_email = self
-            .get_user(realm_id, &user_id)?
-            .ok_or(IdentityError::PasswordResetTokenInvalid)?
-            .email()
-            .to_string();
-        if !current_email.eq_ignore_ascii_case(&stored.email) {
-            return Err(IdentityError::PasswordResetTokenInvalid);
-        }
-
-        let expiry_micros = self.password_link_ttl_micros(realm_id, stored.purpose);
-        let now = self.clock.now().as_micros();
-        if now - stored.created_at_micros > expiry_micros {
-            self.storage
-                .delete(realm_id, &key)
-                .map_err(Self::storage_err)?;
-            return Err(IdentityError::PasswordResetTokenInvalid);
-        }
-
-        let history_depth = self.vet_new_password(realm_id, &user_id, new_password)?;
-
-        if !self.claim_single_use(
-            realm_id,
-            &keys::encode_consumed_password_reset(&token_hash),
-            Timestamp::from_micros(stored.created_at_micros.saturating_add(expiry_micros)),
-        )? {
-            return Err(IdentityError::PasswordResetTokenInvalid);
-        }
-        self.store_vetted_password(realm_id, &user_id, new_password, history_depth)?;
 
         stored.used = true;
         let updated_bytes =

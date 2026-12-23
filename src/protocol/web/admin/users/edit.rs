@@ -243,7 +243,8 @@ pub async fn admin_user_edit_submit(
         last_name: Some(form.last_name.clone()),
         status,
         attributes: Some(attributes),
-        required_actions: None,
+        add_required_actions: Vec::new(),
+        remove_required_actions: Vec::new(),
         email_otp_enabled: None,
     };
 

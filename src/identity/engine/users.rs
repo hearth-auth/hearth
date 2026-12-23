@@ -11,13 +11,12 @@ use crate::identity::types::{
     DemoSeedSpec, ExternalIdChange, OrganizationMembership, UpdateScimUserRequest,
     UpdateUserRequest, User, UserStatus,
 };
-use crate::identity::user_index::index_writes;
 use crate::identity::webauthn::StoredWebAuthnCredential;
 use crate::identity::{keys, validation};
-use crate::storage::Precondition;
 
-use super::scim_ids::{LinkedRows, ScimSubject};
-use super::{user_search, EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICROS};
+use super::scim_ids::ScimSubject;
+use super::user_write::Row;
+use super::{scim_ids::LinkedRows, user_search, EmbeddedIdentityEngine};
 
 pub(super) struct NewUser<'a> {
     pub(super) status: UserStatus,
@@ -92,33 +91,6 @@ impl EmbeddedIdentityEngine {
             validation::validate_display_name(&request.display_name)?
         };
 
-        let email_key = keys::encode_user_email(&email);
-        let existing = self
-            .storage
-            .get(realm_id, &email_key)
-            .map_err(Self::storage_err)?;
-        if existing.is_some() {
-            return Err(IdentityError::DuplicateEmail);
-        }
-
-        let mut deletes = Vec::new();
-        let reserved_key = keys::encode_email_reserved(&email);
-        if let Some(bytes) = self
-            .storage
-            .get(realm_id, &reserved_key)
-            .map_err(Self::storage_err)?
-        {
-            if let Ok(reservation) = serde_json::from_slice::<StoredEmailReservation>(&bytes) {
-                let now = self.clock.now().as_micros();
-                if !new.reuse_reserved_email
-                    && now - reservation.reserved_at_micros < EMAIL_RESERVED_MICROS
-                {
-                    return Err(IdentityError::EmailReserved);
-                }
-                deletes.push(reserved_key);
-            }
-        }
-
         let user_id = UserId::generate();
         let now = self.clock.now();
 
@@ -153,26 +125,13 @@ impl EmbeddedIdentityEngine {
             user.set_email_verified(true);
         }
 
-        let user_bytes = Self::serialize_user(&user)?;
-        let link =
-            || self.external_id_rows(realm_id, ScimSubject::User(&user_id), &new.external_id);
-        let mut rows = link()?;
-        self.add_password(realm_id, &user_id, new.password, &mut rows)?;
-        rows.conditions
-            .push(Precondition::absent(email_key.clone()));
-        rows.puts.extend([
-            (email_key, keys::encode_user_id_value(&user_id)),
-            (keys::encode_user_id(&user_id), user_bytes),
-        ]);
-        rows.puts.extend(index_writes(None, Some(&user)).0);
-        if !self
-            .storage
-            .write_batch_if(realm_id, &rows.conditions, &rows.puts, &deletes)
-            .map_err(Self::storage_err)?
-        {
-            link()?;
-            return Err(IdentityError::DuplicateEmail);
-        }
+        let password = self.password_row(realm_id, &user_id, new.password)?;
+        self.insert_user(realm_id, &user, new.reuse_reserved_email, || {
+            let subject = ScimSubject::User(&user_id);
+            let mut rows = self.external_id_rows(realm_id, subject, &new.external_id)?;
+            rows.puts.extend(password.clone());
+            Ok(rows)
+        })?;
 
         self.record_audit(
             realm_id,
@@ -185,24 +144,22 @@ impl EmbeddedIdentityEngine {
         Ok(user)
     }
 
-    fn add_password(
+    fn password_row(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
         password: Option<&CleartextPassword>,
-        rows: &mut LinkedRows,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<Option<Row>, IdentityError> {
         let Some(password) = password else {
-            return Ok(());
+            return Ok(None);
         };
         let config = self.credential_config_for_realm(realm_id)?;
         let now = self.clock.now().as_micros();
         let credential = credentials::hash_password(password, &config, now)?;
-        rows.puts.push((
+        Ok(Some((
             keys::encode_credential_key(user_id),
             Self::serialize_credential(&credential)?,
-        ));
-        Ok(())
+        )))
     }
 
     pub(super) fn validate_user_attributes(
@@ -325,7 +282,7 @@ impl EmbeddedIdentityEngine {
         self.require_active_realm(realm_id)?;
 
         let removed_methods = RefCell::new(None);
-        let (before, user) = self
+        let (_, user) = self
             .modify_user_and(realm_id, user_id, change, |before, after| {
                 let mut rows = linked()?;
                 let (waiting, removed) = self.waiting_change_rows(realm_id, before, after)?;
@@ -335,7 +292,6 @@ impl EmbeddedIdentityEngine {
                 Ok(rows)
             })?
             .ok_or(IdentityError::UserNotFound)?;
-        let email_changed = user.email() != before.email();
         let status_disabled = user.status() == UserStatus::Disabled;
 
         self.record_audit(
@@ -350,15 +306,7 @@ impl EmbeddedIdentityEngine {
             self.record_removed_sign_in(realm_id, user_id, &removed, audit_ctx)?;
         }
 
-        if email_changed {
-            if let Err(e) = self.revoke_all_user_sessions(realm_id, user_id, None) {
-                tracing::warn!(
-                    user_id = %user_id.as_uuid(),
-                    error = %e,
-                    "revoke_all_user_sessions failed on email change"
-                );
-            }
-        }
+        self.end_sessions_of_changed_address(realm_id, user_id)?;
 
         if status_disabled {
             let _revoked = self
@@ -419,9 +367,14 @@ impl EmbeddedIdentityEngine {
             user.set_attributes(attributes.clone());
         }
 
-        if let Some(actions) = request.required_actions.clone() {
-            user.set_required_actions(actions);
+        let mut actions = user.required_actions().to_vec();
+        for action in &request.add_required_actions {
+            if !actions.contains(action) {
+                actions.push(*action);
+            }
         }
+        actions.retain(|action| !request.remove_required_actions.contains(action));
+        user.set_required_actions(actions);
 
         if let Some(enabled) = request.email_otp_enabled {
             user.set_email_otp_enabled(enabled);
@@ -492,6 +445,8 @@ impl EmbeddedIdentityEngine {
             keys::encode_credential_history_key(user_id),
             keys::encode_password_reset_watermark(user_id),
             keys::encode_left_waiting(user_id),
+            keys::encode_address_change_sessions(user_id),
+            keys::encode_latest_session(user_id),
         ] {
             if self
                 .storage
@@ -521,16 +476,12 @@ impl EmbeddedIdentityEngine {
         found_any |= !webauthn_entries.is_empty();
         for entry in &webauthn_entries {
             if let Ok(stored) = serde_json::from_slice::<StoredWebAuthnCredential>(&entry.value) {
-                if stored.discoverable {
-                    let disc_key = keys::encode_webauthn_discoverable(&stored.credential_id_b64);
-                    self.storage
-                        .delete(realm_id, &disc_key)
-                        .map_err(Self::storage_err)?;
-                }
+                self.delete_passkey_rows(realm_id, user_id, &stored.credential_id_b64)?;
+            } else {
+                self.storage
+                    .delete(realm_id, &entry.key)
+                    .map_err(Self::storage_err)?;
             }
-            self.storage
-                .delete(realm_id, &entry.key)
-                .map_err(Self::storage_err)?;
         }
 
         Ok(found_any)

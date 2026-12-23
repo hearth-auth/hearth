@@ -13,7 +13,7 @@ use crate::identity::session_version::SessionVersionStore;
 use crate::identity::tokens::SigningKey;
 use crate::identity::types::{Realm, RealmStatus};
 use crate::identity::webauthn::WebAuthnChallengeStore;
-use crate::storage::StorageEngine;
+use crate::storage::{Precondition, StorageEngine};
 
 use super::{
     control, orphan_audit, scim_paging, EmbeddedIdentityEngine, IdentityConfig, ShardedEpochMap,
@@ -331,12 +331,15 @@ impl EmbeddedIdentityEngine {
             .map(crate::storage::kek::StorageKek::as_bytes);
         let key_stored = crate::identity::key_encryption::wrap_key(&key_plaintext, kek)?;
 
-        self.storage
-            .put_batch(
-                &sys_realm,
-                &[(realm_key, realm_bytes), (key_storage_key, key_stored)],
-            )
-            .map_err(Self::storage_err)?;
+        let created = self.write_if(
+            &sys_realm,
+            &[Precondition::absent(realm_key.clone())],
+            &[(realm_key, realm_bytes), (key_storage_key, key_stored)],
+            &[],
+        )?;
+        if !created {
+            return Ok(());
+        }
 
         self.realm_signing_keys
             .insert(&sys_realm, Arc::new(realm_signing_key));

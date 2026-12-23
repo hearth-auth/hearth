@@ -49,14 +49,15 @@ Token verification always checks `aud`. Leave out `WithAudience` to accept
 registered as a protected resource sets its resource URI. The client ID is not
 the audience.
 
-`HearthMiddleware` reads `Authorization: Bearer <token>` and stores two values in the Echo context for downstream handlers and middleware to use:
+`HearthMiddleware` reads `Authorization: Bearer <token>` and verifies the token, and stores three values in the Echo context for downstream handlers and middleware to use:
 
 | Context key | Constant | Value |
 |-------------|----------|-------|
 | `"hearth_token"` | `hearthecho.TokenContextKey` | Raw JWT string |
+| `"hearth_claims"` | `hearthecho.ClaimsContextKey` | `*hearth.Claims`, read with `hearthecho.GetClaims` |
 | `"hearth_client"` | `hearthecho.ClientContextKey` | `*hearth.Client` |
 
-Requests with no `Authorization` header receive `HTTP 401 Unauthorized` (via `echo.ErrUnauthorized`) by default. Requests that carry a token continue to the next handler.
+A request without a token, or with a token that does not verify, receives `HTTP 401 Unauthorized` (via `echo.ErrUnauthorized`) with a `WWW-Authenticate` header. When Hearth's keys cannot be fetched, the answer is `HTTP 503 Service Unavailable`. In both cases the next handler does not run.
 
 :::info[Echo middleware returns error]
 Unlike Gin's void `gin.HandlerFunc`, Echo middleware returns `error`. When `HearthMiddleware` or `RequirePermission` rejects a request, they return an Echo HTTP error (`echo.ErrUnauthorized`, `echo.ErrForbidden`) — which Echo's default error handler converts to the appropriate JSON response. You do not call `c.Abort()`.
@@ -81,7 +82,7 @@ e.GET("/profile", func(c *echo.Context) error {
 
 ## Per-group permission gate with RequirePermission
 
-Use `hearthecho.RequirePermission` as group middleware to gate a set of routes on a single permission. Claims are decoded locally from the stored JWT — no network call on the request path.
+Use `hearthecho.RequirePermission` as group middleware to gate a set of routes on a single permission. Permissions come from the claims that `HearthMiddleware` verified — no network call on the request path.
 
 ```go
 import (

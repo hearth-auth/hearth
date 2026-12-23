@@ -825,6 +825,7 @@ fn waiting_account(rig: &Rig, realm: &RealmId, email: &str) -> hearth::core::Use
         .update_realm(
             realm,
             &hearth::identity::UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: None,
                 config: Some(RealmConfig {

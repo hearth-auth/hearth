@@ -37,11 +37,7 @@ impl EmbeddedIdentityEngine {
             rows.puts.push((key.clone(), org_bytes));
             rows.conditions
                 .push(Precondition::unchanged(key.clone(), bytes));
-            if self
-                .storage
-                .write_batch_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)? {
                 return Ok((before, org));
             }
         }

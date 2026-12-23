@@ -16,3 +16,15 @@ Hearth SHALL check a whole user update before it stores any part of it, and SHAL
 - **WHEN** two requests create a user with the same email address at the same moment
 - **THEN** one user is created
 - **AND** the other request answers `HEARTH_DUPLICATE_EMAIL`
+
+#### Scenario: Two required actions are added at once
+- **WHEN** two requests each add one required action to the same user at the same moment
+- **THEN** the user has both actions
+
+#### Scenario: An address in its hold period
+- **WHEN** a user is created with, or moved to, the address of a user who was deleted less than 90 days ago
+- **THEN** the request answers `HEARTH_DUPLICATE_EMAIL`
+
+#### Scenario: An address change is repeated after its answer was lost
+- **WHEN** an address change was stored but its answer was lost, and the same request is sent again
+- **THEN** the user's sessions from before the change have ended

@@ -16,7 +16,8 @@ pub(super) async fn bulk_deactivate_users(
         last_name: None,
         attributes: None,
         status: Some(UserStatus::Disabled),
-        required_actions: None,
+        add_required_actions: Vec::new(),
+        remove_required_actions: Vec::new(),
         email_otp_enabled: None,
     };
     for uid in user_ids {

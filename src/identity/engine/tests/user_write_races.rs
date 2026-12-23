@@ -3,6 +3,7 @@ use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::identity::RequiredAction;
 use crate::storage::{Precondition, ScanEntry, StorageDurabilityHandle, StorageError};
 
 type AfterRead = (Vec<u8>, Box<dyn FnOnce() + Send>);
@@ -11,6 +12,7 @@ struct HookedStorage {
     inner: Arc<dyn StorageEngine>,
     after_read: Mutex<Option<AfterRead>>,
     fail_batch: AtomicBool,
+    lose_answer: AtomicBool,
 }
 
 impl HookedStorage {
@@ -93,8 +95,15 @@ impl StorageEngine for HookedStorage {
         deletes: &[Vec<u8>],
     ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
         self.fail_if_armed()?;
-        self.inner
-            .enqueue_write_batch_if(realm_id, conditions, puts, deletes)
+        let written = self
+            .inner
+            .enqueue_write_batch_if(realm_id, conditions, puts, deletes);
+        if self.lose_answer.swap(false, Ordering::SeqCst) {
+            return Err(StorageError::Io(std::io::Error::other(
+                "test: the answer was lost",
+            )));
+        }
+        written
     }
 
     fn list_realms(&self) -> Result<Vec<RealmId>, StorageError> {
@@ -131,6 +140,7 @@ impl Fixture {
             ),
             after_read: Mutex::new(None),
             fail_batch: AtomicBool::new(false),
+            lose_answer: AtomicBool::new(false),
         });
         let shared = Arc::clone(&storage) as Arc<dyn StorageEngine>;
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
@@ -489,4 +499,100 @@ fn deleting_a_user_keeps_an_address_that_belongs_to_another() {
     f.engine.delete_user(&f.realm, &gone).expect("delete");
 
     assert_eq!(f.found_by(OLD), Some(survivor));
+}
+
+#[test]
+fn a_required_action_added_during_another_addition_is_kept() {
+    let f = Fixture::new();
+    let user = f.create(OLD).expect("user").id().clone();
+    let add = |action| UpdateUserRequest {
+        add_required_actions: vec![action],
+        ..UpdateUserRequest::default()
+    };
+    let (target, password) = (user.clone(), add(RequiredAction::UpdatePassword));
+    f.after_reading(keys::encode_user_id(&user), move |engine, realm| {
+        engine
+            .update_user(realm, &target, &password)
+            .expect("the first addition");
+    });
+
+    f.update(&user, &add(RequiredAction::VerifyEmail))
+        .expect("the second addition");
+
+    f.assert_hook_ran();
+    let stored = f.stored(&user).expect("stored");
+    assert_eq!(
+        stored.required_actions(),
+        [RequiredAction::UpdatePassword, RequiredAction::VerifyEmail]
+    );
+    f.update(
+        &user,
+        &UpdateUserRequest {
+            remove_required_actions: vec![RequiredAction::VerifyEmail],
+            ..UpdateUserRequest::default()
+        },
+    )
+    .expect("removal");
+    let stored = f.stored(&user).expect("stored");
+    assert_eq!(stored.required_actions(), [RequiredAction::UpdatePassword]);
+}
+
+#[test]
+fn an_address_reserved_while_a_user_is_created_is_refused() {
+    let f = Fixture::new();
+    f.after_reading(keys::encode_email_reserved(NEW), |engine, realm| {
+        let gone = create_with_email(engine, realm, NEW).expect("short-lived user");
+        engine.delete_user(realm, gone.id()).expect("delete");
+    });
+
+    let created = f.create(NEW);
+
+    f.assert_hook_ran();
+    assert!(matches!(created, Err(IdentityError::EmailReserved)));
+    assert_eq!(f.found_by(NEW), None);
+}
+
+#[test]
+fn a_user_cannot_be_moved_to_a_reserved_address() {
+    let f = Fixture::new();
+    let gone = f.create(NEW).expect("user").id().clone();
+    f.engine.delete_user(&f.realm, &gone).expect("delete");
+    let user = f.create(OLD).expect("user").id().clone();
+
+    let moved = f.update(&user, &new_email(NEW));
+
+    assert!(matches!(moved, Err(IdentityError::EmailReserved)));
+    assert_eq!(f.found_by(OLD), Some(user));
+}
+
+#[test]
+fn an_address_change_that_is_repeated_ends_the_sessions() {
+    let f = Fixture::new();
+    let user = f.create(OLD).expect("user").id().clone();
+    let open = || {
+        f.engine
+            .create_session(&f.realm, &user, &SessionContext::default())
+            .expect("session")
+            .id()
+            .clone()
+    };
+    let alive = |session| {
+        f.engine
+            .get_session(&f.realm, session)
+            .expect("get session")
+            .is_some()
+    };
+    let before = open();
+    f.storage.lose_answer.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        f.update(&user, &new_email(NEW)),
+        Err(IdentityError::Storage(_))
+    ));
+
+    f.update(&user, &new_email(NEW)).expect("repeat");
+    assert!(!alive(&before));
+
+    let after = open();
+    f.update(&user, &new_email(NEW)).expect("no change");
+    assert!(alive(&after));
 }

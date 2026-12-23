@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { useHasRole, useHasPermission, useInGroup, useInOrg } from "@hearth-auth/sdk";
+import { useHasRole, useHasPermission, useInGroup, useInOrg } from "@hearth-auth/sdk/react";
 import UserMenu from "../components/UserMenu.js";
 import { hearthAuth } from "../main.js";
 

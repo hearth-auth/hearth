@@ -116,10 +116,7 @@ impl EmbeddedIdentityEngine {
         loop {
             let rows = self.external_id_rows(realm_id, subject, change)?;
             if rows.is_empty()
-                || self
-                    .storage
-                    .write_batch_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)
-                    .map_err(Self::storage_err)?
+                || self.write_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)?
             {
                 return Ok(());
             }

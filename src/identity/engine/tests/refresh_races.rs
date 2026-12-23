@@ -820,7 +820,7 @@ fn commit_stale_rotation(
         session_id,
         &keys::encode_consumed_refresh(&EmbeddedIdentityEngine::sha256_hex(refresh.as_bytes())),
         crate::core::Timestamp::from_micros(exp.saturating_mul(1_000_000)),
-        (
+        &(
             keys::encode_grant_family(&stale.family_id),
             serde_json::to_vec(&written_back).expect("encode family"),
         ),
