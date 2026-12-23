@@ -7,8 +7,9 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::audit::CreateAuditEvent;
+use crate::core::RealmId;
 use crate::identity::email::{validate_email_template, EmailBranding, LocalizedEmailTemplate};
-use crate::identity::UpdateRealmRequest;
+use crate::identity::{RealmConfig, UpdateRealmRequest};
 
 use super::super::{
     extract_admin_auth, identity_error_to_response, require_admin_permission, AppState,
@@ -31,6 +32,13 @@ struct RealmBrandingResponse {
     logo_url: Option<String>,
     primary_color: Option<String>,
     email_branding: Option<EmailBranding>,
+}
+
+fn served_logo_url(realm_id: &RealmId, config: &RealmConfig) -> Option<String> {
+    config
+        .logo_url
+        .as_ref()
+        .map(|_| format!("/ui/static/realm-logo/{}", realm_id.as_uuid()))
 }
 
 pub(super) async fn admin_get_realm_branding(
@@ -61,7 +69,7 @@ pub(super) async fn admin_get_realm_branding(
     (
         StatusCode::OK,
         Json(RealmBrandingResponse {
-            logo_url: cfg.logo_url.clone(),
+            logo_url: served_logo_url(&realm_id, cfg),
             primary_color: cfg.primary_color.clone(),
             email_branding: cfg.email_branding.clone(),
         }),
@@ -148,7 +156,7 @@ pub(super) async fn admin_patch_realm_branding(
             (
                 StatusCode::OK,
                 Json(RealmBrandingResponse {
-                    logo_url: cfg.logo_url.clone(),
+                    logo_url: served_logo_url(&realm_id, cfg),
                     primary_color: cfg.primary_color.clone(),
                     email_branding: cfg.email_branding.clone(),
                 }),

@@ -1211,7 +1211,7 @@ Each realm entry supports:
 | `auth` | object | — | Per-realm auth policy (MFA, password policy, rate limits, token TTLs, self-registration, and DCR). |
 | `applications` | map | — | Declarative OAuth 2.0 client definitions. |
 | `organizations` | map | — | Declarative organization definitions. |
-| `breach_check` | object | — | HIBP k-anonymity breach check on every password set/change. See below. |
+| `audit` | object | — | How long this realm keeps audit events. |
 
 ### `realms.<name>.email`
 
@@ -1220,6 +1220,38 @@ Each realm entry supports:
 | `branding.accent_color` | string | Override the email accent color for this realm. |
 | `branding.support_email` | string | Override the support email shown in footers. |
 | `branding.custom_footer_text` | string | Override the email footer text. |
+| `templates.<kind>` | object | Your own text for one kind of mail: `verification`, `password_reset`, `welcome` or `invitation`. |
+
+Each template has a `default` and, per language tag, an entry under `locales`. Each of these holds `subject`, `html_body` and `text_body`. A part that you leave out keeps the built-in text.
+
+| Kind | Placeholders | A body must contain |
+|------|--------------|---------------------|
+| `verification` | `{{verification_url}}` | `{{verification_url}}` |
+| `password_reset` | `{{reset_url}}` | `{{reset_url}}` |
+| `welcome` | `{{user_email}}`, `{{set_password_url}}` | — |
+| `invitation` | `{{accept_url}}`, `{{org_name}}`, `{{inviter_email}}` | `{{accept_url}}` |
+
+Every kind also has `{{product_name}}`, `{{support_email}}` and `{{custom_footer_text}}`. An unknown kind, an unknown placeholder, or a body without its link stops startup, and `hearth config validate` reports it.
+
+```yaml
+realms:
+  my-realm:
+    email:
+      templates:
+        verification:
+          default:
+            subject: "Confirm your e-mail address"
+            text_body: "Confirm: {{verification_url}}"
+          locales:
+            fr:
+              subject: "Confirmez votre adresse"
+```
+
+### `realms.<name>.audit`
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `retention_days` | integer | `90` | The daily prune deletes audit events older than this. `0` keeps events for ever. `quotas.max_audit_rows` still applies. |
 
 ### `realms.<name>.security`
 
@@ -1273,6 +1305,11 @@ realms:
 |-------|------|-------------|
 | `theme` | string | Named theme override for this realm's UI sessions. |
 | `custom_css` | string | Path to a CSS file for this realm's UI sessions. Same validation as `branding.custom_css`; served at `GET /ui/static/realm-theme/{realm_id}`. |
+| `product_name` | string | Product name on this realm's sign-in page. |
+| `primary_color` | string | Color of buttons and links on this realm's pages, `#RGB` or `#RRGGBB`. It replaces the accent colors of `theme`. Text on buttons stays dark, so choose a light or medium color. For mail, set `email.branding.accent_color`. |
+| `logo_file` | string | Path to this realm's logo for its pages: `.svg`, `.png` or `.jpg`, at most 1 MiB. Served at `GET /ui/static/realm-logo/{realm_id}`. A file that cannot be read stops startup. Mail keeps the logo of `branding.logo_url`. |
+
+These settings are read at startup. Restart Hearth after you change them.
 
 ### `realms.<name>.auth`
 
@@ -1281,6 +1318,10 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `mfa_required` | bool | inherits `auth.mfa_required`; `true` when both are unset | Whether MFA is required for all users in this realm. The realm value wins over the global value. MFA is required by default; set `false` to opt out. The YAML loader records `mfa_required: true` on a realm when both values are absent. This holds under `serve --dev` too. When it is `false`, startup logs one `WARN` that names the realm, and the realm page in the admin console shows "MFA is disabled for this realm". The system realm always requires MFA. Only a user-verified passkey, a TOTP code or a recovery code satisfies MFA. Email OTP and magic links do not. After a password and email OTP, the user must enrol a passkey or TOTP (`ENROLL_MFA`). |
+| `mfa_required_roles` | list | — | Names of roles whose holders must use MFA, also when `mfa_required` is `false`. A role that no one holds has no effect, so check the spelling. |
+| `default_required_actions` | list | `[]` | Actions that every new user must complete at the first sign-in: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`. Existing users do not change. |
+| `email_code.ttl` | duration | `"10m"` | How long a sign-in code sent by e-mail is valid. From `"1s"` to `"1h"`. |
+| `email_code.max_attempts` | integer | `5` | Wrong tries before an e-mail code stops working. From 1 to 10. |
 | `passkey_requires_mfa` | bool | `false` | Whether passkey (WebAuthn) login still requires a TOTP challenge. Passkeys are inherently multi-factor, but regulated environments (healthcare, finance) may require an additional TOTP step. When `true` and the user has TOTP enrolled, passkey login redirects to the MFA challenge page. When `true` but the user has no TOTP enrolled, login proceeds normally. |
 | `mfa_methods` | list | inherits `auth.mfa_methods` | Allowed MFA methods: `"totp"`, `"webauthn"`, `"email_otp"`. When set, only the listed methods may be **enrolled or presented**; a request to enrol or verify a method not in the list is refused with `HEARTH_MFA_METHOD_NOT_ALLOWED` (HTTP 403). This applies to factors users already hold — dropping a method from the list stops it working for them, so check the list names every factor in use before narrowing it. Absent (here and globally) = all methods allowed. Unknown method names (including `"sms"`, removed in 3.0.0) are refused. When the realm requires MFA and the list is set (here or inherited), it must include `"totp"` or `"webauthn"`. A list with only `"email_otp"` is a validation error that stops startup. |
 | `allowed_auth_methods` | list | — | Allowed login methods: `"password"`, `"magic_link"`, `"passkey"`. |
@@ -1299,6 +1340,7 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 | `require_uppercase` | bool | — | Require at least one uppercase letter. |
 | `require_number` | bool | — | Require at least one digit. |
 | `require_special` | bool | — | Require at least one special character. |
+| `breach_check` | bool | `true` | Refuse a new password that is in the Have I Been Pwned list. Only the first 5 characters of the password's SHA-1 hash leave the server. If the service does not answer, the password is accepted and Hearth writes a `breach_check_unavailable` audit event. Set `false` on a server without internet access. |
 
 #### `realms.<name>.auth.token`
 
@@ -1391,38 +1433,6 @@ realms:
 ```
 
 > **Security note:** `open` DCR allows any caller to register an OAuth client without authentication — suitable only for developer sandboxes and internal networks. Use `authenticated` when DCR must be available in production, or `disabled` (the default) if all clients are managed by administrators.
-
-### `realms.<name>.breach_check`
-
-> **Not settable in `hearth.yaml`, and not settable via the admin API.** The realm
-> YAML schema has no `breach_check` key — a config file containing one is rejected at
-> startup by `deny_unknown_fields`. The feature is real and enforced at runtime, but the
-> only way to populate it today is programmatically, by constructing `RealmConfig`
-> in-process (embedded use and tests). The YAML block below is **illustrative of the
-> shape only**. See `tests/docs_config_snippets.rs`.
-
-HIBP Pwned Passwords k-anonymity breach-check configuration. When enabled, every password-set or password-change call queries the [HIBP Range API](https://haveibeenpwned.com/API/v3#PwnedPasswords) before accepting the new credential. Only the first 5 hex characters of the SHA-1 hash are transmitted — no plaintext password or full hash leaves the process.
-
-On API timeout or network error the check **fails open**: the password is accepted and a `breach_check_unavailable` audit event is emitted. This prevents a third-party API outage from locking out all password changes.
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `enabled` | bool | `true` | Query the HIBP k-anonymity Range API on every password set or change. Enabled by default for new realms (NIST SP 800-63B). Existing realms deserialised without this key default to `false` for safe backwards-compatible migration — set `true` explicitly for upgraded realms. |
-| `timeout_ms` | integer | `3000` | HIBP API request timeout in milliseconds. On timeout the call fails open (password accepted, `breach_check_unavailable` audit event emitted). |
-| `hibp_api_key` | string | — | Optional HIBP API key sent as the `hibp-api-key` request header. Required for paid HIBP Enterprise plans. Supply via `${ENV_VAR}` — never commit a plaintext key. |
-
-```yaml
-realms:
-  corp:
-    breach_check:
-      enabled: true
-      timeout_ms: 3000
-      hibp_api_key: "${HEARTH_REALM_CORP_HIBP_API_KEY}"
-```
-
-> **Privacy note:** The k-anonymity model means only the first 5 characters of the SHA-1 hash are sent. The HIBP API returns all hash suffixes matching that prefix; the comparison is done locally. Hearth never sends the full hash or the plaintext password.
-
----
 
 ### `realms.<name>.applications`
 
@@ -2214,8 +2224,10 @@ Every field's default value at a glance.
 | `realms.<name>.auth.webauthn_attestation` | `require_large_blob` | `false` |
 | `realms.<name>.auth.registration` | `mode` | `"disabled"` |
 | `realms.<name>.auth.dcr` | `mode` | `"disabled"` |
-| `realms.<name>.breach_check` | `enabled` | `true` (new realms); `false` (existing realms migrated without this key) |
-| `realms.<name>.breach_check` | `timeout_ms` | `3000` |
+| `realms.<name>.auth.password_policy` | `breach_check` | `true` |
+| `realms.<name>.auth.email_code` | `ttl` | `"10m"` |
+| `realms.<name>.auth.email_code` | `max_attempts` | `5` |
+| `realms.<name>.audit` | `retention_days` | `90` |
 | `realms.<name>.auth.token` | `password_reset_token_ttl` | `"30m"` |
 | `realms.<name>.auth.token` | `magic_link_ttl` | `"15m"` |
 | `realms.<name>.auth.token` | `set_password_token_ttl` | `"72h"` |

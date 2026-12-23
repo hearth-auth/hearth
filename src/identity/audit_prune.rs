@@ -100,9 +100,10 @@ pub fn prune_realm_audit(
         }
     };
 
-    if let Some(days) = retention
-        .as_ref()
-        .map(|r| r.retention_days)
+    if let Some(days) = realm
+        .config()
+        .audit_retention_days
+        .or_else(|| retention.as_ref().map(|r| r.retention_days))
         .filter(|d| *d > 0)
     {
         let window_micros = i64::from(days) * 86_400 * 1_000_000;

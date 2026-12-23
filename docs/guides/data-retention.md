@@ -49,22 +49,13 @@ curl https://auth.example.com/admin/api/realms/{realm}/audit/config \
 # → { "retention_days": 90 }
 ```
 
-**Set a custom retention window (example: 1 year):**
+**Set a custom retention window** in `hearth.yaml`, then restart or reload Hearth:
 
-```bash
-curl -X PUT https://auth.example.com/admin/api/realms/{realm}/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"retention_days": 365}'
-```
-
-**Disable automatic pruning (unlimited retention):**
-
-```bash
-curl -X PUT https://auth.example.com/admin/api/realms/{realm}/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"retention_days": 0}'
+```yaml
+realms:
+  my-realm:
+    audit:
+      retention_days: 365   # 0 = never prune automatically
 ```
 
 **Force an immediate prune** (delete events beyond the current window right now):
@@ -79,10 +70,10 @@ curl -X POST https://auth.example.com/admin/api/realms/{realm}/audit/prune \
 
 | Framework | Minimum audit log retention | Recommended Hearth setting |
 |---|---|---|
-| SOC 2 Type II | 90 days | `"retention_days": 90` *(default)* |
-| ISO 27001 | 1 year | `"retention_days": 365` |
-| PCI DSS 4.0 | 1 year (12 months online) | `"retention_days": 365` |
-| HIPAA | 6 years from date of creation | `"retention_days": 0` + external archive |
+| SOC 2 Type II | 90 days | `retention_days: 90` *(default)* |
+| ISO 27001 | 1 year | `retention_days: 365` |
+| PCI DSS 4.0 | 1 year (12 months online) | `retention_days: 365` |
+| HIPAA | 6 years from date of creation | `retention_days: 0` + external archive |
 | GDPR | No fixed minimum — retain only as long as necessary | Document your lawful basis in the privacy notice |
 
 :::note[HIPAA]

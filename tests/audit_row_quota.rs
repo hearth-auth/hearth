@@ -1,8 +1,8 @@
 use hearth_test_support::common;
 
 use hearth::audit::{AuditAction, AuditEngine, AuditRetentionConfig, CreateAuditEvent};
-use hearth::core::RealmId;
 use hearth::core::{Clock, SystemClock};
+use hearth::core::{RealmId, Timestamp};
 use hearth::identity::audit_prune::prune_realm_audit;
 use hearth::identity::{CreateRealmRequest, Realm, RealmConfig, RealmQuotaConfig};
 use hearth::storage::{ScanEntry, StorageEngine, StorageError};
@@ -53,6 +53,31 @@ async fn a24_the_daily_prune_enforces_max_audit_rows() {
     assert_eq!(report.row_limit, Some(1000));
     assert_eq!(report.deleted_by_rows, 500, "the oldest 500 events go");
     assert_eq!(h.audit().count_events(realm.id()).expect("count"), 1000);
+}
+
+#[tokio::test]
+async fn the_retention_in_the_realm_settings_decides_what_the_prune_deletes() {
+    let h = common::TestHarness::in_process().await.expect("setup");
+    let in_100_days = Timestamp::from_micros(SystemClock.now().as_micros() + 100 * 86_400_000_000);
+    for (retention_days, deleted) in [(None, 5), (Some(365), 0), (Some(0), 0), (Some(30), 5)] {
+        let realm = h
+            .identity()
+            .create_realm(&CreateRealmRequest {
+                name: format!("retention-{}", uuid::Uuid::new_v4()),
+                config: Some(RealmConfig {
+                    audit_retention_days: retention_days,
+                    ..RealmConfig::default()
+                }),
+            })
+            .expect("create realm");
+        let before = h.audit().count_events(realm.id()).expect("count");
+        fill_to(h.audit(), realm.id(), 5);
+        assert!(before <= 5, "realm creation wrote {before} events");
+
+        let report = prune_realm_audit(h.audit(), h.storage(), &realm, in_100_days);
+
+        assert_eq!(report.deleted_by_age, deleted, "{retention_days:?}");
+    }
 }
 
 #[tokio::test]

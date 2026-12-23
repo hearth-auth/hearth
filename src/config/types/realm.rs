@@ -3,9 +3,9 @@ use serde::{Deserialize, Deserializer};
 use super::RealmWebYaml;
 use crate::core::ClaimValue;
 use crate::identity::claims_config::{CanonicalUserField, ClaimMapping, ClaimSource};
-use crate::identity::email::{branding_from_yaml, EmailBranding};
+use crate::identity::email::{branding_from_yaml, EmailBranding, LocalizedEmailTemplate};
 use crate::identity::migration::MigrateConflictPolicy;
-use crate::identity::{AccessTokenAuthorization, ClientTrustLevel};
+use crate::identity::{AccessTokenAuthorization, ClientTrustLevel, RequiredAction};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,6 +69,21 @@ pub struct RealmAuthYaml {
     pub webauthn_resident_key: Option<String>,
     #[serde(default)]
     pub webauthn_user_verification: Option<String>,
+    #[serde(default)]
+    pub mfa_required_roles: Option<Vec<String>>,
+    #[serde(default)]
+    pub default_required_actions: Vec<RequiredAction>,
+    #[serde(default)]
+    pub email_code: Option<EmailCodeYaml>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmailCodeYaml {
+    #[serde(default)]
+    pub ttl: Option<String>,
+    #[serde(default)]
+    pub max_attempts: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -178,6 +193,8 @@ pub struct PasswordPolicyYaml {
     pub history_depth: Option<usize>,
     #[serde(default)]
     pub max_age_days: Option<u32>,
+    #[serde(default)]
+    pub breach_check: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -451,6 +468,15 @@ pub struct ClaimsYamlConfig {
 pub struct RealmEmailYaml {
     #[serde(default, deserialize_with = "branding_from_yaml")]
     pub branding: Option<EmailBranding>,
+    #[serde(default)]
+    pub templates: std::collections::HashMap<String, LocalizedEmailTemplate>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RealmAuditYaml {
+    #[serde(default)]
+    pub retention_days: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -599,6 +625,8 @@ pub struct RealmYamlConfig {
     pub email: Option<RealmEmailYaml>,
     #[serde(default)]
     pub web: Option<RealmWebYaml>,
+    #[serde(default)]
+    pub audit: Option<RealmAuditYaml>,
     #[serde(default)]
     pub auth: Option<RealmAuthYaml>,
     #[serde(default)]
