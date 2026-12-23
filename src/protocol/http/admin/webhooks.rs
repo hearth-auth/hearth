@@ -9,10 +9,11 @@ use tracing::error;
 
 use crate::core::{FormSecret, WebhookId};
 use crate::webhook::{
-    CreateWebhookRequest, DeliveryQuery, UpdateWebhookRequest, WebhookEngine, WebhookQuery,
+    off_thread, CreateWebhookRequest, DeliveryQuery, UpdateWebhookRequest, WebhookEngine,
+    WebhookQuery,
 };
 
-use super::super::{extract_admin_auth, require_admin_permission, AppState};
+use super::super::{extract_admin_auth, require_admin_permission, AdminAuth, AppState};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,6 +58,13 @@ pub(super) fn require_webhook_engine(
             Json(serde_json::json!({"error": "webhooks not configured"})),
         )
     })
+}
+
+fn change_log(state: &AppState, auth: &AdminAuth) -> off_thread::ChangeLog {
+    off_thread::ChangeLog {
+        audit: Arc::clone(&state.audit),
+        who: auth.as_admin(),
+    }
 }
 
 fn parse_event_filters(
@@ -136,7 +144,7 @@ pub(super) async fn admin_create_webhook(
     };
 
     let req = CreateWebhookRequest {
-        realm_id: auth.realm_id,
+        realm_id: auth.realm_id.clone(),
         url: body.url,
         secret: body.secret.expose().to_string(),
         enabled: body.enabled,
@@ -144,7 +152,7 @@ pub(super) async fn admin_create_webhook(
     };
 
     let url_to_check = req.url.clone();
-    match crate::webhook::off_thread::check_url(url_to_check).await {
+    match off_thread::check_url(url_to_check).await {
         Ok(()) => {}
         Err(crate::webhook::WebhookError::Storage { .. }) => {
             return (
@@ -162,7 +170,7 @@ pub(super) async fn admin_create_webhook(
         }
     }
 
-    match engine.create(&req) {
+    match off_thread::create(&engine, change_log(&state, &auth), req).await {
         Ok(sub) => (StatusCode::CREATED, Json(sub)).into_response(),
         Err(crate::webhook::WebhookError::InvalidUrl { reason }) => (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -263,7 +271,7 @@ pub(super) async fn admin_update_webhook(
 
     if let Some(url) = req.url.as_deref() {
         let url_to_check = url.to_string();
-        match crate::webhook::off_thread::check_url(url_to_check).await {
+        match off_thread::check_url(url_to_check).await {
             Ok(()) => {}
             Err(crate::webhook::WebhookError::Storage { .. }) => {
                 return (
@@ -282,7 +290,8 @@ pub(super) async fn admin_update_webhook(
         }
     }
 
-    match engine.update(&auth.realm_id, &webhook_id, &req) {
+    let log = change_log(&state, &auth);
+    match off_thread::update(&engine, log, auth.realm_id, webhook_id, req).await {
         Ok(sub) => (StatusCode::OK, Json(sub)).into_response(),
         Err(crate::webhook::WebhookError::NotFound { .. }) => (
             StatusCode::NOT_FOUND,
@@ -331,7 +340,8 @@ pub(super) async fn admin_delete_webhook(
         Err(e) => return e.into_response(),
     };
 
-    match engine.delete(&auth.realm_id, &webhook_id) {
+    let log = change_log(&state, &auth);
+    match off_thread::delete(&engine, log, auth.realm_id, webhook_id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(crate::webhook::WebhookError::NotFound { .. }) => (
             StatusCode::NOT_FOUND,

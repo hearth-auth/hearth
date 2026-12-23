@@ -1308,9 +1308,9 @@ pub(crate) struct StoredDeviceCode {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) amr_values: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) auth_time: Option<Timestamp>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) resource: Option<crate::core::Uri>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) signed_in_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

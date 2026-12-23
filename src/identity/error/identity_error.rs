@@ -62,6 +62,8 @@ pub enum IdentityError {
     MfaNotEnabled,
     #[error("MFA is already enabled")]
     MfaAlreadyEnabled,
+    #[error("this is the last way to sign in; add another one first")]
+    LastSignInMethod,
     #[error("WebAuthn registration failed: {reason}")]
     WebAuthnRegistrationFailed { reason: String },
     #[error("WebAuthn authentication failed: {reason}")]

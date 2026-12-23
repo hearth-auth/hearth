@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::convert::Infallible;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
 use crate::core::{ClaimProfile, RealmId};
 
+use super::chain::chain_levels;
+use super::resolve::MAX_ROLE_DEPTH;
 use super::types::{PermissionDefinition, ProtectedResource, Role, RoleId, ScopeBundle};
-
-pub const MAX_ROLE_PARENT_DEPTH: usize = 10;
 
 pub const TIER2_CLAIMS: &[&str] = &[
     "employee_id",
@@ -435,71 +436,37 @@ fn is_claim_uri_char(c: char) -> bool {
 }
 
 fn detect_role_cycles(roles: &[Role]) -> Vec<RegistryError> {
-    let roles_by_id: HashMap<&RoleId, &Role> = roles.iter().map(|r| (&r.id, r)).collect();
-
-    let mut errors: Vec<RegistryError> = Vec::new();
-    let mut fully_checked: HashSet<RoleId> = HashSet::new();
-
+    let parents: HashMap<&RoleId, &[RoleId]> = roles
+        .iter()
+        .map(|r| (&r.id, r.parent_roles.as_slice()))
+        .collect();
+    let mut cycles = Vec::new();
+    let mut too_deep = Vec::new();
     for role in roles {
-        if !fully_checked.contains(&role.id) {
-            let mut in_path: Vec<RoleId> = Vec::new();
-            dfs_check(
-                &role.id,
-                &roles_by_id,
-                &mut in_path,
-                &mut fully_checked,
-                &mut errors,
-                0,
-            );
-        }
-    }
-    errors
-}
-
-fn dfs_check(
-    id: &RoleId,
-    roles_by_id: &HashMap<&RoleId, &Role>,
-    in_path: &mut Vec<RoleId>,
-    fully_checked: &mut HashSet<RoleId>,
-    errors: &mut Vec<RegistryError>,
-    depth: usize,
-) {
-    if fully_checked.contains(id) {
-        return;
-    }
-    if in_path.contains(id) {
-        let role_name = roles_by_id
-            .get(id)
-            .map_or_else(|| id.to_string(), |r| r.name.clone());
-        errors.push(RegistryError::RoleParentCycle { role_name });
-        return;
-    }
-    if depth >= MAX_ROLE_PARENT_DEPTH {
-        let role_name = roles_by_id
-            .get(id)
-            .map_or_else(|| id.to_string(), |r| r.name.clone());
-        errors.push(RegistryError::RoleParentDepthExceeded {
-            role_name,
-            limit: MAX_ROLE_PARENT_DEPTH,
+        let first = role.parent_roles.iter().collect();
+        let Ok(above) = chain_levels::<_, Infallible>(first, roles.len(), |id| {
+            Ok(parents
+                .get(id)
+                .copied()
+                .unwrap_or_default()
+                .iter()
+                .collect())
         });
-        return;
-    }
-
-    in_path.push(id.clone());
-    if let Some(role) = roles_by_id.get(id) {
-        for parent_id in &role.parent_roles {
-            dfs_check(
-                parent_id,
-                roles_by_id,
-                in_path,
-                fully_checked,
-                errors,
-                depth + 1,
-            );
+        let role_name = role.name.clone();
+        if above.iter().any(|level| level.contains(&role.id)) {
+            cycles.push(RegistryError::RoleParentCycle { role_name });
+        } else if above.len() > MAX_ROLE_DEPTH {
+            too_deep.push(RegistryError::RoleParentDepthExceeded {
+                role_name,
+                limit: MAX_ROLE_DEPTH,
+            });
         }
     }
-    in_path.pop();
-    fully_checked.insert(id.clone());
+    if cycles.is_empty() {
+        too_deep
+    } else {
+        cycles
+    }
 }
 
 #[cfg(test)]

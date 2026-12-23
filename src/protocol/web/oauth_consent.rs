@@ -292,6 +292,7 @@ async fn authorize_get_impl(
     params.mfa_proof = session.mfa_proof;
     params.sign_in = session.sign_in;
     params.session_id = Some(session.session_id.clone());
+    params.resume = Some(raw_query.to_string());
     let Ok(freshness) =
         super::reauthentication::SignInFreshness::parse(&params.prompt, max_age.as_deref())
     else {
@@ -307,7 +308,8 @@ async fn authorize_get_impl(
     {
         return resp;
     }
-    if let Some(refusal) = super::authorize_gate::mfa_use_gate(state, realm, session, &params).await
+    if let Some(refusal) =
+        super::authorize_gate::mfa_use_gate(state, realm, &session.user_id, &params).await
     {
         return refusal;
     }
@@ -491,6 +493,7 @@ async fn plain_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        resume: None,
     })
 }
 
@@ -551,6 +554,7 @@ async fn par_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        resume: None,
     };
     Ok((params, max_age))
 }
@@ -819,6 +823,7 @@ async fn approve_consent(
         mfa_proof: session.mfa_proof,
         sign_in: session.sign_in,
         session_id: Some(session.session_id.clone()),
+        resume: None,
     };
     let refusal = consent_gate_refusal(state, session, headers, &params).await;
     if let Some(mut refusal) = refusal {
@@ -862,7 +867,9 @@ async fn consent_gate_refusal(
     headers: &axum::http::HeaderMap,
     params: &AuthorizeParams,
 ) -> Option<Response> {
-    match super::authorize_gate::mfa_use_gate(state, &session.realm_id, session, params).await {
+    match super::authorize_gate::mfa_use_gate(state, &session.realm_id, &session.user_id, params)
+        .await
+    {
         Some(refusal) => Some(refusal),
         None => {
             super::required_action::required_action_intercept(
@@ -1055,6 +1062,7 @@ async fn jar_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        resume: None,
     };
     Ok((params, max_age.map(|secs| secs.to_string())))
 }

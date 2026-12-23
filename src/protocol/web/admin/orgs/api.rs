@@ -123,10 +123,19 @@ pub async fn admin_api_nav_realms(
 
 pub async fn admin_api_config_reload(
     State(state): State<Arc<WebState>>,
-    RequireAdmin(_session): RequireAdmin,
+    RequireAdmin(session): RequireAdmin,
     _csrf: RequireCsrf,
 ) -> Response {
     if let Some(notify) = &state.reload_notify {
+        let system = crate::identity::keys::system_realm_id();
+        super::super::record_change(
+            &state,
+            &session,
+            &system,
+            crate::audit::AuditAction::ConfigUpdated,
+            ("config", system.as_uuid()),
+            &serde_json::json!({ "outcome": "reload_requested" }),
+        );
         notify.notify_one();
         axum::response::Json(serde_json::json!({
             "status": "ok",

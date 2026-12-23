@@ -1,6 +1,30 @@
-use crate::audit::{Actor, AuditContext, AuditMetadata};
+use crate::audit::{
+    Actor, AuditAction, AuditContext, AuditEngine, AuditMetadata, CreateAuditEvent,
+};
+use crate::core::RealmId;
 
 pub(crate) use crate::audit::record::record;
+
+pub(crate) fn record_change(
+    audit: &dyn AuditEngine,
+    who: AuditContext,
+    realm_id: &RealmId,
+    action: AuditAction,
+    (resource_type, resource_id): (&str, &uuid::Uuid),
+    fields: &impl serde::Serialize,
+) {
+    record(
+        audit,
+        &CreateAuditEvent {
+            realm_id: realm_id.clone(),
+            actor: who.actor.label(),
+            action,
+            resource_type: resource_type.to_string(),
+            resource_id: resource_id.to_string(),
+            metadata: who.metadata.map(|m| m.with(fields)),
+        },
+    );
+}
 
 #[derive(serde::Serialize)]
 struct ClientAddress<'a> {

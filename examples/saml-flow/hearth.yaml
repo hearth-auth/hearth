@@ -44,6 +44,9 @@ realms:
         # fresh each run.
         local-idp:
           type: saml
+          # Create an account at the first sign-in. Without this, the realm's
+          # registration policy decides, and it is closed by default.
+          allow_new_users: true
           entity_id: "http://localhost:9190/saml/metadata"
           sso_url: "http://localhost:9190/saml/sso"
           slo_url: "http://localhost:9190/saml/slo"

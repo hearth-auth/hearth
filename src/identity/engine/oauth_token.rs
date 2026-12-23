@@ -85,8 +85,12 @@ impl EmbeddedIdentityEngine {
         let id_token_signer =
             self.id_token_signer(realm_id, Some(&client), std::sync::Arc::clone(&signing_key))?;
 
-        let session =
-            self.create_derived_session(realm_id, &stored_code.user_id, stored_code.mfa_proof)?;
+        let session = self.create_derived_session(
+            realm_id,
+            &stored_code.user_id,
+            stored_code.mfa_proof,
+            stored_code.auth_time,
+        )?;
         if let Some(authorizing) = stored_code.authorizing_session_id.as_ref() {
             self.link_token_session(realm_id, session.id(), authorizing)?;
         }
