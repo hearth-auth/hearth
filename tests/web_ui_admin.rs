@@ -2475,3 +2475,101 @@ async fn admin_edit_sets_a_password_for_a_user_who_has_none_and_replaces_nobody_
         .verify_password(&rig.realm_id, &rig.non_admin_user_id, &old)
         .expect("verify"));
 }
+
+fn user_without_password(rig: &TestRig, email: &str) -> hearth::core::UserId {
+    rig.identity
+        .create_user(
+            &rig.realm_id,
+            &CreateUserRequest {
+                email: email.to_string(),
+                display_name: "Pat".to_string(),
+                ..Default::default()
+            },
+        )
+        .expect("create user")
+        .id()
+        .clone()
+}
+
+fn enrol_passkey(rig: &TestRig, user: &hearth::core::UserId) {
+    let origin = "http://localhost:8420";
+    let authenticator = hearth_test_support::webauthn_helper::TestAuthenticator::new("localhost");
+    let options = hearth::identity::RegistrationOptions {
+        rp_id: "localhost".to_string(),
+        discoverable: true,
+    };
+    let challenge = rig
+        .identity
+        .start_webauthn_registration(&rig.realm_id, user, &options)
+        .expect("start registration");
+    let (client_data, attestation) = authenticator.build_registration_response(&challenge, origin);
+    rig.identity
+        .complete_webauthn_registration(
+            &rig.realm_id,
+            user,
+            &client_data,
+            &attestation,
+            origin,
+            true,
+            &hearth::identity::ClientExtensionResults::default(),
+        )
+        .expect("complete registration");
+}
+
+#[tokio::test]
+async fn admin_edit_sets_no_password_for_a_user_who_signs_in_another_way() {
+    let rig = build_rig();
+    let with_provider = user_without_password(&rig, "provider@acme.test");
+    rig.identity
+        .link_external_identity(
+            &rig.realm_id,
+            &with_provider,
+            &hearth::core::IdpId::generate(),
+            "ext-pat",
+        )
+        .expect("link");
+    let with_passkey = user_without_password(&rig, "passkey@acme.test");
+    enrol_passkey(&rig, &with_passkey);
+
+    for (user, email) in [
+        (&with_provider, "provider%40acme.test"),
+        (&with_passkey, "passkey%40acme.test"),
+    ] {
+        let (_, _, page) = user_page(&rig, user, None).await;
+        assert!(!page.contains("name=\"password\""), "{email}: {page}");
+
+        let form = format!(
+            "email={email}&display_name=Pat&status=Active&password=set-by-an-administrator-1"
+        );
+        let (status, _, page) = user_page(&rig, user, Some(&form)).await;
+        assert_eq!(status, StatusCode::OK, "{email}");
+        assert!(page.contains("another way to sign in"), "{email}: {page}");
+        assert!(
+            !rig.identity
+                .has_password_credential(&rig.realm_id, user)
+                .expect("look up password"),
+            "{email}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn admin_edit_changes_nothing_when_the_new_password_is_refused() {
+    let rig = build_rig();
+    let user = registered_user(&rig, "reg@acme.test");
+    let form = "email=reg%40acme.test&display_name=Registrant&status=Active&password=short";
+    let (status, _, page) = user_page(&rig, &user, Some(form)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("at least"), "{page}");
+    let account = rig
+        .identity
+        .get_user(&rig.realm_id, &user)
+        .expect("look up user")
+        .expect("user exists");
+    assert_eq!(account.status(), UserStatus::PendingVerification);
+    let chosen = CleartextPassword::from_string("a-long-chosen-password-1".to_string());
+    assert!(rig
+        .identity
+        .verify_password(&rig.realm_id, &user, &chosen)
+        .expect("verify"));
+}

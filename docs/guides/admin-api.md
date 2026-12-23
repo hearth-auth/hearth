@@ -189,7 +189,8 @@ and its open sessions and mailed links end. The response names what was removed 
 `Hearth-Removed-Sign-In-Methods`, for example `password, provider_link`, and the audit log has a
 `credential_changed` event with the same names. The person sets a new password with "forgot
 password", or you [send a password email](#send-a-password-email). Without an email transport, set a
-password on the user's edit page in the console.
+password on the user's edit page in the console. That page offers it only for a user who has no way
+to sign in, or whose methods the same save removes.
 
 An account that you set back to `pending_verification` keeps its sign-in methods. An imported or
 restored account that waits follows the rule above. An account that `hearth.yaml` declares is active

@@ -46,13 +46,14 @@ async fn sign_in_hint(
         .unproven_sign_in_methods(realm_id, uid)
         .await?
         .is_empty();
-    let has_password = state
+    let none = state
         .identity
-        .has_password_credential(realm_id, uid)
-        .await?;
+        .sign_in_methods(realm_id, uid)
+        .await?
+        .is_empty();
     Ok(SignInHint {
         unproven,
-        may_set_password: unproven || !has_password,
+        may_set_password: unproven || none,
     })
 }
 
@@ -256,9 +257,11 @@ pub async fn admin_user_edit_submit(
             return super::handlers_common::server_error();
         }
     };
-    let still_waits = status.is_none_or(|s| s == UserStatus::PendingVerification);
-    if let Some(refusal) = password_refusal(&form.password, sign_in, still_waits) {
-        return render_edit_error(&state, &session, &target.0, &uid, refusal, &form).await;
+    let still_waits = status == Some(UserStatus::PendingVerification);
+    if let Err(refusal) =
+        check_password(&state, target.id(), &uid, &form, sign_in, still_waits).await
+    {
+        return render_edit_error(&state, &session, &target.0, &uid, &refusal, &form).await;
     }
     let by_admin = AuditContext {
         actor: Actor::User(session.user_id.clone()),
@@ -356,20 +359,33 @@ fn edit_error_message(error: IdentityError) -> String {
     }
 }
 
-fn password_refusal(
-    password: &FormSecret,
+async fn check_password(
+    state: &Arc<WebState>,
+    realm_id: &RealmId,
+    uid: &crate::core::UserId,
+    form: &EditUserForm,
     sign_in: SignInHint,
     still_waits: bool,
-) -> Option<&'static str> {
-    if password.is_empty() {
-        None
-    } else if !sign_in.may_set_password {
-        Some("This user already has a password. Send a password reset instead.")
-    } else if sign_in.unproven && still_waits {
-        Some("Choose another status to set a password for this user.")
-    } else {
-        None
+) -> Result<(), String> {
+    if form.password.is_empty() {
+        return Ok(());
     }
+    if !sign_in.may_set_password {
+        return Err(
+            "This user already has a password or another way to sign in. Send a password email \
+             instead."
+                .to_string(),
+        );
+    }
+    if still_waits {
+        return Err("Choose another status to set a password for this user.".to_string());
+    }
+    let password = CleartextPassword::new(form.password.as_bytes().to_vec());
+    state
+        .identity
+        .check_new_password(realm_id, uid, password)
+        .await
+        .map_err(|e| format!("Nothing is saved, because the new password is refused: {e}"))
 }
 
 #[derive(Debug, Deserialize)]
