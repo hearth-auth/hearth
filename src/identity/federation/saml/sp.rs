@@ -154,6 +154,7 @@ fn assertion_to_external_identity(
 
     Ok(ExternalIdentity {
         idp_id,
+        issuer: a.issuer.clone(),
         external_sub,
         email,
         email_verified: trust_asserted_email,

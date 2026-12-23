@@ -40,7 +40,7 @@ pub(crate) fn reconcile_federation_for_realm(
     Ok(())
 }
 
-pub(crate) const MICROSOFT_REFUSAL: &str = "`type: microsoft` is not supported yet. Use \
+const MICROSOFT_REFUSAL: &str = "`type: microsoft` is not supported yet. Use \
      `type: oidc` with the endpoints of your own tenant";
 
 #[must_use]

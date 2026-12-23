@@ -155,6 +155,7 @@ impl IdpConnector for AppleConnector {
 
         Ok(ExternalIdentity {
             idp_id: self.config.id.clone(),
+            issuer: self.config.issuer.clone(),
             external_sub: claims.sub.clone(),
             email,
             email_verified,

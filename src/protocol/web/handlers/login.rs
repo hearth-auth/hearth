@@ -91,13 +91,19 @@ impl LoginTemplate {
         logo_url: String,
     ) -> Self {
         let text = login_locale_text(locale);
+        let mut register_url = with_locale_query(&format!("{action_prefix}/register"), locale);
+        if let Some(return_to) = &return_to {
+            let joint = if register_url.contains('?') { '&' } else { '?' };
+            let kept: String = form_urlencoded::byte_serialize(return_to.as_bytes()).collect();
+            register_url = format!("{register_url}{joint}return_to={kept}");
+        }
         Self {
             error,
             return_to,
             email: String::new(),
             form_action: format!("{action_prefix}/login"),
             forgot_url: with_locale_query(&format!("{action_prefix}/forgot-password"), locale),
-            register_url: with_locale_query(&format!("{action_prefix}/register"), locale),
+            register_url,
             show_register,
             passkey_begin_url: format!("{action_prefix}/login/passkey-begin"),
             passkey_complete_url: format!("{action_prefix}/login/passkey-complete"),

@@ -100,7 +100,8 @@ fn build_app_audited() -> (
         Some(null_email_service()),
         Arc::clone(&clock),
     )
-    .with_dev_mode(true);
+    .with_dev_mode(true)
+    .with_trust_forwarded_proto(true);
 
     (
         web::router(state),
@@ -1027,7 +1028,9 @@ fn a_portal_message_starts_a_fresh_sign_in_for_the_providers_user() {
     assert!(user("mallory@corp.example").expect("lookup").is_none());
     let ends_the_round = resp.headers().get_all("set-cookie").iter().any(|v| {
         let cookie = v.to_str().expect("ascii cookie");
-        cookie.starts_with("hearth_saml_portal=;") && cookie.contains("Max-Age=0")
+        cookie.starts_with("hearth_saml_portal")
+            && cookie.contains("=;")
+            && cookie.contains("Max-Age=0")
     });
     assert!(
         ends_the_round,
@@ -1048,6 +1051,30 @@ fn a_second_portal_message_in_a_row_is_refused() {
         &[("cookie", &cookies)],
     );
     assert_saml_refusal(second, 400, "HEARTH_SAML_INVALID", "a second round");
+}
+
+#[test]
+fn a_portal_round_of_one_connector_does_not_block_another() {
+    let corp = corp_with(|config| config.portal_sign_in = true);
+    let mut other = corp
+        .identity
+        .get_idp_by_name(&corp.realm_id, "corp")
+        .expect("read")
+        .expect("connector");
+    other.id = hearth::core::IdpId::generate();
+    other.name = "other".to_string();
+    other.issuer = "https://other-idp.example".to_string();
+    corp.identity.register_idp(&other).expect("register");
+
+    let first = post_acs_from(&corp.app, &portal_message(CORP, None), "", &[]);
+    let cookies = cookie_pairs(&first);
+    let second = post_acs_from(
+        &corp.app,
+        &portal_message(&other.issuer, None),
+        "",
+        &[("cookie", &cookies)],
+    );
+    assert_eq!(second.status(), 303, "the other provider's portal works");
 }
 
 #[test]

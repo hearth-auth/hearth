@@ -388,6 +388,7 @@ async fn confirm_link_ticket_is_single_use() {
         user_id: user.id().clone(),
         identity: ExternalIdentity {
             idp_id: idp.clone(),
+            issuer: "https://idp.example".to_string(),
             external_sub: "s".to_string(),
             email: "a@x.c".to_string(),
             email_verified: true,
@@ -522,6 +523,7 @@ async fn two_oidc_providers_same_realm_links_are_isolated() {
 fn unverified_or_missing_email_identity_is_not_linkable_by_email() {
     let base = ExternalIdentity {
         idp_id: IdpId::generate(),
+        issuer: "https://idp.example".to_string(),
         external_sub: "sub-1".to_string(),
         email: "alice@example.com".to_string(),
         email_verified: true,

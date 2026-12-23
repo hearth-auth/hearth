@@ -4,4 +4,4 @@
 - [x] 2.1 Rules for links: one identity of each provider, the issuer, administrators, mapped addresses.
 - [x] 2.2 Accounts for user IDs that are not usable addresses.
 - [x] 3.1 Refuse `type: microsoft`; update the guides.
-- [ ] 3.2 Keep the way back to the app through the e-mail verification of a new account.
+- [x] 3.2 Keep the way back to the app through the e-mail verification of a new account.

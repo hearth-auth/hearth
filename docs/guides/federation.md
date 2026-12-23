@@ -447,7 +447,7 @@ realms:
 |---|---|---|
 | `disabled` | Never link — always JIT-provision a new account, even if the email matches | Strict isolation; users get separate accounts per IdP |
 | `confirm` | Ask the user to prove that the local account is theirs: with its password, or by signing in to it with a passkey, a magic link or a provider that is already linked **(default; Keycloak-equivalent safety posture)** | Any public-facing realm |
-| `auto` | Silently link on verified email match — no re-auth step, except for an administrator's account, which always asks as `confirm` does | Single high-trust IdP where the IdP verifies email (such as Google) — **account-takeover risk otherwise** |
+| `auto` | Silently link on verified email match — no re-auth step, except for the account of an administrator of the realm or of an organization, which always asks as `confirm` does | Single high-trust IdP where the IdP verifies email (such as Google) — **account-takeover risk otherwise** |
 
 **A new account on an address the upstream did not verify waits for that address.** When a
 federated login provisions a user just in time, the upstream's email is taken as verified only
@@ -488,8 +488,13 @@ moved to another person at the provider, is refused until the first is unlinked.
 **Links belong to the issuer.** If you change the `issuer` (for SAML, the `entity_id`) or the `type`
 of a provider and keep its key, Hearth removes the links to its accounts when it reads the
 configuration, and logs a warning. Someone else may have the same user ID at the new issuer. The
-links do not come back if you change the value back, so check it before you restart. Users link
-again at their next sign-in, as `link_existing_accounts` says.
+links do not come back if you change the value back, so check it before you restart. Afterwards:
+
+- With `confirm`, a user whose verified address is the one of the account links again after a
+  sign-in to it with a password, a passkey or a magic link.
+- A user who had no other way to sign in needs an administrator, who can send a password e-mail.
+- An account that was made without a usable address is not found again. The user starts with a new
+  account.
 
 ---
 

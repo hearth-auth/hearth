@@ -563,3 +563,37 @@ fn two_requests_at_once_cannot_share_the_last_email_code() {
     f.storage.assert_hook_ran();
     assert!(matches!(sixth, Err(IdentityError::RateLimited)));
 }
+
+#[test]
+fn two_links_of_one_provider_at_the_same_time_leave_one() {
+    for prefix in ["fed:ext:", "fed:ext_fwd:"] {
+        let fx = Fixture::new();
+        let idp = hearth::core::IdpId::generate();
+        let (engine, realm, user, other) = (
+            fx.engine.clone(),
+            fx.realm.clone(),
+            fx.user.clone(),
+            idp.clone(),
+        );
+        fx.storage.before_next_write(prefix, move || {
+            engine
+                .link_external_identity(&realm, &user, &other, "sub-b")
+                .expect("the first one through is linked");
+        });
+        let second = fx
+            .engine
+            .link_external_identity(&fx.realm, &fx.user, &idp, "sub-a");
+        fx.storage.assert_hook_ran();
+        assert!(
+            matches!(second, Err(IdentityError::FederationAlreadyLinked)),
+            "{second:?}"
+        );
+        let owner = |sub: &str| {
+            fx.engine
+                .find_user_by_external_identity(&fx.realm, &idp, sub)
+                .expect("lookup")
+        };
+        assert_eq!(owner("sub-a"), None, "a link that no list shows");
+        assert_eq!(owner("sub-b"), Some(fx.user.clone()));
+    }
+}

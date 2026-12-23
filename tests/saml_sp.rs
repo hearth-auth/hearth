@@ -687,6 +687,33 @@ async fn saml_confirm_link_is_reachable_only_when_the_asserted_email_is_trusted(
             "trust_asserted_email is what makes a SAML identity linkable at all"
         );
 
+        h.identity()
+            .register_idp(&hearth::identity::federation::IdpConfig {
+                id: identity.idp_id.clone(),
+                realm_id: realm.id().clone(),
+                name: format!("corp-{trust}"),
+                kind: hearth::identity::federation::IdpKind::Saml,
+                display_name: "Corp".to_string(),
+                issuer: identity.issuer.clone(),
+                authorization_endpoint: "https://idp.example/sso".to_string(),
+                token_endpoint: String::new(),
+                userinfo_endpoint: None,
+                jwks_uri: None,
+                scopes: Vec::new(),
+                client_id: String::new(),
+                client_secret: hearth::identity::federation::FederationSecret::new(String::new()),
+                claim_mappings: BTreeMap::new(),
+                leeway_seconds: 60,
+                sign_authn_requests: false,
+                portal_sign_in: false,
+                want_assertions_signed: false,
+                trust_asserted_email: trust,
+                apple: None,
+                created_at: Timestamp::from_micros(0),
+                updated_at: Timestamp::from_micros(0),
+            })
+            .expect("register the connector");
+
         let outcome = service
             .resolve_identity(
                 realm.id(),

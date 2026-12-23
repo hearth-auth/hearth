@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use askama::Template;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
@@ -13,6 +13,7 @@ use crate::identity::Realm;
 use crate::identity::{gate, CleartextPassword, IdentityError, KdfGateError};
 use crate::protocol::client_info::PeerAddr;
 
+use super::super::auth::sanitize_return_to;
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
 use super::dashboard::append_cookie;
@@ -173,22 +174,33 @@ pub(super) fn registration_enabled(realm: &Realm) -> bool {
     !registration_policy_flags(realm).0
 }
 
-pub async fn register_form(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
-    register_form_impl(state, &headers, None).await
+#[derive(Deserialize)]
+pub struct RegisterQuery {
+    pub return_to: Option<String>,
+}
+
+pub async fn register_form(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Query(query): Query<RegisterQuery>,
+) -> Response {
+    register_form_impl(state, &headers, None, query).await
 }
 
 pub async fn register_form_scoped(
     State(state): State<Arc<WebState>>,
     axum::extract::Path(realm_name): axum::extract::Path<String>,
     headers: HeaderMap,
+    Query(query): Query<RegisterQuery>,
 ) -> Response {
-    register_form_impl(state, &headers, Some(realm_name)).await
+    register_form_impl(state, &headers, Some(realm_name), query).await
 }
 
 async fn register_form_impl(
     state: Arc<WebState>,
     headers: &HeaderMap,
     path_realm: Option<String>,
+    query: RegisterQuery,
 ) -> Response {
     let (realm, action_prefix) = match resolve_pre_auth_realm(&state, path_realm, false).await {
         Ok(PreAuthRealm {
@@ -214,8 +226,11 @@ async fn register_form_impl(
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
     if !disabled && !invite_only {
+        let return_to = query.return_to.as_deref().and_then(sanitize_return_to);
+        let return_to = return_to.as_deref();
         tmpl.federation_buttons =
-            super::login::federation_buttons_for(&state, realm.id(), &action_prefix, None).await;
+            super::login::federation_buttons_for(&state, realm.id(), &action_prefix, return_to)
+                .await;
     }
 
     let secure = state.is_secure_request(headers);

@@ -951,10 +951,6 @@ fn validate_realm_federation_keys_all(
                         }
                     }
                 },
-                "microsoft" => issues.push(ValidationIssue {
-                    field: format!("{base}.type"),
-                    reason: crate::config::reconcile::MICROSOFT_REFUSAL.to_string(),
-                }),
                 "apple" => {
                     let usable = present(&provider.apple_private_key_pem).is_some_and(|pem| {
                         crate::identity::federation::apple::validate_private_key_pem(&pem).is_ok()

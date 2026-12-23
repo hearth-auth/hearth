@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tracing::Instrument as _;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::core::RealmId;
+use crate::core::{IdpId, RealmId};
 use crate::identity::federation::saml::authn_request::BuildAuthnRequestParams;
 use crate::identity::federation::saml::types::{
     SamlNameIdFormat, SamlStateBag, SAML_ASSERTION_SENTINEL_SKEW_SECS,
@@ -174,8 +174,11 @@ pub async fn sp_acs(
                     now,
                 )
                 .await;
-                if portal_round_running(&headers) {
-                    super::handlers::append_cookie(&mut response, &portal_cookie("", 0));
+                if portal_round_running(&headers, &idp_cfg.id) {
+                    super::handlers::append_cookie(
+                        &mut response,
+                        &portal_cookie(&idp_cfg.id, "", 0),
+                    );
                 }
                 response
             }
@@ -432,15 +435,18 @@ pub async fn sp_begin(
 const PORTAL_COOKIE: &str = "hearth_saml_portal";
 const PORTAL_ROUND_SECS: u32 = 60;
 
-fn portal_cookie(value: &str, max_age_secs: u32) -> String {
+fn portal_cookie(connector: &IdpId, value: &str, max_age_secs: u32) -> String {
     let same_site = super::federation::SAME_SITE_CROSS_SITE_POST;
-    format!(
-        "{PORTAL_COOKIE}={value}; HttpOnly; Path=/; SameSite={same_site}; Max-Age={max_age_secs}"
-    )
+    let name = portal_cookie_name(connector);
+    format!("{name}={value}; HttpOnly; Path=/; SameSite={same_site}; Max-Age={max_age_secs}")
 }
 
-fn portal_round_running(headers: &axum::http::HeaderMap) -> bool {
-    super::auth::cookie_value_from_headers(headers, PORTAL_COOKIE).is_some()
+fn portal_cookie_name(connector: &IdpId) -> String {
+    format!("{PORTAL_COOKIE}_{}", connector.as_uuid().simple())
+}
+
+fn portal_round_running(headers: &axum::http::HeaderMap, connector: &IdpId) -> bool {
+    super::auth::cookie_value_from_headers(headers, &portal_cookie_name(connector)).is_some()
 }
 
 async fn begin_from_portal(
@@ -459,12 +465,15 @@ async fn begin_from_portal(
     let Some(connector) = portal_connector(state, realm, saml_response).await else {
         return refuse("the sign-in did not begin in this browser");
     };
-    if portal_round_running(headers) {
+    if portal_round_running(headers, &connector.id) {
         return refuse("the provider answered a sign-in request with another portal message");
     }
     let mut response = begin_sign_in(state, headers, realm, realm_name, &connector, None).await;
     if response.status().is_redirection() {
-        super::handlers::append_cookie(&mut response, &portal_cookie("1", PORTAL_ROUND_SECS));
+        super::handlers::append_cookie(
+            &mut response,
+            &portal_cookie(&connector.id, "1", PORTAL_ROUND_SECS),
+        );
     }
     response
 }
@@ -578,6 +587,7 @@ pub(super) async fn begin_sign_in(
 
     super::federation::redirect_bound_to_browser(
         state,
+        headers,
         &url,
         &state_token,
         super::federation::SAME_SITE_CROSS_SITE_POST,

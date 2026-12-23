@@ -30,7 +30,6 @@ mod rbac;
 use applications::DesiredApp;
 pub use federation::cap_federation_leeway;
 use federation::{check_provider, reconcile_federation_for_realm};
-pub(crate) use federation::MICROSOFT_REFUSAL;
 use organizations::DesiredOrg;
 use rbac::reconcile_rbac_for_realm;
 

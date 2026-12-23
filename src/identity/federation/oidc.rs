@@ -420,6 +420,7 @@ fn apply_claim_mappings(payload: &mut CustomClaims, cfg: &IdpConfig) {
 fn claims_to_identity(claims: &IdTokenClaims, cfg: &IdpConfig) -> ExternalIdentity {
     ExternalIdentity {
         idp_id: cfg.id.clone(),
+        issuer: cfg.issuer.clone(),
         external_sub: claims.sub.clone(),
         email: claims.email.clone().unwrap_or_default(),
         email_verified: claims.email_verified.unwrap_or(false),

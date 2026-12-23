@@ -10,3 +10,10 @@ When the assertion's `NameID` has the transient format, the SP SHALL take the us
 #### Scenario: A stable attribute is mapped
 - **WHEN** `external_sub` maps to an attribute of the assertion
 - **THEN** the user is known by that attribute's value
+
+### Requirement: The portal round counts per connector
+The refusal of a second portal message within 60 seconds SHALL apply to the connector that the first message named, and to no other connector.
+
+#### Scenario: Two portals in one browser
+- **WHEN** a portal message of one connector started a sign-in, and a message of another connector arrives
+- **THEN** the second one starts a sign-in too

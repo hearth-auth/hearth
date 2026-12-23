@@ -132,6 +132,7 @@ fn build_rig(stub: Arc<StubFederationTransport>) -> Rig {
         Arc::clone(&clock),
     )
     .with_dev_mode(true)
+    .with_trust_forwarded_proto(true)
     .with_federation_http(stub as Arc<dyn hearth::identity::federation::FederationHttpTransport>);
 
     let app = web::router(state);
@@ -735,13 +736,12 @@ fn callback_disabled_mode_creates_separate_user_on_email_collision() {
         .get_user(&rig.realm_id, &linked_user)
         .expect("get linked user")
         .expect("linked user exists");
-    assert_eq!(
-        created.email(),
-        format!(
-            "{}@fed.{}.local",
-            uuid::Uuid::new_v5(rig.idp_id.as_uuid(), b"ext-disabled-1"),
-            rig.idp_id.as_uuid()
-        )
+    let own_domain = format!("@fed.{}.local", rig.idp_id.as_uuid());
+    let made_up = created.email().strip_suffix(&own_domain);
+    assert!(
+        made_up.is_some_and(|name| uuid::Uuid::parse_str(name).is_ok()),
+        "{}",
+        created.email()
     );
 }
 
@@ -1750,4 +1750,200 @@ fn the_registration_page_shows_the_provider_buttons() {
         html.contains("/ui/realms/demo/federation/begin?idp=upstream"),
         "{html}"
     );
+}
+
+#[test]
+fn the_registration_page_keeps_where_the_user_was_going() {
+    let rig = build_rig(Arc::new(StubFederationTransport::new()));
+    let open = UpdateRealmRequest {
+        name: None,
+        status: None,
+        config: Some(RealmConfig {
+            registration_policy: Some(hearth::identity::RegistrationPolicy::Open),
+            ..RealmConfig::default()
+        }),
+    };
+    rig.identity
+        .update_realm(&rig.realm_id, &open)
+        .expect("open");
+    let kept = format!("return_to={APP_ENCODED}");
+    let login = format!("/ui/realms/demo/login?{kept}");
+    let html = body_text(get(&rig, &login, ""))
+        .replace("&amp;", "&")
+        .replace("&#38;", "&");
+    let link = html
+        .split('"')
+        .find(|part| part.starts_with("/ui/realms/demo/register"))
+        .expect("a link to the registration page");
+    assert!(link.contains(&kept), "{link}");
+
+    let html = body_text(get(&rig, link, ""))
+        .replace("&amp;", "&")
+        .replace("&#38;", "&");
+    let button = html
+        .split('"')
+        .find(|part| part.starts_with("/ui/realms/demo/federation/begin"))
+        .expect("a provider button");
+    assert!(button.contains(&kept), "{button}");
+}
+
+fn confirm_with_password(rig: &Rig, stub: &StubFederationTransport) -> Request<Body> {
+    let (url, cookies, csrf, ticket) = confirm_page_context(rig, stub);
+    Request::builder()
+        .method("POST")
+        .header("cookie", cookies)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .uri(url)
+        .body(Body::from(format!(
+            "ticket={ticket}&_csrf={csrf}&password=a-first-long-password"
+        )))
+        .unwrap()
+}
+
+#[test]
+fn a_link_offered_before_the_issuer_changed_is_not_made() {
+    for changed in [false, true] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        let request = confirm_with_password(&rig, &stub);
+        if changed {
+            let mut config = rig
+                .identity
+                .get_idp(&rig.realm_id, &rig.idp_id)
+                .expect("read")
+                .expect("connector");
+            config.issuer = "https://other-issuer.example".to_string();
+            rig.identity.register_idp(&config).expect("update");
+        }
+        let resp = send(&rig.app, request);
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let user = rig
+            .identity
+            .get_user_by_email(&rig.realm_id, "scoped@example.com")
+            .expect("lookup")
+            .expect("user");
+        let links = rig
+            .identity
+            .list_external_identities_for_user(&rig.realm_id, user.id())
+            .expect("links");
+        assert_eq!(links.is_empty(), changed, "issuer changed: {changed}");
+    }
+}
+
+#[test]
+fn a_user_without_an_address_can_start_again_after_the_link_is_gone() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    seed_state(&rig, "first", "nonce");
+    answer(&rig, &stub, "first", "no-mail", "");
+    let before = linked(&rig, "no-mail").expect("an account");
+    rig.identity
+        .unlink_external_identity(&rig.realm_id, &before, &rig.idp_id)
+        .expect("unlink");
+
+    seed_state(&rig, "again", "nonce");
+    let resp = answer(&rig, &stub, "again", "no-mail", "");
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&resp), "/ui/account");
+    let after = linked(&rig, "no-mail").expect("an account");
+    assert_ne!(after, before, "the old account is not joined by itself");
+}
+
+#[test]
+fn an_organization_administrators_account_is_never_joined_without_asking() {
+    use hearth::identity::{CreateOrganizationRequest, OrganizationRole};
+    for (role, asks) in [
+        (OrganizationRole::Owner, true),
+        (OrganizationRole::Admin, true),
+        (OrganizationRole::Member, false),
+    ] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        set_link_mode(&rig, LinkMode::Auto);
+        let user = local_user(&rig, "boss@example.com");
+        let org = rig
+            .identity
+            .create_organization(
+                &rig.realm_id,
+                &CreateOrganizationRequest {
+                    name: "Acme".to_string(),
+                    slug: "acme".to_string(),
+                    ..Default::default()
+                },
+            )
+            .expect("organization");
+        rig.identity
+            .add_member(&rig.realm_id, org.id(), &user, role)
+            .expect("membership");
+        seed_state(&rig, "org", "nonce");
+        answer(&rig, &stub, "org", "org-1", "boss@example.com");
+        assert_eq!(linked(&rig, "org-1").is_none(), asks, "{role:?}");
+    }
+}
+
+#[test]
+fn a_magic_link_returns_to_the_link_that_waits_for_it() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    set_link_mode(&rig, LinkMode::Confirm);
+    local_user(&rig, "nopass@example.com");
+    local_user(&rig, "other@example.com");
+    seed_state(&rig, "ml", "nonce");
+    let resp = answer(&rig, &stub, "ml", "ml-1", "nopass@example.com");
+    let confirm = confirm_cookie_from(&resp);
+
+    let redeem = |email: &str, cookies: &str| {
+        let link = rig
+            .identity
+            .request_magic_link(&rig.realm_id, email)
+            .expect("magic link");
+        let secret = CookieSecret::from_bytes(COOKIE_SECRET);
+        let binding = web::link_token::link_binding(&secret, link.token());
+        let name = web::link_token::LINK_TOKEN_COOKIE;
+        let request = Request::builder()
+            .method("POST")
+            .uri("/ui/realms/demo/magic-link")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("cookie", format!("{name}={}; {cookies}", link.token()))
+            .body(Body::from(format!("link_binding={binding}&_csrf=")))
+            .unwrap();
+        location(&send(&rig.app, request))
+    };
+    let page = "/ui/realms/demo/federation/confirm-link";
+    assert_eq!(redeem("nopass@example.com", &confirm), page);
+    assert_eq!(redeem("other@example.com", &confirm), "/ui", "not theirs");
+    assert_eq!(redeem("nopass@example.com", "a=b"), "/ui", "nothing waits");
+}
+
+#[test]
+fn on_https_the_binding_cookie_is_one_that_no_other_host_can_set() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    let https = |uri: &str, cookie: &str| {
+        let request = Request::builder()
+            .uri(uri)
+            .header("x-forwarded-proto", "https")
+            .header("cookie", cookie)
+            .body(Body::empty());
+        send(&rig.app, request.unwrap())
+    };
+    let begun = https("/ui/realms/demo/federation/begin?idp=upstream", "a=b");
+    let set = begun.headers()["set-cookie"].to_str().unwrap().to_string();
+    assert!(set.starts_with("__Host-hearth_fed_bind="), "{set}");
+    assert!(set.contains("; Secure") && set.contains("Path=/;"), "{set}");
+    assert!(!set.contains("Domain"), "{set}");
+
+    let mine = fed_bind_cookie("https");
+    for (cookie, signed_in) in [
+        (format!("hearth_fed_bind=planted; __Host-{mine}"), true),
+        (mine, false),
+    ] {
+        seed_state(&rig, "https", "nonce");
+        stub_successful_oidc_callback(&stub, "c", "nonce", "h-1", "h@example.com", true);
+        let resp = https(
+            "/ui/realms/demo/federation/callback/upstream?state=https&code=c",
+            &cookie,
+        );
+        assert_eq!(location(&resp) == "/ui/account", signed_in, "{cookie}");
+    }
 }

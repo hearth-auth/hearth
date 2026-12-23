@@ -6,6 +6,7 @@ The login page SHALL show a button for each connector of the realm, whatever its
 #### Scenario: Sign-in for an app
 - **WHEN** an app sends a user to the login page and the user signs in with a provider button
 - **THEN** the user returns to the app, also when an account link had to be confirmed on the way
+- **AND** after an e-mail verification in the same browser, the next sign-in still leads to the app
 
 #### Scenario: A SAML provider
 - **WHEN** a user clicks the button of a SAML connector
@@ -19,7 +20,7 @@ When the provider refuses, the user cancels, or the answer cannot be used, the s
 - **THEN** the realm's login page shows a message and still knows where the user was going
 
 ### Requirement: Confirming a link
-In `confirm` mode the server SHALL link the outside identity only after the user proves that the local account is theirs, with its password or with a session of that account that began after the link was offered. In `auto` mode the server SHALL ask in the same way when the local account holds an administrative permission in the realm.
+In `confirm` mode the server SHALL link the outside identity only after the user proves that the local account is theirs, with its password or with a session of that account that began after the link was offered. In `auto` mode the server SHALL ask in the same way when the local account holds an administrative permission in the realm, or is owner or administrator of an organization. A magic link SHALL lead back to the confirm page while a link waits for that account.
 
 #### Scenario: An account without a password
 - **WHEN** the local account has no password
@@ -30,14 +31,14 @@ In `confirm` mode the server SHALL link the outside identity only after the user
 - **THEN** no link is made
 
 ### Requirement: One identity of each provider
-An account SHALL hold at most one identity of each connector. A second one SHALL be refused until the first is unlinked.
+An account SHALL hold at most one identity of each connector, also when two are linked at the same time. A second one SHALL be refused until the first is unlinked. Both rows of a link SHALL be written together or not at all.
 
 #### Scenario: The address moved to another person
 - **WHEN** another user of the same connector arrives with the address of an account that is already linked
 - **THEN** no link is made, and the first identity keeps its access
 
 ### Requirement: Links belong to the issuer
-When a connector's issuer or type changes under the same key, the server SHALL remove the connector's links before it uses the new settings.
+When a connector's issuer or type changes under the same key, the server SHALL remove the connector's links before it uses the new settings. A link that was offered, or a sign-in that was answered, under the old issuer SHALL be refused.
 
 #### Scenario: The key points at another provider
 - **WHEN** a user of the new issuer has the same user ID as a linked user of the old one
@@ -51,11 +52,15 @@ When `claim_mappings` takes the address from another claim and it differs from t
 - **THEN** no existing account is linked
 
 ### Requirement: User IDs that are not addresses
-The server SHALL give a new account an address of its own when the provider names no usable address or the address is taken. That address SHALL be made from the connector and the user ID, and SHALL differ for user IDs that differ only in case.
+The server SHALL give a new account an address of its own when the provider names no usable address or the address is taken. That address SHALL be random, so that an account whose link is gone is never joined again by itself.
 
 #### Scenario: A name with a colon or an at sign
 - **WHEN** the user ID is `f:123:alice` or an address that a local account already uses
 - **THEN** the sign-in creates a second account
+
+#### Scenario: The link is gone
+- **WHEN** a user without a usable address signs in after the link was removed
+- **THEN** the sign-in follows the rules for a new user, and the old account is not joined
 
 ### Requirement: Return address
 The server SHALL refuse a `return_to` that contains a backslash or a control character, or that begins with two slashes. An absolute URL SHALL be accepted only for a configured origin.

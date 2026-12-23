@@ -135,6 +135,11 @@ impl FederationService {
             identity.email_verified = false;
         }
 
+        let connector = self.engine.get_idp(realm_id, &identity.idp_id)?;
+        if connector.is_none_or(|c| c.issuer != identity.issuer) {
+            return Err(IdentityError::FederationInvalidState);
+        }
+
         if let Some(user_id) = self.engine.find_user_by_external_identity(
             realm_id,
             &identity.idp_id,

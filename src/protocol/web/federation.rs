@@ -30,6 +30,25 @@ use crate::abuse::redirect::validate_return_to;
 const CONFIRM_LINK_COOKIE: &str = "hearth_ui_fed_confirm";
 
 const FED_BIND_COOKIE: &str = "hearth_fed_bind";
+const FED_BIND_COOKIE_HTTPS: &str = "__Host-hearth_fed_bind";
+
+fn bind_cookie_name(state: &WebState, headers: &HeaderMap) -> &'static str {
+    if state.is_secure_request(headers) {
+        FED_BIND_COOKIE_HTTPS
+    } else {
+        FED_BIND_COOKIE
+    }
+}
+
+fn cleared_bind_cookie(state: &WebState, headers: &HeaderMap) -> String {
+    let name = bind_cookie_name(state, headers);
+    let secure = if state.is_secure_request(headers) {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!("{name}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0{secure}")
+}
 pub(super) const SAME_SITE_CROSS_SITE_POST: &str = "None; Secure";
 
 #[derive(Debug, Deserialize)]
@@ -129,7 +148,7 @@ async fn begin_impl(
             } else {
                 "Lax"
             };
-            redirect_bound_to_browser(&state, url.as_str(), &state_token, same_site)
+            redirect_bound_to_browser(&state, headers, url.as_str(), &state_token, same_site)
         }
         Err(IdentityError::FederationUnknownConnector) => {
             handlers_common::not_found("Connector not found")
@@ -143,14 +162,15 @@ async fn begin_impl(
 
 pub(super) fn redirect_bound_to_browser(
     state: &WebState,
+    headers: &HeaderMap,
     url: &str,
     state_token: &str,
     same_site: &str,
 ) -> Response {
+    let name = bind_cookie_name(state, headers);
     let bind_mac = compute_federation_state_mac(cookie_secret_32(state), state_token);
-    let bind_cookie = format!(
-        "{FED_BIND_COOKIE}={bind_mac}; HttpOnly; Path=/; SameSite={same_site}; Max-Age=600"
-    );
+    let bind_cookie =
+        format!("{name}={bind_mac}; HttpOnly; Path=/; SameSite={same_site}; Max-Age=600");
     let mut response = Redirect::to(url).into_response();
     super::handlers::append_cookie(&mut response, &bind_cookie);
     response
@@ -161,7 +181,7 @@ pub(super) fn began_in_this_browser(
     headers: &HeaderMap,
     state_token: &str,
 ) -> bool {
-    auth::cookie_value_from_headers(headers, FED_BIND_COOKIE)
+    auth::cookie_value_from_headers(headers, bind_cookie_name(state, headers))
         .is_some_and(|mac| verify_federation_state_mac(cookie_secret_32(state), state_token, mac))
 }
 
@@ -392,7 +412,7 @@ async fn provision_jit_user_and_login(
     };
     let synthetic = identity.email.is_empty() || email_taken;
     let email = if synthetic {
-        synthetic_federation_email(bag_idp_id, &identity.external_sub)
+        synthetic_federation_email(bag_idp_id)
     } else {
         identity.email.clone()
     };
@@ -430,12 +450,18 @@ async fn provision_jit_user_and_login(
         .await
     {
         tracing::warn!(error = %e, "JIT link failed");
-        return handlers_common::server_error();
+        if let Err(e) = state.identity.delete_user(realm_id, new_user.id()).await {
+            tracing::warn!(error = %e, "an account without a link stays behind");
+        }
+        return login_error(realm_name, "federation_failed", Some(return_to));
     }
     audit_federation_jit(state, realm_id, &identity.idp_id, new_user.id());
     audit_federation_linked(state, realm_id, &identity.idp_id, new_user.id(), "initial");
     if new_user.status() == UserStatus::PendingVerification {
-        return await_email_verification(state, headers, realm_id, realm_name, &new_user).await;
+        return await_email_verification(
+            state, headers, realm_id, realm_name, &new_user, return_to,
+        )
+        .await;
     }
     audit_federation_completed(state, realm_id, &identity.idp_id, new_user.id(), true);
     complete_login(
@@ -554,34 +580,13 @@ async fn confirm_link_page_impl(
     headers: HeaderMap,
 ) -> Response {
     let login_url = login_page(realm_name.as_deref());
-    let Some(cookie_val) = auth::cookie_value_from_headers(&headers, CONFIRM_LINK_COOKIE) else {
+    let offered = match ticket_in_cookie(&headers) {
+        Some(ticket) => offered_ticket(&state, realm_name.as_deref(), &headers, ticket).await,
+        None => None,
+    };
+    let Some((realm_id, _, ticket_rec)) = offered else {
         return Redirect::to(&login_url).into_response();
     };
-    let Some((ticket, mac)) = cookie_val.rsplit_once('.') else {
-        return Redirect::to(&login_url).into_response();
-    };
-    if ticket.is_empty() || mac.is_empty() {
-        return Redirect::to(&login_url).into_response();
-    }
-    let realm_id = match realm_resolver::resolve(state.as_ref(), realm_name.as_deref()).await {
-        Ok(r) => r.id().clone(),
-        Err(_) => return Redirect::to(&login_url).into_response(),
-    };
-    let Ok(ticket_rec) = state
-        .identity
-        .get_confirm_link_ticket(&realm_id, ticket)
-        .await
-    else {
-        return Redirect::to(&login_url).into_response();
-    };
-    if !verify_confirm_ticket_mac(
-        cookie_secret_32(&state),
-        &ticket_rec.user_id,
-        &ticket_rec.ticket,
-        mac,
-    ) {
-        return Redirect::to(&login_url).into_response();
-    }
     let idp = state
         .identity
         .get_idp(&realm_id, &ticket_rec.identity.idp_id)
@@ -704,13 +709,35 @@ async fn offered_ticket(
         .get_confirm_link_ticket(realm.id(), ticket)
         .await
         .ok()?;
-    verify_confirm_ticket_mac(
+    let connector = state
+        .identity
+        .get_idp(realm.id(), &offered.identity.idp_id)
+        .await
+        .ok()??;
+    let genuine = verify_confirm_ticket_mac(
         cookie_secret_32(state),
         &offered.user_id,
         &offered.ticket,
         mac,
-    )
-    .then(|| (realm.id().clone(), realm.name().to_string(), offered))
+    );
+    (genuine && connector.issuer == offered.identity.issuer)
+        .then(|| (realm.id().clone(), realm.name().to_string(), offered))
+}
+
+fn ticket_in_cookie(headers: &HeaderMap) -> Option<&str> {
+    let cookie = auth::cookie_value_from_headers(headers, CONFIRM_LINK_COOKIE)?;
+    Some(cookie.rsplit_once('.')?.0)
+}
+
+pub(super) async fn link_waiting_for(
+    state: &WebState,
+    headers: &HeaderMap,
+    realm_name: &str,
+    user_id: &UserId,
+) -> Option<String> {
+    let ticket = ticket_in_cookie(headers)?;
+    let (_, realm, offered) = offered_ticket(state, Some(realm_name), headers, ticket).await?;
+    (offered.user_id == *user_id).then(|| format!("/ui/realms/{realm}/federation/confirm-link"))
 }
 
 async fn confirm_link_submit_impl(
@@ -832,7 +859,7 @@ async fn complete_login(
     return_to: &str,
 ) -> Response {
     let secure = state.is_secure_request(headers);
-    let clear_bind = format!("{FED_BIND_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0");
+    let clear_bind = cleared_bind_cookie(state, headers);
 
     let (Ok(Some(realm)), Ok(Some(user))) = (
         state.identity.get_realm(realm_id).await,
@@ -915,8 +942,9 @@ async fn await_email_verification(
     realm_id: &RealmId,
     realm_name: &str,
     user: &crate::identity::User,
+    return_to: &str,
 ) -> Response {
-    let clear_bind = format!("{FED_BIND_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0");
+    let clear_bind = cleared_bind_cookie(state, headers);
     let Ok(Some(realm)) = state.identity.get_realm(realm_id).await else {
         tracing::warn!("federation: realm lookup failed after JIT provisioning");
         return handlers_common::server_error();
@@ -951,12 +979,15 @@ async fn await_email_verification(
             state.is_secure_request(headers),
         ),
     );
+    super::handlers::append_cookie(
+        &mut response,
+        &super::link_token::federated_return_cookie(return_to, state.is_secure_request(headers)),
+    );
     response
 }
 
-fn synthetic_federation_email(idp_id: &IdpId, external_sub: &str) -> String {
-    let subject = uuid::Uuid::new_v5(idp_id.as_uuid(), external_sub.as_bytes());
-    format!("{subject}@fed.{}.local", idp_id.as_uuid())
+fn synthetic_federation_email(idp_id: &IdpId) -> String {
+    format!("{}@fed.{}.local", uuid::Uuid::new_v4(), idp_id.as_uuid())
 }
 
 fn audit_federation_started(state: &Arc<WebState>, realm: &RealmId, idp_name: &str) {

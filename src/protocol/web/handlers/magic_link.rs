@@ -169,6 +169,8 @@ async fn magic_link_redeem_impl(
             return internal_error_response();
         }
     };
+    let waiting =
+        super::super::federation::link_waiting_for(&state, headers, realm.name(), &user_id).await;
     let first = super::auth::FirstFactor::Inbox;
     match super::second_factor::second_factor_step(&state, &realm, &user, first).await {
         Ok(Some(step)) => {
@@ -178,7 +180,7 @@ async fn magic_link_redeem_impl(
                 &user_id,
                 step,
                 first,
-                None,
+                waiting.as_deref(),
                 secure,
             );
         }
@@ -189,16 +191,17 @@ async fn magic_link_redeem_impl(
         }
     }
 
+    let session_ctx = SessionContext {
+        sign_in: crate::identity::SignInMethod::Inbox,
+        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
+    };
     let now = state.clock.now();
     if let Some(ra_response) = super::required_action::required_action_check_browser(
         &state,
         realm.id(),
         &user_id,
-        None,
-        &SessionContext {
-            sign_in: crate::identity::SignInMethod::Inbox,
-            ..build_session_context(headers, peer_addr, &state.trusted_proxies)
-        },
+        waiting.as_deref(),
+        &session_ctx,
         super::auth::FirstFactor::Inbox,
         headers,
         now,
@@ -211,10 +214,6 @@ async fn magic_link_redeem_impl(
 
     revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
 
-    let session_ctx = SessionContext {
-        sign_in: crate::identity::SignInMethod::Inbox,
-        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
-    };
     let session = match state
         .identity
         .create_session(realm.id(), &user_id, &session_ctx)
@@ -233,7 +232,7 @@ async fn magic_link_redeem_impl(
     } = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
     state.set_current_realm(realm.id().clone());
 
-    let mut response = Redirect::to("/ui").into_response();
+    let mut response = Redirect::to(waiting.as_deref().unwrap_or("/ui")).into_response();
     append_cookie(&mut response, &session_cookie);
     append_cookie(&mut response, &csrf_cookie);
     append_cookie(

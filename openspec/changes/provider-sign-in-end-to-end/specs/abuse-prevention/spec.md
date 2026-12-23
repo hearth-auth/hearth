@@ -19,3 +19,12 @@ Starting a federated login SHALL bind the opaque `state` to the starting browser
 - **WHEN** a browser that did not start the flow posts a valid SAML response with its `RelayState` to the ACS
 - **THEN** the ACS answers `400`, sets no cookie and creates no session
 - **AND** the browser that started the flow can still complete it
+
+## ADDED Requirements
+
+### Requirement: The binding cookie cannot be set by another host
+On a secure request the cookie that binds a login state to the browser SHALL be named `__Host-hearth_fed_bind`, and only that name SHALL be read. On a request without TLS it SHALL be named `hearth_fed_bind`.
+
+#### Scenario: A cookie from a sibling host
+- **WHEN** a secure callback carries a matching MAC only in a cookie named `hearth_fed_bind`
+- **THEN** the callback is refused

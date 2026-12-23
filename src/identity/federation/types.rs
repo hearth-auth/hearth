@@ -122,6 +122,8 @@ impl IdpConfig {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExternalIdentity {
     pub idp_id: IdpId,
+    #[serde(default)]
+    pub issuer: String,
     pub external_sub: String,
     pub email: String,
     pub email_verified: bool,
@@ -195,6 +197,7 @@ mod tests {
     fn sample_identity(verified: bool, email: &str) -> ExternalIdentity {
         ExternalIdentity {
             idp_id: IdpId::generate(),
+            issuer: "https://idp.example".to_string(),
             external_sub: "sub-123".to_string(),
             email: email.to_string(),
             email_verified: verified,

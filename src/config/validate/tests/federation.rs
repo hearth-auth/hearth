@@ -175,7 +175,7 @@ fn microsoft_and_an_unusable_provider_key_are_refused() {
 
     assert_eq!(refused(&provider("google")), None);
     let microsoft = refused(&provider("microsoft")).expect("refused");
-    assert!(microsoft.contains("corp.type"), "{microsoft}");
+    assert!(microsoft.contains("providers.corp"), "{microsoft}");
     assert!(microsoft.contains("type: oidc"), "{microsoft}");
     for key in ["", ".", ".."] {
         let yaml = provider("google").replace("        corp:", &format!("        {key:?}:"));

@@ -318,6 +318,7 @@ fn a_confirm_link_ticket_is_taken_once_despite_a_stale_read() {
             user_id: UserId::generate(),
             identity: crate::identity::federation::ExternalIdentity {
                 idp_id: crate::core::IdpId::generate(),
+                issuer: "https://idp.example".to_string(),
                 external_sub: "sub-1".to_string(),
                 email: "a@example.com".to_string(),
                 email_verified: true,
