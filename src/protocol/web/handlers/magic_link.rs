@@ -185,6 +185,8 @@ async fn magic_link_redeem_impl(
             return internal_error_response();
         }
     };
+    let waiting =
+        super::super::confirm_link::link_waiting_for(&state, headers, realm.name(), &user_id).await;
     let first = super::auth::FirstFactor::Inbox;
     match super::second_factor::second_factor_step(&state, &realm, &user, first).await {
         Ok(Some(step)) => {
@@ -195,7 +197,7 @@ async fn magic_link_redeem_impl(
                 step,
                 first,
                 access_generation,
-                None,
+                waiting.as_deref(),
                 secure,
             );
         }
@@ -210,7 +212,7 @@ async fn magic_link_redeem_impl(
         &state,
         realm.id(),
         &user_id,
-        None,
+        waiting.as_deref(),
         &session_ctx,
         access_generation,
         first,
@@ -231,6 +233,7 @@ async fn magic_link_redeem_impl(
         &user_id,
         access_generation,
         &session_ctx,
+        waiting.as_deref().unwrap_or("/ui"),
         secure,
     )
     .await
@@ -249,6 +252,7 @@ async fn start_magic_link_session(
     user_id: &UserId,
     access_generation: uuid::Uuid,
     session_ctx: &SessionContext,
+    return_to: &str,
     secure: bool,
 ) -> Result<Response, IdentityError> {
     let session = state
@@ -262,7 +266,7 @@ async fn start_magic_link_session(
     } = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
     state.set_current_realm(realm.id().clone());
 
-    let mut response = Redirect::to("/ui").into_response();
+    let mut response = Redirect::to(return_to).into_response();
     append_cookie(&mut response, &session_cookie);
     append_cookie(&mut response, &csrf_cookie);
     append_cookie(

@@ -93,13 +93,19 @@ impl LoginTemplate {
         logo_url: String,
     ) -> Self {
         let text = login_locale_text(locale);
+        let mut register_url = with_locale_query(&format!("{action_prefix}/register"), locale);
+        if let Some(return_to) = &return_to {
+            let joint = if register_url.contains('?') { '&' } else { '?' };
+            let kept: String = form_urlencoded::byte_serialize(return_to.as_bytes()).collect();
+            register_url = format!("{register_url}{joint}return_to={kept}");
+        }
         Self {
             error,
             return_to,
             email: String::new(),
             form_action: format!("{action_prefix}/login"),
             forgot_url: with_locale_query(&format!("{action_prefix}/forgot-password"), locale),
-            register_url: with_locale_query(&format!("{action_prefix}/register"), locale),
+            register_url,
             show_register,
             passkey_begin_url: format!("{action_prefix}/login/passkey-begin"),
             passkey_complete_url: format!("{action_prefix}/login/passkey-complete"),
@@ -145,6 +151,24 @@ impl LoginTemplate {
 pub struct LoginQuery {
     pub return_to: Option<String>,
     pub locale: Option<String>,
+    pub error: Option<String>,
+}
+
+fn sign_in_error_text(code: &str) -> Option<String> {
+    let text = match code {
+        "federation_denied" => "The sign-in was cancelled, or your provider refused it.",
+        "federation_failed" => "The sign-in with your provider did not finish. Try again.",
+        "federation_account_blocked" => {
+            "You cannot sign in with this account. Ask an administrator."
+        }
+        "fed_link_failed" => "The accounts were not linked. Sign in and try again.",
+        "fed_already_linked" => {
+            "One of these accounts is already linked to another one. Unlink it on your account \
+             page first, or ask an administrator."
+        }
+        _ => return None,
+    };
+    Some(text.to_string())
 }
 
 pub async fn login_form(
@@ -205,8 +229,10 @@ async fn login_form_impl(
     };
     let product_name = state.product_name_for(realm.id());
     let show_register = registration_enabled(&realm);
+    let federation_buttons =
+        federation_buttons_for(&state, realm.id(), &action_prefix, return_to.as_deref()).await;
     let mut tmpl = LoginTemplate::new(
-        None,
+        query.error.as_deref().and_then(sign_in_error_text),
         return_to,
         &action_prefix,
         show_register,
@@ -216,7 +242,7 @@ async fn login_form_impl(
     );
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
-    tmpl.federation_buttons = federation_buttons_for(&state, realm.id(), &action_prefix).await;
+    tmpl.federation_buttons = federation_buttons;
 
     let secure = state.is_secure_request(&headers);
     let (csrf_value, fresh_cookie) =
@@ -252,6 +278,7 @@ pub(in crate::protocol::web) async fn federation_buttons_for(
     state: &WebState,
     realm_id: &crate::core::RealmId,
     action_prefix: &str,
+    return_to: Option<&str>,
 ) -> Vec<FederationButton> {
     let idps = match state.identity.list_idps(realm_id).await {
         Ok(v) => v,
@@ -261,12 +288,16 @@ pub(in crate::protocol::web) async fn federation_buttons_for(
         }
     };
     idps.into_iter()
-        .map(|cfg| FederationButton {
-            begin_url: format!(
-                "{action_prefix}/federation/begin?idp={}",
-                form_urlencoded::byte_serialize(cfg.name.as_bytes()).collect::<String>()
-            ),
-            display_name: cfg.display_name,
+        .map(|cfg| {
+            let mut query = form_urlencoded::Serializer::new(String::new());
+            query.append_pair("idp", &cfg.name);
+            if let Some(return_to) = return_to {
+                query.append_pair("return_to", return_to);
+            }
+            FederationButton {
+                begin_url: format!("{action_prefix}/federation/begin?{}", query.finish()),
+                display_name: cfg.display_name,
+            }
         })
         .collect()
 }

@@ -97,40 +97,6 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    fn owned_passkey_index(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        cred_id_b64: &str,
-    ) -> Result<Option<Vec<u8>>, IdentityError> {
-        let disc_key = keys::encode_webauthn_discoverable(cred_id_b64);
-        let indexed = self
-            .storage
-            .get(realm_id, &disc_key)
-            .map_err(Self::storage_err)?;
-        Ok(indexed
-            .is_some_and(|indexed| indexed == index_owner(user_id))
-            .then_some(disc_key))
-    }
-
-    pub(super) fn delete_passkey_rows(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        cred_id_b64: &str,
-    ) -> Result<(), IdentityError> {
-        let cred_key = keys::encode_webauthn_credential(user_id, cred_id_b64);
-        if let Some(disc_key) = self.owned_passkey_index(realm_id, user_id, cred_id_b64)? {
-            let owned = Precondition::unchanged(disc_key.clone(), index_owner(user_id));
-            if self.write_if(realm_id, &[owned], &[], &[cred_key.clone(), disc_key])? {
-                return Ok(());
-            }
-        }
-        self.storage
-            .delete(realm_id, &cred_key)
-            .map_err(Self::storage_err)
-    }
-
     pub(super) fn second_factor_rows(
         &self,
         realm_id: &RealmId,

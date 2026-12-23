@@ -73,6 +73,9 @@ fn remove_undeclared_idps(
     Ok(())
 }
 
+const MICROSOFT_REFUSAL: &str = "`type: microsoft` is not supported yet. Use \
+     `type: oidc` with the endpoints of your own tenant";
+
 #[must_use]
 fn providers_closed_to_new_users<'a>(
     policy: Option<&RegistrationPolicy>,
@@ -108,6 +111,12 @@ pub(super) fn check_provider(
     .map(|_| ())
 }
 
+fn missing_setting(idp_name: &str, setting: &str) -> IdentityError {
+    IdentityError::InvalidInput {
+        reason: format!("federation connector '{idp_name}' is missing `{setting}`"),
+    }
+}
+
 fn build_idp_config(
     realm_id: &RealmId,
     idp_id: &IdpId,
@@ -125,11 +134,16 @@ fn build_idp_config(
     let kind = match (preset, provider.kind.as_str()) {
         (Some(p), _) => p.kind,
         (None, "oidc") => IdpKind::Oidc,
+        (None, "microsoft") => {
+            return Err(IdentityError::InvalidInput {
+                reason: MICROSOFT_REFUSAL.to_string(),
+            });
+        }
         (None, other) => {
             return Err(IdentityError::InvalidInput {
                 reason: format!(
                     "unknown federation provider type '{other}' \
-                     (expected: oidc|google|microsoft|apple|github|saml)"
+                     (expected: oidc|google|apple|github|saml)"
                 ),
             });
         }
@@ -145,25 +159,17 @@ fn build_idp_config(
         .issuer
         .clone()
         .or_else(|| preset.map(|p| p.issuer.to_string()))
-        .ok_or_else(|| IdentityError::InvalidInput {
-            reason: format!("federation connector '{idp_name}' is missing `issuer`"),
-        })?;
+        .ok_or_else(|| missing_setting(idp_name, "issuer"))?;
     let authorization_endpoint = provider
         .authorization_endpoint
         .clone()
         .or_else(|| preset.map(|p| p.authorization_endpoint.to_string()))
-        .ok_or_else(|| IdentityError::InvalidInput {
-            reason: format!(
-                "federation connector '{idp_name}' is missing `authorization_endpoint`"
-            ),
-        })?;
+        .ok_or_else(|| missing_setting(idp_name, "authorization_endpoint"))?;
     let token_endpoint = provider
         .token_endpoint
         .clone()
         .or_else(|| preset.map(|p| p.token_endpoint.to_string()))
-        .ok_or_else(|| IdentityError::InvalidInput {
-            reason: format!("federation connector '{idp_name}' is missing `token_endpoint`"),
-        })?;
+        .ok_or_else(|| missing_setting(idp_name, "token_endpoint"))?;
     let userinfo_endpoint = provider
         .userinfo_endpoint
         .clone()
