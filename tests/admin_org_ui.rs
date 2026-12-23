@@ -611,7 +611,7 @@ async fn org_status_toggle_writes_an_audit_event() {
 
     let org_uuid = rig.org_id.as_uuid().to_string();
     let matched = events.iter().find(|e| {
-        e.resource_type == "organization"
+        e.resource_type == "org"
             && e.resource_id == org_uuid
             && e.metadata
                 .as_ref()

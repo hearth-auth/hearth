@@ -54,7 +54,7 @@ fn ui_routes(shared: &Arc<WebState>) -> WebRouter {
     let routes = admin_sign_in_and_home_routes(routes, shared);
     let routes = account_security_routes(routes);
     let routes = account_grant_routes(routes);
-    let routes = federation_and_oauth_routes(routes);
+    let routes = federation_and_oauth_routes(routes, shared);
     let routes = admin_onboarding_and_operator_routes(routes);
     let routes = admin_user_routes(routes);
     let routes = admin_realm_and_rbac_routes(routes);
@@ -401,13 +401,16 @@ fn account_grant_routes(routes: WebRouter) -> WebRouter {
         )
 }
 
-fn federation_and_oauth_routes(routes: WebRouter) -> WebRouter {
+fn federation_and_oauth_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {
+    let link = axum::middleware::from_fn_with_state(Arc::clone(shared), link_token::stash);
     let cont = axum::middleware::from_fn(continue_page::end_form_navigation);
     routes
         .route("/federation/begin", axum::routing::get(federation::begin))
         .route(
             "/federation/confirm-link",
-            axum::routing::get(federation::confirm_link_page).post(federation::confirm_link_submit),
+            axum::routing::get(federation::confirm_link_page)
+                .post(federation::confirm_link_submit)
+                .layer(link.clone()),
         )
         .route(
             "/realms/{realm}/federation/begin",
@@ -420,7 +423,8 @@ fn federation_and_oauth_routes(routes: WebRouter) -> WebRouter {
         .route(
             "/realms/{realm}/federation/confirm-link",
             axum::routing::get(federation::confirm_link_page_scoped)
-                .post(federation::confirm_link_submit_scoped),
+                .post(federation::confirm_link_submit_scoped)
+                .layer(link),
         )
         .route(
             "/realms/{realm}/federation/saml/metadata",
@@ -1015,7 +1019,29 @@ fn required_action_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRoute
             "/required-action/enroll-mfa",
             axum::routing::get(required_action::enroll_mfa_page)
                 .post(required_action::enroll_mfa_submit)
-                .route_layer(cont),
+                .route_layer(cont.clone()),
+        )
+        .route(
+            "/required-action/enroll-mfa/old-code",
+            axum::routing::get(required_action::old_code_form)
+                .post(required_action::old_code_submit)
+                .route_layer(cont.clone()),
+        )
+        .route(
+            "/required-action/enroll-mfa/old-recovery-code",
+            axum::routing::get(required_action::old_recovery_code_form),
+        )
+        .route(
+            "/required-action/enroll-mfa/old-passkey",
+            axum::routing::get(required_action::old_passkey_form),
+        )
+        .route(
+            "/required-action/enroll-mfa/old-passkey/begin",
+            axum::routing::post(required_action::old_passkey_begin),
+        )
+        .route(
+            "/required-action/enroll-mfa/old-passkey/complete",
+            axum::routing::post(required_action::old_passkey_complete),
         )
         .route(
             "/required-action/enroll-mfa/passkey/begin",

@@ -16,6 +16,7 @@ pub mod proto;
 pub mod redact;
 pub(crate) mod role_ceiling;
 pub mod scim;
+pub(crate) mod sign_in_change_mail;
 pub mod step_up;
 pub mod tls;
 pub mod web;

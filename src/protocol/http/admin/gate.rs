@@ -8,11 +8,18 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
+use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::RealmId;
-use crate::protocol::role_ceiling::{permission_beyond_caller, Grant};
+use crate::identity::IdentityFacade;
+use crate::protocol::admin_auth::{
+    check_group_admin_ceiling, check_member_admin_ceiling, check_role_change_admin_ceiling,
+    check_user_admin_ceiling, RoleChange, UserCeilingError,
+};
+use crate::protocol::role_ceiling::{permission_beyond_caller, Grant, Recipient};
 
 use super::super::{
-    extract_admin_auth, rbac_error_to_response, require_admin_permission, AdminAuth, AppState,
+    ceiling_refusal, extract_admin_auth, rbac_error_to_response, require_admin_permission,
+    AdminAuth, AppState,
 };
 use super::common::{parse_realm_id, reject_system_realm_write, scoped_realm};
 
@@ -100,31 +107,86 @@ impl<P: AdminPermission, R: RealmRule> FromRequestParts<Arc<AppState>> for Admin
 }
 
 impl AdminAuth {
-    pub(crate) fn may_grant<'g>(
+    pub(crate) fn as_admin(&self) -> AuditContext {
+        AuditContext {
+            actor: Actor::User(self.user_id.clone()),
+            metadata: Some(AuditMetadata::of(&serde_json::json!({ "via": "api" }))),
+        }
+    }
+
+    pub(crate) fn identity(&self, state: &AppState) -> IdentityFacade {
+        state.identity.acting_as(self.as_admin())
+    }
+
+    pub(crate) fn record_change(
+        &self,
+        state: &AppState,
+        action: AuditAction,
+        resource: (&str, &uuid::Uuid),
+        fields: &impl serde::Serialize,
+    ) {
+        crate::protocol::audit_log::record_change(
+            state.audit.as_ref(),
+            self.as_admin(),
+            &self.realm_id,
+            action,
+            resource,
+            fields,
+        );
+    }
+
+    pub(crate) async fn may_grant<'g>(
         &self,
         state: &AppState,
         realm_id: &RealmId,
         grants: impl IntoIterator<Item = Grant<'g>>,
+        to: Recipient<'_>,
     ) -> Result<(), Response> {
         let missing =
             permission_beyond_caller(state.rbac.as_ref(), realm_id, &self.permissions, grants)
                 .map_err(|e| rbac_error_to_response(&e).into_response())?;
-        let Some(missing) = missing else {
-            return Ok(());
-        };
-        tracing::warn!(
-            caller = %self.user_id,
-            realm_id = %realm_id,
-            missing_permission = %missing,
-            "grant refused: it confers a permission the caller does not hold"
-        );
-        Err((
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": "forbidden",
-                "error_description": "this grants a permission the caller does not hold"
-            })),
-        )
-            .into_response())
+        if let Some(missing) = missing {
+            tracing::warn!(
+                caller = %self.user_id,
+                realm_id = %realm_id,
+                missing_permission = %missing,
+                "grant refused: it confers a permission the caller does not hold"
+            );
+            return Err(grant_refusal(
+                "this grants a permission the caller does not hold",
+            ));
+        }
+        let (identity, rbac, held) = (&state.identity, state.rbac.as_ref(), &self.permissions);
+        match to {
+            Recipient::Nobody => Ok(()),
+            Recipient::User(user) => {
+                check_user_admin_ceiling(identity, rbac, realm_id, user, held).await
+            }
+            Recipient::Group(group) => {
+                check_group_admin_ceiling(identity, rbac, realm_id, group, held).await
+            }
+            Recipient::Member(member) => {
+                check_member_admin_ceiling(identity, rbac, realm_id, member, held).await
+            }
+            Recipient::HoldersOf(role, update) => {
+                let change = RoleChange::Update(update);
+                check_role_change_admin_ceiling(identity, rbac, realm_id, role, change, held).await
+            }
+        }
+        .map_err(|e| match e {
+            UserCeilingError::Exceeded => grant_refusal(
+                "this changes what a stronger administrator holds; \
+                 an administrator with hearth.admin has to make this change",
+            ),
+            UserCeilingError::Unresolved => ceiling_refusal(e).into_response(),
+        })
     }
+}
+
+fn grant_refusal(description: &str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({"error": "forbidden", "error_description": description})),
+    )
+        .into_response()
 }

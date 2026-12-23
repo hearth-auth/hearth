@@ -470,6 +470,7 @@ realms:
         okta-saml:
           type: saml
           display_name: "Sign in with Okta (SAML)"
+          allow_new_users: true # first sign-in creates an account, whatever auth.registration says
           entity_id: "http://www.okta.com/exk1abc"
           sso_url: "https://acme.okta.com/app/abc/sso/saml"
           slo_url: "https://acme.okta.com/app/abc/slo/saml"
@@ -595,6 +596,7 @@ realms:
         corp-oidc:
           type: oidc
           display_name: "Corporate SSO"
+          allow_new_users: true
           issuer: "https://idp.corp.example.com"
           authorization_endpoint: "https://idp.corp.example.com/authorize"
           token_endpoint: "https://idp.corp.example.com/token"
