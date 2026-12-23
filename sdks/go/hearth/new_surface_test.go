@@ -317,7 +317,7 @@ func TestVerifyToken_ReturnsClaimsForValidToken(t *testing.T) {
 
 	client, _ := verifyTestClient(t, x, kid, issuer)
 	token := signJWT(t, priv,
-		map[string]any{"alg": "EdDSA", "kid": kid},
+		map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": kid},
 		validPayload(issuer),
 	)
 
@@ -341,7 +341,7 @@ func TestVerifyToken_RaisesTokenInvalidOnBadSignature(t *testing.T) {
 
 	client, _ := verifyTestClient(t, xWrong, kid, issuer)
 	token := signJWT(t, priv,
-		map[string]any{"alg": "EdDSA", "kid": kid},
+		map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": kid},
 		validPayload(issuer),
 	)
 
@@ -364,7 +364,7 @@ func TestVerifyToken_RaisesTokenExpiredError(t *testing.T) {
 	payload["exp"] = time.Now().Unix() - 10 // already expired
 
 	token := signJWT(t, priv,
-		map[string]any{"alg": "EdDSA", "kid": kid},
+		map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": kid},
 		payload,
 	)
 
@@ -385,7 +385,7 @@ func TestVerifyToken_RaisesTokenIssuerError(t *testing.T) {
 	client, _ := verifyTestClient(t, x, kid, correctIssuer)
 	payload := validPayload("https://wrong.example.com") // mismatched issuer
 	token := signJWT(t, priv,
-		map[string]any{"alg": "EdDSA", "kid": kid},
+		map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": kid},
 		payload,
 	)
 
@@ -405,7 +405,7 @@ func TestVerifyToken_RaisesTokenAudienceError(t *testing.T) {
 
 	client, _ := verifyTestClient(t, x, kid, issuer)
 	token := signJWT(t, priv,
-		map[string]any{"alg": "EdDSA", "kid": kid},
+		map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": kid},
 		validPayload(issuer), // aud is "hearth"
 	)
 
@@ -426,7 +426,7 @@ func TestVerifyToken_AudienceCheckedWhenNotSpecified(t *testing.T) {
 	client, _ := verifyTestClient(t, x, kid, issuer)
 	payload := validPayload(issuer)
 	payload["aud"] = "client-1"
-	token := signJWT(t, priv, map[string]any{"alg": "EdDSA", "kid": kid}, payload)
+	token := signJWT(t, priv, map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": kid}, payload)
 
 	_, err := client.VerifyToken(context.Background(), token)
 	if _, ok := err.(*TokenAudienceError); !ok {
@@ -495,7 +495,7 @@ func TestVerifyToken_DoesNotFallBackToIntrospection(t *testing.T) {
 	// Introspect is not mocked — if VerifyToken called it the test would hang or error.
 	client, _ := verifyTestClient(t, x, kid, issuer)
 	token := signJWT(t, priv,
-		map[string]any{"alg": "EdDSA", "kid": kid},
+		map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": kid},
 		validPayload(issuer),
 	)
 

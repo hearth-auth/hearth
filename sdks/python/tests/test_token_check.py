@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,7 +34,7 @@ from hearth.fastapi import require_permission as fastapi_permission
 from hearth.jwks import JwksCache
 from hearth.middleware import RequirePermissionMiddleware, WsgiPermissionMiddleware
 
-from .signing import _PUBLIC_KEY, TEST_KID, sign_jwt, unsigned_jwt
+from .signing import _PRIVATE_KEY, _PUBLIC_KEY, TEST_KID, sign_jwt, unsigned_jwt
 
 BASE = "http://hearth.test"
 ISSUER = f"{BASE}/realms/acme"
@@ -346,14 +348,14 @@ def test_a_withdrawn_key_stops_verifying(hearth):
 def test_a_token_without_a_kid_is_refused(hearth):
     import jwt
 
-    from .signing import _PRIVATE_KEY
-
     no_kid = {k: v for k, v in JWKS["keys"][0].items() if k != "kid"}
     hearth.get(f"{ISSUER}/.well-known/jwks.json").respond(json={"keys": [no_kid]})
     claims = {"iss": ISSUER, "aud": "hearth", "exp": int(time.time()) + 60}
     with pytest.raises(TokenInvalidError, match="kid"):
         HearthClient(ISSUER, "acme").verify_token(
-            jwt.encode(claims, _PRIVATE_KEY, algorithm="EdDSA")
+            jwt.encode(
+                claims, _PRIVATE_KEY, algorithm="EdDSA", headers={"typ": "at+jwt"}
+            )
         )
 
 
@@ -476,13 +478,11 @@ def test_an_empty_django_permission_setting_is_refused_at_startup(permission):
 def test_a_token_without_exp_is_refused(hearth):
     import jwt
 
-    from .signing import _PRIVATE_KEY
-
     signed = jwt.encode(
         {"sub": "u1", "iss": ISSUER, "aud": "hearth"},
         _PRIVATE_KEY,
         algorithm="EdDSA",
-        headers={"kid": JWKS["keys"][0]["kid"]},
+        headers={"typ": "at+jwt", "kid": JWKS["keys"][0]["kid"]},
     )
     with pytest.raises(TokenInvalidError, match="exp"):
         HearthClient(ISSUER, "acme").verify_token(signed)
@@ -580,3 +580,36 @@ def test_the_asgi_middleware_runs_under_trio(hearth):
     scope = {"type": "http", "headers": [(b"authorization", auth)]}
     trio.run(mw, scope, None, None)
     assert status == [200]
+
+
+@pytest.mark.parametrize(
+    ("typ", "accepted"),
+    [
+        ("at+jwt", True),
+        ("application/at+jwt", True),
+        ("AT+JWT", True),
+        ("rt+jwt", False),
+        ("JWT", False),
+        ("aat+jwt", False),
+        ("", False),
+        (None, False),
+        (["at+jwt"], False),
+    ],
+)
+def test_only_an_access_token_header_is_accepted(typ, accepted, hearth):
+    header = {"alg": "EdDSA", "kid": TEST_KID}
+    if typ is not None:
+        header["typ"] = typ
+    claims = {"iss": ISSUER, "aud": "hearth", "exp": int(time.time()) + 60}
+
+    def segment(value: bytes) -> str:
+        return base64.urlsafe_b64encode(value).rstrip(b"=").decode()
+
+    signed = ".".join(segment(json.dumps(part).encode()) for part in (header, claims))
+    signed += "." + segment(_PRIVATE_KEY.sign(signed.encode()))
+    client = HearthClient(ISSUER, "acme")
+    if accepted:
+        client.verify_token(signed)
+    else:
+        with pytest.raises(TokenInvalidError, match="typ"):
+            client.verify_token(signed)

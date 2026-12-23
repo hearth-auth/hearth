@@ -39,7 +39,7 @@ func newIssuer(t *testing.T) (*httptest.Server, ed25519.PrivateKey) {
 func sign(key ed25519.PrivateKey, iss, aud, permission string) string {
 	payload := fmt.Sprintf(`{"sub":"user_1","iss":%q,"aud":[%q],"exp":%d,"permissions":[%q]}`,
 		iss, aud, time.Now().Add(time.Minute).Unix(), permission)
-	signed := b64([]byte(`{"alg":"EdDSA","typ":"JWT","kid":"k1"}`)) + "." + b64([]byte(payload))
+	signed := b64([]byte(`{"alg":"EdDSA","typ":"at+jwt","kid":"k1"}`)) + "." + b64([]byte(payload))
 	return signed + "." + b64(ed25519.Sign(key, []byte(signed)))
 }
 

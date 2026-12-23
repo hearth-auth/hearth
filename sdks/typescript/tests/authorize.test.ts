@@ -267,7 +267,7 @@ describe("requirePermission() — embedded mode", () => {
 
   async function signJwt(claims: Record<string, unknown>): Promise<string> {
     return new SignJWT({ sub: "user_1", aud: "hearth", ...claims })
-      .setProtectedHeader({ alg: "EdDSA", kid: KID })
+      .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
       .setIssuedAt()
       .setIssuer(ISSUER)
       .setExpirationTime("1h")

@@ -101,7 +101,7 @@ func TestJoseVerify_AlgNoneFails(t *testing.T) {
 func TestJoseVerify_WrongKidFails(t *testing.T) {
 	ti := newTestIssuer(t)
 	token := ti.signWithHeader(t,
-		map[string]any{"alg": "EdDSA", "typ": "JWT", "kid": "not-published"},
+		map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": "not-published"},
 		map[string]any{"sub": "user-1"})
 
 	claims, err := ti.client().VerifyToken(context.Background(), token)
@@ -124,7 +124,7 @@ func TestJoseVerify_WrongKidFails(t *testing.T) {
 func TestJoseVerify_UnknownCriticalHeaderFails(t *testing.T) {
 	ti := newTestIssuer(t)
 	token := ti.signWithHeader(t,
-		map[string]any{"alg": "EdDSA", "typ": "JWT", "kid": ti.kid,
+		map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": ti.kid,
 			"crit": []string{"urn:example:must-understand"}, "urn:example:must-understand": true},
 		map[string]any{"sub": "user-1"})
 
@@ -172,10 +172,47 @@ func TestJoseVerify_ExpBeyondFiveSecondSkewIsExpired(t *testing.T) {
 func TestJoseVerify_UnencodedPayloadOptionFails(t *testing.T) {
 	ti := newTestIssuer(t)
 	token := ti.signWithHeader(t,
-		map[string]any{"alg": "EdDSA", "typ": "JWT", "kid": ti.kid,
+		map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": ti.kid,
 			"b64": false, "crit": []string{"b64"}},
 		map[string]any{"sub": "user-1"})
 
 	claims, err := ti.client().VerifyToken(context.Background(), token)
 	requireTokenInvalid(t, claims, err)
+}
+
+func TestVerifyTokenAcceptsOnlyAnAccessTokenHeader(t *testing.T) {
+	ti := newTestIssuer(t)
+	for _, tc := range []struct {
+		typ      any
+		accepted bool
+	}{
+		{"at+jwt", true},
+		{"application/at+jwt", true},
+		{"AT+JWT", true},
+		{"rt+jwt", false},
+		{"JWT", false},
+		{"aat+jwt", false},
+		{"", false},
+		{nil, false},
+		{[]string{"at+jwt"}, false},
+	} {
+		header := map[string]any{"alg": "EdDSA", "kid": ti.kid}
+		if tc.typ != nil {
+			header["typ"] = tc.typ
+		}
+		token := ti.signWithHeader(t, header, map[string]any{
+			"sub": "user-1", "aud": DefaultAudience, "exp": time.Now().Add(time.Hour).Unix(),
+		})
+		claims, err := ti.client().VerifyToken(context.Background(), token)
+		if tc.accepted {
+			if err != nil {
+				t.Errorf("typ %v: refused: %v", tc.typ, err)
+			}
+			continue
+		}
+		var invalid *TokenInvalidError
+		if claims != nil || !errors.As(err, &invalid) {
+			t.Errorf("typ %v: got claims %v, error %v", tc.typ, claims, err)
+		}
+	}
 }

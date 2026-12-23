@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { HearthClient } from "../src/hearth-client.js";
+import { Claims } from "../src/claims.js";
 import { ensureBinary, startServer, stopServer, type TestServer } from "./helpers.js";
 import { generateCodeVerifier, generateCodeChallenge } from "../src/pkce.js";
 
@@ -79,6 +81,16 @@ describe("TypeScript SDK: Auth Code Flow", () => {
     // 5. Validate — call userinfo with the access token
     const userinfo = await client.userinfo(tokens.access_token);
     expect(userinfo.sub).toContain(bootstrap.user_id);
+
+    // Locally, only the access token verifies: a key of this realm signs all three.
+    const verify = (token: string) => {
+      const claims = Claims.decode(token);
+      const audience = claims.audiences()[0];
+      return new HearthClient({ issuerUrl: claims.issuer(), audience }).verifyToken(token);
+    };
+    expect((await verify(tokens.access_token)).subject()).toContain(bootstrap.user_id);
+    await expect(verify(tokens.refresh_token)).rejects.toThrow(/"typ"/);
+    await expect(verify(tokens.id_token)).rejects.toThrow(/"typ"/);
 
     // 6. Refresh — exchange the refresh token for new tokens
     const refreshed = await client.refreshTokens(oauthClient.client_id, tokens.refresh_token);

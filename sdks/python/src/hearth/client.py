@@ -635,7 +635,8 @@ class HearthClient:
             empty, the client's configured ``audience`` is used.
         :param issuer_url: Expected ``iss`` value.  Defaults to ``base_url``.
         :returns: :class:`~hearth.claims.Claims` on success.
-        :raises TokenInvalidError: Structural failure or bad signature.
+        :raises TokenInvalidError: Structural failure, bad signature, or a header
+            ``typ`` other than ``at+jwt`` (not an access token).
         :raises TokenExpiredError: ``exp`` is in the past.
         :raises TokenIssuerError: ``iss`` does not match.
         :raises TokenAudienceError: ``aud`` does not include the expected value.
@@ -654,6 +655,11 @@ class HearthClient:
         alg = header.get("alg")
         if alg != "EdDSA":
             raise TokenInvalidError(f"unsupported algorithm: {alg!r}")
+
+        # RFC 9068 §4: a refresh or ID token is signed with a key of the same realm.
+        typ = header.get("typ")
+        if str(typ).lower() not in ("at+jwt", "application/at+jwt"):
+            raise TokenInvalidError(f"not an access token: the header typ is {typ!r}")
 
         kid = header.get("kid")
         if not kid:

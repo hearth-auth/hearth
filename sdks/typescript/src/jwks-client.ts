@@ -193,6 +193,8 @@ export class JwksClient {
         // the RS256 key a realm JWKS may carry signs ID tokens only, and an ID
         // token must never pass as an access token (task 26.55).
         algorithms: ["EdDSA"],
+        // RFC 9068 §4: a refresh or ID token is signed with a key of the same realm.
+        typ: "at+jwt",
         // Hearth always sets `exp`; a token without one would never expire.
         requiredClaims: ["exp"],
         clockTolerance,

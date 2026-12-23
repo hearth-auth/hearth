@@ -105,7 +105,7 @@ func makeToken(sub string, roles, perms []string) string {
 		"roles":       roles,
 		"permissions": perms,
 	})
-	header, _ := json.Marshal(map[string]string{"alg": "EdDSA", "typ": "JWT", "kid": hearthFake.kid})
+	header, _ := json.Marshal(map[string]string{"alg": "EdDSA", "typ": "at+jwt", "kid": hearthFake.kid})
 	enc := base64.RawURLEncoding
 	input := enc.EncodeToString(header) + "." + enc.EncodeToString(claims)
 	return input + "." + enc.EncodeToString(ed25519.Sign(hearthFake.priv, []byte(input)))

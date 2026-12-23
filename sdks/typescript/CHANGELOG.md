@@ -24,6 +24,9 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   revoked session at once, use introspection or decision mode.
 
 ### Security
+- **Breaking: `verifyToken` accepts only access tokens.** A token whose header `typ` is not
+  `at+jwt` (RFC 9068) is refused with `TokenInvalidError`, so a refresh token or an ID token never
+  works as an access token. Hearth sends this header from v5.0.0; upgrade the server first.
 - **`authorize()` sends an empty `organizationId` or `resource`**, and Hearth refuses it. The SDK
   left it out, so the check ran without that limit.
 - **`scopes()`, `hasScope()` and `requiredScope` read only the `scope` claim**, not a custom claim

@@ -455,7 +455,7 @@ func TestVerifyToken_DiscoveryFailureDoesNotGuessJWKSPath(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			token := signJWT(t, priv, map[string]any{"alg": "EdDSA", "kid": kid}, validPayload(srv.URL))
+			token := signJWT(t, priv, map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": kid}, validPayload(srv.URL))
 			claims, err := NewClient(srv.URL, "r1").VerifyToken(t.Context(), token)
 			var discErr *DiscoveryError
 			if !errors.As(err, &discErr) {
