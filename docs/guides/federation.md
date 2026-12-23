@@ -469,6 +469,9 @@ realms:
 
 A user whose account is already linked to the provider signs in either way.
 
+When Hearth starts or reloads, it logs a warning that names the providers which sign in existing
+users only, because registration is closed and `allow_new_users` is not set.
+
 The page of a refused sign-in does not say whether an account exists. The reason, and the setting
 that would change it, are in the server's log (`federation: first sign-in refused`). A frequent
 one: the person has an account, but the provider did not say that the address is verified, so
@@ -491,8 +494,12 @@ realms:
 | Value | Behavior | When to use |
 |---|---|---|
 | `disabled` | Never link — a new account, even if a verified email matches | Strict isolation; users get separate accounts per IdP |
-| `confirm` | Prompt the user to authenticate with their local password or passkey before linking **(default; Keycloak-equivalent safety posture)** | Any public-facing realm |
+| `confirm` | Ask for the local password before linking. An account without a password or passkey, for example that of an invited person, gets a link by email instead **(default; Keycloak-equivalent safety posture)** | Any public-facing realm |
 | `auto` | Silently link on verified email match — no re-auth step | Single high-trust IdP where the IdP verifies email (Google, Microsoft) — **account-takeover risk otherwise** |
+
+**An account without a password or passkey confirms by email.** Hearth sends a link to the
+account's own address. It works once, for 10 minutes, and only in the browser where the person
+started to sign in: the link alone connects nothing, and neither does that browser without it.
 
 **An unverified address never opens or connects an account that exists.** When the provider does
 not say that the address is verified, and an account already has that address, or had it until it

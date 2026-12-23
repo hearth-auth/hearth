@@ -10,6 +10,8 @@ A first sign-in through an external provider (OIDC, GitHub, Apple or SAML) SHALL
 - A user whose account is already linked to the provider SHALL sign in whatever the policy and `allow_new_users` say.
 - `allow_new_users` SHALL NOT lift the realm's user quota, network policy or MFA rules.
 
+- At start and at a reload, the server SHALL log a warning that names each provider without `allow_new_users` in a realm whose policy is `invite_only` or `disabled`.
+
 #### Scenario: Registration is closed
 - **WHEN** somebody without an account signs in through a provider without `allow_new_users`, in a realm without an `auth.registration` block
 - **THEN** the answer is `403`, and the realm has no new user
@@ -25,3 +27,19 @@ A first sign-in through an external provider (OIDC, GitHub, Apple or SAML) SHALL
 #### Scenario: An address outside the allowed domains
 - **WHEN** the policy is `domain_restricted`, and the provider asserts an address in another domain or no address
 - **THEN** the answer is `403`, and the realm has no new user
+
+### Requirement: An account without a sign-in method is linked through its address
+With `link_existing_accounts: confirm`, an active account that has neither a password nor a passkey SHALL be linked to an external identity only after the person opens a link that Hearth mails to the account's own address.
+
+- The link SHALL count only in the browser that made the external sign-in, for at most 10 minutes, and once.
+- Opening the link SHALL link nothing by itself: the person confirms on a page.
+- The link SHALL stop working when the account gets a password or passkey, or its address changes.
+- Neither the mailed link alone nor the browser alone SHALL link the account.
+
+#### Scenario: An invited person uses the company provider
+- **WHEN** an invited person without a password signs in through a provider that verified the invited address, opens the mailed link in the same browser and confirms
+- **THEN** the external identity is linked to the invited account, and the sign-in completes
+
+#### Scenario: The link is opened somewhere else
+- **WHEN** the mailed link is opened in a browser that did not make the external sign-in
+- **THEN** the answer is `400`, and nothing is linked

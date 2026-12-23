@@ -8,7 +8,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use hearth::audit::{AuditEngine, AuditQuery};
 use hearth::core::{Clock, IdpId, SystemClock, Timestamp};
-use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
+use hearth::identity::email::{
+    EmailBranding, EmailError, EmailMessage, EmailSender, EmailService, LoggingEmailSender,
+};
 use hearth::identity::federation::{
     compute_federation_state_mac, FederationSecret, IdpConfig, IdpKind, LinkMode, StateBag,
     StubFederationTransport,
@@ -16,8 +18,9 @@ use hearth::identity::federation::{
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::tokens::RsaSigningKey;
 use hearth::identity::{
-    CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
-    IdentityConfig, IdentityEngine, RealmConfig, RegistrationPolicy, UpdateRealmRequest,
+    CleartextPassword, CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest,
+    CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
+    OrganizationRole, RealmConfig, RegistrationPolicy, UpdateRealmRequest,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -48,7 +51,41 @@ struct Rig {
     idp_id: IdpId,
 }
 
+#[derive(Default)]
+struct Outbox(std::sync::Mutex<Vec<EmailMessage>>);
+
+impl EmailSender for Outbox {
+    fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
+        self.0.lock().expect("outbox").push(message.clone());
+        Ok(())
+    }
+}
+
+impl Outbox {
+    fn service(self: &Arc<Self>) -> Arc<EmailService> {
+        Arc::new(
+            EmailService::new(
+                Arc::clone(self) as Arc<dyn EmailSender>,
+                "Hearth".to_string(),
+                None,
+                EmailBranding::default(),
+                String::new(),
+                None,
+            )
+            .expect("email service"),
+        )
+    }
+
+    fn mails(&self) -> Vec<EmailMessage> {
+        self.0.lock().expect("outbox").clone()
+    }
+}
+
 fn build_rig(stub: Arc<StubFederationTransport>) -> Rig {
+    build_rig_with_mail(stub, null_email_service())
+}
+
+fn build_rig_with_mail(stub: Arc<StubFederationTransport>, mail: Arc<EmailService>) -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
     let _ = temp.keep();
@@ -126,7 +163,7 @@ fn build_rig(stub: Arc<StubFederationTransport>) -> Rig {
         Arc::clone(&audit),
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
-        Some(null_email_service()),
+        Some(mail),
         Arc::clone(&clock),
     )
     .with_dev_mode(true)
@@ -780,6 +817,13 @@ fn start_confirm_link_flow(
             },
         )
         .expect("create local user");
+    rig.identity
+        .set_password(
+            &rig.realm_id,
+            existing.id(),
+            &CleartextPassword::from_string("correct-horse-battery".to_string()),
+        )
+        .expect("set password");
     seed_state(rig, "state-scoped", "nonce-scoped");
     stub_successful_oidc_callback(
         stub,
@@ -877,7 +921,7 @@ fn scoped_confirm_page_renders_where_the_bare_route_cannot() {
 
 #[test]
 fn scoped_confirm_submit_links_the_external_identity() {
-    use hearth::identity::{CleartextPassword, UpdateUserRequest, UserStatus};
+    use hearth::identity::{UpdateUserRequest, UserStatus};
 
     let stub = Arc::new(StubFederationTransport::new());
     let rig = build_rig(Arc::clone(&stub));
@@ -899,13 +943,6 @@ fn scoped_confirm_submit_links_the_external_identity() {
     let csrf_field = csrf_field_from(&body_text(page));
     let cookie = format!("{cookie}; {csrf_cookie}");
 
-    rig.identity
-        .set_password(
-            &rig.realm_id,
-            &user_id,
-            &CleartextPassword::from_string("correct-horse-battery".to_string()),
-        )
-        .expect("set password");
     rig.identity
         .update_user(
             &rig.realm_id,
@@ -1294,13 +1331,6 @@ fn confirm_link_submit_reports_a_locked_account_as_locked() {
         .expect("the local user");
     let password = "correct-horse-battery";
     rig.identity
-        .set_password(
-            &rig.realm_id,
-            user.id(),
-            &hearth::identity::CleartextPassword::from_string(password.to_string()),
-        )
-        .expect("set password");
-    rig.identity
         .update_user(
             &rig.realm_id,
             user.id(),
@@ -1681,4 +1711,180 @@ fn an_unverified_address_gets_one_answer_whether_it_is_free_taken_or_deleted() {
     for (state, s, l, c) in &answers[1..] {
         assert_eq!((s, l, c), (status, location, cookies), "{state}");
     }
+}
+
+struct Waiting {
+    rig: Rig,
+    outbox: Arc<Outbox>,
+    user: hearth::core::UserId,
+    page: String,
+    browser: String,
+}
+
+fn invited_person_signs_in_upstream() -> Waiting {
+    let stub = Arc::new(StubFederationTransport::new());
+    let outbox = Arc::new(Outbox::default());
+    let rig = build_rig_with_mail(Arc::clone(&stub), outbox.service());
+    set_allow_new_users(&rig, false);
+    let inviter = add_local_user(&rig, "owner@corp.example");
+    let org = rig
+        .identity
+        .create_organization(
+            &rig.realm_id,
+            &CreateOrganizationRequest {
+                name: "Corp".to_string(),
+                slug: "corp".to_string(),
+                ..Default::default()
+            },
+        )
+        .expect("create organization");
+    let (_, token) = rig
+        .identity
+        .create_invitation(
+            &rig.realm_id,
+            &CreateInvitationRequest {
+                org_id: org.id().clone(),
+                email: "invited@corp.example".to_string(),
+                role: OrganizationRole::Member,
+                invited_by: inviter,
+            },
+        )
+        .expect("invite");
+    let user = rig
+        .identity
+        .accept_invitation(&rig.realm_id, &token)
+        .expect("accept")
+        .user_id()
+        .clone();
+
+    let resp = sign_in_upstream(&rig, &stub, "ext-invited", "invited@corp.example", true);
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let page = resp.headers()["location"]
+        .to_str()
+        .expect("text")
+        .to_string();
+    let browser = confirm_cookie_from(&resp);
+    Waiting {
+        rig,
+        outbox,
+        user,
+        page,
+        browser,
+    }
+}
+
+impl Waiting {
+    fn get(&self, uri: &str, cookies: &str) -> axum::http::Response<Body> {
+        send(
+            &self.rig.app,
+            Request::builder()
+                .header("cookie", cookies)
+                .uri(uri)
+                .body(Body::empty())
+                .expect("request"),
+        )
+    }
+
+    fn mailed_link(&self) -> String {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while self.outbox.mails().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let mails = self.outbox.mails();
+        assert_eq!(mails.len(), 1, "one mail to the account's address");
+        assert_eq!(mails[0].to, "invited@corp.example");
+        let start = mails[0].text_body.find("/ui/").expect("a link");
+        mails[0].text_body[start..]
+            .split_whitespace()
+            .next()
+            .expect("a link")
+            .to_string()
+    }
+
+    fn open_mailed_link(&self) -> String {
+        let resp = self.get(&self.mailed_link(), &self.browser);
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let cookie = resp.headers()["set-cookie"].to_str().expect("text");
+        cookie.split(';').next().expect("a cookie").to_string()
+    }
+
+    fn submit(&self, cookies: &str) -> axum::http::Response<Body> {
+        let ticket = ticket_from_confirm_cookie(&self.browser);
+        send(
+            &self.rig.app,
+            Request::builder()
+                .method("POST")
+                .uri(&self.page)
+                .header(
+                    "cookie",
+                    format!("{}; hearth_ui_csrf=c-1; {cookies}", self.browser),
+                )
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!("ticket={ticket}&_csrf=c-1")))
+                .expect("request"),
+        )
+    }
+
+    fn linked(&self) -> Option<hearth::core::UserId> {
+        self.rig
+            .identity
+            .find_user_by_external_identity(&self.rig.realm_id, &self.rig.idp_id, "ext-invited")
+            .expect("look up link")
+    }
+}
+
+#[test]
+fn an_invited_person_without_a_password_connects_the_provider_through_a_mailed_link() {
+    let person = invited_person_signs_in_upstream();
+    let page = body_text(person.get(&person.page, &person.browser));
+    assert!(page.contains("Check your email"), "{page}");
+    assert!(!page.contains("type=\"password\""), "{page}");
+    assert_eq!(person.linked(), None, "nothing is connected yet");
+
+    let mailed = person.open_mailed_link();
+    let page = body_text(person.get(&person.page, &format!("{}; {mailed}", person.browser)));
+    assert!(page.contains("Connect"), "{page}");
+    assert_eq!(person.linked(), None, "opening the link connects nothing");
+
+    let resp = person.submit(&mailed);
+    assert!(has_session(&resp), "{:?}", resp.status());
+    assert_eq!(person.linked(), Some(person.user.clone()));
+}
+
+#[test]
+fn a_mailed_link_connects_nothing_in_a_browser_that_did_not_start_the_sign_in() {
+    let person = invited_person_signs_in_upstream();
+    let mailed = person.open_mailed_link();
+    let resp = person.get(&person.page, &mailed);
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(body_text(resp).contains("same browser"));
+    assert_eq!(person.linked(), None);
+}
+
+#[test]
+fn the_browser_that_started_the_sign_in_connects_nothing_without_the_mail() {
+    for guess in ["", "hearth_link_token=wrong"] {
+        let person = invited_person_signs_in_upstream();
+        let resp = person.submit(guess);
+        assert!(!has_session(&resp), "{guess:?}");
+        assert_eq!(person.linked(), None, "{guess:?}");
+    }
+}
+
+#[test]
+fn a_mailed_link_stops_counting_once_the_account_has_a_password() {
+    let person = invited_person_signs_in_upstream();
+    let mailed = person.open_mailed_link();
+    person
+        .rig
+        .identity
+        .set_password(
+            &person.rig.realm_id,
+            &person.user,
+            &CleartextPassword::from_string("a-long-enough-password".to_string()),
+        )
+        .expect("set password");
+    let resp = person.submit(&mailed);
+    assert!(!has_session(&resp));
+    assert_eq!(person.linked(), None);
 }

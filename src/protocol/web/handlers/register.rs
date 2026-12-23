@@ -539,6 +539,17 @@ async fn register_submit_impl(
     Redirect::to(&sent_url).into_response()
 }
 
+pub(in crate::protocol::web) fn email_base_url(state: &WebState, headers: &HeaderMap) -> String {
+    derive_base_url(
+        state
+            .config
+            .as_ref()
+            .and_then(|c| c.onboarding.base_url.as_deref()),
+        &state.fallback_base_url(),
+        headers,
+    )
+}
+
 pub(in crate::protocol::web) fn send_verification_email_off_path(
     state: &Arc<WebState>,
     realm: &Realm,
@@ -553,14 +564,7 @@ pub(in crate::protocol::web) fn send_verification_email_off_path(
         );
         return;
     };
-    let base = derive_base_url(
-        state
-            .config
-            .as_ref()
-            .and_then(|c| c.onboarding.base_url.as_deref()),
-        &state.fallback_base_url(),
-        headers,
-    );
+    let base = email_base_url(state, headers);
     let verify_url = format!("{base}{action_prefix}/verify-email?token={token}");
     let branding = realm.config().email_branding.clone();
     let stored_verification = realm.config().email_templates.get("verification").cloned();

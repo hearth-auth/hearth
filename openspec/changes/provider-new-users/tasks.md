@@ -1,3 +1,5 @@
 - [x] 1.1 Test first: `tests/web_ui_federation.rs` signs strangers in under each registration policy; `tests/saml_web_hardening.rs` does so through SAML.
 - [x] 1.2 Check the policy where the account of an external user is created.
+- [x] 1.4 One answer for a refused sign-in and for an unverified address; the reason goes to the log.
+- [x] 1.5 Link an account without a password or passkey through a mailed link.
 - [x] 1.3 Add `allow_new_users` to the provider settings, the reference, the guide and the examples.
