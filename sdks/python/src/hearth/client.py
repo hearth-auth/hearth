@@ -79,7 +79,7 @@ class HearthClient:
         client_id: str | None = None,
         client_secret: str | None = None,
         jwks_ttl: float | None = None,
-        timeout: float = 30.0,
+        timeout: float | httpx.Timeout | None = 30.0,
         audience: str = DEFAULT_AUDIENCE,
     ):
         if not audience:
