@@ -40,6 +40,9 @@ pub fn router(state: WebState) -> Router {
     };
     web.fallback(serve_branded_404)
         .with_state(shared)
+        .layer(axum::middleware::from_fn(
+            crate::protocol::http::retry_after_on_503,
+        ))
         .layer(security::SecurityHeadersLayer::new(
             security::SecurityConfig {
                 hsts_enabled: tls_enabled,
