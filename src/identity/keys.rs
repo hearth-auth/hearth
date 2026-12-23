@@ -338,6 +338,10 @@ pub(crate) fn encode_global_signing_key() -> Vec<u8> {
     b"sys:global:key".to_vec()
 }
 
+pub(crate) fn web_cookie_secret_key() -> Vec<u8> {
+    b"sys:web:cookie_secret".to_vec()
+}
+
 pub(crate) fn legacy_oidc_rsa_scan_prefix() -> Vec<u8> {
     b"sys:oidc:rsa:".to_vec()
 }
@@ -1153,6 +1157,10 @@ pub(crate) fn encode_consumed_device_code(device_code_hash: &str) -> Vec<u8> {
 
 pub(crate) fn encode_consumed_magic_link(token_hash: &str) -> Vec<u8> {
     encode_consumed("magic", token_hash)
+}
+
+pub(crate) fn encode_consumed_passkey_challenge(challenge_hash: &str) -> Vec<u8> {
+    encode_consumed("passkey", challenge_hash)
 }
 
 pub(crate) fn encode_consumed_password_reset(token_hash: &str) -> Vec<u8> {

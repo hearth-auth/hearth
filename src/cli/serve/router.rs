@@ -63,7 +63,7 @@ pub(super) fn build_router(
         Arc::clone(&engines.rbac),
         Arc::clone(&audit_chain.audit),
         Arc::clone(&onboarding_service),
-        web::CookieSecret::random(),
+        web::CookieSecret::from_bytes(engines.identity.web_cookie_secret()?),
         Some(Arc::clone(&onboarding.email_service)),
         Arc::clone(&node.clock),
     )

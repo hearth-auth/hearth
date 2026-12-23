@@ -9,9 +9,9 @@ use crate::core::{Clock, LockUnpoisoned};
 use crate::identity::credentials;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::prelude::*;
 use crate::identity::tokens::SigningKey;
 use crate::identity::types::{Realm, RealmStatus};
-use crate::identity::webauthn::WebAuthnChallengeStore;
 use crate::storage::{Precondition, StorageEngine};
 
 use super::{
@@ -50,6 +50,7 @@ impl EmbeddedIdentityEngine {
             Self::assemble(storage, clock, config, rbac, audit, dummy_hash, signing_key);
         engine.purge_legacy_oidc_rsa_keys();
         engine.seed_system_realm_if_absent()?;
+        engine.web_cookie_secret()?;
         engine.restore_attempt_trackers_from_wal()?;
         engine.control.reload()?;
         engine.control_worker = engine.control.start();
@@ -111,7 +112,6 @@ impl EmbeddedIdentityEngine {
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             ip_login_rate_trackers: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            webauthn_challenges: WebAuthnChallengeStore::new(),
             session_limit_locks: Mutex::new(HashMap::new()),
             jti_locks: Mutex::new(HashMap::new()),
             token_redemption_locks: Mutex::new(HashMap::new()),
@@ -204,7 +204,6 @@ impl EmbeddedIdentityEngine {
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             ip_login_rate_trackers: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            webauthn_challenges: WebAuthnChallengeStore::new(),
             session_limit_locks: Mutex::new(HashMap::new()),
             jti_locks: Mutex::new(HashMap::new()),
             token_redemption_locks: Mutex::new(HashMap::new()),

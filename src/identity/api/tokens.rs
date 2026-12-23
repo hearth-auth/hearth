@@ -64,6 +64,8 @@ pub trait TokenEngine: Send + Sync {
         now_secs: i64,
     ) -> Result<(), IdentityError>;
 
+    fn web_cookie_secret(&self) -> Result<[u8; 32], IdentityError>;
+
     fn get_realm_dpop_nonce_secret(&self, realm_id: &RealmId) -> Result<[u8; 32], IdentityError>;
 
     fn block_dpop_jkt(&self, realm_id: &RealmId, jkt: &str) -> Result<(), IdentityError>;

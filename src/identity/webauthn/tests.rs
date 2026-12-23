@@ -5,6 +5,13 @@ fn test_realm() -> RealmId {
     RealmId::new(uuid::Uuid::nil())
 }
 
+const CHALLENGE_SIZE: usize = 32;
+
+fn generate_challenge() -> Result<Vec<u8>, ring::error::Unspecified> {
+    ring::rand::generate::<[u8; CHALLENGE_SIZE]>(&ring::rand::SystemRandom::new())
+        .map(|bytes| bytes.expose().to_vec())
+}
+
 mod ceremonies;
 mod challenges;
 mod parsing;
