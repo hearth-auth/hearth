@@ -1,6 +1,8 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use axum::response::IntoResponse as _;
+
 use crate::core::{rate_limit_key_str, ClientId, ExpiringMap, RealmId, UserId};
 
 pub const LIMITER_CAPACITY: usize = 100_000;
@@ -279,6 +281,17 @@ impl JwksRateLimiter {
 
 pub const REALMS_ARE_YAML_MANAGED: &str =
     "Realms are managed via hearth.yaml. Remove this endpoint from your client.";
+
+pub(crate) fn realms_are_yaml_managed() -> axum::response::Response {
+    (
+        axum::http::StatusCode::METHOD_NOT_ALLOWED,
+        axum::Json(serde_json::json!({
+            "error": "method_not_allowed",
+            "message": REALMS_ARE_YAML_MANAGED
+        })),
+    )
+        .into_response()
+}
 
 pub const SUPERUSER_PERMISSION: &str = "hearth.admin";
 

@@ -678,6 +678,8 @@ or
 
 Realms are the top-level tenancy boundary in Hearth. They are **not created or modified through the Admin API** — they are declared in `hearth.yaml` and reconciled at startup. `POST /admin/realms` and `PATCH /admin/realms/{id}` both return `405 Method Not Allowed` with a message directing you to `hearth.yaml`.
 
+The same holds for every setting of a realm. These requests return `405 Method Not Allowed` and change nothing: `PATCH /admin/realms/{id}/config`, `PATCH /admin/realms/{id}/branding`, and `PUT` and `DELETE /admin/realms/{id}/email-templates/{kind}`. `GET` on branding and email templates still shows the values in use.
+
 To provision a realm:
 
 1. Add an entry under `realms:` in `hearth.yaml`.

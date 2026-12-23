@@ -1411,7 +1411,7 @@ realms:
 
 Controls Dynamic Client Registration (RFC 7591) for this realm — whether third-party applications may self-register OAuth clients via `POST /register`. When absent, DCR defaults to `disabled` and only admins may create clients via the admin API.
 
-The DCR policy can also be changed at runtime without restarting the server via `PATCH /admin/realms/{realm_id}/config` with `{"dcr_policy": "disabled"|"open"|"authenticated"|null}`. A `null` value resets to the `hearth.yaml` value.
+The policy comes from this file only. To change it, edit `hearth.yaml` and reload.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
