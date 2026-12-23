@@ -62,6 +62,8 @@ pub struct RealmManifest {
     pub record_counts: RecordCounts,
     #[serde(default)]
     pub audit_chain_included: bool,
+    #[serde(default)]
+    pub direct_grants_included: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +143,7 @@ mod tests {
                     ..Default::default()
                 },
                 audit_chain_included: false,
+                direct_grants_included: false,
             }],
             checksums: [("realms/acme/users.ndjson".to_string(), "abc123".to_string())]
                 .into_iter()

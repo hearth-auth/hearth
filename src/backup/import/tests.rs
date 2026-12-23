@@ -214,6 +214,7 @@ fn make_archive_of(
                 ..Default::default()
             },
             audit_chain_included: false,
+            direct_grants_included: false,
         }],
         checksums: std::collections::BTreeMap::new(),
         sections_encrypted: true,

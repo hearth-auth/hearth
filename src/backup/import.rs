@@ -30,6 +30,7 @@ use super::{decrypt_member, unwrap_dek, ArchiveReader, BackupError, DecryptReade
 
 mod members;
 mod realm_restore;
+mod warnings;
 
 pub(crate) const RECOGNIZED_MEMBERS: &[&str] = &[
     "realm.json",
@@ -540,10 +541,11 @@ impl BackupImporter {
             id_token_rsa_pkcs8: id_token_rsa_pkcs8.map(|z| z.as_slice()),
             audit: checked.audit,
             restored_realm_id: None,
+            unknown_peppers: 0,
             report,
             progress: RestoreProgress::new("import", self.progress_interval),
         };
-        self.warn_about_an_older_archive(realm_slug, reader, &checked);
+        restore.warn_about_an_older_archive(reader);
         let prefix = format!("realms/{realm_slug}/");
         let paths: Vec<String> = restore_order(&opts.mode)
             .iter()
@@ -555,39 +557,10 @@ impl BackupImporter {
             let name = path.strip_prefix(&prefix).unwrap_or(path);
             restore.member(name, path, raw)
         })?;
+        restore.warn_about_unknown_peppers();
         restore.open_the_realm()?;
         restore.progress.finish();
         Ok(restore.report)
-    }
-
-    fn warn_about_an_older_archive(
-        &self,
-        realm_slug: &str,
-        reader: &ArchiveReader,
-        checked: &CheckedRealm,
-    ) {
-        if checked.present.contains(USER_PERMISSIONS_MEMBER) {
-            return;
-        }
-        warn!(
-            realm = realm_slug,
-            "an older Hearth wrote this archive and left out the permissions granted directly \
-             to a user and the additional roles of organization members; compare the users' \
-             permissions with the original realm and grant what is missing"
-        );
-        if self.identity.has_password_pepper() {
-            let users = reader
-                .realms()
-                .iter()
-                .find(|r| r.slug == realm_slug)
-                .map_or(0, |r| r.record_counts.credentials);
-            warn!(
-                realm = realm_slug,
-                users,
-                "an older Hearth wrote this archive and did not record which passwords use the \
-                 pepper; the users in this count whose password was hashed with it must reset it"
-            );
-        }
     }
 
     fn check_archived_signing_keys(
@@ -1086,6 +1059,7 @@ struct RealmRestore<'a> {
     id_token_rsa_pkcs8: Option<&'a [u8]>,
     audit: Option<CheckedAudit>,
     restored_realm_id: Option<RealmId>,
+    unknown_peppers: u64,
     report: ImportReport,
     progress: RestoreProgress,
 }

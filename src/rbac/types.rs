@@ -244,6 +244,8 @@ pub struct OrganizationRoleGrant {
     pub org_id: OrganizationId,
     pub user_id: UserId,
     pub role_name: String,
+    #[serde(default)]
+    pub role_id: Option<RoleId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

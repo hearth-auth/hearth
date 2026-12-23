@@ -194,19 +194,28 @@ impl RbacRecordEngine for EmbeddedRbacEngine {
     ) -> Result<(), RbacError> {
         let prefix = keys::org_extra_role_realm_scan_prefix(realm_id);
         let end = keys::prefix_end(&prefix);
+        let mut failure = None;
         self.store
             .visit_entries(realm_id, &prefix, &end, &mut |key, _| {
                 if let Some((org_id, user_id, role_name)) = keys::decode_org_extra_role(key) {
+                    let role_id = match self.load_role_id_by_name(realm_id, role_name) {
+                        Ok(role_id) => role_id,
+                        Err(e) => {
+                            failure = Some(e);
+                            return std::ops::ControlFlow::Break(());
+                        }
+                    };
                     return visit(OrganizationRoleGrant {
                         org_id,
                         user_id,
                         role_name: role_name.to_string(),
+                        role_id,
                     });
                 }
                 tracing::warn!(%realm_id, "skipping an unreadable organization role grant");
                 std::ops::ControlFlow::Continue(())
             })?;
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 
     fn import_role(

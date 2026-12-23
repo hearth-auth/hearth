@@ -123,11 +123,18 @@ the remaining row at the end of a run so it cannot be missed.
   then treats every password as hashed without a pepper. A user whose password
   was hashed with one cannot sign in with it and must reset it. When the target
   has a pepper configured, the restore warns and says how many users have a
-  password.
+  password. Give `hearth backup restore` the server's `--config`: without it the
+  command cannot see the pepper.
 
 **A pepper is configuration, not data.** The archive names the pepper version of
 each password, never the key. The target needs the same `security.password.pepper`
-as the original server, or users with peppered passwords cannot sign in.
+as the original server, or users with peppered passwords cannot sign in. When
+its version is missing from the target's configuration, the restore warns and says
+how many users that concerns.
+
+**An additional role of an organization member comes back only with its own role.**
+If the name now belongs to another role in the target realm, the restore skips the
+member's role and lists it in the report.
 
 Two things about the closed families are worth knowing before you rely on them.
 

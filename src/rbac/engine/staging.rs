@@ -159,6 +159,16 @@ impl EmbeddedRbacEngine {
         if exists && !overwrite {
             return Ok(None);
         }
+        let holder = store
+            .get(
+                realm_id,
+                &keys::encode_role_name(realm_id, &grant.role_name),
+            )?
+            .map(|bytes| Self::de::<RoleId>(&bytes))
+            .transpose()?;
+        if holder.is_none() || holder != grant.role_id {
+            return Err(RbacError::RoleNotFound);
+        }
         Ok(Some((
             vec![(key, Self::ser(&grant.role_name)?)],
             Self::outcome(exists),

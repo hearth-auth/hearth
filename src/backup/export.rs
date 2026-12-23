@@ -239,6 +239,7 @@ impl BackupExporter {
             slug,
             record_counts: counts,
             audit_chain_included,
+            direct_grants_included: true,
         })
     }
 
