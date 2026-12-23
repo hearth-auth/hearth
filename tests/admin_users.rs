@@ -1712,6 +1712,30 @@ async fn create_user_does_not_wait_for_a_kdf_permit() {
     );
 }
 
+fn assert_import_is_audited(
+    h: &common::TestHarness,
+    realm: &RealmId,
+    user: &hearth::identity::User,
+) {
+    let created = h
+        .audit()
+        .query(&AuditQuery {
+            action: Some(AuditAction::UserCreated),
+            ..AuditQuery::for_realm(realm.clone())
+        })
+        .expect("audit");
+    let id = user.id().as_uuid().to_string();
+    let event = created.iter().find(|e| e.resource_id == id);
+    let event = event.expect("the import is audited");
+    assert_ne!(event.actor, "system", "the event names the administrator");
+    assert_eq!(
+        event.metadata,
+        Some(serde_json::json!({
+            "password": "imported", "source": "import", "via": "admin_api"
+        }))
+    );
+}
+
 #[tokio::test]
 async fn an_imported_user_follows_the_rules_of_the_realm_like_a_created_one() {
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -1770,11 +1794,14 @@ async fn an_imported_user_follows_the_rules_of_the_realm_like_a_created_one() {
     );
     let entry = |email: &str, attributes: serde_json::Value| serde_json::json!({"email": email, "display_name": "User", "attributes": attributes});
     let ok = serde_json::json!({"department": "sales"});
+    let mut with_password = entry("one@example.com", ok.clone());
+    with_password["password_hash"] =
+        "$2b$04$abcdefghijklmnopqrstuuS8GxNXZYjLFxV1Xbqc2I44TmWcAb90a".into();
     let payload = serde_json::json!({"users": [
         entry("reserved@example.com", ok.clone()),
         entry("missing@example.com", serde_json::json!({})),
         entry("unknown@example.com", serde_json::json!({"department": "sales", "x": "y"})),
-        entry("one@example.com", ok.clone()),
+        with_password,
         entry("two@example.com", ok.clone()),
         entry("over@example.com", ok),
     ]});
@@ -1805,15 +1832,5 @@ async fn an_imported_user_follows_the_rules_of_the_realm_like_a_created_one() {
         .expect("read")
         .expect("imported");
     assert_eq!(one.required_actions(), [RequiredAction::VerifyEmail]);
-    let created = h
-        .audit()
-        .query(&AuditQuery {
-            action: Some(AuditAction::UserCreated),
-            ..AuditQuery::for_realm(realm.clone())
-        })
-        .expect("audit");
-    let id = one.id().as_uuid().to_string();
-    let event = created.iter().find(|e| e.resource_id == id);
-    let actor = event.expect("the import is audited").actor.as_str();
-    assert_ne!(actor, "system", "the event names the administrator");
+    assert_import_is_audited(&h, &realm, &one);
 }

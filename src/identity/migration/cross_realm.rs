@@ -41,6 +41,7 @@ impl Default for CrossRealmMigrateOptions {
 
 #[derive(Debug, Default)]
 pub struct CrossRealmMigrationReport {
+    pub already_completed: bool,
     pub migrated: u64,
     pub skipped: u64,
     pub failed: u64,
@@ -117,16 +118,17 @@ pub fn execute_cross_realm_migration(
     let sys = keys::system_realm_id();
     let mut report = CrossRealmMigrationReport::default();
 
-    let completed_key = keys::config_migration_completed_key(src_slug);
-    if migration_completed(storage, src_slug)? {
+    if migration_completed(storage, src_slug, dst_realm_id, opts.move_semantics)? {
         info!(
             src_slug,
             "cross-realm migration already completed; skipping"
         );
+        report.already_completed = true;
         return Ok(report);
     }
 
     let started = refuse_other_destination(engine, storage, dst_realm_id, src_slug)?;
+    let run = Run::new(src_slug, dst_realm_id, opts.move_semantics);
 
     info!(
         src_slug,
@@ -135,23 +137,24 @@ pub fn execute_cross_realm_migration(
         "starting cross-realm user migration"
     );
 
-    let Some(mut user_ids) = list_source_users(engine, src_realm_id, src_slug) else {
-        return Ok(report);
+    let mut user_ids = match list_source_users(engine, src_realm_id) {
+        Ok(user_ids) => user_ids,
+        Err(e) => {
+            let failed = format!("the users of the realm '{src_slug}' cannot be listed: {e}");
+            error!("migration: nobody was migrated; the next start tries again: {failed}");
+            report.failed += 1;
+            report.failed_users.push(failed);
+            return Ok(report);
+        }
     };
-    let mut unfinished =
-        unfinished_copies(storage, src_slug).map_err(|e| not_started(src_slug, &e))?;
+    let mut unfinished = run
+        .unfinished_copies(storage)
+        .map_err(|e| not_started(src_slug, &e))?;
     unfinished.retain(|user_id| !user_ids.contains(user_id));
     user_ids.append(&mut unfinished);
 
     if user_ids.is_empty() {
-        if let Err(e) = storage.put(&sys, &completed_key, b"done") {
-            warn!(
-                error = %e,
-                src_slug,
-                "migration: failed to write completion marker for empty source; \
-                 re-run may re-scan source realm unnecessarily"
-            );
-        }
+        run.mark_completed(storage);
         return Ok(report);
     }
 
@@ -161,14 +164,14 @@ pub fn execute_cross_realm_migration(
             storage,
             src_realm_id,
             dst_realm_id,
-            src_slug,
+            &run,
             &user_ids,
             &mut report,
         )
         .map_err(CrossRealmMigrationError::Conflict)?;
     }
 
-    if !started {
+    if opts.move_semantics && !started {
         let destination = dst_realm_id.as_uuid().to_string();
         storage
             .put(
@@ -188,7 +191,7 @@ pub fn execute_cross_realm_migration(
             &access,
             storage,
             realms,
-            src_slug,
+            &run,
             opts,
             user_id,
             &mut report,
@@ -202,13 +205,8 @@ pub fn execute_cross_realm_migration(
             "migration: some users were not migrated and stay in the source realm; \
              the next start tries them again"
         );
-    } else if let Err(e) = storage.put(&sys, &completed_key, b"done") {
-        warn!(
-            error = %e,
-            src_slug,
-            "migration: failed to write completion marker; \
-             re-run will re-migrate all users — check storage health"
-        );
+    } else {
+        run.mark_completed(storage);
     }
 
     info!(
@@ -225,12 +223,127 @@ pub fn execute_cross_realm_migration(
 pub fn migration_completed(
     storage: &dyn StorageEngine,
     src_slug: &str,
+    dst_realm_id: &RealmId,
+    move_semantics: bool,
 ) -> Result<bool, CrossRealmMigrationError> {
-    let key = keys::config_migration_completed_key(src_slug);
-    storage
-        .get(&keys::system_realm_id(), &key)
-        .map(|row| row.is_some())
-        .map_err(|e| not_started(src_slug, &e))
+    let run = Run::new(src_slug, dst_realm_id, move_semantics);
+    let is_marked = |run: &str| {
+        let key = keys::config_migration_completed_key(run);
+        let marker = storage.get(&keys::system_realm_id(), &key);
+        marker.map(|marker| marker.is_some())
+    };
+    let completed = is_marked(&run.name).and_then(|marked| {
+        Ok(marked || (is_marked(src_slug)? && run.was_run_by_an_earlier_version(storage)?))
+    });
+    completed.map_err(|e| not_started(src_slug, &e))
+}
+
+struct Run {
+    name: String,
+    source: String,
+    destination: RealmId,
+    move_semantics: bool,
+}
+
+impl Run {
+    fn new(source: &str, destination: &RealmId, move_semantics: bool) -> Self {
+        let kind = if move_semantics { "move" } else { "copy" };
+        Self {
+            name: format!("{source}:{}:{kind}", destination.as_uuid()),
+            source: source.to_string(),
+            destination: destination.clone(),
+            move_semantics,
+        }
+    }
+
+    fn mark_completed(&self, storage: &dyn StorageEngine) {
+        let key = keys::config_migration_completed_key(&self.name);
+        if let Err(e) = storage.put(&keys::system_realm_id(), &key, DONE_MARKER) {
+            warn!(
+                error = %e,
+                src_slug = self.source,
+                "migration: the completion was not stored; the next start checks every user again"
+            );
+        }
+    }
+
+    fn progress(
+        &self,
+        storage: &dyn StorageEngine,
+        user_id: &UserId,
+    ) -> Result<Progress, StorageError> {
+        let marker = |run: &str| {
+            let key = keys::config_migration_progress_key(run, user_id);
+            storage.get(&keys::system_realm_id(), &key)
+        };
+        if let Some(marker) = marker(&self.name)? {
+            return Ok(Progress::of(&marker));
+        }
+        match marker(&self.source)? {
+            Some(earlier) if self.has_user(storage, user_id)? => Ok(Progress::of(&earlier)),
+            _ => Ok(Progress::NotCopied),
+        }
+    }
+
+    fn unfinished_copies(&self, storage: &dyn StorageEngine) -> Result<Vec<UserId>, StorageError> {
+        let mut users = BTreeSet::new();
+        for run in [&self.name, &self.source] {
+            for user_id in progress_rows(storage, run)? {
+                if self.progress(storage, &user_id)? == Progress::Copying {
+                    users.insert(user_id);
+                }
+            }
+        }
+        Ok(users.into_iter().collect())
+    }
+
+    fn was_run_by_an_earlier_version(
+        &self,
+        storage: &dyn StorageEngine,
+    ) -> Result<bool, StorageError> {
+        if !progress_rows(storage, &self.name)?.is_empty() {
+            return Ok(false);
+        }
+        let history = keys::config_migration_history_key(&self.source);
+        let history = storage.get(&keys::system_realm_id(), &history)?;
+        let history = history.and_then(|row| serde_json::from_slice::<EarlierRun>(&row).ok());
+        if history.is_some_and(|run| run.move_semantics != self.move_semantics) {
+            return Ok(false);
+        }
+        let users = progress_rows(storage, &self.source)?;
+        for user_id in &users {
+            if self.has_user(storage, user_id)? {
+                return Ok(true);
+            }
+        }
+        Ok(users.is_empty())
+    }
+
+    fn has_user(
+        &self,
+        storage: &dyn StorageEngine,
+        user_id: &UserId,
+    ) -> Result<bool, StorageError> {
+        let user = storage.get(&self.destination, &keys::encode_user_id(user_id))?;
+        Ok(user.is_some())
+    }
+}
+
+#[derive(Deserialize)]
+struct EarlierRun {
+    move_semantics: bool,
+}
+
+fn progress_rows(storage: &dyn StorageEngine, run: &str) -> Result<Vec<UserId>, StorageError> {
+    let prefix = keys::config_migration_progress_prefix(run);
+    let end = keys::prefix_end(&prefix);
+    let rows = storage.scan(&keys::system_realm_id(), &prefix, &end)?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| std::str::from_utf8(&row.key[prefix.len()..]).ok())
+        .filter_map(|id| uuid::Uuid::parse_str(id).ok())
+        .map(UserId::new)
+        .collect())
 }
 
 fn not_started(src_slug: &str, reason: &dyn std::fmt::Display) -> CrossRealmMigrationError {
@@ -257,6 +370,13 @@ fn refuse_other_destination(
     if started == dst_realm_id.as_uuid().to_string() {
         return Ok(true);
     }
+    if let Ok(earlier) = uuid::Uuid::parse_str(&started).map(RealmId::new) {
+        if migration_completed(storage, src_slug, &earlier, true)?
+            || migration_completed(storage, src_slug, &earlier, false)?
+        {
+            return Ok(false);
+        }
+    }
     let name = |id: &str| {
         let realm = uuid::Uuid::parse_str(id)
             .ok()
@@ -276,48 +396,22 @@ fn refuse_other_destination(
 fn list_source_users(
     engine: &dyn IdentityEngine,
     src_realm_id: &RealmId,
-    src_slug: &str,
-) -> Option<Vec<UserId>> {
+) -> Result<Vec<UserId>, IdentityError> {
     let mut user_ids: Vec<UserId> = Vec::new();
     let mut after: Option<UserId> = None;
     loop {
-        let step = match engine.walk_users(
+        let step = engine.walk_users(
             src_realm_id,
             UserWalk::All,
             after.as_ref(),
             crate::core::MAX_PAGE_LIMIT,
-        ) {
-            Ok(s) => s,
-            Err(e) => {
-                warn!(error = %e, src_slug, "failed to list source users; aborting migration");
-                return None;
-            }
-        };
+        )?;
         user_ids.extend(step.users.iter().map(|u| u.id().clone()));
         if !step.more || step.last.is_none() {
-            break;
+            return Ok(user_ids);
         }
         after = step.last;
     }
-    Some(user_ids)
-}
-
-fn unfinished_copies(
-    storage: &dyn StorageEngine,
-    src_slug: &str,
-) -> Result<Vec<UserId>, StorageError> {
-    let prefix = keys::config_migration_progress_prefix(src_slug);
-    let rows = storage.scan(
-        &keys::system_realm_id(),
-        &prefix,
-        &keys::prefix_end(&prefix),
-    )?;
-    let copying = rows.iter().filter(|row| row.value == COPYING_MARKER);
-    Ok(copying
-        .filter_map(|row| std::str::from_utf8(&row.key[prefix.len()..]).ok())
-        .filter_map(|id| uuid::Uuid::parse_str(id).ok())
-        .map(UserId::new)
-        .collect())
 }
 
 fn check_destination_conflicts(
@@ -325,12 +419,12 @@ fn check_destination_conflicts(
     storage: &dyn StorageEngine,
     src_realm_id: &RealmId,
     dst_realm_id: &RealmId,
-    src_slug: &str,
+    run: &Run,
     user_ids: &[UserId],
     report: &mut CrossRealmMigrationReport,
 ) -> Result<(), MigrationConflictError> {
     for user_id in user_ids {
-        let progress = Progress::read(storage, src_slug, user_id);
+        let progress = run.progress(storage, user_id);
         if !matches!(progress, Ok(Progress::NotCopied)) {
             continue;
         }
@@ -374,19 +468,12 @@ enum Progress {
 }
 
 impl Progress {
-    fn read(
-        storage: &dyn StorageEngine,
-        src_slug: &str,
-        user_id: &UserId,
-    ) -> Result<Self, StorageError> {
-        let key = keys::config_migration_progress_key(src_slug, user_id);
-        let marker = storage.get(&keys::system_realm_id(), &key)?;
-        Ok(match marker.as_deref() {
-            None => Self::NotCopied,
-            Some(COPYING_MARKER) => Self::Copying,
-            Some(COPIED_MARKER) => Self::Copied,
-            Some(_) => Self::Done,
-        })
+    fn of(marker: &[u8]) -> Self {
+        match marker {
+            COPYING_MARKER => Self::Copying,
+            COPIED_MARKER => Self::Copied,
+            _ => Self::Done,
+        }
     }
 }
 
@@ -399,14 +486,12 @@ fn migrate_user(
     access: &AccessCopy<'_>,
     storage: &dyn StorageEngine,
     realms: (&RealmId, &RealmId),
-    src_slug: &str,
+    run: &Run,
     opts: &CrossRealmMigrateOptions,
     user_id: &UserId,
     report: &mut CrossRealmMigrationReport,
 ) {
-    match try_migrate_user(
-        engine, access, storage, realms, src_slug, opts, user_id, report,
-    ) {
+    match try_migrate_user(engine, access, storage, realms, run, opts, user_id, report) {
         Ok(UserOutcome::Migrated) => report.migrated += 1,
         Ok(UserOutcome::Skipped) => report.skipped += 1,
         Ok(UserOutcome::NotInSource) => {}
@@ -430,12 +515,12 @@ fn try_migrate_user(
     access: &AccessCopy<'_>,
     storage: &dyn StorageEngine,
     (src_realm_id, dst_realm_id): (&RealmId, &RealmId),
-    src_slug: &str,
+    run: &Run,
     opts: &CrossRealmMigrateOptions,
     user_id: &UserId,
     report: &mut CrossRealmMigrationReport,
 ) -> Result<UserOutcome, String> {
-    let progress_key = keys::config_migration_progress_key(src_slug, user_id);
+    let progress_key = keys::config_migration_progress_key(&run.name, user_id);
     let mark = |marker: &[u8]| {
         storage
             .put(&keys::system_realm_id(), &progress_key, marker)
@@ -451,7 +536,8 @@ fn try_migrate_user(
             .map_err(|e| format!("the progress was not stored: {e}"))
     };
 
-    let progress = Progress::read(storage, src_slug, user_id)
+    let progress = run
+        .progress(storage, user_id)
         .map_err(|e| format!("the progress cannot be read: {e}"))?;
     if progress == Progress::Done {
         return Ok(UserOutcome::Migrated);
@@ -476,7 +562,7 @@ fn try_migrate_user(
         {
             warn!(
                 email = %crate::identity::email::mask_email_address(user.email()),
-                src_slug, "skipping user: already exists in destination realm"
+                src_slug = run.source, "skipping user: already exists in destination realm"
             );
             return Ok(UserOutcome::Skipped);
         }
@@ -506,8 +592,12 @@ fn try_migrate_user(
         report.add_notes(&user, notes);
     }
 
-    let notes = records_not_copied(engine, storage, (src_realm_id, dst_realm_id), &user)
-        .map_err(|e| format!("the agents and provider links cannot be read: {e}"))?;
+    let notes =
+        records_not_copied(engine, storage, (src_realm_id, dst_realm_id), &user).map_err(|e| {
+            format!(
+                "the agents, provider links, directory identifier and consents cannot be read: {e}"
+            )
+        })?;
     report.add_notes(&user, notes);
 
     if opts.move_semantics {
@@ -528,7 +618,7 @@ fn try_migrate_user(
     info!(
         user_uuid = %user_id.as_uuid(),
         email = %crate::identity::email::mask_email_address(user.email()),
-        src_slug,
+        src_slug = run.source,
         "user migrated"
     );
     Ok(UserOutcome::Migrated)
@@ -656,6 +746,28 @@ fn records_not_copied(
                  before '{providers}' is set up there"
             )
         });
+    }
+
+    if engine
+        .get_scim_external_id(src_realm_id, user.id())?
+        .is_some()
+    {
+        notes.push(
+            "the identifier of the user directory (SCIM) is not copied; let the directory send \
+             the user again to the destination realm"
+                .to_string(),
+        );
+    }
+    let applications: BTreeSet<_> = engine
+        .list_consents_by_user(src_realm_id, user.id())?
+        .into_iter()
+        .map(|consent| consent.record.client_id)
+        .collect();
+    if !applications.is_empty() {
+        notes.push(format!(
+            "the consent for {} application(s) is not copied; each one asks for the consent again",
+            applications.len()
+        ));
     }
 
     let owned = ListAgentsQuery {

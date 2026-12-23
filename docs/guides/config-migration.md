@@ -54,6 +54,8 @@ realms:
       on_conflict: skip
 ```
 
+Each source, destination and kind (move or copy) runs once. After a copy to one realm, a later start can copy or move the users of the same source to another realm: replace the `copy_from` entry, because one start serves one destination. A move to a realm that already got a copy finds every user there: `on_conflict` decides, so Hearth refuses to start by default.
+
 A move or a copy runs at the start of Hearth only. A configuration reload (`SIGHUP`) of a file with an unfinished `migrate_from` or `copy_from` is refused and changes nothing. If a user could not be moved, the log of the last start names the reason: remove it and start Hearth again. To give up the move, put the source realm back into the file and remove `migrate_from` or `copy_from`.
 
 One source realm goes to one destination realm. When two realms name the same source in `migrate_from` or `copy_from`, the configuration is refused and the message names both realms.
@@ -67,9 +69,9 @@ One source realm goes to one destination realm. When two realms name the same so
 
 ### Atomicity and crash safety
 
-The account of each user is written as an atomic batch, and a progress key (`config:migration:progress:{source}:{user_id}`) records how far the user has come. If Hearth stops during the migration, the next boot continues where it stopped, with each `on_conflict` setting. A user who is already in the destination is not copied again: the next boot only removes the account from the source.
+The account of each user is written as an atomic batch, and a progress key (`config:migration:progress:{source}:{destination_id}:{move or copy}:{user_id}`) records how far the user has come. If Hearth stops during the migration, the next boot continues where it stopped, with each `on_conflict` setting. A user who is already in the destination is not copied again: the next boot only removes the account from the source.
 
-The account in the source goes only when the account and the access of the user (see "Roles, groups, permissions and organizations") are in the destination. When one of them cannot be written, the user stays complete in the source, the migration is recorded as failed, an error in the log names the user ID with the reason, and the next boot tries again. This also applies when the destination organization is suspended or full.
+The account in the source goes only when the account and the access of the user (see "Roles, groups, permissions and organizations") are in the destination. When one of them cannot be written, the user stays complete in the source, the migration is recorded as failed, an error in the log names the user ID with the reason, and the next boot tries again. When the users of the source realm cannot be listed, nobody is migrated, the migration is recorded as failed in the same way, and the next boot tries again. This also applies when the destination organization is suspended or full.
 
 An unfinished migration belongs to its destination. When `hearth.yaml` names another destination realm before the migration is finished, Hearth refuses to start and changes nothing. Either put the first destination back and start again, or remove `migrate_from` or `copy_from` and move the remaining users by hand.
 
@@ -112,8 +114,10 @@ These things of a user are not copied, and a move deletes them with the account.
 | Links to outside sign-in providers | The user links the account again after the first sign-in. A user with no password and no passkey can sign in with a link by e-mail, when the destination realm allows it (`allowed_auth_methods`). If not, add the same provider to the destination realm. The log has a line of its own for each of these users. |
 | Agents that the user owns | Create the agent again in the destination realm. It gets new credentials. |
 | Roles, groups and permissions that give administrator rights | Give them again in the destination realm. |
+| The identifier of the user in a user directory (SCIM) | Let the directory send the user again to the destination realm. |
+| Consents to applications | Each application asks for the consent again. |
 
-The log does not name these for each user. They do not come along either: sessions, consents to applications, and the external IDs of SCIM, so the directory has to link its users again. Applications, webhooks, roles, groups and organizations belong to a realm, not to a user: set them up in the destination realm before the move.
+Sessions do not come along either; the log does not name them. Applications, webhooks, roles, groups and organizations belong to a realm, not to a user: set them up in the destination realm before the move.
 
 To see what a move will leave out, run it as `copy_from` in a copy of the data directory first.
 

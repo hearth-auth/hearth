@@ -8,7 +8,8 @@ use crate::identity::migration::cross_realm::{
     CrossRealmMigrationReport,
 };
 use crate::identity::{
-    AgentOwner, CreateAgentRequest, CreateOrganizationRequest, OrganizationRole,
+    AgentOwner, ConsentGrant, ConsentKey, ConsentSurface, CreateAgentRequest,
+    CreateOrganizationRequest, OrganizationRole, RegisterClientRequest,
 };
 use crate::rbac::{
     AssignRoleRequest, CreateGroupRequest, CreateRoleRequest, EmbeddedRbacEngine, GroupId,
@@ -282,6 +283,11 @@ impl Portal {
             .collect()
     }
 
+    fn progress_key(&self) -> Vec<u8> {
+        let run = format!("old-portal:{}:move", self.destination.as_uuid());
+        keys::config_migration_progress_key(&run, &self.user)
+    }
+
     fn is_complete_in(&self, realm: &RealmId) -> bool {
         let user = self.engine.get_user(realm, &self.user).expect("read user");
         let roles = self.rbac.list_user_assignments(realm, &self.user);
@@ -376,6 +382,88 @@ fn an_unfinished_move_refuses_another_destination_and_changes_nothing() {
 }
 
 #[test]
+fn each_destination_gets_the_users_of_the_source() {
+    let portal = Portal::new();
+    let first = portal.migrate(&portal.destination, false).expect("copy");
+    assert_eq!((first.migrated, first.already_completed), (1, false));
+
+    let again = portal.migrate(&portal.destination, false).expect("again");
+    assert_eq!((again.migrated, again.already_completed), (0, true));
+
+    let second = portal.migrate(&portal.other, false).expect("second copy");
+    assert_eq!((second.migrated, second.already_completed), (1, false));
+    assert!(portal.is_complete_in(&portal.other));
+    assert!(portal.is_complete_in(&portal.source));
+}
+
+#[test]
+fn a_finished_copy_is_not_a_finished_move() {
+    let portal = Portal::new();
+    portal.migrate(&portal.destination, false).expect("copy");
+
+    let result = portal.move_to(&portal.destination);
+
+    assert!(
+        matches!(&result, Err(CrossRealmMigrationError::Conflict(e)) if e.emails.len() == 1),
+        "{result:?}"
+    );
+    assert!(portal.is_complete_in(&portal.source));
+}
+
+#[test]
+fn a_migration_that_an_older_version_finished_is_not_run_again() {
+    let portal = Portal::new();
+    portal.migrate(&portal.destination, false).expect("copy");
+    let system = keys::system_realm_id();
+    let markers = b"config:migration:".to_vec();
+    let rows = portal
+        .storage
+        .scan(&system, &markers, &keys::prefix_end(&markers))
+        .expect("markers");
+    for row in rows {
+        portal.storage.delete(&system, &row.key).expect("delete");
+    }
+    let user = portal.user.as_uuid();
+    for old in [
+        format!("config:migration:progress:old-portal:{user}"),
+        "config:migration:completed:old-portal".to_string(),
+    ] {
+        portal
+            .storage
+            .put(&system, old.as_bytes(), b"done")
+            .expect("old marker");
+    }
+
+    let same = portal.migrate(&portal.destination, false).expect("same");
+    assert_eq!((same.migrated, same.already_completed), (0, true));
+
+    let other = portal.migrate(&portal.other, false).expect("other");
+    assert_eq!((other.migrated, other.already_completed), (1, false));
+    assert!(portal.is_complete_in(&portal.other));
+}
+
+#[test]
+fn a_source_that_cannot_be_listed_is_a_failed_move_that_runs_again() {
+    let portal = Portal::new();
+    let broken = keys::encode_user_id(&UserId::generate());
+    portal
+        .storage
+        .put(&portal.source, &broken, b"not a user")
+        .expect("put");
+
+    let report = portal.move_to(&portal.destination).expect("report");
+
+    assert_eq!((report.migrated, report.failed), (0, 1), "{report:?}");
+    assert!(report.failed_users[0].contains("cannot be listed"));
+    portal
+        .storage
+        .delete(&portal.source, &broken)
+        .expect("delete");
+    let report = portal.move_to(&portal.destination).expect("report");
+    assert_eq!((report.migrated, report.failed), (1, 0), "{report:?}");
+}
+
+#[test]
 fn a_move_names_the_agents_and_provider_links_that_it_does_not_copy() {
     for has_password in [false, true] {
         let portal = Portal::new();
@@ -398,6 +486,31 @@ fn a_move_names_the_agents_and_provider_links_that_it_does_not_copy() {
             endpoint_url: None,
         };
         engine.create_agent(source, &agent, None).expect("agent");
+        engine
+            .set_scim_external_id(source, user, "directory-1")
+            .expect("directory id");
+        let client = engine
+            .register_client(
+                source,
+                &RegisterClientRequest {
+                    client_name: "Shop".to_string(),
+                    redirect_uris: vec!["https://shop.example.com/cb".to_string()],
+                    grant_types: vec!["authorization_code".to_string()],
+                    ..Default::default()
+                },
+            )
+            .expect("client");
+        let grant = ConsentGrant {
+            key: ConsentKey {
+                user_id: user.clone(),
+                client_id: client.client_id().clone(),
+                org_id: None,
+                resource: None,
+            },
+            scopes: vec!["openid".to_string()],
+            via: ConsentSurface::Web,
+        };
+        engine.grant_consent(source, &grant).expect("consent");
 
         let report = portal.move_to(&portal.destination).expect("move");
 
@@ -411,9 +524,14 @@ fn a_move_names_the_agents_and_provider_links_that_it_does_not_copy() {
         };
         assert_eq!(named(&["'corporate'", "link the account again"]), 1);
         assert_eq!(named(&["'Report bot'", "create it again"]), 1);
+        assert_eq!(named(&["user directory", "send the user again"]), 1);
+        assert_eq!(
+            named(&["consent for 1 application", "asks for the consent again"]),
+            1
+        );
         let only_provider = usize::from(!has_password);
         assert_eq!(named(&["no password", "'corporate'"]), only_provider);
-        assert_eq!(notes.len(), 2 + only_provider, "{notes:?}");
+        assert_eq!(notes.len(), 4 + only_provider, "{notes:?}");
         assert!(!notes.concat().contains("alice@example.com"), "{notes:?}");
     }
 }
@@ -862,7 +980,7 @@ fn a_move_that_stopped_half_way_starts_again_from_the_source_as_it_is_now() {
             continue;
         }
         let when = format!("stopped at write {write}: {first:?}");
-        let key = keys::config_migration_progress_key("old-portal", &portal.user);
+        let key = portal.progress_key();
         let progress = portal.storage.get(&keys::system_realm_id(), &key);
         let copied = progress.expect("read").as_deref() == Some(b"copied");
         portal.set_password("second-Password-2!");
@@ -905,7 +1023,7 @@ fn moved_but_still_in_the_source() -> Portal {
         portal.storage.arm(write, false);
         let _stopped = portal.move_to(&portal.destination);
         portal.storage.arm(NEVER, true);
-        let key = keys::config_migration_progress_key("old-portal", &portal.user);
+        let key = portal.progress_key();
         let progress = portal.storage.get(&keys::system_realm_id(), &key);
         if progress.expect("read").as_deref() == Some(b"copied") && portal.in_source() {
             return portal;
@@ -1127,7 +1245,7 @@ fn a_half_copy_goes_even_when_the_user_was_deleted_in_the_source() {
             break;
         }
         let when = format!("stopped at write {write}: {first:?}");
-        let key = keys::config_migration_progress_key("old-portal", &portal.user);
+        let key = portal.progress_key();
         let progress = portal.storage.get(&keys::system_realm_id(), &key);
         if progress.expect("read").as_deref() != Some(b"copying") {
             continue;
