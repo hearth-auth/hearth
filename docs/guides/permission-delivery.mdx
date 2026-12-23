@@ -61,7 +61,7 @@ Hearth resolves the user's effective roles, groups, and permissions at token iss
 <TabItem value="ts" label="TypeScript" default>
 
 ```ts
-import { useHasPermission } from '@hearth-auth/sdk';
+import { useHasPermission } from '@hearth-auth/sdk/react';
 
 // React hook — reads from JWT in context, no network call
 const canEdit = useHasPermission('docs.edit');

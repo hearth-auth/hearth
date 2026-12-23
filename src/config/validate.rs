@@ -247,18 +247,15 @@ impl Config {
                 });
             }
         }
+        super::durations::validate_durations(self, &mut issues);
         validate_realm_auth_configs_all(self.realms.as_ref(), &mut issues);
         validate_mfa_is_satisfiable(&self.auth, self.realms.as_ref(), &mut issues);
-        realm_auth::check_duration(
-            "auth.session_ttl".to_string(),
-            self.auth.session_ttl.as_deref(),
-            &mut issues,
-        );
         validate_realm_applications_all(self.realms.as_ref(), &mut issues);
         validate_realm_organizations_all(self.realms.as_ref(), &mut issues);
         validate_realm_federation_keys_all(self.realms.as_ref(), &mut issues);
         validate_realm_protected_resources_all(self.realms.as_ref(), self.dev_mode, &mut issues);
         validate_realm_introspection_clients_all(self.realms.as_ref(), &mut issues);
+        validate_realms_convert_all(self, &mut issues);
 
         if !self.dev_mode
             && self.email.transport == EmailTransport::Log
@@ -829,6 +826,51 @@ fn validate_realm_protected_resources_all(
     }
 }
 
+fn warn_about_reserved_realm_name(name: &str, config: &Config) {
+    let reserved = &config.security.reserved_slugs;
+    if crate::identity::validate_realm_name(name).is_err()
+        || reserved.iter().any(|slug| slug.eq_ignore_ascii_case(name))
+    {
+        tracing::warn!(
+            realm = name,
+            "this realm name is reserved: an existing realm keeps it, a new one is not created"
+        );
+    }
+}
+
+fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue>) {
+    for (name, realm) in config.realms.iter().flatten() {
+        if name == "system" || realm.archive_drop.unwrap_or(false) {
+            continue;
+        }
+        match crate::identity::validate_realm_name_form(name) {
+            Err(e) => issues.push(ValidationIssue {
+                field: format!("realms.{name}"),
+                reason: e.to_string(),
+            }),
+            Ok(()) => warn_about_reserved_realm_name(name, config),
+        }
+        for issue in super::reconcile::check_realm(name, realm) {
+            let covered = issues.iter().any(|known| {
+                known
+                    .field
+                    .strip_prefix(&issue.field)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+            });
+            if !covered {
+                issues.push(issue);
+            }
+        }
+        let converted = realm.to_realm_config(name, &config.auth, config.email.branding.as_ref());
+        for error in converted.err().into_iter().flatten() {
+            issues.push(ValidationIssue {
+                field: format!("realms.{name}"),
+                reason: error.to_string(),
+            });
+        }
+    }
+}
+
 fn validate_realm_introspection_clients_all(
     realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
@@ -957,14 +999,6 @@ fn validate_oidc_all(oidc: &OidcYamlConfig, dev_mode: bool, issues: &mut Vec<Val
             });
         }
     }
-    if let Some(ttl) = &oidc.authorization_code_ttl {
-        if parse_duration_to_micros(ttl).is_err() {
-            issues.push(ValidationIssue {
-                field: "oidc.authorization_code_ttl".to_string(),
-                reason: "invalid duration format".to_string(),
-            });
-        }
-    }
     if oidc.enforce_nonces == Some(false) {
         issues.push(ValidationIssue {
             field: "oidc.enforce_nonces".to_string(),
@@ -994,10 +1028,6 @@ fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>
     }
     if let Some(ttl) = &token.access_token_ttl {
         match parse_duration_to_micros(ttl) {
-            Err(_) => issues.push(ValidationIssue {
-                field: "token.access_token_ttl".to_string(),
-                reason: "invalid duration format".to_string(),
-            }),
             Ok(micros) if micros > ACCESS_TOKEN_TTL_MAX_MICROS => issues.push(ValidationIssue {
                 field: "token.access_token_ttl".to_string(),
                 reason: "access token TTL must not exceed 1 hour (HEA-SEC-27); \
@@ -1010,15 +1040,11 @@ fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>
                     "access token TTL exceeds 15 minutes; consider reducing it (HEA-SEC-27)"
                 );
             }
-            Ok(_) => {}
+            _ => {}
         }
     }
     if let Some(ttl) = &token.refresh_token_ttl {
         match parse_duration_to_micros(ttl) {
-            Err(_) => issues.push(ValidationIssue {
-                field: "token.refresh_token_ttl".to_string(),
-                reason: "invalid duration format".to_string(),
-            }),
             Ok(micros) if micros > REFRESH_TOKEN_TTL_MAX_MICROS => issues.push(ValidationIssue {
                 field: "token.refresh_token_ttl".to_string(),
                 reason: "refresh token TTL must not exceed 30 days (HEA-SEC-27)".to_string(),
@@ -1029,29 +1055,18 @@ fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>
                     "refresh token TTL exceeds 24 hours; consider enabling rotation (HEA-SEC-27)"
                 );
             }
-            Ok(_) => {}
+            _ => {}
         }
     }
     if let Some(grace) = &token.signing_key_rotation_grace_period {
         match parse_duration_to_micros(grace) {
-            Err(e) => issues.push(ValidationIssue {
-                field: "token.signing_key_rotation_grace_period".to_string(),
-                reason: format!("invalid duration: {e}"),
-            }),
-            Ok(micros) if micros < 0 => issues.push(ValidationIssue {
-                field: "token.signing_key_rotation_grace_period".to_string(),
-                reason: "signing-key rotation grace period must not be negative; \
-                         a negative window is applied as an effectively infinite grace \
-                         (audit 2026-08-28 §4.15#2)"
-                    .to_string(),
-            }),
             Ok(micros) if micros > REFRESH_TOKEN_TTL_MAX_MICROS => issues.push(ValidationIssue {
                 field: "token.signing_key_rotation_grace_period".to_string(),
                 reason: "signing-key rotation grace period must not exceed 30 days; \
                          the retired key stays trusted for the whole window"
                     .to_string(),
             }),
-            Ok(_) => {}
+            _ => {}
         }
     }
 }

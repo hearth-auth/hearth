@@ -30,7 +30,7 @@ The token, device-authorization, introspection, userinfo and JWKS URLs come from
 
 ### Audience
 
-`VerifyToken` and every RBAC helper always check the access token's `aud` (RFC 9068 §4); the check cannot be turned off. The expected audience defaults to `hearth.DefaultAudience` (`"hearth"`), the audience Hearth mints when a client names no resource. An API registered as a protected resource sets its resource URI:
+`VerifyToken` and every RBAC helper always check the access token's `aud` (RFC 9068 §4); the check cannot be turned off. The expected audience defaults to `hearth.DefaultAudience` (`"hearth"`), the audience Hearth mints when a client names no resource. When `token.audience` is set in `hearth.yaml`, use that value. An API registered as a protected resource sets its resource URI:
 
 ```go
 client := hearth.NewClient("https://hearth.example.com", "<your-realm-id>",
@@ -476,12 +476,19 @@ no per-request network call. A token that fails verification is rejected with
 HTTP 401 before any permission is read. The handler reads the verified claims
 with `hearth.ClaimsFromContext(r.Context())`.
 
-In every mode, a request without a token gets `401` with
-`WWW-Authenticate: Bearer realm="hearth"`. A token that does not verify
-(`ModeEmbedded`) or that introspection reports inactive gets `401` with
-`error="invalid_token"` added. A valid token without the permission gets `403`;
-in `ModeDecision` the server answers a bad token like a missing permission, so
-it gets `403` too.
+In every mode the middleware checks the token's audience, and the handler can
+read the claims with `ClaimsFromContext`:
+
+- No token: `401` with `WWW-Authenticate: Bearer realm="hearth"`.
+- A token for another audience, one that does not verify (`ModeEmbedded`), or one
+  that introspection reports inactive: `401` with `error="invalid_token"` added.
+- In `ModeEmbedded`, keys that cannot be fetched (Hearth is unreachable): `503`. The token was not
+  checked, so the answer does not say that it is invalid.
+- A valid token without the permission: `403`. In `ModeDecision` the server
+  answers a bad token like a missing permission, so it gets `403` too.
+
+To write an adapter for another framework, call `client.AuthenticateToken(ctx, token)` and answer its error with
+`hearth.RefusalResponse(err)`.
 
 ```go
 mw := hearth.RequirePermission(client, "docs.edit", hearth.MiddlewareConfig{
@@ -517,9 +524,10 @@ if err == nil && resp.Allowed {
 ### `ModeIntrospection`
 
 Each request calls `POST /introspect` (RFC 7662). The server re-resolves live
-RBAC and echoes the configured mode back in the response. If the echoed mode
-does not match `ExpectedMode` the middleware returns `403` without falling back
-to a local check.
+RBAC and echoes the configured mode back in the response. If the echoed mode is
+missing or does not match `ExpectedMode` the middleware returns `403` without
+falling back to a local check. The claims in the request context hold the live
+roles, permissions and groups.
 
 ```go
 mw := hearth.RequirePermission(client, "docs.edit", hearth.MiddlewareConfig{
@@ -567,7 +575,7 @@ mw := hearth.RequirePermission(client, "api.write", hearth.MiddlewareConfig{
 
 **`TokenExpiredError`** — the token's `exp` claim is in the past. Refresh the token or re-authenticate.
 
-**`TokenInvalidError`** — JWT signature does not match any key in the JWKS. If the server recently rotated keys the SDK will re-fetch once automatically; persistent failures indicate a key mismatch.
+**`TokenInvalidError`** — JWT signature does not match any key in the JWKS. If the server recently rotated keys the SDK will re-fetch once automatically; persistent failures indicate a key mismatch. A key that Hearth withdraws stops working when the cached key set expires (5 min by default, `WithJWKSTTL`).
 
 **`TokenAudienceError`** — the token's `aud` claim does not contain the expected audience (`WithAudience`, default `"hearth"`). Set `WithAudience` to the resource URI the token was issued for; the client ID is not the audience.
 
@@ -582,7 +590,7 @@ Enable in `hearth.yaml`:
 agent_auth:
   capabilities:
     identity: true   # /v1/agents, /.well-known/agent.json
-    advanced: true   # /v1/aats, /v1/transaction-tokens, /v1/spiffe-mappings
+    advanced: true   # /v1/aats, /v1/transaction-tokens
 ```
 
 ### Agent CRUD + API keys

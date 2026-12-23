@@ -126,6 +126,8 @@ Duration fields accept human-readable strings with a single suffix:
 
 No spaces between the number and suffix. Fractional values are not supported — use a smaller unit instead (e.g. `"90s"` not `"1.5m"`).
 
+A duration is more than zero and at most 100 years. Hearth refuses to load a file with a zero, a negative or an unreadable duration. The one exception is `token.signing_key_rotation_grace_period`, which accepts `"0s"`. To turn a protection off, use its own switch, for example `enabled: false`.
+
 ---
 
 ## Top-Level Sections
@@ -596,7 +598,7 @@ JWT issuance parameters.
 | `audience` | string | `"hearth"` | The `aud` claim of an access token when the client names no `resource`. Every SDK checks `hearth` by default. To give an API its own audience, register it as a protected resource; its clients then request tokens with `resource=<its URI>`. |
 | `access_token_ttl` | duration | `"15m"` | Access token lifetime. |
 | `refresh_token_ttl` | duration | `"7d"` | Refresh token lifetime. |
-| `signing_key_rotation_grace_period` | duration | longest refresh-token TTL in the config (`"7d"` unless overridden) | How long a **config-driven** rotation (`realms.<name>.rotate_signing_key: true`, applied at startup) keeps the outgoing Ed25519 key in JWKS and accepts tokens signed with it. Defaulting to the refresh-token lifetime stops a planned rotation invalidating refresh tokens that have not reached their own `exp`; a shorter explicit value is honoured but logs a startup warning. Maximum `30d`. Does **not** apply to `POST /admin/realms/{id}/rotate-signing-key`, whose default is `0` — a revoking rotation, the remedy for a leaked key. |
+| `signing_key_rotation_grace_period` | duration | longest refresh-token TTL in the config (`"7d"` unless overridden) | How long a **config-driven** rotation (`realms.<name>.rotate_signing_key: true`, applied at startup) keeps the outgoing Ed25519 key in JWKS and accepts tokens signed with it. Defaulting to the refresh-token lifetime stops a planned rotation invalidating refresh tokens that have not reached their own `exp`; a shorter explicit value is honoured but logs a startup warning. Maximum `30d`. `"0s"` drops the outgoing key at once. Does **not** apply to `POST /admin/realms/{id}/rotate-signing-key`, whose default is `0` — a revoking rotation, the remedy for a leaked key. |
 | `claims_cache_max` | integer | `65536` | Maximum entries in the in-process token-claims cache on the `validate_token` hot path. A cache hit skips the Ed25519 verify + JSON parse. The cache is TTL-aware and evicts expired, then soonest-to-expire, entries once full (rather than refusing inserts), so the fast path stays reachable in steady state. Size this to the expected number of distinct access tokens validated concurrently; values are clamped to at least `1`. |
 
 ```yaml
@@ -1143,7 +1145,7 @@ Staged capability gate for agent authentication. Features are enabled per-capabi
 |-------|------|---------|-------------|
 | `capabilities.identity` | bool | `false` | **Phase A.** Agent identity surface: `POST/GET/PATCH/DELETE /v1/agents`, credential management (`/v1/agents/{id}/credentials/keys`, `/v1/agents/{id}/credentials`), and `GET /.well-known/agent.json`. |
 | `capabilities.approval` | bool | `false` | **Phase B+C.** Approval request lifecycle and tool-level permissions. Adds `POST/GET /v1/approval-requests`, `POST /v1/approval-requests/{id}/approve`, `POST /v1/approval-requests/{id}/deny`, and `POST /v1/tools/invoke`. Requires `identity: true`. |
-| `capabilities.advanced` | bool | `false` | **Phase D.** Attenuating Authorization Tokens (AATs), transaction tokens, cross-realm trust policies, and SPIFFE/mTLS workload identity. Adds `/v1/aats`, `/v1/transaction-tokens`, `/v1/spiffe-mappings`, `/v1/cross-realm-policies`. Requires `identity: true`. |
+| `capabilities.advanced` | bool | `false` | **Phase D.** Attenuating Authorization Tokens (AATs), transaction tokens, and cross-realm trust policies. Adds `/v1/aats`, `/v1/transaction-tokens`, `/v1/cross-realm-policies`. Requires `identity: true`. |
 
 All three capabilities default to `false` and all routes in each group return 404 (not 401) when the capability is disabled, preventing route fingerprinting (HEA-1138).
 
@@ -1152,7 +1154,7 @@ agent_auth:
   capabilities:
     identity: true    # Phase A — /v1/agents, /.well-known/agent.json
     # approval: true  # Phase B+C — /v1/approval-requests, /v1/tools/invoke
-    # advanced: true  # Phase D — /v1/aats, /v1/transaction-tokens, SPIFFE, cross-realm
+    # advanced: true  # Phase D — /v1/aats, /v1/transaction-tokens, cross-realm
 ```
 
 > **See also:** `openspec/specs/agent-identity/spec.md` for the full milestone map, normative phase definitions, and current implementation status.

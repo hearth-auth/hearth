@@ -302,25 +302,6 @@ fn parse_duration_invalid_suffix() {
 }
 
 #[test]
-fn parse_duration_refuses_a_value_that_does_not_fit() {
-    for text in [
-        "106751992d",
-        "9223372036854775807s",
-        "-9223372036854775807h",
-    ] {
-        let parsed = parse_duration_to_micros(text);
-        assert!(
-            parsed.as_ref().is_err_and(|e| e.contains("too long")),
-            "{text}: {parsed:?}"
-        );
-    }
-    assert_eq!(
-        parse_duration_to_micros("106751991d").expect("the longest whole number of days"),
-        106_751_991 * 86_400_000_000
-    );
-}
-
-#[test]
 fn parse_duration_empty() {
     assert!(parse_duration_to_micros("").is_err());
 }

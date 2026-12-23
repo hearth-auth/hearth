@@ -399,10 +399,8 @@ import {
   HearthApiClient,
   createHearth,
   createHearthAuth,
-  HearthProvider,
-  useHasRole,
-  useHasPermission,
 } from "@hearth-auth/sdk";
+import { HearthProvider, useHasRole, useHasPermission } from "@hearth-auth/sdk/react";
 
 // Server-side token verification
 const client = new HearthClient({

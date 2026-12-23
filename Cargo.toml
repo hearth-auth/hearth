@@ -29,7 +29,6 @@ path = "src/main.rs"
 askama = { version = "0.12", default-features = false }
 hashbrown = "0.17"
 pbjson = "0.9"
-pbjson-types = "0.9"
 prost = "0.14"
 argon2 = "0.5"
 axum = { version = "0.8", features = ["multipart"] }

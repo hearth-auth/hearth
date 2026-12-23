@@ -65,7 +65,6 @@ mod sessions;
 mod sharded_cache;
 mod signing_keys;
 mod single_use;
-pub(super) mod spiffe;
 mod start_up_window;
 mod state;
 mod store;

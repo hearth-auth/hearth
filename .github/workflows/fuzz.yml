@@ -35,7 +35,7 @@ on:
     branches: [main]
     # HEA-680: tighten triggers — fuzz smoke only matters when fuzz targets,
     # source code under fuzz, or the dependency graph change. Doc-only,
-    # template-only, or SDK-only PRs no longer pay for 10 parallel fuzz legs.
+    # template-only, or SDK-only PRs do not pay for the fuzz build.
     paths:
       - "fuzz/**"
       - "src/**"
@@ -63,26 +63,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # One job for all targets. Almost all of the time is the build of the hearth
+  # crate (about 14 minutes), and it is the same build for each target.
   fuzz-smoke:
-    name: Fuzz smoke (${{ matrix.target }})
+    name: Fuzz smoke (every target)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-
-    strategy:
-      fail-fast: false
-      matrix:
-        target:
-          - config_parse
-          - jwt_parse
-          - wal_entry_deserialize
-          - credential_verify
-          - oidc_request_parse
-          - webauthn_cbor_parse
-          - federation_claims
-          - saml_xml_parse
-          - token_exchange_parse
-          - redirect_uri_parse
-          - aat_parse
+    timeout-minutes: 35
 
     steps:
       - name: Checkout
@@ -100,7 +86,7 @@ jobs:
           # A nightly published between
           # 2026-07-29 and 2026-08-02 regressed rustc's memory use under
           # ASAN + sancov: one rustc reached 15.1 GB on a 15,989 MB runner and
-          # every leg died with exit 143 ("runner has received a shutdown
+          # every job died with exit 143 ("runner has received a shutdown
           # signal"). Proven by control experiment (PR #271): main's *unchanged*
           # last-green tree failed on floating nightly and passed on this pin,
           # with no other change.
@@ -115,7 +101,14 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz
 
-      - name: Fuzz smoke — ${{ matrix.target }} (1 000 runs)
+      - name: Build every target
+        run: cargo fuzz build
+
+      - name: Fuzz smoke, every target (1 000 runs each)
+        # The targets come from fuzz/Cargo.toml, so a new one needs no edit here.
+        # A target that fails does not stop the others: each one shows its result
+        # in the job summary, and the step fails at the end.
+        #
         # fuzz/seeds/<target>/ holds hand-crafted seed inputs committed to the
         # repo. fuzz/corpus/<target>/ (gitignored) is where libFuzzer
         # accumulates discovered inputs.
@@ -130,11 +123,25 @@ jobs:
         # developer running the documented command dirtied the repository.
         # The writable corpus goes first; the tracked seeds go second.
         run: |
-          SEEDS="fuzz/seeds/${{ matrix.target }}"
-          CORPUS="fuzz/corpus/${{ matrix.target }}"
-          mkdir -p "$CORPUS"
-          if [ -d "$SEEDS" ]; then
-            cargo fuzz run ${{ matrix.target }} "$CORPUS" "$SEEDS" -- -runs=1000
-          else
-            cargo fuzz run ${{ matrix.target }} "$CORPUS" -- -runs=1000
-          fi
+          targets="$(cargo fuzz list)"
+          [ -n "$targets" ] || { echo "::error::cargo fuzz list names no target"; exit 1; }
+          failed=0
+          { echo "| target | result |"; echo "| --- | --- |"; } >> "$GITHUB_STEP_SUMMARY"
+          for target in $targets; do
+            echo "::group::${target}"
+            SEEDS="fuzz/seeds/${target}"
+            CORPUS="fuzz/corpus/${target}"
+            mkdir -p "$CORPUS"
+            seeds=()
+            if [ -d "$SEEDS" ]; then seeds=("$SEEDS"); fi
+            result=ok
+            cargo fuzz run "$target" "$CORPUS" "${seeds[@]}" -- -runs=1000 || result=FAILED
+            echo "::endgroup::"
+            echo "${target}: ${result}"
+            echo "| ${target} | ${result} |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$result" != ok ]; then
+              echo "::error title=Fuzz smoke (${target})::the target failed; see its group in the log"
+              failed=1
+            fi
+          done
+          exit "$failed"

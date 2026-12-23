@@ -413,6 +413,8 @@ pub struct TokenYamlConfig {
     pub claims_cache_max: Option<usize>,
 }
 
+const MAX_DURATION_MICROS: i64 = 36_500 * 86_400_000_000;
+
 pub fn parse_duration_to_micros(s: &str) -> Result<i64, String> {
     let s = s.trim();
     if s.is_empty() {
@@ -440,7 +442,8 @@ pub fn parse_duration_to_micros(s: &str) -> Result<i64, String> {
 
     value
         .checked_mul(multiplier)
-        .ok_or_else(|| format!("duration '{s}' is too long"))
+        .filter(|micros| (-MAX_DURATION_MICROS..=MAX_DURATION_MICROS).contains(micros))
+        .ok_or_else(|| format!("duration '{s}' is longer than 100 years"))
 }
 
 #[cfg(test)]
