@@ -66,6 +66,7 @@ mod scope_grant;
 mod search_merge;
 mod sessions;
 mod sharded_cache;
+mod sign_in_ways;
 mod signing_keys;
 mod single_use;
 mod start_up_window;

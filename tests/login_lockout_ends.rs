@@ -102,7 +102,7 @@ impl Env {
         let id = self.harness.identity();
         id.enroll_totp(&self.realm, &self.user).expect("enroll");
         let secret = id
-            .load_pending_totp_secret(&self.realm, &self.user)
+            .load_pending_totp_secret(&self.realm, &self.user, None)
             .expect("lookup")
             .expect("a pending secret");
         id.verify_totp_enrollment(&self.realm, &self.user, &self.right_code(&secret))
