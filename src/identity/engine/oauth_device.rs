@@ -87,7 +87,7 @@ impl EmbeddedIdentityEngine {
             }),
             AuditAction::AuthorizationCodeExchanged,
             "device",
-            user_code,
+            &Self::audit_code_reference(&dc_hash),
         )?;
 
         Ok(())
@@ -420,7 +420,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             }),
             AuditAction::ConsentDenied,
             "device",
-            user_code,
+            &Self::audit_code_reference(&dc_hash),
         )?;
         Ok(())
     }

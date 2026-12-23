@@ -35,16 +35,9 @@
       <span class="font-mono text-xs font-medium text-ht-content-muted">hearth.yaml</span>
     </div>
     <pre class="overflow-x-auto p-6 font-mono text-xs leading-relaxed text-ht-content-secondary whitespace-pre">{{ yaml_content }}</pre>
-    {% if !read_only %}
     <div class="border-t border-divider px-6 py-3">
-      <form method="post" action="/ui/admin/settings/editor/apply" class="flex items-center gap-3">
-        {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
-        <textarea name="yaml" class="hidden">{{ yaml_content }}</textarea>
-        <p class="flex-1 text-xs text-ht-content-muted">JavaScript required for the diff preview and visual editor. Raw apply still works without JS.</p>
-        <button type="submit" class="btn-ember rounded px-3 py-1.5 text-xs font-semibold">Apply Changes</button>
-      </form>
+      <p class="text-xs text-ht-content-muted">The editor and the check need JavaScript. <a href="/ui/admin/settings/editor/export" class="underline">Download the file</a> to edit it without them.</p>
     </div>
-    {% endif %}
   </div>
 </div>
 
@@ -57,8 +50,9 @@
     <div>
       <h1 class="font-display text-2xl font-medium text-ht-content-primary">Config Editor</h1>
       <p class="mt-1 text-sm text-ht-content-muted">
-        Edit <code class="rounded-sm bg-ht-surface-elevated px-1 py-0.5 font-mono text-xs">hearth.yaml</code> directly.
-        Changes are validated before applying.
+        Edit a copy of <code class="rounded-sm bg-ht-surface-elevated px-1 py-0.5 font-mono text-xs">hearth.yaml</code>, check it and download it.
+        The console does not write the file: put it on the server yourself, then reload. A literal secret shows as
+        <code class="rounded-sm bg-ht-surface-elevated px-1 py-0.5 font-mono text-xs">&lt;hidden-secret&gt;</code>; put your value back before you use the file.
         {% if read_only %}
           <span class="font-medium text-warning-fg">Read-only — no config file path available.</span>
         {% endif %}
@@ -76,13 +70,13 @@
       </div>
     </div>
     <div class="flex items-center gap-2">
-      <a href="/ui/admin/settings" class="inline-flex items-center gap-1.5 rounded border border-strong bg-ht-surface-elevated px-3 py-1.5 text-sm font-medium text-ht-content-secondary hover-bg-divider">
+      <a href="/ui/admin/settings" class="whitespace-nowrap inline-flex items-center gap-1.5 rounded border border-strong bg-ht-surface-elevated px-3 py-1.5 text-sm font-medium text-ht-content-secondary hover-bg-divider">
         System Info
       </a>
       <button id="export-btn" type="button"
               class="inline-flex items-center gap-1.5 rounded border border-strong bg-ht-surface-elevated px-3 py-1.5 text-sm font-medium text-ht-content-secondary hover-bg-divider">
-        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></svg>
-        Export YAML
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        Download
       </button>
     </div>
   </div>
@@ -113,7 +107,13 @@
     <div id="validation-success"
          class="hidden mt-4 flex items-center gap-2 rounded-md bg-success/[0.08] px-4 py-2.5 ring-1 ring-success/20">
       <svg class="h-4 w-4 shrink-0 text-success-fg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-      <p class="text-xs font-medium text-success-fg">Configuration is valid. Ready to apply.</p>
+      <p class="text-xs font-medium text-success-fg">Configuration is valid. Ready to download.</p>
+    </div>
+
+    {# Realms that the edited file does not declare #}
+    <div id="validation-archives" role="status"
+         class="hidden mt-4 rounded-md bg-warning/[0.12] px-4 py-2.5 text-xs font-medium text-warning-fg">
+      This file does not declare these realms: <strong id="archive-names"></strong>. If you apply it, Hearth archives them and signs their users out.
     </div>
 
     {# Validation errors banner #}
@@ -123,7 +123,7 @@
         <svg class="h-4 w-4 shrink-0 text-danger-fg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
         <p class="text-xs font-medium text-danger-fg">
           <span id="error-count"></span> validation error(s).
-          <span id="error-inline-hint" class="hidden">Fix highlighted fields before applying.</span>
+          <span id="error-inline-hint" class="hidden">Fix the highlighted fields before you download.</span>
         </p>
       </div>
       <div id="orphan-errors"></div>
@@ -133,7 +133,7 @@
     {% if !read_only %}
     <div class="mt-4 flex items-center justify-between rounded-md bg-ht-surface-elevated px-6 py-3 ring-1 ring-divider-subtle">
       <p class="text-xs text-ht-content-muted">
-        Validated before applying. Server/storage changes require a restart.
+        Download the file, put it on the server and reload. Server and storage changes need a restart.
       </p>
       <div class="flex items-center gap-3">
         <button id="reset-btn" type="button"
@@ -147,10 +147,6 @@
         <button id="validate-btn" type="button"
                 class="rounded border border-strong px-3 py-1.5 text-xs font-medium text-ht-content-secondary hover-bg-divider disabled:opacity-50">
           Validate
-        </button>
-        <button id="apply-btn" type="button"
-                class="btn-ember rounded px-3 py-1.5 text-xs font-semibold disabled:opacity-50">
-          Apply Changes
         </button>
       </div>
     </div>
@@ -198,11 +194,13 @@
           Close
         </button>
         <button id="export-copy-btn" type="button"
-                class="inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-semibold transition-colors btn-ember">
+                class="inline-flex items-center gap-1.5 rounded border border-strong px-3 py-1.5 text-xs font-medium text-ht-content-secondary hover-bg-divider">
           <svg id="export-copy-icon" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           <svg id="export-check-icon" class="hidden h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
           <span id="export-copy-label">Copy</span>
         </button>
+        <a id="export-download" download="hearth.yaml" href="/ui/admin/settings/editor/export"
+           class="btn-ember rounded px-3 py-1.5 text-xs font-semibold">Download</a>
       </div>
     </div>
   </div>

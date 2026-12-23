@@ -286,16 +286,6 @@ fn body_cases(realm: &RealmId) -> Vec<(&'static str, String, &'static str)> {
             r#""role_name":"viewer""#,
         ),
         (
-            "PUT",
-            format!("/admin/realms/{r}/email-templates/verification"),
-            r#""default":{"subject":"Hi"}"#,
-        ),
-        (
-            "PUT",
-            format!("/admin/realms/{r}/email-templates/verification"),
-            r#""default":{"subject":"Hi"},"locales":{"fr":{"x":1}}"#,
-        ),
-        (
             "PATCH",
             format!("/admin/realms/{r}/users/{id}/required-actions"),
             r#""add":[]"#,

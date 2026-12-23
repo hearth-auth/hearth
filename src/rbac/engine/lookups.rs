@@ -13,7 +13,6 @@ use crate::rbac::types::{
     RoleStatus, Subject, TraversalKind, UserPermissionGrant,
 };
 
-use crate::rbac::api::RoleEngine;
 use crate::storage::ScanEntry;
 
 use super::EmbeddedRbacEngine;
@@ -159,7 +158,15 @@ impl EmbeddedRbacEngine {
         if parents.iter().all(|p| role.parent_roles.contains(p)) {
             return Ok(());
         }
-        let all = self.list_roles(realm_id, None, usize::MAX)?.items;
+        let prefix = keys::role_scan_prefix();
+        let rows = self
+            .store
+            .scan(realm_id, prefix, &keys::prefix_end(prefix))?;
+        let all = rows
+            .iter()
+            .filter(|row| !keys::is_role_name(&row.key))
+            .map(|row| Self::de::<Role>(&row.value))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut parents_of = RoleLinks::new();
         let mut children_of = RoleLinks::new();
         for child in &all {

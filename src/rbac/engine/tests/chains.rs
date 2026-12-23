@@ -295,3 +295,46 @@ fn raising_the_versions_of_a_groups_members_leaves_other_writes_free() {
     e.add_group_member(&realm, &outer, &user).expect("member");
     assert_eq!(*probe.free.lock().expect("free"), [true, true]);
 }
+
+#[test]
+fn a_role_that_lost_its_name_to_a_restored_one_still_counts_in_a_chain() {
+    let (e, realm) = mk_engine();
+    let give_parent = |role: &RoleId, parent: &RoleId| set_parents(&e, &realm, role, &[parent]);
+    let chain = |name: &str, length: usize| {
+        let ids: Vec<RoleId> = (0..length)
+            .map(|n| mk_role(&e, &realm, &format!("{name}{n}"), "docs.read"))
+            .collect();
+        for pair in ids.windows(2) {
+            give_parent(&pair[0], &pair[1]).expect("short chain");
+        }
+        ids
+    };
+    let lower = chain("lower", 5);
+    let upper = chain("upper", 5);
+    let nameless = mk_role(&e, &realm, "staff", "docs.read");
+    give_parent(&nameless, &upper[0]).expect("6 roles");
+    let mut restored = RoleEngine::get_role(&e, &realm, &nameless)
+        .expect("get")
+        .expect("role");
+    restored.id = RoleId::generate();
+    restored.parent_roles.clear();
+    e.import_role(&realm, &restored, true).expect("restore");
+    let listed = e.list_roles(&realm, None, usize::MAX).expect("roles").items;
+    assert!(listed.iter().all(|r| r.id != nameless), "no name row left");
+
+    give_parent(&lower[4], &nameless).expect("11 roles");
+    let extra = mk_role(&e, &realm, "extra", "docs.read");
+    for (role, parent) in [(&extra, &lower[0]), (&upper[4], &extra)] {
+        assert!(
+            matches!(
+                give_parent(role, parent),
+                Err(RbacError::DepthExceeded { .. })
+            ),
+            "12 roles in one chain"
+        );
+    }
+    assert!(matches!(
+        give_parent(&upper[4], &lower[0]),
+        Err(RbacError::CycleDetected { .. })
+    ));
+}

@@ -25,9 +25,17 @@ async fn store_cross_realm_policy(
 }
 
 #[cfg(feature = "dev-endpoints")]
+fn peer_user_actions_uri(f: &CrossRealmFixture) -> String {
+    format!(
+        "/admin/realms/{}/users/{}/required-actions",
+        f.peer_realm_id, f.peer_user_id
+    )
+}
+
+#[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn denying_cross_realm_policy_refuses_the_system_operator() {
-    const BODY: &str = r#"{"default_required_actions":["VERIFY_EMAIL"]}"#;
+    const BODY: &str = r#"{"add":["VERIFY_EMAIL"],"remove":[]}"#;
 
     let f = cross_realm_fixture("xrealm-policy-deny").await;
     store_cross_realm_policy(
@@ -38,7 +46,7 @@ async fn denying_cross_realm_policy_refuses_the_system_operator() {
     )
     .await;
 
-    let uri = format!("/admin/realms/{}/config", f.peer_realm_id);
+    let uri = peer_user_actions_uri(&f);
     let status =
         admin_patch_status(&f.state, &uri, &f.system_token, &f.system_realm_id, BODY).await;
 
@@ -53,7 +61,7 @@ async fn denying_cross_realm_policy_refuses_the_system_operator() {
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn permitting_cross_realm_policy_allows_the_system_operator() {
-    const BODY: &str = r#"{"default_required_actions":["VERIFY_EMAIL"]}"#;
+    const BODY: &str = r#"{"add":["VERIFY_EMAIL"],"remove":[]}"#;
 
     let f = cross_realm_fixture("xrealm-policy-allow").await;
     store_cross_realm_policy(
@@ -64,7 +72,7 @@ async fn permitting_cross_realm_policy_allows_the_system_operator() {
     )
     .await;
 
-    let uri = format!("/admin/realms/{}/config", f.peer_realm_id);
+    let uri = peer_user_actions_uri(&f);
     let status =
         admin_patch_status(&f.state, &uri, &f.system_token, &f.system_realm_id, BODY).await;
 
@@ -78,12 +86,12 @@ async fn permitting_cross_realm_policy_allows_the_system_operator() {
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn wildcard_cross_realm_policy_allows_the_system_operator() {
-    const BODY: &str = r#"{"default_required_actions":["VERIFY_EMAIL"]}"#;
+    const BODY: &str = r#"{"add":["VERIFY_EMAIL"],"remove":[]}"#;
 
     let f = cross_realm_fixture("xrealm-policy-wildcard").await;
     store_cross_realm_policy(&f.state, &f.peer_realm_id, &f.system_realm_id, &["*"]).await;
 
-    let uri = format!("/admin/realms/{}/config", f.peer_realm_id);
+    let uri = peer_user_actions_uri(&f);
     let status =
         admin_patch_status(&f.state, &uri, &f.system_token, &f.system_realm_id, BODY).await;
 
@@ -97,7 +105,7 @@ async fn wildcard_cross_realm_policy_allows_the_system_operator() {
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn unrelated_cross_realm_policy_leaves_the_default_permissive() {
-    const BODY: &str = r#"{"default_required_actions":["VERIFY_EMAIL"]}"#;
+    const BODY: &str = r#"{"add":["VERIFY_EMAIL"],"remove":[]}"#;
 
     let f = cross_realm_fixture("xrealm-policy-unrelated").await;
     store_cross_realm_policy(
@@ -108,7 +116,7 @@ async fn unrelated_cross_realm_policy_leaves_the_default_permissive() {
     )
     .await;
 
-    let uri = format!("/admin/realms/{}/config", f.peer_realm_id);
+    let uri = peer_user_actions_uri(&f);
     let status =
         admin_patch_status(&f.state, &uri, &f.system_token, &f.system_realm_id, BODY).await;
 
@@ -327,7 +335,7 @@ async fn admin_request(
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn operator_recovers_from_a_locking_policy_through_the_admin_route() {
-    const BODY: &str = r#"{"default_required_actions":["VERIFY_EMAIL"]}"#;
+    const BODY: &str = r#"{"add":["VERIFY_EMAIL"],"remove":[]}"#;
 
     let f = cross_realm_fixture("xrealm-valve").await;
     store_cross_realm_policy(
@@ -338,10 +346,10 @@ async fn operator_recovers_from_a_locking_policy_through_the_admin_route() {
     )
     .await;
 
-    let config_uri = format!("/admin/realms/{}/config", f.peer_realm_id);
+    let actions_uri = peer_user_actions_uri(&f);
     let locked = admin_patch_status(
         &f.state,
-        &config_uri,
+        &actions_uri,
         &f.system_token,
         &f.system_realm_id,
         BODY,
@@ -386,7 +394,7 @@ async fn operator_recovers_from_a_locking_policy_through_the_admin_route() {
 
     let recovered = admin_patch_status(
         &f.state,
-        &config_uri,
+        &actions_uri,
         &f.system_token,
         &f.system_realm_id,
         BODY,
@@ -402,7 +410,7 @@ async fn operator_recovers_from_a_locking_policy_through_the_admin_route() {
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn operator_authors_a_cross_realm_policy_into_a_tenant_realm() {
-    const BODY: &str = r#"{"default_required_actions":["VERIFY_EMAIL"]}"#;
+    const BODY: &str = r#"{"add":["VERIFY_EMAIL"],"remove":[]}"#;
 
     let f = cross_realm_fixture("xrealm-author").await;
     let list_uri = format!("/admin/realms/{}/cross-realm-policies", f.peer_realm_id);
@@ -430,10 +438,10 @@ async fn operator_authors_a_cross_realm_policy_into_a_tenant_realm() {
         "the policy must be stored in the tenant realm named in the path"
     );
 
-    let config_uri = format!("/admin/realms/{}/config", f.peer_realm_id);
+    let actions_uri = peer_user_actions_uri(&f);
     let status = admin_patch_status(
         &f.state,
-        &config_uri,
+        &actions_uri,
         &f.system_token,
         &f.system_realm_id,
         BODY,

@@ -1,18 +1,31 @@
 use super::error::ConfigError;
 
-pub const REMOVED_IN: &str = "3.0.0";
+const V3: &str = "3.0.0";
+
+const V5: &str = "5.0.0";
 
 #[derive(Debug, Clone, Copy)]
 pub struct RemovedKey {
     pub path: &'static str,
     pub feature: &'static str,
+    pub removed_in: &'static str,
     pub replacement: Option<&'static str>,
 }
 
 pub const REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
+        path: "realms.*.organizations",
+        feature: "declaring organizations in the file",
+        removed_in: V5,
+        replacement: Some(
+            "organizations are data: create and change them in the console or with \
+             /admin/organizations. Those that exist stay as they are",
+        ),
+    },
+    RemovedKey {
         path: "realms.*.saml_service_providers",
         feature: "the SAML IdP side (Hearth issuing assertions to service providers)",
+        removed_in: V3,
         replacement: Some(
             "Hearth stays a SAML service provider; connect applications to Hearth over OpenID \
              Connect",
@@ -21,56 +34,67 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
         path: "server.grpc_port",
         feature: "the public gRPC API",
+        removed_in: V3,
         replacement: Some("use the REST admin API under /admin"),
     },
     RemovedKey {
         path: "server.grpc_bind_address",
         feature: "the public gRPC API",
+        removed_in: V3,
         replacement: Some("use the REST admin API under /admin"),
     },
     RemovedKey {
         path: "server.grpc_allow_plaintext",
         feature: "the public gRPC API",
+        removed_in: V3,
         replacement: Some("use the REST admin API under /admin"),
     },
     RemovedKey {
         path: "security.grpc",
         feature: "the public gRPC API",
+        removed_in: V3,
         replacement: Some("use the REST admin API under /admin"),
     },
     RemovedKey {
         path: "security.risk_scorer",
         feature: "the risk scorer (adaptive step-up MFA)",
+        removed_in: V3,
         replacement: Some("MFA is a realm policy; set auth.mfa_required"),
     },
     RemovedKey {
         path: "sms",
         feature: "SMS one-time-code MFA",
+        removed_in: V3,
         replacement: Some("use a passkey, TOTP or recovery codes as the second factor"),
     },
     RemovedKey {
         path: "security.outbound_volume_shield.sms_soft_cap",
         feature: "SMS one-time-code MFA",
+        removed_in: V3,
         replacement: Some("use a passkey, TOTP or recovery codes as the second factor"),
     },
     RemovedKey {
         path: "security.outbound_volume_shield.sms_hard_cap",
         feature: "SMS one-time-code MFA",
+        removed_in: V3,
         replacement: Some("use a passkey, TOTP or recovery codes as the second factor"),
     },
     RemovedKey {
         path: "security.cross_realm_aggregation_cap.sms_realm_soft_cap",
         feature: "SMS one-time-code MFA",
+        removed_in: V3,
         replacement: Some("use a passkey, TOTP or recovery codes as the second factor"),
     },
     RemovedKey {
         path: "security.cross_realm_aggregation_cap.sms_realm_hard_cap",
         feature: "SMS one-time-code MFA",
+        removed_in: V3,
         replacement: Some("use a passkey, TOTP or recovery codes as the second factor"),
     },
     RemovedKey {
         path: "realms.*.fapi_profile",
         feature: "the FAPI 2.0 profile",
+        removed_in: V3,
         replacement: Some(
             "to require sender-constrained tokens, set dpop_bound_access_tokens: true on the \
              application",
@@ -79,6 +103,7 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
         path: "realms.*.applications.*.profile",
         feature: "the FAPI 2.0 profile",
+        removed_in: V3,
         replacement: Some(
             "to require sender-constrained tokens, set dpop_bound_access_tokens: true on the \
              application",
@@ -87,6 +112,7 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
         path: "realms.*.oauth_clients.*.profile",
         feature: "the FAPI 2.0 profile",
+        removed_in: V3,
         replacement: Some(
             "to require sender-constrained tokens, set dpop_bound_access_tokens: true on the \
              application",
@@ -95,6 +121,7 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
         path: "security.tarpit",
         feature: "the A-17 login tarpit",
+        removed_in: V3,
         replacement: Some(
             "use the per-IP and per-account rate limits and the CAPTCHA challenge \
              (security.captcha)",
@@ -103,6 +130,7 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
         path: "security.ip_reputation",
         feature: "IP reputation",
+        removed_in: V3,
         replacement: Some(
             "use the per-IP and per-account rate limits and the CAPTCHA challenge \
              (security.captcha)",
@@ -111,6 +139,7 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
         path: "security.providers",
         feature: "the abuse signal-provider block (bot signals and email reputation)",
+        removed_in: V3,
         replacement: Some(
             "use the per-IP and per-account rate limits and the CAPTCHA challenge \
              (security.captcha)",
@@ -128,7 +157,7 @@ pub(crate) fn removed_key_issue(yaml: &str, table: &[RemovedKey]) -> Option<Conf
         find_path(&root, &segments, String::new()).map(|key| ConfigError::RemovedKey {
             key,
             feature: removed.feature,
-            removed_in: REMOVED_IN,
+            removed_in: removed.removed_in,
             replacement: removed.replacement,
         })
     })
@@ -168,21 +197,25 @@ mod tests {
         RemovedKey {
             path: "sms",
             feature: "SMS OTP",
+            removed_in: V3,
             replacement: Some("use passkeys or TOTP"),
         },
         RemovedKey {
             path: "server.grpc_port",
             feature: "the public gRPC API",
+            removed_in: V3,
             replacement: None,
         },
         RemovedKey {
             path: "realms.*.saml_service_providers",
             feature: "the SAML IdP side",
+            removed_in: V3,
             replacement: None,
         },
         RemovedKey {
             path: "realms.*.clients.*.profile",
             feature: "the FAPI 2.0 profile",
+            removed_in: V3,
             replacement: None,
         },
     ];

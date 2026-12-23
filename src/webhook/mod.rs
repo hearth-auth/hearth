@@ -11,8 +11,8 @@ pub use engine::EmbeddedWebhookEngine;
 pub use error::WebhookError;
 pub use notifying_audit::NotifyingAuditEngine;
 pub use types::{
-    CreateWebhookRequest, DeliveryQuery, DeliveryStatus, UpdateWebhookRequest, WebhookDelivery,
-    WebhookQuery, WebhookSubscription, MAX_DELIVERY_ATTEMPTS, MIN_SECRET_LEN,
+    CreateWebhookRequest, DeliveryQuery, DeliveryStatus, PendingDelivery, UpdateWebhookRequest,
+    WebhookDelivery, WebhookQuery, WebhookSubscription, MAX_DELIVERY_ATTEMPTS, MIN_SECRET_LEN,
 };
 
 use crate::core::ImportOutcome;
@@ -48,7 +48,17 @@ pub trait WebhookEngine: Send + Sync {
         overwrite: bool,
     ) -> Result<ImportOutcome, WebhookError>;
 
-    fn record_delivery(&self, delivery: &WebhookDelivery) -> Result<(), WebhookError>;
+    fn save_pending(&self, pending: &PendingDelivery) -> Result<(), WebhookError>;
+
+    fn drop_pending(&self, pending: &PendingDelivery) -> Result<(), WebhookError>;
+
+    fn list_pending(&self) -> Result<Vec<PendingDelivery>, WebhookError>;
+
+    fn record_attempt(
+        &self,
+        delivery: &WebhookDelivery,
+        pending: &PendingDelivery,
+    ) -> Result<(), WebhookError>;
 
     fn list_deliveries(&self, query: &DeliveryQuery) -> Result<Vec<WebhookDelivery>, WebhookError>;
 }

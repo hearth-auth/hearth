@@ -58,6 +58,10 @@ webhook sink it shares code with:
    error path. That turns a blind SSRF into a semi-blind one, which is enough
    to exfiltrate an IMDS credential document.
 
+> **Update (December 2026):** the console's config editor no longer writes
+> `hearth.yaml`; it only checks and downloads a copy. The text below describes
+> the state at the time of the decision, which stands.
+
 Realm-level federation config is written through `hearth.yaml` and through the
 admin **visual config editor** (`POST /ui/admin/config-editor/visual/apply`),
 which is a raw JSON→YAML passthrough with no key allowlist that writes

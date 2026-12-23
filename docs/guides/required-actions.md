@@ -91,17 +91,16 @@ Every assignment and removal emits an audit event (`RequiredActionAssigned` / `R
 
 New users created in a realm automatically inherit a default required-actions list. This is useful for enforcing email verification on all self-registered accounts.
 
-`PATCH /admin/realms/{realm_id}/config`
+Set the list in `hearth.yaml`, then restart or reload Hearth:
 
-```bash
-curl -X PATCH https://auth.example.com/admin/realms/<realm-id>/config \
-  -H "Authorization: Bearer <admin-token>" \
-  -H "Content-Type: application/json" \
-  -H "X-Realm-ID: <realm-id>" \
-  -d '{"default_required_actions": ["VERIFY_EMAIL"]}'
+```yaml
+realms:
+  my-realm:
+    auth:
+      default_required_actions: [VERIFY_EMAIL]
 ```
 
-This replaces the entire default list. Pass `[]` to clear it. The change affects only users created **after** this call — existing users are not modified.
+The change affects only users created **after** it — existing users are not modified.
 
 ---
 
@@ -170,6 +169,6 @@ Operators migrating from Keycloak will find this feature conceptually identical.
 | `VERIFY_EMAIL` | `VERIFY_EMAIL` | `VERIFY_EMAIL` |
 | MFA enrollment | `CONFIGURE_TOTP` | `ENROLL_MFA` (covers TOTP and WebAuthn) |
 | **Admin assignment API** | `PUT /admin/realms/{realm}/users/{id}` — `requiredActions` field replaces the full list | `PATCH /admin/realms/{realm_id}/users/{user_id}/required-actions` — diff model with explicit `add`/`remove` |
-| **Realm defaults** | Admin UI → Authentication → Required Actions tab | `PATCH /admin/realms/{realm_id}/config` with `{"default_required_actions": [...]}` — API only, no admin UI |
+| **Realm defaults** | Admin UI → Authentication → Required Actions tab | `auth.default_required_actions` of the realm in `hearth.yaml` |
 
 > **Diff model vs. replace model:** Keycloak's `requiredActions` replaces the entire list in one PUT. Hearth uses an explicit `add`/`remove` diff to prevent race conditions when concurrent admin operations modify the same user. Migration scripts that set `requiredActions` directly should be converted to send only the delta against the current state.

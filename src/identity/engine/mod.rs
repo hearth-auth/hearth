@@ -22,6 +22,7 @@ mod dpop;
 mod email_otp;
 mod encoding;
 mod epochs;
+mod failed_sign_ins;
 mod federation;
 mod grant_family;
 mod grant_family_revocation;

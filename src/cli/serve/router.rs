@@ -97,8 +97,7 @@ pub(super) fn build_router(
     }
 
     let global_theme_css = global_theme_css(config);
-    let (realm_themes, realm_product_names) =
-        realm_web_overrides(config, engines.identity.as_ref());
+    let overrides = realm_web_overrides(config, engines.identity.as_ref());
 
     let reload_notify = Arc::new(Notify::new());
 
@@ -113,8 +112,9 @@ pub(super) fn build_router(
 
     web_state = web_state
         .with_theme_css(global_theme_css)
-        .with_realm_themes(realm_themes)
-        .with_realm_product_names(realm_product_names)
+        .with_realm_themes(overrides.themes)
+        .with_realm_product_names(overrides.product_names)
+        .with_realm_logos(overrides.logos)
         .with_reload_notify(Arc::clone(&reload_notify))
         .with_tls_enabled(config.server.tls_cert_path.is_some())
         .with_trust_forwarded_proto(config.server.trust_forwarded_proto);
@@ -267,16 +267,18 @@ fn global_theme_css(config: &Config) -> String {
     format!("{theme_base_css}\n{global_custom_css}")
 }
 
-fn realm_web_overrides(
-    config: &Config,
-    identity: &dyn IdentityEngine,
-) -> (HashMap<String, String>, HashMap<String, String>) {
-    let mut realm_themes: HashMap<String, String> = HashMap::new();
-    let mut realm_product_names: HashMap<String, String> = HashMap::new();
+#[derive(Default)]
+struct RealmWebOverrides {
+    themes: HashMap<String, String>,
+    product_names: HashMap<String, String>,
+    logos: HashMap<String, web::CustomLogo>,
+}
+
+fn realm_web_overrides(config: &Config, identity: &dyn IdentityEngine) -> RealmWebOverrides {
+    let mut overrides = RealmWebOverrides::default();
     for (realm_name, realm_yaml) in config.realms.iter().flatten() {
-        let web_cfg = match realm_yaml.web.as_ref() {
-            Some(w) if w.theme.is_some() || w.custom_css.is_some() || w.product_name.is_some() => w,
-            _ => continue,
+        let Some(web_cfg) = realm_yaml.web.as_ref() else {
+            continue;
         };
         let realm = match identity.get_realm_by_name(realm_name) {
             Ok(Some(t)) => t,
@@ -293,7 +295,9 @@ fn realm_web_overrides(
         if let Some(name) = web_cfg.product_name.as_deref() {
             let trimmed = name.trim();
             if !trimmed.is_empty() {
-                realm_product_names.insert(realm_uuid.clone(), trimmed.to_string());
+                overrides
+                    .product_names
+                    .insert(realm_uuid.clone(), trimmed.to_string());
             }
         }
         let base = web_cfg.theme.as_deref().map_or("", web::themes::theme_css);
@@ -315,12 +319,46 @@ fn realm_web_overrides(
                 "loaded realm custom CSS"
             );
         }
-        let combined = format!("{base}\n{custom}");
+        let color = web_cfg
+            .primary_color
+            .as_deref()
+            .map(web::themes::primary_color_css)
+            .unwrap_or_default();
+        let logo = web_cfg
+            .logo_file
+            .as_deref()
+            .map(|path| load_realm_logo(path, realm_name, &realm_uuid, &mut overrides))
+            .unwrap_or_default();
+        let combined = format!("{base}\n{color}\n{logo}\n{custom}");
         if !combined.trim().is_empty() {
-            realm_themes.insert(realm_uuid, combined);
+            overrides.themes.insert(realm_uuid, combined);
         }
     }
-    (realm_themes, realm_product_names)
+    overrides
+}
+
+fn load_realm_logo(
+    path: &str,
+    realm_name: &str,
+    realm_uuid: &str,
+    overrides: &mut RealmWebOverrides,
+) -> String {
+    match hearth::config::load_logo_file(path) {
+        Ok((bytes, content_type)) => {
+            overrides.logos.insert(
+                realm_uuid.to_string(),
+                web::CustomLogo {
+                    bytes,
+                    content_type,
+                },
+            );
+            web::themes::realm_logo_css(realm_uuid)
+        }
+        Err(e) => {
+            warn!(path = %path, name = %realm_name, error = %e, "refusing realm logo");
+            String::new()
+        }
+    }
 }
 
 fn install_server_limits(config: &Config, app_state: &AppState) {
@@ -410,8 +448,64 @@ mod tests {
 
     use hearth::config::Config;
     use hearth::core::TrustedProxies;
+    use hearth::identity::RealmEngine;
 
     use super::*;
+
+    #[test]
+    fn a_realm_stylesheet_carries_its_color_and_logo() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let logo = dir.path().join("acme.svg");
+        std::fs::write(&logo, "<svg/>").expect("write logo");
+        let config = Config::from_yaml_str_unchecked(&format!(
+            "realms: {{ acme: {{ web: {{ primary_color: '#2563EB', logo_file: {} }} }}, plain: {{}} }}",
+            logo.display()
+        ))
+        .expect("config parses");
+        let storage: Arc<dyn hearth::storage::StorageEngine> = Arc::new(
+            hearth::storage::EmbeddedStorageEngine::open(hearth::storage::StorageConfig::dev(
+                dir.path().join("data"),
+            ))
+            .expect("storage"),
+        );
+        let clock: Arc<dyn hearth::core::Clock> = Arc::new(hearth::core::SystemClock);
+        let audit = Arc::new(hearth::audit::EmbeddedAuditEngine::new(
+            Arc::clone(&storage),
+            Arc::clone(&clock),
+        ));
+        let identity = hearth::identity::EmbeddedIdentityEngine::new(
+            storage,
+            clock,
+            hearth::identity::IdentityConfig::default(),
+            audit,
+        )
+        .expect("identity");
+        for name in ["acme", "plain"] {
+            identity
+                .create_realm(&hearth::identity::CreateRealmRequest {
+                    name: name.to_string(),
+                    config: None,
+                })
+                .expect("create realm");
+        }
+        let realm = identity
+            .get_realm_by_name("acme")
+            .expect("lookup")
+            .expect("realm");
+        let id = realm.id().as_uuid().to_string();
+
+        let overrides = realm_web_overrides(&config, &identity);
+
+        assert_eq!(overrides.themes.len(), 1, "only acme has a stylesheet");
+        let css = &overrides.themes[&id];
+        assert!(css.contains("--ht-brand-from: #2563EB"), "{css}");
+        assert!(
+            css.contains(&format!("/ui/static/realm-logo/{id}")),
+            "{css}"
+        );
+        assert_eq!(overrides.logos[&id].bytes, b"<svg/>");
+        assert_eq!(overrides.logos[&id].content_type, "image/svg+xml");
+    }
 
     #[test]
     fn the_listener_limits_come_from_the_operational_and_http2_settings() {

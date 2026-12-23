@@ -472,7 +472,7 @@ pub(crate) fn validate_slug(slug: &str) -> Result<String, IdentityError> {
     Ok(slug.to_string())
 }
 
-pub(crate) fn validate_organization(
+pub(super) fn validate_organization(
     slug: &str,
     name: &str,
 ) -> Result<(String, String), IdentityError> {
