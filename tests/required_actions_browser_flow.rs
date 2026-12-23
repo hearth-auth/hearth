@@ -598,7 +598,7 @@ async fn login_with_no_required_actions_issues_session_immediately() {
         "session cookie must be set for clean user: {cookies:?}"
     );
     assert!(
-        find_cookie(&cookies, "hearth_ra_session").is_none_or(|c| c.contains("=;")),
+        find_cookie(&cookies, "hearth_ra_session").is_none_or(|value| value.is_empty()),
         "a clean user gets no RA token, at most the removal of an old one: {cookies:?}"
     );
 }
