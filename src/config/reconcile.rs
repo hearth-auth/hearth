@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 
 use tracing::{error, info, trace, warn};
 use uuid::Uuid;
@@ -7,16 +8,15 @@ use crate::config::{
     ApplicationYamlConfig, AuthConfig, Config, ConfigDiff, ConfigSnapshot, DemoConfig,
     RealmYamlConfig, SeedUserYamlConfig, SeedingYamlConfig, ValidationIssue,
 };
-use crate::core::{ClientId, RealmId, Timestamp};
+use crate::core::{ClientId, RealmId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys::{
     config_migration_history_key, config_migration_history_scan_prefix, config_orphan_key,
     config_orphan_scan_prefix, config_snapshot_key, prefix_end,
 };
 use crate::identity::{
-    CleartextPassword, CreateRealmRequest, CreateUserRequest, DemoSeedSpec, EmbeddedIdentityEngine,
-    IdentityEngine, Realm, RealmConfig, RealmStatus, UpdateRealmRequest, UpdateUserRequest, User,
-    UserStatus,
+    CleartextPassword, CreateRealmRequest, CreateUserRequest, DeclaredUser, DemoSeedSpec,
+    EmbeddedIdentityEngine, IdentityEngine, Realm, RealmConfig, RealmStatus, UpdateRealmRequest,
 };
 use crate::rbac::{AssignRoleRequest, RbacEngine, Scope, Subject};
 use crate::storage::{existing_or_created, StorageEngine, StorageError};
@@ -369,69 +369,66 @@ fn reconcile_seed_user(
             reason: format!("{email} is not created: the role '{role}' of the file is not applied"),
         });
     }
-    let (user, created) = existing_or_created(
+    let started = Cell::new(None);
+    let give_roles = |user_id: &UserId| {
+        started.set(Some(user_id.clone()));
+        assign_seed_roles(rbac, realm_id, realm_name, &user_cfg.roles, user_id)
+    };
+    let created = existing_or_created(
         || engine.get_user_by_email(realm_id, &user_cfg.email),
         || {
-            engine.create_user(
-                realm_id,
-                &CreateUserRequest {
+            let declared = DeclaredUser {
+                user: CreateUserRequest {
                     email: user_cfg.email.clone(),
                     display_name: user_cfg.display_name.clone(),
-                    first_name: String::new(),
-                    last_name: String::new(),
-                    attributes: BTreeMap::new(),
+                    ..Default::default()
                 },
-            )
+                password: &CleartextPassword::from_string(user_cfg.password.clone()),
+                email_verified: user_cfg.email_verified,
+            };
+            engine.create_declared_user(realm_id, &declared, &give_roles)
         },
-    )?;
-    if !created {
-        trace!(realm = realm_name, %email, "seed user already exists; skipping");
-        return Ok(());
-    }
-    if let Err(e) = finish_seed_user(engine, rbac, realm_id, realm_name, user_cfg, &user) {
-        let half_made = match engine.delete_user(realm_id, user.id()) {
-            Ok(()) => "",
-            Err(_) => {
-                "; delete this user, who is only created in part, so that the next try \
-                       creates it again"
-            }
-        };
-        return Err(IdentityError::InvalidInput {
-            reason: format!("{email} is not created: {e}{half_made}"),
-        });
-    }
-    info!(realm = realm_name, %email, "created seed user");
+    );
+    let user = match created {
+        Ok((user, true)) => user,
+        Ok((_, false)) => {
+            take_seed_roles_back(rbac, realm_id, started.take());
+            trace!(realm = realm_name, %email, "seed user already exists; skipping");
+            return Ok(());
+        }
+        Err(e) => {
+            take_seed_roles_back(rbac, realm_id, started.take());
+            let why = match e {
+                IdentityError::EmailReserved => {
+                    "a user with this address was deleted, and the address stays reserved for a \
+                     while; remove the user from the file"
+                        .to_string()
+                }
+                e => e.to_string(),
+            };
+            return Err(IdentityError::InvalidInput {
+                reason: format!("{email} is not created: {why}"),
+            });
+        }
+    };
+    info!(realm = realm_name, %email, user = %user.id(), "created seed user");
     Ok(())
 }
 
-fn finish_seed_user(
-    engine: &dyn IdentityEngine,
+fn take_seed_roles_back(rbac: &dyn RbacEngine, realm_id: &RealmId, user_id: Option<UserId>) {
+    if let Some(Err(e)) = user_id.map(|id| rbac.purge_user_from_realm(realm_id, &id)) {
+        warn!(error = %e, "the roles of a user that was not created stay in the store");
+    }
+}
+
+fn assign_seed_roles(
     rbac: &dyn RbacEngine,
     realm_id: &RealmId,
     realm_name: &str,
-    user_cfg: &SeedUserYamlConfig,
-    user: &User,
+    roles: &[String],
+    user_id: &UserId,
 ) -> Result<(), IdentityError> {
-    engine.set_password(
-        realm_id,
-        user.id(),
-        &CleartextPassword::from_string(user_cfg.password.clone()),
-    )?;
-    let remove_required_actions = if user_cfg.email_verified {
-        user.required_actions().to_vec()
-    } else {
-        Vec::new()
-    };
-    engine.update_user(
-        realm_id,
-        user.id(),
-        &UpdateUserRequest {
-            status: Some(UserStatus::Active),
-            remove_required_actions,
-            ..Default::default()
-        },
-    )?;
-    for name in &user_cfg.roles {
+    for name in roles {
         let refused = |e: crate::rbac::RbacError| IdentityError::InvalidInput {
             reason: e.to_string(),
         };
@@ -446,7 +443,7 @@ fn finish_seed_user(
         rbac.assign_role(
             realm_id,
             &AssignRoleRequest {
-                subject: Subject::User(user.id().clone()),
+                subject: Subject::User(user_id.clone()),
                 role_id: role.id,
                 scope: Scope::Realm,
                 assigned_by: None,

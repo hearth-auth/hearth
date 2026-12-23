@@ -7,9 +7,9 @@ use crate::identity::error::IdentityError;
 use crate::identity::federation::FederatedAddress;
 use crate::identity::prelude::*;
 use crate::identity::types::{
-    AgentOwner, BulkResult, CreateScimUserRequest, CreateUserRequest, DemoSeedOutcome,
-    DemoSeedSpec, ExternalIdChange, OrganizationMembership, UpdateScimUserRequest,
-    UpdateUserRequest, User, UserStatus,
+    AgentOwner, BeforeUserWrite, BulkResult, CreateScimUserRequest, CreateUserRequest,
+    DeclaredUser, DemoSeedOutcome, DemoSeedSpec, ExternalIdChange, OrganizationMembership,
+    UpdateScimUserRequest, UpdateUserRequest, User, UserStatus,
 };
 use crate::identity::webauthn::StoredWebAuthnCredential;
 use crate::identity::{keys, validation};
@@ -24,6 +24,8 @@ pub(super) struct NewUser<'a> {
     pub(super) reuse_reserved_email: bool,
     pub(super) external_id: ExternalIdChange,
     pub(super) password: Option<&'a CleartextPassword>,
+    pub(super) no_required_actions: bool,
+    pub(super) before_write: Option<&'a BeforeUserWrite<'a>>,
 }
 
 impl NewUser<'_> {
@@ -34,6 +36,8 @@ impl NewUser<'_> {
             reuse_reserved_email: false,
             external_id: ExternalIdChange::Keep,
             password: None,
+            no_required_actions: false,
+            before_write: None,
         }
     }
 }
@@ -99,7 +103,11 @@ impl EmbeddedIdentityEngine {
             .map(|r| r.config().clone())
             .unwrap_or_default();
 
-        let required_actions = realm_config.default_required_actions.clone();
+        let required_actions = if new.no_required_actions {
+            Vec::new()
+        } else {
+            realm_config.default_required_actions.clone()
+        };
 
         let mut user = User::new(
             user_id.clone(),
@@ -126,6 +134,9 @@ impl EmbeddedIdentityEngine {
         }
 
         let password = self.password_row(realm_id, &user_id, new.password)?;
+        if let Some(before_write) = new.before_write {
+            before_write(&user_id)?;
+        }
         self.insert_user(realm_id, &user, new.reuse_reserved_email, || {
             let subject = ScimSubject::User(&user_id);
             let mut rows = self.external_id_rows(realm_id, subject, &new.external_id)?;
@@ -817,6 +828,33 @@ impl UserEngine for EmbeddedIdentityEngine {
             ..NewUser::with_status(request.status)
         };
         self.create_user_record(realm_id, &request.user, &new, None)
+    }
+
+    fn create_declared_user(
+        &self,
+        realm_id: &RealmId,
+        declared: &DeclaredUser<'_>,
+        before_write: &BeforeUserWrite<'_>,
+    ) -> Result<User, IdentityError> {
+        self.check_user_creation(realm_id, "create_declared_user")?;
+        let user = &declared.user;
+        let named = (user.display_name.as_str(), user.email.as_str());
+        self.vet_password_of(realm_id, declared.password, named, "declared user")?;
+        let new = NewUser {
+            password: Some(declared.password),
+            no_required_actions: declared.email_verified,
+            before_write: Some(before_write),
+            ..NewUser::with_status(UserStatus::Active)
+        };
+        let created = self.create_user_record(realm_id, user, &new, None)?;
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::CredentialSet,
+            "credential",
+            &created.id().as_uuid().to_string(),
+        )?;
+        Ok(created)
     }
 
     fn update_scim_user(

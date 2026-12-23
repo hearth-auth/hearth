@@ -160,6 +160,28 @@ impl EmbeddedIdentityEngine {
         let _ = credentials::verify_hash(password, &dummy);
     }
 
+    pub(super) fn vet_password_of(
+        &self,
+        realm_id: &RealmId,
+        password: &CleartextPassword,
+        (display_name, email): (&str, &str),
+        subject: &str,
+    ) -> Result<Option<crate::identity::PasswordPolicy>, IdentityError> {
+        validation::validate_password_length(password.as_bytes())?;
+        validation::validate_password_floor(password.as_bytes())?;
+        let policy = self.password_policy_for_realm(realm_id)?;
+        if let Some(policy) = policy.as_ref() {
+            validation::validate_password_against_policy(
+                password.as_bytes(),
+                policy,
+                Some(display_name),
+                Some(email),
+            )?;
+        }
+        self.refuse_breached_password(realm_id, password, subject)?;
+        Ok(policy)
+    }
+
     pub(super) fn vet_new_password(
         &self,
         realm_id: &RealmId,
@@ -167,24 +189,15 @@ impl EmbeddedIdentityEngine {
         password: &CleartextPassword,
     ) -> Result<usize, IdentityError> {
         self.require_active_realm(realm_id)?;
-        validation::validate_password_length(password.as_bytes())?;
-        validation::validate_password_floor(password.as_bytes())?;
-
         let user = self
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
-
-        let policy = self.password_policy_for_realm(realm_id)?;
-        if let Some(policy) = policy.as_ref() {
-            validation::validate_password_against_policy(
-                password.as_bytes(),
-                policy,
-                Some(user.display_name()),
-                Some(user.email()),
-            )?;
-        }
-
-        self.refuse_breached_password(realm_id, password, &user_id.as_uuid().to_string())?;
+        let policy = self.vet_password_of(
+            realm_id,
+            password,
+            (user.display_name(), user.email()),
+            &user_id.as_uuid().to_string(),
+        )?;
 
         let history_depth = policy.as_ref().and_then(|p| p.history_depth).unwrap_or(0);
 
