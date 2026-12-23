@@ -22,7 +22,8 @@ use crate::cluster::ClusterConfig;
 use crate::cluster::ReplicatedWriteObserver;
 use crate::core::{Clock, RealmId};
 use crate::storage::{
-    ClusterUnavailableCause, EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine,
+    ClusterUnavailableCause, EmbeddedStorageEngine, Precondition, ScanEntry, StorageConfig,
+    StorageEngine,
 };
 
 #[path = "engine_member_calls.rs"]
@@ -836,6 +837,38 @@ impl ClusterEngine {
         let key = key.to_vec();
         let value = value.to_vec();
         spawn_blocking(move || inner.put_if_absent(&realm_id, &key, &value))
+            .await
+            .map_err(|e| ClusterError::Raft(e.to_string()))?
+            .map_err(ClusterError::Storage)
+    }
+
+    pub async fn write_batch_if(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<bool, ClusterError> {
+        let (realm, conditions, puts, deletes) = (
+            realm_id.clone(),
+            conditions.to_vec(),
+            puts.to_vec(),
+            deletes.to_vec(),
+        );
+        if self.raft.is_some() {
+            let resp = self
+                .propose_with_response(RaftCommand::WriteBatchIf {
+                    leader_timestamp: self.leader_timestamp_now(),
+                    realm,
+                    conditions,
+                    puts,
+                    deletes,
+                })
+                .await?;
+            return Ok(resp.success);
+        }
+        let inner = Arc::clone(&self.inner);
+        spawn_blocking(move || inner.write_batch_if(&realm, &conditions, &puts, &deletes))
             .await
             .map_err(|e| ClusterError::Raft(e.to_string()))?
             .map_err(ClusterError::Storage)
