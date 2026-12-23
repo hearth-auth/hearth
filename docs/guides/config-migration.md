@@ -57,6 +57,8 @@ realms:
       on_conflict: skip
 ```
 
+One source realm goes to one destination realm. When two realms name the same source in `migrate_from` or `copy_from`, the configuration is refused and the message names both realms.
+
 ### Conflict resolution
 
 | `on_conflict` | Behaviour |
@@ -68,9 +70,45 @@ realms:
 
 The account of each user is written as an atomic batch, and a progress key (`config:migration:progress:{source}:{user_id}`) records how far the user has come. If Hearth stops during the migration, the next boot continues where it stopped, with each `on_conflict` setting. A user who is already in the destination is not copied again: the next boot only removes the account from the source.
 
+The account in the source goes only when the account and the access of the user (see "Roles, groups, permissions and organizations") are in the destination. When one of them cannot be written, the user stays complete in the source, the migration is recorded as failed, an error in the log names the user ID with the reason, and the next boot tries again. This also applies when the destination organization is suspended or full.
+
+An unfinished migration belongs to its destination. When `hearth.yaml` names another destination realm before the migration is finished, Hearth refuses to start and changes nothing. Either put the first destination back and start again, or remove `migrate_from` or `copy_from` and move the remaining users by hand.
+
+### Roles, groups, permissions and organizations
+
+Before the migration, give the destination realm the organizations, roles, groups and permissions that the users of the source realm have. Hearth copies the assignments of each user, and does not create these records.
+
+| Access of the user in the source | Copied to |
+|----------------------------------|-----------|
+| Organization membership | The organization with the same slug |
+| Role, in the realm or in an organization | The role with the same name, when it gives the same permissions |
+| Group membership | The group with the same slug, when it gives the same permissions |
+| Permission given directly to the user | The same permission |
+
+"The same permissions" counts everything that a role gets from its parent roles, and everything that a group gets from its roles and parent groups. A role or group that gives more or less in the destination realm is not the same one.
+
+Organizations are matched by the slug alone. The log names each pair with the names of both organizations: check that they are the same customer. With `migrate.orgs: false`, nothing that belongs to an organization is copied.
+
+When the destination realm does not have one of these records:
+
+- **A move (`migrate_from`)** keeps the account in the source realm. The account is also in the destination realm, with the access that could be copied. The log has one warning for each of these users, with the user ID and what is missing, and the migration history shows the migration as failed. Add what is missing and start Hearth again. It then copies only what was missing, so a role that you removed in the destination realm in the meantime does not come back.
+- **A copy (`copy_from`)** goes on, and the log names what each user did not get.
+
+**Administrator rights are never carried over.** A role, group or permission that gives them is only named in the log, and the account still moves. Name the administrators of the source realm again in the destination realm before the move.
+
 ### What a move does to the source account
 
 `migrate_from` deletes each moved user from the source realm in the same way as a deletion in the admin console: the sessions and refresh tokens of the user in the source realm end, and the audit log of the source realm has a `user_deleted` event. The user signs in again in the destination realm. `copy_from` changes nothing in the source realm.
+
+These things of a user are not copied, and a move deletes them with the account. The log names them for each user:
+
+| Not copied | What to do |
+|------------|------------|
+| Links to outside sign-in providers | The user links the account again after the first sign-in. A user with no password and no passkey can sign in with a link by e-mail, when the destination realm allows it (`allowed_auth_methods`). If not, add the same provider to the destination realm. The log has a line of its own for each of these users. |
+| Agents that the user owns | Create the agent again in the destination realm. It gets new credentials. |
+| Roles, groups and permissions that give administrator rights | Give them again in the destination realm. |
+
+To see what a move will leave out, run it as `copy_from` in a copy of the data directory first.
 
 ### `archive_drop`
 

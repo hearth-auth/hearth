@@ -4,6 +4,9 @@ use tracing::{error, info, warn};
 
 use hearth::config::reconcile::{MigrationHistoryRecord, MigrationHistoryStatus, OrphanRecord};
 use hearth::config::{Config, RealmYamlConfig};
+use hearth::identity::migration::cross_realm::{
+    CrossRealmMigrationError, CrossRealmMigrationReport,
+};
 
 use super::identity::Engines;
 use super::storage::NodeStorage;
@@ -256,11 +259,6 @@ fn run_realm_migrations(config: &Config, node: &NodeStorage, engines: &Engines<'
                         role_assignments_translated = report.role_assignments_translated,
                         "cross-realm migration finished"
                     );
-                    let status = if report.left_in_source() > 0 {
-                        MigrationHistoryStatus::CompletedWithSkips
-                    } else {
-                        MigrationHistoryStatus::Completed
-                    };
                     hearth::config::reconcile::write_migration_history(
                         node.storage.as_ref(),
                         &hearth::config::reconcile::MigrationHistoryRecord {
@@ -271,12 +269,12 @@ fn run_realm_migrations(config: &Config, node: &NodeStorage, engines: &Engines<'
                             users_skipped: report.left_in_source(),
                             role_assignments_translated: report.role_assignments_translated,
                             completed_at: now,
-                            status,
+                            status: migration_status(&report),
                             conflict_emails: Vec::new(),
                         },
                     );
                 }
-                Err(conflict_err) => {
+                Err(CrossRealmMigrationError::Conflict(conflict_err)) => {
                     error!(error = %conflict_err, "cross-realm migration conflict; refusing to start");
                     hearth::config::reconcile::write_migration_history(
                         node.storage.as_ref(),
@@ -294,8 +292,22 @@ fn run_realm_migrations(config: &Config, node: &NodeStorage, engines: &Engines<'
                     );
                     std::process::exit(1);
                 }
+                Err(e) => {
+                    error!(error = %e, "cross-realm migration cannot run; refusing to start");
+                    std::process::exit(1);
+                }
             }
         }
+    }
+}
+
+fn migration_status(report: &CrossRealmMigrationReport) -> MigrationHistoryStatus {
+    if report.failed > 0 {
+        MigrationHistoryStatus::Failed
+    } else if report.skipped > 0 {
+        MigrationHistoryStatus::CompletedWithSkips
+    } else {
+        MigrationHistoryStatus::Completed
     }
 }
 
@@ -331,6 +343,23 @@ mod tests {
             migration_source(&realm(None, Some("old"))),
             Some(("old", false))
         );
+    }
+
+    #[test]
+    fn a_migration_with_a_failed_user_is_recorded_as_failed() {
+        let status = |failed, skipped| {
+            migration_status(&CrossRealmMigrationReport {
+                failed,
+                skipped,
+                ..Default::default()
+            })
+        };
+        assert!(matches!(status(1, 1), MigrationHistoryStatus::Failed));
+        assert!(matches!(
+            status(0, 1),
+            MigrationHistoryStatus::CompletedWithSkips
+        ));
+        assert!(matches!(status(0, 0), MigrationHistoryStatus::Completed));
     }
 
     #[test]

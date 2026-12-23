@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use hearth::config::MigrateConflictPolicy;
 use hearth::core::{Clock as _, RealmId, SystemClock, UserId};
 use hearth::identity::migration::cross_realm::{
-    execute_cross_realm_migration, CrossRealmMigrateOptions, CrossRealmMigrationReport,
-    MigrationConflictError,
+    execute_cross_realm_migration, CrossRealmMigrateOptions, CrossRealmMigrationError,
+    CrossRealmMigrationReport,
 };
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, IdentityEngine, IdentityError,
@@ -353,7 +353,9 @@ async fn on_conflict_error_fails_with_conflict_list() {
         },
     );
 
-    let conflict = result.expect_err("should fail when conflict exists");
+    let Err(CrossRealmMigrationError::Conflict(conflict)) = result else {
+        panic!("should fail when conflict exists: {result:?}");
+    };
     assert!(conflict.emails.contains(&"eve@example.com".to_string()));
     assert!(!conflict.emails.contains(&"frank@example.com".to_string()));
 }
@@ -801,7 +803,7 @@ impl Move {
     fn run_on(
         &self,
         storage: &dyn StorageEngine,
-    ) -> Result<CrossRealmMigrationReport, MigrationConflictError> {
+    ) -> Result<CrossRealmMigrationReport, CrossRealmMigrationError> {
         execute_cross_realm_migration(
             self.h.identity(),
             self.h.rbac(),
@@ -870,8 +872,8 @@ async fn a_move_that_was_interrupted_anywhere_is_finished_by_the_next_start() {
 #[tokio::test]
 async fn a_retry_does_not_give_back_a_role_that_was_removed_in_the_destination() {
     let m = Move::new(MigrateConflictPolicy::Error).await;
-    let markers_and_user_row = 3;
-    assert!(m.killed_after(markers_and_user_row));
+    let destination_markers_and_user_row = 4;
+    assert!(m.killed_after(destination_markers_and_user_row));
     let source = m.h.identity().get_user(&m.src, &m.user).expect("read");
     assert!(source.is_some(), "killed before the source is cleaned");
     let assigned = m.h.rbac().list_user_assignments(&m.dst, &m.user);
@@ -910,7 +912,7 @@ async fn an_account_with_the_same_id_that_the_move_did_not_create_is_a_conflict(
             .expect("import");
 
         match (policy, m.run_on(m.h.storage())) {
-            (MigrateConflictPolicy::Error, Err(conflict)) => {
+            (MigrateConflictPolicy::Error, Err(CrossRealmMigrationError::Conflict(conflict))) => {
                 assert_eq!(conflict.emails, ["alice@example.com"]);
             }
             (MigrateConflictPolicy::Skip, Ok(report)) => assert_eq!(report.skipped, 1),

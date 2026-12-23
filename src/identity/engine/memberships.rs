@@ -65,13 +65,15 @@ impl EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        self.storage
-            .put(realm_id, &fwd_key, &membership_bytes)
-            .map_err(Self::storage_err)?;
-
         let rev_key = keys::encode_membership_by_user(user_id, org_id);
         self.storage
-            .put(realm_id, &rev_key, &membership_bytes)
+            .put_batch(
+                realm_id,
+                &[
+                    (fwd_key, membership_bytes.clone()),
+                    (rev_key, membership_bytes),
+                ],
+            )
             .map_err(Self::storage_err)?;
 
         self.record_audit(
