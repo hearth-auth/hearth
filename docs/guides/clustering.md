@@ -226,7 +226,7 @@ Unavailable`** with a `Retry-After` header (2 s) and one of two stable codes
 identity calls at the same time, and 1,024 more of each wait. The leader has at most 200 writes in
 flight (more with a `cluster.read_lag_threshold_ms` above the default), and the others wait for a
 place. A request that finds no place in the queue, or gets none within `cluster.write_timeout_ms`,
-answers `503`: nothing was written, so retry. `/readyz`, `/healthz`, metrics and token checks do not
+answers `503` with one of the two codes above. `/readyz`, `/healthz`, metrics and token checks do not
 wait in these queues. A sign-out or a revocation does: it waits for the writes before it, like every
 other write.
 

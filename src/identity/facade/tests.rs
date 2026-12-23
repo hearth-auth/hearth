@@ -363,3 +363,36 @@ async fn calls_that_wait_for_a_password_hash_leave_places_for_the_others() {
         MAX_IDENTITY_CALLS + MAX_WAITING_IDENTITY_CALLS
     );
 }
+
+#[tokio::test]
+async fn a_call_refused_after_a_write_of_its_request_has_an_unknown_outcome() {
+    use super::{ADMITTED_CALLS, MAX_IDENTITY_CALLS, MAX_WAITING_IDENTITY_CALLS};
+    use crate::storage::{RetryClass, WriteTrace};
+
+    async fn refused_after(first: fn()) -> Option<RetryClass> {
+        WriteTrace::over_request(async {
+            let write = move || {
+                first();
+                Ok(())
+            };
+            off_thread("test", None, write).await.unwrap();
+            let all = MAX_IDENTITY_CALLS + MAX_WAITING_IDENTITY_CALLS;
+            let _full = ADMITTED_CALLS
+                .try_acquire_many(u32::try_from(all).unwrap())
+                .unwrap();
+            match off_thread("test", None, || Ok(())).await.unwrap_err() {
+                IdentityError::Storage(e) => e
+                    .downcast_ref::<crate::storage::StorageError>()
+                    .and_then(crate::storage::StorageError::retry_class),
+                _ => None,
+            }
+        })
+        .await
+    }
+
+    assert_eq!(refused_after(|| ()).await, Some(RetryClass::Unavailable));
+    assert_eq!(
+        refused_after(WriteTrace::note_write).await,
+        Some(RetryClass::OutcomeUnknown)
+    );
+}

@@ -66,7 +66,7 @@ impl ClusterStorageAdapter {
         }
         let Some(_in_flight) = self.try_start_write(ceiling) else {
             crate::metrics::metrics().storage_writes_shed_total.inc();
-            return Some(Err(unavailable(
+            return Some(Err(WriteTrace::unavailable(
                 crate::storage::ClusterUnavailableCause::WriteLimit,
                 format!(
                     "{ceiling} single-node writes already in progress (storage.max_writes_in_flight)"
@@ -120,18 +120,6 @@ pub fn is_not_leader(err: &crate::storage::StorageError) -> bool {
     )
 }
 
-fn unavailable(
-    cause: crate::storage::ClusterUnavailableCause,
-    reason: String,
-) -> crate::storage::StorageError {
-    if WriteTrace::has_written() {
-        return crate::storage::StorageError::ClusterWriteOutcomeUnknown {
-            reason: format!("an earlier write of this request was made; then: {reason}"),
-        };
-    }
-    crate::storage::StorageError::ClusterUnavailable { cause, reason }
-}
-
 fn write_answer<T>(answer: Result<T, ClusterError>) -> Result<T, crate::storage::StorageError> {
     if answer.is_ok() {
         WriteTrace::note_write();
@@ -141,7 +129,8 @@ fn write_answer<T>(answer: Result<T, ClusterError>) -> Result<T, crate::storage:
 
 pub(crate) fn cluster_to_storage_err(e: ClusterError) -> crate::storage::StorageError {
     use crate::storage::{ClusterUnavailableCause as Cause, StorageError};
-    let unavailable = |cause, e: &ClusterError| unavailable(cause, format!("raft: {e}"));
+    let unavailable =
+        |cause, e: &ClusterError| WriteTrace::unavailable(cause, format!("raft: {e}"));
     match e {
         ClusterError::Storage(se) => se,
         ClusterError::NotLeader { .. } => unavailable(Cause::NoLeader, &e),

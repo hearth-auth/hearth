@@ -3,6 +3,8 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use super::{ClusterUnavailableCause, StorageError};
+
 thread_local! {
     static CALL: RefCell<Option<WriteTrace>> = const { RefCell::new(None) };
 }
@@ -43,6 +45,15 @@ impl WriteTrace {
                 trace.0.store(true, Ordering::Relaxed);
             }
         });
+    }
+
+    pub(crate) fn unavailable(cause: ClusterUnavailableCause, reason: String) -> StorageError {
+        if Self::has_written() {
+            return StorageError::ClusterWriteOutcomeUnknown {
+                reason: format!("an earlier write of this request was made; then: {reason}"),
+            };
+        }
+        StorageError::ClusterUnavailable { cause, reason }
     }
 
     pub(crate) fn has_written() -> bool {

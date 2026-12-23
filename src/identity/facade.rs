@@ -29,7 +29,7 @@ use super::{
     User, UserId, UserInfoResponse, VerificationOrigin, WebAuthnAuthResult, WebAuthnCredentialInfo,
     Webhook, WebhookId,
 };
-use crate::storage::{ClusterUnavailableCause, StorageError};
+use crate::storage::{ClusterUnavailableCause, WriteTrace};
 
 #[macro_use]
 mod calls;
@@ -81,12 +81,10 @@ static ADMITTED_CALLS: Semaphore =
     Semaphore::const_new(MAX_IDENTITY_CALLS + MAX_WAITING_IDENTITY_CALLS);
 
 fn too_many_calls() -> IdentityError {
-    IdentityError::Storage(Box::new(StorageError::ClusterUnavailable {
-        cause: ClusterUnavailableCause::WriteLimit,
-        reason: format!(
-            "{MAX_IDENTITY_CALLS} identity calls run and {MAX_WAITING_IDENTITY_CALLS} wait"
-        ),
-    }))
+    IdentityError::Storage(Box::new(WriteTrace::unavailable(
+        ClusterUnavailableCause::WriteLimit,
+        format!("{MAX_IDENTITY_CALLS} identity calls run and {MAX_WAITING_IDENTITY_CALLS} wait"),
+    )))
 }
 
 async fn off_thread<T: Send + 'static>(
@@ -94,12 +92,12 @@ async fn off_thread<T: Send + 'static>(
     acting: Option<AuditContext>,
     call: impl FnOnce() -> Result<T, IdentityError> + Send + 'static,
 ) -> Result<T, IdentityError> {
+    let trace = WriteTrace::of_request();
     let Ok(admitted) = ADMITTED_CALLS.try_acquire() else {
-        return Err(too_many_calls());
+        return Err(trace.during(too_many_calls));
     };
     let running = RUNNING_CALLS.acquire().await;
     let permit = kdf_gate::shared_permit();
-    let trace = crate::storage::WriteTrace::of_request();
     let call = move || trace.during(|| crate::audit::acting_as(acting, call));
     tokio::task::spawn_blocking(move || {
         let _until_the_call_ends = (admitted, running);

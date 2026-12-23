@@ -106,9 +106,9 @@ Evidence:
   `a_membership_change_refused_as_too_late_is_sent_again_with_a_newer_stamp`.
 - **W3, a request that has written.** Most requests write more than once: the change, then its
   audit event, sometimes a clean-up. When the node loses the cluster in between, the answer is
-  **unknown outcome**, never **unavailable**. Every "unavailable" is made in the storage adapter
-  (`src/cluster/engine/adapter.rs`), which asks a flag of the request (`WriteTrace`) whether a
-  write was made before. A change can then stay without its audit event; the node logs that at
+  **unknown outcome**, never **unavailable**. Every "unavailable" is made by
+  `WriteTrace::unavailable`, for the storage adapter (`src/cluster/engine/adapter.rs`) and for the
+  limit on identity calls. It asks a flag of the request whether a write was made before. A change can then stay without its audit event; the node logs that at
   `error` with the action and the ID of the target. Tests: `tests/cluster_honest_unavailable.rs`.
 - **W3, a write that a new leader cut off.** openraft answers "not the leader" both for a write
   that it never took and for an entry that a new leader removed from this node's log. Another
