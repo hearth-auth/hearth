@@ -38,9 +38,11 @@ impl EmbeddedIdentityEngine {
         if let Some(jti) = claims.jti.as_deref().filter(|j| !j.is_empty()) {
             return format!("jti:{jti}");
         }
-        use sha2::{Digest, Sha256};
-        let digest = hex::encode(Sha256::digest(token.as_bytes()));
-        format!("sha256:{}", digest.get(..16).unwrap_or(digest.as_str()))
+        Self::audit_code_reference(&Self::sha256_hex(token.as_bytes()))
+    }
+
+    pub(super) fn audit_code_reference(sha256_hex: &str) -> String {
+        format!("sha256:{}", sha256_hex.get(..16).unwrap_or(sha256_hex))
     }
 
     fn token_issued_to_client(

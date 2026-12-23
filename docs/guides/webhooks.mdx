@@ -76,31 +76,34 @@ Content-Type: application/json
 | `url` | Must be a valid HTTPS or HTTP URL. |
 | `secret` | Minimum 16 bytes. Stored in plaintext; treat as a credential. |
 | `enabled` | Defaults to `true` if omitted. |
-| `event_filters` | Array of event type strings. Empty array (or omitted) subscribes to all events. |
+| `event_filters` | Array of event type strings. Empty array (or omitted) subscribes to all events except the six that are written for each token (see [Event types](#event-types)). |
 
 ---
 
 ## Event types
 
-Pass any subset of these strings in `event_filters`. An empty array delivers every event type.
+Pass any subset of these strings in `event_filters`. An empty array delivers every event type except `token_issued`, `token_refreshed`, `aat_issued`, `transaction_token_issued`, `cross_realm_token_issued` and `agent_delegation`. Hearth writes one of those for each token, so name them if you want them.
 
 | Category | Event types |
 |---|---|
-| Users | `user_created` · `user_updated` · `user_deleted` |
-| Credentials | `credential_set` · `credential_changed` · `credential_verified` |
-| Sessions | `session_created` · `session_revoked` |
-| Tokens | `token_issued` · `token_refreshed` |
+| Users | `user_created` · `user_updated` · `user_deleted` · `email_change_initiated` · `email_change_confirmed` · `required_action_assigned` · `required_action_removed` · `required_action_completed` · `required_action_auto_cleared` |
+| Credentials | `credential_set` · `credential_changed` · `credential_verified` · `mfa_enabled` · `mfa_disabled` · `password_compromised_rejected` · `breach_check_unavailable` |
+| Sessions | `session_created` · `session_revoked` · `sessions_revoked` · `session_evicted` · `session_limit_enforced` · `oidc_silent_auth_probed` |
+| Tokens | `token_issued` · `token_refreshed` · `aat_issued` · `transaction_token_issued` · `cross_realm_token_issued` · `agent_delegation` |
 | Realms | `realm_created` · `realm_updated` · `realm_deleted` |
-| OAuth clients | `client_registered` · `client_updated` · `client_deleted` · `authorization_code_issued` · `authorization_code_exchanged` · `client_consent_granted` · `client_consent_revoked` · `consent_required_on_refresh` |
+| OAuth clients | `client_registered` · `client_updated` · `client_deleted` · `authz_code_issued` · `authz_code_exchanged` · `client_consent_granted` · `client_consent_revoked` · `consent_required_on_refresh` |
 | Consent | `consent_granted` · `consent_denied` · `consent_revoked` |
-| RBAC | `role_assigned` · `role_revoked` · `user_permission_granted` · `user_permission_revoked` |
+| RBAC | `role_assigned` · `role_revoked` · `user_permission_granted` · `user_permission_revoked` · `orphaned_reference_skipped` · `tuple_written` · `tuple_deleted` |
 | Groups | `group_created` · `group_updated` · `group_deleted` · `group_member_added` · `group_member_removed` · `group_member_role_changed` |
-| Organizations | `org_created` · `org_updated` · `org_deleted` |
+| Organizations | `org_created` · `org_updated` · `org_deleted` · `invitation_created` · `invitation_accepted` · `invitation_revoked` · `mfa_requirement_changed` |
 | Federation | `federation_login_started` · `federation_login_completed` · `federation_account_linked` · `federation_account_unlinked` · `federation_jit_provisioned` |
 | SAML | `saml_login_initiated` · `saml_login_completed` · `saml_login_failed` · `saml_idp_authn_request_received` · `saml_idp_response_issued` · `saml_idp_initiated_sso` · `saml_slo_requested` · `saml_slo_completed` |
 | SCIM | `scim_user_created` · `scim_user_updated` · `scim_user_deleted` · `scim_group_created` · `scim_group_updated` · `scim_group_deleted` |
-| Admin | `bulk_users_created` · `bulk_users_disabled` |
-| Security | `login_failed` · `login_locked` · `ip_login_limit_exceeded` |
+| Admin | `bulk_users_created` · `bulk_users_disabled` · `backup_created` · `backup_restored` · `audit_log_pruned` · `realm_export_watermarked` · `cleanup` |
+| Security | `login_failed` · `login_locked` · `ip_login_limit_exceeded` · `abuse_detected` |
+| Agents | `agent_created` · `agent_updated` · `agent_suspended` · `agent_reactivated` · `agent_revoked` · `agent_deleted` · `agent_credential_created` · `agent_credential_revoked` · `agent_token_revoked` · `agent_tool_invocation` · `aat_revoked` · `approval_requested` · `approval_granted` · `approval_denied` · `spiffe_id_mapped` · `spiffe_auth_success` |
+| Resource servers and trust | `protected_resource_registered` · `protected_resource_updated` · `protected_resource_deleted` · `cross_realm_trust_created` · `cross_realm_trust_revoked` |
+| Cluster | `cluster_member_added` · `cluster_member_promoted` · `cluster_member_removed` · `cluster_member_replaced` |
 
 ---
 
