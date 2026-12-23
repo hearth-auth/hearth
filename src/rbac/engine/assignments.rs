@@ -1,5 +1,7 @@
 use crate::core::{OrganizationId, RealmId, UserId};
 
+use super::conditional::Change;
+use super::EmbeddedRbacEngine;
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
 use crate::rbac::prelude::*;
@@ -8,10 +10,6 @@ use crate::rbac::types::{
     AssignRoleRequest, AssignmentId, GroupId, Page, RoleAssignment, RoleId, RoleStatus,
     RoleSubject, Subject,
 };
-use crate::storage::Precondition;
-
-use super::conditional::Change;
-use super::EmbeddedRbacEngine;
 
 impl AssignmentEngine for EmbeddedRbacEngine {
     fn assign_role(
@@ -19,9 +17,8 @@ impl AssignmentEngine for EmbeddedRbacEngine {
         realm_id: &RealmId,
         req: &AssignRoleRequest,
     ) -> Result<RoleAssignment, RbacError> {
-        let id = Self::assignment_id(realm_id, req)?;
-        let assignment = RoleAssignment {
-            id: id.clone(),
+        let mut assignment = RoleAssignment {
+            id: Self::assignment_id(realm_id, req)?,
             realm_id: realm_id.clone(),
             subject: req.subject.clone(),
             role_id: req.role_id.clone(),
@@ -29,20 +26,30 @@ impl AssignmentEngine for EmbeddedRbacEngine {
             assigned_at: self.clock.now(),
             assigned_by: req.assigned_by.clone(),
         };
-        let [primary, subject_idx, role_idx] = Self::assignment_keys(&assignment);
-        let rows = [
-            (primary.clone(), Self::ser(&assignment)?),
-            (subject_idx, Self::ser(&id)?),
-            (role_idx, Self::ser(&id)?),
-        ];
         loop {
             let (role, role_unchanged) = self.load_role_row(realm_id, &req.role_id)?;
             if role.status != RoleStatus::Active {
                 return Err(RbacError::RoleArchived);
             }
+            let [primary, subject_idx, role_idx] = Self::assignment_keys(&assignment);
+            let row = self.row_as_read(realm_id, primary.clone())?;
+            if let Some(bytes) = &row.expected {
+                let held: RoleAssignment = Self::de(bytes)?;
+                if (&held.subject, &held.role_id, &held.scope)
+                    != (&req.subject, &req.role_id, &req.scope)
+                {
+                    assignment.id = AssignmentId::generate();
+                    continue;
+                }
+            }
+            let id = Self::ser(&assignment.id)?;
             let mut change = Change {
-                conditions: vec![role_unchanged, Precondition::absent(primary.clone())],
-                puts: rows.to_vec(),
+                conditions: vec![role_unchanged, row],
+                puts: vec![
+                    (primary, Self::ser(&assignment)?),
+                    (subject_idx, id.clone()),
+                    (role_idx, id),
+                ],
                 ..Change::default()
             };
             change.mark_role_used(&req.role_id);

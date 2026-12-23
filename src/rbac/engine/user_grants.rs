@@ -5,7 +5,7 @@ use crate::core::{OrganizationId, RealmId, UserId};
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
 use crate::rbac::prelude::*;
-use crate::rbac::types::{Permission, Scope, UserPermissionGrant};
+use crate::rbac::types::{Permission, RoleId, Scope, UserPermissionGrant};
 
 use crate::storage::Precondition;
 
@@ -128,15 +128,17 @@ impl UserGrantEngine for EmbeddedRbacEngine {
                     return Ok(false);
                 }
             }
-            let Some(role_id) = self.load_role_id_by_name(realm_id, role_name)? else {
+            let name = self.row_as_read(realm_id, keys::encode_role_name(realm_id, role_name))?;
+            let Some(owner) = &name.expected else {
                 return Err(RbacError::RoleNotFound);
             };
+            let role_id: RoleId = Self::de(owner)?;
             let (role, role_unchanged) = self.load_role_row(realm_id, &role_id)?;
             if role.name != role_name {
                 return Err(RbacError::RoleNotFound);
             }
             let mut change = Change {
-                conditions: [unchanged, &[role_unchanged]].concat(),
+                conditions: [unchanged, &[name, role_unchanged]].concat(),
                 puts: vec![grant.clone()],
                 ..Change::default()
             };

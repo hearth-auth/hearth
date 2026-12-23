@@ -4,8 +4,8 @@ use hearth::core::{Clock, FakeClock, OrganizationId, RealmId, Timestamp, UserId}
 use hearth::rbac::prelude::*;
 use hearth::rbac::{
     AssignRoleRequest, AssignmentId, CreateGroupRequest, CreateRoleRequest, EmbeddedRbacEngine,
-    GroupId, GroupMember, Permission, RbacError, Role, RoleAssignment, RoleId, RoleSpec,
-    RoleStatus, Scope, Subject, UpdateGroupRequest, UpdateRoleRequest,
+    GroupId, GroupMember, GroupMembershipEdge, Permission, RbacError, Role, RoleAssignment, RoleId,
+    RoleSpec, RoleStatus, Scope, Subject, UpdateGroupRequest, UpdateRoleRequest,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use hearth_test_support::hooked_storage::HookedStorage;
@@ -826,4 +826,106 @@ fn two_group_chains_that_grow_at_once_stay_within_the_depth_limit() {
         matches!(joined, Err(RbacError::DepthExceeded { .. })),
         "{joined:?}"
     );
+}
+
+#[test]
+fn an_organization_role_is_decided_again_when_its_name_gets_another_owner() {
+    let nodes = TwoNodes::new();
+    let editor = nodes.role("editor");
+    let (org, user) = (OrganizationId::generate(), UserId::generate());
+    let other = Role {
+        id: RoleId::generate(),
+        ..editor
+    };
+    nodes.there_before_writing("rba:org_role:", move |there, realm| {
+        there.import_role(realm, &other, true).unwrap();
+        there.delete_role(realm, &other.id, false).unwrap();
+    });
+
+    let granted = nodes
+        .here
+        .add_additional_role(&nodes.realm, &org, &user, "editor", None);
+
+    nodes.storage.assert_hook_ran();
+    assert!(
+        matches!(granted, Err(RbacError::RoleNotFound)),
+        "{granted:?}"
+    );
+    assert_eq!(nodes.org_roles(&org, &user), [] as [&str; 0]);
+}
+
+#[test]
+fn an_assignment_id_that_belongs_to_somebody_else_is_left_alone() {
+    let nodes = TwoNodes::new();
+    let (editor, viewer) = (nodes.role("editor"), nodes.role("viewer"));
+    let (user, other) = (UserId::generate(), UserId::generate());
+    let request = grant(Subject::User(user.clone()), &editor);
+    let usual = nodes.here.assign_role(&nodes.realm, &request).unwrap();
+    nodes.here.unassign_role(&nodes.realm, &usual.id).unwrap();
+    let theirs = RoleAssignment {
+        subject: Subject::User(other.clone()),
+        role_id: viewer.id.clone(),
+        ..usual
+    };
+    nodes
+        .here
+        .import_assignment(&nodes.realm, &theirs, true)
+        .unwrap();
+
+    let assigned = nodes.here.assign_role(&nodes.realm, &request).unwrap();
+
+    let held = |user: &UserId| {
+        nodes
+            .here
+            .list_user_assignments(&nodes.realm, user)
+            .unwrap()
+    };
+    assert_eq!(held(&user), [assigned]);
+    assert_eq!(held(&other), [theirs]);
+}
+
+#[test]
+fn a_parent_role_added_during_a_restore_does_not_close_a_circle() {
+    let nodes = TwoNodes::new();
+    let (lowest, highest) = (nodes.role("lowest"), nodes.role("highest"));
+    let middle = nodes.child_of("middle", &[&highest]);
+    let mut archived = highest;
+    archived.parent_roles = vec![lowest.id.clone()];
+    nodes.there_before_writing("rba:hierarchy:role", move |there, realm| {
+        there.import_role(realm, &archived, true).unwrap();
+    });
+
+    let joined = nodes.here.update_role(
+        &nodes.realm,
+        &lowest.id,
+        &UpdateRoleRequest {
+            parent_roles: Some(vec![middle.id]),
+            ..UpdateRoleRequest::default()
+        },
+    );
+
+    nodes.storage.assert_hook_ran();
+    assert!(matches!(joined, Err(RbacError::CycleDetected { .. })));
+}
+
+#[test]
+fn a_group_nested_during_a_restore_does_not_close_a_circle() {
+    let nodes = TwoNodes::new();
+    let (a, b) = (nodes.group("a"), nodes.group("b"));
+    let archived = GroupMembershipEdge {
+        group_id: b.clone(),
+        member: GroupMember::Group(a.clone()),
+    };
+    nodes.there_before_writing("rba:hierarchy:group", move |there, realm| {
+        there
+            .import_group_membership(realm, &archived, true)
+            .unwrap();
+    });
+
+    let nested = nodes
+        .here
+        .add_group_member(&nodes.realm, &a, &GroupMember::Group(b));
+
+    nodes.storage.assert_hook_ran();
+    assert!(matches!(nested, Err(RbacError::CycleDetected { .. })));
 }
