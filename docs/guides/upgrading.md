@@ -15,6 +15,13 @@ Hearth is a single-binary server with an embedded storage engine. Upgrading mean
 Work through this list for every upgrade, including patch releases.
 
 - [ ] **Read the CHANGELOG.** Check `CHANGELOG.md` for your target version. Look for `### Changed`, `### Removed`, and `### Security` entries that affect your configuration or integration. Breaking changes are prefixed `**Breaking:**`.
+- [ ] **Check your file with the new version, before you stop the old server.** Put the new binary beside the old one and run it on your file, with the server's environment variables. It writes nothing. Fix what it names and run it again until it passes:
+
+  ```bash
+  ./hearth-<version>-linux-x86_64 config validate /etc/hearth/hearth.yaml
+  ```
+
+  A file with your fixes may not load in the old version, so keep the old file until the new version runs.
 - [ ] **Take a backup.** Run this immediately before the upgrade — even if you took one last night.
 
   > **Stop the server first.** `hearth backup create` opens the store directly and

@@ -456,6 +456,14 @@ fn config_validate_hint(field: &str, reason: &str) -> Option<String> {
             "both server.tls_cert_path and server.tls_key_path must be set together".to_string(),
         );
     }
+    if field.starts_with("realms.") && reason.contains("reserved") {
+        return Some(
+            "give the realm another name. For a realm that exists: if the name is in \
+             security.reserved_slugs, set that list without it; else declare a realm with \
+             another name and move the users with migrate_from"
+                .to_string(),
+        );
+    }
     if reason.contains("file not found") {
         return Some(
             "check that the path exists and is readable by the Hearth process".to_string(),

@@ -282,11 +282,12 @@ impl RealmYamlConfig {
                     }
                 }
                 for permission in role.permissions.iter().filter(|p| p.starts_with("hearth.")) {
-                    refuse(
-                        "permissions",
-                        permission,
-                        "only the built-in roles of Hearth may hold a hearth.* permission",
-                    );
+                    let reason = if permission == "hearth.sv_feed" {
+                        "this permission was removed in Hearth 5.0.0; take it out of the role"
+                    } else {
+                        "only the built-in roles of Hearth may hold a hearth.* permission"
+                    };
+                    refuse("permissions", permission, reason);
                 }
 
                 let id = name_to_id[role.name.as_str()].clone();

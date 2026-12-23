@@ -609,3 +609,42 @@ fn reload_looks_for_a_dev_server_where_a_dev_server_keeps_its_data() {
         assert!(message.contains(expected), "{variable}: {message}");
     }
 }
+
+#[track_caller]
+fn assert_refused_with(realms: &str, expected: &[&str]) {
+    let out = run_validate(&format!("{VALID_CONFIG}realms:\n{realms}"));
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    for part in expected {
+        assert!(text.contains(part), "no {part:?} in: {text}");
+    }
+}
+
+#[test]
+fn validate_names_every_removed_key_at_once() {
+    let realms = "  aa: { organizations: [] }\n  bb: { organizations: [], fapi_profile: x }\n";
+    assert_refused_with(
+        realms,
+        &[
+            "'realms.aa.organizations'",
+            "'realms.bb.organizations'",
+            "'realms.bb.fapi_profile'",
+        ],
+    );
+}
+
+#[test]
+fn validate_says_that_a_permission_was_removed() {
+    let realms = "  aa: { roles: [{ name: r, permissions: [hearth.sv_feed] }] }\n";
+    assert_refused_with(realms, &["hearth.sv_feed", "was removed in Hearth 5.0.0"]);
+}
+
+#[test]
+fn validate_names_both_ways_out_for_a_reserved_realm_name() {
+    for name in ["login", "users"] {
+        assert_refused_with(
+            &format!("  {name}: {{}}\n"),
+            &["reserved", "security.reserved_slugs", "migrate_from"],
+        );
+    }
+}
