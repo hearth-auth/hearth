@@ -776,12 +776,12 @@ async fn the_device_page_answers_503_when_the_code_cannot_be_read() {
         device.fixture.outage(outage);
         assert_unavailable(device.fixture.web(), device.submit(decision), None).await;
         device.fixture.outage(0);
-        assert!(device
+        let consents = device
             .fixture
             .identity
             .list_consents_by_user(&device.realm, &device.user)
-            .expect("consents")
-            .is_empty());
+            .expect("consents");
+        assert_eq!(consents.len(), 0, "after {decision:?}");
         let landing = device.landing("&decision=approve").await;
         assert_eq!(landing, "/ui/device?flash=approved", "after {decision:?}");
     }
