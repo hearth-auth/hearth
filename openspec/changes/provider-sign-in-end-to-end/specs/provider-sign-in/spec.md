@@ -121,15 +121,15 @@ When a realm lists its sign-in methods, the server SHALL allow sign-in through a
 - **THEN** the login page shows no provider button, a sign-in that is started or answered returns to the login page with a message, and no account, link or session is created
 
 ### Requirement: Sessions end with their link
-A session SHALL record the connector that it began through. When the link between the account and that connector ends, because it was removed, the connector was removed or its issuer changed, the server SHALL end those sessions. Other sessions of the user SHALL stay.
+A session SHALL record the connector that it began through. When the connector is removed or its issuer changes, the server SHALL end those sessions, and other sessions of the user SHALL stay. When a user unlinks a provider, the server SHALL end every session of the user in the same step. A refused unlink SHALL end none.
 
 #### Scenario: The user unlinks a provider
-- **WHEN** a user has one session through a provider and one through a password, and the link is removed
-- **THEN** the session through the provider ends and the other one stays
+- **WHEN** a user has one session through a provider and one through a password, and unlinks the provider
+- **THEN** both sessions and their tokens end, and the browser goes to the login page of the user's realm, which says so
 
-#### Scenario: The unlinked provider began the user's own session
-- **WHEN** a user unlinks the provider that the current session began through
-- **THEN** the browser goes to the login page of the user's realm
+#### Scenario: The provider leaves the configuration
+- **WHEN** a user has one session through a provider and one through a password, and the provider is removed
+- **THEN** the session through the provider ends and the other one stays
 
 #### Scenario: The link goes during a sign-in
 - **WHEN** the link is removed while a session through it is being created

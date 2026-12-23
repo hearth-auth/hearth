@@ -427,7 +427,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
-        self.end_access_with(realm_id, user_id, Ending::Through(idp_id), || {
+        self.end_access_with(realm_id, user_id, Ending::All, || {
             let forward = keys::encode_federation_ext_fwd_key(user_id, idp_id);
             let forward = self.row_as_seen(realm_id, forward)?;
             let held = forward.expected.as_deref();
@@ -439,9 +439,8 @@ impl FederationEngine for EmbeddedIdentityEngine {
                 keys::encode_federation_ext_key(idp_id, external_sub),
                 forward.key.clone(),
             ];
-            let mut conditions = vec![];
-            conditions.extend(self.another_way_in(realm_id, user_id, &forward.key)?);
-            conditions.push(forward);
+            let other = self.another_way_in(realm_id, user_id, &forward.key)?;
+            let conditions = other.into_iter().chain([forward]).collect();
             Ok(RowChange {
                 conditions,
                 deletes,

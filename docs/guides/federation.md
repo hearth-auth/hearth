@@ -560,7 +560,8 @@ any address from pre-creating — and keeping a way into — an account on someo
 > `link_existing_accounts: confirm`.
 
 A signed-in user lists and unlinks their external identities at
-`/ui/account/linked-accounts`.
+`/ui/account/linked-accounts`. Unlinking an identity signs the user out on all devices, the browser
+in hand included, as deleting a passkey does.
 
 **A disabled account stays closed.** If the address that the provider sends belongs to a disabled
 account, the sign-in is refused in every mode, also with `disabled`: Hearth makes no second account
@@ -584,9 +585,8 @@ links do not come back if you change the value back, so check it before you rest
 Hearth user as the actor. The new-account and link events, and the completed SAML sign-in, hold the
 user ID at the provider in the details, as `external_sub`.
 
-**Sessions end with the link.** When a user or an administrator removes a link, when a provider
-leaves the configuration, or when its issuer changes, the sessions that began through that provider
-end at once. Sessions that began another way stay.
+**Sessions end with the provider.** When a provider leaves the configuration or its issuer changes,
+the sessions that began through that provider end at once. Sessions that began another way stay.
 
 ---
 

@@ -93,23 +93,18 @@ fn a_session_ends_when_the_providers_session_ends() {
 }
 
 #[test]
-fn a_session_ends_with_the_link_or_connector_it_began_through() {
-    type End = fn(&EmbeddedIdentityEngine, &RealmId, &UserId, &IdpId);
-    let ends: [(&str, End); 4] = [
-        ("unlink", |engine, realm, user, idp| {
-            engine
-                .unlink_external_identity(realm, user, idp)
-                .expect("unlink");
-        }),
-        ("connector removed", |engine, realm, _, idp| {
+fn a_session_ends_with_the_connector_it_began_through() {
+    type End = fn(&EmbeddedIdentityEngine, &RealmId, &IdpId);
+    let ends: [(&str, End); 3] = [
+        ("connector removed", |engine, realm, idp| {
             engine.delete_idp(realm, idp).expect("delete");
         }),
-        ("other issuer", |engine, realm, _, idp| {
+        ("other issuer", |engine, realm, idp| {
             let mut config = engine.get_idp(realm, idp).expect("read").expect("idp");
             config.issuer = "https://other-issuer.example".to_string();
             engine.register_idp(&config).expect("register");
         }),
-        ("other issuer, realm suspended", |engine, realm, _, idp| {
+        ("other issuer, realm suspended", |engine, realm, idp| {
             let mut config = engine.get_idp(realm, idp).expect("read").expect("idp");
             config.issuer = "https://other-issuer.example".to_string();
             set_status(engine, realm, RealmStatus::Suspended);
@@ -134,7 +129,7 @@ fn a_session_ends_with_the_link_or_connector_it_began_through() {
             begin(&SessionContext::default()),
         ];
 
-        end(&engine, &realm, user.id(), &connector);
+        end(&engine, &realm, &connector);
 
         let lives = |session: &Session| {
             engine
@@ -145,6 +140,43 @@ fn a_session_ends_with_the_link_or_connector_it_began_through() {
         assert!(!lives(&ended), "{name}: began through the connector");
         let suspended = name.ends_with("suspended");
         assert_eq!(kept.iter().all(lives), !suspended, "{name}: other sessions");
+    }
+}
+
+#[test]
+fn a_user_who_unlinks_a_provider_is_signed_out_everywhere() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    let user = create_test_user(&engine, &realm);
+    let connector = linked_connector(&engine, &realm, user.id());
+    let other = linked_connector(&engine, &realm, user.id());
+    let devices = [
+        through(&connector, None),
+        through(&other, None),
+        SessionContext::default(),
+    ];
+    let signed_in: Vec<_> = devices
+        .iter()
+        .map(|context| {
+            let session = engine.create_session(&realm, user.id(), context);
+            let session = session.expect("session");
+            let tokens = engine.issue_tokens(&realm, user.id(), session.id());
+            (session, tokens.expect("tokens"))
+        })
+        .collect();
+
+    engine
+        .unlink_external_identity(&realm, user.id(), &connector)
+        .expect("unlink");
+
+    for (session, tokens) in signed_in {
+        let began = session.sign_in();
+        let session = engine.get_session(&realm, session.id()).expect("get");
+        assert!(session.is_none(), "{began:?}: the session");
+        let access = engine.validate_token(&realm, tokens.access_token());
+        assert!(access.is_err(), "{began:?}: the access token");
+        let refresh = engine.refresh_tokens(&realm, tokens.refresh_token(), None, None);
+        assert!(refresh.is_err(), "{began:?}: the refresh token");
     }
 }
 

@@ -145,14 +145,9 @@ pub async fn unlink(
                 SignInChange::Unlinked,
             )
             .await;
-            let own_session = state
-                .identity
-                .get_session(&session.realm_id, &session.session_id);
-            if let Ok(Some(_)) = own_session {
-                return Redirect::to(PAGE).into_response();
-            }
             let realm = last_realm_value(&state.identity, &session.realm_id).await;
-            Redirect::to(&login_url_for_realm(Some(&realm))).into_response()
+            let sign_in = login_url_for_realm(Some(&realm));
+            Redirect::to(&format!("{sign_in}?notice=unlinked")).into_response()
         }
         Err(IdentityError::LastSignInMethod) => {
             let why = Some(LAST_WAY_IN.to_string());

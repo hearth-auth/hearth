@@ -1110,7 +1110,12 @@ fn sessions_end_in_the_write_that_removes_their_link() {
         let (late, began) = std::sync::mpsc::channel();
         f.before_next_write("fed:ext_fwd:", move |engine, realm, user| {
             assert!(engine.get_session(realm, &first).unwrap().is_some());
-            let session = engine.create_session(realm, user, &context).unwrap();
+            let meanwhile = if name == "unlink" {
+                SessionContext::default()
+            } else {
+                context
+            };
+            let session = engine.create_session(realm, user, &meanwhile).unwrap();
             late.send((first, session.id().clone())).unwrap();
         });
 
@@ -1124,6 +1129,33 @@ fn sessions_end_in_the_write_that_removes_their_link() {
             assert!(session.is_none(), "{name}: a session made {which}");
         }
     }
+}
+
+#[test]
+fn of_two_unlinks_at_once_the_last_way_in_stays() {
+    let mut f = Fixture::new();
+    f.user = f.another_user();
+    let [one, two] = ["one", "two"].map(|sub| {
+        let idp = connector(&f).id;
+        link(&f, &idp, sub).unwrap();
+        idp
+    });
+    let first = one.clone();
+    before_the_next_write(&f, "fed:ext:", move |engine, realm, user| {
+        engine
+            .unlink_external_identity(realm, user, &first)
+            .unwrap();
+    });
+
+    let second = f.engine.unlink_external_identity(&f.realm, &f.user, &two);
+
+    f.storage.assert_hook_ran();
+    assert!(
+        matches!(second, Err(IdentityError::LastSignInMethod)),
+        "{second:?}"
+    );
+    assert_eq!(owner(&f, &one, "one"), None);
+    assert_eq!(owner(&f, &two, "two"), Some(f.user.clone()));
 }
 
 #[test]

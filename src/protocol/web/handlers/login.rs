@@ -152,6 +152,7 @@ pub struct LoginQuery {
     pub return_to: Option<String>,
     pub locale: Option<String>,
     pub error: Option<String>,
+    pub notice: Option<String>,
 }
 
 fn sign_in_error_text(code: &str) -> Option<String> {
@@ -246,6 +247,11 @@ async fn login_form_impl(
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
     tmpl.federation_buttons = federation_buttons;
+    if query.notice.as_deref() == Some("unlinked") {
+        tmpl.flash = Some(Flash::success(
+            "The account is unlinked. You are signed out on all devices. Sign in again.",
+        ));
+    }
 
     let secure = state.is_secure_request(&headers);
     let (csrf_value, fresh_cookie) =
