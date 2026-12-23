@@ -75,6 +75,7 @@ jobs:
       sdk-admin: ${{ steps.filter.outputs.sdk-admin }}
       proto: ${{ steps.filter.outputs.proto }}
       loadtest: ${{ steps.filter.outputs.loadtest }}
+      comparison: ${{ steps.filter.outputs.comparison }}
       # 'true' only when EVERY changed file is documentation (GA audit M19).
       # Written as an explicit comparison so an unset/empty `non-docs` output
       # yields 'false' — the fail-closed direction, which runs the security
@@ -223,6 +224,11 @@ jobs:
               - 'Cargo.lock'
               - 'Makefile'
               - '.github/workflows/loadtest-smoke.yml'
+            # Gates the `comparison-session` job. Its tests read and run files
+            # under loadtest/ only.
+            comparison:
+              - 'loadtest/**'
+              - '.github/workflows/ci.yml'
             # NOTE (production-readiness task 26.33): there were once
             # `fuzz-targets` and `bench-targets` filters here. No job ever read
             # them — they were computed, printed into the summary table, and
@@ -301,6 +307,7 @@ jobs:
             echo "| sdks-any | ${{ steps.filter.outputs.sdks-any }} |"
             echo "| proto | ${{ steps.filter.outputs.proto }} |"
             echo "| loadtest | ${{ steps.filter.outputs.loadtest }} |"
+            echo "| comparison | ${{ steps.filter.outputs.comparison }} |"
             echo "| non-docs (any non-documentation file changed) | ${{ steps.docs.outputs.non-docs }} |"
             echo "| abuse-coverage | ${{ steps.filter.outputs.abuse-coverage }} |"
             echo "| monitoring | ${{ steps.filter.outputs.monitoring }} |"
@@ -638,24 +645,6 @@ jobs:
           python3 -I loadtest/compare/zitadel/test_instance.py
           python3 -I loadtest/compare/ory/test_realm.py
           python3 -I loadtest/compare/authentik/test_realm.py
-
-      # #913's AWS session (loadtest/compare/aws/compare.sh) runs unattended for
-      # hours on a $15-20 budget: the step ladder and its verdicts, the cost
-      # total that stops it, each instance's hard lifetime and the whole driver
-      # (DRY_RUN=1: shims for aws, ssh and scp, no network) are checked here,
-      # before an AWS session can find a mistake at a cost.
-      - name: Same-hardware comparison, AWS session — tests (ladder, cost, lifetime, generator env, dry run, settle, seed bundle, IAM policy)
-        run: |
-          python3 -I loadtest/live/test_aws_policy.py
-          node loadtest/live/k6/test_schedule.mjs
-          python3 -I loadtest/live/test_analyze.py
-          python3 -I loadtest/compare/aws/test_ladder.py
-          python3 -I loadtest/compare/aws/test_cost.py
-          bash loadtest/live/test_lifetime.sh
-          bash loadtest/live/test_env.sh
-          bash loadtest/compare/aws/test_dryrun.sh
-          bash loadtest/compare/aws/test_settle.sh
-          bash loadtest/compare/aws/test_seed_bundle.sh
 
       # The #[ignore] rule inside `make test-quality` was red at HEAD on a false
       # positive: it matched the literal text `#[ignore` anywhere on a line, so
@@ -1844,6 +1833,39 @@ jobs:
       security-events: write
       actions: read
 
+  # Its own job, not a step of `filter`: the dry run takes 6 minutes, and almost
+  # every other job waits for `filter`.
+  comparison-session:
+    name: comparison-session (AWS session dry run)
+    needs: filter
+    if: (needs.filter.result == 'success' && needs.filter.outputs.comparison == 'true') || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      # #913's AWS session (loadtest/compare/aws/compare.sh) runs unattended for
+      # hours on a $15-20 budget: the step ladder and its verdicts, the cost
+      # total that stops it, each instance's hard lifetime and the whole driver
+      # (DRY_RUN=1: shims for aws, ssh and scp, no network) are checked here,
+      # before an AWS session can find a mistake at a cost.
+      - name: Same-hardware comparison, AWS session — tests (ladder, cost, lifetime, generator env, dry run, settle, seed bundle, IAM policy)
+        run: |
+          python3 -I loadtest/live/test_aws_policy.py
+          node loadtest/live/k6/test_schedule.mjs
+          python3 -I loadtest/live/test_analyze.py
+          python3 -I loadtest/compare/aws/test_ladder.py
+          python3 -I loadtest/compare/aws/test_cost.py
+          bash loadtest/live/test_lifetime.sh
+          bash loadtest/live/test_env.sh
+          bash loadtest/compare/aws/test_dryrun.sh
+          bash loadtest/compare/aws/test_settle.sh
+          bash loadtest/compare/aws/test_seed_bundle.sh
+
   loadtest-smoke:
     name: loadtest-smoke
     needs: [filter]
@@ -1871,7 +1893,7 @@ jobs:
   required-summary:
     name: required-summary
     if: always()
-    needs: [filter, lint, quality, proto-freshness, ui, sdk-python, sdk-php, sdk-go, sdk-typescript, sdk-conformance, sdk-admin-freshness, abuse-coverage, cluster-chaos, no-dev-endpoints, cargo-deny, msrv, unsafe-code, leak-check, kani, commit-lint, proto-governance, sdk-smoke, security, loadtest-smoke]
+    needs: [filter, lint, quality, proto-freshness, ui, sdk-python, sdk-php, sdk-go, sdk-typescript, sdk-conformance, sdk-admin-freshness, abuse-coverage, cluster-chaos, no-dev-endpoints, cargo-deny, msrv, unsafe-code, leak-check, kani, commit-lint, proto-governance, sdk-smoke, security, loadtest-smoke, comparison-session]
     runs-on: ubuntu-latest
     timeout-minutes: 1
 
@@ -1902,15 +1924,17 @@ jobs:
           SDK_SMOKE: ${{ needs.sdk-smoke.result }}
           SECURITY: ${{ needs.security.result }}
           LOADTEST_SMOKE: ${{ needs.loadtest-smoke.result }}
+          COMPARISON_SESSION: ${{ needs.comparison-session.result }}
+          COMPARISON_DUE: ${{ needs.filter.outputs.comparison == 'true' || github.ref == 'refs/heads/main' }}
         run: |
-          echo "filter=$FILTER lint=$LINT quality=$QUALITY proto-freshness=$PROTO_FRESHNESS ui=$UI sdk-python=$SDK_PYTHON sdk-php=$SDK_PHP sdk-go=$SDK_GO sdk-typescript=$SDK_TYPESCRIPT sdk-conformance=$SDK_CONFORMANCE sdk-admin-freshness=$SDK_ADMIN_FRESHNESS abuse-coverage=$ABUSE_COVERAGE cluster-chaos=$CLUSTER_CHAOS no-dev-endpoints=$NO_DEV_ENDPOINTS cargo-deny=$CARGO_DENY msrv=$MSRV unsafe-code=$UNSAFE_CODE leak-check=$LEAK_CHECK kani=$KANI commit-lint=$COMMIT_LINT proto-governance=$PROTO_GOVERNANCE sdk-smoke=$SDK_SMOKE security=$SECURITY loadtest-smoke=$LOADTEST_SMOKE"
+          echo "filter=$FILTER lint=$LINT quality=$QUALITY proto-freshness=$PROTO_FRESHNESS ui=$UI sdk-python=$SDK_PYTHON sdk-php=$SDK_PHP sdk-go=$SDK_GO sdk-typescript=$SDK_TYPESCRIPT sdk-conformance=$SDK_CONFORMANCE sdk-admin-freshness=$SDK_ADMIN_FRESHNESS abuse-coverage=$ABUSE_COVERAGE cluster-chaos=$CLUSTER_CHAOS no-dev-endpoints=$NO_DEV_ENDPOINTS cargo-deny=$CARGO_DENY msrv=$MSRV unsafe-code=$UNSAFE_CODE leak-check=$LEAK_CHECK kani=$KANI commit-lint=$COMMIT_LINT proto-governance=$PROTO_GOVERNANCE sdk-smoke=$SDK_SMOKE security=$SECURITY loadtest-smoke=$LOADTEST_SMOKE comparison-session=$COMPARISON_SESSION"
           # ALLOWLIST, not a denylist (production-readiness task 24.4). This
           # loop used to fail only on "failure" or "cancelled". That is
           # fail-open by construction: any result GitHub adds, and any empty
           # string from an expression that did not evaluate, would have been
           # read as "fine". `success` and `skipped` are the only two results
           # that may pass; everything else — including "" — blocks the merge.
-          for result in "$FILTER" "$LINT" "$QUALITY" "$PROTO_FRESHNESS" "$UI" "$SDK_PYTHON" "$SDK_PHP" "$SDK_GO" "$SDK_TYPESCRIPT" "$SDK_CONFORMANCE" "$SDK_ADMIN_FRESHNESS" "$ABUSE_COVERAGE" "$CLUSTER_CHAOS" "$NO_DEV_ENDPOINTS" "$CARGO_DENY" "$MSRV" "$UNSAFE_CODE" "$LEAK_CHECK" "$KANI" "$COMMIT_LINT" "$PROTO_GOVERNANCE" "$SDK_SMOKE" "$SECURITY" "$LOADTEST_SMOKE"; do
+          for result in "$FILTER" "$LINT" "$QUALITY" "$PROTO_FRESHNESS" "$UI" "$SDK_PYTHON" "$SDK_PHP" "$SDK_GO" "$SDK_TYPESCRIPT" "$SDK_CONFORMANCE" "$SDK_ADMIN_FRESHNESS" "$ABUSE_COVERAGE" "$CLUSTER_CHAOS" "$NO_DEV_ENDPOINTS" "$CARGO_DENY" "$MSRV" "$UNSAFE_CODE" "$LEAK_CHECK" "$KANI" "$COMMIT_LINT" "$PROTO_GOVERNANCE" "$SDK_SMOKE" "$SECURITY" "$LOADTEST_SMOKE" "$COMPARISON_SESSION"; do
             case "$result" in
               success|skipped) ;;
               *)
@@ -1919,4 +1943,8 @@ jobs:
                 ;;
             esac
           done
+          if [ "$COMPARISON_SESSION" = skipped ] && [ "$COMPARISON_DUE" != false ]; then
+            echo "comparison-session was skipped, but the path filter says that it must run."
+            exit 1
+          fi
           echo "All jobs passed or were legitimately skipped."
