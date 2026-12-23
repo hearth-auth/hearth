@@ -3,7 +3,8 @@ use std::borrow::Borrow;
 use crate::identity::{
     ra_token, types, CleartextPassword, CodeChallengeMethod, CompleteAuthenticationParams,
     InvitationAcceptor, MfaProof, OrganizationId, OrganizationRole, RealmId, RegisterUserRequest,
-    RequiredAction, ResponseMode, SignInMethod, SignedIn, Timestamp, VerificationOrigin,
+    RequiredAction, ResponseMode, SignInMethod, SignedIn, Timestamp, UserStatus,
+    VerificationOrigin,
 };
 
 pub(super) trait Carried {
@@ -132,6 +133,7 @@ carried_by_value!(
     Option<String>,
     Vec<String>,
     Timestamp,
+    UserStatus,
     std::time::Duration,
     MfaProof,
     SignedIn,

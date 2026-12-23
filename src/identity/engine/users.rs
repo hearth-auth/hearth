@@ -47,16 +47,20 @@ impl EmbeddedIdentityEngine {
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected { operation });
         }
-        self.require_active_realm(realm_id)?;
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            if let Some(quotas) = &realm.config().quotas {
-                if let Some(max) = quotas.max_users {
-                    let prefix = keys::user_id_scan_prefix();
-                    self.check_resource_quota(realm_id, "users", &prefix, max)?;
-                }
+        self.require_active_realm(realm_id)
+    }
+
+    pub(super) fn check_user_quota(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+        let quotas = self
+            .get_realm(realm_id)?
+            .and_then(|r| r.config().quotas.clone());
+        match quotas.and_then(|q| q.max_users) {
+            Some(max) => {
+                let prefix = keys::user_id_scan_prefix();
+                self.check_resource_quota(realm_id, "users", &prefix, max)
             }
+            None => Ok(()),
         }
-        Ok(())
     }
 
     pub(super) fn create_user_with_status(
@@ -695,6 +699,30 @@ impl UserEngine for EmbeddedIdentityEngine {
         self.create_user_with_status(realm_id, request, self.config.default_status, None)
     }
 
+    fn create_user_with_password(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateUserRequest,
+        password: &CleartextPassword,
+        status: UserStatus,
+    ) -> Result<User, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let new = NewUser {
+            password: Some(password),
+            ..NewUser::with_status(status)
+        };
+        self.vet_first_password(realm_id, &self.new_user(realm_id, request, &new)?, password)?;
+        let user = self.create_user_record(realm_id, request, &new, None)?;
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::CredentialSet,
+            "credential",
+            &user.id().as_uuid().to_string(),
+        )?;
+        Ok(user)
+    }
+
     fn provision_federated_user(
         &self,
         realm_id: &RealmId,
@@ -862,20 +890,7 @@ impl UserEngine for EmbeddedIdentityEngine {
         request: &CreateUserRequest,
         audit_ctx: &AuditContext,
     ) -> Result<User, IdentityError> {
-        if keys::is_system_realm(realm_id) {
-            return Err(IdentityError::SystemRealmProtected {
-                operation: "create_user_attributed",
-            });
-        }
-        self.require_active_realm(realm_id)?;
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            if let Some(quotas) = &realm.config().quotas {
-                if let Some(max) = quotas.max_users {
-                    let prefix = keys::user_id_scan_prefix();
-                    self.check_resource_quota(realm_id, "users", &prefix, max)?;
-                }
-            }
-        }
+        self.check_user_creation(realm_id, "create_user_attributed")?;
         self.create_user_with_status(
             realm_id,
             request,

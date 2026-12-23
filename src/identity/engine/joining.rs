@@ -155,6 +155,7 @@ impl EmbeddedIdentityEngine {
             ..NewUser::with_status(UserStatus::Active)
         };
         let fresh = self.new_user(realm_id, &request, &proven)?;
+        self.vet_first_password(realm_id, &fresh, &new.password)?;
         let (user, account) = match existing {
             None => {
                 self.check_user_creation(realm_id, "accept_invitation")?;
@@ -163,7 +164,6 @@ impl EmbeddedIdentityEngine {
             Some(user) if self.is_unproven(realm_id, &user)? => (user, Account::TakenOver(fresh)),
             Some(_) => return Err(IdentityError::InvitationRequiresSignIn),
         };
-        self.vet_first_password(realm_id, &request, &new.password)?;
         let password = self.password_row(realm_id, user.id(), Some(&new.password))?;
         Ok(Joining {
             user,

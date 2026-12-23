@@ -5,8 +5,8 @@ use crate::identity::error::IdentityError;
 use crate::identity::magic_link;
 use crate::identity::prelude::*;
 use crate::identity::types::{
-    CreateUserRequest, InvitationAcceptor, NewMember, Realm, RealmStatus, RegisterUserRequest,
-    RegisterUserResponse, RegistrationPolicy, UserStatus,
+    CreateUserRequest, InvitationAcceptor, NewMember, PasswordPolicy, Realm, RealmStatus,
+    RegisterUserRequest, RegisterUserResponse, RegistrationPolicy, User, UserStatus,
 };
 use crate::identity::CleartextPassword;
 use crate::identity::{keys, validation};
@@ -179,6 +179,7 @@ impl EmbeddedIdentityEngine {
         let email = profile.email.clone();
 
         self.check_registration_policy(realm_id, &policy, &email, request)?;
+        self.check_user_quota(realm_id)?;
 
         self.check_registration_rate_limit(realm_id, &email, request.client_ip.as_deref())?;
 
@@ -283,23 +284,27 @@ impl EmbeddedIdentityEngine {
             last_name,
             ..Default::default()
         };
-        Self::check_first_password(realm, &profile, &request.password)?;
+        Self::check_first_password(
+            realm.config().password_policy.as_ref(),
+            (&profile.display_name, &profile.email),
+            &request.password,
+        )?;
         Ok(profile)
     }
 
     fn check_first_password(
-        realm: &Realm,
-        profile: &CreateUserRequest,
+        policy: Option<&PasswordPolicy>,
+        (display_name, email): (&str, &str),
         password: &CleartextPassword,
     ) -> Result<(), IdentityError> {
         validation::validate_password_length(password.as_bytes())?;
         validation::validate_password_floor(password.as_bytes())?;
-        if let Some(policy) = realm.config().password_policy.as_ref() {
+        if let Some(policy) = policy {
             validation::validate_password_against_policy(
                 password.as_bytes(),
                 policy,
-                Some(&profile.display_name),
-                Some(&profile.email),
+                Some(display_name),
+                Some(email),
             )?;
         }
         Ok(())
@@ -308,14 +313,15 @@ impl EmbeddedIdentityEngine {
     pub(super) fn vet_first_password(
         &self,
         realm_id: &RealmId,
-        profile: &CreateUserRequest,
+        user: &User,
         password: &CleartextPassword,
     ) -> Result<(), IdentityError> {
-        let realm = self
-            .get_realm(realm_id)?
-            .ok_or(IdentityError::RealmNotFound)?;
-        Self::check_first_password(&realm, profile, password)?;
-        self.refuse_breached_password(realm_id, password, "registration")
+        Self::check_first_password(
+            self.password_policy_for_realm(realm_id)?.as_ref(),
+            (user.display_name(), user.email()),
+            password,
+        )?;
+        self.refuse_breached_password(realm_id, password, "new_user")
     }
 
     fn check_registration_policy(

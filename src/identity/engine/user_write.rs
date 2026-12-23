@@ -89,6 +89,7 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::DuplicateEmail);
         }
         let reservation = self.unreserved_email(realm_id, user.email(), reuse_reserved_email)?;
+        self.check_user_quota(realm_id)?;
         let mut puts = index_writes(None, Some(user)).0;
         puts.extend([
             (address.key.clone(), keys::encode_user_id_value(user.id())),

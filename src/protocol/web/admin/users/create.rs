@@ -188,6 +188,9 @@ fn user_create_error_message(error: IdentityError) -> String {
         IdentityError::InvalidInput { reason } | IdentityError::InvalidAttribute { reason } => {
             reason
         }
+        IdentityError::PasswordCompromised => {
+            "This password appears in a known data leak. Choose a different one.".to_string()
+        }
         e => {
             tracing::warn!(error = %e, "create_user failed");
             format!("Unable to create user: {e}")
@@ -195,44 +198,13 @@ fn user_create_error_message(error: IdentityError) -> String {
     }
 }
 
-async fn finish_user_create(
+fn user_created_response(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
     target: &TargetRealm,
     user: &User,
-    password: &FormSecret,
-    is_system: bool,
-    render_error: &impl Fn(String) -> Response,
 ) -> Response {
-    let pw = CleartextPassword::new(password.as_bytes().to_vec());
-    if let Err(e) = state
-        .identity_as(session)
-        .set_password(target.id(), user.id(), pw)
-        .await
-    {
-        tracing::warn!(error = %e, "set initial password after create_user failed");
-        let _ = state
-            .identity_as(session)
-            .delete_user(target.id(), user.id())
-            .await;
-        return render_error(format!("Password error: {e}"));
-    }
-
-    let _ = state
-        .identity_as(session)
-        .update_user(
-            target.id(),
-            user.id(),
-            &UpdateUserRequest {
-                email: None,
-                display_name: None,
-                status: Some(UserStatus::Active),
-                ..Default::default()
-            },
-        )
-        .await;
-
-    if is_system {
+    if crate::identity::keys::is_system_realm(target.id()) {
         match set_user_admin(state, target.id(), user.id(), true) {
             Ok(()) => super::audit_role_event(
                 state,
@@ -339,29 +311,13 @@ pub async fn admin_user_create_submit(
         }
     };
 
-    let is_system = crate::identity::keys::is_system_realm(target.id());
-    let create_result = if is_system {
-        state.identity_as(&session).create_admin_user(&req).await
-    } else {
-        state
-            .identity_as(&session)
-            .create_user(target.id(), &req)
-            .await
-    };
-
-    match create_result {
-        Ok(user) => {
-            finish_user_create(
-                &state,
-                &session,
-                &target,
-                &user,
-                &form.password,
-                is_system,
-                &render_error,
-            )
-            .await
-        }
+    let password = CleartextPassword::new(form.password.as_bytes().to_vec());
+    match state
+        .identity_as(&session)
+        .create_user_with_password(target.id(), &req, password, UserStatus::Active)
+        .await
+    {
+        Ok(user) => user_created_response(&state, &session, &target, &user),
         Err(e) => render_error(user_create_error_message(e)),
     }
 }
