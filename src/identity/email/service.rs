@@ -70,7 +70,6 @@ impl EmailService {
         url: &str,
         realm_branding: Option<&EmailBranding>,
         stored: Option<&LocalizedEmailTemplate>,
-        locale: Option<&str>,
     ) -> Result<(), EmailError> {
         let branding = self.resolve_branding(realm_branding);
         let vars = [
@@ -86,7 +85,7 @@ impl EmailService {
             ),
         ];
         let mut msg = if let Some(tmpl) = stored {
-            let body = tmpl.resolve(locale);
+            let body = &tmpl.default;
             render_stored_or_fallback(
                 body,
                 &vars,
@@ -155,7 +154,6 @@ impl EmailService {
         url: &str,
         realm_branding: Option<&EmailBranding>,
         _stored: Option<&LocalizedEmailTemplate>,
-        _locale: Option<&str>,
     ) -> Result<(), EmailError> {
         let branding = self.resolve_branding(realm_branding);
         let mut msg = templates::render_provider_link(url, &branding)?;
@@ -201,7 +199,6 @@ impl EmailService {
             &email.url,
             email.branding.as_ref(),
             email.stored.as_ref(),
-            None,
         ) {
             let error = crate::telemetry::log_text::sanitize_log_text(&e.to_string());
             match kind {
@@ -233,6 +230,7 @@ impl EmailService {
         &self,
         to: &str,
         code: &str,
+        expiry_secs: u64,
         realm_branding: Option<&EmailBranding>,
     ) -> Result<(), super::EmailError> {
         use super::reject_crlf;
@@ -240,9 +238,10 @@ impl EmailService {
         reject_crlf("code", code)?;
         let branding = self.resolve_branding(realm_branding);
         let product = branding.product_name.as_str();
+        let expires_in = expiry_text(expiry_secs);
         let subject = format!("Your {product} verification code");
         let text_body = format!(
-            "Your {product} verification code is: {code}\n\nThis code expires in 10 minutes. Do not share it with anyone.\n"
+            "Your {product} verification code is: {code}\n\nThis code expires in {expires_in}. Do not share it with anyone.\n"
         );
         let html_body = format!(
             "<!DOCTYPE html><html><body style=\"font-family:sans-serif;max-width:600px;margin:auto;padding:32px\">\
@@ -250,7 +249,7 @@ impl EmailService {
             <p style=\"color:#555\">Your verification code is:</p>\
             <p style=\"font-size:36px;font-weight:bold;letter-spacing:6px;text-align:center;\
             background:#f5f5f5;padding:16px;border-radius:8px\">{code}</p>\
-            <p style=\"color:#888;font-size:13px\">This code expires in 10 minutes. Do not share it with anyone.</p>\
+            <p style=\"color:#888;font-size:13px\">This code expires in {expires_in}. Do not share it with anyone.</p>\
             </body></html>"
         );
         self.sender.send(&super::EmailMessage {
@@ -267,7 +266,6 @@ impl EmailService {
         url: &str,
         realm_branding: Option<&EmailBranding>,
         stored: Option<&LocalizedEmailTemplate>,
-        locale: Option<&str>,
     ) -> Result<(), EmailError> {
         let branding = self.resolve_branding(realm_branding);
         let vars = [
@@ -283,7 +281,7 @@ impl EmailService {
             ),
         ];
         let mut msg = if let Some(tmpl) = stored {
-            let body = tmpl.resolve(locale);
+            let body = &tmpl.default;
             render_stored_or_fallback(
                 body,
                 &vars,
@@ -305,7 +303,6 @@ impl EmailService {
         url: &str,
         realm_branding: Option<&EmailBranding>,
         stored: Option<&LocalizedEmailTemplate>,
-        locale: Option<&str>,
     ) -> Result<(), EmailError> {
         let branding = self.resolve_branding(realm_branding);
         let vars = [
@@ -321,7 +318,7 @@ impl EmailService {
             ),
         ];
         let mut msg = if let Some(tmpl) = stored {
-            let body = tmpl.resolve(locale);
+            let body = &tmpl.default;
             render_stored_or_fallback(
                 body,
                 &vars,
@@ -343,7 +340,6 @@ impl EmailService {
         url: &str,
         realm_branding: Option<&EmailBranding>,
         stored: Option<&LocalizedEmailTemplate>,
-        locale: Option<&str>,
     ) -> Result<(), EmailError> {
         let branding = self.resolve_branding(realm_branding);
         let vars = [
@@ -360,7 +356,7 @@ impl EmailService {
             ),
         ];
         let mut msg = if let Some(tmpl) = stored {
-            let body = tmpl.resolve(locale);
+            let body = &tmpl.default;
             render_stored_or_fallback(
                 body,
                 &vars,
@@ -384,7 +380,6 @@ impl EmailService {
         inviter_email: &str,
         realm_branding: Option<&EmailBranding>,
         stored: Option<&LocalizedEmailTemplate>,
-        locale: Option<&str>,
     ) -> Result<(), EmailError> {
         let branding = self.resolve_branding(realm_branding);
         let vars = [
@@ -402,7 +397,7 @@ impl EmailService {
             ),
         ];
         let mut msg = if let Some(tmpl) = stored {
-            let body = tmpl.resolve(locale);
+            let body = &tmpl.default;
             render_stored_or_fallback(
                 body,
                 &vars,
@@ -496,6 +491,16 @@ impl EmailService {
     pub fn sender(&self) -> &SharedEmailSender {
         &self.sender
     }
+}
+
+fn expiry_text(secs: u64) -> String {
+    let (amount, unit) = if secs.is_multiple_of(60) {
+        (secs / 60, "minute")
+    } else {
+        (secs, "second")
+    };
+    let plural = if amount == 1 { "" } else { "s" };
+    format!("{amount} {unit}{plural}")
 }
 
 fn render_stored_or_fallback<F1, F2>(
@@ -654,7 +659,6 @@ mod tests {
             "https://auth.example.com/verify?t=abc",
             None,
             None,
-            None,
         );
         assert!(result.is_ok(), "send should succeed: {result:?}");
     }
@@ -670,7 +674,6 @@ mod tests {
             "alice@example.com",
             "https://auth.example.com/verify?t=abc",
             Some(&realm),
-            None,
             None,
         );
         assert!(result.is_ok(), "send should succeed: {result:?}");
@@ -714,7 +717,6 @@ mod tests {
             "https://auth.example.com/reset?t=abc",
             None,
             None,
-            None,
         );
         assert!(result.is_ok(), "send should succeed: {result:?}");
     }
@@ -730,7 +732,6 @@ mod tests {
             "alice@example.com",
             "https://auth.example.com/reset?t=abc",
             Some(&realm),
-            None,
             None,
         );
         assert!(result.is_ok(), "send should succeed: {result:?}");

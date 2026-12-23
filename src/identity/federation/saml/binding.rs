@@ -5,14 +5,16 @@ use flate2::Compression;
 use std::fmt::Write as _;
 use std::io::Write as _;
 
-use super::xml::parse_err;
+use super::xml::{alg, parse_err};
 use crate::identity::error::IdentityError;
+use crate::identity::tokens::RsaSigningKey;
 
 pub fn build_redirect_url(
     base: &str,
     param_name: &str,
     saml_xml: &[u8],
     relay_state: Option<&str>,
+    signing_key: Option<&RsaSigningKey>,
 ) -> Result<String, IdentityError> {
     let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
     enc.write_all(saml_xml)
@@ -20,16 +22,21 @@ pub fn build_redirect_url(
     let deflated = enc
         .finish()
         .map_err(|e| parse_err(format!("deflate finish: {e}")))?;
-    let b64 = B64.encode(&deflated);
-    let urlenc = url_encode(&b64);
+    let mut query = format!("{param_name}={}", url_encode(&B64.encode(&deflated)));
+    if let Some(rs) = relay_state {
+        query.push_str("&RelayState=");
+        query.push_str(&url_encode(rs));
+    }
+    if let Some(key) = signing_key {
+        query.push_str("&SigAlg=");
+        query.push_str(&url_encode(alg::RSA_SHA256));
+        let signature = key.sign(query.as_bytes())?;
+        query.push_str("&Signature=");
+        query.push_str(&url_encode(&B64.encode(signature)));
+    }
 
     let sep = if base.contains('?') { '&' } else { '?' };
-    let mut out = format!("{base}{sep}{param_name}={urlenc}");
-    if let Some(rs) = relay_state {
-        out.push_str("&RelayState=");
-        out.push_str(&url_encode(rs));
-    }
-    Ok(out)
+    Ok(format!("{base}{sep}{query}"))
 }
 
 pub fn parse_post_form_saml(b64_value: &str) -> Result<Vec<u8>, IdentityError> {
@@ -80,8 +87,14 @@ mod tests {
     #[test]
     fn redirect_roundtrip() {
         let xml = b"<AuthnRequest>hello</AuthnRequest>";
-        let url = build_redirect_url("https://idp.example/sso", "SAMLRequest", xml, Some("rs1"))
-            .expect("build");
+        let url = build_redirect_url(
+            "https://idp.example/sso",
+            "SAMLRequest",
+            xml,
+            Some("rs1"),
+            None,
+        )
+        .expect("build");
         assert!(url.starts_with("https://idp.example/sso?SAMLRequest="));
         assert!(url.contains("RelayState=rs1"));
         let param = url
@@ -100,6 +113,7 @@ mod tests {
             "https://idp.example/sso?tenant=a",
             "SAMLRequest",
             b"<x/>",
+            None,
             None,
         )
         .expect("build");

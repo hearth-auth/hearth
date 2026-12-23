@@ -11,7 +11,6 @@ mod limits;
 pub mod redirect;
 pub mod runtime;
 pub mod sanitize;
-pub mod secrets_backend;
 pub mod shaper;
 
 pub use fail_mode::FailMode;

@@ -1,6 +1,6 @@
 use super::*;
 use crate::core::IdpId;
-use crate::identity::federation::IdpConfig;
+use crate::identity::federation::{IdpConfig, IdpKind};
 
 pub struct IdpRow {
     pub id: String,
@@ -148,7 +148,7 @@ struct IdpDetailTemplate {
     idp: IdpDetailRow,
     idp_id: String,
     realm_name: String,
-    callback_url: String,
+    callback_url: Option<String>,
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -167,6 +167,7 @@ pub async fn admin_idp_detail(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, id_str)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let Ok(idp_id) = id_str.parse::<IdpId>() else {
         return super::handlers_common::not_found("Identity provider not found");
@@ -175,10 +176,14 @@ pub async fn admin_idp_detail(
     let realm_name = target.0.name().to_string();
     match state.identity.get_idp(target.id(), &idp_id).await {
         Ok(Some(config)) => render(&IdpDetailTemplate {
-            callback_url: crate::identity::federation::connector_callback_url(
-                &state.federation_callback_url(&realm_name),
-                &config.name,
-            ),
+            callback_url: if config.kind == IdpKind::Saml {
+                crate::protocol::web::saml::acs_url(&state, &headers, &realm_name)
+            } else {
+                Some(crate::identity::federation::connector_callback_url(
+                    &state.federation_callback_url(&realm_name),
+                    &config.name,
+                ))
+            },
             idp_id: idp_id.as_uuid().to_string(),
             idp: IdpDetailRow::from(config),
             realm_name,

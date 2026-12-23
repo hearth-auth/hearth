@@ -196,11 +196,6 @@ async fn passkey_login_complete_with_realm(
     {
         return response;
     }
-    let failed = || {
-        state.abuse_guards.record_login_failure(guard_ip);
-        (StatusCode::UNAUTHORIZED, "Authentication failed").into_response()
-    };
-
     let b64 = &base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
     let Ok(credential_id) = b64.decode(&body.credential_id) else {
@@ -220,18 +215,11 @@ async fn passkey_login_complete_with_realm(
     let origin = state.public_origin_str(&headers);
 
     let Some(ref uh_bytes) = user_handle_bytes else {
-        tracing::warn!("passkey-login-complete: no user_handle in assertion");
-        return failed();
+        return refuse_passkey(&state, &realm, &session_ctx, "no_user_handle").await;
     };
-    let user_id_result = std::str::from_utf8(uh_bytes)
-        .ok()
-        .and_then(|s| uuid::Uuid::parse_str(s).ok())
-        .or_else(|| uuid::Uuid::from_slice(uh_bytes).ok());
-    let Some(uuid) = user_id_result else {
-        tracing::warn!("passkey-login-complete: cannot parse user_handle as UUID");
-        return failed();
+    let Some(user_id) = crate::identity::webauthn::user_of_handle(uh_bytes) else {
+        return refuse_passkey(&state, &realm, &session_ctx, "bad_user_handle").await;
     };
-    let user_id = crate::core::UserId::new(uuid);
 
     let exists = state
         .identity
@@ -240,8 +228,7 @@ async fn passkey_login_complete_with_realm(
         .flatten()
         .is_some();
     if !exists {
-        tracing::warn!(user_id = %user_id, "passkey-login-complete: user not in resolved realm");
-        return failed();
+        return refuse_passkey(&state, &realm, &session_ctx, "unknown_account").await;
     }
 
     passkey_complete_for_user(
@@ -263,6 +250,22 @@ async fn passkey_login_complete_with_realm(
             .as_deref(),
     )
     .await
+}
+
+async fn refuse_passkey(
+    state: &WebState,
+    realm: &Realm,
+    session_ctx: &SessionContext,
+    reason: &str,
+) -> Response {
+    state
+        .identity_for(session_ctx)
+        .record_failed_sign_in(realm.id(), "passkey", reason)
+        .await;
+    state
+        .abuse_guards
+        .record_login_failure(guard_ip_of(session_ctx));
+    (StatusCode::UNAUTHORIZED, "Authentication failed").into_response()
 }
 
 async fn passkey_second_factor_gate(
@@ -391,7 +394,7 @@ async fn passkey_complete_for_user(
 
     let guard_ip = guard_ip_of(session_ctx);
     let auth_result = match state
-        .identity
+        .identity_for(session_ctx)
         .complete_webauthn_authentication(realm.id(), params)
         .await
     {
@@ -400,7 +403,7 @@ async fn passkey_complete_for_user(
             r
         }
         Err(e) => {
-            tracing::warn!(error = %e, "passkey-login-complete: authentication failed");
+            tracing::debug!(error = %e, "passkey-login-complete: authentication failed");
             state.abuse_guards.record_login_failure(guard_ip);
             return (StatusCode::UNAUTHORIZED, "Authentication failed").into_response();
         }

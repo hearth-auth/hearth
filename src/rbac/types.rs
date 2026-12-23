@@ -68,6 +68,14 @@ impl Permission {
         self.0.starts_with(RESERVED_PREFIX)
     }
 
+    pub fn is_tool_deny(&self) -> bool {
+        self.0
+            .strip_prefix("tool.")
+            .or_else(|| self.0.strip_prefix("toolgroup."))
+            .and_then(|rest| rest.strip_suffix(".deny"))
+            .is_some_and(|name| !name.is_empty())
+    }
+
     pub fn validate(s: &str) -> Result<(), String> {
         if s.is_empty() {
             return Err("permission must not be empty".to_string());

@@ -286,16 +286,6 @@ fn body_cases(realm: &RealmId) -> Vec<(&'static str, String, &'static str)> {
             r#""role_name":"viewer""#,
         ),
         (
-            "PUT",
-            format!("/admin/realms/{r}/email-templates/verification"),
-            r#""default":{"subject":"Hi"}"#,
-        ),
-        (
-            "PUT",
-            format!("/admin/realms/{r}/email-templates/verification"),
-            r#""default":{"subject":"Hi"},"locales":{"fr":{"x":1}}"#,
-        ),
-        (
             "PATCH",
             format!("/admin/realms/{r}/users/{id}/required-actions"),
             r#""add":[]"#,
@@ -334,11 +324,6 @@ fn body_cases(realm: &RealmId) -> Vec<(&'static str, String, &'static str)> {
             "POST",
             "/v1/transaction-tokens".to_string(),
             r#""txn_id":"t""#,
-        ),
-        (
-            "POST",
-            "/v1/spiffe-mappings".to_string(),
-            r#""spiffe_id":"spiffe://x/y""#,
         ),
         (
             "POST",

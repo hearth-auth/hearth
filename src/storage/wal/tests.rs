@@ -540,6 +540,116 @@ fn open_refuses_corrupt_length_field_hiding_survivors() {
     assert_eq!(after, data, "a refused open must not rewrite the segment");
 }
 
+fn log_of_records(
+    count: usize,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    Vec<WalEntry>,
+    Vec<u8>,
+) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wal_path = dir.path().join("test.wal");
+    let entries: Vec<WalEntry> = (0..count)
+        .map(|i| make_entry(format!("key-{i}").as_bytes(), b"val", WalOperation::Put))
+        .collect();
+    let config = WalConfig {
+        max_size: 0,
+        sync_mode: SyncMode::None,
+    };
+    let wal = open_test_wal(&wal_path, config);
+    for entry in &entries {
+        wal.append(entry).expect("append");
+    }
+    drop(wal);
+    let data = std::fs::read(&wal_path).expect("read wal");
+    (dir, wal_path, entries, data)
+}
+
+fn assert_refused_as_mid_segment(wal_path: &Path, damaged: &[u8], recovered: u64, case: &str) {
+    std::fs::write(wal_path, damaged).expect("write damaged wal");
+    let (kek, kek_id) = test_kek();
+    match Wal::open_with_fs(wal_path, WalConfig::default(), &RealFs, &kek, kek_id) {
+        Err(StorageError::WalMidSegmentCorruption {
+            recovered_records, ..
+        }) => assert_eq!(recovered_records, recovered, "{case}"),
+        Err(other) => panic!("{case}: expected WalMidSegmentCorruption, got: {other}"),
+        Ok(_) => panic!("{case}: intact records after the damage must stop the start"),
+    }
+    assert_eq!(
+        std::fs::read(wal_path).expect("read wal"),
+        damaged,
+        "{case}: a refused open must not rewrite the segment"
+    );
+}
+
+#[test]
+fn damage_of_any_length_before_intact_records_is_refused() {
+    for damaged_records in [1, 32, 33, 40, 97] {
+        let (_dir, wal_path, _, data) = log_of_records(100);
+        let start = frame_offset(&data, 2);
+        let end = frame_offset(&data, 2 + damaged_records);
+
+        let mut garbage = data.clone();
+        garbage[start..end].fill(0xA5);
+        let case = format!("{damaged_records} records overwritten with garbage");
+        assert_refused_as_mid_segment(&wal_path, &garbage, 2, &case);
+
+        let mut zeros = data.clone();
+        zeros[start..end].fill(0);
+        let case = format!("{damaged_records} records overwritten with zeros");
+        assert_refused_as_mid_segment(&wal_path, &zeros, 2, &case);
+    }
+}
+
+#[test]
+fn a_zero_filled_tail_is_dropped() {
+    for zeros in [7, 8, 23, 24, 82, 4096, 65536] {
+        let (_dir, wal_path, mut entries, mut data) = log_of_records(3);
+        data.resize(data.len() + zeros, 0);
+        std::fs::write(&wal_path, &data).expect("write wal");
+
+        let after = make_entry(b"after", b"val", WalOperation::Put);
+        {
+            let wal = open_test_wal(&wal_path, WalConfig::default());
+            assert_eq!(wal.read_all().expect("read"), entries, "{zeros} zero bytes");
+            wal.append(&after).expect("append after recovery");
+        }
+        entries.push(after);
+        let wal = open_test_wal(&wal_path, WalConfig::default());
+        assert_eq!(wal.read_all().expect("read"), entries, "{zeros} zero bytes");
+    }
+}
+
+#[test]
+fn a_header_of_zeros_with_no_records_is_written_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wal_path = dir.path().join("test.wal");
+    std::fs::write(&wal_path, [0u8; V1_RECORD_START]).expect("write zeros");
+
+    let entry = make_entry(b"after-repair", b"value", WalOperation::Put);
+    {
+        let wal = open_test_wal(&wal_path, WalConfig::default());
+        assert_eq!(wal.read_all().expect("read"), vec![]);
+        wal.append(&entry).expect("append");
+    }
+    let wal = open_test_wal(&wal_path, WalConfig::default());
+    assert_eq!(wal.read_all().expect("read"), vec![entry]);
+}
+
+#[test]
+fn a_header_of_zeros_before_records_is_refused() {
+    let (_dir, wal_path, _, mut data) = log_of_records(3);
+    data[..V1_RECORD_START].fill(0);
+    std::fs::write(&wal_path, &data).expect("write wal");
+
+    let (kek, kek_id) = test_kek();
+    let err = Wal::open_with_fs(&wal_path, WalConfig::default(), &RealFs, &kek, kek_id)
+        .expect_err("records follow the lost header");
+    assert!(matches!(err, StorageError::Crypto { .. }), "{err}");
+    assert_eq!(std::fs::read(&wal_path).expect("read wal"), data);
+}
+
 #[test]
 fn open_refuses_an_authenticated_record_that_does_not_decode() {
     let dir = tempfile::tempdir().expect("tempdir");

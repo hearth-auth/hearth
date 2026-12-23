@@ -1227,3 +1227,31 @@ fn an_empty_request_depends_on_the_trust_level() {
         "{third:?}"
     );
 }
+
+#[test]
+fn live_narrowing_keeps_a_tool_deny() {
+    let (mut f, realm, alice) = scope_fixture();
+    let role = mk_role(
+        &realm,
+        "restricted",
+        &[
+            "tool.mail.deny",
+            "toolgroup.suite.deny",
+            "docs.deny",
+            "tool.deny",
+        ],
+        vec![],
+    );
+    f.user_asgn.get_mut(&alice).expect("alice").push(mk_asgn(
+        &realm,
+        Subject::User(alice.clone()),
+        role.id.clone(),
+        Scope::Realm,
+    ));
+    f.roles.insert(role.id.clone(), role);
+    let r = resolve_permissions(&f, &alice, &realm, None, Some("view:docs")).expect("resolve");
+    assert_eq!(
+        perm_names(&r),
+        vec!["docs.read", "tool.mail.deny", "toolgroup.suite.deny"]
+    );
+}

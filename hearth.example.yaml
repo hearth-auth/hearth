@@ -487,8 +487,6 @@ oidc:
 #   password_time_cost: 3           # Argon2id time parameter (iterations)
 #   mfa_required: false             # require MFA for all users (global default)
 #   passkey_requires_mfa: false     # enforce TOTP even after passkey login (global default)
-#   audit_log_retention: "365d"     # how long audit events are retained (default: forever)
-#                                   # SOC 2 Type II typically requires 90d; ISO 27001 often 1y
 #
 # --- Post-deletion email tombstone (A-20) -----------------------------------
 # When a user account is deleted, Hearth writes an `email:reserved:{email}`
@@ -537,6 +535,10 @@ oidc:
 #     web:
 #       theme: cloud                    # light theme for this realm
 #       custom_css: /etc/hearth/customer-portal.css   # optional realm CSS
+#       primary_color: "#2563EB"        # buttons and links on this realm's pages
+#       logo_file: /etc/hearth/customer-portal.svg    # .svg, .png or .jpg
+#     audit:
+#       retention_days: 365             # default 90; 0 keeps audit events for ever
 #     auth:
 #       mfa_required: true              # require MFA for all users
 #       passkey_requires_mfa: false     # enforce TOTP even after passkey login (regulated environments)
@@ -564,15 +566,6 @@ oidc:
 #     password_memory_cost: 131072      # stricter for internal use
 #     web:
 #       theme: midnight                 # violet/purple dark theme
-#     organizations:
-#       acme-corp:
-#         name: "Acme Corporation"
-#         description: "Main enterprise customer"
-#         config:
-#           max_members: 500
-#       beta-testers:
-#         name: "Beta Testers"
-#         description: "Early access program"
 #
 #     # --- Custom attribute definitions ------------------------------------
 #     # Declare the allowed attribute keys for user and organization records
@@ -937,6 +930,5 @@ onboarding:
 #     identity: true   # enables /v1/agents and /.well-known/agent.json
 #     approval: true   # enables /v1/approval-requests + webhook delivery (Phase C)
 #                      # requires: identity = true
-#     advanced: true   # enables Phase D: AATs, transaction tokens, cross-realm trust,
-#                      # SPIFFE/mTLS workload identity
+#     advanced: true   # enables Phase D: AATs, transaction tokens, cross-realm trust
 #                      # requires: identity = true

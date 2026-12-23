@@ -150,28 +150,10 @@ pub(crate) fn compact(
     dek: &DataEncryptionKey,
     enc_header: &EncryptionHeader,
 ) -> Result<SstMetadata, StorageError> {
-    compact_with_fs(
-        input_ssts,
-        output_path,
-        &RealFs,
-        output_sst_number,
-        dek,
-        enc_header,
-    )
-}
-
-pub(crate) fn compact_with_fs(
-    input_ssts: &[&SstReader],
-    output_path: &Path,
-    fs: &dyn Fs,
-    output_sst_number: u64,
-    dek: &DataEncryptionKey,
-    enc_header: &EncryptionHeader,
-) -> Result<SstMetadata, StorageError> {
     compact_with_fs_opts(
         input_ssts,
         output_path,
-        fs,
+        &RealFs,
         output_sst_number,
         dek,
         enc_header,

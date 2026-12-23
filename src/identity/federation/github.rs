@@ -265,6 +265,8 @@ mod tests {
             client_secret: FederationSecret::new("gh-secret".to_string()),
             claim_mappings: BTreeMap::new(),
             leeway_seconds: IdpConfig::default_leeway_seconds(),
+            sign_authn_requests: false,
+            portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
             allow_new_users: false,

@@ -15,6 +15,7 @@ pub mod kek;
 mod key_count;
 mod key_merge;
 pub(crate) mod key_registry;
+mod manifest;
 pub(crate) mod memtable;
 pub mod migrations;
 mod paging;
@@ -99,6 +100,18 @@ pub trait StorageEngine: Send + Sync {
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<StorageDurabilityHandle, StorageError> {
         self.put_batch(realm_id, entries)?;
+        Ok(StorageDurabilityHandle(
+            StorageDurabilityHandleKind::Immediate,
+        ))
+    }
+
+    fn enqueue_write_batch(
+        &self,
+        realm_id: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<StorageDurabilityHandle, StorageError> {
+        self.write_batch(realm_id, puts, deletes)?;
         Ok(StorageDurabilityHandle(
             StorageDurabilityHandleKind::Immediate,
         ))

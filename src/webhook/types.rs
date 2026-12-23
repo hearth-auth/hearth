@@ -1,4 +1,4 @@
-use crate::audit::AuditAction;
+use crate::audit::{AuditAction, AuditEvent};
 use crate::core::{AuditEventId, RealmId, Timestamp, WebhookDeliveryId, WebhookId};
 use serde::{Deserialize, Serialize};
 
@@ -37,7 +37,9 @@ impl std::fmt::Debug for WebhookSubscription {
 
 impl WebhookSubscription {
     pub fn matches(&self, action: &AuditAction) -> bool {
-        self.enabled && (self.event_filters.is_empty() || self.event_filters.contains(action))
+        self.enabled
+            && (self.event_filters.contains(action)
+                || (self.event_filters.is_empty() && !action.is_per_token()))
     }
 }
 
@@ -102,6 +104,14 @@ pub struct WebhookDelivery {
     pub attempted_at: Timestamp,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PendingDelivery {
+    pub webhook_id: WebhookId,
+    pub event: AuditEvent,
+    pub next_attempt: u32,
+    pub due_at: Timestamp,
+}
+
 #[derive(Clone, Debug)]
 pub struct WebhookQuery {
     pub realm_id: RealmId,
@@ -113,4 +123,48 @@ pub struct DeliveryQuery {
     pub realm_id: RealmId,
     pub webhook_id: Option<WebhookId>,
     pub limit: Option<usize>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn subscription(event_filters: Vec<AuditAction>) -> WebhookSubscription {
+        WebhookSubscription {
+            id: WebhookId::generate(),
+            realm_id: RealmId::generate(),
+            url: "https://hooks.example/x".to_string(),
+            secret: "a-secret-of-enough-length".to_string(),
+            enabled: true,
+            event_filters,
+            created_at: Timestamp::from_micros(0),
+            updated_at: Timestamp::from_micros(0),
+        }
+    }
+
+    #[test]
+    fn a_webhook_without_a_filter_gets_every_event_but_the_ones_written_per_token() {
+        let left_out: Vec<_> = AuditAction::all()
+            .into_iter()
+            .filter(|action| !subscription(Vec::new()).matches(action))
+            .collect();
+        assert_eq!(
+            left_out,
+            vec![
+                AuditAction::AatIssued,
+                AuditAction::AgentDelegation,
+                AuditAction::CrossRealmTokenIssued,
+                AuditAction::TokenIssued,
+                AuditAction::TokenRefreshed,
+                AuditAction::TransactionTokenIssued,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_webhook_gets_a_token_event_that_its_filter_names() {
+        let sub = subscription(vec![AuditAction::TokenIssued]);
+        assert!(sub.matches(&AuditAction::TokenIssued));
+        assert!(!sub.matches(&AuditAction::UserCreated));
+    }
 }

@@ -46,8 +46,9 @@ type Client struct {
 	jwksMu    sync.Mutex
 	jwksCache *JwksCache
 
-	discMu  sync.Mutex
-	discDoc *oidcDiscovery
+	discMu    sync.Mutex
+	discDoc   *oidcDiscovery
+	discFetch sharedCall
 }
 
 // oidcDiscovery holds the fields we need from the OIDC discovery document.
@@ -339,14 +340,14 @@ func contains(haystack []string, needle string) bool {
 	return slices.Contains(haystack, needle)
 }
 
-// verifiedClaims verifies token end-to-end via VerifyToken — EdDSA signature
+// verifiedClaims verifies token end-to-end via AuthenticateToken — EdDSA signature
 // against the issuer's JWKS, plus exp, nbf, iat, iss and aud — and only then returns
 // the RBAC subset of the (now authenticated) payload.
 //
 // Returns nil when verification fails for any reason, so every caller is
 // fail-closed. The JWKS is cached, so the common case is CPU-only.
 func (c *Client) verifiedClaims(ctx context.Context, token string) *rbacClaims {
-	if _, err := c.VerifyToken(ctx, token); err != nil {
+	if _, err := c.AuthenticateToken(ctx, token); err != nil {
 		return nil
 	}
 	return decodeClaims(token)

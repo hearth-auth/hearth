@@ -186,6 +186,8 @@ fn register_saml_idp_trusting(
             client_secret: FederationSecret::new(cert_pem),
             claim_mappings,
             leeway_seconds: 60,
+            sign_authn_requests: false,
+            portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email,
             allow_new_users: true,
@@ -285,6 +287,40 @@ fn post_acs_from(
     send(app, builder.body(Body::from(body)).unwrap())
 }
 
+fn query_of(url: &str) -> BTreeMap<String, String> {
+    let uri: axum::http::Uri = url.parse().expect("URL");
+    axum::extract::Query::<BTreeMap<String, String>>::try_from_uri(&uri)
+        .expect("query")
+        .0
+}
+
+fn request_id_of(query: &BTreeMap<String, String>) -> String {
+    use base64::Engine as _;
+    use std::io::Read as _;
+    let deflated = base64::engine::general_purpose::STANDARD
+        .decode(&query["SAMLRequest"])
+        .expect("base64");
+    let mut request = String::new();
+    flate2::read::DeflateDecoder::new(&deflated[..])
+        .read_to_string(&mut request)
+        .expect("inflate");
+    let after = request.split(" ID=\"").nth(1).expect("AuthnRequest ID");
+    after.split('"').next().expect("closing quote").to_string()
+}
+
+fn location_of(resp: &axum::http::Response<Body>) -> String {
+    let location = resp.headers().get("location").expect("a redirect");
+    location.to_str().expect("ascii location").to_string()
+}
+
+fn cookie_pairs(resp: &axum::http::Response<Body>) -> String {
+    let cookies = resp.headers().get_all("set-cookie").iter();
+    let pairs: Vec<&str> = cookies
+        .filter_map(|v| v.to_str().expect("ascii cookie").split(';').next())
+        .collect();
+    pairs.join("; ")
+}
+
 struct StartedSignIn {
     app: axum::Router,
     relay_state: String,
@@ -293,9 +329,6 @@ struct StartedSignIn {
 }
 
 fn start_sign_in() -> StartedSignIn {
-    use base64::Engine as _;
-    use std::io::Read as _;
-
     let (app, identity, realm_id) = build_app_full();
     let idp_key =
         hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365, SystemClock.now())
@@ -317,26 +350,12 @@ fn start_sign_in() -> StartedSignIn {
         .headers()
         .get("set-cookie")
         .map(|v| v.to_str().expect("ascii cookie").to_string());
-    let location = resp.headers()["location"].to_str().expect("ascii location");
-    let uri: axum::http::Uri = location.parse().expect("IdP URL");
-    let axum::extract::Query(query) =
-        axum::extract::Query::<BTreeMap<String, String>>::try_from_uri(&uri).expect("query");
-    let deflated = base64::engine::general_purpose::STANDARD
-        .decode(&query["SAMLRequest"])
-        .expect("base64");
-    let mut request = String::new();
-    flate2::read::DeflateDecoder::new(&deflated[..])
-        .read_to_string(&mut request)
-        .expect("inflate");
-    let request_id = request
-        .split(" ID=\"")
-        .nth(1)
-        .and_then(|rest| rest.split('"').next())
-        .expect("AuthnRequest ID");
+    let query = query_of(&location_of(&resp));
+    let request_id = request_id_of(&query);
     let sp = "http://localhost:8420/ui/realms/demo";
     let response_b64 = signed_saml_response_b64(
         &idp_key,
-        request_id,
+        &request_id,
         &format!("{sp}/federation/saml/acs"),
         sp,
         "https://corp-idp.example",
@@ -883,5 +902,242 @@ fn saml_endpoints_answer_an_unknown_idp_with_entity_not_found() {
         let req = Request::builder().uri(path).body(Body::empty()).unwrap();
         let resp = send(&app, req);
         assert_saml_refusal(resp, 404, "HEARTH_SAML_ENTITY_NOT_FOUND", path);
+    }
+}
+
+const PORTAL_SP: &str = "http://localhost:8420/ui/realms/demo";
+const CORP: &str = "https://corp-idp.example";
+
+struct Corp {
+    app: axum::Router,
+    identity: Arc<dyn IdentityEngine>,
+    realm_id: hearth::core::RealmId,
+    key: hearth::identity::tokens::RsaSigningKey,
+}
+
+fn corp_with(change: impl FnOnce(&mut hearth::identity::federation::IdpConfig)) -> Corp {
+    let (app, identity, realm_id) = build_app_full();
+    let key = hearth::identity::tokens::RsaSigningKey::generate("corp", 365, SystemClock.now())
+        .expect("key");
+    let pem = cert_der_to_pem(key.cert_der());
+    let id = register_saml_idp(identity.as_ref(), &realm_id, "corp", CORP, pem);
+    let mut config = identity
+        .get_idp(&realm_id, &id)
+        .expect("read connector")
+        .expect("connector");
+    change(&mut config);
+    identity.register_idp(&config).expect("update connector");
+    Corp {
+        app,
+        identity,
+        realm_id,
+        key,
+    }
+}
+
+fn get(app: &axum::Router, uri: &str) -> axum::http::Response<Body> {
+    let request = Request::builder().uri(uri).body(Body::empty());
+    send(app, request.expect("request"))
+}
+
+fn body_text(resp: axum::http::Response<Body>) -> String {
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    let bytes = runtime
+        .expect("runtime")
+        .block_on(axum::body::to_bytes(resp.into_body(), usize::MAX))
+        .expect("body");
+    String::from_utf8(bytes.to_vec()).expect("utf8")
+}
+
+fn portal_message(issuer: &str, in_response_to: Option<&str>) -> String {
+    use base64::Engine as _;
+    use hearth::identity::federation::saml::{build_response_xml, ResponseBuilder};
+    let now = SystemClock.now();
+    let xml = build_response_xml(&ResponseBuilder {
+        response_id: "_portal",
+        in_response_to,
+        issue_instant: now,
+        destination: "http://localhost:8420/ui/realms/demo/federation/saml/acs",
+        issuer,
+        audience: PORTAL_SP,
+        assertion_id: "_portal_assertion",
+        subject_name_id: "mallory@corp.example",
+        subject_name_id_format: "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress",
+        session_index: "portal",
+        not_before: hearth::core::Timestamp::from_micros(now.as_micros() - 60_000_000),
+        not_on_or_after: hearth::core::Timestamp::from_micros(now.as_micros() + 600_000_000),
+        attributes: &BTreeMap::new(),
+    });
+    base64::engine::general_purpose::STANDARD.encode(xml)
+}
+
+#[test]
+fn a_signed_authn_request_verifies_with_the_published_certificate() {
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::Engine as _;
+
+    let corp = corp_with(|config| config.sign_authn_requests = true);
+    let resp = get(&corp.app, "/ui/realms/demo/federation/saml/begin?idp=corp");
+    let location = location_of(&resp);
+    let query = query_of(&location);
+    assert_eq!(
+        query.get("SigAlg").map(String::as_str),
+        Some("http://www.w3.org/2001/04/xmldsig-more#rsa-sha256")
+    );
+    let (_, raw_query) = location.split_once('?').expect("query");
+    let (signed, _) = raw_query.split_once("&Signature=").expect("Signature");
+    assert!(signed.starts_with("SAMLRequest="), "{signed}");
+    let names: Vec<&str> = signed
+        .split('&')
+        .filter_map(|pair| pair.split('=').next())
+        .collect();
+    assert_eq!(names, ["SAMLRequest", "RelayState", "SigAlg"]);
+
+    let key = corp
+        .identity
+        .get_or_create_saml_signing_key(&corp.realm_id, PORTAL_SP)
+        .expect("signing key");
+    let jwk = key.to_jwk().expect("jwk");
+    let part = |value: Option<String>| {
+        URL_SAFE_NO_PAD
+            .decode(value.expect("key part"))
+            .expect("base64url")
+    };
+    let signature = STANDARD.decode(&query["Signature"]).expect("base64");
+    ring::signature::RsaPublicKeyComponents {
+        n: part(jwk.n),
+        e: part(jwk.e),
+    }
+    .verify(
+        &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+        signed.as_bytes(),
+        &signature,
+    )
+    .expect("the signature covers the query as sent");
+
+    let metadata = get(
+        &corp.app,
+        "/ui/realms/demo/federation/saml/metadata?idp=corp",
+    );
+    let metadata = body_text(metadata);
+    assert!(
+        metadata.contains(r#"AuthnRequestsSigned="true""#),
+        "{metadata}"
+    );
+    assert!(
+        metadata.contains(&STANDARD.encode(key.cert_der())),
+        "{metadata}"
+    );
+}
+
+#[test]
+fn an_authn_request_is_unsigned_unless_the_connector_asks() {
+    let corp = corp_with(|_| {});
+    let resp = get(&corp.app, "/ui/realms/demo/federation/saml/begin?idp=corp");
+    let query = query_of(&location_of(&resp));
+    assert!(!query.contains_key("SigAlg") && !query.contains_key("Signature"));
+    let metadata = get(
+        &corp.app,
+        "/ui/realms/demo/federation/saml/metadata?idp=corp",
+    );
+    assert!(body_text(metadata).contains(r#"AuthnRequestsSigned="false""#));
+}
+
+#[test]
+fn a_portal_message_starts_a_fresh_sign_in_for_the_providers_user() {
+    let corp = corp_with(|config| config.portal_sign_in = true);
+    let resp = post_acs_from(&corp.app, &portal_message(CORP, None), "", &[]);
+    assert_eq!(resp.status().as_u16(), 303, "the portal starts a sign-in");
+    assert!(!signs_in(&resp), "the portal's own message signs nobody in");
+    let location = location_of(&resp);
+    assert!(
+        location.starts_with("https://corp-idp.example/sso?"),
+        "{location}"
+    );
+    let query = query_of(&location);
+    let cookies = cookie_pairs(&resp);
+
+    let answer = signed_saml_response_b64(
+        &corp.key,
+        &request_id_of(&query),
+        &format!("{PORTAL_SP}/federation/saml/acs"),
+        PORTAL_SP,
+        CORP,
+        "alice@corp.example",
+    );
+    let resp = post_acs_from(
+        &corp.app,
+        &answer,
+        &query["RelayState"],
+        &[("cookie", &cookies)],
+    );
+    assert!(signs_in(&resp), "alice is signed in: {}", resp.status());
+    let user = |email: &str| corp.identity.get_user_by_email(&corp.realm_id, email);
+    assert!(user("alice@corp.example").expect("lookup").is_some());
+    assert!(user("mallory@corp.example").expect("lookup").is_none());
+    let ends_the_round = resp.headers().get_all("set-cookie").iter().any(|v| {
+        let cookie = v.to_str().expect("ascii cookie");
+        cookie.starts_with("hearth_saml_portal=;") && cookie.contains("Max-Age=0")
+    });
+    assert!(
+        ends_the_round,
+        "the next visit from the portal works at once"
+    );
+}
+
+#[test]
+fn a_second_portal_message_in_a_row_is_refused() {
+    let corp = corp_with(|config| config.portal_sign_in = true);
+    let first = post_acs_from(&corp.app, &portal_message(CORP, None), "", &[]);
+    assert_eq!(first.status(), 303, "the first starts");
+    let cookies = cookie_pairs(&first);
+    let second = post_acs_from(
+        &corp.app,
+        &portal_message(CORP, None),
+        "",
+        &[("cookie", &cookies)],
+    );
+    assert_saml_refusal(second, 400, "HEARTH_SAML_INVALID", "a second round");
+}
+
+#[test]
+fn a_portal_message_is_refused_unless_one_connector_allows_it() {
+    let allowed = corp_with(|config| config.portal_sign_in = true);
+    let off = corp_with(|_| {});
+    let twice = corp_with(|config| config.portal_sign_in = true);
+    let id = register_saml_idp(
+        twice.identity.as_ref(),
+        &twice.realm_id,
+        "corp-2",
+        CORP,
+        cert_der_to_pem(twice.key.cert_der()),
+    );
+    let mut second = twice
+        .identity
+        .get_idp(&twice.realm_id, &id)
+        .expect("read connector")
+        .expect("connector");
+    second.portal_sign_in = true;
+    twice.identity.register_idp(&second).expect("update");
+
+    let cases = [
+        ("switched off", &off, portal_message(CORP, None)),
+        (
+            "unknown issuer",
+            &allowed,
+            portal_message("https://other.example", None),
+        ),
+        (
+            "an answer to a request",
+            &allowed,
+            portal_message(CORP, Some("_another")),
+        ),
+        ("not a response", &allowed, "PHg+".to_string()),
+        ("two connectors", &twice, portal_message(CORP, None)),
+    ];
+    for (case, corp, message) in cases {
+        let resp = post_acs_from(&corp.app, &message, "", &[]);
+        assert!(resp.headers().get("location").is_none(), "{case}");
+        assert_saml_refusal(resp, 400, "HEARTH_SAML_INVALID", case);
     }
 }

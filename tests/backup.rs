@@ -2058,6 +2058,8 @@ async fn restore_carries_identity_providers_and_their_federation_links() {
         ),
         claim_mappings: BTreeMap::new(),
         leeway_seconds: hearth::identity::federation::IdpConfig::default_leeway_seconds(),
+        sign_authn_requests: false,
+        portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
         allow_new_users: false,

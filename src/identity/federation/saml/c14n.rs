@@ -1,10 +1,11 @@
 use quick_xml::events::{BytesStart, Event};
+use quick_xml::name::QName;
 use quick_xml::Reader;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use super::xml::{
-    byte_offset, escape_attr, escape_text, ns, parse_err, resolve_entity_ref, unescape_attr_value,
-    unescape_text,
+    byte_offset, declared_prefix, escape_attr, escape_text, ns, parse_err, prefix_of,
+    resolve_entity_ref, unescape_attr_value, unescape_text, Namespaces, NsScope,
 };
 use crate::identity::error::IdentityError;
 use crate::identity::federation::saml::SamlError;
@@ -16,13 +17,14 @@ pub enum EnvelopedSignature {
 }
 
 pub fn canonicalize(xml: &[u8], enveloped: EnvelopedSignature) -> Result<Vec<u8>, IdentityError> {
-    canonicalize_with_inherited(xml, enveloped, &BTreeMap::new())
+    canonicalize_in_scope(xml, enveloped, &Namespaces::new(), &BTreeSet::new())
 }
 
-pub fn canonicalize_with_inherited(
+pub fn canonicalize_in_scope(
     xml: &[u8],
     enveloped: EnvelopedSignature,
-    declared_inherited: &BTreeMap<Vec<u8>, Vec<u8>>,
+    inherited: &Namespaces,
+    inclusive_prefixes: &BTreeSet<Vec<u8>>,
 ) -> Result<Vec<u8>, IdentityError> {
     let mut reader = Reader::from_reader(xml);
     let cfg = reader.config_mut();
@@ -31,8 +33,9 @@ pub fn canonicalize_with_inherited(
     let mut buf = Vec::new();
     let mut state = C14nState {
         out: Vec::with_capacity(xml.len()),
-        emitted_stack: vec![BTreeMap::new()],
-        declared_stack: vec![declared_inherited.clone()],
+        emitted: NsScope::new(&Namespaces::new()),
+        declared: NsScope::new(inherited),
+        inclusive_prefixes,
         skip_depth: None,
         depth: 0,
         remove_at: match enveloped {
@@ -67,7 +70,9 @@ pub fn canonicalize_with_inherited(
                 }
             }
             Ok(Event::Eof) => break,
-            Ok(Event::Comment(_) | Event::Decl(_) | Event::PI(_)) => {}
+            Ok(Event::PI(_)) => return Err(instruction_refused()),
+            Ok(Event::Decl(_)) if state.depth > 0 => return Err(instruction_refused()),
+            Ok(Event::Comment(_) | Event::Decl(_)) => {}
             Ok(Event::DocType(_)) => {
                 return Err(IdentityError::Saml(SamlError::UnsupportedAlgorithm));
             }
@@ -82,31 +87,31 @@ pub fn canonicalize_with_inherited(
     Ok(state.out)
 }
 
-struct C14nState {
+fn instruction_refused() -> IdentityError {
+    parse_err("processing instructions are not allowed in signed content")
+}
+
+struct C14nState<'a> {
     out: Vec<u8>,
-    emitted_stack: Vec<BTreeMap<Vec<u8>, Vec<u8>>>,
-    declared_stack: Vec<BTreeMap<Vec<u8>, Vec<u8>>>,
+    emitted: NsScope,
+    declared: NsScope,
+    inclusive_prefixes: &'a BTreeSet<Vec<u8>>,
     skip_depth: Option<i32>,
     depth: i32,
     remove_at: Option<usize>,
     removed: bool,
 }
 
-impl C14nState {
+impl C14nState<'_> {
     fn start(&mut self, e: &BytesStart<'_>, pos_before: usize) -> Result<(), IdentityError> {
         self.depth += 1;
         if let Some(d) = self.skip_depth {
             if self.depth > d {
-                self.emitted_stack
-                    .push(self.emitted_stack.last().cloned().unwrap_or_default());
-                self.declared_stack
-                    .push(self.declared_stack.last().cloned().unwrap_or_default());
                 return Ok(());
             }
         }
 
-        let (is_signature, rendered) =
-            process_start(e, &mut self.emitted_stack, &mut self.declared_stack, false)?;
+        let (is_signature, rendered) = self.render_start(e, false)?;
         if self.depth == 2 && self.remove_at == Some(pos_before) {
             if !is_signature {
                 return Err(IdentityError::Saml(SamlError::Signature));
@@ -127,8 +132,7 @@ impl C14nState {
                 return Ok(());
             }
         }
-        let (is_signature, rendered) =
-            process_start(e, &mut self.emitted_stack, &mut self.declared_stack, true)?;
+        let (is_signature, rendered) = self.render_start(e, true)?;
         if self.depth == 2 && self.remove_at == Some(pos_before) {
             if !is_signature {
                 return Err(IdentityError::Saml(SamlError::Signature));
@@ -137,8 +141,8 @@ impl C14nState {
         } else {
             self.out.extend_from_slice(rendered.as_bytes());
         }
-        self.emitted_stack.pop();
-        self.declared_stack.pop();
+        self.emitted.leave();
+        self.declared.leave();
         self.depth -= 1;
         Ok(())
     }
@@ -147,14 +151,12 @@ impl C14nState {
         if let Some(d) = self.skip_depth {
             if self.depth == d {
                 self.skip_depth = None;
-                self.emitted_stack.pop();
-                self.declared_stack.pop();
+                self.emitted.leave();
+                self.declared.leave();
                 self.depth -= 1;
                 return;
             }
             if self.depth > d {
-                self.emitted_stack.pop();
-                self.declared_stack.pop();
                 self.depth -= 1;
                 return;
             }
@@ -163,124 +165,77 @@ impl C14nState {
         self.out.push(b'/');
         self.out.extend_from_slice(name);
         self.out.push(b'>');
-        self.emitted_stack.pop();
-        self.declared_stack.pop();
+        self.emitted.leave();
+        self.declared.leave();
         self.depth -= 1;
+    }
+
+    fn render_start(
+        &mut self,
+        start: &BytesStart<'_>,
+        self_closing: bool,
+    ) -> Result<(bool, String), IdentityError> {
+        self.declared.enter(start)?;
+        self.emitted.open();
+
+        let name = start.name();
+        let mut rendered_prefixes = BTreeSet::from([prefix_of(name.as_ref()).to_vec()]);
+        let mut attributes: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        for a in start.attributes().with_checks(false) {
+            let a = a.map_err(|e| parse_err(format!("bad attribute: {e}")))?;
+            let key = a.key.as_ref();
+            if declared_prefix(key).is_some() {
+                continue;
+            }
+            let prefix = prefix_of(key);
+            if !prefix.is_empty() {
+                rendered_prefixes.insert(prefix.to_vec());
+            }
+            attributes.push((key.to_vec(), unescape_attr_value(&a)?.into_bytes()));
+        }
+        if !self.inclusive_prefixes.is_empty() {
+            let in_scope = self.declared.current().into_keys();
+            rendered_prefixes.extend(in_scope.filter(|p| self.inclusive_prefixes.contains(p)));
+        }
+        rendered_prefixes.remove(b"xml".as_slice());
+        attributes.sort_by_cached_key(|(key, _)| {
+            (
+                self.attribute_namespace(key),
+                QName(key).local_name().as_ref().to_vec(),
+            )
+        });
+
+        let mut declarations: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        for prefix in rendered_prefixes {
+            let Some(uri) = self.declared.get(&prefix) else {
+                continue;
+            };
+            if self.emitted.get(&prefix).unwrap_or_default() == uri {
+                continue;
+            }
+            let uri = uri.to_vec();
+            self.emitted.declare(&prefix, uri.clone())?;
+            declarations.push((prefix, uri));
+        }
+
+        let is_signature = start.local_name().as_ref() == b"Signature"
+            && self.declared.get(prefix_of(name.as_ref())) == Some(ns::DS.as_bytes());
+        let tag = render_start_tag(name.as_ref(), &declarations, &attributes, self_closing)?;
+        Ok((is_signature, tag))
+    }
+
+    fn attribute_namespace(&self, key: &[u8]) -> Vec<u8> {
+        match prefix_of(key) {
+            b"" => Vec::new(),
+            b"xml" => b"http://www.w3.org/XML/1998/namespace".to_vec(),
+            prefix => self.declared.get(prefix).unwrap_or_default().to_vec(),
+        }
     }
 
     fn push_text(&mut self, text: &str) {
         let escaped = escape_text(text);
         self.out.extend_from_slice(escaped.as_bytes());
     }
-}
-
-fn process_start(
-    start: &BytesStart<'_>,
-    emitted_stack: &mut Vec<BTreeMap<Vec<u8>, Vec<u8>>>,
-    declared_stack: &mut Vec<BTreeMap<Vec<u8>, Vec<u8>>>,
-    self_closing: bool,
-) -> Result<(bool, String), IdentityError> {
-    let emitted_parent = emitted_stack.last().cloned().unwrap_or_default();
-    let declared_parent = declared_stack.last().cloned().unwrap_or_default();
-
-    let (source_ns, mut regular_attrs) = split_namespace_attrs(start, declared_parent)?;
-
-    let name = start.name();
-    let name_bytes = name.as_ref();
-    let elem_prefix: Vec<u8> = match name_bytes.iter().position(|&b| b == b':') {
-        Some(i) => name_bytes[..i].to_vec(),
-        None => Vec::new(),
-    };
-
-    let visible = visible_namespaces(&source_ns, &elem_prefix, &regular_attrs);
-
-    let mut emitted_decls: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    for (pfx, uri) in &visible {
-        if emitted_parent.get(pfx) != Some(uri) {
-            emitted_decls.push((pfx.clone(), uri.clone()));
-        }
-    }
-
-    declared_stack.push(source_ns.clone());
-
-    let mut emitted_here = emitted_parent.clone();
-    for (pfx, uri) in &emitted_decls {
-        emitted_here.insert(pfx.clone(), uri.clone());
-    }
-    emitted_stack.push(emitted_here);
-    emitted_decls.sort_by(|a, b| match (a.0.is_empty(), b.0.is_empty()) {
-        (true, false) => std::cmp::Ordering::Less,
-        (false, true) => std::cmp::Ordering::Greater,
-        _ => a.0.cmp(&b.0),
-    });
-
-    regular_attrs.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let out = render_start_tag(name_bytes, &emitted_decls, &regular_attrs, self_closing)?;
-
-    let is_signature = match (elem_prefix.as_slice(), source_ns.get(&elem_prefix)) {
-        (p, Some(uri)) if uri.as_slice() == ns::DS.as_bytes() => {
-            let local = if p.is_empty() {
-                name_bytes
-            } else {
-                &name_bytes[p.len() + 1..]
-            };
-            local == b"Signature"
-        }
-        _ => false,
-    };
-
-    Ok((is_signature, out))
-}
-
-type NamespacesAndAttrs = (BTreeMap<Vec<u8>, Vec<u8>>, Vec<(Vec<u8>, Vec<u8>)>);
-
-fn split_namespace_attrs(
-    start: &BytesStart<'_>,
-    declared_parent: BTreeMap<Vec<u8>, Vec<u8>>,
-) -> Result<NamespacesAndAttrs, IdentityError> {
-    let mut source_ns: BTreeMap<Vec<u8>, Vec<u8>> = declared_parent;
-    let mut regular_attrs: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-
-    for a in start.attributes().with_checks(false) {
-        let a = a.map_err(|e| parse_err(format!("bad attribute: {e}")))?;
-        let key = a.key.as_ref().to_vec();
-        let val = unescape_attr_value(&a)?.into_bytes();
-        if key == b"xmlns" || key.starts_with(b"xmlns:") {
-            let prefix = if key == b"xmlns" {
-                Vec::new()
-            } else {
-                key[6..].to_vec()
-            };
-            source_ns.insert(prefix, val);
-        } else {
-            regular_attrs.push((key, val));
-        }
-    }
-    Ok((source_ns, regular_attrs))
-}
-
-fn visible_namespaces(
-    source_ns: &BTreeMap<Vec<u8>, Vec<u8>>,
-    elem_prefix: &[u8],
-    regular_attrs: &[(Vec<u8>, Vec<u8>)],
-) -> BTreeMap<Vec<u8>, Vec<u8>> {
-    let mut visible: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-    if let Some(uri) = source_ns.get(elem_prefix) {
-        visible.insert(elem_prefix.to_vec(), uri.clone());
-    }
-    for (k, _) in regular_attrs {
-        if let Some(i) = k.iter().position(|&b| b == b':') {
-            let pfx = k[..i].to_vec();
-            if pfx == b"xml" {
-                continue;
-            }
-            if let Some(uri) = source_ns.get(&pfx) {
-                visible.insert(pfx, uri.clone());
-            }
-        }
-    }
-    visible
 }
 
 fn render_start_tag(
@@ -346,6 +301,53 @@ mod tests {
         let out = canonicalize(xml, EnvelopedSignature::Keep).expect("canon");
         let s = std::str::from_utf8(&out).expect("utf8");
         assert_eq!(s, r#"<root a="2" m="3" z="1"></root>"#);
+    }
+
+    #[test]
+    fn canon_sorts_attributes_by_namespace_then_name() {
+        let xml = br#"<r xmlns:a="urn:z" xmlns:b="urn:y" a:k="1" b:k="2" z="3"/>"#;
+        let out = canonicalize(xml, EnvelopedSignature::Keep).expect("c14n");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            r#"<r xmlns:a="urn:z" xmlns:b="urn:y" z="3" b:k="2" a:k="1"></r>"#
+        );
+    }
+
+    #[test]
+    fn canon_sorts_attributes_of_two_prefixes_for_one_namespace_by_local_name() {
+        let xml = br#"<r xmlns:a="urn:n" xmlns:b="urn:n" a:z="1" b:k="2"/>"#;
+        let out = canonicalize(xml, EnvelopedSignature::Keep).expect("c14n");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            r#"<r xmlns:a="urn:n" xmlns:b="urn:n" b:k="2" a:z="1"></r>"#
+        );
+    }
+
+    #[test]
+    fn canon_writes_an_empty_default_namespace_only_to_undo_one() {
+        let xml = br#"<r xmlns=""><c xmlns="urn:c"><d xmlns=""/></c></r>"#;
+        let out = canonicalize(xml, EnvelopedSignature::Keep).expect("c14n");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            r#"<r><c xmlns="urn:c"><d xmlns=""></d></c></r>"#
+        );
+    }
+
+    #[test]
+    fn canon_writes_listed_prefixes_where_they_come_into_scope() {
+        let xml = br#"<r><c xmlns:q="urn:2"><d/></c><e/></r>"#;
+        let inherited = Namespaces::from([
+            (b"q".to_vec(), b"urn:1".to_vec()),
+            (Vec::new(), b"urn:d".to_vec()),
+            (b"unlisted".to_vec(), b"urn:3".to_vec()),
+        ]);
+        let listed = BTreeSet::from([b"q".to_vec(), b"absent".to_vec()]);
+        let out = canonicalize_in_scope(xml, EnvelopedSignature::Keep, &inherited, &listed)
+            .expect("c14n");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            r#"<r xmlns="urn:d" xmlns:q="urn:1"><c xmlns:q="urn:2"><d></d></c><e></e></r>"#
+        );
     }
 
     #[test]

@@ -61,6 +61,22 @@ const fn ep(
 }
 
 const WEB: &str = "src/protocol/web/routes.rs";
+const OPEN_CONSOLE_PAGES: [&str; 14] = [
+    "GET /admin closure",
+    "GET /admin/admin-users/new admin_admin_user_create_alias",
+    "GET /admin/forgot-password admin_forgot_password_form",
+    "GET /admin/forgot-password/sent admin_forgot_password_sent",
+    "GET /admin/login admin_login_form",
+    "GET /admin/login/passkey-begin passkey_login_begin_admin",
+    "GET /admin/realms/{realm}/permissions/resolve admin_permissions_resolve_alias",
+    "GET /admin/reset-password admin_reset_password_form",
+    "GET /admin/verify-email admin_verify_email",
+    "POST /admin/forgot-password admin_forgot_password_submit",
+    "POST /admin/login admin_login_submit",
+    "POST /admin/login/passkey-complete passkey_login_complete_admin",
+    "POST /admin/reset-password admin_reset_password_submit",
+    "POST /admin/verify-email admin_verify_email_submit",
+];
 const OAUTH: &str = "src/protocol/http/oauth.rs";
 const ADVANCED: &str = "src/protocol/http/advanced.rs";
 const AGENTS: &str = "src/protocol/http/agents.rs";
@@ -226,11 +242,11 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /realms/{id}/suspend admin_suspend_realm",
             "POST /realms/{id}/unsuspend admin_unsuspend_realm",
             "GET /realms/{id}/branding admin_get_realm_branding",
-            "PATCH /realms/{id}/branding admin_patch_realm_branding",
+            "PATCH /realms/{id}/branding admin_refuse_realm_setting",
             "GET /realms/{id}/email-templates admin_list_realm_email_templates",
             "GET /realms/{id}/email-templates/{kind} admin_get_realm_email_template",
-            "PUT /realms/{id}/email-templates/{kind} admin_put_realm_email_template",
-            "DELETE /realms/{id}/email-templates/{kind} admin_delete_realm_email_template",
+            "PUT /realms/{id}/email-templates/{kind} admin_refuse_realm_setting",
+            "DELETE /realms/{id}/email-templates/{kind} admin_refuse_realm_setting",
             "GET /applications admin_list_clients",
             "POST /applications admin_register_client",
             "GET /applications/{id} admin_get_client",
@@ -281,7 +297,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /backup admin_backup_create",
             "POST /backup/restore admin_backup_restore",
             "PATCH /realms/{realm_id}/users/{user_id}/required-actions admin_patch_user_required_actions",
-            "PATCH /realms/{realm_id}/config admin_patch_realm_config",
+            "PATCH /realms/{id}/config admin_refuse_realm_setting",
             "GET /realms/{realm_id}/cross-realm-policies admin_list_cross_realm_policies",
             "POST /realms/{realm_id}/cross-realm-policies admin_create_cross_realm_policy",
             "DELETE /realms/{realm_id}/cross-realm-policies/{policy_id} admin_delete_cross_realm_policy",
@@ -305,9 +321,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /v1/aats/validate validate_aat",
             "DELETE /v1/aats/{jti} revoke_aat",
             "POST /v1/transaction-tokens/consume consume_transaction_token",
-            "POST /v1/spiffe-mappings register_spiffe_mapping",
-            "GET /v1/spiffe-mappings/{agent_id} get_spiffe_mapping",
-            "DELETE /v1/spiffe-mappings/{agent_id} delete_spiffe_mapping",
             "GET /v1/cross-realm-policies list_cross_realm_policies",
             "POST /v1/cross-realm-policies create_cross_realm_policy",
             "GET /v1/cross-realm-policies/{id} get_cross_realm_policy",
@@ -561,7 +574,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /realms/{realm}/federation/saml/begin sp_begin",
             "GET /oauth/consent consent_page",
             "GET /admin/onboarding admin_onboarding_get",
-            "POST /admin/onboarding/realm admin_onboarding_realm_post",
             "GET /admin/onboarding/app admin_onboarding_app_get",
             "POST /admin/onboarding/app admin_onboarding_app_post",
             "GET /admin/onboarding/invite admin_onboarding_invite_get",
@@ -676,10 +688,8 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /admin/settings admin_system_info",
             "GET /admin/settings/editor admin_config_editor",
             "POST /admin/settings/editor/preview admin_config_editor_preview",
-            "POST /admin/settings/editor/apply admin_config_editor_apply",
             "POST /admin/settings/editor/visual/preview admin_config_editor_visual_preview",
             "POST /admin/settings/editor/visual/validate admin_config_editor_visual_validate",
-            "POST /admin/settings/editor/visual/apply admin_config_editor_visual_apply",
             "POST /admin/settings/editor/visual/export admin_config_editor_visual_export",
             "GET /admin/settings/editor/export admin_config_editor_export",
             "POST /admin/test-email admin_test_email",
@@ -1058,6 +1068,91 @@ fn every_route_is_classified() {
          or issue a token, add it to ENTRY_POINTS; otherwise add it to \
          NON_ISSUING_ROUTES:\n{}",
         unclassified.join("\n")
+    );
+}
+
+fn first_argument(sources: &[String], handler: &str) -> String {
+    let head = format!("fn {handler}(");
+    let mut found = sources
+        .iter()
+        .filter_map(|src| src.split_once(&head).map(|(_, rest)| rest));
+    let rest = found
+        .next()
+        .unwrap_or_else(|| panic!("no handler {handler}"));
+    assert!(found.next().is_none(), "two handlers named {handler}");
+    let end = matching_paren(rest.as_bytes(), 0);
+    let args = &rest[..end - 1];
+    let mut depth = 0;
+    let comma = args.find(|c: char| {
+        match c {
+            '(' | '{' | '<' | '[' => depth += 1,
+            ')' | '}' | '>' | ']' => depth -= 1,
+            _ => {}
+        }
+        c == ',' && depth == 0
+    });
+    args[..comma.unwrap_or(args.len())].trim().to_string()
+}
+
+fn takes_the_admin_check(sources: &[String], handler: &str) -> bool {
+    handler != "closure"
+        && first_argument(sources, handler)
+            .rsplit_once(": ")
+            .is_some_and(|(_, kind)| kind.starts_with("Admin<"))
+}
+
+fn takes_the_console_check(sources: &[String], handler: &str) -> bool {
+    let head = format!("fn {handler}(");
+    sources.iter().any(|src| {
+        src.split_once(&head).is_some_and(|(_, rest)| {
+            rest[..matching_paren(rest.as_bytes(), 0)].contains(": RequireAdmin")
+        })
+    })
+}
+
+#[test]
+fn every_admin_route_takes_the_admin_check() {
+    let mut files = Vec::new();
+    rust_sources(&repo_root().join("src/protocol"), &mut files);
+    let sources: Vec<String> = files
+        .iter()
+        .map(|f| strip_test_module(&std::fs::read_to_string(f).expect("read source")).to_string())
+        .collect();
+    let mut unchecked = BTreeSet::new();
+    let mut open_pages = BTreeSet::new();
+    for route in walk_routes() {
+        let under_admin = route.path == "/admin" || route.path.starts_with("/admin/");
+        let key = format!("{} {} {}", route.method, route.path, route.handler);
+        if route.file == WEB {
+            if under_admin && !takes_the_console_check(&sources, &route.handler) {
+                open_pages.insert(key);
+            }
+        } else if (under_admin || route.file.starts_with("src/protocol/http/admin"))
+            && !takes_the_admin_check(&sources, &route.handler)
+        {
+            unchecked.insert(key);
+        }
+    }
+
+    let baseline = std::fs::read_to_string(repo_root().join("structure/admin-check.baseline"))
+        .expect("read structure/admin-check.baseline");
+    let baseline: BTreeSet<String> = baseline.lines().map(str::to_string).collect();
+    assert_eq!(
+        unchecked.difference(&baseline).collect::<Vec<_>>(),
+        [] as [&String; 0],
+        "admin routes whose handler does not take Admin<Permission, RealmRule> \
+         (src/protocol/http/admin/gate.rs) as its first argument"
+    );
+    assert_eq!(
+        baseline.difference(&unchecked).collect::<Vec<_>>(),
+        [] as [&String; 0],
+        "these routes take the check now, or are gone: delete them from \
+         structure/admin-check.baseline"
+    );
+    let open: BTreeSet<String> = OPEN_CONSOLE_PAGES.map(str::to_string).into();
+    assert_eq!(
+        open_pages, open,
+        "console pages under /ui/admin that do not take RequireAdmin"
     );
 }
 
