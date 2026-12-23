@@ -257,7 +257,7 @@ impl Rig {
             .expect("device tokens")
     }
 
-    fn refused_addresses(&self) -> Vec<String> {
+    fn refusals(&self) -> Vec<serde_json::Value> {
         let mut query = AuditQuery::for_realm(self.realm.clone());
         query.action = Some(AuditAction::LoginFailed);
         self.h
@@ -268,6 +268,12 @@ impl Rig {
             .filter_map(|event| event.metadata.as_ref())
             .map(|metadata| serde_json::to_value(metadata).expect("JSON"))
             .filter(|metadata| metadata["reason"] == "network_policy")
+            .collect()
+    }
+
+    fn refused_addresses(&self) -> Vec<String> {
+        self.refusals()
+            .iter()
             .map(|metadata| metadata["ip"].as_str().unwrap_or("none").to_string())
             .collect()
     }
@@ -534,6 +540,42 @@ async fn a_silent_request_from_a_refused_address_answers_login_required() {
         assert!(to.contains("error=login_required"), "{to}");
         assert!(!rig.session_is_live(&browser));
     }
+
+    let mut browser = rig.signed_in(OFFICE).await;
+    browser.set_header(FORWARDED, CAFE);
+    rig.h
+        .identity()
+        .create_realm(&CreateRealmRequest {
+            name: "second".to_string(),
+            config: None,
+        })
+        .expect("a second realm");
+    let url = format!("/ui{}", authorize_url(&client, "&prompt=none"));
+    let to = location(&browser.get(&url).await).expect("the session names the realm");
+    assert!(to.contains("error=login_required"), "{to}");
+}
+
+#[tokio::test]
+async fn a_realm_without_a_list_still_limits_an_unreadable_address() {
+    let rig = rig(false).await;
+    rig.set_list(&[]);
+    let page = format!("/ui/realms/{REALM}/login");
+    let mut browser = rig.browser(UNREADABLE);
+    let html = body_text(browser.get(&page).await).await;
+    let mut fields = hidden_fields(&html, &page);
+    fields.push(("password".to_string(), "wrong".to_string()));
+    let limited = || {
+        rig.h
+            .identity()
+            .check_ip_login_rate_limit(&rig.realm, PROXY)
+    };
+    for n in 0..10 {
+        limited().expect("the proxy's address is still under the limit");
+        let mut attempt = fields.clone();
+        attempt.push(("email".to_string(), format!("nobody-{n}@example.com")));
+        browser.post_form(&page, &attempt).await;
+    }
+    assert!(matches!(limited(), Err(IdentityError::RateLimited)));
 }
 
 #[tokio::test]
@@ -575,8 +617,16 @@ async fn a_stricter_list_ends_an_app_session_at_its_next_refresh() {
             refresh(token)
         );
     }
-    let refused = rig.refused_addresses();
-    assert_eq!(refused, [BRANCH, BRANCH]);
+    assert_eq!(rig.refused_addresses(), [BRANCH, BRANCH]);
+    rig.set_list(&[OFFICE]);
+    for token in &tokens {
+        assert!(matches!(refresh(token), Err(IdentityError::TokenRevoked)));
+    }
+    let refused = rig.refusals();
+    assert_eq!(refused.len(), 2, "an ended session adds no further event");
+    for metadata in &refused {
+        assert!(metadata["session"].is_string(), "{metadata}");
+    }
 }
 
 #[tokio::test]

@@ -134,6 +134,7 @@ pub fn build_session_context(
     let device_label = parse_device_label(ua_raw.as_deref());
 
     SessionContext {
+        limit_address: Some(extract_client_ip(headers, peer, trusted_proxies)),
         ip_address,
         user_agent_raw: ua_raw,
         device_label,

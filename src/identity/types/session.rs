@@ -78,6 +78,7 @@ impl SignInMethod {
 
 #[derive(Clone, Debug, Default)]
 pub struct SessionContext {
+    pub limit_address: Option<String>,
     pub ip_address: Option<String>,
     pub user_agent_raw: Option<String>,
     pub device_label: Option<String>,

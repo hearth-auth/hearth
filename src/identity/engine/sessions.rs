@@ -12,6 +12,7 @@ use crate::identity::prelude::*;
 use crate::identity::types::{Session, SessionContext, SessionLimitPolicy, UserStatus};
 use crate::storage::{Precondition, StorageError};
 
+use super::failed_sign_ins::{Account, Step};
 use super::{advisory_lock, audit_metadata, EmbeddedIdentityEngine};
 
 pub(super) type SessionRows = Vec<(Vec<u8>, Vec<u8>)>;
@@ -543,7 +544,14 @@ impl EmbeddedIdentityEngine {
 
         if !derived {
             if self.network_list_refuses(realm_id, context.ip_address.as_deref())? {
-                self.audit_network_refusal(realm_id, user_id, context);
+                let method = context.sign_in.label().unwrap_or("session");
+                self.audit_network_refusal(
+                    realm_id,
+                    Account::Known(user_id),
+                    Step::First(method),
+                    None,
+                    context.ip_address.as_deref(),
+                );
                 return Err(IdentityError::Unauthorized);
             }
             self.check_session_mfa_policy(realm_id, user_id, context)?;

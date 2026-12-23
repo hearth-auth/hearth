@@ -99,8 +99,12 @@ pub async fn authorize_get(
     let session = match session {
         Ok(session) => session,
         Err(to_sign_in) => {
-            let Ok(realm) = super::realm_resolver::resolve(&state, None).await else {
-                return to_sign_in;
+            let realm = match realm_of_session_cookie(&state, &headers).await {
+                Some(realm) => realm,
+                None => match super::realm_resolver::resolve(&state, None).await {
+                    Ok(realm) => realm,
+                    Err(_) => return to_sign_in,
+                },
             };
             return refuse_silent_without_session(&state, realm.name(), &q)
                 .await
@@ -142,6 +146,15 @@ pub async fn authorize_get_scoped(
         &headers,
     )
     .await
+}
+
+async fn realm_of_session_cookie(
+    state: &WebState,
+    headers: &axum::http::HeaderMap,
+) -> Option<crate::identity::Realm> {
+    let cookie = super::auth::cookie_value_from_headers(headers, super::auth::SESSION_COOKIE)?;
+    let (_, realm) = super::auth::parse_session_cookie(&state.cookie_secret, cookie)?;
+    state.identity.get_realm(&realm).await.ok().flatten()
 }
 
 async fn refuse_silent_without_session(

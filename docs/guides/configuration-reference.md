@@ -1234,15 +1234,18 @@ they change anything:
 - the passkey and magic-link sign-in API
 - every page that needs a web session, the account and device pages, the authorization
   endpoint and the admin console included. The session ends, and the user signs in again
-  from an allowed address. A silent authorization request (`prompt=none`) answers
-  `login_required` to the app instead.
+  from an allowed address. This also happens after a single request from a refused or
+  unreadable address, and when somebody else uses a copied cookie from one. A silent
+  authorization request (`prompt=none`) answers `login_required` to the app instead,
+  except a request that is signed or pushed: Hearth answers that with the `403` page.
 
 The list checks the address of the browser, never of an app's server: the code exchange,
 `client_credentials`, token exchange, SCIM and the admin API with a token are not checked by
 the caller's address. An app or device session keeps the address of the browser that approved
 it. Each refresh checks that address against the current list, so a stricter list ends the
-session at its next refresh (`invalid_grant`). Access tokens that are already issued work until
-they expire. A session that holds no address ends too when the realm has a list.
+session at its next refresh (`invalid_grant`). An access token that is already issued works
+until a refused refresh ends its session, or until it expires. A session that holds no address
+ends too when the realm has a list.
 
 Behind a reverse proxy, list the proxy in `server.trusted_proxies` and let it send
 `X-Forwarded-For`. Without the first, every user has the proxy's address. A request from a

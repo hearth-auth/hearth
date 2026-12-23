@@ -10,4 +10,5 @@
 - [x] 2.1 Check the list where the web session cookie becomes a session
 - [x] 2.2 Put the provider sign-in pages behind the same check
 - [x] 2.3 Carry the browser's address into app and device sessions and check it at each refresh
-- [x] 2.4 Record each refusal in the audit log
+- [x] 2.4 Record each refusal in the audit log, with a limit of its own
+- [x] 2.5 Keep the sign-in limit per address for an address that cannot be read

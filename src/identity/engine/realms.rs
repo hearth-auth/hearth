@@ -633,13 +633,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
         if !self.network_list_refuses(realm_id, client_ip)? {
             return Ok(());
         }
-        self.audit_failed_sign_in(
-            realm_id,
-            Account::Unknown,
-            Step::Unnamed,
-            "network_policy",
-            client_ip,
-        );
+        self.audit_network_refusal(realm_id, Account::Unknown, Step::Unnamed, None, client_ip);
         Err(IdentityError::Unauthorized)
     }
 

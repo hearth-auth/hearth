@@ -2,9 +2,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::{ExpiringMap, RealmId, UserId};
+use crate::core::{ExpiringMap, RealmId, SessionId, UserId};
 use crate::identity::prelude::*;
-use crate::identity::types::{Session, SessionContext};
+use crate::identity::types::Session;
 use crate::identity::IdentityError;
 
 use super::{AuditGap, EmbeddedIdentityEngine};
@@ -89,8 +89,18 @@ struct FailedSignIn<'a> {
     account: Option<&'static str>,
     reason: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     ip: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    not_recorded: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct Refusal<'a> {
+    reason: &'a str,
+    session: Option<&'a SessionId>,
+    ip: Option<&'a str>,
     not_recorded: Option<u64>,
 }
 
@@ -131,9 +141,50 @@ impl EmbeddedIdentityEngine {
         reason: &str,
         ip: Option<&str>,
     ) {
-        let Some(not_recorded) = self.admit_failed_sign_in(realm_id) else {
-            return;
-        };
+        if let Some(not_recorded) = self.admit_failed_sign_in(realm_id) {
+            let refusal = Refusal {
+                reason,
+                session: None,
+                ip,
+                not_recorded,
+            };
+            self.record_failed_sign_in(realm_id, account, step, refusal);
+        }
+    }
+
+    pub(super) fn audit_network_refusal(
+        &self,
+        realm_id: &RealmId,
+        account: Account<'_>,
+        step: Step<'_>,
+        session: Option<&SessionId>,
+        address: Option<&str>,
+    ) {
+        let now = self.clock.now().as_micros();
+        if let Some(left_out) = self.network_refusals.admit(realm_id, now) {
+            let refusal = Refusal {
+                reason: "network_policy",
+                session,
+                ip: address,
+                not_recorded: (left_out > 0).then_some(left_out),
+            };
+            self.record_failed_sign_in(realm_id, account, step, refusal);
+        }
+    }
+
+    fn record_failed_sign_in(
+        &self,
+        realm_id: &RealmId,
+        account: Account<'_>,
+        step: Step<'_>,
+        refusal: Refusal<'_>,
+    ) {
+        let Refusal {
+            reason,
+            session,
+            ip,
+            not_recorded,
+        } = refusal;
         let (method, factor) = match step {
             Step::Unnamed => (None, None),
             Step::First(method) => (Some(method), None),
@@ -151,6 +202,7 @@ impl EmbeddedIdentityEngine {
                 factor,
                 account: matches!(account, Account::Claimed(_)).then_some("claimed"),
                 reason,
+                session: session.map(|id| id.as_uuid().to_string()),
                 ip,
                 not_recorded,
             })),
@@ -187,33 +239,18 @@ impl EmbeddedIdentityEngine {
         session: &Session,
         address: Option<&str>,
     ) -> Result<(), IdentityError> {
-        if !self.network_list_refuses(realm_id, address)? {
+        if session.is_revoked() || !self.network_list_refuses(realm_id, address)? {
             return Ok(());
         }
         let method = session.sign_in().label().unwrap_or("session");
-        self.audit_failed_sign_in(
+        self.audit_network_refusal(
             realm_id,
             Account::Known(session.user_id()),
             Step::First(method),
-            "network_policy",
+            Some(session.id()),
             address,
         );
         self.revoke_session(realm_id, session.id())?;
         Err(IdentityError::Unauthorized)
-    }
-
-    pub(super) fn audit_network_refusal(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        context: &SessionContext,
-    ) {
-        self.audit_failed_sign_in(
-            realm_id,
-            Account::Known(user_id),
-            Step::First(context.sign_in.label().unwrap_or("session")),
-            "network_policy",
-            context.ip_address.as_deref(),
-        );
     }
 }
