@@ -472,6 +472,13 @@ pub(crate) fn validate_slug(slug: &str) -> Result<String, IdentityError> {
     Ok(slug.to_string())
 }
 
+pub(crate) fn validate_organization(
+    slug: &str,
+    name: &str,
+) -> Result<(String, String), IdentityError> {
+    Ok((validate_slug(slug)?, validate_display_name(name)?))
+}
+
 const RESERVED_REALM_NAMES: &[&str] = &[
     "abuse",
     "admins",

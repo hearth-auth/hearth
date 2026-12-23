@@ -280,6 +280,26 @@ pub(super) fn check_realm(name: &str, realm: &RealmYamlConfig) -> Vec<Validation
             ),
         );
     }
+    let organizations = realm.organizations.as_ref();
+    for (slug, org) in organizations.into_iter().flatten() {
+        check(
+            format!("realms.{name}.organizations.{slug}"),
+            crate::identity::validate_organization(slug, &org.name).map(|_| ()),
+        );
+    }
+    let declared = organizations.map_or(0, |orgs| orgs.len() as u64);
+    if let Some(max) = realm.quotas.as_ref().and_then(|q| q.orgs) {
+        if declared > max {
+            check(
+                format!("realms.{name}.organizations"),
+                Err(IdentityError::InvalidInput {
+                    reason: format!(
+                        "{declared} organizations are more than quotas.max_orgs ({max})"
+                    ),
+                }),
+            );
+        }
+    }
     for (idp, provider) in realm.federation.iter().flat_map(|f| &f.providers) {
         check(
             format!("realms.{name}.federation.providers.{idp}"),

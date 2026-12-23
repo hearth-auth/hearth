@@ -356,11 +356,17 @@ fn a_realm_that_cannot_be_applied_fails_the_shared_check() {
             "{ applications: { web: { name: Web, redirect_uris: [\"http://app.example.com/cb\"] } } }",
             "applications.web",
         ),
-        ("{ session_ttl: 999999999d }", "realms.acme.session_ttl"),
-        ("{ session_ttl: soon }", "realms.acme.session_ttl"),
         (
-            "{ auth: { token: { magic_link_ttl: soon } } }",
-            "auth.token.magic_link_ttl",
+            "{ organizations: { acme--corp: { name: Acme } } }",
+            "organizations.acme--corp",
+        ),
+        (
+            "{ organizations: { corp: { name: ' ' } } }",
+            "organizations.corp",
+        ),
+        (
+            "{ quotas: { max_orgs: 1 }, organizations: { one: { name: One }, two: { name: Two } } }",
+            "quotas.max_orgs",
         ),
     ] {
         let issues = first_issue_for(realm);
@@ -411,4 +417,27 @@ fn add_a_newer_field(json: &mut serde_json::Value) {
     json.as_object_mut()
         .expect("the fixture sets this block")
         .insert(PROBE.to_string(), 1.into());
+}
+
+#[test]
+fn every_box_of_the_settings_editor_writes_a_key_that_the_file_accepts() {
+    let page = include_str!("../templates/ui/admin/settings/_editor_sections.html");
+    let keys: Vec<&str> = page
+        .split("data-bind")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').nth(1))
+        .filter(|key| key.contains('.'))
+        .collect();
+    assert!(keys.len() > 40, "only {} boxes found", keys.len());
+    let refused: Vec<String> = keys
+        .iter()
+        .filter_map(|key| {
+            let yaml = key.rsplit('.').fold("null".to_string(), |inner, part| {
+                format!("{{ {part}: {inner} }}")
+            });
+            let error = Config::from_yaml_str_unchecked(&yaml).err()?.to_string();
+            error.contains("unknown field").then_some(error)
+        })
+        .collect();
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
 }

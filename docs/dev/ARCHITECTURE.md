@@ -439,16 +439,19 @@ a second value for it. To add one:
    `RealmYamlConfig` or one of its blocks, a login connector setting to `FederationProviderYaml`,
    an application setting to `ApplicationYamlConfig`, a server-wide setting to its section of
    `Config`. Every struct and enum that the file is read into carries `deny_unknown_fields`, also
-   when its type lives outside `src/config/`. A type that is also stored (in `RealmConfig`, for
-   example) does not carry it: an older server could not read a record with a newer field. Read
-   the file into a separate YAML type and convert it, as `ClaimSourceYaml` does. In an internally tagged enum, write a variant
-   without fields as `Name {}`: serde ignores unknown keys beside a plain `Name`.
+   when its type lives outside `src/config/`. In an internally tagged enum, write a variant
+   without fields as `Name {}`: serde ignores unknown keys beside a plain `Name`. A type that is
+   also stored (in `RealmConfig`, for example) does not carry `deny_unknown_fields`: an older
+   server could not read a record with a newer field. Read the file into a separate YAML type and
+   convert it, as `ClaimSourceYaml` does.
 2. **Check.** Refuse a value that Hearth cannot apply in `Config::validate_all`. Start-up, reload,
    `hearth config validate` and the console's config editor all call it, so a check anywhere else
    is a check that one of them misses. `validate_all` also converts each realm, so an error from
    `to_realm_config` counts as a check, and it runs the checks of the reconciler
-   (`reconcile::check_realm`): add a reason to refuse an application, a connector or a protected
-   resource to the function that both use. Never discard a value that does not parse (`.ok()`, `_ =>`).
+   (`reconcile::check_realm`): add a reason to refuse an application, an organization, a connector
+   or a protected resource to the function that both use. A duration goes in the list in
+   `src/config/durations.rs`, which refuses zero, negative and unreadable values. Never discard a
+   value that does not parse (`.ok()`, `_ =>`).
 3. **Effect.** Carry a realm setting into `RealmConfig` in `realm_conversion.rs`; a connector or an
    application is carried in `src/config/reconcile/`.
 4. **Proof and docs.** Add the key to `EVERY_REALM_SETTING` in `tests/config_settings_home.rs`

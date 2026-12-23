@@ -19,7 +19,7 @@ mod email;
 mod realm_auth;
 
 use email::validate_email_all;
-use realm_auth::{check_duration, validate_realm_auth_configs_all};
+use realm_auth::validate_realm_auth_configs_all;
 
 #[derive(serde::Deserialize)]
 struct DevModeYaml {
@@ -247,11 +247,7 @@ impl Config {
                 });
             }
         }
-        check_duration(
-            "auth.session_ttl",
-            self.auth.session_ttl.as_ref(),
-            &mut issues,
-        );
+        super::durations::validate_durations(self, &mut issues);
         validate_realm_auth_configs_all(self.realms.as_ref(), &mut issues);
         validate_mfa_is_satisfiable(&self.auth, self.realms.as_ref(), &mut issues);
         validate_realm_applications_all(self.realms.as_ref(), &mut issues);
@@ -1003,14 +999,6 @@ fn validate_oidc_all(oidc: &OidcYamlConfig, dev_mode: bool, issues: &mut Vec<Val
             });
         }
     }
-    if let Some(ttl) = &oidc.authorization_code_ttl {
-        if parse_duration_to_micros(ttl).is_err() {
-            issues.push(ValidationIssue {
-                field: "oidc.authorization_code_ttl".to_string(),
-                reason: "invalid duration format".to_string(),
-            });
-        }
-    }
     if oidc.enforce_nonces == Some(false) {
         issues.push(ValidationIssue {
             field: "oidc.enforce_nonces".to_string(),
@@ -1040,10 +1028,6 @@ fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>
     }
     if let Some(ttl) = &token.access_token_ttl {
         match parse_duration_to_micros(ttl) {
-            Err(_) => issues.push(ValidationIssue {
-                field: "token.access_token_ttl".to_string(),
-                reason: "invalid duration format".to_string(),
-            }),
             Ok(micros) if micros > ACCESS_TOKEN_TTL_MAX_MICROS => issues.push(ValidationIssue {
                 field: "token.access_token_ttl".to_string(),
                 reason: "access token TTL must not exceed 1 hour (HEA-SEC-27); \
@@ -1056,15 +1040,11 @@ fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>
                     "access token TTL exceeds 15 minutes; consider reducing it (HEA-SEC-27)"
                 );
             }
-            Ok(_) => {}
+            _ => {}
         }
     }
     if let Some(ttl) = &token.refresh_token_ttl {
         match parse_duration_to_micros(ttl) {
-            Err(_) => issues.push(ValidationIssue {
-                field: "token.refresh_token_ttl".to_string(),
-                reason: "invalid duration format".to_string(),
-            }),
             Ok(micros) if micros > REFRESH_TOKEN_TTL_MAX_MICROS => issues.push(ValidationIssue {
                 field: "token.refresh_token_ttl".to_string(),
                 reason: "refresh token TTL must not exceed 30 days (HEA-SEC-27)".to_string(),
@@ -1075,29 +1055,18 @@ fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>
                     "refresh token TTL exceeds 24 hours; consider enabling rotation (HEA-SEC-27)"
                 );
             }
-            Ok(_) => {}
+            _ => {}
         }
     }
     if let Some(grace) = &token.signing_key_rotation_grace_period {
         match parse_duration_to_micros(grace) {
-            Err(e) => issues.push(ValidationIssue {
-                field: "token.signing_key_rotation_grace_period".to_string(),
-                reason: format!("invalid duration: {e}"),
-            }),
-            Ok(micros) if micros < 0 => issues.push(ValidationIssue {
-                field: "token.signing_key_rotation_grace_period".to_string(),
-                reason: "signing-key rotation grace period must not be negative; \
-                         a negative window is applied as an effectively infinite grace \
-                         (audit 2026-08-28 §4.15#2)"
-                    .to_string(),
-            }),
             Ok(micros) if micros > REFRESH_TOKEN_TTL_MAX_MICROS => issues.push(ValidationIssue {
                 field: "token.signing_key_rotation_grace_period".to_string(),
                 reason: "signing-key rotation grace period must not exceed 30 days; \
                          the retired key stays trusted for the whole window"
                     .to_string(),
             }),
-            Ok(_) => {}
+            _ => {}
         }
     }
 }
