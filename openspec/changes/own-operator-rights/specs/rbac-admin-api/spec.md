@@ -19,6 +19,22 @@ An operator is a user of the system realm who holds `hearth.admin`. A request th
 - **WHEN** an operator deletes the account of another operator
 - **THEN** the account is deleted
 
+### Requirement: Changes at the same moment leave an operator
+The check that an operator stays and the write of a removal in the system realm SHALL be one step, also over two nodes of a cluster. This holds for a deleted or disabled account, a removed assignment, membership or direct permission, a deleted group or role, and a role that loses permissions. When another such change was written after the check, the server SHALL check again before it writes. A caller who is no longer an active operator SHALL NOT remove an operator: the admin API and SCIM SHALL answer `403`, and nothing SHALL be written. When the server cannot finish because other changes keep coming, it SHALL write nothing and the admin API and SCIM SHALL answer `409`.
+
+#### Scenario: Two operators remove each other
+- **WHEN** two operators send a request at the same moment that removes the other one, each to another node
+- **THEN** one request succeeds and the other is refused
+- **AND** one operator stays
+
+#### Scenario: Two sources of the own rights
+- **WHEN** an operator who holds `hearth.admin` from a role and from a group gives up both at the same moment in two requests
+- **THEN** one request is refused and the operator keeps the rights
+
+#### Scenario: Changes that do not touch each other
+- **WHEN** two operators each remove another user at the same moment
+- **THEN** both requests succeed
+
 ### Requirement: The token limits do not end console access
 The console SHALL decide who holds `hearth.admin` without the limits on the number of permissions, roles and groups in a token: a console session carries no token. Access tokens keep these limits.
 

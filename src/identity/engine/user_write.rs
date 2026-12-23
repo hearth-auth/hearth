@@ -4,6 +4,7 @@ use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::types::User;
 use crate::identity::user_index::index_writes;
+use crate::rbac::OperatorTurn;
 use crate::storage::Precondition;
 
 use super::{EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICROS};
@@ -178,6 +179,24 @@ impl EmbeddedIdentityEngine {
                 return Ok(Some((before, user)));
             }
         }
+    }
+
+    pub(super) fn rows_of_the_turn(
+        &self,
+        realm_id: &RealmId,
+        turn: Option<&OperatorTurn>,
+    ) -> Result<LinkedRows, IdentityError> {
+        let Some(turn) = turn else {
+            return Ok(LinkedRows::default());
+        };
+        if self.row_as_seen(realm_id, turn.row().key.clone())? != *turn.row() {
+            return Err(IdentityError::OperatorTurnTaken);
+        }
+        Ok(LinkedRows {
+            conditions: vec![turn.row().clone()],
+            puts: vec![turn.next_row()],
+            deletes: Vec::new(),
+        })
     }
 
     pub(super) fn remove_user(

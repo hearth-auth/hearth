@@ -1,0 +1,155 @@
+use crate::core::{RealmId, UserId};
+use crate::identity::{
+    BulkResult, IdentityError, IdentityFacade, UpdateUserRequest, User, UserStatus,
+};
+use crate::protocol::admin_auth::holds_admin_without;
+use crate::rbac::{
+    AccessRemoval, OperatorTurn, RbacEngine, RbacError, Role, RoleId, UpdateRoleRequest,
+};
+
+const ATTEMPTS: usize = 16;
+
+pub(crate) enum NotRemoved {
+    OwnRights,
+    Failed(RbacError),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Operators<'a> {
+    pub(crate) identity: &'a IdentityFacade,
+    pub(crate) rbac: &'a dyn RbacEngine,
+    pub(crate) realm_id: &'a RealmId,
+    pub(crate) actor: Option<&'a UserId>,
+}
+
+impl Operators<'_> {
+    pub(crate) fn remove(&self, removal: &AccessRemoval) -> Result<(), NotRemoved> {
+        self.in_turn(removal, |turn| {
+            self.rbac.remove_access(self.realm_id, removal, turn)
+        })
+    }
+
+    pub(crate) fn update_role(
+        &self,
+        role_id: &RoleId,
+        req: &UpdateRoleRequest,
+    ) -> Result<Role, NotRemoved> {
+        let kept = req.permissions.clone().unwrap_or_default();
+        let removal = AccessRemoval::RolePermissions(role_id.clone(), kept);
+        self.in_turn(&removal, |turn| {
+            self.rbac
+                .update_role_in_turn(self.realm_id, role_id, req, turn)
+        })
+    }
+
+    pub(crate) async fn update_user(
+        &self,
+        user_id: &UserId,
+        req: &UpdateUserRequest,
+    ) -> Result<User, IdentityError> {
+        let stays_active = req.status.is_none_or(|s| s == UserStatus::Active);
+        for _ in 0..ATTEMPTS {
+            let turn = if stays_active {
+                None
+            } else {
+                self.turn_against(user_id)?
+            };
+            match self
+                .identity
+                .update_user_in_turn(self.realm_id, user_id, req, turn.as_ref())
+                .await
+            {
+                Err(IdentityError::OperatorTurnTaken) => {}
+                other => return other,
+            }
+        }
+        Err(IdentityError::OperatorTurnTaken)
+    }
+
+    pub(crate) async fn delete_user(&self, user_id: &UserId) -> Result<(), IdentityError> {
+        for _ in 0..ATTEMPTS {
+            let turn = self.turn_against(user_id)?;
+            match self
+                .identity
+                .delete_user_in_turn(self.realm_id, user_id, turn.as_ref())
+                .await
+            {
+                Err(IdentityError::OperatorTurnTaken) => {}
+                other => return other,
+            }
+        }
+        Err(IdentityError::OperatorTurnTaken)
+    }
+
+    pub(crate) async fn disable_users(
+        &self,
+        user_ids: &[UserId],
+    ) -> Result<Vec<BulkResult<()>>, IdentityError> {
+        if !self.guarded() {
+            return self
+                .identity
+                .bulk_disable_users(self.realm_id, user_ids)
+                .await;
+        }
+        let req = UpdateUserRequest {
+            status: Some(UserStatus::Disabled),
+            ..UpdateUserRequest::default()
+        };
+        let mut results = Vec::with_capacity(user_ids.len());
+        for (index, user_id) in user_ids.iter().enumerate() {
+            let result = self.update_user(user_id, &req).await;
+            let result = result.map(|_| ()).map_err(|e| e.to_string());
+            results.push(BulkResult { index, result });
+        }
+        Ok(results)
+    }
+
+    fn guarded(&self) -> bool {
+        crate::identity::keys::is_system_realm(self.realm_id)
+    }
+
+    fn turn_against(&self, target: &UserId) -> Result<Option<OperatorTurn>, IdentityError> {
+        if !self.guarded() {
+            return Ok(None);
+        }
+        let unread = |e: RbacError| IdentityError::Storage(Box::new(e));
+        let turn = self.rbac.operator_turn(self.realm_id).map_err(unread)?;
+        let target_runs_the_server =
+            holds_admin_without(self.rbac, self.realm_id, target, None).map_err(unread)?;
+        if target_runs_the_server && !self.actor_stays(None) {
+            return Err(IdentityError::NoLongerOperator);
+        }
+        Ok(Some(turn))
+    }
+
+    fn in_turn<T>(
+        &self,
+        removal: &AccessRemoval,
+        write: impl Fn(Option<&OperatorTurn>) -> Result<T, RbacError>,
+    ) -> Result<T, NotRemoved> {
+        if !self.guarded() {
+            return write(None).map_err(NotRemoved::Failed);
+        }
+        for _ in 0..ATTEMPTS {
+            let turn = self.rbac.operator_turn(self.realm_id);
+            let turn = turn.map_err(NotRemoved::Failed)?;
+            if !self.actor_stays(Some(removal)) {
+                return Err(NotRemoved::OwnRights);
+            }
+            match write(Some(&turn)) {
+                Err(RbacError::OperatorTurnTaken) => {}
+                other => return other.map_err(NotRemoved::Failed),
+            }
+        }
+        Err(NotRemoved::Failed(RbacError::OperatorTurnTaken))
+    }
+
+    fn actor_stays(&self, removal: Option<&AccessRemoval>) -> bool {
+        let Some(actor) = self.actor else {
+            return false;
+        };
+        let account = self.identity.get_user(self.realm_id, actor);
+        account.is_ok_and(|user| user.is_some_and(|u| u.status() == UserStatus::Active))
+            && holds_admin_without(self.rbac, self.realm_id, actor, removal).unwrap_or(false)
+    }
+}

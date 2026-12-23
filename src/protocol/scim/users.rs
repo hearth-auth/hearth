@@ -15,6 +15,7 @@ use crate::core::{RealmId, UserId};
 use crate::identity::{CreateUserRequest, UpdateUserRequest, User, UserStatus};
 use crate::protocol::admin_auth::{check_user_admin_ceiling, is_own_operator_account, OWN_ADMIN};
 use crate::protocol::http::AppState;
+use crate::protocol::operator_turn::Operators;
 use crate::protocol::scim::auth::{authenticate, ScimAuth, ScimResource};
 use crate::protocol::scim::error::{from_ceiling_error, from_identity_error, ScimError};
 use crate::protocol::scim::etag::{check_if_match, resource_response};
@@ -138,11 +139,23 @@ fn audit(
     );
 }
 
+fn operators<'a>(
+    state: &'a AppState,
+    auth: &'a ScimAuth,
+    actor: Option<&'a UserId>,
+) -> Operators<'a> {
+    Operators {
+        identity: &state.identity,
+        rbac: state.rbac.as_ref(),
+        realm_id: &auth.realm_id,
+        actor,
+    }
+}
+
 fn refuse_own_account(auth: &ScimAuth, user_id: &UserId) -> Result<(), Response> {
     let own = auth
-        .actor
-        .parse()
-        .is_ok_and(|actor| is_own_operator_account(&auth.realm_id, &UserId::new(actor), user_id));
+        .user()
+        .is_some_and(|actor| is_own_operator_account(&auth.realm_id, &actor, user_id));
     if own {
         return Err(ScimError::new(StatusCode::CONFLICT, OWN_ADMIN).into_response());
     }
@@ -587,9 +600,9 @@ pub async fn replace_user(
         email_otp_enabled: None,
     };
 
-    let user = match state
-        .identity
-        .update_user(&auth.realm_id, &user_id, &req)
+    let actor = auth.user();
+    let user = match operators(&state, &auth, actor.as_ref())
+        .update_user(&user_id, &req)
         .await
     {
         Ok(u) => u,
@@ -681,9 +694,9 @@ pub async fn patch_user(
     }
     let req = patched_user_update(&scim, &existing);
 
-    if let Err(e) = state
-        .identity
-        .update_user(&auth.realm_id, &user_id, &req)
+    let actor = auth.user();
+    if let Err(e) = operators(&state, &auth, actor.as_ref())
+        .update_user(&user_id, &req)
         .await
     {
         return from_identity_error(&e).into_response();
@@ -852,7 +865,11 @@ pub async fn delete_user(
     if let Err(resp) = refuse_own_account(&auth, &user_id) {
         return resp;
     }
-    match state.identity.delete_user(&auth.realm_id, &user_id).await {
+    let actor = auth.user();
+    match operators(&state, &auth, actor.as_ref())
+        .delete_user(&user_id)
+        .await
+    {
         Ok(()) => {
             audit(
                 &state,

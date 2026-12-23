@@ -138,6 +138,17 @@ pub struct EditUserForm {
     pub csrf: String,
 }
 
+impl EditUserForm {
+    fn attributes(&self) -> std::collections::BTreeMap<String, String> {
+        self.attr_keys
+            .iter()
+            .zip(self.attr_vals.iter())
+            .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+}
+
 impl<S: Send + Sync> axum::extract::FromRequest<S> for EditUserForm {
     type Rejection = axum::response::Response;
 
@@ -203,35 +214,26 @@ pub async fn admin_user_edit_submit(
     if let Err(reason) = check_admin_rights_kept(&state, &session, target.id(), &uid, &form) {
         return render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await;
     }
-    let attributes: std::collections::BTreeMap<String, String> = form
-        .attr_keys
-        .iter()
-        .zip(form.attr_vals.iter())
-        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
     let req = UpdateUserRequest {
         email: Some(form.email.clone()),
         display_name: Some(form.display_name.clone()),
         first_name: Some(form.first_name.clone()),
         last_name: Some(form.last_name.clone()),
         status,
-        attributes: Some(attributes),
+        attributes: Some(form.attributes()),
         add_required_actions: Vec::new(),
         remove_required_actions: Vec::new(),
         email_otp_enabled: None,
     };
 
-    match state
-        .identity_as(&session)
-        .update_user(target.id(), &uid, &req)
-        .await
-    {
+    let identity = state.identity_as(&session);
+    let operators = state.operators(&identity, target.id(), &session);
+    match operators.update_user(&uid, &req).await {
         Ok(_updated) => {
             let want_admin = form.admin.is_some();
             let has_admin = check_user_admin(&state, target.id(), &uid);
             if want_admin != has_admin {
-                match set_user_admin(&state, target.id(), &uid, want_admin) {
+                match set_user_admin(&state, &session, target.id(), &uid, want_admin) {
                     Ok(()) => {
                         audit_role_event(
                             &state,
@@ -246,6 +248,11 @@ pub async fn admin_user_edit_submit(
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, user_id = %uid, want_admin, "admin role toggle failed");
+                        let reason = format!("The admin rights were not changed: {e}");
+                        return render_edit_error(
+                            &state, &session, &target.0, &uid, &reason, &form,
+                        )
+                        .await;
                     }
                 }
             }
@@ -274,6 +281,10 @@ pub async fn admin_user_edit_submit(
             render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await
         }
         Err(IdentityError::UserNotFound) => super::handlers_common::not_found("User not found"),
+        Err(e @ (IdentityError::OperatorTurnTaken | IdentityError::NoLongerOperator)) => {
+            let reason = e.to_string();
+            render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await
+        }
         Err(e) => {
             tracing::warn!(error = %e, "update_user failed");
             render_edit_error(
@@ -315,15 +326,16 @@ pub async fn admin_user_delete(
         return super::handlers_common::bad_request(crate::protocol::admin_auth::OWN_ADMIN);
     }
 
-    match state
-        .identity_as(&session)
-        .delete_user(target.id(), &uid)
-        .await
-    {
+    let identity = state.identity_as(&session);
+    let operators = state.operators(&identity, target.id(), &session);
+    match operators.delete_user(&uid).await {
         Ok(()) => {
             Redirect::to(&format!("/ui/admin/realms/{}/users", target.0.name())).into_response()
         }
         Err(IdentityError::UserNotFound) => super::handlers_common::not_found("User not found"),
+        Err(e @ (IdentityError::OperatorTurnTaken | IdentityError::NoLongerOperator)) => {
+            super::handlers_common::bad_request(&e.to_string())
+        }
         Err(e) => {
             tracing::warn!(error = %e, "delete_user failed");
             super::handlers_common::server_error()

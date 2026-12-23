@@ -5,6 +5,7 @@ use crate::identity::{
     BulkResult, CleartextPassword, CreateUserRequest, DemoSeedOutcome, DemoSeedSpec, IdentityError,
     UpdateUserRequest, User,
 };
+use crate::rbac::OperatorTurn;
 
 pub trait UserEngine: Send + Sync {
     fn create_user(
@@ -40,6 +41,21 @@ pub trait UserEngine: Send + Sync {
     ) -> Result<User, IdentityError>;
 
     fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
+
+    fn update_user_in_turn(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        request: &UpdateUserRequest,
+        turn: Option<&OperatorTurn>,
+    ) -> Result<User, IdentityError>;
+
+    fn delete_user_in_turn(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        turn: Option<&OperatorTurn>,
+    ) -> Result<(), IdentityError>;
 
     fn create_user_attributed(
         &self,

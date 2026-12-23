@@ -5,7 +5,7 @@ use crate::core::{OrganizationId, RealmId, UserId};
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
 use crate::rbac::prelude::*;
-use crate::rbac::types::{Permission, RoleId, Scope, UserPermissionGrant};
+use crate::rbac::types::{AccessRemoval, Permission, RoleId, Scope, UserPermissionGrant};
 
 use crate::storage::Precondition;
 
@@ -67,10 +67,8 @@ impl UserGrantEngine for EmbeddedRbacEngine {
         permission: &Permission,
         scope: &Scope,
     ) -> Result<(), RbacError> {
-        let primary = keys::encode_user_permission(realm_id, user_id, scope, permission.as_str());
-        let reverse =
-            keys::encode_user_permission_by_perm(realm_id, permission.as_str(), scope, user_id);
-        self.store.write_batch(realm_id, &[], &[primary, reverse])?;
+        let removal = AccessRemoval::Permission(user_id.clone(), permission.clone(), scope.clone());
+        self.remove_access(realm_id, &removal, None)?;
         tracing::info!(
             realm_id = %realm_id,
             user_id = %user_id,

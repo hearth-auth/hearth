@@ -801,6 +801,8 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
             (StatusCode::CONFLICT, "approval_request_not_pending")
         }
         IdentityError::ApprovalRequestExpired => (StatusCode::GONE, "approval_request_expired"),
+        IdentityError::OperatorTurnTaken => (StatusCode::CONFLICT, "conflict"),
+        IdentityError::NoLongerOperator => (StatusCode::FORBIDDEN, "forbidden"),
         IdentityError::AatScopeEscalation
         | IdentityError::AatChainBroken { .. }
         | IdentityError::AatRevoked
@@ -880,6 +882,7 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
             (StatusCode::PAYLOAD_TOO_LARGE, "resource_exhausted")
         }
         RbacError::RoleArchived => (StatusCode::CONFLICT, "role_archived"),
+        RbacError::OperatorTurnTaken => (StatusCode::CONFLICT, "conflict"),
         RbacError::RoleInUse { .. } => (StatusCode::CONFLICT, "role_in_use"),
         RbacError::YamlManaged { .. } | RbacError::RoleMadeByHand { .. } => {
             (StatusCode::CONFLICT, "yaml_managed")

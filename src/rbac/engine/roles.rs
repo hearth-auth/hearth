@@ -59,6 +59,45 @@ impl RoleEngine for EmbeddedRbacEngine {
         role_id: &RoleId,
         req: &UpdateRoleRequest,
     ) -> Result<Role, RbacError> {
+        self.edit_role(realm_id, role_id, req, None)
+    }
+
+    fn delete_role(
+        &self,
+        realm_id: &RealmId,
+        role_id: &RoleId,
+        cascade: bool,
+    ) -> Result<(), RbacError> {
+        self.remove_role(realm_id, role_id, cascade, None)
+    }
+
+    fn list_roles(
+        &self,
+        realm_id: &RealmId,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<Page<Role>, RbacError> {
+        let prefix = keys::role_name_scan_prefix(realm_id);
+        let (entries, next_cursor) = self.page_of(realm_id, &prefix, cursor, limit)?;
+        let mut items = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let id: RoleId = Self::de(&entry.value)?;
+            if let Some(role) = self.load_role(realm_id, &id)? {
+                items.push(role);
+            }
+        }
+        Ok(Page { items, next_cursor })
+    }
+}
+
+impl EmbeddedRbacEngine {
+    pub(super) fn edit_role(
+        &self,
+        realm_id: &RealmId,
+        role_id: &RoleId,
+        req: &UpdateRoleRequest,
+        turn: Option<&crate::rbac::OperatorTurn>,
+    ) -> Result<Role, RbacError> {
         if let Some(name) = &req.name {
             Self::validate_role_name(name)?;
         }
@@ -66,7 +105,7 @@ impl RoleEngine for EmbeddedRbacEngine {
             Self::validate_permissions_for_operator(permissions)?;
         }
         let now = self.clock.now();
-        self.modify_role(realm_id, role_id, |role| {
+        self.modify_role(realm_id, role_id, turn, |role| {
             Self::refuse_yaml_managed_role(role)?;
             let before = role.clone();
             if let Some(name) = &req.name {
@@ -93,32 +132,5 @@ impl RoleEngine for EmbeddedRbacEngine {
             role.updated_at = now;
             Ok(())
         })
-    }
-
-    fn delete_role(
-        &self,
-        realm_id: &RealmId,
-        role_id: &RoleId,
-        cascade: bool,
-    ) -> Result<(), RbacError> {
-        self.remove_role(realm_id, role_id, cascade)
-    }
-
-    fn list_roles(
-        &self,
-        realm_id: &RealmId,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<Page<Role>, RbacError> {
-        let prefix = keys::role_name_scan_prefix(realm_id);
-        let (entries, next_cursor) = self.page_of(realm_id, &prefix, cursor, limit)?;
-        let mut items = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let id: RoleId = Self::de(&entry.value)?;
-            if let Some(role) = self.load_role(realm_id, &id)? {
-                items.push(role);
-            }
-        }
-        Ok(Page { items, next_cursor })
     }
 }

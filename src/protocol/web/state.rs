@@ -82,6 +82,20 @@ impl WebState {
         ))
     }
 
+    pub(crate) fn operators<'a>(
+        &'a self,
+        identity: &'a IdentityFacade,
+        realm_id: &'a crate::core::RealmId,
+        admin: &'a super::auth::UiSession,
+    ) -> crate::protocol::operator_turn::Operators<'a> {
+        crate::protocol::operator_turn::Operators {
+            identity,
+            rbac: self.rbac.as_ref(),
+            realm_id,
+            actor: Some(&admin.user_id),
+        }
+    }
+
     #[must_use]
     pub fn identity_as(&self, admin: &super::auth::UiSession) -> IdentityFacade {
         self.identity.acting_as(admin.as_admin())

@@ -12,6 +12,7 @@ use crate::identity::types::{
 };
 use crate::identity::webauthn::StoredWebAuthnCredential;
 use crate::identity::{keys, validation};
+use crate::rbac::OperatorTurn;
 
 use super::{user_search, EmbeddedIdentityEngine};
 
@@ -224,13 +225,17 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         request: &UpdateUserRequest,
         audit_ctx: Option<&AuditContext>,
+        turn: Option<&OperatorTurn>,
     ) -> Result<User, IdentityError> {
         self.require_active_realm(realm_id)?;
 
         let (_, user) = self
-            .modify_user(realm_id, user_id, |user| {
-                self.apply_user_update(realm_id, user, request)
-            })?
+            .modify_user_and(
+                realm_id,
+                user_id,
+                |user| self.apply_user_update(realm_id, user, request),
+                |_, _| self.rows_of_the_turn(realm_id, turn),
+            )?
             .ok_or(IdentityError::UserNotFound)?;
         let status_disabled = request.status == Some(UserStatus::Disabled);
 
@@ -710,11 +715,42 @@ impl UserEngine for EmbeddedIdentityEngine {
         request: &UpdateUserRequest,
     ) -> Result<User, IdentityError> {
         self.require_active_realm(realm_id)?;
-        self.update_user_impl(realm_id, user_id, request, None)
+        self.update_user_impl(realm_id, user_id, request, None, None)
     }
 
     fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
+        self.delete_user_impl(realm_id, user_id, None)
+    }
+
+    fn update_user_in_turn(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        request: &UpdateUserRequest,
+        turn: Option<&OperatorTurn>,
+    ) -> Result<User, IdentityError> {
+        self.update_user_impl(realm_id, user_id, request, None, turn)
+    }
+
+    fn delete_user_in_turn(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        turn: Option<&OperatorTurn>,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        if turn.is_some() {
+            self.modify_user_and(
+                realm_id,
+                user_id,
+                |user| {
+                    user.set_status(UserStatus::Disabled);
+                    Ok(())
+                },
+                |_, _| self.rows_of_the_turn(realm_id, turn),
+            )?;
+        }
         self.delete_user_impl(realm_id, user_id, None)
     }
 
@@ -754,7 +790,7 @@ impl UserEngine for EmbeddedIdentityEngine {
         audit_ctx: &AuditContext,
     ) -> Result<User, IdentityError> {
         self.require_active_realm(realm_id)?;
-        self.update_user_impl(realm_id, user_id, request, Some(audit_ctx))
+        self.update_user_impl(realm_id, user_id, request, Some(audit_ctx), None)
     }
 
     fn delete_user_attributed(

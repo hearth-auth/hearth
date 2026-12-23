@@ -275,6 +275,17 @@ identity_facade! {
             request: &UpdateUserRequest,
         ) -> Result<User, IdentityError>;
         fn delete_user(realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
+        fn update_user_in_turn(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            request: &UpdateUserRequest,
+            turn: Option<&crate::rbac::OperatorTurn>,
+        ) -> Result<User, IdentityError>;
+        fn delete_user_in_turn(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            turn: Option<&crate::rbac::OperatorTurn>,
+        ) -> Result<(), IdentityError>;
         fn create_user_attributed(
             realm_id: &RealmId,
             request: &CreateUserRequest,

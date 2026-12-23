@@ -134,6 +134,8 @@ pub fn from_identity_error(err: &crate::identity::IdentityError) -> ScimError {
         IdentityError::DuplicateOrgSlug => {
             ScimError::uniqueness("displayName collides with existing group")
         }
+        IdentityError::OperatorTurnTaken => ScimError::new(StatusCode::CONFLICT, err.to_string()),
+        IdentityError::NoLongerOperator => ScimError::forbidden(err.to_string()),
         IdentityError::InvalidInput { reason } => ScimError::invalid_value(reason.clone()),
         IdentityError::RealmNotFound | IdentityError::RealmSuspended => {
             ScimError::forbidden("realm unavailable")

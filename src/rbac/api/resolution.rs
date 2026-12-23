@@ -24,7 +24,7 @@ pub trait ResolutionEngine: Send + Sync {
         &self,
         user_id: &UserId,
         realm_id: &RealmId,
-        removal: &AccessRemoval,
+        removal: Option<&AccessRemoval>,
     ) -> Result<ResolvedPermissions, RbacError>;
 
     fn permission_sources(
