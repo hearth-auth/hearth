@@ -35,6 +35,9 @@ impl EmbeddedIdentityEngine {
         if Self::parse_user_id_claim(claims)? != request.user_id {
             return Err(IdentityError::InvalidToken);
         }
+        if claims.act.is_some() {
+            return Err(IdentityError::ClientMismatch);
+        }
         if let Some(raw) = claims.client_id() {
             if parse_issued_client_id(raw).as_ref() != Some(&request.client_id) {
                 return Err(IdentityError::ClientMismatch);
@@ -99,6 +102,10 @@ impl EmbeddedIdentityEngine {
                 issuing: false,
             },
         )?;
+
+        if let Some(claims) = bearer {
+            self.check_scope_within_bearer(realm_id, claims, &granted)?;
+        }
 
         if bearer_session.is_some()
             && self.consent_state(
@@ -168,6 +175,28 @@ impl EmbeddedIdentityEngine {
             request.redirect_uri.clone(),
         )
         .with_response_mode(response_mode))
+    }
+
+    fn check_scope_within_bearer(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        granted: &crate::rbac::ResolvedPermissions,
+    ) -> Result<(), IdentityError> {
+        let held = super::scope_grant::scope_list(claims.scope.as_deref());
+        let limited = claims.scope.is_some() || claims.client_id().is_some();
+        if limited && !granted.granted_scopes.iter().all(|s| held.contains(s)) {
+            return Err(IdentityError::InvalidScope {
+                reason: "the scope is wider than the bearer token's scope".to_string(),
+            });
+        }
+        if !granted.scope_narrowed && self.grant_family_narrowed(realm_id, claims.fid.as_deref()) {
+            return Err(IdentityError::InvalidScope {
+                reason: "the bearer token is limited to a permission scope; name that scope"
+                    .to_string(),
+            });
+        }
+        Ok(())
     }
 
     fn jar_authorization_request(
