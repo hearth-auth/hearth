@@ -2,14 +2,6 @@ use super::*;
 use crate::core::{ClientId, IdpId, InvitationId, OrganizationId, RealmId, SessionId};
 use uuid::Uuid;
 
-fn fed_state_scan_prefix() -> Vec<u8> {
-    FED_STATE_PREFIX.as_bytes().to_vec()
-}
-
-fn fed_confirm_scan_prefix() -> Vec<u8> {
-    FED_CONFIRM_PREFIX.as_bytes().to_vec()
-}
-
 fn fed_ext_scan_prefix() -> Vec<u8> {
     FED_EXT_PREFIX.as_bytes().to_vec()
 }

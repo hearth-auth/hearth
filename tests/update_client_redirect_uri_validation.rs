@@ -81,6 +81,9 @@ async fn update_client_enforces_every_register_time_redirect_rule() {
         "javascript://app.example.com/cb",
         "data://app.example.com/cb",
         "app.example.com/cb",
+        " javascript://app.example.com/cb",
+        "java\tscript://app.example.com/cb",
+        "1app://cb",
     ] {
         let result = patch_redirects(&h, &realm_id, &client, &[bad]);
         assert!(

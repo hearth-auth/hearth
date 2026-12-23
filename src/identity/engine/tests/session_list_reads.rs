@@ -10,18 +10,23 @@ use crate::storage::{EntryVisitor, ScanEntry, StorageError};
 
 const SESSION_RECORD_PREFIX: &[u8] = b"ses:id:";
 const LIVE_SESSION_PREFIX: &[u8] = b"ses:live:";
+const MAGIC_LINK_PREFIX: &[u8] = b"magic:link:";
 const CREATED_INDEX_PREFIX: &[u8] = b"ses:ct:";
 
 pub(super) struct SessionReadCountingStorage {
     inner: Arc<dyn StorageEngine>,
     pub(super) session_reads: AtomicUsize,
     pub(super) created_index_writes: AtomicUsize,
+    pub(super) magic_link_reads: AtomicUsize,
 }
 
 impl SessionReadCountingStorage {
     fn count(&self, key: &[u8]) {
         if key.starts_with(SESSION_RECORD_PREFIX) {
             self.session_reads.fetch_add(1, Ordering::SeqCst);
+        }
+        if key.starts_with(MAGIC_LINK_PREFIX) {
+            self.magic_link_reads.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -160,6 +165,7 @@ pub(super) fn counting_engine() -> (
         inner,
         session_reads: AtomicUsize::new(0),
         created_index_writes: AtomicUsize::new(0),
+        magic_link_reads: AtomicUsize::new(0),
     });
     let storage = Arc::clone(&counting) as Arc<dyn StorageEngine>;
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000_000)));

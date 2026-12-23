@@ -656,11 +656,15 @@ pub async fn admin_user_consents_list(
     let texts = ScopeTexts::read(&state, target_realm.id())
         .await
         .unwrap_or_default();
-    let rows = state
+    let entries = match state
         .identity
         .list_consents_by_user(target_realm.id(), &user_id)
         .await
-        .unwrap_or_default()
+    {
+        Ok(entries) => entries,
+        Err(e) => return super::handlers_common::lookup_failed(&e),
+    };
+    let rows = entries
         .into_iter()
         .map(|e| AdminConsentRow {
             client_id: e.record.client_id.as_uuid().to_string(),

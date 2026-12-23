@@ -230,7 +230,9 @@ impl StorageEngine for GatedStorage {
         start: &[u8],
         end: &[u8],
     ) -> Result<Vec<crate::storage::ScanEntry>, crate::storage::StorageError> {
-        self.inner.scan(realm_id, start, end)
+        let rows = self.inner.scan(realm_id, start, end)?;
+        self.gate.maybe_trip(start);
+        Ok(rows)
     }
 
     fn list_realms(&self) -> Result<Vec<crate::core::RealmId>, crate::storage::StorageError> {
