@@ -5,13 +5,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::core::PageRequest;
-use crate::storage::{ScanEntry, StorageDurabilityHandle, StorageError};
+use crate::storage::{Precondition, ScanEntry, StorageDurabilityHandle, StorageError};
 
 #[derive(Default)]
 struct Arms {
     get: Option<Vec<u8>>,
-    put_batch_key: Option<Vec<u8>>,
+    before_write: Option<Vec<u8>>,
+    after_write: Option<Vec<u8>>,
     durable: bool,
+}
+
+fn take_if_written(arm: &mut Option<Vec<u8>>, entries: &[(Vec<u8>, Vec<u8>)]) -> bool {
+    arm.take_if(|key| entries.iter().any(|(k, _)| k == key))
+        .is_some()
 }
 
 struct ParkingStorage {
@@ -29,6 +35,23 @@ impl ParkingStorage {
         if let Some(release) = self.release.lock().expect("release").take() {
             let _ = release.recv_timeout(Duration::from_secs(30));
         }
+    }
+
+    fn parking_around<T>(
+        &self,
+        entries: &[(Vec<u8>, Vec<u8>)],
+        write: impl FnOnce() -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let before = take_if_written(&mut self.arms.lock().expect("arms").before_write, entries);
+        if before {
+            self.park();
+        }
+        let result = write();
+        let after = take_if_written(&mut self.arms.lock().expect("arms").after_write, entries);
+        if after {
+            self.park();
+        }
+        result
     }
 
     fn arm(&self, arms: Arms) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
@@ -81,22 +104,7 @@ impl StorageEngine for ParkingStorage {
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<(), StorageError> {
-        let result = self.inner.put_batch(realm_id, entries);
-        let hit = {
-            let mut arms = self.arms.lock().expect("arms");
-            let armed = arms
-                .put_batch_key
-                .as_ref()
-                .is_some_and(|key| entries.iter().any(|(k, _)| k == key));
-            if armed {
-                arms.put_batch_key = None;
-            }
-            armed
-        };
-        if hit {
-            self.park();
-        }
-        result
+        self.parking_around(entries, || self.inner.put_batch(realm_id, entries))
     }
 
     fn enqueue_batch(
@@ -128,6 +136,32 @@ impl StorageEngine for ParkingStorage {
         self.inner.put_if_absent(realm_id, key, value)
     }
 
+    fn enqueue_batch_if_absent(
+        &self,
+        realm_id: &RealmId,
+        guard_key: &[u8],
+        guard_value: &[u8],
+        entries: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        self.parking_around(entries, || {
+            self.inner
+                .enqueue_batch_if_absent(realm_id, guard_key, guard_value, entries)
+        })
+    }
+
+    fn enqueue_write_batch_if(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        self.parking_around(puts, || {
+            self.inner
+                .enqueue_write_batch_if(realm_id, conditions, puts, deletes)
+        })
+    }
+
     fn increment_u64(&self, realm_id: &RealmId, key: &[u8]) -> Result<u64, StorageError> {
         self.inner.increment_u64(realm_id, key)
     }
@@ -157,9 +191,34 @@ impl StorageEngine for ParkingStorage {
 struct Fixture {
     _dir: tempfile::TempDir,
     storage: Arc<ParkingStorage>,
+    clock: Arc<FakeClock>,
     engine: Arc<EmbeddedIdentityEngine>,
     realm: RealmId,
     user: UserId,
+}
+
+fn engine_over(
+    storage: &Arc<ParkingStorage>,
+    clock: &Arc<FakeClock>,
+) -> Arc<EmbeddedIdentityEngine> {
+    let storage = Arc::clone(storage) as Arc<dyn StorageEngine>;
+    let audit = Arc::new(EmbeddedAuditEngine::new(
+        Arc::clone(&storage),
+        Arc::clone(clock) as Arc<dyn Clock>,
+    ));
+    Arc::new(
+        EmbeddedIdentityEngine::new(
+            storage,
+            Arc::clone(clock) as Arc<dyn Clock>,
+            IdentityConfig {
+                credential: CredentialConfig::fast_for_testing(),
+                ..IdentityConfig::default()
+            },
+            audit as Arc<dyn AuditEngine>,
+        )
+        .expect("engine")
+        .with_hibp_transport(Arc::new(NeverPwnedStub)),
+    )
 }
 
 fn fixture() -> Fixture {
@@ -173,25 +232,8 @@ fn fixture() -> Fixture {
         parked: Mutex::new(None),
         release: Mutex::new(None),
     });
-    let storage = Arc::clone(&parking) as Arc<dyn StorageEngine>;
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
-    let audit = Arc::new(EmbeddedAuditEngine::new(
-        Arc::clone(&storage),
-        Arc::clone(&clock) as Arc<dyn Clock>,
-    ));
-    let engine = Arc::new(
-        EmbeddedIdentityEngine::new(
-            Arc::clone(&storage),
-            Arc::clone(&clock) as Arc<dyn Clock>,
-            IdentityConfig {
-                credential: CredentialConfig::fast_for_testing(),
-                ..IdentityConfig::default()
-            },
-            audit as Arc<dyn AuditEngine>,
-        )
-        .expect("engine")
-        .with_hibp_transport(Arc::new(NeverPwnedStub)),
-    );
+    let engine = engine_over(&parking, &clock);
     let realm = create_test_realm(&engine);
     let user = engine
         .create_user(
@@ -210,6 +252,7 @@ fn fixture() -> Fixture {
     Fixture {
         _dir: dir,
         storage: parking,
+        clock,
         engine,
         realm,
         user,
@@ -296,7 +339,7 @@ fn a_revocation_between_a_refresh_write_and_its_cache_insert_is_not_undone() {
         .expect("session");
 
     let (parked, release) = f.storage.arm(Arms {
-        put_batch_key: Some(keys::encode_session_id(session.id())),
+        after_write: Some(keys::encode_session_id(session.id())),
         ..Arms::default()
     });
     let refresher = {
@@ -352,4 +395,217 @@ fn a_revocation_between_a_session_create_and_its_cache_insert_is_not_undone() {
     revoker.join().expect("revoker").expect("revoke_session");
 
     assert_revoked_everywhere(&f, &id, "create write → revoke → cache insert");
+}
+
+fn session_with_tokens(f: &Fixture) -> (SessionId, TokenPair) {
+    let session = f
+        .engine
+        .create_session(&f.realm, &f.user, &SessionContext::default())
+        .expect("session");
+    let pair = f
+        .engine
+        .issue_tokens(&f.realm, &f.user, session.id())
+        .expect("tokens");
+    f.clock.advance(1_000_000);
+    (session.id().clone(), pair)
+}
+
+fn rotate_while(
+    f: &Fixture,
+    session: &SessionId,
+    pair: &TokenPair,
+    act: impl FnOnce(),
+) -> Result<TokenPair, IdentityError> {
+    let (parked, release) = f.storage.arm(Arms {
+        before_write: Some(keys::encode_session_id(session)),
+        ..Arms::default()
+    });
+    let refresher = {
+        let engine = Arc::clone(&f.engine);
+        let realm = f.realm.clone();
+        let token = pair.refresh_token().to_string();
+        std::thread::spawn(move || engine.refresh_tokens(&realm, &token, None, None))
+    };
+    parked
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the refresh never reached its write");
+    act();
+    release.send(()).expect("release the refresh");
+    refresher.join().expect("refresher")
+}
+
+fn rotate_while_ended_by(
+    f: &Fixture,
+    session: &SessionId,
+    pair: &TokenPair,
+    end: impl FnOnce(&EmbeddedIdentityEngine) + Send + 'static,
+) -> Result<TokenPair, IdentityError> {
+    let mut ender = None;
+    let refreshed = rotate_while(f, session, pair, || {
+        let engine = Arc::clone(&f.engine);
+        ender = Some(std::thread::spawn(move || end(&engine)));
+        let give_up = std::time::Instant::now() + Duration::from_secs(10);
+        while f
+            .engine
+            .load_session_raw(&f.realm, session)
+            .expect("load")
+            .is_some_and(|stored| stored.is_valid(f.engine.clock.now()))
+        {
+            assert!(
+                std::time::Instant::now() < give_up,
+                "the session row never ended"
+            );
+            std::thread::yield_now();
+        }
+    });
+    ender.expect("started").join().expect("ender");
+    refreshed
+}
+
+fn set_realm_status(engine: &EmbeddedIdentityEngine, realm: &RealmId, status: RealmStatus) {
+    engine
+        .update_realm(
+            realm,
+            &UpdateRealmRequest {
+                status: Some(status),
+                ..UpdateRealmRequest::default()
+            },
+        )
+        .expect("realm status change");
+}
+
+fn assert_refresh_found_no_session(result: &Result<TokenPair, IdentityError>, what: &str) {
+    assert!(
+        matches!(result, Err(IdentityError::SessionNotFound)),
+        "{what}: the refresh that was under way still answered {:?}",
+        result.as_ref().map(|_| "a token pair")
+    );
+}
+
+#[test]
+fn a_revocation_on_another_node_during_a_refresh_is_not_undone() {
+    let f = fixture();
+    let (session, pair) = session_with_tokens(&f);
+    let other_node = engine_over(&f.storage, &f.clock);
+
+    let refreshed = rotate_while(&f, &session, &pair, || {
+        other_node
+            .revoke_session(&f.realm, &session)
+            .expect("revoke_session");
+    });
+
+    assert_refresh_found_no_session(&refreshed, "revoke on another node");
+    assert_revoked_everywhere(
+        &f,
+        &session,
+        "refresh read → revoke elsewhere → refresh write",
+    );
+}
+
+#[test]
+fn a_revocation_on_another_node_during_a_session_slide_is_not_undone() {
+    let f = fixture();
+    let (session, _pair) = session_with_tokens(&f);
+    let other_node = engine_over(&f.storage, &f.clock);
+
+    let (parked, release) = f.storage.arm(Arms {
+        before_write: Some(keys::encode_session_id(&session)),
+        ..Arms::default()
+    });
+    let refresher = {
+        let engine = Arc::clone(&f.engine);
+        let realm = f.realm.clone();
+        let id = session.clone();
+        std::thread::spawn(move || engine.refresh_session(&realm, &id).map(|_| ()))
+    };
+    parked
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the slide never reached its write");
+    other_node
+        .revoke_session(&f.realm, &session)
+        .expect("revoke_session");
+    release.send(()).expect("release the slide");
+
+    assert!(matches!(
+        refresher.join().expect("refresher"),
+        Err(IdentityError::SessionNotFound)
+    ));
+    assert_revoked_everywhere(&f, &session, "slide read → revoke elsewhere → slide write");
+}
+
+#[test]
+fn suspending_the_realm_during_a_refresh_ends_the_session() {
+    let f = fixture();
+    let (session, pair) = session_with_tokens(&f);
+    let other_node = engine_over(&f.storage, &f.clock);
+    let refreshed = rotate_while(&f, &session, &pair, || {
+        set_realm_status(&other_node, &f.realm, RealmStatus::Suspended);
+    });
+    set_realm_status(&f.engine, &f.realm, RealmStatus::Active);
+
+    assert_refresh_found_no_session(&refreshed, "suspend");
+    assert_revoked_everywhere(&f, &session, "refresh read → suspend → refresh write");
+}
+
+#[test]
+fn deleting_the_user_during_a_refresh_ends_the_session() {
+    let f = fixture();
+    let (session, pair) = session_with_tokens(&f);
+
+    let (realm, user) = (f.realm.clone(), f.user.clone());
+    let refreshed = rotate_while_ended_by(&f, &session, &pair, move |engine| {
+        engine.delete_user(&realm, &user).expect("delete user");
+    });
+
+    assert_refresh_found_no_session(&refreshed, "delete user");
+    assert!(
+        f.engine
+            .load_session_raw(&f.realm, &session)
+            .expect("load")
+            .is_none(),
+        "the refresh wrote the deleted user's session back"
+    );
+    assert!(f
+        .engine
+        .get_session(&f.realm, &session)
+        .expect("get_session")
+        .is_none());
+}
+
+#[test]
+fn a_session_slide_on_another_node_does_not_make_a_refresh_look_like_a_replay() {
+    let f = fixture();
+    let (session, pair) = session_with_tokens(&f);
+    let other_node = engine_over(&f.storage, &f.clock);
+
+    let rotated = rotate_while(&f, &session, &pair, || {
+        f.clock.advance(1_000_000);
+        other_node
+            .refresh_session(&f.realm, &session)
+            .expect("slide");
+    })
+    .expect("the refresh reads the session again and succeeds");
+
+    f.engine
+        .refresh_tokens(&f.realm, rotated.refresh_token(), None, None)
+        .expect("the rotated token is the family's current one");
+}
+
+#[test]
+fn one_token_presented_on_two_nodes_at_once_is_redeemed_once() {
+    let f = fixture();
+    let (session, pair) = session_with_tokens(&f);
+    let other_node = engine_over(&f.storage, &f.clock);
+
+    let second = rotate_while(&f, &session, &pair, || {
+        other_node
+            .refresh_tokens(&f.realm, pair.refresh_token(), None, None)
+            .expect("the first node to write wins");
+    });
+
+    assert!(
+        matches!(second, Err(IdentityError::TokenRevoked)),
+        "the token was redeemed twice: {:?}",
+        second.map(|_| "a token pair")
+    );
 }
