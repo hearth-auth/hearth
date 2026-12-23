@@ -11,8 +11,9 @@ use hearth::identity::{
     AuthenticationOptions, CleartextPassword, ClientExtensionResults, CompleteAuthenticationParams,
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmailBranding, EmailError,
     EmailMessage, EmailSender, EmailService, EmbeddedIdentityEngine, IdentityConfig, IdentityError,
-    ImportUserRequest, PasswordPolicy, ProviderSignIn, RawCredential, RealmConfig,
+    ImportUserRequest, MfaProof, PasswordPolicy, ProviderSignIn, RawCredential, RealmConfig,
     RegistrationOptions, SessionContext, SignInMethod, UpdateRealmRequest, UserStatus,
+    WebAuthnAuthResult,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use hearth_test_support::hooked_storage::HookedStorage;
@@ -184,6 +185,17 @@ impl Fixture {
         key: &TestAuthenticator,
         count: u32,
     ) -> Result<UserId, IdentityError> {
+        self.passkey_proof(named, owner, key, count)
+            .map(|proof| proof.user_id().clone())
+    }
+
+    fn passkey_proof(
+        &self,
+        named: Option<&UserId>,
+        owner: &UserId,
+        key: &TestAuthenticator,
+        count: u32,
+    ) -> Result<WebAuthnAuthResult, IdentityError> {
         let challenge = self.engine.start_webauthn_authentication(
             &self.realm,
             named,
@@ -194,19 +206,41 @@ impl Fixture {
         let handle = owner.as_uuid().to_string();
         let (client_data, auth_data, signature, _) =
             key.build_authentication_response(&challenge, ORIGIN, count, Some(&handle));
+        self.engine.complete_webauthn_authentication(
+            &self.realm,
+            CompleteAuthenticationParams {
+                credential_id: &key.credential_id,
+                client_data_json: &client_data,
+                authenticator_data: &auth_data,
+                signature: &signature,
+                user_handle: Some(handle.as_bytes()),
+                origin: ORIGIN,
+            },
+        )
+    }
+
+    fn waiting_totp(&self) -> String {
         self.engine
-            .complete_webauthn_authentication(
-                &self.realm,
-                CompleteAuthenticationParams {
-                    credential_id: &key.credential_id,
-                    client_data_json: &client_data,
-                    authenticator_data: &auth_data,
-                    signature: &signature,
-                    user_handle: Some(handle.as_bytes()),
-                    origin: ORIGIN,
-                },
-            )
-            .map(|result| result.user_id().clone())
+            .pending_totp_replacement(&self.realm, &self.user)
+            .unwrap()
+            .expect("a replacement waits")
+            .secret_base32
+    }
+
+    fn generation(&self) -> uuid::Uuid {
+        self.engine
+            .access_generation(&self.realm, &self.user)
+            .unwrap()
+    }
+
+    fn confirm_replacement(
+        &self,
+        proved_under: uuid::Uuid,
+        secret: &str,
+    ) -> Result<uuid::Uuid, IdentityError> {
+        let code = totp_code(secret, NOW_SECS + 30);
+        self.engine
+            .confirm_totp_replacement(&self.realm, &self.user, proved_under, &code)
     }
 
     fn enable_totp(&self) -> (String, Vec<String>) {
@@ -430,6 +464,96 @@ fn removing_a_passkey_or_its_user_keeps_the_index_row_of_another_owner() {
 }
 
 #[test]
+fn removing_a_passkey_ends_the_sessions_of_its_user() {
+    for by_the_user in [false, true] {
+        let f = Fixture::new();
+        let key = TestAuthenticator::new(RP_ID);
+        f.enroll_passkey(&f.user, &key).unwrap();
+        let session = f
+            .engine
+            .create_session(
+                &f.realm,
+                &f.user,
+                &SessionContext {
+                    mfa_proof: MfaProof::Proved,
+                    ..SessionContext::default()
+                },
+            )
+            .unwrap();
+
+        if by_the_user {
+            f.engine
+                .remove_own_passkey(&f.realm, &f.user, &key.credential_id)
+                .unwrap();
+        } else {
+            f.engine
+                .revoke_webauthn_credential(&f.realm, &f.user, &key.credential_id)
+                .unwrap();
+        }
+
+        assert!(f
+            .engine
+            .get_session(&f.realm, session.id())
+            .unwrap()
+            .is_none());
+    }
+}
+
+#[test]
+fn a_passkey_check_opens_a_session_only_while_the_access_is_unchanged() {
+    let f = Fixture::new();
+    let key = TestAuthenticator::new(RP_ID);
+    f.enroll_passkey(&f.user, &key).unwrap();
+    f.engine
+        .set_password(&f.realm, &f.user, &password(NEW))
+        .unwrap();
+    let sign_in = |proof: &WebAuthnAuthResult| {
+        f.engine.start_session(
+            &f.realm,
+            &f.user,
+            proof.access_generation(),
+            &SessionContext {
+                mfa_proof: MfaProof::ProvedWebAuthn,
+                ..SessionContext::default()
+            },
+        )
+    };
+    let proof = f.passkey_proof(None, &f.user, &key, 1).unwrap();
+    sign_in(&proof).expect("the access has not changed since the check");
+
+    f.engine
+        .revoke_all_user_sessions(&f.realm, &f.user, None)
+        .unwrap();
+    assert!(matches!(sign_in(&proof), Err(IdentityError::Unauthorized)));
+}
+
+#[test]
+fn a_passkey_check_that_meets_the_end_of_the_access_opens_no_session() {
+    let f = Fixture::new();
+    let key = TestAuthenticator::new(RP_ID);
+    f.enroll_passkey(&f.user, &key).unwrap();
+    f.during_next_read("webauthn:cred:", |engine, realm, user| {
+        engine.revoke_all_user_sessions(realm, user, None).unwrap();
+    });
+
+    let proof = f.passkey_proof(None, &f.user, &key, 1).unwrap();
+
+    f.storage.assert_hook_ran();
+    assert!(matches!(
+        f.engine.start_session(
+            &f.realm,
+            &f.user,
+            proof.access_generation(),
+            &SessionContext {
+                mfa_proof: MfaProof::ProvedWebAuthn,
+                ..SessionContext::default()
+            },
+        ),
+        Err(IdentityError::Unauthorized)
+    ));
+}
+
+#[test]
 fn a_passkey_removed_during_a_sign_in_or_a_rename_stays_removed() {
     for rename in [false, true] {
         let f = Fixture::new();
@@ -495,28 +619,60 @@ fn a_passkey_rename_and_a_sign_in_at_once_keep_both_changes() {
 fn a_replacement_started_during_a_confirmation_is_kept() {
     let f = Fixture::new();
     f.enable_totp();
-    let waiting = |f: &Fixture| {
-        f.engine
-            .pending_totp_replacement(&f.realm, &f.user)
-            .unwrap()
-            .expect("a replacement waits")
-            .secret_base32
-    };
     f.engine.start_totp_replacement(&f.realm, &f.user).unwrap();
-    let first = waiting(&f);
+    let first = f.waiting_totp();
     f.before_next_write("mfa:totp:", |engine, realm, user| {
         engine.start_totp_replacement(realm, user).unwrap();
     });
 
-    let answer =
-        f.engine
-            .confirm_totp_replacement(&f.realm, &f.user, &totp_code(&first, NOW_SECS + 30));
+    let answer = f.confirm_replacement(f.generation(), &first);
     f.storage.assert_hook_ran();
     assert!(
         matches!(answer, Err(IdentityError::MfaNotEnabled)),
         "{answer:?}"
     );
-    assert_ne!(waiting(&f), first, "the newer replacement goes on");
+    assert_ne!(f.waiting_totp(), first, "the newer replacement goes on");
+}
+
+#[test]
+fn a_replaced_authenticator_ends_every_session_but_not_the_sign_in_that_replaced_it() {
+    let f = Fixture::new();
+    f.enable_totp();
+    f.engine.start_totp_replacement(&f.realm, &f.user).unwrap();
+    let new = f.waiting_totp();
+    let proved = SessionContext {
+        mfa_proof: MfaProof::Proved,
+        ..SessionContext::default()
+    };
+    let session = f.engine.create_session(&f.realm, &f.user, &proved).unwrap();
+    let before = f.generation();
+
+    let after = f.confirm_replacement(before, &new).unwrap();
+
+    assert_ne!(after, before);
+    assert_eq!(after, f.generation(), "the running sign-in goes on");
+    let open = f.engine.get_session(&f.realm, session.id()).unwrap();
+    assert!(open.is_none(), "the older session is over");
+}
+
+#[test]
+fn a_cut_off_during_the_confirmation_refuses_the_new_authenticator() {
+    let f = Fixture::new();
+    f.enable_totp();
+    f.engine.start_totp_replacement(&f.realm, &f.user).unwrap();
+    let new = f.waiting_totp();
+    f.before_next_write("mfa:totp:", |engine, realm, user| {
+        engine.revoke_all_user_sessions(realm, user, None).unwrap();
+    });
+
+    let answer = f.confirm_replacement(f.generation(), &new);
+
+    f.storage.assert_hook_ran();
+    assert!(
+        matches!(answer, Err(IdentityError::InvalidToken)),
+        "{answer:?}"
+    );
+    assert_eq!(f.waiting_totp(), new, "the old app stays");
 }
 
 #[test]
@@ -931,7 +1087,7 @@ fn a_user_who_is_deleted_during_a_link_leaves_no_link() {
 }
 
 #[test]
-fn sessions_end_before_the_link_goes_and_once_more_after_it() {
+fn sessions_end_in_the_write_that_removes_their_link() {
     type End = fn(&EmbeddedIdentityEngine, &RealmId, &UserId, &IdpId);
     let ends: [(&str, End); 2] = [
         ("unlink", |engine, realm, user, idp| {
@@ -953,18 +1109,20 @@ fn sessions_end_before_the_link_goes_and_once_more_after_it() {
         let first = first.unwrap().id().clone();
         let (late, began) = std::sync::mpsc::channel();
         f.before_next_write("fed:ext_fwd:", move |engine, realm, user| {
-            let ended = engine.get_session(realm, &first).unwrap().is_none();
+            assert!(engine.get_session(realm, &first).unwrap().is_some());
             let session = engine.create_session(realm, user, &context).unwrap();
-            late.send((ended, session.id().clone())).unwrap();
+            late.send((first, session.id().clone())).unwrap();
         });
 
         end(&f.engine, &f.realm, &f.user, &idp);
 
         f.storage.assert_hook_ran();
-        let (first_ended, second) = began.recv().unwrap();
-        assert!(first_ended, "{name}: a crash here leaves no session");
-        let second = f.engine.get_session(&f.realm, &second).unwrap();
-        assert!(second.is_none(), "{name}: a session made meanwhile");
+        let (first, meanwhile) = began.recv().unwrap();
+        assert_eq!(owner(&f, &idp, "sub-a"), None, "{name}");
+        for (which, id) in [("before", first), ("meanwhile", meanwhile)] {
+            let session = f.engine.get_session(&f.realm, &id).unwrap();
+            assert!(session.is_none(), "{name}: a session made {which}");
+        }
     }
 }
 

@@ -5,7 +5,7 @@ use crate::identity::prelude::*;
 use crate::identity::types::{ExternalIdChange, User};
 use crate::storage::Precondition;
 
-use super::user_write::LinkedRows;
+use super::access_cut::RowChange;
 use super::EmbeddedIdentityEngine;
 
 #[derive(Clone, Copy)]
@@ -43,9 +43,9 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         subject: ScimSubject<'_>,
         change: &ExternalIdChange,
-    ) -> Result<LinkedRows, IdentityError> {
+    ) -> Result<RowChange, IdentityError> {
         let wanted = match change {
-            ExternalIdChange::Keep => return Ok(LinkedRows::default()),
+            ExternalIdChange::Keep => return Ok(RowChange::default()),
             ExternalIdChange::Set(external_id) if external_id.is_empty() => {
                 return Err(IdentityError::InvalidInput {
                     reason: "externalId must not be empty".to_string(),
@@ -59,7 +59,7 @@ impl EmbeddedIdentityEngine {
         let forward_key = subject.forward_key();
         let stored = read(&forward_key)?;
 
-        let mut rows = LinkedRows::default();
+        let mut rows = RowChange::default();
         if let Some(external_id) = wanted {
             let key = subject.reverse_key(external_id);
             let owner = read(&key)?;
@@ -103,7 +103,7 @@ impl EmbeddedIdentityEngine {
         self.require_active_realm(realm_id)?;
         loop {
             let rows = self.external_id_rows(realm_id, subject, change)?;
-            if rows.is_empty()
+            if rows.changes_nothing()
                 || self.write_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)?
             {
                 return Ok(());

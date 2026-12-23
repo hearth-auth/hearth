@@ -1,0 +1,274 @@
+use uuid::Uuid;
+
+use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
+use crate::core::{IdpId, RealmId, SessionId, UserId};
+use crate::identity::error::IdentityError;
+use crate::identity::keys;
+use crate::identity::types::{Session, SignInMethod};
+use crate::storage::Precondition;
+
+use super::{audit_metadata, EmbeddedIdentityEngine};
+
+const SESSIONS_PER_WRITE: usize = 500;
+const ROUNDS_AGAINST_NEW_SESSIONS: usize = 3;
+
+pub(super) struct AccessEnded {
+    pub(super) sessions: u32,
+    pub(super) access_generation: Uuid,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Ending<'a> {
+    All,
+    AllBut(&'a SessionId),
+    Through(&'a IdpId),
+}
+
+impl Ending<'_> {
+    fn covers(self, session: &Session) -> bool {
+        match (self, session.sign_in()) {
+            (Self::AllBut(kept), _) => session.id() != kept,
+            (Self::Through(connector), SignInMethod::FederatedBy(provider)) => {
+                provider.connector() == *connector
+            }
+            (Self::All, _) | (Self::Through(_), SignInMethod::Federated) => true,
+            (Self::Through(_), _) => false,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct RowChange {
+    pub(super) conditions: Vec<Precondition>,
+    pub(super) puts: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(super) deletes: Vec<Vec<u8>>,
+    pub(super) ends_access: bool,
+}
+
+impl RowChange {
+    pub(super) fn changes_nothing(&self) -> bool {
+        self.puts.is_empty() && self.deletes.is_empty()
+    }
+}
+
+fn generation_in(row: &Precondition) -> Uuid {
+    row.expected
+        .as_deref()
+        .and_then(|bytes| Uuid::from_slice(bytes).ok())
+        .unwrap_or_default()
+}
+
+fn combined(of_realm: Uuid, of_user: Uuid) -> Uuid {
+    Uuid::from_u128(of_realm.as_u128() ^ of_user.as_u128())
+}
+
+fn count_of(sessions: &[Session]) -> u32 {
+    u32::try_from(sessions.len()).unwrap_or(u32::MAX)
+}
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn access_generation_rows(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(Uuid, [Precondition; 2]), IdentityError> {
+        let rows = [
+            self.row_as_seen(realm_id, keys::encode_realm_access_generation())?,
+            self.row_as_seen(realm_id, keys::encode_access_generation(user_id))?,
+        ];
+        let [of_realm, of_user] = rows.each_ref().map(generation_in);
+        Ok((combined(of_realm, of_user), rows))
+    }
+
+    pub(super) fn user_access_generation(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Uuid, IdentityError> {
+        self.row_as_seen(realm_id, keys::encode_access_generation(user_id))
+            .map(|row| generation_in(&row))
+    }
+
+    pub(super) fn end_access_with(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        ending: Ending<'_>,
+        change: impl Fn() -> Result<RowChange, IdentityError>,
+    ) -> Result<u32, IdentityError> {
+        loop {
+            if let Some(ended) = self.write_and_end_access(realm_id, user_id, ending, &change()?)? {
+                return Ok(ended.sessions);
+            }
+        }
+    }
+
+    pub(super) fn write_and_end_access(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        ending: Ending<'_>,
+        change: &RowChange,
+    ) -> Result<Option<AccessEnded>, IdentityError> {
+        for round in 0..=ROUNDS_AGAINST_NEW_SESSIONS {
+            let last = round == ROUNDS_AGAINST_NEW_SESSIONS;
+            let latest = if last {
+                None
+            } else {
+                Some(self.row_as_seen(realm_id, keys::encode_latest_session(user_id))?)
+            };
+            if let Some(mut ended) = self.cut_access(realm_id, user_id, ending, change, latest)? {
+                if last {
+                    let late = self.live_sessions_of(realm_id, user_id, ending)?;
+                    self.end_sessions(realm_id, &late)?;
+                    ended.sessions = ended.sessions.saturating_add(count_of(&late));
+                }
+                self.audit_ended_sessions(realm_id, user_id, ended.sessions)?;
+                return Ok(Some(ended));
+            }
+            if !self.still_hold(realm_id, &change.conditions)? {
+                break;
+            }
+        }
+        Ok(None)
+    }
+
+    fn cut_access(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        ending: Ending<'_>,
+        change: &RowChange,
+        latest: Option<Precondition>,
+    ) -> Result<Option<AccessEnded>, IdentityError> {
+        let mut change = change.clone();
+        change.conditions.extend(latest);
+        let (_, [realm_row, _]) = self.access_generation_rows(realm_id, user_id)?;
+        let mut sessions = self.live_sessions_of(realm_id, user_id, ending)?;
+        let count = count_of(&sessions);
+        if sessions.len() > SESSIONS_PER_WRITE {
+            let surplus = sessions.split_off(SESSIONS_PER_WRITE);
+            self.end_sessions(realm_id, &surplus)?;
+        }
+        Self::stage_ended_sessions(&sessions, &mut change)?;
+
+        let of_user = Uuid::new_v4();
+        let user = self.row_as_seen(realm_id, keys::encode_user_id(user_id))?;
+        if user.expected.is_some() {
+            change.conditions.push(user);
+            let ra_generation = self.ra_generation(realm_id, user_id)?.wrapping_add(1);
+            change.puts.extend([
+                (
+                    keys::encode_access_generation(user_id),
+                    of_user.as_bytes().to_vec(),
+                ),
+                (
+                    keys::encode_ra_generation(user_id),
+                    ra_generation.to_le_bytes().to_vec(),
+                ),
+            ]);
+        }
+
+        let written = self.write_if(realm_id, &change.conditions, &change.puts, &change.deletes);
+        if !matches!(written, Ok(false)) {
+            self.forget_cached_sessions(realm_id, &sessions);
+        }
+        if !written? {
+            return Ok(None);
+        }
+        self.after_sessions_ended(realm_id, &sessions)?;
+        Ok(Some(AccessEnded {
+            sessions: count,
+            access_generation: combined(generation_in(&realm_row), of_user),
+        }))
+    }
+
+    fn end_sessions(&self, realm_id: &RealmId, sessions: &[Session]) -> Result<(), IdentityError> {
+        for some in sessions.chunks(SESSIONS_PER_WRITE) {
+            let mut rows = RowChange::default();
+            Self::stage_ended_sessions(some, &mut rows)?;
+            let written = self
+                .storage
+                .write_batch(realm_id, &rows.puts, &rows.deletes)
+                .map_err(Self::storage_err);
+            self.forget_cached_sessions(realm_id, some);
+            written?;
+            self.after_sessions_ended(realm_id, some)?;
+        }
+        Ok(())
+    }
+
+    fn audit_ended_sessions(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        count: u32,
+    ) -> Result<(), IdentityError> {
+        if count == 0 {
+            return Ok(());
+        }
+        self.record_audit(
+            realm_id,
+            Some(&AuditContext {
+                actor: Actor::User(user_id.clone()),
+                metadata: Some(AuditMetadata::of(&audit_metadata::SessionsRevoked {
+                    user_id: user_id.as_uuid().to_string(),
+                    count,
+                })),
+            }),
+            AuditAction::SessionsRevoked,
+            "user",
+            &user_id.as_uuid().to_string(),
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn live_sessions_of(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        ending: Ending<'_>,
+    ) -> Result<Vec<Session>, IdentityError> {
+        let now = self.clock.now();
+        let mut sessions = self.sessions_of_user(realm_id, user_id)?;
+        sessions.retain(|s| s.is_valid(now) && ending.covers(s));
+        Ok(sessions)
+    }
+
+    fn stage_ended_sessions(
+        sessions: &[Session],
+        change: &mut RowChange,
+    ) -> Result<(), IdentityError> {
+        for session in sessions {
+            let mut ended = session.clone();
+            ended.revoke();
+            change.puts.push((
+                keys::encode_session_id(ended.id()),
+                Self::serialize_session(&ended)?,
+            ));
+            change.deletes.extend(Self::live_only_session_keys(&ended));
+        }
+        Ok(())
+    }
+
+    fn forget_cached_sessions(&self, realm_id: &RealmId, sessions: &[Session]) {
+        for session in sessions {
+            self.session_cache_invalidate(realm_id, session.id());
+        }
+        if !sessions.is_empty() {
+            self.bump_control_epoch();
+        }
+    }
+
+    fn after_sessions_ended(
+        &self,
+        realm_id: &RealmId,
+        sessions: &[Session],
+    ) -> Result<(), IdentityError> {
+        sessions.iter().try_for_each(|session| {
+            self.after_session_revoked(realm_id, session)?;
+            self.tell_clients_of_logout(realm_id, session.id(), session.user_id());
+            Ok(())
+        })
+    }
+}

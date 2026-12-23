@@ -12,6 +12,7 @@ mod dev_console;
 mod embedded_assets;
 mod etag;
 pub mod federation;
+mod first_factor;
 pub mod handlers;
 pub(crate) mod handlers_common;
 pub mod link_token;

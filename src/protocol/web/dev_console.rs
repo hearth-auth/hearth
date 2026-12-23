@@ -63,6 +63,19 @@ fn account_target(accounts: &DevAccounts, key: &str) -> Option<(RealmId, UserId)
     }
 }
 
+async fn start_session(
+    state: &WebState,
+    realm_id: &RealmId,
+    user_id: &UserId,
+    ctx: &SessionContext,
+) -> Result<crate::identity::Session, crate::identity::IdentityError> {
+    let access_generation = state.identity.access_generation(realm_id, user_id)?;
+    state
+        .identity
+        .start_session(realm_id, user_id, access_generation, ctx)
+        .await
+}
+
 async fn token_pair(
     state: &WebState,
     realm_id: &RealmId,
@@ -73,7 +86,7 @@ async fn token_pair(
         mfa_proof: MfaProof::Proved,
         ..client.clone()
     };
-    let tokens = match state.identity.create_session(realm_id, user_id, &ctx).await {
+    let tokens = match start_session(state, realm_id, user_id, &ctx).await {
         Ok(session) => {
             state
                 .identity
@@ -301,11 +314,7 @@ async fn sign_in(
     let mut ctx = build_session_context(&headers, peer, &state.trusted_proxies);
     ctx.mfa_proof = MfaProof::Proved;
     revoke_prior_session_cookie(&state.identity, &headers, &state.cookie_secret).await;
-    let session = match state
-        .identity
-        .create_session(&realm_id, &user_id, &ctx)
-        .await
-    {
+    let session = match start_session(&state, &realm_id, &user_id, &ctx).await {
         Ok(session) => session,
         Err(e) => {
             tracing::warn!(error = %e, "dev console: session creation failed");

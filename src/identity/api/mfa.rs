@@ -53,8 +53,9 @@ pub trait MfaEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        access_generation: uuid::Uuid,
         code: &str,
-    ) -> Result<(), IdentityError>;
+    ) -> Result<uuid::Uuid, IdentityError>;
 
     fn verify_totp(
         &self,

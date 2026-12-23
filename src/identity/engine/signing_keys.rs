@@ -466,6 +466,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         pending_actions: Vec<crate::identity::types::RequiredAction>,
         oidc_params: crate::identity::ra_token::OidcParams,
+        access_generation: uuid::Uuid,
         flow: Option<&str>,
         now: Timestamp,
     ) -> Result<String, IdentityError> {
@@ -478,6 +479,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
             oidc_params,
             flow.map_or_else(crate::identity::ra_token::new_flow_id, str::to_string),
             generation,
+            access_generation,
             &key,
             now,
         )
@@ -492,6 +494,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
         mfa_proof: crate::identity::MfaProof,
         inbox_first_factor: bool,
         sign_in: crate::identity::SignInMethod,
+        access_generation: uuid::Uuid,
         old_factor_proved: bool,
         flow: Option<&str>,
         now: Timestamp,
@@ -509,6 +512,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
             old_factor_proved,
             flow.map_or_else(crate::identity::ra_token::new_flow_id, str::to_string),
             generation,
+            access_generation,
             &key,
             now,
         )
