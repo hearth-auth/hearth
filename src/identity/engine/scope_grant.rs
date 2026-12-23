@@ -207,7 +207,7 @@ impl EmbeddedIdentityEngine {
                 issuing: false,
             },
         )?;
-        let consent = self.consent_state(
+        let consent = self.consent_to_ask(
             realm_id,
             &client,
             &ConsentKey {

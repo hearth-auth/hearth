@@ -284,6 +284,22 @@ fn validate_agent_endpoint_url(url: &str) -> Result<(), IdentityError> {
     Ok(())
 }
 
+pub(crate) fn loopback_redirect(uri: &str) -> Option<(&'static str, &str)> {
+    let (scheme, rest) = uri.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let host = ["localhost", "127.0.0.1", "[::1]"]
+        .into_iter()
+        .find(|host| rest.starts_with(host))?;
+    let after_host = &rest[host.len()..];
+    let path = match after_host.strip_prefix(':') {
+        None => after_host,
+        Some(port) => port.trim_start_matches(|c: char| c.is_ascii_digit()),
+    };
+    (path.is_empty() || path.starts_with(['/', '?'])).then_some((host, path))
+}
+
 pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), IdentityError> {
     if uri.is_empty() {
         return Err(IdentityError::InvalidInput {
@@ -307,19 +323,29 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), IdentityError> {
             reason: "redirect URI must not contain wildcards".to_string(),
         });
     }
-    let scheme_end = uri.find("://").ok_or_else(|| IdentityError::InvalidInput {
+    let no_scheme = || IdentityError::InvalidInput {
         reason: "redirect URI must contain a scheme (e.g. https://)".to_string(),
-    })?;
-    let scheme = uri[..scheme_end].to_ascii_lowercase();
+    };
+    let (scheme, rest) = uri.split_once(':').ok_or_else(no_scheme)?;
+    let scheme = scheme.to_ascii_lowercase();
+    let has_address =
+        rest.starts_with("//") || (rest.starts_with('/') && is_reverse_dns_scheme(&scheme));
+    if !has_address {
+        return Err(no_scheme());
+    }
+    let authority = rest
+        .strip_prefix("//")
+        .and_then(|address| address.split(['/', '?']).next())
+        .unwrap_or_default();
+    if authority.contains('@') || uri.contains('\\') {
+        return Err(IdentityError::InvalidInput {
+            reason: "redirect URI must not contain a user name or a backslash".to_string(),
+        });
+    }
     match scheme.as_str() {
         "https" => {}
         "http" => {
-            let host_start = scheme_end + 3;
-            let host_end = uri[host_start..]
-                .find(['/', ':', '?', '#'])
-                .map_or(uri.len(), |i| host_start + i);
-            let host = &uri[host_start..host_end];
-            if host != "localhost" && host != "127.0.0.1" && host != "[::1]" {
+            if loopback_redirect(uri).is_none() {
                 return Err(IdentityError::InvalidInput {
                     reason: "http redirect URIs are only permitted for loopback addresses \
                              (localhost, 127.0.0.1, [::1])"
@@ -344,6 +370,43 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), IdentityError> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn validate_cors_origin(origin: &str) -> Result<(), IdentityError> {
+    let as_a_browser_sends_it = || {
+        let (scheme, authority) = origin.split_once("://")?;
+        let default_port = match scheme {
+            "https" => ":443",
+            "http" => ":80",
+            _ => return None,
+        };
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) if !port.ends_with(']') => (host, Some(port)),
+            _ => (authority, None),
+        };
+        let port_ok = port.is_none_or(|p| {
+            p.parse::<u16>().is_ok_and(|n| n.to_string() == p) && !authority.ends_with(default_port)
+        });
+        let host_ok = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            Some(v6) => v6
+                .parse::<std::net::Ipv6Addr>()
+                .is_ok_and(|ip| ip.to_string() == v6),
+            None => {
+                !host.is_empty()
+                    && host.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._".contains(&b)
+                    })
+            }
+        };
+        (port_ok && host_ok).then_some(())
+    };
+    as_a_browser_sends_it().ok_or_else(|| IdentityError::InvalidInput {
+        reason: format!(
+            "'{origin}' is not an origin as a browser sends it: write the scheme, the host in \
+             lower case, and the port only if it is not the default, for example \
+             https://app.example.com"
+        ),
+    })
 }
 
 pub(crate) fn validate_logout_uri(
@@ -505,7 +568,7 @@ const RESERVED_REALM_NAMES: &[&str] = &[
 
 const MAX_REALM_NAME_LENGTH: usize = 63;
 
-pub(crate) fn validate_realm_name_form(name: &str) -> Result<(), IdentityError> {
+fn validate_realm_name_form(name: &str) -> Result<(), IdentityError> {
     if name.is_empty() {
         return Err(IdentityError::InvalidInput {
             reason: "realm name must not be empty".to_string(),

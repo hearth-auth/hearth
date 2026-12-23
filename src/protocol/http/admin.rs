@@ -367,7 +367,7 @@ async fn rebootstrap_existing_dev_realm(
     state: &AppState,
     headers: &HeaderMap,
 ) -> axum::response::Response {
-    let bearer = match super::auth::extract_bearer_token(headers) {
+    let bearer = match super::auth::extract_access_token(headers) {
         Ok(t) => t,
         Err(e) => return e.into_response(),
     };

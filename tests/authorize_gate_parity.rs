@@ -518,6 +518,7 @@ fn jar_jwt(
 
 fn par_request(client: &OAuthClient) -> hearth::identity::PushedAuthorizationRequest {
     hearth::identity::PushedAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id: client.client_id().clone(),
         redirect_uri: REDIRECT.to_string(),
@@ -532,6 +533,7 @@ fn par_request(client: &OAuthClient) -> hearth::identity::PushedAuthorizationReq
         response_mode: None,
         prompt: None,
         max_age: None,
+        id_token_hint: None,
     }
 }
 
@@ -759,6 +761,12 @@ async fn a_parameter_missing_from_the_request_object_is_missing() {
             &format!("&{name}={encoded}"),
         );
         let resp = get(&rig, &uri, &session_cookie(&rig)).await;
+        if name == "state" {
+            let loc = location(&resp);
+            assert!(redirect_param(&loc, "code", false).is_some(), "got {loc}");
+            assert_eq!(redirect_param(&loc, "state", false), None, "got {loc}");
+            continue;
+        }
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{name}");
     }
 }
@@ -1008,6 +1016,7 @@ async fn engine_authorize_honours_the_fragment_response_mode() {
         .authorize(
             &rig.realm_id,
             &hearth::identity::AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: REDIRECT.to_string(),

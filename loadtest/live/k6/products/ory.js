@@ -295,8 +295,4 @@ export const ory = {
     const ok = items.filter((i) => i.action === 'create' && i.identity).length;
     return { imported: ok, failed: items.length - ok };
   },
-
-  // The api client's secret is generated when the realm is made (realm.py).
-  regenerateSecret: null,
-  newSecret: null,
 };

@@ -413,7 +413,7 @@ pub async fn resume_oidc_flow(
         return handlers_common::server_error();
     };
     let user_id = UserId::new(user_uuid);
-    let Some(params) = AuthorizeParams::from_oidc_params(&oidc_params) else {
+    let Some(mut params) = AuthorizeParams::from_oidc_params(&oidc_params) else {
         tracing::warn!("resume_oidc_flow: RA session carries unparseable OIDC params");
         return handlers_common::server_error();
     };
@@ -425,12 +425,15 @@ pub async fn resume_oidc_flow(
             ..client.clone()
         };
         match state.identity.create_session(realm, &user_id, &ctx).await {
-            Ok(session) => Some(issue_auth_cookies(
-                &state.cookie_secret,
-                realm,
-                session.id(),
-                secure,
-            )),
+            Ok(session) => {
+                params.session_id = Some(session.id().clone());
+                Some(issue_auth_cookies(
+                    &state.cookie_secret,
+                    realm,
+                    session.id(),
+                    secure,
+                ))
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "resume_oidc_flow: create_session failed");
                 let mut response = handlers_common::server_error();

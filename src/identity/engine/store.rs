@@ -10,6 +10,7 @@ use crate::storage::StorageEngine;
 use super::{
     audit_metadata, failure_count_is_forgotten, forget_failure_counts, parse_blob,
     prune_rate_tracker, AttemptTracker, EmbeddedIdentityEngine, RateTrackerLastFailure,
+    RecentFailures,
 };
 
 impl EmbeddedIdentityEngine {
@@ -68,6 +69,7 @@ impl EmbeddedIdentityEngine {
                 .magic_link_rate_trackers
                 .lock()
                 .expect("magic link tracker lock"),
+            |t| t.last_failure_micros,
             now - Self::MAGIC_LINK_RATE_WINDOW_MICROS * 2,
         );
         pruned += prune_rate_tracker(
@@ -75,6 +77,7 @@ impl EmbeddedIdentityEngine {
                 .password_reset_rate_trackers
                 .lock()
                 .expect("password reset tracker lock"),
+            |t| t.last_failure_micros,
             now - Self::PASSWORD_RESET_RATE_WINDOW_MICROS * 2,
         );
         pruned += prune_rate_tracker(
@@ -82,6 +85,7 @@ impl EmbeddedIdentityEngine {
                 .registration_email_rate_trackers
                 .lock()
                 .expect("registration email tracker lock"),
+            |t| t.last_failure_micros,
             now - Self::REGISTRATION_RATE_WINDOW_MICROS * 2,
         );
         pruned += prune_rate_tracker(
@@ -89,6 +93,7 @@ impl EmbeddedIdentityEngine {
                 .registration_ip_rate_trackers
                 .lock()
                 .expect("registration ip tracker lock"),
+            |t| t.last_failure_micros,
             now - Self::REGISTRATION_RATE_WINDOW_MICROS * 2,
         );
         pruned += prune_rate_tracker(
@@ -96,6 +101,7 @@ impl EmbeddedIdentityEngine {
                 .ip_login_rate_trackers
                 .lock()
                 .expect("ip login tracker lock"),
+            RecentFailures::last_micros,
             now - self.config.rate_limit.ip_window_micros * 2,
         );
         pruned

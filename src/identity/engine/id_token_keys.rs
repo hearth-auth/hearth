@@ -6,7 +6,9 @@ use crate::core::{ImportOutcome, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{IdTokenSigningAlg, OAuthClient};
-use crate::identity::tokens::{self, Jwk, RsaIdTokenSigningKey, SigningKey, TokenClaims};
+use crate::identity::tokens::{
+    self, Jwk, LogoutTokenClaims, RsaIdTokenSigningKey, SigningKey, TokenClaims,
+};
 use crate::identity::types::RetiringSigningKeyExport;
 use crate::storage::StorageEngine;
 
@@ -29,6 +31,13 @@ impl IdTokenSigner {
         match self {
             Self::EdDsa(key) => key.issue_token(claims),
             Self::Rs256(key) => key.issue_id_token(claims),
+        }
+    }
+
+    pub(super) fn sign_logout(&self, claims: &LogoutTokenClaims) -> Result<String, IdentityError> {
+        match self {
+            Self::EdDsa(key) => key.issue_logout_token(claims),
+            Self::Rs256(key) => key.issue_logout_token(claims),
         }
     }
 }

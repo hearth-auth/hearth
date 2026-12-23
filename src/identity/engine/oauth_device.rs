@@ -1,9 +1,11 @@
+use super::validate_claim_payload;
+use crate::identity::claims_config::ClaimTarget;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ring::rand::SecureRandom;
 
 use crate::audit::{Actor, AuditAction, AuditContext};
-use crate::core::{ClientId, CustomClaims, RealmId, UserId};
+use crate::core::{ClientId, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{OAuthClient, OidcTokenResponse, StoredDeviceCode};
@@ -18,7 +20,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_code: &str,
         user_id: &UserId,
-        mfa_proof: crate::identity::MfaProof,
+        approved_in: Option<&crate::identity::Session>,
     ) -> Result<(), IdentityError> {
         use crate::identity::oidc::DeviceCodeStatus;
 
@@ -70,7 +72,11 @@ impl EmbeddedIdentityEngine {
         stored.status = DeviceCodeStatus::Approved {
             user_id: user_id.clone(),
         };
-        stored.mfa_proof = mfa_proof;
+        if let Some(session) = approved_in {
+            stored.mfa_proof = session.mfa_proof();
+            stored.amr_values = session.sign_in().amr_values(session.mfa_proof());
+            stored.auth_time = Some(session.created_at());
+        }
         let updated_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
@@ -152,7 +158,6 @@ impl EmbeddedIdentityEngine {
         dc_hash: &str,
         user_id: &UserId,
         poll_guard: std::sync::MutexGuard<'_, ()>,
-        now: crate::core::Timestamp,
     ) -> Result<OidcTokenResponse, IdentityError> {
         Self::require_dpop_for_bound_client(Some(polling_client), dpop_jkt)?;
 
@@ -175,7 +180,7 @@ impl EmbeddedIdentityEngine {
         }
         drop(poll_guard);
 
-        self.device_token_response(realm_id, client_id, dpop_jkt, stored, user_id, now)
+        self.device_token_response(realm_id, client_id, dpop_jkt, stored, user_id)
     }
 
     fn device_token_response(
@@ -185,7 +190,6 @@ impl EmbeddedIdentityEngine {
         dpop_jkt: Option<&str>,
         stored: &StoredDeviceCode,
         user_id: &UserId,
-        now: crate::core::Timestamp,
     ) -> Result<OidcTokenResponse, IdentityError> {
         let device_client = self
             .get_client(realm_id, client_id)?
@@ -200,48 +204,50 @@ impl EmbeddedIdentityEngine {
         )?;
 
         let session = self.create_derived_session(realm_id, user_id, stored.mfa_proof)?;
-        let token_pair = self.issue_tokens_with_context(
-            realm_id,
-            user_id,
-            session.id(),
-            &super::TokenIssuanceContext {
-                client_id: Some(client_id.clone()),
-                granted_scopes: stored
-                    .scope
-                    .as_deref()
-                    .map(|s| s.split_whitespace().map(str::to_string).collect())
-                    .unwrap_or_default(),
-                dpop_jkt: dpop_jkt.map(str::to_string),
-                resource: stored.resource.clone(),
-                ..Default::default()
-            },
-        )?;
+        let ctx = super::TokenIssuanceContext {
+            client_id: Some(client_id.clone()),
+            granted_scopes: super::scope_grant::scope_list(stored.scope.as_deref())
+                .into_iter()
+                .collect(),
+            dpop_jkt: dpop_jkt.map(str::to_string),
+            amr: stored.amr_values.clone(),
+            resource: stored.resource.clone(),
+            ..Default::default()
+        };
+        let token_pair = self.issue_tokens_with_context(realm_id, user_id, session.id(), &ctx)?;
+        let access_claims =
+            crate::identity::tokens::decode_claims_unverified(token_pair.access_token())?;
 
-        let iat = now.as_micros() / 1_000_000;
+        let user = self
+            .get_user(realm_id, user_id)?
+            .ok_or(IdentityError::UserNotFound)?;
+        let (_, resolved) = self.issuance_scopes(realm_id, user_id, &ctx)?;
+        let (roles, groups, permissions, mut custom) = self.apply_claim_profile(
+            realm_id,
+            &user,
+            &device_client,
+            &resolved,
+            &resolved.granted_scopes.iter().cloned().collect(),
+            None,
+            ClaimTarget::IdToken,
+        );
+        validate_claim_payload(ClaimTarget::IdToken, &roles, &groups, &permissions)?;
+        super::oauth_token::insert_auth_time(&mut custom, stored.auth_time);
+
+        let access_ttl_secs = access_claims.exp - access_claims.iat;
         let id_token_claims = TokenClaims {
-            sub: user_id.to_string(),
-            iss: self.realm_issuer_url(realm_id),
             aud: Audience::single(issued_client_id(client_id)),
-            exp: iat + self.config.token.access_token_ttl_secs,
-            iat,
-            nbf: None,
-            sid: session.id().to_string(),
-            tid: realm_id.to_string(),
-            oid: None,
             token_type: "id_token".to_string(),
             jti: Some(uuid::Uuid::new_v4().to_string()),
             fid: None,
-            scope: stored.scope.clone(),
-            nonce: None,
             azp: Some(issued_client_id(client_id)),
-            roles: Vec::new(),
-            groups: Vec::new(),
+            roles,
+            groups,
+            permissions,
             org_groups: Vec::new(),
-            permissions: Vec::new(),
-            act: None,
-            amr: Vec::new(),
             cnf: None,
-            custom: CustomClaims::new(),
+            custom,
+            ..access_claims
         };
         let id_token =
             id_token_signer
@@ -259,7 +265,7 @@ impl EmbeddedIdentityEngine {
             token_pair.access_token().to_string(),
             id_token,
             if dpop_jkt.is_some() { "DPoP" } else { "Bearer" }.to_string(),
-            self.config.token.access_token_ttl_secs,
+            access_ttl_secs,
             refresh_token,
         ))
     }
@@ -321,10 +327,15 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         let user_code = Self::generate_user_code(&rng)?;
 
         let now = self.clock.now();
-        let expires_in = self
+        let realm = self
             .get_realm(realm_id)?
-            .and_then(|r| r.config().device_code_ttl_secs)
-            .unwrap_or(600_i64);
+            .ok_or(IdentityError::RealmNotFound)?;
+        let device_page = format!(
+            "{}/ui/realms/{}/device",
+            self.config.oidc.issuer,
+            realm.name()
+        );
+        let expires_in = realm.config().device_code_ttl_secs.unwrap_or(600_i64);
         let interval = 5_i64;
         let device_code_hash = Self::sha256_hex(device_code.as_bytes());
 
@@ -342,6 +353,8 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             interval,
             last_polled_at: None,
             mfa_proof: crate::identity::MfaProof::None,
+            amr_values: Vec::new(),
+            auth_time: None,
             resource,
         };
         let stored_bytes =
@@ -362,7 +375,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         Ok(crate::identity::oidc::DeviceAuthorizationResponse {
             device_code,
             user_code,
-            verification_uri: format!("{}/ui/device", self.config.oidc.issuer),
+            verification_uri: device_page,
             expires_in,
             interval,
         })
@@ -514,7 +527,6 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
                 &dc_hash,
                 user_id,
                 poll_guard,
-                now,
             ),
         }
     }
@@ -525,21 +537,18 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         user_code: &str,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
-        self.approve_device_code(
-            realm_id,
-            user_code,
-            user_id,
-            crate::identity::MfaProof::None,
-        )
+        self.approve_device_code(realm_id, user_code, user_id, None)
     }
 
     fn approve_device_from_session(
         &self,
         realm_id: &RealmId,
         user_code: &str,
-        user_id: &UserId,
-        mfa_proof: crate::identity::MfaProof,
+        session_id: &crate::core::SessionId,
     ) -> Result<(), IdentityError> {
-        self.approve_device_code(realm_id, user_code, user_id, mfa_proof)
+        let session = self
+            .get_session(realm_id, session_id)?
+            .ok_or(IdentityError::SessionNotFound)?;
+        self.approve_device_code(realm_id, user_code, session.user_id(), Some(&session))
     }
 }

@@ -1,11 +1,24 @@
-use crate::core::{ClientId, PageRequest, PagedResult, RealmId};
-use crate::identity::{IdentityError, OAuthClient, RegisterClientRequest, UpdateClientRequest};
+use std::sync::Arc;
+
+use crate::core::{ClientId, PageRequest, PagedResult, RealmId, UserId};
+use crate::identity::federation::FederationHttpTransport;
+use crate::identity::{
+    DeclaredClient, IdentityError, OAuthClient, RegisterClientRequest, UpdateClientRequest,
+};
 
 pub trait ClientEngine: Send + Sync {
     fn register_client(
         &self,
         realm_id: &RealmId,
         request: &RegisterClientRequest,
+    ) -> Result<OAuthClient, IdentityError>;
+
+    fn client_of_metadata_document(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        url: &str,
+        http: &Arc<dyn FederationHttpTransport>,
     ) -> Result<OAuthClient, IdentityError>;
 
     fn verify_client_assertion(
@@ -48,11 +61,17 @@ pub trait ClientEngine: Send + Sync {
         request: &UpdateClientRequest,
     ) -> Result<OAuthClient, IdentityError>;
 
+    fn mark_client_declared(
+        &self,
+        realm_id: &RealmId,
+        client_id: &ClientId,
+    ) -> Result<(), IdentityError>;
+
     fn update_client_from_config(
         &self,
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
-        request: &UpdateClientRequest,
+        declared: &DeclaredClient,
     ) -> Result<OAuthClient, IdentityError>;
 
     fn regenerate_client_secret(

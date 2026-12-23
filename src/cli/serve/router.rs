@@ -175,6 +175,7 @@ fn app_state(
     let app_state = app_state
         .with_webhook(Arc::clone(&audit_chain.webhook_engine))
         .with_metrics_enabled(config.metrics.enabled)
+        .with_default_realm(config.server.default_realm.clone())
         .with_metrics_bearer_token(config.metrics.bearer_token.clone())
         .with_trusted_proxies(guards.trusted_proxies.clone())
         .with_dpop_nonce_secret(guards.dpop_nonce_secret)

@@ -982,8 +982,8 @@ fn c5_policy_expired_read_path_performs_no_storage_write() {
         .validate_token(&realm_id, pair.access_token())
         .expect_err("policy-expired session must reject token");
     assert!(
-        matches!(err, IdentityError::InvalidToken),
-        "expected InvalidToken for policy-expired session, got {err:?}"
+        matches!(err, IdentityError::TokenExpired),
+        "the token ends with the idle limit of its session, got {err:?}"
     );
     assert_eq!(
         counting.writes(),

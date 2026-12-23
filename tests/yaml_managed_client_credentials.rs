@@ -4,11 +4,16 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use hearth::config::reconcile::{reconcile_realms, AppReconcileAction, ReconcileReport};
-use hearth::config::Config;
+use hearth::audit::{Actor, AuditAction, AuditContext, AuditQuery};
+use hearth::config::reconcile::{
+    apply_diff, deterministic_client_id, reconcile_realms, AppReconcileAction, ReconcileReport,
+};
+use hearth::config::{compute_diff, Config, ConfigSnapshot};
 use hearth::core::{ClientId, RealmId};
 use hearth::identity::{
-    CreateUserRequest, IdentityError, OAuthClient, SessionContext, UpdateClientRequest,
+    ApplicationStatus, AuthorizationRequest, ClientTrustLevel, CodeChallengeMethod,
+    CreateUserRequest, IdentityError, ImportClientRequest, OAuthClient, SessionContext,
+    TokenExchangeRequest, UpdateClientRequest,
 };
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
@@ -123,6 +128,25 @@ async fn patch(
     client: &ClientId,
     body: serde_json::Value,
 ) -> (StatusCode, serde_json::Value) {
+    send(
+        h,
+        token,
+        realm,
+        "PATCH",
+        &client.as_uuid().to_string(),
+        body,
+    )
+    .await
+}
+
+async fn send(
+    h: &common::TestHarness,
+    token: &str,
+    realm: &RealmId,
+    method: &str,
+    path: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
     let app = router(Arc::new(AppState::new(
         h.identity_arc(),
         h.rbac_arc(),
@@ -130,8 +154,8 @@ async fn patch(
         h.clock_arc(),
     )));
     let req = Request::builder()
-        .method("PATCH")
-        .uri(format!("/admin/applications/{}", client.as_uuid()))
+        .method(method)
+        .uri(format!("/admin/applications/{path}"))
         .header("authorization", format!("Bearer {token}"))
         .header("x-realm-id", realm.as_uuid().to_string())
         .header("content-type", "application/json")
@@ -149,7 +173,7 @@ async fn patch(
 }
 
 #[tokio::test]
-async fn rest_refuses_credential_changes_on_a_yaml_managed_application() {
+async fn rest_refuses_every_change_of_a_yaml_managed_application() {
     let h = common::TestHarness::in_process().await.expect("harness");
     reconcile(&h, &config("")).expect("reconcile");
     let realm = realm(&h);
@@ -160,7 +184,11 @@ async fn rest_refuses_credential_changes_on_a_yaml_managed_application() {
     for body in [
         serde_json::json!({ "jwks": JWKS_JSON }),
         serde_json::json!({ "assertion_public_key": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc" }),
-        serde_json::json!({ "require_pkce": true }),
+        serde_json::json!({ "dpop_bound_access_tokens": true }),
+        serde_json::json!({ "client_name": "Renamed" }),
+        serde_json::json!({ "redirect_uris": ["https://other.example.com/callback"] }),
+        serde_json::json!({ "trust_level": "first_party" }),
+        serde_json::json!({ "backchannel_logout_uri": "https://other.example.com/logout" }),
     ] {
         let (status, resp) = patch(&h, &token, &realm, client.client_id(), body.clone()).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}: {resp}");
@@ -169,23 +197,11 @@ async fn rest_refuses_credential_changes_on_a_yaml_managed_application() {
             "{body}: the refusal must say the application is managed by hearth.yaml: {resp}"
         );
     }
-    let after = find_client(&h).expect("client");
-    assert_eq!(after.jwks(), None);
-    assert_eq!(after.assertion_public_key(), None);
-
-    let (status, resp) = patch(
-        &h,
-        &token,
-        &realm,
-        client.client_id(),
-        serde_json::json!({ "client_name": "Renamed" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "a non-credential edit: {resp}");
+    assert_eq!(find_client(&h).expect("client"), client);
 }
 
 #[tokio::test]
-async fn the_engine_refuses_credential_changes_on_a_yaml_managed_application() {
+async fn the_engine_refuses_every_change_of_a_yaml_managed_application() {
     let h = common::TestHarness::in_process().await.expect("harness");
     reconcile(&h, &config("")).expect("reconcile");
     let realm = realm(&h);
@@ -196,18 +212,22 @@ async fn the_engine_refuses_credential_changes_on_a_yaml_managed_application() {
             ..Default::default()
         },
         UpdateClientRequest {
-            assertion_public_key: Some(None),
+            dpop_bound_access_tokens: Some(true),
             ..Default::default()
         },
         UpdateClientRequest {
-            require_pkce: Some(true),
+            mfa_required: Some(Some(true)),
+            ..Default::default()
+        },
+        UpdateClientRequest {
+            redirect_uris: Some(vec!["https://other.example.com/callback".to_string()]),
             ..Default::default()
         },
     ] {
         let err = h
             .identity()
             .update_client(&realm, client.client_id(), &request)
-            .expect_err("a credential change on a YAML-managed application must be refused");
+            .expect_err("a change of a YAML-managed application must be refused");
         assert!(
             matches!(err, IdentityError::YamlManagedResource { .. }),
             "{err:?}"
@@ -277,4 +297,393 @@ async fn a_declared_application_can_change_to_the_device_code_grant_only() {
 
     let client = find_client(&h).expect("the application exists");
     assert_eq!(client.redirect_uris(), &[] as &[String]);
+}
+
+#[tokio::test]
+async fn every_key_of_a_declared_application_follows_the_file() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    reconcile(&h, &config("")).expect("v1");
+    let v1 = find_client(&h).expect("client");
+    assert_eq!(v1.backchannel_logout_uri(), None);
+
+    let lines = [
+        ("slug", "portal"),
+        ("declared_scopes", "[profile]"),
+        ("consent_spans_orgs", "true"),
+        ("backchannel_logout_uri", "https://svc.example.com/bc"),
+        ("frontchannel_logout_uri", "https://svc.example.com/fc"),
+        ("mfa_required", "true"),
+        ("cors_origins", "[\"https://svc.example.com\"]"),
+    ];
+    for (key, value) in lines {
+        reconcile(&h, &config("")).expect("reset");
+        let before = find_client(&h).expect("client");
+        reconcile(&h, &config(&format!("        {key}: {value}"))).expect(key);
+        assert_ne!(find_client(&h).expect("client"), before, "{key} alone");
+    }
+
+    let all: Vec<String> = lines
+        .iter()
+        .map(|(k, v)| format!("        {k}: {v}"))
+        .collect();
+    let all = config(&all.join("\n"));
+    reconcile(&h, &all).expect("all");
+    let client = find_client(&h).expect("client");
+    assert_eq!(client.slug(), "portal");
+    assert_eq!(client.declared_scopes(), ["profile"]);
+    assert_eq!(
+        client.backchannel_logout_uri(),
+        Some("https://svc.example.com/bc")
+    );
+    assert_eq!(
+        client.frontchannel_logout_uri(),
+        Some("https://svc.example.com/fc")
+    );
+    assert_eq!(client.mfa_required(), Some(true).into());
+    assert_eq!(client.cors_origins(), ["https://svc.example.com"]);
+
+    let again = reconcile(&h, &all).expect("again");
+    assert!(again.applications.is_empty(), "nothing changed: {again:?}");
+}
+
+#[test]
+fn an_invalid_logout_uri_or_origin_fails_the_check() {
+    for (key, value) in [
+        ("backchannel_logout_uri", "\"javascript:alert(1)\""),
+        ("frontchannel_logout_uri", "\"http://svc.example.com/fc\""),
+        ("cors_origins", "[\"svc.example.com\"]"),
+        ("cors_origins", "[\"*\"]"),
+        ("cors_origins", "[\"https://*.example.com\"]"),
+        ("cors_origins", "[\"https://App.example.com\"]"),
+        ("cors_origins", "[\"https://app.example.com:443\"]"),
+        ("cors_origins", "[\"http://localhost:80\"]"),
+        ("cors_origins", "[\"https://app.example.com/\"]"),
+    ] {
+        let issues = config(&format!("        {key}: {value}")).validate_all();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.field == format!("realms.yamlcreds.applications.svc.{key}")),
+            "{key}: {value}: {issues:?}"
+        );
+    }
+}
+
+const SECRET_A: &str =
+    "        confidential: true\n        client_secret: \"first-secret-0123456789\"";
+const SECRET_B: &str =
+    "        confidential: true\n        client_secret: \"second-secret-0123456789\"";
+
+fn accepts(h: &common::TestHarness, secret: &str) -> bool {
+    let id = deterministic_client_id("yamlcreds", "svc");
+    h.identity()
+        .authenticate_confidential_client(&realm(h), &id, Some(secret))
+        .is_ok()
+}
+
+fn without_applications() -> Config {
+    let yaml = "auth: { mfa_required: false }\nrealms: { yamlcreds: {} }\n";
+    let mut config = Config::from_yaml_str_unchecked(yaml).expect("parse yaml");
+    config.dev_mode = true;
+    config
+}
+
+#[tokio::test]
+async fn the_secret_of_a_declared_application_follows_the_file() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    reconcile(&h, &config(SECRET_A)).expect("v1");
+    assert!(accepts(&h, "first-secret-0123456789"));
+
+    let again = reconcile(&h, &config(SECRET_A)).expect("same secret");
+    assert!(again.applications.is_empty(), "nothing changed: {again:?}");
+
+    reconcile(&h, &config(SECRET_B)).expect("v2");
+    assert!(accepts(&h, "second-secret-0123456789"));
+    assert!(!accepts(&h, "first-secret-0123456789"));
+
+    reconcile(&h, &config("        confidential: false")).expect("public");
+    assert!(find_client(&h).expect("client").is_public());
+    reconcile(&h, &config(SECRET_A)).expect("confidential again");
+    assert!(accepts(&h, "first-secret-0123456789"));
+}
+
+#[tokio::test]
+async fn a_new_secret_for_a_declared_application_comes_from_the_file_only() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    reconcile(&h, &config(SECRET_A)).expect("reconcile");
+    let realm = realm(&h);
+    let token = admin_token(&h, &realm);
+    let id = deterministic_client_id("yamlcreds", "svc");
+    let path = format!("{}/regenerate-secret", id.as_uuid());
+
+    let (status, body) = send(&h, &token, &realm, "POST", &path, serde_json::json!({})).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("hearth.yaml"), "{body}");
+    assert!(accepts(&h, "first-secret-0123456789"));
+}
+
+#[tokio::test]
+async fn a_suspended_realm_takes_the_settings_of_the_file() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    reconcile(&h, &config("")).expect("v1");
+    h.identity()
+        .set_realm_suspended(
+            &realm(&h),
+            true,
+            &AuditContext {
+                actor: Actor::System,
+                metadata: None,
+            },
+        )
+        .expect("suspend");
+    reconcile(&h, &config("        slug: portal")).expect("a suspended realm stops nothing");
+    assert_eq!(find_client(&h).expect("client").slug(), "portal");
+}
+
+#[tokio::test]
+async fn a_declared_application_is_switched_off_when_the_whole_block_is_removed() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    reconcile(&h, &config(SECRET_A)).expect("declare");
+    let realm = realm(&h);
+
+    reconcile(&h, &without_applications()).expect("remove the block");
+    let removed = find_client(&h).expect("the record stays");
+    assert_eq!(removed.status(), ApplicationStatus::Archived);
+    assert!(!accepts(&h, "first-secret-0123456789"));
+
+    h.identity()
+        .regenerate_client_secret(&realm, removed.client_id())
+        .expect("the file no longer declares it");
+    reconcile(&h, &config(SECRET_B)).expect("declare again");
+    assert!(accepts(&h, "second-secret-0123456789"));
+}
+
+fn import(h: &common::TestHarness, id: ClientId, name: &str) {
+    let request = ImportClientRequest {
+        id: Some(id),
+        client_name: name.to_string(),
+        redirect_uris: vec!["https://svc.example.com/callback".to_string()],
+        ..Default::default()
+    };
+    h.identity()
+        .import_client(&realm(h), &request)
+        .expect("import");
+}
+
+#[tokio::test]
+async fn an_imported_application_is_not_declared_because_of_its_id() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    reconcile(&h, &without_applications()).expect("realm");
+    let id = deterministic_client_id("elsewhere", "other");
+    import(&h, id.clone(), "Service");
+
+    reconcile(&h, &without_applications()).expect("reconcile");
+
+    let client = find_client(&h).expect("client");
+    assert_eq!(client.status(), ApplicationStatus::Active);
+    let rename = UpdateClientRequest {
+        client_name: Some("Renamed".to_string()),
+        ..Default::default()
+    };
+    h.identity()
+        .update_client(&realm(&h), &id, &rename)
+        .expect("an ordinary application");
+}
+
+#[tokio::test]
+async fn an_application_that_an_older_version_declared_is_switched_off_when_it_leaves_the_file() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let before = config("");
+    reconcile(&h, &without_applications()).expect("realm");
+    let id = deterministic_client_id("yamlcreds", "svc");
+    import(&h, id, "Service");
+    let snapshot = ConfigSnapshot::from_config(&before, h.clock_arc().now());
+
+    let now = without_applications();
+    let diffs = compute_diff(&snapshot, &now);
+    apply_diff(&diffs, &now, h.identity(), h.authz(), h.audit()).expect("apply");
+
+    let client = find_client(&h).expect("client");
+    assert_eq!(client.status(), ApplicationStatus::Archived);
+}
+
+#[tokio::test]
+async fn an_application_without_a_trust_level_asks_for_consent() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    for (lines, trust, asks) in [
+        ("", ClientTrustLevel::ThirdParty, true),
+        (
+            "        require_consent: true",
+            ClientTrustLevel::ThirdParty,
+            true,
+        ),
+        (
+            "        require_consent: false",
+            ClientTrustLevel::FirstParty,
+            false,
+        ),
+        (
+            "        trust_level: first_party",
+            ClientTrustLevel::FirstParty,
+            false,
+        ),
+        (
+            "        trust_level: third_party",
+            ClientTrustLevel::ThirdParty,
+            true,
+        ),
+    ] {
+        reconcile(&h, &config(lines)).expect(lines);
+        let client = find_client(&h).expect("client");
+        assert_eq!(client.trust_level(), trust, "{lines}");
+        assert_eq!(client.has_consent_step(), asks, "{lines}");
+        let again = reconcile(&h, &config(lines)).expect(lines);
+        assert!(again.applications.is_empty(), "{lines}: {again:?}");
+    }
+    for lines in [
+        "        trust_level: third_party\n        require_consent: false",
+        "        trust_level: first_party\n        require_consent: true",
+    ] {
+        let issues = config(lines).validate_all();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.field.ends_with("svc.require_consent")),
+            "{lines}: {issues:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_patch_that_changes_nothing_records_nothing_and_an_unknown_value_is_refused() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    reconcile(&h, &config("")).expect("reconcile");
+    let realm = realm(&h);
+    let token = admin_token(&h, &realm);
+    let client = find_client(&h).expect("client");
+    let events = || {
+        h.audit()
+            .query(&AuditQuery::for_realm(realm.clone()))
+            .expect("query")
+            .iter()
+            .filter(|e| e.action == AuditAction::ClientUpdated)
+            .count()
+    };
+    let before = events();
+
+    let same = serde_json::json!({ "client_name": "Service" });
+    let (status, body) = patch(&h, &token, &realm, client.client_id(), same).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(events(), before);
+
+    for (key, refusal) in [
+        (
+            "access_token_authorization",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        ("trust_level", StatusCode::BAD_REQUEST),
+    ] {
+        let body = serde_json::json!({ key: "bogus" });
+        let (status, body) = patch(&h, &token, &realm, client.client_id(), body).await;
+        assert_eq!(status, refusal, "{key}: {body}");
+    }
+}
+
+#[test]
+fn the_debug_text_of_the_configuration_has_no_client_secret() {
+    let text = format!("{:?}", config(SECRET_A));
+    assert!(!text.contains("first-secret"), "a secret is in the text");
+}
+
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+const CALLBACK: &str = "https://svc.example.com/callback";
+
+fn code(h: &common::TestHarness, user: &hearth::core::UserId) -> String {
+    h.identity()
+        .authorize(
+            &realm(h),
+            &AuthorizationRequest {
+                dpop_jkt: None,
+                client_id: deterministic_client_id("yamlcreds", "svc"),
+                redirect_uri: CALLBACK.into(),
+                response_type: "code".into(),
+                scope: "openid".into(),
+                state: "s".into(),
+                nonce: None,
+                code_challenge: Some(CHALLENGE.into()),
+                code_challenge_method: Some(CodeChallengeMethod::S256),
+                resource: None,
+                organization: None,
+                user_id: user.clone(),
+                amr_values: vec![],
+                response_mode: None,
+                request: None,
+            },
+        )
+        .expect("authorize")
+        .code()
+        .to_string()
+}
+
+fn redeem(h: &common::TestHarness, code: String) -> Result<(), IdentityError> {
+    h.identity()
+        .exchange_authorization_code(
+            &realm(h),
+            &TokenExchangeRequest {
+                client_id: deterministic_client_id("yamlcreds", "svc"),
+                code,
+                redirect_uri: CALLBACK.into(),
+                code_verifier: Some(VERIFIER.into()),
+                dpop_jkt: None,
+                client_assertion_type: None,
+                client_assertion: None,
+                resource: None,
+            },
+        )
+        .map(|_| ())
+}
+
+#[tokio::test]
+async fn a_code_does_not_outlive_the_declaration_it_was_issued_under() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let first_party = config("        trust_level: first_party");
+    reconcile(&h, &first_party).expect("declare");
+    let user = h
+        .identity()
+        .create_user(
+            &realm(&h),
+            &CreateUserRequest {
+                email: "code-user@example.com".into(),
+                display_name: "User".into(),
+                ..Default::default()
+            },
+        )
+        .expect("user");
+    redeem(&h, code(&h, user.id())).expect("a code works while nothing changes");
+
+    let unused = code(&h, user.id());
+    let mut moved = first_party.clone();
+    let realms = moved.realms.as_mut().expect("realms");
+    let apps = realms.get_mut("yamlcreds").expect("realm");
+    let app = apps.applications.as_mut().expect("applications");
+    app.get_mut("svc").expect("svc").redirect_uris =
+        Some(vec!["https://new.example.com/callback".to_string()]);
+    reconcile(&h, &moved).expect("another address");
+    let err = redeem(&h, unused).expect_err("the address left the file");
+    assert!(
+        matches!(err, IdentityError::InvalidAuthorizationCode),
+        "{err:?}"
+    );
+
+    reconcile(&h, &first_party).expect("the first address again");
+    let unused = code(&h, user.id());
+    reconcile(&h, &without_applications()).expect("remove");
+    reconcile(&h, &first_party).expect("declare again");
+    let err = redeem(&h, unused).expect_err("the application was switched off in between");
+    assert!(
+        matches!(err, IdentityError::InvalidAuthorizationCode),
+        "{err:?}"
+    );
 }

@@ -234,6 +234,21 @@ mod tests {
     }
 
     #[test]
+    fn what_both_sides_hold_keeps_the_denies_of_either_side() {
+        let groups = ToolGroupMap::from([("post".to_string(), vec!["mail".to_string()])]);
+        let list = |items: &[&str]| items.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let invoke = list(&["tool.mail.invoke", "tool.read.invoke"]);
+        let deny = list(&[
+            "tool.mail.invoke",
+            "tool.read.invoke",
+            "toolgroup.post.deny",
+        ]);
+        let left = list(&["tool.read.invoke", "toolgroup.post.deny"]);
+        assert_eq!(permissions_of_both(&invoke, &deny, &groups), left);
+        assert_eq!(permissions_of_both(&deny, &invoke, &groups), left);
+    }
+
+    #[test]
     fn group_deny_wins() {
         let mut groups = ToolGroupMap::default();
         groups.insert("suite".to_string(), vec!["tool_a".to_string()]);

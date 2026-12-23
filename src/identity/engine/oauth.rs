@@ -112,6 +112,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         client_id: &ClientId,
+        dpop_jkt: Option<&str>,
     ) -> Result<(), IdentityError> {
         const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
         let client = self
@@ -134,6 +135,7 @@ impl EmbeddedIdentityEngine {
                 oauth_error: "unauthorized_client",
             });
         }
+        Self::require_dpop_for_bound_client(Some(&client), dpop_jkt)?;
         self.admit_agent_login(realm_id, &client)
     }
 
@@ -273,6 +275,23 @@ impl EmbeddedIdentityEngine {
         self.revoke_grant_families_where(realm_id, |family| {
             family.client_id.as_ref() == Some(client_id)
         })
+    }
+
+    pub(super) fn issued_before_client_cutoff(
+        &self,
+        realm_id: &RealmId,
+        code: &crate::identity::oidc::StoredAuthorizationCode,
+    ) -> Result<bool, IdentityError> {
+        let cutoff_id = Self::client_token_cutoff_id(&code.client_id);
+        let stored = self
+            .storage
+            .get(realm_id, &keys::encode_revoked_jti(&cutoff_id))
+            .map_err(Self::storage_err)?;
+        let expires = (code.created_at.as_micros() / 1_000_000)
+            .saturating_add(self.config.token.access_token_ttl_secs);
+        Ok(stored
+            .and_then(|v| v.as_slice().try_into().ok().map(i64::from_le_bytes))
+            .is_some_and(|cutoff_exp| expires <= cutoff_exp))
     }
 
     pub(super) fn revoke_grant_families_where(

@@ -240,6 +240,16 @@ pub struct OAuthClient {
     require_pkce: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     agent: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    yaml_managed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metadata_document: Option<MetadataDocument>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct MetadataDocument {
+    pub(crate) url: String,
+    pub(crate) read_at: Timestamp,
 }
 
 fn is_unset<T: Default + PartialEq>(value: &T) -> bool {
@@ -300,6 +310,8 @@ impl OAuthClient {
             grant_types_enforced: true,
             require_pkce: true,
             agent: false,
+            yaml_managed: false,
+            metadata_document: None,
         }
     }
 
@@ -339,6 +351,8 @@ impl OAuthClient {
             grant_types_enforced: true,
             require_pkce: true,
             agent: false,
+            yaml_managed: false,
+            metadata_document: None,
         }
     }
 
@@ -358,6 +372,14 @@ impl OAuthClient {
         &self.redirect_uris
     }
 
+    pub fn accepts_redirect_uri(&self, uri: &str) -> bool {
+        use crate::identity::validation::loopback_redirect;
+        let any_port = |uri| loopback_redirect(uri).filter(|(host, _)| *host != "localhost");
+        self.redirect_uris.iter().any(|registered| {
+            registered == uri || any_port(uri).is_some_and(|to| any_port(registered) == Some(to))
+        })
+    }
+
     pub fn created_at(&self) -> Timestamp {
         self.created_at
     }
@@ -372,6 +394,10 @@ impl OAuthClient {
 
     pub fn grant_types(&self) -> &[String] {
         &self.grant_types
+    }
+
+    pub(crate) fn set_default_grant_types(&mut self) {
+        self.grant_types = default_grant_types();
     }
 
     pub(crate) fn set_grant_types(&mut self, grant_types: Vec<String>) {
@@ -392,6 +418,27 @@ impl OAuthClient {
         self.client_name = name;
     }
 
+    #[must_use]
+    pub fn issued_client_id(&self) -> String {
+        match &self.metadata_document {
+            Some(document) => document.url.clone(),
+            None => self.client_id.as_uuid().to_string(),
+        }
+    }
+
+    #[must_use]
+    pub fn metadata_url(&self) -> Option<&str> {
+        self.metadata_document.as_ref().map(|d| d.url.as_str())
+    }
+
+    pub(crate) fn metadata_document(&self) -> Option<&MetadataDocument> {
+        self.metadata_document.as_ref()
+    }
+
+    pub(crate) fn set_metadata_document(&mut self, document: MetadataDocument) {
+        self.metadata_document = Some(document);
+    }
+
     pub(crate) fn set_redirect_uris(&mut self, uris: Vec<String>) {
         self.redirect_uris = uris;
     }
@@ -406,6 +453,10 @@ impl OAuthClient {
 
     pub(crate) fn set_client_secret_hash(&mut self, hash: String) {
         self.client_secret_hash = Some(hash);
+    }
+
+    pub(crate) fn remove_client_secret(&mut self) {
+        self.client_secret_hash = None;
     }
 
     pub fn require_consent(&self) -> bool {
@@ -584,7 +635,45 @@ impl OAuthClient {
     }
 
     pub fn is_yaml_managed(&self) -> bool {
-        self.client_id.as_uuid().get_version_num() == 5
+        self.yaml_managed
+    }
+
+    pub(crate) fn set_yaml_managed(&mut self, yaml_managed: bool) {
+        self.yaml_managed = yaml_managed;
+    }
+
+    pub(crate) fn changed_keys(&self, before: &Self) -> Vec<&'static str> {
+        macro_rules! changed {
+            ($($field:ident => $key:literal),* $(,)?) => {
+                [$((self.$field != before.$field).then_some($key)),*]
+            };
+        }
+        changed! {
+            client_name => "name",
+            slug => "slug",
+            redirect_uris => "redirect_uris",
+            cors_origins => "cors_origins",
+            client_secret_hash => "client_secret",
+            grant_types => "grant_types",
+            trust_level => "trust_level",
+            require_consent => "require_consent",
+            client_logo_url => "client_logo_url",
+            declared_scopes => "declared_scopes",
+            consent_spans_orgs => "consent_spans_orgs",
+            status => "status",
+            backchannel_logout_uri => "backchannel_logout_uri",
+            frontchannel_logout_uri => "frontchannel_logout_uri",
+            post_logout_redirect_uris => "post_logout_redirect_uris",
+            access_token_authorization => "access_token_authorization",
+            jwks => "jwks",
+            id_token_signed_response_alg => "id_token_signed_response_alg",
+            dpop_bound_access_tokens => "dpop_bound_access_tokens",
+            mfa_required => "mfa_required",
+            require_pkce => "require_pkce",
+        }
+        .into_iter()
+        .flatten()
+        .collect()
     }
 }
 
@@ -613,16 +702,44 @@ pub struct UpdateClientRequest {
     pub require_pkce: Option<bool>,
 }
 
+#[derive(Clone, Default)]
+pub struct DeclaredClient {
+    pub settings: UpdateClientRequest,
+    pub client_secret: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct BackchannelTarget {
     pub uri: String,
     pub logout_token: String,
 }
 
+pub(crate) const NO_CSRF_PROTECTION: &str = "state, nonce or code_challenge is required";
+
+pub(crate) fn has_csrf_protection(
+    state: &str,
+    code_challenge: Option<&str>,
+    nonce: Option<&str>,
+) -> bool {
+    [Some(state), code_challenge, nonce]
+        .into_iter()
+        .flatten()
+        .any(|value| !value.is_empty())
+}
+
 #[derive(Debug, Clone)]
 pub struct FrontchannelTarget {
+    pub issuer: String,
     pub uri: String,
+    pub session_id: crate::core::SessionId,
     pub client_id: crate::core::ClientId,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct LogoutTargets {
+    pub(crate) backchannel: Vec<BackchannelTarget>,
+    pub(crate) frontchannel: Vec<FrontchannelTarget>,
+    pub(crate) not_told: Vec<ClientId>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -639,8 +756,8 @@ pub struct RpLogoutResult {
     pub issuer: String,
     pub user_id: crate::core::UserId,
     pub session_id: crate::core::SessionId,
-    pub backchannel_targets: Vec<BackchannelTarget>,
     pub frontchannel_targets: Vec<FrontchannelTarget>,
+    pub clients_not_told: Vec<ClientId>,
     pub post_logout_redirect_uri: Option<String>,
     pub state: Option<String>,
 }
@@ -699,6 +816,7 @@ pub struct AuthorizationRequest {
     pub code_challenge: Option<String>,
     pub code_challenge_method: Option<CodeChallengeMethod>,
     pub nonce: Option<String>,
+    pub dpop_jkt: Option<String>,
     pub amr_values: Vec<String>,
     pub response_mode: Option<ResponseMode>,
     pub request: Option<String>,
@@ -824,6 +942,8 @@ pub(crate) struct StoredAuthorizationCode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) nonce: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dpop_jkt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) resource: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) amr_values: Vec<String>,
@@ -901,6 +1021,8 @@ pub struct OidcDiscoveryDocument {
     pub request_parameter_supported: bool,
     #[serde(default)]
     pub request_uri_parameter_supported: bool,
+    #[serde(default)]
+    pub client_id_metadata_document_supported: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -931,6 +1053,8 @@ pub struct JarClaims {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nonce: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpop_jkt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub organization: Option<String>,
@@ -940,6 +1064,8 @@ pub struct JarClaims {
     pub prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_age: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_token_hint: Option<String>,
 }
 
 impl JarClaims {
@@ -957,6 +1083,7 @@ impl JarClaims {
             }
         };
         Ok(PushedAuthorizationRequest {
+            dpop_jkt: self.dpop_jkt,
             client_id,
             redirect_uri: self.redirect_uri.unwrap_or_default(),
             scope: self.scope.unwrap_or_default(),
@@ -971,8 +1098,15 @@ impl JarClaims {
             response_mode: self.response_mode,
             prompt: self.prompt,
             max_age: self.max_age,
+            id_token_hint: self.id_token_hint,
         })
     }
+}
+
+#[must_use]
+pub fn prompt_contradicts_itself(prompt: &str) -> bool {
+    let mut values = prompt.split_whitespace();
+    values.clone().count() > 1 && values.any(|value| value == "none")
 }
 
 #[derive(Debug, Clone)]
@@ -987,10 +1121,12 @@ pub struct PushedAuthorizationRequest {
     pub code_challenge: Option<String>,
     pub code_challenge_method: Option<CodeChallengeMethod>,
     pub nonce: Option<String>,
+    pub dpop_jkt: Option<String>,
     pub request: Option<String>,
     pub response_mode: Option<String>,
     pub prompt: Option<String>,
     pub max_age: Option<u32>,
+    pub id_token_hint: Option<String>,
 }
 
 impl PushedAuthorizationRequest {
@@ -1007,6 +1143,7 @@ impl PushedAuthorizationRequest {
                 reason: "unsupported_response_mode".to_string(),
             })?;
         Ok(AuthorizationRequest {
+            dpop_jkt: self.dpop_jkt,
             client_id: self.client_id,
             redirect_uri: self.redirect_uri,
             scope: self.scope,
@@ -1048,11 +1185,15 @@ pub struct StoredPushedAuthorizationRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) nonce: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dpop_jkt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) response_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) max_age: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) id_token_hint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) organization: Option<String>,
     pub(crate) created_at: Timestamp,
@@ -1164,6 +1305,10 @@ pub(crate) struct StoredDeviceCode {
     pub(crate) last_polled_at: Option<Timestamp>,
     #[serde(default)]
     pub(crate) mfa_proof: crate::identity::MfaProof,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) amr_values: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) auth_time: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) resource: Option<crate::core::Uri>,
 }
@@ -1188,6 +1333,8 @@ pub(crate) struct StoredGrantFamily {
     pub(crate) bound_jkt: Option<String>,
     #[serde(default)]
     pub(crate) scope_narrowed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) granted_scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1224,7 +1371,9 @@ pub struct IntrospectionResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iss: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub aud: Option<String>,
+    pub aud: Option<crate::identity::tokens::Audience>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cnf: Option<crate::identity::tokens::CnfClaim>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<AccessTokenAuthorization>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1248,6 +1397,7 @@ impl IntrospectionResponse {
             token_type: None,
             iss: None,
             aud: None,
+            cnf: None,
             mode: None,
             permissions: Vec::new(),
             roles: Vec::new(),

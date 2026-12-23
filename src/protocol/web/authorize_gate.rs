@@ -28,7 +28,9 @@ pub(super) struct AuthorizeParams {
     pub code_challenge: Option<String>,
     pub code_challenge_method: Option<CodeChallengeMethod>,
     pub nonce: Option<String>,
+    pub dpop_jkt: Option<String>,
     pub prompt: String,
+    pub id_token_hint: Option<String>,
     pub response_mode: Option<ResponseMode>,
     pub resource: Option<String>,
     pub organization: Option<String>,
@@ -40,6 +42,7 @@ pub(super) struct AuthorizeParams {
 impl AuthorizeParams {
     pub(super) fn to_oidc_params(&self) -> OidcParams {
         OidcParams {
+            dpop_jkt: self.dpop_jkt.clone(),
             client_id: self.client_id.as_uuid().to_string(),
             redirect_uri: self.redirect_uri.clone(),
             scope: self.scope.clone(),
@@ -50,6 +53,7 @@ impl AuthorizeParams {
             response_type: "code".to_string(),
             response_mode: self.response_mode.as_ref().map(|m| m.as_str().to_string()),
             prompt: self.prompt.clone(),
+            session_id: self.session_id.clone(),
             mfa_proof: self.mfa_proof,
             sign_in: self.sign_in,
             browser_session_revoked: false,
@@ -67,13 +71,15 @@ impl AuthorizeParams {
             code_challenge: Some(p.code_challenge.clone()).filter(|c| !c.is_empty()),
             code_challenge_method: parse_method(&p.code_challenge_method)?,
             nonce: p.nonce.clone(),
+            dpop_jkt: p.dpop_jkt.clone(),
             prompt: p.prompt.clone(),
+            id_token_hint: None,
             response_mode: parse_response_mode(p.response_mode.as_deref())?,
             resource: p.resource.clone(),
             organization: p.organization.clone(),
             mfa_proof: p.mfa_proof,
             sign_in: p.sign_in,
-            session_id: None,
+            session_id: p.session_id.clone(),
         })
     }
 
@@ -174,6 +180,18 @@ pub(super) async fn mfa_use_gate(
             tracing::warn!(error = %e, "authorize: get_client failed at the MFA-use gate");
             return Some(handlers_common::server_error());
         }
+    }
+    if let Some(refusal) = refuse_if_silent(
+        state,
+        realm,
+        &session.user_id,
+        params,
+        "login_required",
+        "this application requires a second factor",
+    )
+    .await
+    {
+        return Some(refusal);
     }
     if let Err(e) = state
         .identity
@@ -281,7 +299,7 @@ async fn consent_gate(
     let consent_required = granted.consent != ConsentState::NotRequired;
     let covered = granted.consent == ConsentState::Held;
 
-    let force_prompt = params.prompt == "consent";
+    let force_prompt = params.prompt.split_whitespace().any(|p| p == "consent");
     let silent_only = params.prompt == "none";
 
     if silent_only {
@@ -383,7 +401,11 @@ async fn resolve_granted_scopes(
                 realm,
                 error_return,
                 "invalid_scope",
-                "a requested scope is not available",
+                if params.scope.trim().is_empty() {
+                    "the scope parameter is required"
+                } else {
+                    "a requested scope is not available"
+                },
             )
             .await)
         }
@@ -435,6 +457,7 @@ fn pending_consent_request(
     now: Timestamp,
 ) -> PendingAuthorizationRequest {
     PendingAuthorizationRequest {
+        dpop_jkt: params.dpop_jkt.clone(),
         realm_id: realm.clone(),
         user_id: user_id.clone(),
         client_id: params.client_id.clone(),
@@ -467,6 +490,7 @@ pub(super) async fn issue_code(
     amr_values: Vec<String>,
 ) -> Response {
     let request = AuthorizationRequest {
+        dpop_jkt: params.dpop_jkt.clone(),
         organization: params.organization.clone(),
         client_id: params.client_id.clone(),
         redirect_uri: params.redirect_uri.clone(),
@@ -512,6 +536,7 @@ mod tests {
 
     fn sample() -> AuthorizeParams {
         AuthorizeParams {
+            dpop_jkt: Some("0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I".to_string()),
             organization: None,
             client_id: ClientId::new(uuid::Uuid::new_v4()),
             redirect_uri: "https://app.example.com/cb".to_string(),
@@ -521,6 +546,7 @@ mod tests {
             code_challenge_method: Some(CodeChallengeMethod::S256),
             nonce: Some("n".to_string()),
             prompt: "consent".to_string(),
+            id_token_hint: None,
             response_mode: Some(ResponseMode::Fragment),
             resource: Some("https://api.example.com".to_string()),
             mfa_proof: MfaProof::Proved,
@@ -540,6 +566,7 @@ mod tests {
         assert_eq!(back.code_challenge, p.code_challenge);
         assert_eq!(back.code_challenge_method, p.code_challenge_method);
         assert_eq!(back.nonce, p.nonce);
+        assert_eq!(back.dpop_jkt, p.dpop_jkt);
         assert_eq!(back.prompt, p.prompt);
         assert_eq!(back.response_mode, p.response_mode);
         assert_eq!(back.resource, p.resource);

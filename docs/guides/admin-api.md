@@ -23,6 +23,8 @@ include those it holds only through an organization-scoped role or grant. The ru
   and of groups nested in it), `DELETE /admin/groups/{id}/members/{member_id}`,
   `DELETE /admin/groups/{id}`, `DELETE /admin/users/{id}/permissions/{permission}`,
   `DELETE /admin/organizations/{id}/members/{user_id}/roles/{role_name}`;
+- group membership: `POST /admin/groups/{id}/members`, for the user, or for every user the added
+  group holds at any depth;
 - sign-out and consents: `DELETE /admin/sessions/{id}`,
   `DELETE /admin/users/{id}/consents/{client_id}`;
 - organizations: `DELETE /admin/organizations/{id}` and SCIM `DELETE /Groups/{id}` (every member
@@ -32,6 +34,10 @@ include those it holds only through an organization-scoped role or grant. The ru
   replacing its permissions or parents, by deleting it, or by renaming it. Every holder is checked: users assigned the role or a role that
   inherits from it, members of groups assigned one, and users holding one as an extra
   organization role. An edit that removes no admin permission is not checked.
+
+A chain of parent roles, and of nested groups, is at most 10 levels deep. A request that would make
+a longer one answers `413 resource_exhausted`. A chain that is already longer can still be changed,
+as long as it does not grow.
 
 `DELETE /admin/roles/{id}` answers `409 role_in_use` while the role is referenced (assignments,
 child roles, extra organization roles); `?cascade=true` removes those references atomically with
@@ -605,7 +611,8 @@ Returns a single client by UUID.
 
 `PATCH /admin/applications/{id}`
 
-Updates a client. All fields are optional; omitted fields are unchanged.
+Updates a client. All fields are optional; omitted fields are unchanged. An application that is
+declared in `hearth.yaml` answers `409` and does not change: edit the file instead.
 `PUT` on this path returns **405 Method Not Allowed** (audit 2026-08-28 §4.12#19).
 
 | Field | Description |
@@ -613,11 +620,11 @@ Updates a client. All fields are optional; omitted fields are unchanged.
 | `client_name` | New display name |
 | `redirect_uris` | Replacement redirect URI list. An empty list is refused with `400` for a client whose grant types need a redirect URI. |
 | `grant_types` | Replacement grant-type list. An empty list is refused with `400`. |
-| `backchannel_logout_uri` | Back-channel logout URI; `null` clears it |
+| `backchannel_logout_uri` | Back-channel logout URI; `null` clears it. The client gets a signed logout token there each time one of its sessions ends: a sign-out, an administrator revoking it, or the user being disabled or deleted. Suspending a realm sends none, and neither does ending a browser session on the console or account page |
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |
 | `post_logout_redirect_uris` | Replacement post-logout redirect list |
 | `require_consent` | Whether to show the OAuth consent screen |
-| `access_token_authorization` | `"EMBEDDED"`, `"INTROSPECTION"`, or `"DECISION"` (lower case works too). Any other value is refused with `422`. Refused with `409` for an application declared in `hearth.yaml` when the value differs from its current mode: set it in `hearth.yaml` instead. |
+| `access_token_authorization` | `"EMBEDDED"`, `"INTROSPECTION"`, or `"DECISION"` (lower case works too). Any other value is refused with `422`. |
 | `trust_level` | `"first_party"` or `"third_party"`, or the proto names `"CLIENT_TRUST_LEVEL_FIRST_PARTY"` and `"CLIENT_TRUST_LEVEL_THIRD_PARTY"`. Any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
 
 ```bash

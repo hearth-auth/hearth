@@ -103,6 +103,7 @@ fn make_subject_token(
             user_id,
             session.id(),
             &TokenIssuanceContext {
+                amr: Vec::new(),
                 client_id: None,
                 granted_scopes: BTreeSet::from(["openid".to_string()]),
                 oid: None,
@@ -126,6 +127,7 @@ fn make_dpop_bound_subject_token(
         .authorize(
             realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client_id.clone(),
                 redirect_uri: REDIRECT_URI.to_string(),
