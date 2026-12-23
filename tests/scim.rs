@@ -8,7 +8,8 @@ use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::prelude::*;
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
-    IdentityConfig, SessionContext,
+    IdentityConfig, IdentityError, RealmConfig, RegisterUserRequest, RegistrationPolicy,
+    SessionContext, UserStatus,
 };
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{prelude::*, EmbeddedRbacEngine};
@@ -695,4 +696,171 @@ async fn invalid_filter_returns_scim_400_with_scim_type() {
     let (status, body) = send(&rig.app, req).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["scimType"], "invalidFilter");
+}
+
+fn waiting_account(rig: &Rig, realm: &RealmId, email: &str) -> hearth::core::UserId {
+    let current = rig
+        .identity
+        .get_realm(realm)
+        .expect("look up realm")
+        .expect("realm exists");
+    rig.identity
+        .update_realm(
+            realm,
+            &hearth::identity::UpdateRealmRequest {
+                name: None,
+                status: None,
+                config: Some(RealmConfig {
+                    registration_policy: Some(RegistrationPolicy::Open),
+                    ..current.config().clone()
+                }),
+            },
+        )
+        .expect("open registration");
+    rig.identity
+        .register_user(
+            realm,
+            &RegisterUserRequest {
+                email: email.to_string(),
+                display_name: "Registrant".to_string(),
+                first_name: String::new(),
+                last_name: String::new(),
+                password: chosen_password(),
+                invitation_token: None,
+                client_ip: None,
+            },
+        )
+        .expect("register")
+        .user_id
+}
+
+fn chosen_password() -> hearth::identity::CleartextPassword {
+    hearth::identity::CleartextPassword::from_string("a-long-chosen-password-1".to_string())
+}
+
+fn password_opens(rig: &Rig, realm: &RealmId, user: &hearth::core::UserId) -> bool {
+    match rig
+        .identity
+        .verify_password(realm, user, &chosen_password())
+    {
+        Ok(matches) => matches,
+        Err(IdentityError::InvalidCredential { .. }) => false,
+        Err(e) => panic!("verify password: {e}"),
+    }
+}
+
+async fn send_scim(rig: &Rig, method: &str, realm: &RealmId, token: &str, id: &str, body: &Value) {
+    let request = scim_request(method, &format!("/scim/v2/Users/{id}"), realm, token)
+        .body(Body::from(body.to_string()))
+        .expect("request");
+    let (status, answer) = send(&rig.app, request).await;
+    assert_eq!(status, StatusCode::OK, "{method} {body}: {answer}");
+}
+
+fn set_active(active: bool) -> Value {
+    json!({
+        "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+        "Operations": [{"op": "replace", "path": "active", "value": active}]
+    })
+}
+
+#[tokio::test]
+async fn a_waiting_account_that_the_directory_activates_loses_the_password_set_before() {
+    let email = "new@corp.example";
+    let put = json!({"userName": email, "name": {"givenName": "New", "familyName": "Hire"}});
+    let mut put_active = put.clone();
+    put_active["active"] = json!(true);
+    let cases = [
+        vec![("PUT", put)],
+        vec![("PUT", put_active)],
+        vec![("PATCH", set_active(true))],
+        vec![("PATCH", set_active(false)), ("PATCH", set_active(true))],
+    ];
+    for requests in cases {
+        let rig = build_rig();
+        let (realm, token) = setup_admin(&rig);
+        let user = waiting_account(&rig, &realm, email);
+        assert!(password_opens(&rig, &realm, &user), "before activation");
+        let provider = hearth::core::IdpId::generate();
+        rig.identity
+            .link_external_identity(&realm, &user, &provider, "ext-registrant")
+            .expect("link");
+
+        let id = user.as_uuid().to_string();
+        for (method, body) in &requests {
+            send_scim(&rig, method, &realm, &token, &id, body).await;
+        }
+
+        let account = rig
+            .identity
+            .get_user(&realm, &user)
+            .expect("look up user")
+            .expect("user exists");
+        assert_eq!(account.status(), UserStatus::Active, "{requests:?}");
+        assert!(
+            !password_opens(&rig, &realm, &user),
+            "nobody showed that who chose this password owns the address: {requests:?}"
+        );
+        assert_eq!(
+            rig.identity
+                .find_user_by_external_identity(&realm, &provider, "ext-registrant")
+                .expect("look up link"),
+            None,
+            "nor who linked this provider: {requests:?}"
+        );
+
+        let reset = rig
+            .identity
+            .request_password_reset(&realm, email)
+            .expect("request reset")
+            .expect("the owner of the address gets a link");
+        rig.identity
+            .reset_password_with_token(&realm, &reset, &chosen_password())
+            .expect("the owner sets a password");
+        assert!(password_opens(&rig, &realm, &user));
+    }
+}
+
+#[tokio::test]
+async fn an_account_that_never_waited_keeps_its_password_when_switched_off_and_on() {
+    let rig = build_rig();
+    let (realm, token) = setup_admin(&rig);
+    let (id, _) = create_user_with_etag(&rig, &realm, &token).await;
+    let user = hearth::core::UserId::new(id.parse().expect("uuid"));
+    rig.identity
+        .set_password(&realm, &user, &chosen_password())
+        .expect("set password");
+
+    send_scim(&rig, "PATCH", &realm, &token, &id, &set_active(false)).await;
+    send_scim(&rig, "PATCH", &realm, &token, &id, &set_active(true)).await;
+
+    assert!(password_opens(&rig, &realm, &user));
+}
+
+#[test]
+fn a_waiting_account_that_an_administrator_activates_loses_the_password_set_before() {
+    let rig = build_rig();
+    let (realm, _) = setup_admin(&rig);
+    let user = waiting_account(&rig, &realm, "new@corp.example");
+
+    let rename = hearth::identity::UpdateUserRequest {
+        display_name: Some("Renamed".to_string()),
+        ..Default::default()
+    };
+    rig.identity
+        .update_user(&realm, &user, &rename)
+        .expect("rename");
+    assert!(
+        password_opens(&rig, &realm, &user),
+        "an update that leaves the account waiting changes no sign-in method"
+    );
+
+    let activate = hearth::identity::UpdateUserRequest {
+        status: Some(UserStatus::Active),
+        ..Default::default()
+    };
+    rig.identity
+        .update_user(&realm, &user, &activate)
+        .expect("activate");
+    assert!(!password_opens(&rig, &realm, &user));
 }

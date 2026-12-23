@@ -303,7 +303,11 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         if user.status() == UserStatus::PendingVerification
             && origin == crate::identity::VerificationOrigin::Elsewhere
         {
-            self.drop_federated_links_on_verification(realm_id, &user_id)?;
+            self.drop_federated_links(
+                realm_id,
+                &user_id,
+                "email_verified_outside_federated_login_browser",
+            )?;
         }
         self.modify_user(realm_id, &user_id, |user| {
             let pending = user.status() == UserStatus::PendingVerification;

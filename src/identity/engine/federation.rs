@@ -10,10 +10,11 @@ use crate::identity::types::User;
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn drop_federated_links_on_verification(
+    pub(super) fn drop_federated_links(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        reason: &'static str,
     ) -> Result<(), IdentityError> {
         for (idp_id, external_sub) in self.list_external_identities_for_user(realm_id, user_id)? {
             let reverse_key = keys::encode_federation_ext_key(&idp_id, &external_sub);
@@ -30,7 +31,7 @@ impl EmbeddedIdentityEngine {
                 actor: Actor::System,
                 metadata: Some(AuditMetadata::of(&audit_metadata::UserReason {
                     user_id: user_id.as_uuid().to_string(),
-                    reason: "email_verified_outside_federated_login_browser",
+                    reason,
                 })),
             };
             self.record_audit(
@@ -41,8 +42,8 @@ impl EmbeddedIdentityEngine {
                 &idp_id.as_uuid().to_string(),
             )?;
             tracing::info!(
-                "email verification: federated link removed from a pending account verified \
-                 outside the federated login's browser"
+                reason,
+                "federated link removed from an account that was waiting"
             );
         }
         Ok(())

@@ -1,0 +1,4 @@
+- [x] 1.1 Test first: `tests/scim.rs` activates a waiting account with PUT, PATCH, and off and on again.
+- [x] 1.2 Remove the sign-in methods in the shared user update.
+- [x] 1.3 Store a registration and its password in one write.
+- [x] 1.4 Describe it in the SCIM guide and the admin API guide.

@@ -43,7 +43,7 @@ impl EmbeddedIdentityEngine {
         status: UserStatus,
         audit_ctx: Option<&AuditContext>,
     ) -> Result<User, IdentityError> {
-        self.create_user_record(realm_id, request, status, false, audit_ctx)
+        self.create_user_record(realm_id, request, status, false, None, audit_ctx)
     }
 
     pub(super) fn create_user_record(
@@ -52,6 +52,7 @@ impl EmbeddedIdentityEngine {
         request: &CreateUserRequest,
         status: UserStatus,
         email_verified: bool,
+        password: Option<&CleartextPassword>,
         audit_ctx: Option<&AuditContext>,
     ) -> Result<User, IdentityError> {
         let email = validation::validate_email(&request.email)?;
@@ -139,6 +140,14 @@ impl EmbeddedIdentityEngine {
         let unclaimed = Precondition::absent(email_key.clone());
         let mut entries = vec![(email_key, user_id_bytes), (id_key, user_bytes)];
         entries.extend(crate::identity::user_index::index_writes(None, Some(&user)).0);
+        if let Some(password) = password {
+            let config = self.credential_config_for_realm(realm_id)?;
+            let credential = credentials::hash_password(password, &config, now.as_micros())?;
+            entries.push((
+                keys::encode_credential_key(&user_id),
+                Self::serialize_credential(&credential)?,
+            ));
+        }
         if !self
             .storage
             .write_batch_if(realm_id, &[unclaimed], &entries, &deletes)
@@ -266,7 +275,13 @@ impl EmbeddedIdentityEngine {
 
         let (before, user) = self
             .modify_user(realm_id, user_id, |user| {
-                self.apply_user_update(realm_id, user, request)
+                let unproven =
+                    user.status() == UserStatus::PendingVerification && !user.email_verified();
+                self.apply_user_update(realm_id, user, request)?;
+                if unproven && user.status() != UserStatus::PendingVerification {
+                    self.drop_unproven_sign_in_methods(realm_id, user_id)?;
+                }
+                Ok(())
             })?
             .ok_or(IdentityError::UserNotFound)?;
         let email_changed = user.email() != before.email();
@@ -305,6 +320,21 @@ impl EmbeddedIdentityEngine {
         }
 
         Ok(user)
+    }
+
+    fn drop_unproven_sign_in_methods(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
+        self.drop_federated_links(realm_id, user_id, "status_set_before_email_verified")?;
+        if self.cascade_user_credentials(realm_id, user_id)? {
+            tracing::info!(
+                user_id = %user_id.as_uuid(),
+                "sign-in methods removed: the status changed before the address was verified"
+            );
+        }
+        Ok(())
     }
 
     fn apply_user_update(
@@ -676,7 +706,7 @@ impl UserEngine for EmbeddedIdentityEngine {
         } else {
             UserStatus::PendingVerification
         };
-        self.create_user_record(realm_id, request, status, email_verified, None)
+        self.create_user_record(realm_id, request, status, email_verified, None, None)
     }
 
     fn create_admin_user(&self, request: &CreateUserRequest) -> Result<User, IdentityError> {

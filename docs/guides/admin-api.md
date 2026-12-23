@@ -183,6 +183,10 @@ To update custom attributes, pass the full replacement map:
 
 Attributes are replaced atomically — the entire map is overwritten with the provided value. To clear all attributes, pass `"attributes": {}`.
 
+When `status` takes an account out of `pending_verification` before its address was verified, the
+password, second factors, passkeys and provider links set until then are removed. The person sets a
+new password with "forgot password", or you [send a password email](#send-a-password-email).
+
 ---
 
 ### Delete user
