@@ -1135,7 +1135,7 @@ fn every_admin_route_takes_the_admin_check() {
             if under_admin && !takes_the_console_check(&sources, &route.handler) {
                 open_pages.insert(key);
             }
-        } else if (under_admin || route.file == "src/protocol/http/admin.rs")
+        } else if (under_admin || route.file.starts_with("src/protocol/http/admin"))
             && !takes_the_admin_check(&sources, &route.handler)
         {
             unchecked.insert(key);
