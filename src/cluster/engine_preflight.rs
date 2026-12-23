@@ -70,9 +70,15 @@ impl ClusterEngine {
         })
     }
 
-    pub(in crate::cluster) async fn info_of(&self, node: u64, addr: &str) -> Option<NodeInfo> {
-        let client = &self.preflight.as_ref()?.client;
-        client.get(node, addr, NODE_INFO_WAIT).await.ok()
+    pub(in crate::cluster) async fn info_of(
+        &self,
+        node: u64,
+        addr: &str,
+    ) -> Result<NodeInfo, NodeInfoFailure> {
+        let Some(preflight) = &self.preflight else {
+            return Err(NodeInfoFailure::Unsupported);
+        };
+        preflight.client.get(node, addr, NODE_INFO_WAIT).await
     }
 
     pub(super) async fn preflight(

@@ -6,6 +6,7 @@ use hmac::{Hmac, Mac as _};
 use sha2::Sha256;
 use tracing::{info, warn};
 
+use crate::cluster::network::NodeInfoFailure;
 use crate::cluster::rpc;
 use crate::cluster::types::ClusterId;
 use crate::cluster::ClusterEngine;
@@ -18,6 +19,7 @@ pub const SETTINGS_DIFFER_WAY_OUT: &str =
 const PEPPER: &str = "security.password.pepper";
 
 const COMPARE_EVERY: Duration = Duration::from_secs(10);
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(1);
 const LOOK_FOR_A_LEADER_EVERY: Duration = Duration::from_millis(250);
 
 type Digest = [u8; 32];
@@ -30,12 +32,18 @@ pub struct NodeSettings {
     pub others: BTreeMap<String, Digest>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct KeyedSettings {
     must_match: BTreeMap<String, Vec<u8>>,
     pepper_written: Vec<u8>,
     pepper_read: Vec<Vec<u8>>,
     others: BTreeMap<String, Vec<u8>>,
+}
+
+impl std::fmt::Debug for KeyedSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyedSettings(..)")
+    }
 }
 
 impl NodeSettings {
@@ -95,6 +103,14 @@ impl KeyedSettings {
 struct Voters {
     ids: BTreeSet<u64>,
     leader: Option<u64>,
+}
+
+impl Voters {
+    fn enough_answered(&self, answered: &BTreeSet<u64>) -> bool {
+        let majority = self.ids.len() / 2 + 1;
+        self.leader.is_some_and(|leader| answered.contains(&leader))
+            || self.ids.intersection(answered).count() >= majority
+    }
 }
 
 fn must_change(
@@ -231,9 +247,13 @@ impl ClusterEngine {
                 let leader = engine.leader_id();
                 let due = tokio::time::Instant::now() >= next || leader != compared_with;
                 if leader.is_some() && due {
-                    engine.compare_once().await;
+                    let pause = if engine.compare_once().await {
+                        COMPARE_EVERY
+                    } else {
+                        ASK_AGAIN_AFTER
+                    };
                     compared_with = leader;
-                    next = tokio::time::Instant::now() + COMPARE_EVERY;
+                    next = tokio::time::Instant::now() + pause;
                 }
                 drop(engine);
                 tokio::time::sleep(LOOK_FOR_A_LEADER_EVERY).await;
@@ -241,14 +261,18 @@ impl ClusterEngine {
         });
     }
 
-    async fn compare_once(&self) {
+    async fn compare_once(&self) -> bool {
         let Ok(own) = self.local_node_info().await else {
-            return;
+            return false;
         };
         let (me, Some(mine)) = (own.node_id, own.settings) else {
-            return;
+            return false;
         };
-        let (voters, mut known) = self.settings_of_the_others().await;
+        let (voters, mut answered, mut known) = self.settings_of_the_others().await;
+        answered.insert(me);
+        if !voters.enough_answered(&answered) {
+            return false;
+        }
         known.insert(me, mine.clone());
         let found = Differences {
             not_ready: strict_differences(me, &known, &voters),
@@ -259,28 +283,38 @@ impl ClusterEngine {
                 .unwrap_or_default(),
         };
         self.settings.set(found);
+        true
     }
 
-    async fn settings_of_the_others(&self) -> (Voters, BTreeMap<u64, KeyedSettings>) {
+    async fn settings_of_the_others(
+        &self,
+    ) -> (Voters, BTreeSet<u64>, BTreeMap<u64, KeyedSettings>) {
         let Some(metrics) = self.raft.as_ref().map(|r| r.metrics().borrow().clone()) else {
             let ids = BTreeSet::new();
-            return (Voters { ids, leader: None }, BTreeMap::new());
+            return (
+                Voters { ids, leader: None },
+                BTreeSet::new(),
+                BTreeMap::new(),
+            );
         };
         let membership = metrics.membership_config.membership();
         let voters = Voters {
             ids: membership.voter_ids().collect(),
             leader: metrics.current_leader,
         };
-        let mut known = BTreeMap::new();
+        let (mut answered, mut known) = (BTreeSet::new(), BTreeMap::new());
         for (id, node) in membership.nodes() {
             if *id == metrics.id || !voters.ids.contains(id) {
                 continue;
             }
-            if let Some(settings) = self.info_of(*id, &node.addr).await.and_then(|i| i.settings) {
-                known.insert(*id, settings);
+            match self.info_of(*id, &node.addr).await {
+                Ok(info) => known.extend(info.settings.map(|settings| (*id, settings))),
+                Err(NodeInfoFailure::Unsupported) => {}
+                Err(NodeInfoFailure::Refused(_) | NodeInfoFailure::NoAnswer(_)) => continue,
             }
+            answered.insert(*id);
         }
-        (voters, known)
+        (voters, answered, known)
     }
 }
 
@@ -392,6 +426,40 @@ mod tests {
         let none = pepper(0, &[0]);
         let nodes = [(1, pepper(1, &[0, 1])), (2, none.clone()), (3, none)];
         assert_eq!(not_ready(&nodes, &[1, 2, 3], Some(2)), [1]);
+    }
+
+    #[test]
+    fn silence_is_no_agreement() {
+        let voters = |leader| Voters {
+            ids: BTreeSet::from([1, 2, 3]),
+            leader,
+        };
+        for (leader, answered, enough) in [
+            (Some(2), vec![1], false),
+            (Some(2), vec![1, 4], false),
+            (None, vec![1], false),
+            (Some(2), vec![1, 2], true),
+            (Some(2), vec![1, 3], true),
+            (Some(1), vec![1], true),
+        ] {
+            let answers = answered.iter().copied().collect();
+            let found = voters(leader).enough_answered(&answers);
+            assert_eq!(found, enough, "{leader:?} {answered:?}");
+        }
+    }
+
+    #[test]
+    fn a_node_info_in_the_log_shows_no_digest() {
+        let info = crate::cluster::NodeInfo {
+            node_id: 1,
+            cluster_id: Some(CLUSTER),
+            build_version: String::new(),
+            signing_key: crate::cluster::SigningKeyCheck::Unwrapped,
+            store_digest: None,
+            settings: Some(pepper(1, &[1]).keyed(CLUSTER)),
+        };
+        let shown = format!("{info:?}");
+        assert!(shown.contains("KeyedSettings(..)"), "{shown}");
     }
 
     #[test]
