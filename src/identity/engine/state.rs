@@ -6,13 +6,13 @@ use crate::audit::AuditEngine;
 use crate::core::{Clock, EpochCell, RealmId};
 use crate::identity::keys;
 use crate::identity::tokens::{self, SigningKey};
-use crate::identity::types::RealmStatus;
+use crate::identity::types::{RealmStatus, RestoreRunId};
 use crate::identity::webauthn::WebAuthnChallengeStore;
 use crate::storage::StorageEngine;
 
 use super::{
     advisory_lock, control, failed_sign_ins, id_token_keys, orphan_audit, scim_paging,
-    AttemptTracker, IdentityConfig, RetiringSigningKey, ShardedEpochMap,
+    AttemptTracker, IdentityConfig, RecentFailures, RetiringSigningKey, ShardedEpochMap,
 };
 
 pub struct EmbeddedIdentityEngine {
@@ -57,7 +57,7 @@ pub struct EmbeddedIdentityEngine {
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) registration_ip_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    pub(super) ip_login_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
+    pub(super) ip_login_rate_trackers: Mutex<HashMap<String, RecentFailures>>,
     pub(super) webauthn_challenges: WebAuthnChallengeStore,
     // INVARIANT: inner (per-user) guard held only across the sync count-check + create window; no .await in scope.
     pub(super) session_limit_locks: advisory_lock::AdvisoryLockMap,
@@ -72,6 +72,10 @@ pub struct EmbeddedIdentityEngine {
     pub(super) txn_locks: advisory_lock::AdvisoryLockMap,
     // INVARIANT: guard held for the entire sync realm lifecycle operation; released when the method returns.
     pub(super) realm_ops_lock: Mutex<()>,
+    // INVARIANT: guard held only while an id is added or removed; the id stays in the set until its cascade ends.
+    pub(super) running_realm_deletes: Arc<Mutex<std::collections::HashSet<RealmId>>>,
+    // INVARIANT: guard held only while a run is added, removed or looked up; a run is in the set from before its claim is written until it ends.
+    pub(super) running_realm_restores: Mutex<std::collections::HashSet<RestoreRunId>>,
     // INVARIANT: guard held for the entire sync org write operation; released when the method returns.
     pub(super) org_write_lock: Mutex<()>,
     pub(super) search_merge_lock: Mutex<std::collections::HashMap<RealmId, Vec<u8>>>,

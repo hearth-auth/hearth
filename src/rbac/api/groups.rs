@@ -11,6 +11,9 @@ pub trait GroupEngine: Send + Sync {
         req: &CreateGroupRequest,
     ) -> Result<Group, RbacError>;
 
+    fn get_group_by_slug(&self, realm_id: &RealmId, slug: &str)
+        -> Result<Option<Group>, RbacError>;
+
     fn get_group(&self, realm_id: &RealmId, group_id: &GroupId)
         -> Result<Option<Group>, RbacError>;
 

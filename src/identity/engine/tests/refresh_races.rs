@@ -70,7 +70,7 @@ where
     let mut caught = false;
     loop {
         let probe = engine.grant_family_lock(realm_id, fid);
-        if probe.try_lock().is_err() {
+        if probe.try_hold().is_none() {
             caught = true;
             break;
         }
@@ -261,6 +261,7 @@ fn revoking_consent_kills_the_applications_refresh_chain() {
         .authorize(
             &realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/cb".to_string(),

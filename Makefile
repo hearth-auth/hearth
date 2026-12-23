@@ -246,6 +246,7 @@ structure-check:
 	cargo run -q -p xtask -- json check || status=1; \
 	cargo run -q -p xtask -- sizes check || status=1; \
 	cargo run -q -p xtask -- errors check || status=1; \
+	cargo run -q -p xtask -- locks check || status=1; \
 	cargo run -q -p xtask -- mod-rs check || status=1; \
 	cargo run -q -p xtask -- allows check || status=1; \
 	exit $$status
@@ -423,6 +424,7 @@ validation-summary-check: ## Assert the release-validation summary parser is hon
 proto-freshness-check: ## Assert nothing can drift generated SDK types past the PR gate
 	@bash scripts/check-proto-freshness-gate.sh
 	@bash scripts/tests/check-proto-freshness-gate.test.sh
+	@bash scripts/tests/proto-orphan-check.test.sh
 
 ## Guard: the attribution freshness key must move on a licence change and stay
 ## put on the release's own version bump (audit 2026-08-28 §4.8#10).
@@ -539,6 +541,7 @@ proto-breaking:
 proto-check:
 	@echo "Checking generated code is up-to-date..."
 	cd proto && $(BUF) generate
+	@bash scripts/proto-orphan-check.sh
 	@if git diff --quiet sdks/typescript/src/generated sdks/go/generated docs/api/openapi_proto_derived.swagger.json; then \
 		echo "Generated code is up-to-date."; \
 	else \

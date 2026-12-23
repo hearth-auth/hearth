@@ -1,7 +1,7 @@
 use secrecy::ExposeSecret;
 
 use crate::audit::AuditAction;
-use crate::core::{RealmId, Timestamp, UserId};
+use crate::core::{LockUnpoisoned, RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, CleartextPassword, CredentialConfig, StoredCredential};
 use crate::identity::error::IdentityError;
 use crate::identity::prelude::*;
@@ -136,10 +136,7 @@ impl EmbeddedIdentityEngine {
     pub(crate) fn dummy_hash_for_realm(&self, realm_id: &RealmId) -> String {
         // INVARIANT: the cache mutex guards a HashMap only; nothing it calls
         // can panic while the lock is held, so it cannot be poisoned.
-        let mut cache = self
-            .dummy_hashes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = self.dummy_hashes.lock_unpoisoned();
         if let Some(hash) = cache.get(realm_id) {
             return hash.clone();
         }
@@ -270,6 +267,7 @@ impl EmbeddedIdentityEngine {
         if !self.write_if(realm_id, &conditions, &rows, &[])? {
             return Ok(false);
         }
+        self.clear_attempts(realm_id, user_id);
 
         self.record_audit(
             realm_id,
@@ -315,7 +313,7 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
     ) -> Option<std::time::Duration> {
         let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
-        let trackers = self.attempt_trackers.lock().expect("tracker lock");
+        let trackers = self.attempt_trackers.lock_unpoisoned();
         let tracker = trackers.get(&Self::tracker_key(realm_id, user_id))?;
         remaining_lockout(
             tracker,
@@ -376,9 +374,9 @@ impl CredentialEngine for EmbeddedIdentityEngine {
                     .password_policy_for_realm(realm_id)?
                     .and_then(|p| p.max_age_days);
                 if let Some(days) = max_age_days {
-                    let max_age_micros = i64::from(days) * 24 * 60 * 60 * 1_000_000;
+                    let max_age_micros = i64::from(days).saturating_mul(86_400_000_000);
                     let now = self.clock.now().as_micros();
-                    if now - cred.created_at > max_age_micros {
+                    if now.saturating_sub(cred.created_at) > max_age_micros {
                         return Err(IdentityError::PasswordExpired);
                     }
                 }
@@ -471,7 +469,7 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         let token_hash = hex::encode(sha2::Sha256::digest(ra_session_token.as_bytes()));
         let marker = keys::encode_consumed_ra_password(&token_hash);
         let lock = self.token_redemption_lock(&format!("ra-password:{token_hash}"));
-        let _guard = lock.lock().expect("token_redemption_lock poisoned");
+        let _guard = lock.hold();
         if !self.claim_single_use(realm_id, &marker, ra_expires_at)? {
             return Err(IdentityError::InvalidToken);
         }

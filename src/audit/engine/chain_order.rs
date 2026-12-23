@@ -8,7 +8,7 @@ use super::{
 use crate::audit::error::AuditError;
 use crate::audit::keys::{self, EventAddress};
 use crate::audit::types::AuditEvent;
-use crate::core::{ExportVisitor, RealmId, Timestamp};
+use crate::core::{ExportVisitor, LockUnpoisoned, RealmId, Timestamp};
 use crate::storage::{ScanEntry, StorageEngine};
 
 impl EmbeddedAuditEngine {
@@ -105,7 +105,7 @@ impl EmbeddedAuditEngine {
         end: Option<Timestamp>,
     ) -> Result<bool, AuditError> {
         let check_lock = Self::realm_lock(&self.check_locks, realm_id);
-        let _one_check_at_a_time = check_lock.lock().expect("realm check lock poisoned");
+        let _one_check_at_a_time = check_lock.lock_unpoisoned();
         for _ in 0..2 {
             if self.chain_holds(realm_id, start, end)? {
                 return Ok(true);
@@ -274,7 +274,7 @@ impl EmbeddedAuditEngine {
 
     fn prune_batch(&self, realm_id: &RealmId, batch: &[EventAddress]) -> Result<u64, AuditError> {
         let chain_lock = self.realm_chain_lock(realm_id);
-        let mut cached = chain_lock.lock().expect("realm chain lock poisoned");
+        let mut cached = chain_lock.lock_or_reset(|cached| *cached = None);
 
         let mut entries = Vec::with_capacity(batch.len());
         for event in batch {
@@ -303,7 +303,7 @@ impl EmbeddedAuditEngine {
         drop(cached);
 
         if let Err(e) = self.storage.await_batch_durable(handle) {
-            *chain_lock.lock().expect("realm chain lock poisoned") = None;
+            *chain_lock.lock_unpoisoned() = None;
             return Err(AuditError::from(e));
         }
         Ok(deleted)

@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -111,9 +112,7 @@ impl BlockCache {
 
     pub(crate) fn insert(&self, id: BlockId, block: &Arc<CachedBlock>) {
         let shard = &self.shards[self.shard_idx(id)];
-        let Ok(mut inner) = shard.inner.lock() else {
-            return;
-        };
+        let mut inner = shard.inner.lock_unpoisoned();
 
         let current = shard.map.load_full();
         if current.contains_key(&id) {
@@ -161,7 +160,7 @@ impl BlockCache {
     pub(crate) fn resident_bytes(&self) -> usize {
         self.shards
             .iter()
-            .filter_map(|s| s.inner.lock().ok().map(|i| i.bytes))
+            .map(|s| s.inner.lock_unpoisoned().bytes)
             .sum()
     }
 }

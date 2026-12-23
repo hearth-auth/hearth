@@ -112,6 +112,7 @@ fn par_request(client: &ClientId) -> PushedAuthorizationRequest {
     use base64::Engine as _;
     let digest = ring::digest::digest(&ring::digest::SHA256, b"ga-lifecycle-verifier-0123456789");
     PushedAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id: client.clone(),
         redirect_uri: REDIRECT_URI.to_string(),
@@ -128,6 +129,7 @@ fn par_request(client: &ClientId) -> PushedAuthorizationRequest {
         response_mode: None,
         prompt: None,
         max_age: None,
+        id_token_hint: None,
     }
 }
 

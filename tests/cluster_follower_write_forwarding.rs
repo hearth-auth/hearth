@@ -12,7 +12,8 @@ use cluster_fixture::{
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, CreateAuditEvent, EmbeddedAuditEngine};
 use hearth::cluster::peer_identity::PeerStanding;
 use hearth::cluster::{
-    ClusterEngine, ClusterId, FollowerStamp, IncomingRpcDispatch, LeaderRpcAnswer, NodeInfo,
+    ClusterEngine, ClusterId, FollowerStamp, ForwardDeadline, IncomingRpcDispatch, LeaderRpcAnswer,
+    NodeInfo,
 };
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
 use hearth::identity::prelude::*;
@@ -268,6 +269,7 @@ fn push_par_on(identity: &EmbeddedIdentityEngine, realm_id: &RealmId, node_id: u
         .push_authorization_request(
             realm_id,
             &hearth::identity::PushedAuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client,
                 redirect_uri: REDIRECT.to_string(),
@@ -282,6 +284,7 @@ fn push_par_on(identity: &EmbeddedIdentityEngine, realm_id: &RealmId, node_id: u
                 response_mode: None,
                 prompt: None,
                 max_age: None,
+                id_token_hint: None,
             },
         )
         .unwrap_or_else(|e| panic!("node {node_id} refused a PAR push: {e:?}"));
@@ -787,6 +790,7 @@ impl IncomingRpcDispatch for HeldAdoption {
         payload: &[u8],
         leader_quorum_ack_age_ms: Option<u64>,
         follower_stamp_echo: Option<FollowerStamp>,
+        leader_stamp: Option<FollowerStamp>,
         arrived: std::time::Instant,
     ) -> Result<LeaderRpcAnswer, String> {
         IncomingRpcDispatch::append_entries(
@@ -794,6 +798,7 @@ impl IncomingRpcDispatch for HeldAdoption {
             payload,
             leader_quorum_ack_age_ms,
             follower_stamp_echo,
+            leader_stamp,
             arrived,
         )
         .await
@@ -807,16 +812,24 @@ impl IncomingRpcDispatch for HeldAdoption {
         IncomingRpcDispatch::install_snapshot(&*self.engine, payload).await
     }
 
-    async fn forward_write(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
-        IncomingRpcDispatch::forward_write(&*self.engine, payload).await
+    async fn forward_write(
+        &self,
+        payload: &[u8],
+        deadline: Option<ForwardDeadline>,
+    ) -> Result<Vec<u8>, String> {
+        IncomingRpcDispatch::forward_write(&*self.engine, payload, deadline).await
     }
 
     async fn node_info(&self) -> Result<NodeInfo, String> {
         IncomingRpcDispatch::node_info(&*self.engine).await
     }
 
-    async fn forward_membership_change(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
-        IncomingRpcDispatch::forward_membership_change(&*self.engine, payload).await
+    async fn forward_membership_change(
+        &self,
+        payload: &[u8],
+        deadline: Option<ForwardDeadline>,
+    ) -> Result<Vec<u8>, String> {
+        IncomingRpcDispatch::forward_membership_change(&*self.engine, payload, deadline).await
     }
 }
 

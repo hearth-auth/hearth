@@ -297,7 +297,7 @@ Hearth's internal hot path validates tokens via **session lookup**, not signatur
 
 **Signing:**
 
-- Token signing MUST use asymmetric algorithms only. **Ed25519 (EdDSA)** signs everything Hearth issues and validates. The one exception is RS256 for the **ID tokens** of a client that registered `id_token_signed_response_alg: RS256` (OIDC Core §15.1 interop; see [openspec/specs/oidc-provider/spec.md](../../openspec/specs/oidc-provider/spec.md)). RS256 MUST NOT be accepted by any path that validates an access, refresh, logout or required-action token.
+- Token signing MUST use asymmetric algorithms only. **Ed25519 (EdDSA)** signs everything Hearth issues and validates. The one exception is RS256 for the **ID tokens** and **logout tokens** of a client that registered `id_token_signed_response_alg: RS256` (OIDC Core §15.1 interop; see [openspec/specs/oidc-provider/spec.md](../../openspec/specs/oidc-provider/spec.md)). RS256 MUST NOT be accepted by any path that validates an access, refresh or required-action token.
 - A SAML `AuthnRequest` is not a token. Hearth signs it with RSA-SHA256 and the realm's SAML key when the connector sets `sign_authn_requests`, because SAML identity providers do not verify Ed25519 (see [openspec/specs/saml-sp-profile/spec.md](../../openspec/specs/saml-sp-profile/spec.md)). That key signs nothing else.
 - Symmetric signing algorithms (HS256, HS384, HS512) MUST NOT be supported. This eliminates the class of vulnerabilities where a verification key can forge tokens.
 - `alg: none` MUST be rejected unconditionally.
@@ -364,6 +364,9 @@ Each layer validates what it is responsible for. **Each layer MUST validate its 
 - Read-heavy shared data MUST use lock-free structures: `core::EpochCell` (built on `crossbeam-epoch`) on the hot path. `RwLock` (`core::SwapCell`) is a fallback when lock-free is impractical, and is not permitted on the hot path.
 - `arc-swap` MUST NOT be used: 1.9.2 corrupts the heap under the `load` + `rcu` pattern and no release fixes it (tasks 26.1 and 26.5, [`reports/arc-swap-use-after-free-2026-09-21.md`](https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/arc-swap-use-after-free-2026-09-21.md)). `deny.toml` bans it.
 - `Mutex` MUST NOT be held across `.await` points. Use `tokio::sync::Mutex` only when necessary, with a comment explaining why.
+- A std lock MUST be taken through the helpers in `src/core/locks.rs`, which decide what a panic under the lock means. `make structure-check` (`xtask locks check`) refuses a bare `.lock()`, `.read()` or `.write()` in `src/`.
+  - The data is whole after each step (caches, claim maps, counters): `lock_unpoisoned()` or `lock_or_reset()` takes the lock after a panic too.
+  - A panic can leave the data half written (write-ahead log, key file, memtable, flush): `lock_or_refuse()` returns an error until a restart. `/readyz` MUST be red for each of these, and a write MUST be refused before anything is written.
 
 ### 9.2 Unsafe Code
 
@@ -723,7 +726,7 @@ Key architectural decisions codified in this document, with rationale:
 | Storage | Custom embedded engine | Purpose-built for identity access patterns, no external dependencies |
 | Authorization model | Claims-based RBAC (roles, groups, permissions embedded in JWT) | Matches industry convention (Auth0/Clerk/Keycloak/Okta). Synchronous client checks with zero network cost. Resource-specific authz lives in the application layer; teams needing graph-shaped ACLs pair Hearth with a dedicated authz service (SpiceDB, OpenFGA). |
 | Token validation (hot path) | Session lookup, not signature re-verification | Sub-microsecond vs 5-50μs, instant revocation, smaller key exposure surface |
-| Signing algorithm | Ed25519 (asymmetric only); RS256 for ID tokens a client opts into | No HS256 eliminates token forgery from compromised verification keys; RS256 ID tokens are mandatory for OpenID certification and are never accepted as access tokens |
+| Signing algorithm | Ed25519 (asymmetric only); RS256 for the ID and logout tokens of a client that opts in | No HS256 eliminates token forgery from compromised verification keys; RS256 ID tokens are mandatory for OpenID certification and are never accepted as access tokens |
 | Password hashing | Argon2id, OWASP parameters | Security over latency — hashing is off the hot path |
 | Multi-tenancy | Logical isolation, type-enforced | Cross-realm users are inherent to identity systems; physical isolation makes this painful |
 | Cluster consensus | `openraft` | Proven library, not custom — Raft is subtle and `openraft` is battle-tested |

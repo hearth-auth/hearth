@@ -1,3 +1,4 @@
+use crate::core::RwLockUnpoisoned;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -161,6 +162,15 @@ impl WebState {
         self.app_css_etag = etag_for_bytes(&bytes);
         self.app_css = Arc::new(bytes);
         self
+    }
+
+    #[must_use]
+    pub(super) fn outgoing_http(
+        &self,
+    ) -> Arc<dyn crate::identity::federation::FederationHttpTransport> {
+        self.federation_http
+            .clone()
+            .unwrap_or_else(|| Arc::new(crate::identity::federation::UreqFederationTransport))
     }
 
     #[must_use]
@@ -381,14 +391,12 @@ impl WebState {
     }
 
     pub fn set_current_realm(&self, realm_id: RealmId) {
-        if let Ok(mut guard) = self.current_realm.write() {
-            *guard = Some(realm_id);
-        }
+        *self.current_realm.write_unpoisoned() = Some(realm_id);
     }
 
     #[must_use]
     pub fn current_realm(&self) -> Option<RealmId> {
-        self.current_realm.read().ok().and_then(|g| g.clone())
+        self.current_realm.read_unpoisoned().clone()
     }
 
     #[must_use]

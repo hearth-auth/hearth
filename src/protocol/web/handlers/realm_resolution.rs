@@ -2,7 +2,7 @@ use askama::Template;
 use axum::http::StatusCode;
 use axum::response::Response;
 
-use crate::identity::Realm;
+use crate::identity::{Realm, RealmStatus};
 
 use super::super::handlers_common::lookup_failed;
 use super::super::realm_resolver::{self, Unresolved};
@@ -84,6 +84,7 @@ pub(in crate::protocol::web) async fn resolve_pre_auth_realm(
 ) -> Result<PreAuthRealm, Response> {
     let path_realm_present = path_realm.is_some();
     match realm_resolver::resolve(state, path_realm.as_deref()).await {
+        Ok(realm) if realm.status() != RealmStatus::Active => Err(realm_closed_response()),
         Ok(realm) => {
             let action_prefix = if path_realm_present {
                 format!("/ui/realms/{}", realm.name())
@@ -124,6 +125,14 @@ pub(in crate::protocol::web) async fn resolve_admin_realm(
             Err(lookup_failed(&e))
         }
     }
+}
+
+fn realm_closed_response() -> Response {
+    let tmpl = crate::protocol::web::handlers_common::NotFoundTemplate::titled(
+        "Service unavailable",
+        "Sign-in is not available right now. Please try again later.".to_string(),
+    );
+    render_status(&tmpl, StatusCode::SERVICE_UNAVAILABLE)
 }
 
 fn realm_required_response(state: &WebState) -> Response {

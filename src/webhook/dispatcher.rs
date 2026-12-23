@@ -1,3 +1,4 @@
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -44,7 +45,14 @@ pub async fn run_dispatcher(
         tokio::select! {
             result = rx.recv() => {
                 match result {
-                    Ok(event) => dispatch_event(&engine, &clock, &event),
+                    Ok(event) => {
+                        let dispatched = catch_unwind(AssertUnwindSafe(|| {
+                            dispatch_event(&engine, &clock, &event);
+                        }));
+                        if dispatched.is_err() {
+                            error!("webhook dispatch panicked; the event was not delivered");
+                        }
+                    }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         warn!("webhook dispatcher lagged, skipped {n} events");
                     }
@@ -415,6 +423,7 @@ mod tests {
     #[derive(Clone)]
     struct SignallingWebhookEngine {
         sub: WebhookSubscription,
+        panics: bool,
         recorded: tokio::sync::mpsc::UnboundedSender<std::thread::ThreadId>,
     }
 
@@ -452,6 +461,10 @@ mod tests {
             _query: &WebhookQuery,
         ) -> Result<Vec<super::super::types::WebhookSubscription>, super::super::WebhookError>
         {
+            if self.panics {
+                let _ = self.recorded.send(std::thread::current().id());
+                panic!("simulated panic while the subscriptions are read");
+            }
             Ok(vec![self.sub.clone()])
         }
         fn import(
@@ -495,6 +508,31 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_panic_on_one_event_does_not_stop_the_dispatcher() {
+        let (recorded, mut listed) = tokio::sync::mpsc::unbounded_channel();
+        let (events, rx) = audit_event_channel();
+        let (_shutdown, shutdown_rx) = tokio::sync::watch::channel(());
+        let dispatcher = tokio::spawn(run_dispatcher(
+            Arc::new(SignallingWebhookEngine {
+                sub: permit_test_subscription(),
+                panics: true,
+                recorded,
+            }),
+            Arc::new(crate::core::SystemClock),
+            rx,
+            shutdown_rx,
+        ));
+        for nth in ["first", "second"] {
+            events.send(permit_test_event()).expect("dispatcher runs");
+            tokio::time::timeout(Duration::from_secs(5), listed.recv())
+                .await
+                .expect("no dispatch within 5 s")
+                .unwrap_or_else(|| panic!("the dispatcher stopped before the {nth} event"));
+        }
+        dispatcher.abort();
+    }
+
     fn permit_test_subscription() -> super::super::types::WebhookSubscription {
         super::super::types::WebhookSubscription {
             id: crate::core::WebhookId::generate(),
@@ -528,6 +566,7 @@ mod tests {
         let sub = permit_test_subscription();
         let engine = Arc::new(SignallingWebhookEngine {
             sub: sub.clone(),
+            panics: false,
             recorded: tx,
         });
         let clock = Arc::new(crate::core::SystemClock) as Arc<dyn Clock>;
@@ -576,6 +615,7 @@ mod tests {
         let (tx, mut writes) = tokio::sync::mpsc::unbounded_channel();
         let mut engine = SignallingWebhookEngine {
             sub: permit_test_subscription(),
+            panics: false,
             recorded: tx,
         };
         let enabled = Arc::new(engine.clone()) as Arc<dyn WebhookEngine>;

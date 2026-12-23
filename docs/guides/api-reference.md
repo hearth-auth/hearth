@@ -213,16 +213,18 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 |---|---|---|---|
 | Discovery | `GET` | `/health` | Liveness probe |
 | Discovery | `GET` | `/.well-known/openid-configuration` | OIDC Discovery 1.0 metadata |
+| Discovery | `GET` | `/.well-known/oauth-authorization-server/realms/{realm}` | The realm's metadata at its RFC 8414 address (also `/.well-known/openid-configuration/realms/{realm}`) |
+| Discovery | `GET` | `/.well-known/oauth-protected-resource`, `…/realms/{realm}` | RFC 9728 metadata: which issuer to use |
 | Discovery | `GET` | `/jwks` | Per-realm public signing keys (aliases: `/certs`, `/.well-known/jwks.json`) |
 | OAuth/OIDC | `GET`/`POST` | `/authorize` | Authorization request — `GET` is the browser redirect entry point, `POST` the form-post variant |
-| OAuth/OIDC | `POST` | `/token` | Token exchange (code / refresh / client_credentials / device_code) |
+| OAuth/OIDC | `POST` | `/token` | Token exchange (code / refresh / client_credentials / device_code). The answer states the real `expires_in` and the granted `scope`; a refresh can send a smaller `scope` |
 | OAuth/OIDC | `POST` | `/revoke` | RFC 7009 revocation |
 | OAuth/OIDC | `POST` | `/introspect` | RFC 7662 introspection |
 | OAuth/OIDC | `GET` | `/userinfo` | OIDC UserInfo |
 | OAuth/OIDC | `POST` | `/device_authorization` | RFC 8628 device code start |
 | OAuth/OIDC | `POST` | `/register` | RFC 7591 dynamic client registration |
 | OAuth/OIDC | `POST` | `/clients` | Static client registration (used by `hearth app create`) |
-| OAuth/OIDC | `GET`/`POST` | `/end_session` | OIDC RP-initiated logout; fans out to back-channel and front-channel URIs |
+| OAuth/OIDC | `GET`/`POST` | `/end_session` | OIDC RP-initiated logout; `POST` reads query or form parameters. Notifies the back-channel and front-channel URIs of every client signed in from the same browser session |
 | Admin | `GET`/`POST` | `/admin/users` | List / create users |
 | Admin | `POST` | `/admin/users/bulk` | Bulk user creation (max 10,000 users per request) |
 | Admin | `POST` | `/admin/users/import` | Import users from JSON (max 10,000 users per request) |
@@ -273,6 +275,8 @@ All `/admin/*` routes require a bearer token whose `permissions` claim contains 
 Every OAuth endpoint also answers under the realm's own address, `/realms/{realm_name}/{endpoint}`, without `X-Realm-ID` and with the same behaviour: `/authorize`, `/as/par`, `/token`, `/revoke`, `/introspect`, `/device_authorization`, `/userinfo`, `/end_session`, `/register`, `/clients`, `/v1/me/permissions`, `/oauth/authorize` and `/oauth/consents`.
 
 The six `/webauthn/*` routes answer under the realm's address too, `/realms/{realm_name}/webauthn/...`, without `X-Realm-ID` and with the same behaviour. A client built from the realm's address reaches passkeys with no second identifier; a header that names a different realm still answers `realm_mismatch`.
+
+`POST /v1/{realm}/auth/magic-link` mails a sign-in link. `{realm}` is the name or the ID of the realm; if a realm has that name, it wins.
 
 ---
 
@@ -374,11 +378,20 @@ RFC 9449 §5.2 client metadata `dpop_bound_access_tokens` (boolean, default `fal
 `POST /register` and `POST /realms/<realm-name>/register`, which echo it in the registration
 response when it is `true`. The client JSON returned by the admin routes always carries it.
 When `true`, every token request from that client — `authorization_code`, `refresh_token`,
-`client_credentials`, `jwt-bearer` and `device_code` — must carry a `DPoP` proof header, or it is
-refused with `400 invalid_dpop_proof`. The issued tokens are bound to the proof key
+`client_credentials`, `jwt-bearer`, `device_code` and token exchange — must carry a `DPoP` proof
+header, or it is refused with `400 invalid_dpop_proof`. The issued tokens are bound to the proof key
 (`cnf.jkt`, `token_type: DPoP`). A non-boolean value is refused (`422` on the admin create routes). The same
 setting is available in `hearth.yaml` as
 `realms.<name>.applications.<app>.dpop_bound_access_tokens`.
+
+Send a bound access token as `Authorization: DPoP <token>`, with a `DPoP` proof header for the request.
+`Authorization: Bearer` with a bound token, and `Authorization: DPoP` with an unbound one, answer `401
+invalid_token`. Introspection answers `token_type: DPoP` and `cnf.jkt` for a bound token.
+
+A public client can bind a grant that has no key yet: the first refresh with a proof binds it, and
+later refreshes need the same key. To tie an authorization code to a key, send its JWK thumbprint as
+`dpop_jkt` in the authorization request, or a `DPoP` proof with the pushed request (`/as/par`). The
+code is then redeemed only with a proof from that key.
 
 The Hearth SDKs do not check DPoP proofs yet and refuse a bound token with `401`. Turn this on
 only for a client whose tokens go to Hearth itself, or to an API that checks the proof on its own.
@@ -433,6 +446,39 @@ Whether DCR is
 open, token-gated, or disabled is controlled by `realms.<name>.auth.dcr.mode` in
 `hearth.yaml` (see [docs/guides/configuration-reference.md — `realms.<name>.auth.dcr`](configuration-reference.md#realmsnameauthdcr)).
 
+A page in a browser can call `/register` from any origin. The client it registers can read token
+answers from the origins of its `redirect_uris`.
+
+### Client ID Metadata Documents
+
+An app can sign users in without being registered. It publishes a JSON document and uses the `https`
+address of that document as its `client_id`:
+
+```json
+{
+  "client_id": "https://app.example.com/oauth/client.json",
+  "client_name": "Example App",
+  "redirect_uris": ["https://app.example.com/callback"],
+  "token_endpoint_auth_method": "none"
+}
+```
+
+A realm accepts this only when an administrator turns it on, with
+`realms.<name>.auth.dcr.client_id_metadata_documents: true` in `hearth.yaml`. The realm's
+discovery document then says `"client_id_metadata_document_supported": true`.
+
+- Hearth reads the document after the user has signed in, and again after an hour. The user always
+  sees the consent page, at each sign-in, which shows the host of the document and of the redirect
+  address.
+- The address has a path, a lowercase host, and no query, fragment or `%` escape. The document is at
+  most 10 KB. Redirects and private network addresses are refused.
+- The app is a public, third-party client: it uses PKCE and names each `scope` it wants. Documents with
+  another `token_endpoint_auth_method` than `none` are refused.
+- When the setting is turned off, no such app can start a sign-in. An app that is already signed in
+  keeps its tokens until they end or an administrator archives it.
+- To block an app, archive it in the console. A deleted app comes back the next time it is used.
+- An app must start a sign-in with a normal authorization request before it can use `/as/par`.
+
 ### ID-token signing algorithm (`id_token_signed_response_alg`)
 
 Every registration surface above — and `PATCH /admin/applications/{id}` — accepts
@@ -441,7 +487,7 @@ Every registration surface above — and `PATCH /admin/applications/{id}` — ac
 `400` on the admin routes. When the field is omitted, **dynamic registration defaults to
 `RS256`** (OpenID Connect Registration §2) and the admin routes default to `EdDSA`; the
 registration response and the client record always report the resolved value. The setting
-affects ID tokens only — access and refresh tokens are EdDSA for every client. See [openspec/specs/oidc-provider/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/oidc-provider/spec.md).
+affects ID tokens and back-channel logout tokens only — access and refresh tokens are EdDSA for every client. See [openspec/specs/oidc-provider/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/oidc-provider/spec.md).
 
 ---
 

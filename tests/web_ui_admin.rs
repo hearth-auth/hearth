@@ -2518,15 +2518,12 @@ fn enrol_passkey(rig: &TestRig, user: &hearth::core::UserId) {
 
 #[tokio::test]
 async fn admin_edit_sets_no_password_for_a_user_who_signs_in_another_way() {
+    use hearth_test_support::connector::{register_connector, ISSUER};
     let rig = build_rig();
     let with_provider = user_without_password(&rig, "provider@acme.test");
+    let idp = register_connector(rig.identity.as_ref(), &rig.realm_id);
     rig.identity
-        .link_external_identity(
-            &rig.realm_id,
-            &with_provider,
-            &hearth::core::IdpId::generate(),
-            "ext-pat",
-        )
+        .link_external_identity(&rig.realm_id, &with_provider, &idp, ISSUER, "ext-pat")
         .expect("link");
     let with_passkey = user_without_password(&rig, "passkey@acme.test");
     enrol_passkey(&rig, &with_passkey);

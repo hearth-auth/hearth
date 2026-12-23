@@ -1,5 +1,6 @@
+use crate::core::LockUnpoisoned;
 use std::net::IpAddr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::core::{rate_limit_key, ExpiringMap, LimiterClock, RealmId};
@@ -132,27 +133,24 @@ impl RequestShaper {
 
     fn check_at(&self, peer_ip: IpAddr, realm: Option<RealmKey>, now: Instant) -> ShaperOutcome {
         if let Some(ip_limit) = self.config.ip_rps {
-            let count = self
-                .ip_windows
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .upsert(
-                    rate_limit_key(peer_ip),
-                    now,
-                    || SlidingWindow::new(now),
-                    |w| w.increment(now),
-                );
+            let count = self.ip_windows.lock_unpoisoned().upsert(
+                rate_limit_key(peer_ip),
+                now,
+                || SlidingWindow::new(now),
+                |w| w.increment(now),
+            );
             if count > ip_limit {
                 return ShaperOutcome::IpLimited;
             }
         }
 
         if let (Some(realm_limit), Some(realm)) = (self.config.realm_rps, realm) {
-            let count = self
-                .realm_windows
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .upsert(realm, now, || SlidingWindow::new(now), |w| w.increment(now));
+            let count = self.realm_windows.lock_unpoisoned().upsert(
+                realm,
+                now,
+                || SlidingWindow::new(now),
+                |w| w.increment(now),
+            );
             if count > realm_limit {
                 return ShaperOutcome::RealmLimited;
             }
@@ -163,18 +161,12 @@ impl RequestShaper {
 
     #[must_use]
     pub fn realm_bucket_count(&self) -> usize {
-        self.realm_windows
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        self.realm_windows.lock_unpoisoned().len()
     }
 
     #[must_use]
     pub fn ip_bucket_count(&self) -> usize {
-        self.ip_windows
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        self.ip_windows.lock_unpoisoned().len()
     }
 }
 

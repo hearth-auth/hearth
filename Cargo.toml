@@ -49,10 +49,7 @@ data-encoding = "2"
 flate2 = "1"
 fs2 = "0.4"
 hyper = "1"
-# `server-graceful` supplies the connection watcher the TLS accept loop uses to
-# drain in-flight requests on SIGTERM (audit 2026-08-28 §4.11#9). It pulls in no
-# new crate — the feature only enables `tokio/sync`.
-hyper-util = { version = "0.1", features = ["tokio", "service", "server-auto", "server-graceful"] }
+hyper-util = { version = "0.1", features = ["tokio", "service", "server-auto"] }
 # CIDR matching for `server.trusted_proxies` (`core::TrustedProxy`). Already in
 # the dependency tree through hyper-util, so it adds no new crate.
 ipnet = "2"
@@ -118,7 +115,7 @@ redb = "2"
 tonic = { version = "0.14", features = ["transport", "tls-ring", "gzip"] }
 tonic-prost = "0.14"
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["trace"] }
+tower-http = { version = "0.6", features = ["catch-panic", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tracing-opentelemetry = "0.33"
@@ -298,7 +295,7 @@ opt-level = 3
 
 [profile.release]
 overflow-checks = true
-panic = "abort"
+panic = "unwind"
 lto = "thin"
 strip = "symbols"
 

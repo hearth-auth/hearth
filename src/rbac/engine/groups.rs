@@ -38,6 +38,17 @@ impl GroupEngine for EmbeddedRbacEngine {
         Ok(group)
     }
 
+    fn get_group_by_slug(
+        &self,
+        realm_id: &RealmId,
+        slug: &str,
+    ) -> Result<Option<Group>, RbacError> {
+        match self.load_group_id_by_slug(realm_id, slug)? {
+            Some(group_id) => self.get_group(realm_id, &group_id),
+            None => Ok(None),
+        }
+    }
+
     fn get_group(
         &self,
         realm_id: &RealmId,
