@@ -1,3 +1,4 @@
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use crate::core::{ImportOutcome, OrganizationId, RealmId, UserId};
@@ -48,6 +49,16 @@ impl RbacStore {
         end: &[u8],
     ) -> Result<Vec<Vec<u8>>, StorageError> {
         self.storage.scan_keys(realm_id, start, end)
+    }
+
+    pub(super) fn visit_keys(
+        &self,
+        realm_id: &RealmId,
+        start: &[u8],
+        end: &[u8],
+        visit: &mut dyn FnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<(), StorageError> {
+        self.storage.visit_keys(realm_id, start, end, visit)
     }
 
     pub(super) fn visit_entries(

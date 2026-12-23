@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+use std::ops::ControlFlow;
 use std::sync::{Arc, OnceLock, Weak};
 
 use crate::core::{Clock, ImportOutcome, RealmId, UserId};
@@ -170,6 +172,12 @@ impl EmbeddedRbacEngine {
         })
     }
 
+    pub(super) fn lock_writes(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.assign_write_lock
+            .lock()
+            .expect("assign write lock poisoned")
+    }
+
     pub(super) fn org_rows_named(
         &self,
         realm_id: &RealmId,
@@ -177,8 +185,15 @@ impl EmbeddedRbacEngine {
     ) -> Result<Vec<Vec<u8>>, RbacError> {
         let prefix = keys::org_extra_role_realm_scan_prefix(realm_id);
         let end = keys::prefix_end(&prefix);
-        let mut rows = self.store.scan_keys(realm_id, &prefix, &end)?;
-        rows.retain(|k| Self::org_role_key_holder(k, role_name).is_some());
+        let mut rows = Vec::new();
+        self.store.visit_keys(realm_id, &prefix, &end, &mut |key| {
+            if key.ends_with(role_name.as_bytes())
+                && Self::org_role_key_holder(key, role_name).is_some()
+            {
+                rows.push(key.to_vec());
+            }
+            ControlFlow::Continue(())
+        })?;
         Ok(rows)
     }
 
@@ -187,26 +202,36 @@ impl EmbeddedRbacEngine {
         realm_id: &RealmId,
         role: &Role,
     ) -> Result<(), RbacError> {
-        let _guard = self
-            .assign_write_lock
-            .lock()
-            .expect("assign write lock poisoned");
-        let stale = if self.load_role_id_by_name(realm_id, &role.name)? == Some(role.id.clone()) {
-            Vec::new()
-        } else {
-            self.org_rows_named(realm_id, &role.name)?
+        let owns = |name: &str| -> Result<bool, RbacError> {
+            Ok(self.load_role_id_by_name(realm_id, name)?.as_ref() == Some(&role.id))
         };
-        self.store.write_batch(
-            realm_id,
-            &[
-                (keys::encode_role(&role.id), Self::ser(role)?),
-                (
-                    keys::encode_role_name(realm_id, &role.name),
-                    Self::ser(&role.id)?,
-                ),
-            ],
-            &stale,
-        )?;
+        let mut puts = vec![
+            (keys::encode_role(&role.id), Self::ser(role)?),
+            (
+                keys::encode_role_name(realm_id, &role.name),
+                Self::ser(&role.id)?,
+            ),
+        ];
+        let mut deletes = Vec::new();
+        let mut moved = HashSet::new();
+        if let Some(old) = self.load_role(realm_id, &role.id)? {
+            if old.name != role.name && owns(&old.name)? {
+                deletes.push(keys::encode_role_name(realm_id, &old.name));
+                for key in self.org_rows_named(realm_id, &old.name)? {
+                    let holder = &key[..key.len() - old.name.len()];
+                    moved.insert([holder, role.name.as_bytes()].concat());
+                    deletes.push(key);
+                }
+            }
+        }
+        if !owns(&role.name)? {
+            let mut stale = self.org_rows_named(realm_id, &role.name)?;
+            stale.retain(|key| !moved.contains(key));
+            deletes.extend(stale);
+        }
+        let value = Self::ser(&role.name)?;
+        puts.extend(moved.into_iter().map(|key| (key, value.clone())));
+        self.store.write_batch(realm_id, &puts, &deletes)?;
         Ok(())
     }
 

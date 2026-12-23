@@ -1270,3 +1270,119 @@ fn a_restored_role_keeps_its_own_holders_and_takes_none_from_the_role_it_replace
         "another role that takes over the name"
     );
 }
+
+#[test]
+fn a_restore_that_renames_a_role_takes_its_holders_along_and_frees_the_old_name() {
+    let (e, realm) = mk_engine();
+    let org = OrganizationId::new(uuid::Uuid::new_v4());
+    let user = UserId::generate();
+    let id = mk_role(&e, &realm, "billing", "docs.read");
+    let backup = RoleEngine::get_role(&e, &realm, &id)
+        .expect("get")
+        .expect("role");
+    rename_role(&e, &realm, &id, "finance");
+    e.add_additional_role(&realm, &org, &user, "finance", None)
+        .expect("extra role");
+
+    e.import_role(&realm, &backup, true).expect("import");
+    assert_eq!(
+        e.list_additional_roles(&realm, &org, &user).expect("list"),
+        ["billing"]
+    );
+    assert_eq!(
+        org_permissions(&e, &realm, &org, &user),
+        [perm("docs.read")]
+    );
+
+    mk_role(&e, &realm, "finance", "docs.delete");
+    assert_eq!(
+        org_permissions(&e, &realm, &org, &user),
+        [perm("docs.read")],
+        "the old name is free and reaches nobody"
+    );
+}
+
+#[test]
+fn a_role_that_lost_its_name_leaves_the_new_owner_alone() {
+    let (e, realm) = mk_engine();
+    let org = OrganizationId::new(uuid::Uuid::new_v4());
+    let user = UserId::generate();
+    let first = mk_role(&e, &realm, "billing", "docs.delete");
+    let (source, from) = mk_engine();
+    let second = mk_role(&source, &from, "billing", "docs.read");
+    let mut role = RoleEngine::get_role(&source, &from, &second)
+        .expect("get")
+        .expect("role");
+    role.realm_id = realm.clone();
+    e.import_role(&realm, &role, false).expect("import");
+    e.add_additional_role(&realm, &org, &user, "billing", None)
+        .expect("extra role");
+
+    rename_role(&e, &realm, &first, "owner");
+
+    let owner = e.get_role_by_name(&realm, "billing").expect("get");
+    assert_eq!(owner.expect("still there").id, second);
+    assert_eq!(
+        org_permissions(&e, &realm, &org, &user),
+        [perm("docs.read")]
+    );
+}
+
+fn at_the_same_time<A: Send, B: Send>(
+    a: impl FnOnce() -> A + Send,
+    b: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|threads| {
+        let a = threads.spawn(|| {
+            start.wait();
+            a()
+        });
+        start.wait();
+        let b = b();
+        (a.join().expect("thread"), b)
+    })
+}
+
+#[test]
+fn a_rename_beside_a_creation_or_a_deletion_leaves_one_role_per_name() {
+    let (e, realm) = mk_engine();
+    let rename = |id: &RoleId, name: &str| {
+        e.update_role(
+            &realm,
+            id,
+            &UpdateRoleRequest {
+                name: Some(name.to_string()),
+                ..Default::default()
+            },
+        )
+    };
+    let create = |name: &str| {
+        e.create_role(
+            &realm,
+            &CreateRoleRequest {
+                name: name.to_string(),
+                ..Default::default()
+            },
+        )
+    };
+    for round in 0..300 {
+        let (old, new) = (format!("old-{round}"), format!("new-{round}"));
+        let id = mk_role(&e, &realm, &old, "docs.read");
+        let (renamed, created) = at_the_same_time(|| rename(&id, &new), || create(&new));
+        assert_ne!(
+            renamed.is_ok(),
+            created.is_ok(),
+            "round {round}: one of the two gets the name"
+        );
+        if renamed.is_err() {
+            rename(&id, &format!("{new}-late")).expect("rename");
+        }
+
+        let gone = format!("gone-{round}");
+        let (_, deleted) =
+            at_the_same_time(|| rename(&id, &gone), || e.delete_role(&realm, &id, true));
+        deleted.expect("delete");
+        create(&gone).expect("the name of a deleted role is free");
+    }
+}

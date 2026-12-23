@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use crate::core::RealmId;
 
 use crate::rbac::error::RbacError;
@@ -16,6 +14,7 @@ impl RoleEngine for EmbeddedRbacEngine {
         Self::validate_role_name(&req.name)?;
         Self::validate_permissions_for_operator(&req.permissions)?;
 
+        let _guard = self.lock_writes();
         if self.load_role_id_by_name(realm_id, &req.name)?.is_some() {
             return Err(RbacError::DuplicateRoleName);
         }
@@ -65,23 +64,21 @@ impl RoleEngine for EmbeddedRbacEngine {
         role_id: &RoleId,
         req: &UpdateRoleRequest,
     ) -> Result<Role, RbacError> {
-        let _guard = self
-            .assign_write_lock
-            .lock()
-            .expect("assign write lock poisoned");
+        let _guard = self.lock_writes();
         let Some(mut role) = self.load_role(realm_id, role_id)? else {
             return Err(RbacError::RoleNotFound);
         };
         Self::refuse_yaml_managed_role(&role)?;
 
-        let mut old_name: Option<String> = None;
+        let mut renamed = false;
         if let Some(new_name) = &req.name {
             Self::validate_role_name(new_name)?;
             if new_name != &role.name {
                 if self.load_role_id_by_name(realm_id, new_name)?.is_some() {
                     return Err(RbacError::DuplicateRoleName);
                 }
-                old_name = Some(std::mem::replace(&mut role.name, new_name.clone()));
+                role.name.clone_from(new_name);
+                renamed = true;
             }
         }
 
@@ -114,30 +111,12 @@ impl RoleEngine for EmbeddedRbacEngine {
 
         role.updated_at = self.clock.now();
 
-        let mut puts = vec![(keys::encode_role(&role.id), Self::ser(&role)?)];
-        let mut deletes = Vec::new();
-        if let Some(old_name) = old_name {
-            puts.push((
-                keys::encode_role_name(realm_id, &role.name),
-                Self::ser(&role.id)?,
-            ));
-            deletes.push(keys::encode_role_name(realm_id, &old_name));
-            let held = self.org_rows_named(realm_id, &old_name)?;
-            let renamed: HashSet<Vec<u8>> = held
-                .iter()
-                .map(|key| {
-                    let holder = &key[..key.len() - old_name.len()];
-                    [holder, role.name.as_bytes()].concat()
-                })
-                .collect();
-            let mut stale = self.org_rows_named(realm_id, &role.name)?;
-            stale.retain(|key| !renamed.contains(key));
-            deletes.extend(stale);
-            deletes.extend(held);
-            let value = Self::ser(&role.name)?;
-            puts.extend(renamed.into_iter().map(|key| (key, value.clone())));
+        if renamed {
+            self.store_named_role(realm_id, &role)?;
+        } else {
+            self.store
+                .put(realm_id, &keys::encode_role(&role.id), &Self::ser(&role)?)?;
         }
-        self.store.write_batch(realm_id, &puts, &deletes)?;
 
         Ok(role)
     }
@@ -148,6 +127,7 @@ impl RoleEngine for EmbeddedRbacEngine {
         role_id: &RoleId,
         cascade: bool,
     ) -> Result<(), RbacError> {
+        let guard = self.lock_writes();
         let Some(role) = self.load_role(realm_id, role_id)? else {
             return Err(RbacError::RoleNotFound);
         };
@@ -189,6 +169,7 @@ impl RoleEngine for EmbeddedRbacEngine {
         deletes.push(keys::encode_role(role_id));
         deletes.push(keys::encode_role_name(realm_id, &role.name));
         self.store.write_batch(realm_id, &puts, &deletes)?;
+        drop(guard);
 
         for subject in &subjects {
             match subject {
