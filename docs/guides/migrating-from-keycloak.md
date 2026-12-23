@@ -202,7 +202,7 @@ value your applications have hard-coded or discovered previously.
 
 Keycloak's client admin URL is no longer relevant. For each OAuth application, confirm that the redirect URIs configured on the application in Hearth match what your app sends. Edit via:
 - Admin UI: `/ui/admin/applications/<client-id>/edit`
-- Or update `hearth.yaml` under `realms.<name>.clients` and run `hearth config reload`
+- Or update `hearth.yaml` under `realms.<name>.applications` and run `hearth config reload`
 
 ### Rotate signing keys (recommended)
 

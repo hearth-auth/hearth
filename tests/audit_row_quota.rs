@@ -3,7 +3,7 @@ use hearth_test_support::common;
 use hearth::audit::{AuditAction, AuditEngine, AuditRetentionConfig, CreateAuditEvent};
 use hearth::core::{Clock, SystemClock};
 use hearth::core::{RealmId, Timestamp};
-use hearth::identity::audit_prune::prune_realm_audit;
+use hearth::identity::audit_prune::{prune_realm_audit, realm_retention};
 use hearth::identity::{CreateRealmRequest, Realm, RealmConfig, RealmQuotaConfig};
 use hearth::storage::{ScanEntry, StorageEngine, StorageError};
 
@@ -77,6 +77,32 @@ async fn the_retention_in_the_realm_settings_decides_what_the_prune_deletes() {
         let report = prune_realm_audit(h.audit(), h.storage(), &realm, in_100_days);
 
         assert_eq!(report.deleted_by_age, deleted, "{retention_days:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_retention_of_the_file_wins_over_a_stored_one() {
+    let h = common::TestHarness::in_process().await.expect("setup");
+    for (in_file, expected) in [(None, 7), (Some(365), 365), (Some(0), 0)] {
+        let config = RealmConfig {
+            audit_retention_days: in_file,
+            ..RealmConfig::default()
+        };
+        let request = CreateRealmRequest {
+            name: format!("retention-{}", uuid::Uuid::new_v4()),
+            config: Some(config),
+        };
+        let realm = h.identity().create_realm(&request).expect("create realm");
+        let stored = AuditRetentionConfig {
+            retention_days: 7,
+            max_rows: Some(1_000),
+        };
+        h.audit()
+            .set_retention_config(realm.id(), &stored)
+            .expect("set retention");
+        let used = realm_retention(h.audit(), &realm).expect("retention");
+        assert_eq!(used.retention_days, expected, "{in_file:?}");
+        assert_eq!(used.max_rows, Some(1_000));
     }
 }
 
