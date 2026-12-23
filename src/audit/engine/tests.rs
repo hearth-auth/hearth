@@ -1393,3 +1393,38 @@ fn a_tampered_imported_event_is_detected() {
         "an edited imported event must fail verification"
     );
 }
+
+#[test]
+fn a_time_before_1970_sorts_before_every_event() {
+    let (engine, realm_id, clock) = setup_with_clock();
+    clock.advance(-6_000_000);
+    for _ in 0..3 {
+        engine
+            .append(&CreateAuditEvent {
+                realm_id: realm_id.clone(),
+                actor: "actor".to_string(),
+                action: AuditAction::UserCreated,
+                resource_type: "user".to_string(),
+                resource_id: "u".to_string(),
+                metadata: None,
+            })
+            .expect("append");
+        clock.advance(10_000_000);
+    }
+
+    let long_ago = Timestamp::from_micros(-1);
+    let since = AuditQuery {
+        start_time: Some(long_ago),
+        ..AuditQuery::for_realm(realm_id.clone())
+    };
+    assert_eq!(engine.query(&since).expect("query").len(), 3);
+    let until = AuditQuery {
+        end_time: Some(long_ago),
+        ..AuditQuery::for_realm(realm_id.clone())
+    };
+    assert_eq!(engine.query(&until).expect("query").len(), 0);
+    assert_eq!(engine.prune_before(&realm_id, long_ago).expect("prune"), 0);
+    assert!(engine
+        .verify_integrity(&realm_id, None, None)
+        .expect("verify"));
+}

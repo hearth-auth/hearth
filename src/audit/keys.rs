@@ -18,6 +18,10 @@ fn timestamp_bytes(ts: Timestamp) -> [u8; 8] {
     ts.as_micros().cast_unsigned().to_be_bytes()
 }
 
+fn bound_bytes(ts: Timestamp) -> [u8; 8] {
+    timestamp_bytes(ts.max(Timestamp::from_micros(0)))
+}
+
 fn seq_bytes(seq: u64) -> [u8; 8] {
     seq.to_be_bytes()
 }
@@ -60,10 +64,7 @@ pub(crate) fn event_scan_prefix() -> Vec<u8> {
 }
 
 pub(crate) fn event_scan_start(timestamp: Timestamp) -> Vec<u8> {
-    let mut key = Vec::with_capacity(18);
-    key.extend_from_slice(EVENT_PREFIX.as_bytes());
-    key.extend_from_slice(&timestamp_bytes(timestamp));
-    key
+    time_bound(EVENT_PREFIX.as_bytes(), timestamp)
 }
 
 pub(crate) fn event_scan_end(timestamp: Timestamp) -> Vec<u8> {
@@ -73,7 +74,7 @@ pub(crate) fn event_scan_end(timestamp: Timestamp) -> Vec<u8> {
 pub(crate) fn time_bound(prefix: &[u8], timestamp: Timestamp) -> Vec<u8> {
     let mut key = Vec::with_capacity(prefix.len() + 8);
     key.extend_from_slice(prefix);
-    key.extend_from_slice(&timestamp_bytes(timestamp));
+    key.extend_from_slice(&bound_bytes(timestamp));
     key
 }
 

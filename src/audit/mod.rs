@@ -17,6 +17,7 @@ pub use engine::{first_broken_link, ChainVerifier, EmbeddedAuditEngine};
 pub use error::AuditError;
 pub use import::AuditImportOutcome;
 pub use pending::{AuditEnqueueFn, AuditPendingWrite};
+pub(crate) use types::retention_cutoff;
 pub use types::{
     AuditAction, AuditEvent, AuditFailurePolicy, AuditQuery, AuditRetentionConfig, CreateAuditEvent,
 };

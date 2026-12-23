@@ -616,7 +616,7 @@ impl AuditEngine for EmbeddedAuditEngine {
             let seq = head.seq + 1;
 
             let event_id = AuditEventId::generate();
-            let timestamp = self.clock.now();
+            let timestamp = self.clock.now().max(Timestamp::from_micros(0));
 
             let mut event = AuditEvent {
                 id: event_id,
