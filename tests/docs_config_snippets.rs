@@ -17,11 +17,6 @@ const KNOWN_BROKEN_SNIPPETS: &[(&str, &str, &str)] = &[
         "breach_check:",
         "breach_check has no realm YAML key (src/config/types/realm_conversion.rs maps it to ::default())",
     ),
-    (
-        "docs/guides/configuration-reference.md",
-        "pre_token_webhook:",
-        "pre_token_webhook has no realm YAML key (src/config/types/realm_conversion.rs maps it to None)",
-    ),
 ];
 
 struct Snippet {
@@ -150,6 +145,53 @@ fn every_documented_yaml_snippet_parses() {
         failures.len(),
         failures.join("\n\n")
     );
+}
+
+fn with_secrets_filled_in(body: &str, apple_key: &str) -> String {
+    let mut parts = body.split("${");
+    let mut filled = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let (name, rest) = part.split_once('}').expect("a reference is closed");
+        if name == "APPLE_PRIVATE_KEY_PEM" {
+            filled += &apple_key.replace('\n', "\\n");
+        } else {
+            filled += &"ab".repeat(32);
+        }
+        filled += rest;
+    }
+    filled
+}
+
+#[test]
+fn every_example_in_the_guides_passes_the_check() {
+    let dir = repo_root().join("docs/guides/hearth-yaml-examples");
+    let apple_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .expect("generate a P-256 key")
+        .serialize_pem();
+    let mut checked = 0usize;
+    let mut failures = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("examples directory") {
+        let path = entry.expect("entry").path();
+        let name = path.display().to_string();
+        let text = std::fs::read_to_string(&path).expect("example page");
+        for snippet in extract_yaml_blocks(&name, &text) {
+            let body = with_secrets_filled_in(&snippet.body, &apple_key);
+            let at = format!("{}:{}", snippet.source, snippet.line);
+            checked += 1;
+            match Config::from_yaml_str_unchecked(&body) {
+                Err(e) => failures.push(format!("{at}: {e}")),
+                Ok(mut config) => {
+                    config.dev_mode = true;
+                    config.server.bind_address = "127.0.0.1".to_string();
+                    for issue in config.validate_all() {
+                        failures.push(format!("{at}: {}: {}", issue.field, issue.reason));
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked >= 30, "only {checked} examples found");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

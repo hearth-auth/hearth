@@ -23,16 +23,21 @@ include those it holds only through an organization-scoped role or grant. The ru
   and of groups nested in it), `DELETE /admin/groups/{id}/members/{member_id}`,
   `DELETE /admin/groups/{id}`, `DELETE /admin/users/{id}/permissions/{permission}`,
   `DELETE /admin/organizations/{id}/members/{user_id}/roles/{role_name}`;
-- sign-out and consents: `DELETE /admin/sessions/{id}`, `POST /admin/sessions/{id}/sv-bump`,
+- group membership: `POST /admin/groups/{id}/members`, for the user, or for every user the added
+  group holds at any depth;
+- sign-out and consents: `DELETE /admin/sessions/{id}`,
   `DELETE /admin/users/{id}/consents/{client_id}`;
 - organizations: `DELETE /admin/organizations/{id}` and SCIM `DELETE /Groups/{id}` (every member
   of the organization), and SCIM `PUT`/`PATCH /Groups/{id}` (every member the change
   removes). Leaving an organization strips the admin permissions a user holds only in it;
 - role definitions: `PATCH /admin/roles/{id}`, `DELETE /admin/roles/{id}`, when the change removes an admin permission from the role's effective set — by
-  replacing its permissions or parents, by deleting it, or by renaming it (an extra organization
-  role is stored by name). Every holder is checked: users assigned the role or a role that
+  replacing its permissions or parents, by deleting it, or by renaming it. Every holder is checked: users assigned the role or a role that
   inherits from it, members of groups assigned one, and users holding one as an extra
   organization role. An edit that removes no admin permission is not checked.
+
+A chain of parent roles, and of nested groups, is at most 10 levels deep. A request that would make
+a longer one answers `413 resource_exhausted`. A chain that is already longer can still be changed,
+as long as it does not grow.
 
 `DELETE /admin/roles/{id}` answers `409 role_in_use` while the role is referenced (assignments,
 child roles, extra organization roles); `?cascade=true` removes those references atomically with
@@ -224,7 +229,7 @@ The link opens the realm's reset page, `/ui/realms/{realm}/reset-password`, unde
 | `502` | The email transport refused the message |
 | `503` | No email transport is configured |
 
-SDKs: `sendPasswordEmail` (TypeScript, PHP), `SendPasswordEmail` (Go), `send_password_email` (Python). The console's **Send reset email** and bulk **Send invite** actions send the same emails.
+SDKs: `sendPasswordEmail` (TypeScript), `SendPasswordEmail` (Go), `send_password_email` (Python). The console's **Send reset email** and bulk **Send invite** actions send the same emails.
 
 ---
 
@@ -447,6 +452,8 @@ An organization member can hold extra roles that apply only inside that organiza
 | `POST /admin/organizations/{id}/members/{user_id}/roles` | Adds one. Body: `{"role_name": "<name>"}` |
 | `DELETE /admin/organizations/{id}/members/{user_id}/roles/{role_name}` | Removes one |
 
+Renaming a role keeps its holders; the list then shows the new name.
+
 ---
 
 ## Custom attributes
@@ -565,13 +572,15 @@ Creates a new OAuth client. Body fields:
 | `client_name` | ✅ | Human-readable name |
 | `redirect_uris` | — | Allowed redirect URIs (required for `authorization_code` clients) |
 | `grant_types` | — | Array: `authorization_code`, `client_credentials`, `refresh_token`, `device_code` |
-| `client_secret` | — | Ignored: this endpoint registers public clients and discards any supplied secret (HEA-1750). For a confidential client, register it with DCR (`POST /register`) or the admin console's new-application form, which issue a Hearth-generated secret. The console's *Regenerate secret* only rotates the secret of a client that is already confidential; it refuses a public client, so it cannot turn a client created here into a confidential one. |
+| `token_endpoint_auth_method` | — | `client_secret_basic` or `client_secret_post` for a confidential client: Hearth generates the secret and returns it once, as `client_secret`. `private_key_jwt` needs `jwks`. Omitted: a public client. A caller-chosen `client_secret` is refused with `422`. |
 | `access_token_authorization` | — | Authorization mode: `"EMBEDDED"` (default), `"INTROSPECTION"`, `"DECISION"` |
-| `trust_level` | — | `"first_party"` or `"third_party"` (default). `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
+| `trust_level` | — | `"first_party"` or `"third_party"` (default); any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
 
 The `access_token_authorization` field controls how resource servers resolve permissions for tokens issued to this client. See [Token Authorization Modes](rbac.md#token-authorization-modes) for semantics.
 
-> **Security note:** Dynamic Client Registration (`POST /register`) ignores any `trust_level` supplied by the caller and always stores `"third_party"`. Only an admin token can grant `"first_party"` trust via this endpoint.
+> **Security note:** Dynamic Client Registration (`POST /register`) refuses a body with `trust_level` and always stores `"third_party"`. Only a caller with `hearth.admin` can grant `"first_party"` trust via this endpoint.
+
+**First-party apps need `hearth.admin`.** A first-party app gets the full permissions of everyone who signs in to it, without a consent screen. So creating one, making an app first-party, and changing, deleting or regenerating the secret of one need `hearth.admin`; other callers get `403`. `hearth.clients.admin` is enough to manage third-party apps and to read all apps.
 
 ```bash
 curl -X POST https://auth.example.com/admin/applications \
@@ -602,20 +611,21 @@ Returns a single client by UUID.
 
 `PATCH /admin/applications/{id}`
 
-Updates a client. All fields are optional; omitted fields are unchanged.
+Updates a client. All fields are optional; omitted fields are unchanged. An application that is
+declared in `hearth.yaml` answers `409` and does not change: edit the file instead.
 `PUT` on this path returns **405 Method Not Allowed** (audit 2026-08-28 §4.12#19).
 
 | Field | Description |
 |---|---|
 | `client_name` | New display name |
-| `redirect_uris` | Replacement redirect URI list |
-| `grant_types` | Replacement grant-type list |
+| `redirect_uris` | Replacement redirect URI list. An empty list is refused with `400` for a client whose grant types need a redirect URI. |
+| `grant_types` | Replacement grant-type list. An empty list is refused with `400`. |
 | `backchannel_logout_uri` | Back-channel logout URI; `null` clears it |
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |
 | `post_logout_redirect_uris` | Replacement post-logout redirect list |
 | `require_consent` | Whether to show the OAuth consent screen |
-| `access_token_authorization` | `"embedded"`, `"introspection"`, or `"decision"`. Refused with `409` for an application declared in `hearth.yaml` when the value differs from its current mode: set it in `hearth.yaml` instead. |
-| `trust_level` | `"first_party"` or `"third_party"`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
+| `access_token_authorization` | `"EMBEDDED"`, `"INTROSPECTION"`, or `"DECISION"` (lower case works too). Any other value is refused with `422`. |
+| `trust_level` | `"first_party"` or `"third_party"`, or the proto names `"CLIENT_TRUST_LEVEL_FIRST_PARTY"` and `"CLIENT_TRUST_LEVEL_THIRD_PARTY"`. Any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
 
 ```bash
 # Switch a client to decision mode
@@ -677,6 +687,8 @@ or
 ## Realms
 
 Realms are the top-level tenancy boundary in Hearth. They are **not created or modified through the Admin API** — they are declared in `hearth.yaml` and reconciled at startup. `POST /admin/realms` and `PATCH /admin/realms/{id}` both return `405 Method Not Allowed` with a message directing you to `hearth.yaml`.
+
+The same holds for every setting of a realm. These requests return `405 Method Not Allowed` and change nothing: `PATCH /admin/realms/{id}/config`, `PATCH /admin/realms/{id}/branding`, and `PUT` and `DELETE /admin/realms/{id}/email-templates/{kind}`. `GET` on branding and email templates still shows the values in use.
 
 To provision a realm:
 

@@ -29,12 +29,10 @@ pub mod onboarding;
 pub mod operator_token;
 pub(crate) mod otp;
 mod paging;
-pub mod pre_token_webhook;
 pub mod prelude;
 pub mod ra_token;
 pub mod search;
 pub(crate) mod search_index;
-pub mod session_version;
 pub mod sessions;
 pub mod signing_key_probe;
 pub mod step_up;
@@ -83,7 +81,7 @@ pub use mfa_policy::{realm_requires_mfa, realms_with_mfa_off, MfaSetting, OrgMfa
 pub use oidc::{
     fuzz_parse_token_exchange, AccessTokenAuthorization, ApplicationStatus, AuthorizationRequest,
     AuthorizationResponse, ClientCredentialsRequest, ClientCredentialsResponse, ClientTrustLevel,
-    CodeChallengeMethod, DecidePermissionRequest, DecidePermissionResponse,
+    CodeChallengeMethod, DecidePermissionRequest, DecidePermissionResponse, DeclaredClient,
     DeviceAuthorizationRequest, DeviceAuthorizationResponse, DeviceCodeStatus,
     GeneratedClientSecret, IdTokenSigningAlg, IntrospectionResponse, JarClaims, JwtBearerRequest,
     LiveTokenAuthority, OAuthClient, OidcConfig, OidcDiscoveryDocument, OidcTokenResponse,
@@ -96,7 +94,6 @@ pub use operator_token::{
     OPERATOR_TOKEN_MIN_TTL,
 };
 pub use paging::{cap_page_size, credential_scan_prefix_for_migration, MAX_PAGE_SIZE};
-pub use session_version::{SessionVersionStore, SvDeltaEntry, SvDeltaResponse, SvSnapshotResponse};
 pub use step_up::{
     has_step_up_credential, password_retry_after, totp_retry_after, verify_operator_step_up,
     verify_step_up, SecondFactorProof, StepUpAssertion, StepUpError, StepUpProof,
@@ -118,12 +115,12 @@ pub use types::{
     ImportUserRequest, InvitationStatus, MfaFactorExport, MfaProof, MigrationReport, Organization,
     OrganizationConfig, OrganizationInvitation, OrganizationMembership, OrganizationRole,
     OrganizationStatus, Page, PasswordEmail, PasswordEmailKind, PasswordPolicy,
-    PendingAuthorizationRequest, PreTokenWebhookConfig, PreTokenWebhookErrorPolicy, RawCredential,
-    Realm, RealmConfig, RealmQuotaConfig, RealmStatus, RegisterUserRequest, RegisterUserResponse,
-    RegistrationPolicy, RequiredAction, RestoredUserState, ScimMappingExport, ScimMappingKind,
-    Session, SessionContext, SessionLimitPolicy, SessionVersionConfig, SignInMethod,
-    UpdateOrganizationRequest, UpdateRealmRequest, UpdateUserRequest, UpdateWebhookRequest, User,
-    UserStatus, VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
+    PendingAuthorizationRequest, RawCredential, Realm, RealmConfig, RealmQuotaConfig, RealmStatus,
+    RegisterUserRequest, RegisterUserResponse, RegistrationPolicy, RequiredAction,
+    RestoredUserState, ScimMappingExport, ScimMappingKind, Session, SessionContext,
+    SessionLimitPolicy, SignInMethod, UpdateOrganizationRequest, UpdateRealmRequest,
+    UpdateUserRequest, UpdateWebhookRequest, User, UserStatus, VerificationOrigin,
+    WebAuthnAttestationPolicy, Webhook,
 };
 pub use types::{
     AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentCredential,
@@ -133,9 +130,9 @@ pub use types::{
     CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest, CrossRealmTrustPolicy,
     DelegationGrantEntry, DeriveAatRequest, IssueAatRequest, ListAgentsQuery, PlaintextApiKey,
     ProtectedResource, ProtectedResourceReconcileReport, RegisterProtectedResourceRequest,
-    RegisterSpiffeIdRequest, RetiringSigningKeyExport, RevocationExport, Rfc8693Request,
-    Rfc8693Response, SpiffeIdentityMapping, StoredDelegationGrant, TransactionTokenClaims,
-    TransactionTokenResponse, UpdateAgentRequest, UpdateProtectedResourceRequest,
+    RetiringSigningKeyExport, RevocationExport, Rfc8693Request, Rfc8693Response,
+    StoredDelegationGrant, TransactionTokenClaims, TransactionTokenResponse, UpdateAgentRequest,
+    UpdateProtectedResourceRequest,
 };
 pub use user_create_gate::{
     init_user_create_gate, user_create_gate, UserCreateGate, UserCreateGateConfig,
@@ -143,6 +140,7 @@ pub use user_create_gate::{
     DEFAULT_USER_CREATE_MAX_QUEUE_WAIT_MS,
 };
 pub use validation::fuzz_validate_redirect_uri;
+pub(crate) use validation::{validate_cors_origin, validate_logout_uri, validate_realm_name};
 pub use webauthn::{
     fuzz_parse_webauthn, AuthenticationOptions, ClientExtensionResults,
     CompleteAuthenticationParams, LargeBlobInputs, LargeBlobOutputs, PrfInputs,

@@ -560,6 +560,9 @@ hearth backup restore \
 >
 > **Fail-closed on a missing signing key (HEA-2168).** If the archive carries no restorable signing key (an unencrypted archive, one produced before signing-key export, or an encrypted archive opened without the passphrase), restore **refuses** with a clear error rather than silently minting a fresh key that would invalidate every pre-backup JWT and session. The remedy is to restore from an encrypted archive whose key round-trips (`hearth backup create --encrypt` / `HEARTH_MASTER_KEY`). If you genuinely intend to start the realm on a new key, pass `--allow-missing-signing-key` to acknowledge that every token issued before the backup will stop validating. The HTTP restore endpoint always fails closed and has no override.
 >
+> **Declared applications.** A restore does not replace an application that `hearth.yaml` declares,
+> also with `--mode overwrite`: the next start applies the file again.
+>
 > **`--mode overwrite` will not replace a live realm (audit 2026-08-28 §3 B3).** Overwrite used to
 > delete the target realm and then re-import it. `delete_realm` runs its cascade on a background
 > task for a realm above `cascade_background_threshold` and returns before that cascade finishes, so
@@ -923,7 +926,10 @@ hearth backup restore \
   --config /etc/hearth/hearth.yaml \
   --data-dir /var/lib/hearth/data
 
-# 4. Start the server
+# 4. Give the files to the user that runs the service (`hearth` in the systemd install)
+chown -R hearth:hearth /var/lib/hearth/data
+
+# 5. Start the server as that user
 hearth serve -c /etc/hearth/hearth.yaml
 ```
 

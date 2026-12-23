@@ -346,6 +346,43 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), IdentityError> {
     Ok(())
 }
 
+pub(crate) fn validate_cors_origin(origin: &str) -> Result<(), IdentityError> {
+    let as_a_browser_sends_it = || {
+        let (scheme, authority) = origin.split_once("://")?;
+        let default_port = match scheme {
+            "https" => ":443",
+            "http" => ":80",
+            _ => return None,
+        };
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) if !port.ends_with(']') => (host, Some(port)),
+            _ => (authority, None),
+        };
+        let port_ok = port.is_none_or(|p| {
+            p.parse::<u16>().is_ok_and(|n| n.to_string() == p) && !authority.ends_with(default_port)
+        });
+        let host_ok = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            Some(v6) => v6
+                .parse::<std::net::Ipv6Addr>()
+                .is_ok_and(|ip| ip.to_string() == v6),
+            None => {
+                !host.is_empty()
+                    && host.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._".contains(&b)
+                    })
+            }
+        };
+        (port_ok && host_ok).then_some(())
+    };
+    as_a_browser_sends_it().ok_or_else(|| IdentityError::InvalidInput {
+        reason: format!(
+            "'{origin}' is not an origin as a browser sends it: write the scheme, the host in \
+             lower case, and the port only if it is not the default, for example \
+             https://app.example.com"
+        ),
+    })
+}
+
 pub(crate) fn validate_logout_uri(
     field: &str,
     uri: &str,
@@ -472,6 +509,13 @@ pub(crate) fn validate_slug(slug: &str) -> Result<String, IdentityError> {
     Ok(slug.to_string())
 }
 
+pub(super) fn validate_organization(
+    slug: &str,
+    name: &str,
+) -> Result<(String, String), IdentityError> {
+    Ok((validate_slug(slug)?, validate_display_name(name)?))
+}
+
 const RESERVED_REALM_NAMES: &[&str] = &[
     "abuse",
     "admins",
@@ -498,7 +542,7 @@ const RESERVED_REALM_NAMES: &[&str] = &[
 
 const MAX_REALM_NAME_LENGTH: usize = 63;
 
-pub(crate) fn validate_realm_name(name: &str) -> Result<String, IdentityError> {
+fn validate_realm_name_form(name: &str) -> Result<(), IdentityError> {
     if name.is_empty() {
         return Err(IdentityError::InvalidInput {
             reason: "realm name must not be empty".to_string(),
@@ -518,6 +562,11 @@ pub(crate) fn validate_realm_name(name: &str) -> Result<String, IdentityError> {
                 .to_string(),
         });
     }
+    Ok(())
+}
+
+pub(crate) fn validate_realm_name(name: &str) -> Result<String, IdentityError> {
+    validate_realm_name_form(name)?;
     if RESERVED_REALM_NAMES.contains(&name) {
         return Err(IdentityError::InvalidInput {
             reason: format!(

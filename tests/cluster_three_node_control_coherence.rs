@@ -743,6 +743,7 @@ async fn assert_realm_suspension_binds(
         .update_realm(
             &seeded.realm_id,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: Some(RealmStatus::Suspended),
                 config: None,
@@ -1256,6 +1257,7 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
         .update_realm(
             &seeded.realm_id,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: Some(RealmStatus::Suspended),
                 config: None,
@@ -1761,6 +1763,7 @@ async fn a_par_request_uri_is_consumed_once_across_a_leader_change() {
                 request: None,
                 response_mode: None,
                 prompt: None,
+                max_age: None,
             },
         )
         .unwrap();
@@ -1864,6 +1867,7 @@ async fn a_device_code_is_redeemed_once_across_a_leader_change() {
             &hearth::identity::DeviceAuthorizationRequest {
                 client_id: client.clone(),
                 scope: Some("openid".to_string()),
+                resource: None,
             },
         )
         .unwrap();
@@ -1877,7 +1881,7 @@ async fn a_device_code_is_redeemed_once_across_a_leader_change() {
     let device_code = issued.device_code.clone();
     let redeem: Redeem = Arc::new(move |identity: &EmbeddedIdentityEngine| {
         identity
-            .poll_device_token(&realm, &device_code, &client, None)
+            .poll_device_token(&realm, &device_code, &client, None, None)
             .is_ok()
     });
     let wins =

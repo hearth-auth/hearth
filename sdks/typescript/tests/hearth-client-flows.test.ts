@@ -1,6 +1,6 @@
 /**
- * HearthClient — authorization-code, refresh, userinfo, live-permission and
- * session-version-feed calls (ported from the Node SDK's flows/client tests).
+ * HearthClient — authorization-code, refresh, userinfo and live-permission
+ * calls (ported from the Node SDK's flows/client tests).
  */
 
 import { createHash } from "node:crypto";
@@ -272,6 +272,14 @@ describe("HearthClient.completeLogin()", () => {
     expect(body.get("redirect_uri")).toBe("https://app.example.com/callback");
     expect(result.access_token).toBe(TOKEN_RESPONSE.access_token);
   });
+
+  it("refuses an empty codeVerifier before any request", async () => {
+    const spy = stubFetch([json(TOKEN_RESPONSE)]);
+    await expect(
+      makeClient().completeLogin("code", "", "https://app.example.com/callback"),
+    ).rejects.toThrow(ConfigurationError);
+    expect(apiCalls(spy)).toHaveLength(0);
+  });
 });
 
 // ── userinfo ───────────────────────────────────────────────────────────────
@@ -329,61 +337,6 @@ describe("HearthClient.mePermissions()", () => {
   it("throws OAuthFlowError on non-2xx", async () => {
     stubFetch([json({ error: "invalid_token" }, 401)]);
     await expect(makeClient().mePermissions("tok")).rejects.toBeInstanceOf(OAuthFlowError);
-  });
-});
-
-// ── session-version feed ───────────────────────────────────────────────────
-
-describe("HearthClient.svSnapshot()", () => {
-  it("GETs /oauth/session-versions/snapshot with the bearer token and X-Realm-ID", async () => {
-    const snap = { realm: "test-realm", current_seq: 42, versions: { "sess-1": 3 } };
-    const spy = stubFetch([json(snap)]);
-    const result = await makeClient().svSnapshot("service-token");
-
-    const [[url, init]] = apiCalls(spy);
-    expect(url).toBe(`${ISSUER}/oauth/session-versions/snapshot`);
-    expect(headersOf(init).get("Authorization")).toBe("Bearer service-token");
-    expect(headersOf(init).get("X-Realm-ID")).toBe(REALM_ID);
-    expect(result.current_seq).toBe(42);
-    expect(result.versions["sess-1"]).toBe(3);
-  });
-
-  it("throws ConfigurationError when realmId is not configured", async () => {
-    stubFetch([json({})]);
-    await expect(makeClient({ realmId: undefined }).svSnapshot("tok")).rejects.toBeInstanceOf(
-      ConfigurationError,
-    );
-  });
-});
-
-describe("HearthClient.svDelta()", () => {
-  it("GETs /oauth/session-versions with the since param", async () => {
-    const spy = stubFetch([json({ realm: "r", next_seq: 10, deltas: [] })]);
-    const result = await makeClient().svDelta("service-token", 5);
-
-    const [[url, init]] = apiCalls(spy);
-    const parsed = new URL(url);
-    expect(`${parsed.origin}${parsed.pathname}`).toBe(`${ISSUER}/oauth/session-versions`);
-    expect(parsed.searchParams.get("since")).toBe("5");
-    expect(parsed.searchParams.has("limit")).toBe(false);
-    expect(headersOf(init).get("X-Realm-ID")).toBe(REALM_ID);
-    expect(result?.next_seq).toBe(10);
-  });
-
-  it("includes the limit param when provided", async () => {
-    const spy = stubFetch([json({ realm: "r", next_seq: 1, deltas: [] })]);
-    await makeClient().svDelta("tok", 0, 100);
-    expect(new URL(apiCalls(spy)[0][0]).searchParams.get("limit")).toBe("100");
-  });
-
-  it("returns null on 204 No Content", async () => {
-    stubFetch([new Response(null, { status: 204 })]);
-    expect(await makeClient().svDelta("tok", 5)).toBeNull();
-  });
-
-  it("throws OAuthFlowError on non-2xx", async () => {
-    stubFetch([json({ error: "insufficient_scope" }, 403)]);
-    await expect(makeClient().svDelta("tok", 5)).rejects.toBeInstanceOf(OAuthFlowError);
   });
 });
 

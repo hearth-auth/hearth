@@ -205,7 +205,7 @@ fn require_password_update(rig: &Rig) {
             &rig.realm_id,
             &rig.user_id,
             &UpdateUserRequest {
-                required_actions: Some(vec![RequiredAction::UpdatePassword]),
+                add_required_actions: vec![RequiredAction::UpdatePassword],
                 ..Default::default()
             },
         )
@@ -218,7 +218,7 @@ fn require_email_verification(rig: &Rig) {
             &rig.realm_id,
             &rig.user_id,
             &UpdateUserRequest {
-                required_actions: Some(vec![RequiredAction::VerifyEmail]),
+                add_required_actions: vec![RequiredAction::VerifyEmail],
                 ..Default::default()
             },
         )
@@ -531,6 +531,7 @@ fn par_request(client: &OAuthClient) -> hearth::identity::PushedAuthorizationReq
         request: None,
         response_mode: None,
         prompt: None,
+        max_age: None,
     }
 }
 
@@ -615,7 +616,13 @@ async fn jar_authorize_for_a_consent_client_shows_the_consent_prompt() {
 async fn jar_authorize_with_prompt_none_and_no_consent_returns_consent_required() {
     let rig = rig().await;
     let (client, pair) = jar_client(&rig, true);
-    let uri = jar_uri(&rig, &client, &pair, &serde_json::json!({}), "&prompt=none");
+    let uri = jar_uri(
+        &rig,
+        &client,
+        &pair,
+        &serde_json::json!({ "prompt": "none" }),
+        "&prompt=consent",
+    );
     let resp = get(&rig, &uri, &session_cookie(&rig)).await;
     let loc = location(&resp);
     assert!(
@@ -666,8 +673,8 @@ async fn jar_authorize_with_prompt_consent_reprompts_despite_a_recorded_consent(
         &rig,
         &client,
         &pair,
-        &serde_json::json!({}),
-        "&prompt=consent",
+        &serde_json::json!({ "prompt": "consent" }),
+        "&prompt=none",
     );
     let resp = get(&rig, &uri, &session_cookie(&rig)).await;
     assert_consent_prompt(&resp, "JAR prompt=consent");
@@ -712,6 +719,117 @@ async fn jar_consent_approval_keeps_the_jar_response_mode_and_resource() {
     );
     let aud = exchanged_audience(&rig, &client, Some(&pair), code);
     assert!(aud.iter().any(|a| a == RESOURCE), "aud = {aud:?}");
+}
+
+#[tokio::test]
+async fn parameters_beside_a_request_object_are_ignored() {
+    let rig = rig().await;
+    let (client, pair) = jar_client(&rig, true);
+    grant_consent(&rig, &client);
+    let outer = "&prompt=consent&scope=openid%20email&response_mode=fragment&max_age=0\
+                 &organization=nobody&resource=https%3A%2F%2Funknown.example%2F";
+    let uri = jar_uri(&rig, &client, &pair, &serde_json::json!({}), outer);
+    let resp = get(&rig, &uri, &session_cookie(&rig)).await;
+    let loc = location(&resp);
+    assert!(
+        redirect_param(&loc, "code", false).is_some(),
+        "the signed request alone issues a code in the query; got {loc}"
+    );
+}
+
+#[tokio::test]
+async fn a_parameter_missing_from_the_request_object_is_missing() {
+    let rig = rig().await;
+    let (client, pair) = jar_client(&rig, false);
+    for (name, value) in [
+        ("redirect_uri", REDIRECT),
+        ("response_type", "code"),
+        ("state", "outer-state"),
+        ("code_challenge", pkce_challenge().as_str()),
+        ("code_challenge_method", "S256"),
+    ] {
+        let mut overrides = serde_json::Map::new();
+        overrides.insert(name.to_string(), serde_json::Value::Null);
+        let encoded: String = form_urlencoded::byte_serialize(value.as_bytes()).collect();
+        let uri = jar_uri(
+            &rig,
+            &client,
+            &pair,
+            &overrides.into(),
+            &format!("&{name}={encoded}"),
+        );
+        let resp = get(&rig, &uri, &session_cookie(&rig)).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_signed_max_age_makes_the_user_sign_in_again() {
+    let rig = rig().await;
+    let (client, pair) = jar_client(&rig, false);
+    let resp = get(
+        &rig,
+        &jar_uri(
+            &rig,
+            &client,
+            &pair,
+            &serde_json::json!({ "max_age": 0, "prompt": "none" }),
+            "",
+        ),
+        &session_cookie(&rig),
+    )
+    .await;
+    let loc = location(&resp);
+    assert_eq!(
+        redirect_param(&loc, "error", false).as_deref(),
+        Some("login_required"),
+        "got {loc}"
+    );
+}
+
+#[tokio::test]
+async fn a_signed_prompt_login_returns_without_the_spent_request_object() {
+    let rig = rig().await;
+    let (client, pair) = jar_client(&rig, false);
+    let uri = jar_uri(
+        &rig,
+        &client,
+        &pair,
+        &serde_json::json!({ "prompt": "login", "nonce": "jar-nonce" }),
+        "",
+    );
+    let resp = get(&rig, &uri, &session_cookie(&rig)).await;
+    let loc = location(&resp);
+    let back = redirect_param(&loc, "return_to", false)
+        .unwrap_or_else(|| panic!("a sign-in page with a return address; got {loc}"));
+    for (name, value) in [
+        ("request", None),
+        ("client_id", Some(client.client_id().as_uuid().to_string())),
+        ("redirect_uri", Some(REDIRECT.to_string())),
+        ("state", Some("jar-state".to_string())),
+        ("nonce", Some("jar-nonce".to_string())),
+        ("prompt", Some("login".to_string())),
+        ("code_challenge", Some(pkce_challenge())),
+    ] {
+        assert_eq!(
+            redirect_param(&back, name, false),
+            value,
+            "{name} in {back}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn request_and_request_uri_together_are_refused() {
+    let rig = rig().await;
+    let (client, pair) = jar_client(&rig, false);
+    let uri = format!(
+        "{}&request={}",
+        push(&rig, &par_request(&client)),
+        jar_jwt(&rig, &client, &pair, &serde_json::json!({}))
+    );
+    let resp = get(&rig, &uri, &session_cookie(&rig)).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -1600,7 +1718,7 @@ fn fault_rig_with(config: Option<RealmConfig>, pending: Vec<RequiredAction>) -> 
             user.id(),
             &UpdateUserRequest {
                 status: Some(UserStatus::Active),
-                required_actions: Some(pending),
+                add_required_actions: pending,
                 ..Default::default()
             },
         )
@@ -1895,7 +2013,7 @@ async fn browser_required_action_check_fails_closed_on_a_realm_lookup_error() {
             &rig.realm_id,
             &rig.user_id,
             &UpdateUserRequest {
-                required_actions: Some(Vec::new()),
+                remove_required_actions: vec![RequiredAction::UpdatePassword],
                 ..Default::default()
             },
         )

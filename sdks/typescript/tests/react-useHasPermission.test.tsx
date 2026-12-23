@@ -27,8 +27,6 @@ function stubFacade(claims: {
     hasRole: async (r) => (claims.roles ?? []).includes(r),
     inGroup: async (g) => (claims.groups ?? []).includes(g),
     inOrg: async (o) => claims.oid === o,
-    sessionVersionCacheAge: () => Number.POSITIVE_INFINITY,
-    stop: () => undefined,
     client: { permissions: () => Promise.reject(new Error("not used")) },
   };
 }

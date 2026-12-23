@@ -319,7 +319,9 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param null|\Hearth\Generated\Admin\Model\AdminAddGroupMemberRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberRequestEntityTooLargeException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminGroupMembership : \Psr\Http\Message\ResponseInterface)
      */
@@ -512,17 +514,6 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     }
     /**
      * @param string $id
-     * @param null|\stdClass $requestBody
-     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
-     *
-     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
-     */
-    public function adminPatchRealmBranding(string $id, ?\stdClass $requestBody = null, string $fetch = self::FETCH_OBJECT)
-    {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminPatchRealmBranding($id, $requestBody), $fetch);
-    }
-    /**
-     * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
@@ -538,32 +529,9 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
-    public function adminDeleteRealmEmailTemplate(string $id, string $kind, string $fetch = self::FETCH_OBJECT)
-    {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminDeleteRealmEmailTemplate($id, $kind), $fetch);
-    }
-    /**
-     * @param string $id
-     * @param string $kind
-     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
-     *
-     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
-     */
     public function adminGetRealmEmailTemplate(string $id, string $kind, string $fetch = self::FETCH_OBJECT)
     {
         return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminGetRealmEmailTemplate($id, $kind), $fetch);
-    }
-    /**
-     * @param string $id
-     * @param string $kind
-     * @param null|\stdClass $requestBody
-     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
-     *
-     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
-     */
-    public function adminPutRealmEmailTemplate(string $id, string $kind, ?\stdClass $requestBody = null, string $fetch = self::FETCH_OBJECT)
-    {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminPutRealmEmailTemplate($id, $kind, $requestBody), $fetch);
     }
     /**
      * Publishes a new signing key and revokes every retired key for the realm. Tokens signed with the old key stop validating immediately, which is what makes this a usable remedy for a leaked key. A planned rotation may opt into a grace window with `grace_period_secs`; do not use it after a compromise, because the window protects whoever holds the leaked key too.
@@ -610,27 +578,6 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     }
     /**
      * @param string $realmId
-     * @param null|\stdClass $requestBody
-     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
-     *
-     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
-     */
-    public function adminPatchRealmConfig(string $realmId, ?\stdClass $requestBody = null, string $fetch = self::FETCH_OBJECT)
-    {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminPatchRealmConfig($realmId, $requestBody), $fetch);
-    }
-    /**
-     * @param string $realmId
-     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
-     *
-     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
-     */
-    public function adminSvBumpAll(string $realmId, string $fetch = self::FETCH_OBJECT)
-    {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminSvBumpAll($realmId), $fetch);
-    }
-    /**
-     * @param string $realmId
      * @param string $userId
      * @param null|\stdClass $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
@@ -660,6 +607,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleRequestEntityTooLargeException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRole : \Psr\Http\Message\ResponseInterface)
      */
@@ -698,7 +646,9 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $id
      * @param null|\Hearth\Generated\Admin\Model\AdminUpdateRoleRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleRequestEntityTooLargeException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRole : \Psr\Http\Message\ResponseInterface)
      */
@@ -719,16 +669,6 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     public function adminListRoleMembers(string $id, array $queryParameters = [], string $fetch = self::FETCH_OBJECT)
     {
         return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminListRoleMembers($id, $queryParameters), $fetch);
-    }
-    /**
-     * @param string $sessionId
-     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
-     *
-     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
-     */
-    public function adminSvBumpSession(string $sessionId, string $fetch = self::FETCH_OBJECT)
-    {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminSvBumpSession($sessionId), $fetch);
     }
     /**
      * @param array{

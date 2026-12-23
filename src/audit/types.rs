@@ -2,7 +2,7 @@ use crate::core::{AuditEventId, RealmId, Timestamp};
 use serde::{Deserialize, Serialize};
 
 macro_rules! audit_actions {
-    ($($variant:ident => $wire:literal,)+) => {
+    ($($variant:ident => $wire:literal, per_token: $per_token:literal;)+) => {
         #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
         #[non_exhaustive]
         pub enum AuditAction {
@@ -22,6 +22,13 @@ macro_rules! audit_actions {
                     $(Self::$variant => $wire,)+
                 }
             }
+
+            #[must_use]
+            pub fn is_per_token(&self) -> bool {
+                match self {
+                    $(Self::$variant => $per_token,)+
+                }
+            }
         }
 
         impl std::str::FromStr for AuditAction {
@@ -38,123 +45,123 @@ macro_rules! audit_actions {
 }
 
 audit_actions! {
-    UserCreated => "user_created",
-    UserUpdated => "user_updated",
-    UserDeleted => "user_deleted",
-    CredentialSet => "credential_set",
-    CredentialChanged => "credential_changed",
-    CredentialVerified => "credential_verified",
-    SessionCreated => "session_created",
-    SessionRevoked => "session_revoked",
-    SessionsRevoked => "sessions_revoked",
-    SessionEvicted => "session_evicted",
-    TokenIssued => "token_issued",
-    TokenRefreshed => "token_refreshed",
-    RealmCreated => "realm_created",
-    RealmUpdated => "realm_updated",
-    RealmDeleted => "realm_deleted",
-    ClientRegistered => "client_registered",
-    AuthorizationCodeIssued => "authz_code_issued",
-    AuthorizationCodeExchanged => "authz_code_exchanged",
-    TupleWritten => "tuple_written",
-    TupleDeleted => "tuple_deleted",
-    ClientUpdated => "client_updated",
-    ClientDeleted => "client_deleted",
-    BulkUsersCreated => "bulk_users_created",
-    BulkUsersDisabled => "bulk_users_disabled",
-    OrgCreated => "org_created",
-    OrgUpdated => "org_updated",
-    OrgDeleted => "org_deleted",
-    GroupCreated => "group_created",
-    GroupUpdated => "group_updated",
-    GroupDeleted => "group_deleted",
-    GroupMemberAdded => "group_member_added",
-    GroupMemberRemoved => "group_member_removed",
-    GroupMemberRoleChanged => "group_member_role_changed",
-    RoleAssigned => "role_assigned",
-    RoleRevoked => "role_revoked",
-    ConsentGranted => "consent_granted",
-    ConsentDenied => "consent_denied",
-    ConsentRevoked => "consent_revoked",
-    FederationLoginStarted => "federation_login_started",
-    FederationLoginCompleted => "federation_login_completed",
-    FederationAccountLinked => "federation_account_linked",
-    FederationAccountUnlinked => "federation_account_unlinked",
-    FederationJitProvisioned => "federation_jit_provisioned",
-    SamlLoginInitiated => "saml_login_initiated",
-    SamlLoginCompleted => "saml_login_completed",
-    SamlLoginFailed => "saml_login_failed",
-    SamlIdpAuthnRequestReceived => "saml_idp_authn_request_received",
-    SamlIdpResponseIssued => "saml_idp_response_issued",
-    SamlIdpInitiatedSso => "saml_idp_initiated_sso",
-    SamlSloRequested => "saml_slo_requested",
-    SamlSloCompleted => "saml_slo_completed",
-    ScimUserCreated => "scim_user_created",
-    ScimUserUpdated => "scim_user_updated",
-    ScimUserDeleted => "scim_user_deleted",
-    ScimGroupCreated => "scim_group_created",
-    ScimGroupUpdated => "scim_group_updated",
-    ScimGroupDeleted => "scim_group_deleted",
-    OrphanedReferenceSkipped => "orphaned_reference_skipped",
-    UserPermissionGranted => "user_permission_granted",
-    UserPermissionRevoked => "user_permission_revoked",
-    ClientConsentGranted => "client_consent_granted",
-    ClientConsentRevoked => "client_consent_revoked",
-    ConsentRequiredOnRefresh => "consent_required_on_refresh",
-    Cleanup => "cleanup",
-    LoginFailed => "login_failed",
-    LoginLocked => "login_locked",
-    IpLoginLimitExceeded => "ip_login_limit_exceeded",
-    BackupCreated => "backup_created",
-    BackupRestored => "backup_restored",
-    RealmExportWatermarked => "realm_export_watermarked",
-    AgentCreated => "agent_created",
-    AgentUpdated => "agent_updated",
-    AgentSuspended => "agent_suspended",
-    AgentReactivated => "agent_reactivated",
-    AgentRevoked => "agent_revoked",
-    AgentDeleted => "agent_deleted",
-    AgentCredentialCreated => "agent_credential_created",
-    AgentCredentialRevoked => "agent_credential_revoked",
-    RequiredActionAssigned => "required_action_assigned",
-    RequiredActionRemoved => "required_action_removed",
-    RequiredActionCompleted => "required_action_completed",
-    RequiredActionAutoCleared => "required_action_auto_cleared",
-    PasswordCompromisedRejected => "password_compromised_rejected",
-    BreachCheckUnavailable => "breach_check_unavailable",
-    SessionLimitEnforced => "session_limit_enforced",
-    AbuseDetected => "abuse_detected",
-    EmailChangeInitiated => "email_change_initiated",
-    EmailChangeConfirmed => "email_change_confirmed",
-    OidcSilentAuthProbed => "oidc_silent_auth_probed",
-    AgentDelegation => "agent_delegation",
-    AgentToolInvocation => "agent_tool_invocation",
-    ApprovalRequested => "approval_requested",
-    ApprovalGranted => "approval_granted",
-    ApprovalDenied => "approval_denied",
-    AgentTokenRevoked => "agent_token_revoked",
-    CrossRealmTrustCreated => "cross_realm_trust_created",
-    CrossRealmTrustRevoked => "cross_realm_trust_revoked",
-    ProtectedResourceRegistered => "protected_resource_registered",
-    ProtectedResourceUpdated => "protected_resource_updated",
-    ProtectedResourceDeleted => "protected_resource_deleted",
-    AatIssued => "aat_issued",
-    AatRevoked => "aat_revoked",
-    TransactionTokenIssued => "transaction_token_issued",
-    CrossRealmTokenIssued => "cross_realm_token_issued",
-    SpiffeIdMapped => "spiffe_id_mapped",
-    SpiffeAuthSuccess => "spiffe_auth_success",
-    AuditLogPruned => "audit_log_pruned",
-    MfaEnabled => "mfa_enabled",
-    MfaDisabled => "mfa_disabled",
-    InvitationCreated => "invitation_created",
-    InvitationAccepted => "invitation_accepted",
-    InvitationRevoked => "invitation_revoked",
-    MfaRequirementChanged => "mfa_requirement_changed",
-    ClusterMemberAdded => "cluster_member_added",
-    ClusterMemberPromoted => "cluster_member_promoted",
-    ClusterMemberRemoved => "cluster_member_removed",
-    ClusterMemberReplaced => "cluster_member_replaced",
+    UserCreated => "user_created", per_token: false;
+    UserUpdated => "user_updated", per_token: false;
+    UserDeleted => "user_deleted", per_token: false;
+    CredentialSet => "credential_set", per_token: false;
+    CredentialChanged => "credential_changed", per_token: false;
+    CredentialVerified => "credential_verified", per_token: false;
+    SessionCreated => "session_created", per_token: false;
+    SessionRevoked => "session_revoked", per_token: false;
+    SessionsRevoked => "sessions_revoked", per_token: false;
+    SessionEvicted => "session_evicted", per_token: false;
+    TokenIssued => "token_issued", per_token: true;
+    TokenRefreshed => "token_refreshed", per_token: true;
+    RealmCreated => "realm_created", per_token: false;
+    RealmUpdated => "realm_updated", per_token: false;
+    RealmDeleted => "realm_deleted", per_token: false;
+    ClientRegistered => "client_registered", per_token: false;
+    AuthorizationCodeIssued => "authz_code_issued", per_token: false;
+    AuthorizationCodeExchanged => "authz_code_exchanged", per_token: false;
+    TupleWritten => "tuple_written", per_token: false;
+    TupleDeleted => "tuple_deleted", per_token: false;
+    ClientUpdated => "client_updated", per_token: false;
+    ClientDeleted => "client_deleted", per_token: false;
+    BulkUsersCreated => "bulk_users_created", per_token: false;
+    BulkUsersDisabled => "bulk_users_disabled", per_token: false;
+    OrgCreated => "org_created", per_token: false;
+    OrgUpdated => "org_updated", per_token: false;
+    OrgDeleted => "org_deleted", per_token: false;
+    GroupCreated => "group_created", per_token: false;
+    GroupUpdated => "group_updated", per_token: false;
+    GroupDeleted => "group_deleted", per_token: false;
+    GroupMemberAdded => "group_member_added", per_token: false;
+    GroupMemberRemoved => "group_member_removed", per_token: false;
+    GroupMemberRoleChanged => "group_member_role_changed", per_token: false;
+    RoleAssigned => "role_assigned", per_token: false;
+    RoleRevoked => "role_revoked", per_token: false;
+    ConsentGranted => "consent_granted", per_token: false;
+    ConsentDenied => "consent_denied", per_token: false;
+    ConsentRevoked => "consent_revoked", per_token: false;
+    FederationLoginStarted => "federation_login_started", per_token: false;
+    FederationLoginCompleted => "federation_login_completed", per_token: false;
+    FederationAccountLinked => "federation_account_linked", per_token: false;
+    FederationAccountUnlinked => "federation_account_unlinked", per_token: false;
+    FederationJitProvisioned => "federation_jit_provisioned", per_token: false;
+    SamlLoginInitiated => "saml_login_initiated", per_token: false;
+    SamlLoginCompleted => "saml_login_completed", per_token: false;
+    SamlLoginFailed => "saml_login_failed", per_token: false;
+    SamlIdpAuthnRequestReceived => "saml_idp_authn_request_received", per_token: false;
+    SamlIdpResponseIssued => "saml_idp_response_issued", per_token: false;
+    SamlIdpInitiatedSso => "saml_idp_initiated_sso", per_token: false;
+    SamlSloRequested => "saml_slo_requested", per_token: false;
+    SamlSloCompleted => "saml_slo_completed", per_token: false;
+    ScimUserCreated => "scim_user_created", per_token: false;
+    ScimUserUpdated => "scim_user_updated", per_token: false;
+    ScimUserDeleted => "scim_user_deleted", per_token: false;
+    ScimGroupCreated => "scim_group_created", per_token: false;
+    ScimGroupUpdated => "scim_group_updated", per_token: false;
+    ScimGroupDeleted => "scim_group_deleted", per_token: false;
+    OrphanedReferenceSkipped => "orphaned_reference_skipped", per_token: false;
+    UserPermissionGranted => "user_permission_granted", per_token: false;
+    UserPermissionRevoked => "user_permission_revoked", per_token: false;
+    ClientConsentGranted => "client_consent_granted", per_token: false;
+    ClientConsentRevoked => "client_consent_revoked", per_token: false;
+    ConsentRequiredOnRefresh => "consent_required_on_refresh", per_token: false;
+    Cleanup => "cleanup", per_token: false;
+    LoginFailed => "login_failed", per_token: false;
+    LoginLocked => "login_locked", per_token: false;
+    IpLoginLimitExceeded => "ip_login_limit_exceeded", per_token: false;
+    BackupCreated => "backup_created", per_token: false;
+    BackupRestored => "backup_restored", per_token: false;
+    RealmExportWatermarked => "realm_export_watermarked", per_token: false;
+    AgentCreated => "agent_created", per_token: false;
+    AgentUpdated => "agent_updated", per_token: false;
+    AgentSuspended => "agent_suspended", per_token: false;
+    AgentReactivated => "agent_reactivated", per_token: false;
+    AgentRevoked => "agent_revoked", per_token: false;
+    AgentDeleted => "agent_deleted", per_token: false;
+    AgentCredentialCreated => "agent_credential_created", per_token: false;
+    AgentCredentialRevoked => "agent_credential_revoked", per_token: false;
+    RequiredActionAssigned => "required_action_assigned", per_token: false;
+    RequiredActionRemoved => "required_action_removed", per_token: false;
+    RequiredActionCompleted => "required_action_completed", per_token: false;
+    RequiredActionAutoCleared => "required_action_auto_cleared", per_token: false;
+    PasswordCompromisedRejected => "password_compromised_rejected", per_token: false;
+    BreachCheckUnavailable => "breach_check_unavailable", per_token: false;
+    SessionLimitEnforced => "session_limit_enforced", per_token: false;
+    AbuseDetected => "abuse_detected", per_token: false;
+    EmailChangeInitiated => "email_change_initiated", per_token: false;
+    EmailChangeConfirmed => "email_change_confirmed", per_token: false;
+    OidcSilentAuthProbed => "oidc_silent_auth_probed", per_token: false;
+    AgentDelegation => "agent_delegation", per_token: true;
+    AgentToolInvocation => "agent_tool_invocation", per_token: false;
+    ApprovalRequested => "approval_requested", per_token: false;
+    ApprovalGranted => "approval_granted", per_token: false;
+    ApprovalDenied => "approval_denied", per_token: false;
+    AgentTokenRevoked => "agent_token_revoked", per_token: false;
+    CrossRealmTrustCreated => "cross_realm_trust_created", per_token: false;
+    CrossRealmTrustRevoked => "cross_realm_trust_revoked", per_token: false;
+    ProtectedResourceRegistered => "protected_resource_registered", per_token: false;
+    ProtectedResourceUpdated => "protected_resource_updated", per_token: false;
+    ProtectedResourceDeleted => "protected_resource_deleted", per_token: false;
+    AatIssued => "aat_issued", per_token: true;
+    AatRevoked => "aat_revoked", per_token: false;
+    TransactionTokenIssued => "transaction_token_issued", per_token: true;
+    CrossRealmTokenIssued => "cross_realm_token_issued", per_token: true;
+    SpiffeIdMapped => "spiffe_id_mapped", per_token: false;
+    SpiffeAuthSuccess => "spiffe_auth_success", per_token: false;
+    AuditLogPruned => "audit_log_pruned", per_token: false;
+    MfaEnabled => "mfa_enabled", per_token: false;
+    MfaDisabled => "mfa_disabled", per_token: false;
+    InvitationCreated => "invitation_created", per_token: false;
+    InvitationAccepted => "invitation_accepted", per_token: false;
+    InvitationRevoked => "invitation_revoked", per_token: false;
+    MfaRequirementChanged => "mfa_requirement_changed", per_token: false;
+    ClusterMemberAdded => "cluster_member_added", per_token: false;
+    ClusterMemberPromoted => "cluster_member_promoted", per_token: false;
+    ClusterMemberRemoved => "cluster_member_removed", per_token: false;
+    ClusterMemberReplaced => "cluster_member_replaced", per_token: false;
 }
 
 impl std::fmt::Display for AuditAction {
@@ -334,6 +341,11 @@ impl Default for AuditRetentionConfig {
             max_rows: None,
         }
     }
+}
+
+pub(crate) fn retention_cutoff(retention_days: u32, now: Timestamp) -> Timestamp {
+    let window = i64::from(retention_days).saturating_mul(86_400 * 1_000_000);
+    Timestamp::from_micros(now.as_micros().saturating_sub(window).max(0))
 }
 
 #[derive(Clone, Debug)]

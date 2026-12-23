@@ -79,18 +79,11 @@ async fn seed_realm(
     let client_id = client.register_client("hearth-loadtest").await?;
     println!("    registered OAuth client {}", &client_id[..8]);
 
-    client.set_dcr_policy("authenticated").await?;
-    let cc_result = client
+    let (cc_client_id, cc_client_secret) = client
         .register_confidential_client("hearth-loadtest-cc")
-        .await;
-    let restore = client.set_dcr_policy("disabled").await;
-    let (cc_client_id, cc_client_secret) = cc_result?;
-    restore?;
+        .await?;
     client.set_introspection_mode(&cc_client_id).await?;
-    println!(
-        "    registered confidential client_credentials client {} (issuance plane)",
-        &cc_client_id[..8]
-    );
+    println!("    registered confidential client_credentials client (issuance plane)");
 
     let mut users = Vec::with_capacity(params.users_per_realm as usize);
     for user_index in 0..params.users_per_realm {

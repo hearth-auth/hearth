@@ -403,7 +403,6 @@ fn render_email_with_logo(logo_svg: &str) -> String {
             "https://auth.example.com/verify?token=t",
             None,
             None,
-            None,
         )
         .expect("send");
     let sent = sender

@@ -14,11 +14,14 @@ yarn add @hearth-auth/sdk
 pnpm add @hearth-auth/sdk
 ```
 
-**Peer dependencies:** both optional. React (`>=17 <20`) is needed only for the `HearthProvider` / `useHasPermission` hooks. Next.js (`>=14`) is needed only if you import `@hearth-auth/sdk/nextjs` or `@hearth-auth/sdk/nextjs/edge`.
+**Node.js:** 20 or later on the server.
+
+**Peer dependencies:** both optional. React (`>=17 <20`) is needed only if you import `@hearth-auth/sdk/react`. Next.js (`14.2.25` or later in the 14 line, or `15.2.3` and later) is needed only if you import `@hearth-auth/sdk/nextjs` or `@hearth-auth/sdk/nextjs/edge`.
 
 | Import path | What it gives you |
 |---|---|
-| `@hearth-auth/sdk` | `HearthClient`, token verification, OAuth flows, Express/Fastify middleware, admin client, React hooks, browser auth |
+| `@hearth-auth/sdk` | `HearthClient`, token verification, OAuth flows, Express/Fastify middleware, admin client, browser auth |
+| `@hearth-auth/sdk/react` | `HearthProvider`, `useHasPermission` and the other React hooks |
 | `@hearth-auth/sdk/nextjs` | `withHearthAuth` (Pages Router) and `getHearthClaims` (App Router Route Handlers) |
 | `@hearth-auth/sdk/nextjs/edge` | `hearthEdgeMiddleware` for `middleware.ts` on the Edge Runtime |
 
@@ -56,9 +59,17 @@ await hearth.hasPermission("docs.write");
 
 `createHearth` gives you an RBAC facade over the token `getToken()` returns. Each check verifies that token against the realm JWKS (fetched once, then cached) before it reads a claim.
 
+### ID tokens
+
+The SDK does not verify ID tokens. `verifyToken` accepts only access tokens: the header `typ` must be
+`at+jwt` (RFC 9068), so it refuses an ID token and a refresh token.
+To read who signed in, call the userinfo endpoint with the access token. If you need the
+claims of the ID token itself, verify it with an OpenID Connect library: signature, `iss`,
+`aud` (your client ID), `exp` and `nonce`.
+
 ### Audience
 
-`verifyToken` always checks `aud` (RFC 9068 §4); the check cannot be turned off. The expected audience is the `audience` option, default `"hearth"` (exported as `DEFAULT_AUDIENCE`): the audience Hearth mints when a client names no resource. An API registered as a protected resource sets its resource URI. The client ID is not the audience: only ID tokens are checked against a client ID (OIDC Core). An empty `audience` throws `ConfigurationError`; a token whose `aud` does not contain the expected audience throws `TokenAudienceError`. `JwksClient` takes the same option, and `VerifyOptions.audience` overrides it for one `verify()` call.
+`verifyToken` always checks `aud` (RFC 9068 §4); the check cannot be turned off. The expected audience is the `audience` option, default `"hearth"` (exported as `DEFAULT_AUDIENCE`): the audience Hearth mints when a client names no resource. When `token.audience` is set in `hearth.yaml`, use that value. An API registered as a protected resource sets its resource URI. The client ID is not the audience: only ID tokens are checked against a client ID (OIDC Core). An empty `audience` throws `ConfigurationError`; a token whose `aud` does not contain the expected audience throws `TokenAudienceError`. `JwksClient` takes the same option, and `VerifyOptions.audience` overrides it for one `verify()` call.
 
 ---
 
@@ -77,7 +88,7 @@ res.redirect(authorizationUrl);
 
 // GET /callback
 const url = new URL(req.url, "https://app.example.com");
-if (url.searchParams.get("state") !== session.oauth.state) throw new Error("state mismatch");
+if (!session.oauth || url.searchParams.get("state") !== session.oauth.state) throw new Error("state mismatch");
 const tokens = await client.completeLogin(
   url.searchParams.get("code")!,
   session.oauth.codeVerifier,
@@ -133,13 +144,15 @@ await auth.startLogin();
 auth.getAccessToken(); // also getRefreshToken(), getIdToken(), isAuthenticated(), clearTokens()
 ```
 
-The access token stays in memory. The refresh token, ID token and the PKCE verifier and `state` of a login in flight go to the configured `storage`, `sessionStorage` by default (scoped to one tab, cleared when it closes). `"memory"` does not survive the login redirect. At creation the facade removes `hearth_refresh_token` and `hearth_id_token` from `localStorage` unless `localStorage` is the configured store.
+The access token stays in memory. The refresh token, ID token and the PKCE verifier and `state` of a login in flight go to the configured `storage`, `sessionStorage` by default (scoped to one tab, cleared when it closes). `"memory"` does not survive the login redirect. Login and logout go to the realm that `hearthUrl` and `realmSlug` name.
+
+The facade refreshes the access token before it expires, and tries again when that fails. When Hearth refuses the refresh token, it drops every token and `isAuthenticated()` returns `false`. Tabs that share a session (a duplicated tab, or `"localStorage"`) refresh one at a time, and pass the new tokens to each other over a `BroadcastChannel`; `logout()` in one tab ends the session in all of them. A copied tab that did not run while the other one refreshed, for example a suspended one, holds a used token: it drops its tokens without sending them, and needs a new sign-in. To notice this, the SDK keeps a SHA-256 of the newest refresh token in `localStorage`. At creation the facade removes `hearth_refresh_token` and `hearth_id_token` from `localStorage` unless `localStorage` is the configured store.
 
 ---
 
 ## RBAC capabilities
 
-Every predicate verifies the token returned by `getToken()` before it reads a claim: the EdDSA signature against the realm JWKS (fetched from `issuerUrl` once, then cached), plus `exp`, `nbf`, `iat`, `iss` (must equal `issuerUrl`) and `aud` (must contain `audience`, default `"hearth"`). When the token is absent or does not verify, every predicate resolves `false`. With `sessionVersions` enabled, a predicate may reject with `SessionVersionRevokedError` or `SessionVersionCacheStaleError`.
+Every predicate verifies the token returned by `getToken()` before it reads a claim: the EdDSA signature against the realm JWKS (fetched from `issuerUrl` once, then cached), plus `exp`, `nbf`, `iat`, `iss` (must equal `issuerUrl`) and `aud` (must contain `audience`, default `"hearth"`). When the token is absent or does not verify, every predicate resolves `false`.
 
 ```typescript
 const hearth = createHearth({
@@ -205,17 +218,17 @@ Use `client.permissions()` when you need post-issuance accuracy (e.g., after an 
 
 ## React integration
 
-The React hooks are exported from the main `@hearth-auth/sdk` package. No subpath import needed.
+The provider and the hooks live at `@hearth-auth/sdk/react`. The main entry point does not load React.
 
 ```tsx
+import { createHearth } from "@hearth-auth/sdk";
 import {
-  createHearth,
   HearthProvider,
   useHasPermission,
   useHasRole,
   useInGroup,
   useInOrg,
-} from "@hearth-auth/sdk";
+} from "@hearth-auth/sdk/react";
 
 // 1. Create the facade once at app startup
 const hearth = createHearth({
@@ -270,17 +283,6 @@ const info = await client.userinfo(accessToken);
 ```typescript
 const { roles, groups, permissions } = await client.mePermissions(accessToken);
 ```
-
-### Session-version feed
-
-`svSnapshot` and `svDelta` read the session-version feed (RFC HEA-930) that lets a resource server see session revocations without introspecting every token. Both need `realmId` and a service token with the `hearth.sv_feed` scope.
-
-```typescript
-const snap = await client.svSnapshot(serviceToken); // { current_seq, versions: { [sessionId]: minSv } }
-const delta = await client.svDelta(serviceToken, snap.current_seq, 500); // null when nothing changed
-```
-
-`SessionVersionCache` runs this loop for you and checks a token's `sv` claim without a network call.
 
 ---
 
@@ -406,9 +408,9 @@ Errors raised by the SDK itself extend `HearthSdkError`:
 | `TokenInvalidError` | Bad signature, wrong algorithm, malformed JWT |
 | `TokenIssuerError`, `TokenAudienceError` | `iss` mismatch / `aud` does not contain the configured `audience` |
 | `IntrospectionError` | The introspection request failed or returned non-JSON |
-| `OAuthFlowError` | A token, userinfo, permissions or session-version request failed (`statusCode`, `errorCode`) |
+| `OAuthFlowError` | A token, userinfo, or permissions request failed (`statusCode`, `errorCode`) |
 | `AuthorizationModeMismatchError` | Introspection echoed a mode other than `expectedMode` |
-| `RequiredActionError`, `SessionVersionRevokedError`, `SessionVersionCacheStaleError` | See their doc comments |
+| `RequiredActionError` | See its doc comment |
 
 Any JWT-shaped string in an error message is replaced with `[redacted]`, so logging an error does not log a token.
 
@@ -452,7 +454,7 @@ interface HearthClientConfig {
   clientId?: string;            // needed for login flows, introspection
   audience?: string;            // expected `aud` on verifyToken; default "hearth"; always checked
   clientSecret?: string;        // confidential clients only
-  realmId?: string;             // sent as X-Realm-ID; needed by authorize, mePermissions, sv feed, magic link
+  realmId?: string;             // sent as X-Realm-ID; needed by authorize, mePermissions, magic link
   httpTimeout?: number;         // ms, default 10 000
   jwksTtl?: number;             // ms, default 5 minutes
   introspectionEndpoint?: string;
@@ -467,7 +469,6 @@ interface HearthOptions {
   audience?: string;            // expected `aud`; default "hearth"
   // called on every predicate check
   getToken: () => string | null | undefined | Promise<string | null | undefined>;
-  sessionVersions?: SessionVersionConfig;
 }
 
 // HearthFacade — returned by createHearth(); each predicate verifies the token first
@@ -476,8 +477,6 @@ interface HearthFacade {
   hasRole(role: string): Promise<boolean>;
   inGroup(group: string): Promise<boolean>;
   inOrg(org: string): Promise<boolean>;
-  sessionVersionCacheAge(): number;
-  stop(): void;
   client: { permissions(): Promise<MePermissionsResponse> };
 }
 
@@ -680,7 +679,7 @@ const allowed2 = await check(accessToken);
 ### Introspection (live RBAC via /introspect)
 
 JWT carries only identity claims. The SDK calls `POST /introspect` and reads live RBAC from
-the response. Throws `AuthorizationModeMismatchError` when the server echoes a mode that
+the response. Throws `AuthorizationModeMismatchError` when the server echoes no mode, or one that
 differs from what the middleware expects.
 
 ```typescript
@@ -713,9 +712,10 @@ const allowed = await check(accessToken);
 |---|---|
 | `client` | The `HearthClient` to verify with. Create one per process so the JWKS cache is shared. |
 | `mode` | `"embedded"`, `"introspection"` or `"decision"`. Default: `client.expectedMode`, then `"embedded"`. |
-| `required` | Default `true`. When `false`, a request with no token or a token that does not verify goes through without claims. |
-| `requiredScope`, `requiredRole` | Checked against the verified JWT in every mode. |
-| `requiredPermission` | Checked per `mode` (see below). |
+| `required` | Default `true`. When `false`, a request with no token goes through without claims. A token that is sent must still be valid. Cannot be combined with a guard. |
+| `requiredScope` | Checked against the verified JWT in every mode. |
+| `requiredRole` | Embedded mode: checked against the verified JWT. Introspection mode: against the live roles. Not available in decision mode. |
+| `requiredPermission` | Checked per `mode` (see below). Decision mode needs it. |
 | `organizationId`, `resource` | Sent with the decision-mode `POST /oauth/authorize` call. |
 
 ```typescript
@@ -743,18 +743,19 @@ Responses:
 
 | Situation | Status |
 |---|---|
-| No bearer token (with `required`), or the token does not verify | 401 |
+| No bearer token (with `required`), or the token does not verify (also when `required` is `false`) | 401 |
 | `token_type` is `required_action` (even when `required` is `false`) | 401 |
 | Introspection mode: the token is no longer active | 401 |
-| Missing scope, role or permission; decision mode denied; introspection failed or echoed another mode | 403 |
+| Missing scope, role or permission; decision mode denied; introspection failed or echoed no mode or another one | 403 |
+| The issuer's keys cannot be fetched, so the token was not checked | 503 |
 
-Every 401 carries `WWW-Authenticate: Bearer realm="hearth"`. Bodies are JSON: `{ "error": "unauthorized" | "forbidden", "error_description": "..." }`.
+Every 401 carries `WWW-Authenticate: Bearer realm="hearth"`. Bodies are JSON: `{ "error": "unauthorized" | "forbidden" | "temporarily_unavailable", "error_description": "..." }`.
 
 How `requiredPermission` is checked:
 
 - **embedded** — from the `permissions` claim of the verified JWT. No network call. A token without the claim has no permissions; the middleware never falls back to another mode.
 - **introspection** — from the live `permissions` returned by `POST /introspect`. Needs `clientId` and `clientSecret` on the client.
-- **decision** — `POST /oauth/authorize` decides; the JWT claim is ignored. Needs `realmId` on the client.
+- **decision** — `POST /oauth/authorize` decides; the JWT claim is ignored. Needs `realmId` on the client and `requiredPermission` on the route.
 
 A client that cannot serve the mode makes the factory throw `ConfigurationError` at startup, not on the first request.
 
@@ -779,7 +780,7 @@ export default withHearthAuth(
 );
 ```
 
-`withHearthAuth` takes the same options as `hearthMiddleware`. On a 401 or 403 the handler is not called.
+`withHearthAuth` takes the same options as `hearthMiddleware`. On a 401, 403 or 503 the handler is not called.
 
 ### App Router Route Handlers
 
@@ -796,7 +797,7 @@ export async function GET(request: Request) {
 }
 ```
 
-`getHearthClaims` returns `null` when there is no bearer token, the token does not verify, or it is a `required_action` token.
+`getHearthClaims` runs the same check as `withHearthAuth`, in the client's `expectedMode`. It returns `null` when there is no bearer token, or the token is not valid or no longer active. When the issuer's keys cannot be fetched it throws, because the token may be good. A third argument takes the guards; decision mode needs one: `getHearthClaims(request, hearth, { requiredPermission: "docs.write" })`.
 
 ### `middleware.ts` (Edge Runtime)
 
@@ -818,7 +819,7 @@ export async function middleware(request: NextRequest) {
 export const config = { matcher: ["/api/:path*"] };
 ```
 
-The guard resolves to `undefined` when the request may proceed, or to a 401/403 JSON `Response`. It uses only `fetch` and Web Crypto, so it runs on the Edge Runtime. Create it at module scope so the discovery document and JWKS stay cached for the life of the isolate.
+The guard resolves to `undefined` when the request may proceed, or to a 401, 403 or 503 JSON `Response`. It uses only `fetch` and Web Crypto, so it runs on the Edge Runtime. Create it at module scope so the discovery document and JWKS stay cached for the life of the isolate.
 
 ---
 
@@ -826,27 +827,49 @@ The guard resolves to `undefined` when the request may proceed, or to a 401/403 
 
 Hearth supports AI agent identity and authorization via a set of REST endpoints and OAuth extensions. Enable with `agent_auth.capabilities.identity = true` (plus `advanced = true` for AATs and transaction tokens) in your `hearth.yaml`.
 
+The SDK has no methods for these routes yet. The samples below call them with this helper:
+
+```typescript
+/** Send `body` as JSON with an admin bearer token, and return the decoded answer. */
+async function post(path: string, body: unknown) {
+  const resp = await fetch(`${baseUrl}${path}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${adminToken}`,
+      "X-Realm-ID": realmId,
+    },
+    body: JSON.stringify(body),
+  });
+  if (!resp.ok) throw new Error(`${path}: HTTP ${resp.status}`);
+  return resp.json();
+}
+```
+
 ### Agent CRUD + API keys
 
 ```typescript
-const client = new HearthClient({ baseUrl, realmId });
-
 // Create an agent
-const agent = await client.post("/v1/agents", {
-  realm_id: realmId,
+const agent = await post("/v1/agents", {
   display_name: "my-agent",
+  owner_type: "user",
+  owner_id: ownerUserId,
   capabilities: ["urn:hearth:capability:docs:read"],
 });
 
 // Issue an API key (long-lived bearer token for the agent)
-const { api_key } = await client.post(`/v1/agents/${agent.agent_id}/credentials/keys`, {
-  description: "production key",
+const { key } = await post(`/v1/agents/${agent.id}/credentials/keys`, {
+  label: "production key",
 });
 ```
 
 ### DPoP-bound tokens (RFC 9449)
 
-Bind an access token to an EC key pair so it cannot be replayed by a token thief:
+> The SDK does not check DPoP proofs yet. It therefore refuses a DPoP-bound access token (one with a `cnf` claim) with `401`, in every mode, and `verifyToken` throws `TokenInvalidError`. An API that uses this SDK cannot be called with a bound token; Hearth's own endpoints check the proof.
+>
+> A direct `introspect()` call does not refuse it: Hearth answers `active: true`, and the answer does not say that the token is bound. Code that makes this call must refuse a token with a `cnf` claim itself.
+
+A bound access token is only good together with a proof signed by its EC key. To request one:
 
 ```typescript
 import { generateKeyPairSync, sign, createHash, randomUUID } from "node:crypto";
@@ -859,7 +882,7 @@ const canonical = JSON.stringify({ crv: pub.crv, kty: pub.kty, x: pub.x, y: pub.
 const thumbprint = createHash("sha256").update(canonical).digest("base64url");
 
 function makeDPopProof(htm: string, htu: string, nonce?: string): string {
-  const header = { alg: "ES256", jwk: { crv: "EC", kty: "EC", x: pub.x, y: pub.y }, typ: "dpop+jwt" };
+  const header = { alg: "ES256", jwk: { crv: "P-256", kty: "EC", x: pub.x, y: pub.y }, typ: "dpop+jwt" };
   const claims: Record<string, unknown> = {
     htm, htu, iat: Math.floor(Date.now() / 1000), jti: randomUUID(),
   };
@@ -898,22 +921,25 @@ const { access_token } = await resp.json();
 ### Attenuating Authorization Tokens — AATs (Phase D)
 
 ```typescript
+// These routes take the bare UUID of an agent.
+const agentUuid = agent.id.replace(/^agt_/, "");
+
 // Issue a root AAT for an agent
-const rootAat = await client.post("/v1/aats", {
-  realm_id: realmId,
-  agent_id: agentId,
+const rootAat = await post("/v1/aats", {
+  agent_id: agentUuid,
   tools: [
-    { tool_name: "read_docs", constraints: null },
-    { tool_name: "search_files", constraints: null },
+    { tool: "read_docs", actions: ["read"] },
+    { tool: "search_files", actions: ["read"] },
   ],
+  scope: [],
   expires_in_secs: 3600,
 });
 
 // Derive a child AAT with narrowed scope (child tools ⊆ parent tools)
-const childAat = await client.post("/v1/aats/derive", {
-  realm_id: realmId,
-  parent_token: rootAat.token,
-  tools: [{ tool_name: "read_docs", constraints: null }],
+const childAat = await post("/v1/aats/derive", {
+  parent_aat: rootAat.aat,
+  tools: [{ tool: "read_docs", actions: ["read"] }],
+  scope: [],
   expires_in_secs: 300,
 });
 ```
@@ -922,16 +948,14 @@ const childAat = await client.post("/v1/aats/derive", {
 
 ```typescript
 // Issue a single-use transaction token binding agent-a → agent-b
-const txn = await client.post("/v1/transaction-tokens", {
-  realm_id: realmId,
-  requesting_agent_id: agentAId,
-  target_agent_id: agentBId,
+const txn = await post("/v1/transaction-tokens", {
+  requesting_agent_id: agentUuid,
+  target_agent_id: targetAgentUuid,
   txn_id: `txn-${crypto.randomUUID()}`,
 });
 
 // Consume (single-use — second call returns 409)
-await client.post("/v1/transaction-tokens/consume", {
-  realm_id: realmId,
+await post("/v1/transaction-tokens/consume", {
   token: txn.token,
 });
 ```

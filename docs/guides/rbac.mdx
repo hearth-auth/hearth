@@ -150,7 +150,7 @@ The following examples check whether the current token has the `docs.edit` permi
 <TabItem value="ts" label="TypeScript" default>
 
 ```ts
-import { useHasPermission } from '@hearth-auth/sdk';
+import { useHasPermission } from '@hearth-auth/sdk/react';
 
 // React hook — verifies the token from the HearthProvider's facade, then reads
 // its permissions; false until the check resolves
@@ -183,12 +183,12 @@ if (!claims.hasPermission('docs.edit')) {
 <TabItem value="go" label="Go">
 
 ```go
-import "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+import "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 
 client := hearth.NewClient(hearthURL, realmID)
 
-// Reads embedded JWT claims locally — no network call
-if !client.HasPermission(accessToken, "docs.edit") {
+// Verifies the token locally, then reads its claims — no network call once the keys are cached
+if !client.HasPermission(ctx, accessToken, "docs.edit") {
     http.Error(w, "Forbidden", http.StatusForbidden)
     return
 }
@@ -206,22 +206,6 @@ client = HearthClient(base_url=HEARTH_ISSUER_URL, realm_id=REALM_ID)
 claims = client.verify_token(access_token)
 if not claims.hasPermission("docs.edit"):
     raise HTTPException(status_code=403, detail="Forbidden")
-```
-
-</TabItem>
-<TabItem value="php" label="PHP">
-
-```php
-use Hearth\HearthClient;
-
-$hearth = new HearthClient(issuerUrl: $hearthUrl, clientId: $clientId);
-
-// After verifyToken() — reads embedded JWT claims locally
-$claims = $hearth->verifyToken($bearerToken);
-if (!$claims->hasPermission('docs.edit')) {
-    http_response_code(403);
-    exit(json_encode(['error' => 'forbidden']));
-}
 ```
 
 </TabItem>

@@ -4,7 +4,62 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
 
 ## [Unreleased]
 
+### Changed
+- **BREAKING: `finishWebAuthnAuthentication` returns `WebAuthnAuthenticationCompleteResponse`**
+  with `credential_id`, `user_id` and `sign_count`, as the server answers. It never returned
+  tokens.
+- **BREAKING: the lowest versions are Node.js 20, and Next.js 14.2.25 or 15.2.3** — token
+  verification and PKCE never worked on Node.js 18, which has no global `crypto`. Older
+  Next.js releases let a request bypass the middleware.
+- **BREAKING: the React bindings moved to `@hearth-auth/sdk/react`** — `HearthProvider`,
+  `HearthContext`, `useHasPermission`, `useHasRole`, `useInGroup` and `useInOrg`. The main
+  entry point no longer loads React, so it works in a service without React and in Next.js
+  server code. Change the import path; nothing else changes.
+
+### Removed
+- **BREAKING: session-version tracking**, together with the server feature — the
+  `sessionVersions` option, `sessionVersionCacheAge()` and `stop()` of `createHearth`,
+  `HearthClient.svSnapshot()` and `svDelta()`, `SessionVersionCache`,
+  `SessionVersionRevokedError`, `SessionVersionCacheStaleError` and their types. To see a
+  revoked session at once, use introspection or decision mode.
+
 ### Security
+- **Breaking: `verifyToken` accepts only access tokens.** A token whose header `typ` is not
+  `at+jwt` (RFC 9068) is refused with `TokenInvalidError`, so a refresh token or an ID token never
+  works as an access token. Hearth sends this header from v5.0.0; upgrade the server first.
+- **`authorize()` sends an empty `organizationId` or `resource`**, and Hearth refuses it. The SDK
+  left it out, so the check ran without that limit.
+- **`scopes()`, `hasScope()` and `requiredScope` read only the `scope` claim**, not a custom claim
+  named `scopes`.
+- **Admin calls refuse an id that would change the route** — an empty id, `.` or `..` now
+  fails with `ConfigurationError` before a request is sent. The HTTP library resolved it as a
+  path step, so the call could reach another object.
+- **`hasRole()` and `hasPermission()` read only lists.** A string matched by a part of its text.
+- **A DPoP-bound access token is refused** with `401` in every mode, and
+  `verifyToken` throws `TokenInvalidError`. The SDK does not check DPoP proofs yet, so it accepted such
+  a token from anyone who held it.
+- **One token check behind every request helper** — `hearthMiddleware`, `hearthFastifyHook`,
+  `withHearthAuth`, `hearthEdgeMiddleware` and `getHearthClaims` give the same answer for the
+  same token and mode. `getHearthClaims` now follows the client's `expectedMode` and takes
+  guards as a third argument. `requirePermission` checks the token's audience in every
+  mode. **BREAKING:** when `token.audience` in `hearth.yaml` is not `hearth`, or your clients
+  name a `resource`, set the client's `audience` to that value. In decision mode it now
+  returns `false` for a string that is not a JWT, and does not ask Hearth.
+- **BREAKING: a token whose header names no `kid` is refused**, as in the other SDKs.
+- **`hearthFastifyHook` ends a refused request itself** — the route handler does not run after
+  a refusal, also when the app has `onSend` hooks that wait, or the client hangs up early.
+  **BREAKING:** the hook takes Fastify's `done` callback as its third argument and returns
+  nothing. Pass it to `addHook`. A wrapper that calls it without `done` gets a `TypeError`.
+- **BREAKING: a guard that would not hold is refused at setup** — an empty `requiredScope`,
+  `requiredRole` or `requiredPermission`, also one that is `undefined` because an environment
+  variable is not set, and `required: false` together with a guard, throw `ConfigurationError`.
+- **BREAKING: roles follow the mode** — `requiredRole` reads the live roles in introspection
+  mode. Decision mode needs `requiredPermission` and refuses `requiredRole` at setup.
+- **BREAKING: a token that is sent must be valid**, also with `required: false`.
+- **BREAKING: an introspection answer without `mode` is refused**, and only a boolean `true`
+  counts as active.
+- **BREAKING: `503` when the issuer's keys cannot be fetched**, not `401`, so that a client
+  keeps a token that may be good. `getHearthClaims` throws in that case.
 - **Access-token audience is always checked** — `HearthClient.verifyToken` and
   `JwksClient.verify` require `aud` to contain the expected audience (RFC 9068 §4):
   the new `audience` option, default `"hearth"` (exported as `DEFAULT_AUDIENCE`), the
@@ -53,6 +108,36 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   (HEA-2171).
 
 ### Fixed
+- **`completeLogin` refuses an empty code verifier** with `ConfigurationError`, before any request.
+- **Junk tokens no longer cause a key download each** — for tokens that name an unknown
+  signing key, the client downloads the realm's keys at most once per 10 seconds. Requests that need the keys at the same time share one download.
+- **Browser logout ends the Hearth session** — `createHearthAuth` sends the browser to the
+  login and logout pages of the realm (`hearthUrl` plus `realmSlug`), whatever address its
+  `HearthApiClient` has. With the server root, logout answered `400` and ended nothing.
+- **A duplicated tab no longer signs the user out** — tabs that share a session take turns
+  to refresh, and share the new tokens and the logout, with `sessionStorage` and
+  `localStorage`. A copied tab that did not run while the other one refreshed drops its old
+  tokens and needs a new sign-in; the other tab stays signed in. To notice this, the SDK keeps
+  a SHA-256 of the newest refresh token in `localStorage`.
+- **`createHearthAuth` works where the browser blocks storage**, with `"memory"` or a custom
+  store. It threw at creation.
+- **`handleCallback` refuses a callback when no login is running.** It accepted one without `state`.
+- **`logout()` without an ID token returns to the application.** Hearth answered `400`.
+- **A scheduled refresh that fails is tried again**, first after 5 s, then with a growing
+  pause of up to 60 s. When Hearth refuses the refresh token (`invalid_grant`), the facade
+  drops every token and `isAuthenticated()` turns `false`.
+- **`HearthApiClient` and `AdminClient` requests end after 10 s** — new `httpTimeout`
+  option (the fourth argument of `AdminClient`). An error page that is not JSON is a
+  `HearthError` with a `null` body.
+- **Device sign-in works for a client with a secret** — `startDeviceFlow` and `pollDeviceToken`
+  send `clientSecret` when it is set. These two and `clientCredentials` throw
+  `ConfigurationError` when the client has no credentials, before any request.
+- **Introspection accepts every client secret** — the `IntrospectionClient` form-encodes the
+  client ID and secret (RFC 6749 §2.3.1). A secret with `+`, `%` or non-ASCII characters
+  got `401`.
+- **`updateClient` stores the trust level and authorization mode it is given** — the SDK
+  sends the words that the route reads. The proto names were stored as `third_party` and
+  `embedded`. Both spellings are accepted.
 - **JWKS fetch failures throw `JWKSFetchError`** (#635) — a refused connection or a timeout
   surfaced as the raw `fetch` error, a body that is not JSON as a `SyntaxError`, and a
   document without a `keys` array as a `jose` error. `JwksClient.verify()` and

@@ -185,6 +185,7 @@ fn to_realm_config_populates_web_theme_name_from_yaml() {
             theme: Some("ocean".to_string()),
             custom_css: None,
             product_name: None,
+            ..Default::default()
         }),
         ..RealmYamlConfig::default()
     };
@@ -202,6 +203,7 @@ fn to_realm_config_treats_blank_theme_as_unset() {
             theme: Some("   ".to_string()),
             custom_css: None,
             product_name: None,
+            ..Default::default()
         }),
         ..RealmYamlConfig::default()
     };
@@ -341,4 +343,21 @@ fn realm_yaml_config_merge() {
     assert_eq!(merged.session_ttl_micros, Some(43_200_000_000));
     assert_eq!(merged.password_memory_cost, Some(65536));
     assert_eq!(merged.password_time_cost, Some(3));
+}
+
+#[test]
+fn the_public_base_url_names_a_reachable_host_and_the_listener_scheme() {
+    let mut config = Config::default();
+    config.server.bind_address = "0.0.0.0".to_string();
+    config.server.port = 8420;
+    assert_eq!(config.public_base_url(), "http://localhost:8420");
+    config.server.bind_address = "10.1.2.3".to_string();
+    config.server.tls_cert_path = Some("/etc/hearth/cert.pem".into());
+    assert_eq!(config.public_base_url(), "https://10.1.2.3:8420");
+    config.server.bind_address = "::1".to_string();
+    assert_eq!(config.public_base_url(), "https://[::1]:8420");
+    config.oidc.issuer = Some("https://auth.example.com/".to_string());
+    assert_eq!(config.public_base_url(), "https://auth.example.com");
+    config.onboarding.base_url = Some("https://id.example.com".to_string());
+    assert_eq!(config.public_base_url(), "https://id.example.com");
 }

@@ -98,7 +98,7 @@ pub(super) fn build_guards(config: &Config) -> Result<RequestGuards, Box<dyn std
         info!("backup restore signature verification ENABLED (security.backup.verify_key)");
     }
 
-    let public_base_url = public_base_url(config);
+    let public_base_url = config.public_base_url();
 
     let captcha_provider = build_captcha_provider(&config.security);
     let mut guards = hearth::config::build_abuse_guards(&config.security);
@@ -234,21 +234,6 @@ fn request_rate_limits(config: &Config) -> RequestRateLimits {
     }
 }
 
-fn public_base_url(config: &Config) -> String {
-    config.onboarding.base_url.clone().unwrap_or_else(|| {
-        let host = match config.server.bind_address.as_str() {
-            "0.0.0.0" | "::" | "[::]" => "localhost",
-            h => h,
-        };
-        let scheme = if config.server.tls_cert_path.is_some() {
-            "https"
-        } else {
-            "http"
-        };
-        format!("{scheme}://{host}:{}", config.server.port)
-    })
-}
-
 fn build_captcha_provider(
     security: &hearth::config::SecurityYaml,
 ) -> Option<Arc<dyn hearth::abuse::challenge::CaptchaProvider>> {
@@ -344,7 +329,6 @@ fn dev_mode_bind_check(dev: bool, http_bind: &str) -> DevBindCheck {
 
 #[cfg(test)]
 mod tests {
-    use hearth::config::Config;
 
     use super::*;
 
@@ -515,18 +499,5 @@ mod tests {
             bad.to_string(),
             "security.dpop_nonce_secret: invalid hex byte 'zz' at position 0"
         );
-    }
-
-    #[test]
-    fn the_public_base_url_names_a_reachable_host_and_the_listener_scheme() {
-        let mut config = Config::default();
-        config.server.bind_address = "0.0.0.0".to_string();
-        config.server.port = 8420;
-        assert_eq!(public_base_url(&config), "http://localhost:8420");
-        config.server.bind_address = "10.1.2.3".to_string();
-        config.server.tls_cert_path = Some("/etc/hearth/cert.pem".into());
-        assert_eq!(public_base_url(&config), "https://10.1.2.3:8420");
-        config.onboarding.base_url = Some("https://id.example.com".to_string());
-        assert_eq!(public_base_url(&config), "https://id.example.com");
     }
 }

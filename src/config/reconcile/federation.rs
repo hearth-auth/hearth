@@ -1,21 +1,19 @@
 use tracing::info;
 use uuid::Uuid;
 
-use super::ReconcileReport;
+use super::failures::Failures;
 use crate::config::{FederationProviderYaml, FederationYamlConfig};
-use crate::core::RealmId;
+use crate::core::{IdpId, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::IdentityEngine;
 
-pub(crate) fn reconcile_federation_for_realm(
+pub(super) fn reconcile_federation_for_realm(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
     realm_name: &str,
     fed: &FederationYamlConfig,
-    _report: &mut ReconcileReport,
-) -> Result<(), IdentityError> {
-    use crate::core::IdpId;
-
+    failures: &mut Failures,
+) {
     let ns = Uuid::new_v5(&Uuid::NAMESPACE_OID, b"hearth.federation.connector.id");
     let mut yaml_ids: std::collections::HashSet<IdpId> = std::collections::HashSet::new();
 
@@ -24,19 +22,30 @@ pub(crate) fn reconcile_federation_for_realm(
         let idp_id = IdpId::new(Uuid::new_v5(&ns, seed.as_bytes()));
         yaml_ids.insert(idp_id.clone());
 
-        let cfg = build_idp_config(realm_id, &idp_id, idp_name, provider)?;
-        engine.register_idp(&cfg)?;
-        info!(realm = %realm_name, idp = %idp_name, "reconciled federation connector");
+        let applied = build_idp_config(realm_id, &idp_id, idp_name, provider)
+            .and_then(|cfg| engine.register_idp(&cfg));
+        let what = format!("federation.providers.{idp_name}");
+        if failures.keep(realm_name, &what, applied).is_some() {
+            info!(realm = %realm_name, idp = %idp_name, "reconciled federation connector");
+        }
     }
 
-    let storage_idps = engine.list_idps(realm_id)?;
-    for cfg in &storage_idps {
+    let removed = remove_undeclared_idps(engine, realm_id, realm_name, &yaml_ids);
+    failures.keep(realm_name, "federation", removed);
+}
+
+fn remove_undeclared_idps(
+    engine: &dyn IdentityEngine,
+    realm_id: &RealmId,
+    realm_name: &str,
+    yaml_ids: &std::collections::HashSet<IdpId>,
+) -> Result<(), IdentityError> {
+    for cfg in engine.list_idps(realm_id)? {
         if !yaml_ids.contains(&cfg.id) {
             engine.delete_idp(realm_id, &cfg.id)?;
             info!(realm = %realm_name, idp = %cfg.name, "removed federation connector no longer in YAML");
         }
     }
-
     Ok(())
 }
 
@@ -48,9 +57,22 @@ pub fn cap_federation_leeway(requested: Option<u32>) -> u32 {
     )
 }
 
+pub(super) fn check_provider(
+    idp_name: &str,
+    provider: &FederationProviderYaml,
+) -> Result<(), IdentityError> {
+    build_idp_config(
+        &RealmId::new(Uuid::nil()),
+        &IdpId::new(Uuid::nil()),
+        idp_name,
+        provider,
+    )
+    .map(|_| ())
+}
+
 fn build_idp_config(
     realm_id: &RealmId,
-    idp_id: &crate::core::IdpId,
+    idp_id: &IdpId,
     idp_name: &str,
     provider: &FederationProviderYaml,
 ) -> Result<crate::identity::federation::IdpConfig, IdentityError> {
@@ -146,9 +168,16 @@ fn build_idp_config(
         jwks_uri,
         scopes,
         client_id: provider.client_id.clone().unwrap_or_default(),
-        client_secret: FederationSecret::new(provider.client_secret.clone().unwrap_or_default()),
+        client_secret: FederationSecret::new(
+            provider
+                .client_secret
+                .as_ref()
+                .map_or_else(String::new, |s| s.expose().to_string()),
+        ),
         claim_mappings: provider.claim_mappings.clone().unwrap_or_default(),
         leeway_seconds: cap_federation_leeway(provider.leeway_seconds),
+        sign_authn_requests: false,
+        portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
         apple: apple_cfg,
@@ -202,7 +231,7 @@ fn build_apple_config(
 
 fn build_saml_idp_config(
     realm_id: &RealmId,
-    idp_id: &crate::core::IdpId,
+    idp_id: &IdpId,
     idp_name: &str,
     provider: &FederationProviderYaml,
 ) -> Result<crate::identity::federation::IdpConfig, IdentityError> {
@@ -251,6 +280,8 @@ fn build_saml_idp_config(
         client_secret: FederationSecret::new(cert),
         claim_mappings: attribute_map,
         leeway_seconds: crate::identity::federation::IdpConfig::default_leeway_seconds(),
+        sign_authn_requests: provider.sign_authn_requests.unwrap_or(false),
+        portal_sign_in: provider.portal_sign_in.unwrap_or(false),
         want_assertions_signed: provider.want_assertions_signed.unwrap_or(false),
         trust_asserted_email: provider.trust_asserted_email.unwrap_or(false),
         apple: None,

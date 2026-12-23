@@ -290,7 +290,7 @@ starts. Their level-2 gate turns an ungreen tag into a red run to retract; it do
 prevent the publish.
 
 For those two channels, **level 1 is the protection.** Do not hand-push a `sdks/go/v*`
-or `sdk-php-v*` tag. Let `semantic-release.yml` cut it, and it will not cut one from a
+or `sdk-php-v*` tag. The PHP SDK is not supported, so no `sdk-php-v*` tag should appear at all. Let `semantic-release.yml` cut it, and it will not cut one from a
 red commit. If a red level-2 run does appear on either, treat it as a retract signal:
 the package is already public.
 

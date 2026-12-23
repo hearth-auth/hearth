@@ -288,6 +288,40 @@ async fn kek_enrolment_sweep_covers_saml_dpop_and_mfa_keys() {
     );
 }
 
+#[test]
+fn first_uses_of_a_saml_key_at_the_same_time_end_with_one_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage: Arc<dyn StorageEngine> = Arc::new(
+        EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf())).unwrap(),
+    );
+    let realm_id = hearth::core::RealmId::generate();
+    let nodes: Vec<_> = (0..4)
+        .map(|_| make_engine(&storage, Some(test_kek())))
+        .collect();
+    let start = std::sync::Barrier::new(nodes.len());
+
+    let certificates: Vec<Vec<u8>> = std::thread::scope(|scope| {
+        let uses: Vec<_> = nodes
+            .iter()
+            .map(|node| {
+                scope.spawn(|| {
+                    start.wait();
+                    node.get_or_create_saml_signing_key(&realm_id, "hearth-test")
+                        .expect("saml key")
+                        .cert_der()
+                        .to_vec()
+                })
+            })
+            .collect();
+        uses.into_iter().map(|u| u.join().unwrap()).collect()
+    });
+
+    assert!(
+        certificates.windows(2).all(|pair| pair[0] == pair[1]),
+        "every node must sign with the certificate that the metadata shows"
+    );
+}
+
 #[tokio::test]
 async fn enrolled_store_refuses_a_plaintext_saml_key() {
     let dir = tempfile::tempdir().unwrap();

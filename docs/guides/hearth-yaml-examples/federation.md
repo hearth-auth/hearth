@@ -44,7 +44,7 @@ realms:
 ```
 
 - Register your OAuth app at [https://console.cloud.google.com](https://console.cloud.google.com) and set the redirect URI to
-  `https://auth.example.com/v1/federation/callback`.
+  `https://auth.example.com/ui/realms/<realm>/federation/callback/google`.
 - `link_existing_accounts: confirm` (the default) requires the user to authenticate with their
   existing password before Hearth links the Google identity to their account.
 
@@ -123,14 +123,15 @@ realms:
       providers:
         apple:
           type: apple
-          client_id:     "${APPLE_CLIENT_ID}"      # your App ID or Services ID
-          client_secret: "${APPLE_CLIENT_SECRET}"  # JWT signed with your Apple private key
+          client_id:             "${APPLE_CLIENT_ID}"        # your Services ID
+          apple_team_id:         "${APPLE_TEAM_ID}"
+          apple_key_id:          "${APPLE_KEY_ID}"
+          apple_private_key_pem: "${APPLE_PRIVATE_KEY_PEM}"  # the .p8 contents
 ```
 
-- Apple requires `client_secret` to be a short-lived JWT (ES256) signed with your Apple
-  private key — not a static string. Generate it with the Apple developer tools and store it
-  in the environment variable. It expires in at most 6 months.
-- Register the redirect URI `https://auth.example.com/v1/federation/callback` in your Apple
+- All three `apple_*` fields are required. Hearth signs the short-lived client secret that Apple
+  expects with your private key, so `client_secret` is not needed.
+- Register the redirect URI `https://auth.example.com/ui/realms/<realm>/federation/callback/apple` in your Apple
   Services ID configuration.
 
 ---
@@ -168,13 +169,8 @@ realms:
 ```
 
 For PingFederate, substitute Ping's well-known URLs. If the IdP uses non-standard claim names,
-add a `claim_mappings` block:
-
-```yaml
-          claim_mappings:
-            email: "upn"           # map Hearth's "email" field to the "upn" claim
-            name:  "display_name"
-```
+add a `claim_mappings` map to the provider block: `claim_mappings: { email: "upn" }` reads
+Hearth's `email` field from the `upn` claim.
 
 - `type: oidc` requires all four endpoint fields (`issuer`, `authorization_endpoint`,
   `token_endpoint`, `jwks_uri`). For presets (`google`, `microsoft`, etc.) these are inferred.

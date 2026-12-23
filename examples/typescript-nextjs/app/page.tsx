@@ -1,6 +1,5 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import Link from "next/link";
 
 export default async function Home() {
   const cookieStore = await cookies();
@@ -16,9 +15,10 @@ export default async function Home() {
       <p style={{ margin: "1rem 0" }}>
         This app demonstrates OIDC authentication + RBAC with Hearth.
       </p>
-      <Link href="/api/auth/login">
+      {/* Not a <Link>: Next.js would prefetch it, and so start a login. */}
+      <a href="/api/auth/login">
         <button>Sign in with Hearth</button>
-      </Link>
+      </a>
     </main>
   );
 }

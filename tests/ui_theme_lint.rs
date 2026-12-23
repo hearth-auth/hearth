@@ -135,3 +135,46 @@ fn no_raw_hex_colours_in_ui_templates() {
         offenders.join("\n")
     );
 }
+
+#[test]
+fn every_template_is_used() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let templates = root.join("templates");
+    let mut files = Vec::new();
+    collect_html(&templates, &mut files);
+    assert!(!files.is_empty(), "no templates found");
+
+    let mut users = files.clone();
+    let mut dirs = vec![root.join("src")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).expect("read src").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                users.push(path);
+            }
+        }
+    }
+    let texts: Vec<(PathBuf, String)> = users
+        .into_iter()
+        .map(|p| {
+            let text = fs::read_to_string(&p).expect("readable source");
+            (p, text)
+        })
+        .collect();
+
+    let unused: Vec<String> = files
+        .iter()
+        .filter_map(|file| {
+            let name = file.strip_prefix(&templates).ok()?.to_str()?.to_string();
+            let used = texts.iter().any(|(p, t)| p != file && t.contains(&name));
+            (!used).then_some(name)
+        })
+        .collect();
+    assert!(
+        unused.is_empty(),
+        "no code or template renders these:\n{}",
+        unused.join("\n")
+    );
+}

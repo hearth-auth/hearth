@@ -1,14 +1,8 @@
-/** @type {import('next').NextConfig} */
-const nextConfig = {
-  transpilePackages: ['@hearth-auth/sdk'],
-  webpack: (config) => {
-    // Resolve .js imports to .ts source files for unbuilt local SDK packages.
-    config.resolve.extensionAlias = {
-      '.js': ['.ts', '.tsx', '.js'],
-      '.mjs': ['.mts', '.mjs'],
-    };
-    return config;
-  },
-};
+const path = require("node:path");
 
-module.exports = nextConfig;
+/** @type {import('next').NextConfig} */
+module.exports = {
+  // The SDK is a `file:` dependency outside this folder. Drop this line when
+  // you install @hearth-auth/sdk from npm.
+  turbopack: { root: path.join(__dirname, "../..") },
+};

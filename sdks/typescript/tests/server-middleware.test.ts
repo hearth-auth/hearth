@@ -172,7 +172,7 @@ describe("hearthMiddleware — authentication", () => {
     expect(forgedCall.next).not.toHaveBeenCalled();
 
     const signed = await new SignJWT({ sub: "u1", aud: "hearth", permissions: ["admin.write"] })
-      .setProtectedHeader({ alg: "EdDSA", kid: "k1" })
+      .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: "k1" })
       .setIssuer(ISSUER)
       .setIssuedAt()
       .setExpirationTime("1h")
@@ -458,12 +458,28 @@ function makeFastify(authHeader?: string) {
   return { request, reply };
 }
 
+/**
+ * Run the hook until it calls `done` or answers. It must return nothing: when a
+ * hook returns a promise, Fastify goes on as soon as the promise settles.
+ */
+async function runHook(
+  hook: ReturnType<typeof hearthFastifyHook>,
+  request: ReturnType<typeof makeFastify>["request"],
+  reply: ReturnType<typeof makeFastify>["reply"],
+) {
+  const done = vi.fn();
+  expect(hook(request, reply, done)).toBeUndefined();
+  await vi.waitFor(() => expect(done.mock.calls.length > 0 || reply.body !== undefined).toBe(true));
+  return done;
+}
+
 describe("hearthFastifyHook", () => {
   it("sets request.hearthClaims when the token verifies", async () => {
     const c = verifiesAs();
     const hook = hearthFastifyHook({ client: makeClient() });
     const { request, reply } = makeFastify("Bearer t");
-    await hook(request, reply);
+    const done = await runHook(hook, request, reply);
+    expect(done).toHaveBeenCalledExactlyOnceWith();
     expect(request.hearthClaims).toBe(c);
     expect(reply.body).toBeUndefined();
   });
@@ -471,7 +487,8 @@ describe("hearthFastifyHook", () => {
   it("replies 401 with WWW-Authenticate when no token is sent", async () => {
     const hook = hearthFastifyHook({ client: makeClient() });
     const { request, reply } = makeFastify();
-    await hook(request, reply);
+    const done = await runHook(hook, request, reply);
+    expect(done).not.toHaveBeenCalled();
     expect(reply.statusCode).toBe(401);
     expect(reply.headers["WWW-Authenticate"]).toBe('Bearer realm="hearth"');
     expect(reply.body).toMatchObject({ error: "unauthorized" });
@@ -481,7 +498,8 @@ describe("hearthFastifyHook", () => {
     verifiesAs({ permissions: [] });
     const hook = hearthFastifyHook({ client: makeClient(), requiredPermission: "docs.write" });
     const { request, reply } = makeFastify("Bearer t");
-    await hook(request, reply);
+    const done = await runHook(hook, request, reply);
+    expect(done).not.toHaveBeenCalled();
     expect(reply.statusCode).toBe(403);
     expect(request.hearthClaims).toBeUndefined();
   });
@@ -495,8 +513,20 @@ describe("hearthFastifyHook", () => {
       requiredPermission: "docs.write",
     });
     const { request, reply } = makeFastify("Bearer t");
-    await hook(request, reply);
+    const done = await runHook(hook, request, reply);
+    expect(done).toHaveBeenCalledExactlyOnceWith();
     expect(reply.statusCode).toBe(200);
     expect(request.hearthClaims).toBeDefined();
+  });
+
+  it("gives an unexpected error to Fastify", async () => {
+    const { request, reply } = makeFastify("Bearer t");
+    Object.defineProperty(request, "headers", {
+      get: () => {
+        throw new Error("boom");
+      },
+    });
+    const done = await runHook(hearthFastifyHook({ client: makeClient() }), request, reply);
+    expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: "boom" }));
   });
 });

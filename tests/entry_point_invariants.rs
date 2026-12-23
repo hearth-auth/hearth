@@ -61,6 +61,22 @@ const fn ep(
 }
 
 const WEB: &str = "src/protocol/web/routes.rs";
+const OPEN_CONSOLE_PAGES: [&str; 14] = [
+    "GET /admin closure",
+    "GET /admin/admin-users/new admin_admin_user_create_alias",
+    "GET /admin/forgot-password admin_forgot_password_form",
+    "GET /admin/forgot-password/sent admin_forgot_password_sent",
+    "GET /admin/login admin_login_form",
+    "GET /admin/login/passkey-begin passkey_login_begin_admin",
+    "GET /admin/realms/{realm}/permissions/resolve admin_permissions_resolve_alias",
+    "GET /admin/reset-password admin_reset_password_form",
+    "GET /admin/verify-email admin_verify_email",
+    "POST /admin/forgot-password admin_forgot_password_submit",
+    "POST /admin/login admin_login_submit",
+    "POST /admin/login/passkey-complete passkey_login_complete_admin",
+    "POST /admin/reset-password admin_reset_password_submit",
+    "POST /admin/verify-email admin_verify_email_submit",
+];
 const OAUTH: &str = "src/protocol/http/oauth.rs";
 const ADVANCED: &str = "src/protocol/http/advanced.rs";
 const AGENTS: &str = "src/protocol/http/agents.rs";
@@ -92,10 +108,8 @@ const ENTRY_POINTS: &[EntryPoint] = &[
     ep("ra-enroll-mfa-page", WEB, ("GET", "/required-action/enroll-mfa", "enroll_mfa_page"), "/required-action/enroll-mfa", Session, Always),
     ep("ra-enroll-mfa", WEB, ("POST", "/required-action/enroll-mfa", "enroll_mfa_submit"), "/required-action/enroll-mfa", Session, Always),
     ep("ra-enroll-passkey", WEB, ("POST", "/required-action/enroll-mfa/passkey/complete", "passkey_complete"), "/required-action/enroll-mfa/passkey/complete", Session, Always),
-    ep("social-callback", WEB, ("GET", "/federation/callback", "callback"), "/ui/federation/callback", Session, Always),
-    ep("social-callback-post", WEB, ("POST", "/federation/callback", "callback_post"), "/ui/federation/callback", Session, Always),
-    ep("social-callback-realm", WEB, ("GET", "/realms/{realm}/federation/callback", "callback_scoped"), "/ui/realms/{realm}/federation/callback", Session, Always),
-    ep("social-callback-realm-post", WEB, ("POST", "/realms/{realm}/federation/callback", "callback_scoped_post"), "/ui/realms/{realm}/federation/callback", Session, Always),
+    ep("social-callback-realm", WEB, ("GET", "/realms/{realm}/federation/callback/{idp}", "callback_scoped"), "/ui/realms/{realm}/federation/callback/{idp}", Session, Always),
+    ep("social-callback-realm-post", WEB, ("POST", "/realms/{realm}/federation/callback/{idp}", "callback_scoped_post"), "/ui/realms/{realm}/federation/callback/{idp}", Session, Always),
     ep("social-confirm-link", WEB, ("POST", "/federation/confirm-link", "confirm_link_submit"), "/ui/federation/confirm-link", Session, Always),
     ep("social-confirm-link-realm", WEB, ("POST", "/realms/{realm}/federation/confirm-link", "confirm_link_submit_scoped"), "/ui/realms/{realm}/federation/confirm-link", Session, Always),
     ep("saml-acs", WEB, ("POST", "/realms/{realm}/federation/saml/acs", "sp_acs"), "/ui/realms/{realm}/federation/saml/acs", Session, Always),
@@ -103,10 +117,10 @@ const ENTRY_POINTS: &[EntryPoint] = &[
     ep("authorize-browser-realm", WEB, ("GET", "/realms/{realm}/oauth/authorize", "authorize_get_scoped"), "/ui/realms/{realm}/oauth/authorize", Code, Always),
     ep("consent", WEB, ("POST", "/oauth/consent", "consent_submit"), "/ui/oauth/consent", Code, Always),
     ep("authorize-api", OAUTH, ("POST", "/authorize", "authorize"), "/authorize", Code, Always),
-    ep("authorize-api-realm", OAUTH, ("POST", "/authorize", "realm_authorize"), "/realms/{realm_name}/authorize", Code, Always),
+    ep("authorize-api-realm", OAUTH, ("POST", "/authorize", "authorize"), "/realms/{realm_name}/authorize", Code, Always),
     ep("device-approval", WEB, ("POST", "/device", "device_approve_submit"), "/ui/device", DeviceApproval, Always),
     ep("token", OAUTH, ("POST", "/token", "token_exchange"), "/token", Token, Always),
-    ep("token-realm", OAUTH, ("POST", "/token", "realm_token_exchange"), "/realms/{realm_name}/token", Token, Always),
+    ep("token-realm", OAUTH, ("POST", "/token", "token_exchange"), "/realms/{realm_name}/token", Token, Always),
     ep("aat-issue", ADVANCED, ("POST", "/v1/aats", "issue_aat"), "/v1/aats", Token, Always),
     ep("aat-derive", ADVANCED, ("POST", "/v1/aats/derive", "derive_aat"), "/v1/aats/derive", Token, Always),
     ep("transaction-token", ADVANCED, ("POST", "/v1/transaction-tokens", "issue_transaction_token"), "/v1/transaction-tokens", Token, Always),
@@ -228,11 +242,11 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /realms/{id}/suspend admin_suspend_realm",
             "POST /realms/{id}/unsuspend admin_unsuspend_realm",
             "GET /realms/{id}/branding admin_get_realm_branding",
-            "PATCH /realms/{id}/branding admin_patch_realm_branding",
+            "PATCH /realms/{id}/branding admin_refuse_realm_setting",
             "GET /realms/{id}/email-templates admin_list_realm_email_templates",
             "GET /realms/{id}/email-templates/{kind} admin_get_realm_email_template",
-            "PUT /realms/{id}/email-templates/{kind} admin_put_realm_email_template",
-            "DELETE /realms/{id}/email-templates/{kind} admin_delete_realm_email_template",
+            "PUT /realms/{id}/email-templates/{kind} admin_refuse_realm_setting",
+            "DELETE /realms/{id}/email-templates/{kind} admin_refuse_realm_setting",
             "GET /applications admin_list_clients",
             "POST /applications admin_register_client",
             "GET /applications/{id} admin_get_client",
@@ -283,14 +297,12 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /backup admin_backup_create",
             "POST /backup/restore admin_backup_restore",
             "PATCH /realms/{realm_id}/users/{user_id}/required-actions admin_patch_user_required_actions",
-            "PATCH /realms/{realm_id}/config admin_patch_realm_config",
+            "PATCH /realms/{id}/config admin_refuse_realm_setting",
             "GET /realms/{realm_id}/cross-realm-policies admin_list_cross_realm_policies",
             "POST /realms/{realm_id}/cross-realm-policies admin_create_cross_realm_policy",
             "DELETE /realms/{realm_id}/cross-realm-policies/{policy_id} admin_delete_cross_realm_policy",
-            "POST /sessions/{session_id}/sv-bump admin_sv_bump_session",
             "DELETE /sessions/{id} admin_revoke_session",
             "GET /users/{id}/sessions admin_list_user_sessions",
-            "POST /realms/{realm_id}/sv-bump-all admin_sv_bump_all",
             "POST /cluster/bootstrap admin_cluster_bootstrap",
             "GET /cluster/status admin_cluster_status",
             "POST /cluster/transfer-leadership admin_cluster_transfer_leadership",
@@ -307,9 +319,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /v1/aats/validate validate_aat",
             "DELETE /v1/aats/{jti} revoke_aat",
             "POST /v1/transaction-tokens/consume consume_transaction_token",
-            "POST /v1/spiffe-mappings register_spiffe_mapping",
-            "GET /v1/spiffe-mappings/{agent_id} get_spiffe_mapping",
-            "DELETE /v1/spiffe-mappings/{agent_id} delete_spiffe_mapping",
             "GET /v1/cross-realm-policies list_cross_realm_policies",
             "POST /v1/cross-realm-policies create_cross_realm_policy",
             "GET /v1/cross-realm-policies/{id} get_cross_realm_policy",
@@ -374,13 +383,13 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /register register_client_dynamic",
             "GET /authorize authorize_browser_redirect",
             "POST /as/par pushed_authorization_request",
-            "OPTIONS /token token_preflight",
+            "OPTIONS /token preflight",
             "POST /revoke token_revocation",
-            "OPTIONS /revoke token_preflight",
+            "OPTIONS /revoke preflight",
             "POST /introspect token_introspection",
-            "OPTIONS /introspect token_preflight",
+            "OPTIONS /introspect preflight",
             "POST /device_authorization device_authorization",
-            "OPTIONS /device_authorization token_preflight",
+            "OPTIONS /device_authorization preflight",
             "GET /userinfo userinfo",
             "POST /userinfo userinfo",
             "GET /v1/me/permissions me_permissions",
@@ -390,18 +399,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /clients register_client",
             "GET /.well-known/openid-configuration realm_oidc_discovery",
             "GET /.well-known/jwks.json realm_jwks",
-            "GET /authorize realm_authorize_browser_redirect",
-            "POST /as/par realm_pushed_authorization_request",
-            "OPTIONS /token realm_token_preflight",
-            "POST /revoke realm_token_revocation",
-            "OPTIONS /revoke realm_token_preflight",
-            "POST /introspect realm_token_introspection",
-            "OPTIONS /introspect realm_token_preflight",
-            "POST /device_authorization realm_device_authorization",
-            "OPTIONS /device_authorization realm_token_preflight",
-            "GET /userinfo realm_userinfo",
-            "POST /userinfo realm_userinfo",
-            "POST /register realm_register_client_dynamic",
         ],
     ),
     (
@@ -409,8 +406,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
         &[
             "GET /end_session end_session",
             "POST /end_session end_session",
-            "GET /oauth/session-versions oauth_sv_delta_feed",
-            "GET /oauth/session-versions/snapshot oauth_sv_snapshot",
             "GET /end_session realm_end_session",
             "POST /end_session realm_end_session",
         ],
@@ -488,6 +483,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /login login_form",
             "GET /login/passkey-begin passkey_login_begin",
             "GET /mfa-challenge mfa_challenge_form",
+            "GET /mfa-recovery mfa_recovery_form",
             "GET /mfa-otp-challenge mfa_otp_challenge_form",
             "GET /mfa-passkey-challenge mfa_passkey_challenge_form",
             "POST /mfa-passkey-challenge/begin mfa_passkey_challenge_begin",
@@ -563,7 +559,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /realms/{realm}/federation/saml/begin sp_begin",
             "GET /oauth/consent consent_page",
             "GET /admin/onboarding admin_onboarding_get",
-            "POST /admin/onboarding/realm admin_onboarding_realm_post",
             "GET /admin/onboarding/app admin_onboarding_app_get",
             "POST /admin/onboarding/app admin_onboarding_app_post",
             "GET /admin/onboarding/invite admin_onboarding_invite_get",
@@ -673,15 +668,12 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /admin/realms/{realm}/audit/export admin_audit_export",
             "GET /admin/api/realms/{realm}/audit/events admin_api_audit_events",
             "GET /admin/api/realms/{realm}/audit/config admin_api_audit_config_get",
-            "PUT /admin/api/realms/{realm}/audit/config admin_api_audit_config_put",
             "POST /admin/api/realms/{realm}/audit/prune admin_api_audit_prune",
             "GET /admin/settings admin_system_info",
             "GET /admin/settings/editor admin_config_editor",
             "POST /admin/settings/editor/preview admin_config_editor_preview",
-            "POST /admin/settings/editor/apply admin_config_editor_apply",
             "POST /admin/settings/editor/visual/preview admin_config_editor_visual_preview",
             "POST /admin/settings/editor/visual/validate admin_config_editor_visual_validate",
-            "POST /admin/settings/editor/visual/apply admin_config_editor_visual_apply",
             "POST /admin/settings/editor/visual/export admin_config_editor_visual_export",
             "GET /admin/settings/editor/export admin_config_editor_export",
             "POST /admin/test-email admin_test_email",
@@ -1063,6 +1055,91 @@ fn every_route_is_classified() {
     );
 }
 
+fn first_argument(sources: &[String], handler: &str) -> String {
+    let head = format!("fn {handler}(");
+    let mut found = sources
+        .iter()
+        .filter_map(|src| src.split_once(&head).map(|(_, rest)| rest));
+    let rest = found
+        .next()
+        .unwrap_or_else(|| panic!("no handler {handler}"));
+    assert!(found.next().is_none(), "two handlers named {handler}");
+    let end = matching_paren(rest.as_bytes(), 0);
+    let args = &rest[..end - 1];
+    let mut depth = 0;
+    let comma = args.find(|c: char| {
+        match c {
+            '(' | '{' | '<' | '[' => depth += 1,
+            ')' | '}' | '>' | ']' => depth -= 1,
+            _ => {}
+        }
+        c == ',' && depth == 0
+    });
+    args[..comma.unwrap_or(args.len())].trim().to_string()
+}
+
+fn takes_the_admin_check(sources: &[String], handler: &str) -> bool {
+    handler != "closure"
+        && first_argument(sources, handler)
+            .rsplit_once(": ")
+            .is_some_and(|(_, kind)| kind.starts_with("Admin<"))
+}
+
+fn takes_the_console_check(sources: &[String], handler: &str) -> bool {
+    let head = format!("fn {handler}(");
+    sources.iter().any(|src| {
+        src.split_once(&head).is_some_and(|(_, rest)| {
+            rest[..matching_paren(rest.as_bytes(), 0)].contains(": RequireAdmin")
+        })
+    })
+}
+
+#[test]
+fn every_admin_route_takes_the_admin_check() {
+    let mut files = Vec::new();
+    rust_sources(&repo_root().join("src/protocol"), &mut files);
+    let sources: Vec<String> = files
+        .iter()
+        .map(|f| strip_test_module(&std::fs::read_to_string(f).expect("read source")).to_string())
+        .collect();
+    let mut unchecked = BTreeSet::new();
+    let mut open_pages = BTreeSet::new();
+    for route in walk_routes() {
+        let under_admin = route.path == "/admin" || route.path.starts_with("/admin/");
+        let key = format!("{} {} {}", route.method, route.path, route.handler);
+        if route.file == WEB {
+            if under_admin && !takes_the_console_check(&sources, &route.handler) {
+                open_pages.insert(key);
+            }
+        } else if (under_admin || route.file.starts_with("src/protocol/http/admin"))
+            && !takes_the_admin_check(&sources, &route.handler)
+        {
+            unchecked.insert(key);
+        }
+    }
+
+    let baseline = std::fs::read_to_string(repo_root().join("structure/admin-check.baseline"))
+        .expect("read structure/admin-check.baseline");
+    let baseline: BTreeSet<String> = baseline.lines().map(str::to_string).collect();
+    assert_eq!(
+        unchecked.difference(&baseline).collect::<Vec<_>>(),
+        [] as [&String; 0],
+        "admin routes whose handler does not take Admin<Permission, RealmRule> \
+         (src/protocol/http/admin/gate.rs) as its first argument"
+    );
+    assert_eq!(
+        baseline.difference(&unchecked).collect::<Vec<_>>(),
+        [] as [&String; 0],
+        "these routes take the check now, or are gone: delete them from \
+         structure/admin-check.baseline"
+    );
+    let open: BTreeSet<String> = OPEN_CONSOLE_PAGES.map(str::to_string).into();
+    assert_eq!(
+        open_pages, open,
+        "console pages under /ui/admin that do not take RequireAdmin"
+    );
+}
+
 #[test]
 fn every_registry_row_matches_a_route() {
     let found: BTreeSet<_> = walk_routes().iter().map(FoundRoute::key).collect();
@@ -1156,16 +1233,14 @@ enum Invariant {
     UserStatus,
     ClientStatus,
     MfaPolicy,
-    PreTokenWebhook,
 }
 
-const INVARIANTS: [Invariant; 6] = [
+const INVARIANTS: [Invariant; 5] = [
     Invariant::RealmStatus,
     Invariant::OrgStatus,
     Invariant::UserStatus,
     Invariant::ClientStatus,
     Invariant::MfaPolicy,
-    Invariant::PreTokenWebhook,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1206,8 +1281,6 @@ const SESSION_ONLY: &[&str] = &[
     "ra-enroll-mfa-page",
     "ra-enroll-mfa",
     "ra-enroll-passkey",
-    "social-callback",
-    "social-callback-post",
     "social-callback-realm",
     "social-callback-realm-post",
     "social-confirm-link",
@@ -1254,26 +1327,6 @@ const TRACKED: &[(&str, Invariant, &str)] = &[
     ("aat-derive", Invariant::UserStatus, "#770"),
     ("transaction-token", Invariant::UserStatus, "#770"),
     ("agent-api-key", Invariant::UserStatus, "#770"),
-    (
-        "token[client_credentials]",
-        Invariant::PreTokenWebhook,
-        "#766",
-    ),
-    (
-        "token-realm[client_credentials]",
-        Invariant::PreTokenWebhook,
-        "#766",
-    ),
-    (
-        "token[urn:ietf:params:oauth:grant-type:jwt-bearer]",
-        Invariant::PreTokenWebhook,
-        "#766",
-    ),
-    (
-        "token-realm[urn:ietf:params:oauth:grant-type:jwt-bearer]",
-        Invariant::PreTokenWebhook,
-        "#766",
-    ),
     ("token[authorization_code]", Invariant::MfaPolicy, "#767"),
     (
         "token[authorization_code, org]",
@@ -1325,8 +1378,6 @@ const NO_CLIENT: &str = "acts for no OAuth client";
 const NO_USER: &str = "a machine grant: the client acts for itself, with no user";
 const IS_FACTOR: &str = "the entry point is the second factor";
 const PASSKEY_UV: &str = "a user-verified passkey is a multi-factor proof by itself";
-const NO_ACCESS_TOKEN: &str =
-    "issues no access token; the webhook runs before an access token is issued";
 const DEV_ONLY: &str = "dev-endpoints builds only; never in a release build";
 const SYSTEM_REALM: &str = "the system realm cannot be suspended";
 const ENROLS_FACTOR: &str = "the entry point enrols the second factor";
@@ -1409,8 +1460,6 @@ fn base_rule(case: Case, inv: Invariant) -> Rule {
         Invariant::MfaPolicy if e.starts_with("passkey-login") => Na(PASSKEY_UV),
         Invariant::MfaPolicy if machine => Na(NO_USER),
         Invariant::MfaPolicy => Applies,
-        Invariant::PreTokenWebhook if grant.is_some() => Applies,
-        Invariant::PreTokenWebhook => Na(NO_ACCESS_TOKEN),
     }
 }
 
@@ -1424,7 +1473,6 @@ fn violations(inv: Invariant, case: Case) -> Vec<Violation> {
         Invariant::UserStatus => vec![Violation::UserDisabled],
         Invariant::ClientStatus => vec![Violation::ClientArchived],
         Invariant::MfaPolicy => vec![Violation::MfaRequired],
-        Invariant::PreTokenWebhook => vec![Violation::WebhookDenies],
     }
 }
 
@@ -1518,11 +1566,6 @@ async fn an_archived_client_gets_nothing() {
 #[tokio::test]
 async fn required_mfa_is_never_skipped() {
     check(Invariant::MfaPolicy).await;
-}
-
-#[tokio::test]
-async fn a_failing_fail_closed_webhook_stops_the_token() {
-    check(Invariant::PreTokenWebhook).await;
 }
 
 #[test]

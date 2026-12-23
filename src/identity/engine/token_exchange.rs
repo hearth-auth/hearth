@@ -54,23 +54,6 @@ impl EmbeddedIdentityEngine {
                 .collect()
         };
 
-        let extra_claims = self.fire_pre_token_webhook(
-            realm_id,
-            &subject_claims.sub,
-            &crate::identity::tokens::issued_client_id(&request.client_id),
-            "urn:ietf:params:oauth:grant-type:token-exchange",
-            Some(effective_scope.as_str()),
-            (!subject_claims.sid.is_empty()).then_some(subject_claims.sid.as_str()),
-            &[],
-            &[],
-            &permissions,
-            &subject_claims.custom,
-        )?;
-        let custom = crate::identity::pre_token_webhook::merge_extra_claims(
-            subject_claims.custom.clone(),
-            extra_claims,
-        );
-
         let signing_key = self.get_signing_key_or_default(realm_id);
         let jti = uuid::Uuid::new_v4().to_string();
         let issued_claims = self.exchanged_token_claims(
@@ -83,7 +66,7 @@ impl EmbeddedIdentityEngine {
             &jti,
             &effective_scope,
             permissions,
-            custom,
+            subject_claims.custom.clone(),
         );
         let access_token = signing_key.issue_token(&issued_claims)?;
 
@@ -140,7 +123,7 @@ impl EmbeddedIdentityEngine {
 
         self.require_serving_reads()?;
         let subject_claims = self
-            .validate_token(realm_id, &request.subject_token)
+            .validate_resource_token(realm_id, &request.subject_token)
             .map_err(|_| IdentityError::TokenExchangeRejected {
                 reason: "invalid or expired subject_token".into(),
                 oauth_error: "invalid_grant",
@@ -296,16 +279,19 @@ impl EmbeddedIdentityEngine {
             .as_deref()
             .map(|t| self.resolve_exchange_target(realm_id, &subject_claims.aud, t))
             .transpose()?;
-        Ok(if let Some(resource_uri) = resource_target {
-            crate::identity::tokens::Audience::Multi(vec![
-                subject_claims.aud.base().to_string(),
-                resource_uri,
-            ])
-        } else if let Some(audience) = audience_target {
-            crate::identity::tokens::Audience::Single(audience)
-        } else {
-            subject_claims.aud.clone()
-        })
+        match (resource_target, audience_target) {
+            (Some(resource), Some(audience)) if resource != audience => {
+                Err(IdentityError::TokenExchangeRejected {
+                    reason: "resource and audience name different targets; ask for one token each"
+                        .to_string(),
+                    oauth_error: "invalid_target",
+                })
+            }
+            (Some(target), _) | (None, Some(target)) => {
+                Ok(crate::identity::tokens::Audience::Single(target))
+            }
+            (None, None) => Ok(subject_claims.aud.clone()),
+        }
     }
 
     fn exchanged_token_claims(
@@ -352,7 +338,6 @@ impl EmbeddedIdentityEngine {
                 act: subject_claims.act.clone().map(Box::new),
             }),
             amr: subject_claims.amr.clone(),
-            sv: subject_claims.sv,
             custom,
         }
     }

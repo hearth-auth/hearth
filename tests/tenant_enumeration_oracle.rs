@@ -147,7 +147,11 @@ const PRE_AUTH_SHAPES: &[(&str, &str, Option<&str>)] = &[
     ("GET", "/verify-email?token=nope", None),
     ("GET", "/accept-invitation?token=nope", None),
     ("GET", "/federation/begin?idp=nope", None),
-    ("GET", "/federation/callback?state=nope&code=nope", None),
+    (
+        "GET",
+        "/federation/callback/nope?state=nope&code=nope",
+        None,
+    ),
     ("GET", "/federation/saml/metadata?idp=nope", None),
     ("GET", "/federation/saml/begin?idp=nope", None),
     ("POST", "/federation/saml/acs", Some("SAMLResponse=nope")),

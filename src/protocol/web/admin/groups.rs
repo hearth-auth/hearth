@@ -420,8 +420,7 @@ pub async fn admin_group_detail(
         }
     };
 
-    let members = build_group_member_views(&state, target.id(), &group_id);
-    let member_count = members.len();
+    let (members, member_count) = build_group_member_views(&state, target.id(), &group_id);
 
     let role_assignments_raw = state
         .rbac
@@ -514,7 +513,7 @@ fn group_member_user_ids(
 ) -> std::collections::HashSet<uuid::Uuid> {
     state
         .rbac
-        .list_group_members(realm_id, group_id, None, 1000)
+        .list_group_members(realm_id, group_id, None, usize::MAX)
         .map(|p| {
             p.items
                 .into_iter()
@@ -527,20 +526,28 @@ fn group_member_user_ids(
         .unwrap_or_default()
 }
 
+const MEMBER_ROWS: usize = 500;
+
 fn build_group_member_views(
     state: &Arc<WebState>,
     realm_id: &RealmId,
     group_id: &GroupId,
-) -> Vec<GroupMemberView> {
-    let page = match state.rbac.list_group_members(realm_id, group_id, None, 500) {
+) -> (Vec<GroupMemberView>, usize) {
+    let page = match state
+        .rbac
+        .list_group_members(realm_id, group_id, None, usize::MAX)
+    {
         Ok(p) => p,
         Err(e) => {
             tracing::warn!(error = %e, "list_group_members failed");
-            return Vec::new();
+            return (Vec::new(), 0);
         }
     };
-    page.items
+    let count = page.items.len();
+    let views = page
+        .items
         .into_iter()
+        .take(MEMBER_ROWS)
         .map(|m| match m {
             GroupMember::User(uid) => match state.identity.get_user(realm_id, &uid) {
                 Ok(Some(u)) => GroupMemberView {
@@ -571,7 +578,8 @@ fn build_group_member_views(
                 },
             },
         })
-        .collect()
+        .collect();
+    (views, count)
 }
 
 #[derive(Template)]
@@ -1061,7 +1069,7 @@ pub async fn admin_group_role_assign(
         scope,
         assigned_by: Some(session.user_id.clone()),
     };
-    match state.rbac.assign_role(target.id(), &req) {
+    match crate::protocol::admin_auth::assign_role(state.rbac.as_ref(), target.id(), &req) {
         Ok(_) => {
             audit_group_role_event(
                 &state,
@@ -1190,7 +1198,7 @@ fn audit_group_event(
 fn build_realm_available_roles(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableRole> {
     state
         .rbac
-        .list_roles(realm_id, None, 200)
+        .list_roles(realm_id, None, usize::MAX)
         .map(|p| p.items)
         .unwrap_or_default()
         .into_iter()

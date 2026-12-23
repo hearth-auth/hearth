@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::config::{
     ApplicationYamlConfig, AuthConfig, Config, ConfigDiff, ConfigSnapshot, DemoConfig,
-    OrganizationYamlConfig, RealmYamlConfig, SeedUserYamlConfig, SeedingYamlConfig,
+    RealmYamlConfig, SeedUserYamlConfig, SeedingYamlConfig, ValidationIssue,
 };
 use crate::core::{ClientId, RealmId, Timestamp};
 use crate::identity::error::IdentityError;
@@ -14,21 +14,22 @@ use crate::identity::keys::{
     config_orphan_scan_prefix, config_snapshot_key, prefix_end,
 };
 use crate::identity::{
-    CleartextPassword, CreateRealmRequest, CreateUserRequest, DemoSeedSpec, IdentityEngine, Realm,
-    RealmConfig, RealmStatus, UpdateRealmRequest, UpdateUserRequest, User, UserStatus,
+    CleartextPassword, CreateRealmRequest, CreateUserRequest, DemoSeedSpec, EmbeddedIdentityEngine,
+    IdentityEngine, Realm, RealmConfig, RealmStatus, UpdateRealmRequest, UpdateUserRequest, User,
+    UserStatus,
 };
 use crate::rbac::{AssignRoleRequest, RbacEngine, Scope, Subject};
-use crate::storage::{StorageEngine, StorageError};
+use crate::storage::{existing_or_created, StorageEngine, StorageError};
 
 mod applications;
+mod failures;
 mod federation;
-mod organizations;
 mod rbac;
 
 use applications::DesiredApp;
+use failures::Failures;
 pub use federation::cap_federation_leeway;
-use federation::reconcile_federation_for_realm;
-use organizations::DesiredOrg;
+use federation::{check_provider, reconcile_federation_for_realm};
 use rbac::reconcile_rbac_for_realm;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -133,7 +134,6 @@ pub struct ReconcileReport {
     pub unarchived: Vec<String>,
     pub wedged: Vec<String>,
     pub applications: Vec<AppReconcileEntry>,
-    pub organizations: Vec<OrgReconcileEntry>,
 }
 
 #[derive(Debug)]
@@ -150,21 +150,6 @@ pub enum AppReconcileAction {
     Archived,
     Restored,
     Refused { reason: String },
-}
-
-#[derive(Debug)]
-pub struct OrgReconcileEntry {
-    pub realm: String,
-    pub slug: String,
-    pub action: OrgReconcileAction,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum OrgReconcileAction {
-    Created,
-    Updated,
-    Archived,
-    Restored,
 }
 
 pub fn reconcile_realms(
@@ -227,13 +212,11 @@ fn seed_realm_or_log(rbac: &dyn RbacEngine, realm_id: &RealmId, realm_name: &str
     }
 }
 
-fn reconcile_protected_resources_for_realm(
-    engine: &dyn IdentityEngine,
-    realm_id: &RealmId,
+fn declared_protected_resources(
     realm_name: &str,
     yaml_cfg: &RealmYamlConfig,
-) -> Result<(), IdentityError> {
-    let declared: Vec<crate::identity::RegisterProtectedResourceRequest> = yaml_cfg
+) -> Vec<crate::identity::RegisterProtectedResourceRequest> {
+    yaml_cfg
         .protected_resources
         .as_deref()
         .unwrap_or_default()
@@ -248,7 +231,55 @@ fn reconcile_protected_resources_for_realm(
                 .as_deref()
                 .map(|key| deterministic_client_id(realm_name, key)),
         })
-        .collect();
+        .collect()
+}
+
+pub(super) fn check_realm(name: &str, realm: &RealmYamlConfig) -> Vec<ValidationIssue> {
+    let mut issues = Vec::new();
+    let mut check = |field: String, result: Result<(), IdentityError>| {
+        if let Err(e) = result {
+            issues.push(ValidationIssue {
+                field,
+                reason: e.to_string(),
+            });
+        }
+    };
+    check(
+        format!("realms.{name}.protected_resources"),
+        EmbeddedIdentityEngine::declared_resource_uris(&declared_protected_resources(name, realm))
+            .map(|_| ()),
+    );
+    for (key, app) in realm
+        .oauth_clients
+        .as_ref()
+        .or(realm.applications.as_ref())
+        .into_iter()
+        .flatten()
+    {
+        check(
+            format!("realms.{name}.applications.{key}"),
+            EmbeddedIdentityEngine::check_declared_client(
+                &DesiredApp::new(name, key, app).import_request(),
+                &DesiredApp::new(name, key, app).declared_client(),
+            ),
+        );
+    }
+    for (idp, provider) in realm.federation.iter().flat_map(|f| &f.providers) {
+        check(
+            format!("realms.{name}.federation.providers.{idp}"),
+            check_provider(idp, provider),
+        );
+    }
+    issues
+}
+
+fn reconcile_protected_resources_for_realm(
+    engine: &dyn IdentityEngine,
+    realm_id: &RealmId,
+    realm_name: &str,
+    yaml_cfg: &RealmYamlConfig,
+) -> Result<(), IdentityError> {
+    let declared = declared_protected_resources(realm_name, yaml_cfg);
     let report = engine.reconcile_protected_resources(realm_id, &declared)?;
     if !report.is_empty() {
         info!(
@@ -290,49 +321,38 @@ fn create_seed_user(
     realm_name: &str,
     user_cfg: &SeedUserYamlConfig,
 ) -> Option<User> {
-    match engine.get_user_by_email(realm_id, &user_cfg.email) {
-        Ok(Some(_)) => {
-            tracing::trace!(
-                realm = realm_name,
-                email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                "seed user already exists; skipping"
-            );
-            return None;
-        }
-        Err(e) => {
-            tracing::warn!(
-                realm = realm_name,
-                email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                error = %e,
-                "seed user: get_user_by_email failed; skipping"
-            );
-            return None;
-        }
-        Ok(None) => {}
-    }
-
-    let user = match engine.create_user(
-        realm_id,
-        &CreateUserRequest {
-            email: user_cfg.email.clone(),
-            display_name: user_cfg.display_name.clone(),
-            first_name: String::new(),
-            last_name: String::new(),
-            attributes: BTreeMap::new(),
+    let email = crate::identity::email::mask_email_address(&user_cfg.email);
+    let found = existing_or_created(
+        || engine.get_user_by_email(realm_id, &user_cfg.email),
+        || {
+            engine.create_user(
+                realm_id,
+                &CreateUserRequest {
+                    email: user_cfg.email.clone(),
+                    display_name: user_cfg.display_name.clone(),
+                    first_name: String::new(),
+                    last_name: String::new(),
+                    attributes: BTreeMap::new(),
+                },
+            )
         },
-    ) {
-        Ok(u) => u,
+    );
+    match found {
+        Ok((user, true)) => Some(user),
+        Ok((_, false)) => {
+            tracing::trace!(realm = realm_name, %email, "seed user already exists; skipping");
+            None
+        }
         Err(e) => {
             tracing::warn!(
                 realm = realm_name,
-                email = %crate::identity::email::mask_email_address(&user_cfg.email),
+                %email,
                 error = %e,
-                "seed user: create_user failed; skipping"
+                "seed user could not be created; skipping"
             );
-            return None;
+            None
         }
-    };
-    Some(user)
+    }
 }
 
 fn activate_seed_user(
@@ -342,17 +362,17 @@ fn activate_seed_user(
     user_cfg: &SeedUserYamlConfig,
     user: &User,
 ) {
-    let required_actions = if user_cfg.email_verified {
-        Some(Vec::new())
+    let remove_required_actions = if user_cfg.email_verified {
+        user.required_actions().to_vec()
     } else {
-        None
+        Vec::new()
     };
     if let Err(e) = engine.update_user(
         realm_id,
         user.id(),
         &UpdateUserRequest {
             status: Some(UserStatus::Active),
-            required_actions,
+            remove_required_actions,
             ..Default::default()
         },
     ) {
@@ -526,8 +546,9 @@ fn report_wedged_realm(
         realm = name,
         realm_id = %realm_id.as_uuid(),
         "reconcile_realms: realm is wedged mid-delete and was skipped; finish the \
-         delete with DELETE /admin/realms/{} as a system-realm admin, then restart \
-         to recreate it from hearth.yaml",
+         delete with DELETE /admin/realms/{} as a system-realm admin. Its name then \
+         stays reserved for security.slug_cooldown_days; the first restart after that \
+         creates the realm of hearth.yaml anew",
         realm_id.as_uuid()
     );
     report.wedged.push(name.to_string());
@@ -536,15 +557,14 @@ fn report_wedged_realm(
 
 fn update_existing_realm(
     engine: &dyn IdentityEngine,
-    existing: &Realm,
-    name: &str,
+    existing: Realm,
     realm_config: RealmConfig,
     report: &mut ReconcileReport,
-) -> Result<(), IdentityError> {
+) -> Result<Realm, IdentityError> {
     let needs_config_update = existing.config() != &realm_config;
     let needs_unarchive = existing.status() == RealmStatus::Archived;
     if !needs_config_update && !needs_unarchive {
-        return Ok(());
+        return Ok(existing);
     }
 
     let mut update = UpdateRealmRequest::default();
@@ -553,13 +573,15 @@ fn update_existing_realm(
     }
     if needs_unarchive {
         update.status = Some(RealmStatus::Active);
-        report.unarchived.push(name.to_string());
+        update.only_from_status = Some(RealmStatus::Archived);
     }
-    engine.update_realm(existing.id(), &update)?;
-    if needs_config_update && !needs_unarchive {
-        report.updated.push(name.to_string());
+    let updated = engine.update_realm(existing.id(), &update)?;
+    if needs_unarchive && updated.status() == RealmStatus::Active {
+        report.unarchived.push(updated.name().to_string());
+    } else if needs_config_update {
+        report.updated.push(updated.name().to_string());
     }
-    Ok(())
+    Ok(updated)
 }
 
 fn reconcile_declared_realms(
@@ -577,6 +599,8 @@ fn reconcile_declared_realms(
 
     let yaml_names: std::collections::HashSet<&str> =
         yaml_realms.keys().map(String::as_str).collect();
+    let mut failures = Failures::default();
+    let mut desired = Vec::with_capacity(yaml_realms.len());
 
     for (name, yaml_cfg) in yaml_realms {
         if yaml_cfg.archive_drop.unwrap_or(false) {
@@ -593,78 +617,96 @@ fn reconcile_declared_realms(
                 realm_name: name.clone(),
                 errors,
             })?;
+        desired.push((name, yaml_cfg, realm_config));
+    }
 
-        let realm_id = match engine.get_realm_by_name(name)? {
-            None => {
-                let realm = engine.create_realm(&CreateRealmRequest {
-                    name: name.clone(),
-                    config: Some(realm_config),
-                })?;
-                seed_realm_or_log(rbac, realm.id(), name);
-                report.created.push(name.clone());
-                realm.id().clone()
-            }
-            Some(existing) => {
-                if report_wedged_realm(existing.status(), name, existing.id(), report) {
-                    continue;
-                }
-
-                update_existing_realm(engine, &existing, name, realm_config, report)?;
-                seed_realm_or_log(rbac, existing.id(), name);
-                existing.id().clone()
-            }
+    for (name, yaml_cfg, realm_config) in desired {
+        let stored = store_declared_realm(engine, rbac, name, realm_config, report);
+        let Some(Some(realm_id)) = failures.keep(name, "settings", stored) else {
+            continue;
         };
-
         reconcile_rbac_for_realm(rbac, &realm_id, name, yaml_cfg);
-
-        reconcile_protected_resources_for_realm(engine, &realm_id, name, yaml_cfg)?;
+        let resources = reconcile_protected_resources_for_realm(engine, &realm_id, name, yaml_cfg);
+        failures.keep(name, "protected_resources", resources);
 
         if let Some(seed_users) = yaml_cfg.seed_users.as_deref() {
             reconcile_seed_users(engine, rbac, &realm_id, name, seed_users);
         }
 
-        if let Some(apps) = yaml_cfg
-            .oauth_clients
-            .as_ref()
-            .or(yaml_cfg.applications.as_ref())
-        {
-            reconcile_applications(engine, &realm_id, name, apps, report)?;
-        }
-
-        if let Some(orgs) = &yaml_cfg.organizations {
-            reconcile_organizations(engine, &realm_id, name, orgs, report)?;
-        }
+        let apps = declared_apps(yaml_cfg);
+        reconcile_applications(engine, &realm_id, name, apps, &[], report, &mut failures);
 
         if let Some(fed) = &yaml_cfg.federation {
-            reconcile_federation_for_realm(engine, &realm_id, name, fed, report)?;
+            reconcile_federation_for_realm(engine, &realm_id, name, fed, &mut failures);
         }
     }
 
-    {
-        let batch = crate::core::MAX_PAGE_LIMIT;
-        let mut offset = 0u64;
-        loop {
-            let page = engine.list_realms(&crate::core::PageRequest::new(offset, batch))?;
-            let n = page.items.len() as u64;
-            for realm in &page.items {
-                if !yaml_names.contains(realm.name()) && realm.status() != RealmStatus::Archived {
-                    engine.update_realm(
-                        realm.id(),
-                        &UpdateRealmRequest {
-                            status: Some(RealmStatus::Archived),
-                            ..Default::default()
-                        },
-                    )?;
-                    report.archived.push(realm.name().to_string());
-                }
-            }
-            if n == 0 || offset + n >= page.total {
-                break;
-            }
-            offset += n;
-        }
-    }
+    archive_undeclared_realms(engine, &yaml_names, report, &mut failures)?;
+    failures.into_result()
+}
 
+fn store_declared_realm(
+    engine: &dyn IdentityEngine,
+    rbac: &dyn RbacEngine,
+    name: &str,
+    realm_config: RealmConfig,
+    report: &mut ReconcileReport,
+) -> Result<Option<RealmId>, IdentityError> {
+    let (mut realm, created) = existing_or_created(
+        || engine.get_realm_by_name(name),
+        || {
+            engine.create_realm(&CreateRealmRequest {
+                name: name.to_string(),
+                config: Some(realm_config.clone()),
+            })
+        },
+    )?;
+    if created {
+        report.created.push(name.to_string());
+    } else {
+        if report_wedged_realm(realm.status(), name, realm.id(), report) {
+            return Ok(None);
+        }
+        realm = update_existing_realm(engine, realm, realm_config, report)?;
+    }
+    seed_realm_or_log(rbac, realm.id(), name);
+    Ok(Some(realm.id().clone()))
+}
+
+fn archive_undeclared_realms(
+    engine: &dyn IdentityEngine,
+    yaml_names: &std::collections::HashSet<&str>,
+    report: &mut ReconcileReport,
+    failures: &mut Failures,
+) -> Result<(), IdentityError> {
+    let batch = crate::core::MAX_PAGE_LIMIT;
+    let mut offset = 0u64;
+    loop {
+        let page = engine.list_realms(&crate::core::PageRequest::new(offset, batch))?;
+        let n = page.items.len() as u64;
+        for realm in &page.items {
+            if yaml_names.contains(realm.name())
+                || realm.status() == RealmStatus::Archived
+                || report_wedged_realm(realm.status(), realm.name(), realm.id(), report)
+            {
+                continue;
+            }
+            let archived = engine.update_realm(
+                realm.id(),
+                &UpdateRealmRequest {
+                    status: Some(RealmStatus::Archived),
+                    ..Default::default()
+                },
+            );
+            if failures.keep(realm.name(), "archive", archived).is_some() {
+                report.archived.push(realm.name().to_string());
+            }
+        }
+        if n == 0 || offset + n >= page.total {
+            break;
+        }
+        offset += n;
+    }
     Ok(())
 }
 
@@ -685,52 +727,30 @@ pub fn deterministic_client_id(realm_name: &str, app_key: &str) -> ClientId {
     ClientId::new(id)
 }
 
-fn is_deterministic_id(_realm_name: &str, client_id: &ClientId) -> bool {
-    client_id.as_uuid().get_version_num() == 5
-}
-
-pub(crate) fn reconcile_applications(
+fn reconcile_applications(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
     realm_name: &str,
     apps: &HashMap<String, ApplicationYamlConfig>,
+    removed: &[ClientId],
     report: &mut ReconcileReport,
-) -> Result<(), IdentityError> {
+    failures: &mut Failures,
+) {
     for (app_key, app_cfg) in apps {
-        let desired = DesiredApp::new(realm_name, app_key, app_cfg);
-        match engine.get_client(realm_id, desired.client_id()) {
-            Ok(Some(existing)) => applications::update_existing_application(
-                engine, realm_id, realm_name, desired, &existing, report,
-            )?,
-            Ok(None) => {
-                applications::create_application(engine, realm_id, realm_name, desired, report)?;
-            }
-            Err(e) => return Err(e),
-        }
+        let applied = applications::apply_application(
+            engine,
+            realm_id,
+            realm_name,
+            (app_key, app_cfg),
+            report,
+        );
+        failures.keep(realm_name, &format!("applications.{app_key}"), applied);
     }
 
-    applications::archive_removed_applications(engine, realm_id, realm_name, apps, report)
-}
-
-pub(crate) fn reconcile_organizations(
-    engine: &dyn IdentityEngine,
-    realm_id: &RealmId,
-    realm_name: &str,
-    orgs: &HashMap<String, OrganizationYamlConfig>,
-    report: &mut ReconcileReport,
-) -> Result<(), IdentityError> {
-    for (slug, org_cfg) in orgs {
-        let desired = DesiredOrg::new(slug, org_cfg);
-        if let Some(existing) = engine.get_organization_by_slug(realm_id, slug)? {
-            organizations::update_existing_organization(
-                engine, realm_id, realm_name, desired, &existing, report,
-            )?;
-        } else {
-            organizations::create_organization(engine, realm_id, realm_name, desired, report)?;
-        }
-    }
-
-    organizations::archive_removed_organizations(engine, realm_id, realm_name, orgs, report)
+    let archived = applications::archive_removed_applications(
+        engine, realm_id, realm_name, apps, removed, report,
+    );
+    failures.keep(realm_name, "applications", archived);
 }
 
 pub fn load_snapshot(storage: &dyn StorageEngine) -> Result<Option<ConfigSnapshot>, StorageError> {
@@ -770,6 +790,7 @@ pub fn apply_diff(
     audit: &dyn crate::audit::AuditEngine,
 ) -> Result<Vec<String>, IdentityError> {
     let mut consumed_rotations: Vec<String> = Vec::new();
+    let mut failures = Failures::default();
     for diff in diffs {
         match diff {
             ConfigDiff::RealmAdded(_)
@@ -782,34 +803,19 @@ pub fn apply_diff(
             | ConfigDiff::StorageDataDirChanged { .. }
             | ConfigDiff::RealmSettingsChanged { .. } => log_informational_diff(diff),
 
-            ConfigDiff::OrgAdded { realm, slug } => {
-                info!(
-                    realm,
-                    slug, "config diff: org added; reconciling organizations"
-                );
-                apply_org_changes(config, engine, realm);
-            }
-            ConfigDiff::OrgRemoved { realm, slug } => {
-                info!(
-                    realm,
-                    slug, "config diff: org removed; archiving via org reconciliation"
-                );
-                apply_org_changes(config, engine, realm);
-            }
-
             ConfigDiff::ApplicationAdded { realm, key } => {
                 info!(
                     realm,
                     key, "config diff: application added; reconciling applications"
                 );
-                apply_app_changes(config, engine, realm)?;
+                apply_app_changes(config, engine, realm, None, &mut failures)?;
             }
             ConfigDiff::ApplicationRemoved { realm, key } => {
                 info!(
                     realm,
                     key, "config diff: application removed; archiving via app reconciliation"
                 );
-                apply_app_changes(config, engine, realm)?;
+                apply_app_changes(config, engine, realm, Some(key), &mut failures)?;
             }
 
             ConfigDiff::RoleAdded { realm, name } => {
@@ -849,6 +855,7 @@ pub fn apply_diff(
             }
         }
     }
+    failures.into_result()?;
     Ok(consumed_rotations)
 }
 
@@ -908,9 +915,7 @@ fn log_informational_diff(diff: &ConfigDiff) {
             );
         }
 
-        ConfigDiff::OrgAdded { .. }
-        | ConfigDiff::OrgRemoved { .. }
-        | ConfigDiff::ApplicationAdded { .. }
+        ConfigDiff::ApplicationAdded { .. }
         | ConfigDiff::ApplicationRemoved { .. }
         | ConfigDiff::RoleAdded { .. }
         | ConfigDiff::RoleRemoved { .. }
@@ -1010,40 +1015,22 @@ fn apply_signing_key_rotation(
     Ok(())
 }
 
-fn apply_org_changes(config: &Config, engine: &dyn IdentityEngine, realm_name: &str) {
-    let Some(realm_yaml) = config.realms.as_ref().and_then(|r| r.get(realm_name)) else {
-        trace!(
-            realm = realm_name,
-            "apply_diff: org change for realm not in config; skipping"
-        );
-        return;
-    };
-    let realm = match engine.get_realm_by_name(realm_name) {
-        Ok(Some(r)) => r,
-        Ok(None) => {
-            trace!(
-                realm = realm_name,
-                "apply_diff: realm not yet in storage; reconcile_realms will handle"
-            );
-            return;
-        }
-        Err(e) => {
-            warn!(realm = realm_name, error = %e, "apply_diff: realm lookup failed during org reconciliation");
-            return;
-        }
-    };
-    let empty = HashMap::new();
-    let orgs = realm_yaml.organizations.as_ref().unwrap_or(&empty);
-    let mut report = ReconcileReport::default();
-    if let Err(e) = reconcile_organizations(engine, realm.id(), realm_name, orgs, &mut report) {
-        warn!(realm = realm_name, error = %e, "apply_diff: org reconciliation failed");
-    }
+fn declared_apps(realm: &RealmYamlConfig) -> &HashMap<String, ApplicationYamlConfig> {
+    static NONE: std::sync::LazyLock<HashMap<String, ApplicationYamlConfig>> =
+        std::sync::LazyLock::new(HashMap::new);
+    realm
+        .oauth_clients
+        .as_ref()
+        .or(realm.applications.as_ref())
+        .unwrap_or(&NONE)
 }
 
 fn apply_app_changes(
     config: &Config,
     engine: &dyn IdentityEngine,
     realm_name: &str,
+    removed: Option<&str>,
+    failures: &mut Failures,
 ) -> Result<(), IdentityError> {
     let Some(realm_yaml) = config.realms.as_ref().and_then(|r| r.get(realm_name)) else {
         trace!(
@@ -1059,14 +1046,23 @@ fn apply_app_changes(
         );
         return Ok(());
     };
-    let apps = realm_yaml
-        .applications
-        .as_ref()
-        .or(realm_yaml.oauth_clients.as_ref());
-    if let Some(apps) = apps {
-        let mut report = ReconcileReport::default();
-        reconcile_applications(engine, realm.id(), realm_name, apps, &mut report)?;
+    if realm.status() == RealmStatus::DeletingInProgress {
+        return Ok(());
     }
+    let mut report = ReconcileReport::default();
+    let removed: Vec<ClientId> = removed
+        .map(|key| deterministic_client_id(realm_name, key))
+        .into_iter()
+        .collect();
+    reconcile_applications(
+        engine,
+        realm.id(),
+        realm_name,
+        declared_apps(realm_yaml),
+        &removed,
+        &mut report,
+        failures,
+    );
     Ok(())
 }
 

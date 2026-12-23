@@ -31,7 +31,6 @@ pub(super) async fn auto_clear_verified_email(
     state: &Arc<WebState>,
     realm: &RealmId,
     user_id: &UserId,
-    user: &User,
 ) {
     if let Err(e) = state
         .identity
@@ -39,13 +38,7 @@ pub(super) async fn auto_clear_verified_email(
             realm,
             user_id,
             &UpdateUserRequest {
-                required_actions: Some(
-                    user.required_actions()
-                        .iter()
-                        .filter(|&&a| a != RequiredAction::VerifyEmail)
-                        .copied()
-                        .collect(),
-                ),
+                remove_required_actions: vec![RequiredAction::VerifyEmail],
                 ..Default::default()
             },
         )
@@ -85,19 +78,19 @@ pub(super) async fn send_verification_link(
     {
         Ok(verify_token) => {
             if let Some(email_svc) = state.email.as_ref() {
-                let base = state
-                    .config
-                    .as_ref()
-                    .and_then(|c| c.onboarding.base_url.as_deref())
-                    .unwrap_or("http://localhost")
-                    .trim_end_matches('/');
+                let base = state.public_base_url();
                 let verify_url = format!(
                     "{base}/required-action/VERIFY_EMAIL/confirm?token={}",
                     percent_encode_string(&verify_token)
                 );
-                if let Err(e) =
-                    email_svc.send_verification_email(user.email(), &verify_url, None, None, None)
-                {
+                let realm = state.identity.get_realm(realm).await.ok().flatten();
+                let config = realm.as_ref().map(crate::identity::Realm::config);
+                if let Err(e) = email_svc.send_verification_email(
+                    user.email(),
+                    &verify_url,
+                    config.and_then(|c| c.email_branding.as_ref()),
+                    config.and_then(|c| c.email_templates.get("verification")),
+                ) {
                     tracing::warn!(
                         error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
                         "verify_email_page: failed to send verification email"
@@ -135,30 +128,22 @@ pub(super) async fn record_email_verified(
     realm: &RealmId,
     user_id: &UserId,
 ) {
-    if let Ok(Some(user)) = state.identity.get_user(realm, user_id) {
-        let updated: Vec<RequiredAction> = user
-            .required_actions()
-            .iter()
-            .filter(|&&a| a != RequiredAction::VerifyEmail)
-            .copied()
-            .collect();
-        if let Err(e) = state
-            .identity
-            .update_user(
-                realm,
-                user_id,
-                &UpdateUserRequest {
-                    required_actions: Some(updated),
-                    ..Default::default()
-                },
-            )
-            .await
-        {
-            tracing::warn!(
-                error = %e,
-                "verify_email_confirm: failed to clear VERIFY_EMAIL from user record"
-            );
-        }
+    if let Err(e) = state
+        .identity
+        .update_user(
+            realm,
+            user_id,
+            &UpdateUserRequest {
+                remove_required_actions: vec![RequiredAction::VerifyEmail],
+                ..Default::default()
+            },
+        )
+        .await
+    {
+        tracing::warn!(
+            error = %e,
+            "verify_email_confirm: failed to clear VERIFY_EMAIL from user record"
+        );
     }
 
     if let Err(e) = state.audit.append(&CreateAuditEvent {

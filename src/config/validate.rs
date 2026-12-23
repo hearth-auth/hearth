@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use super::editor::hidden_secret_issue;
 use super::env;
 use super::error::ConfigError;
 use super::removed::{removed_key_issue, REMOVED_KEYS};
@@ -113,7 +114,9 @@ fn security_key_issues(substituted_yaml: &str) -> Vec<ValidationIssue> {
 impl Config {
     pub fn from_yaml_str(yaml: &str) -> Result<Self, ConfigError> {
         let (substituted, warnings) = env::substitute_env_vars(yaml);
-        if let Some(err) = removed_key_issue(&substituted, REMOVED_KEYS) {
+        if let Some(err) = removed_key_issue(&substituted, REMOVED_KEYS)
+            .or_else(|| hidden_secret_issue(&substituted))
+        {
             return Err(err);
         }
         if yaml_declares_dev_mode(&substituted) {
@@ -206,8 +209,15 @@ impl Config {
     }
 
     pub fn from_yaml_str_unchecked(yaml: &str) -> Result<Self, ConfigError> {
-        let (substituted, warnings) = env::substitute_env_vars(yaml);
-        if let Some(err) = removed_key_issue(&substituted, REMOVED_KEYS) {
+        Self::parse_with(env::substitute_env_vars(yaml))
+    }
+
+    pub(super) fn parse_with(
+        (substituted, warnings): (String, Vec<env::EnvVarWarning>),
+    ) -> Result<Self, ConfigError> {
+        if let Some(err) = removed_key_issue(&substituted, REMOVED_KEYS)
+            .or_else(|| hidden_secret_issue(&substituted))
+        {
             return Err(err);
         }
         let mut config: Self = serde_norway::from_str(&substituted)
@@ -247,13 +257,14 @@ impl Config {
                 });
             }
         }
+        super::durations::validate_durations(self, &mut issues);
         validate_realm_auth_configs_all(self.realms.as_ref(), &mut issues);
         validate_mfa_is_satisfiable(&self.auth, self.realms.as_ref(), &mut issues);
         validate_realm_applications_all(self.realms.as_ref(), &mut issues);
-        validate_realm_organizations_all(self.realms.as_ref(), &mut issues);
         validate_realm_federation_keys_all(self.realms.as_ref(), &mut issues);
         validate_realm_protected_resources_all(self.realms.as_ref(), self.dev_mode, &mut issues);
         validate_realm_introspection_clients_all(self.realms.as_ref(), &mut issues);
+        validate_realms_convert_all(self, &mut issues);
 
         if !self.dev_mode
             && self.email.transport == EmailTransport::Log
@@ -824,6 +835,49 @@ fn validate_realm_protected_resources_all(
     }
 }
 
+fn check_realm_name(name: &str, config: &Config) -> Result<(), crate::identity::IdentityError> {
+    crate::identity::validate_realm_name(name)?;
+    let reserved = &config.security.reserved_slugs;
+    if reserved.iter().any(|slug| slug.eq_ignore_ascii_case(name)) {
+        return Err(crate::identity::IdentityError::ReservedSlug {
+            slug: name.to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue>) {
+    for (name, realm) in config.realms.iter().flatten() {
+        if name == "system" || realm.archive_drop.unwrap_or(false) {
+            continue;
+        }
+        if let Err(e) = check_realm_name(name, config) {
+            issues.push(ValidationIssue {
+                field: format!("realms.{name}"),
+                reason: e.to_string(),
+            });
+        }
+        for issue in super::reconcile::check_realm(name, realm) {
+            let covered = issues.iter().any(|known| {
+                known
+                    .field
+                    .strip_prefix(&issue.field)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+            });
+            if !covered {
+                issues.push(issue);
+            }
+        }
+        let converted = realm.to_realm_config(name, &config.auth, config.email.branding.as_ref());
+        for error in converted.err().into_iter().flatten() {
+            issues.push(ValidationIssue {
+                field: format!("realms.{name}"),
+                reason: error.to_string(),
+            });
+        }
+    }
+}
+
 fn validate_realm_introspection_clients_all(
     realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
@@ -952,14 +1006,6 @@ fn validate_oidc_all(oidc: &OidcYamlConfig, dev_mode: bool, issues: &mut Vec<Val
             });
         }
     }
-    if let Some(ttl) = &oidc.authorization_code_ttl {
-        if parse_duration_to_micros(ttl).is_err() {
-            issues.push(ValidationIssue {
-                field: "oidc.authorization_code_ttl".to_string(),
-                reason: "invalid duration format".to_string(),
-            });
-        }
-    }
     if oidc.enforce_nonces == Some(false) {
         issues.push(ValidationIssue {
             field: "oidc.enforce_nonces".to_string(),
@@ -989,10 +1035,6 @@ fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>
     }
     if let Some(ttl) = &token.access_token_ttl {
         match parse_duration_to_micros(ttl) {
-            Err(_) => issues.push(ValidationIssue {
-                field: "token.access_token_ttl".to_string(),
-                reason: "invalid duration format".to_string(),
-            }),
             Ok(micros) if micros > ACCESS_TOKEN_TTL_MAX_MICROS => issues.push(ValidationIssue {
                 field: "token.access_token_ttl".to_string(),
                 reason: "access token TTL must not exceed 1 hour (HEA-SEC-27); \
@@ -1005,15 +1047,11 @@ fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>
                     "access token TTL exceeds 15 minutes; consider reducing it (HEA-SEC-27)"
                 );
             }
-            Ok(_) => {}
+            _ => {}
         }
     }
     if let Some(ttl) = &token.refresh_token_ttl {
         match parse_duration_to_micros(ttl) {
-            Err(_) => issues.push(ValidationIssue {
-                field: "token.refresh_token_ttl".to_string(),
-                reason: "invalid duration format".to_string(),
-            }),
             Ok(micros) if micros > REFRESH_TOKEN_TTL_MAX_MICROS => issues.push(ValidationIssue {
                 field: "token.refresh_token_ttl".to_string(),
                 reason: "refresh token TTL must not exceed 30 days (HEA-SEC-27)".to_string(),
@@ -1024,29 +1062,18 @@ fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>
                     "refresh token TTL exceeds 24 hours; consider enabling rotation (HEA-SEC-27)"
                 );
             }
-            Ok(_) => {}
+            _ => {}
         }
     }
     if let Some(grace) = &token.signing_key_rotation_grace_period {
         match parse_duration_to_micros(grace) {
-            Err(e) => issues.push(ValidationIssue {
-                field: "token.signing_key_rotation_grace_period".to_string(),
-                reason: format!("invalid duration: {e}"),
-            }),
-            Ok(micros) if micros < 0 => issues.push(ValidationIssue {
-                field: "token.signing_key_rotation_grace_period".to_string(),
-                reason: "signing-key rotation grace period must not be negative; \
-                         a negative window is applied as an effectively infinite grace \
-                         (audit 2026-08-28 §4.15#2)"
-                    .to_string(),
-            }),
             Ok(micros) if micros > REFRESH_TOKEN_TTL_MAX_MICROS => issues.push(ValidationIssue {
                 field: "token.signing_key_rotation_grace_period".to_string(),
                 reason: "signing-key rotation grace period must not exceed 30 days; \
                          the retired key stays trusted for the whole window"
                     .to_string(),
             }),
-            Ok(_) => {}
+            _ => {}
         }
     }
 }
@@ -1099,6 +1126,14 @@ fn validate_realm_web_configs_all(
             if let Err(e) = super::custom_css::load_custom_css(path) {
                 issues.push(ValidationIssue {
                     field: format!("realms.{name}.web.custom_css"),
+                    reason: format!("{path}: {e}"),
+                });
+            }
+        }
+        if let Some(path) = &web.logo_file {
+            if let Err(e) = super::logo::load_logo_file(path) {
+                issues.push(ValidationIssue {
+                    field: format!("realms.{name}.web.logo_file"),
                     reason: format!("{path}: {e}"),
                 });
             }
@@ -1175,6 +1210,60 @@ fn validate_app_require_pkce(
     }
 }
 
+fn validate_app_uris(
+    prefix: &str,
+    app: &super::types::ApplicationYamlConfig,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    for (key, uri, loopback) in [
+        ("backchannel_logout_uri", &app.backchannel_logout_uri, false),
+        (
+            "frontchannel_logout_uri",
+            &app.frontchannel_logout_uri,
+            true,
+        ),
+    ] {
+        if let Some(Err(e)) = uri
+            .as_deref()
+            .map(|uri| crate::identity::validate_logout_uri(key, uri, loopback))
+        {
+            issues.push(ValidationIssue {
+                field: format!("{prefix}.{key}"),
+                reason: e.to_string(),
+            });
+        }
+    }
+    for origin in app.cors_origins.iter().flatten() {
+        if let Err(e) = crate::identity::validate_cors_origin(origin) {
+            issues.push(ValidationIssue {
+                field: format!("{prefix}.cors_origins"),
+                reason: e.to_string(),
+            });
+        }
+    }
+}
+
+fn validate_app_consent(
+    prefix: &str,
+    app: &super::types::ApplicationYamlConfig,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    use crate::identity::ClientTrustLevel::{FirstParty, ThirdParty};
+    let reason = match (app.trust_level, app.require_consent) {
+        (Some(ThirdParty), Some(false)) => {
+            "false is not possible for a third_party application: Hearth always asks the user"
+        }
+        (Some(FirstParty), Some(true)) => {
+            "true is not possible for a first_party application: set trust_level: third_party"
+        }
+        _ => return,
+    };
+    issues.push(ValidationIssue {
+        field: format!("{prefix}.require_consent"),
+        reason: reason.to_string(),
+    });
+}
+
 fn validate_app_jwks(
     prefix: &str,
     app: &super::types::ApplicationYamlConfig,
@@ -1224,6 +1313,8 @@ fn validate_realm_applications_all(
             validate_app_id_token_alg(&prefix, app, issues);
             validate_app_jwks(&prefix, app, issues);
             validate_app_require_pkce(&prefix, app, issues);
+            validate_app_uris(&prefix, app, issues);
+            validate_app_consent(&prefix, app, issues);
             if app.confidential == Some(true) {
                 if let Some(secret) = &app.client_secret {
                     if secret.trim().is_empty() {
@@ -1283,50 +1374,6 @@ fn validate_realm_applications_all(
                 issues.push(ValidationIssue {
                     field: format!("{prefix}.confidential"),
                     reason: "confidential must be true when client_secret is provided".to_string(),
-                });
-            }
-        }
-    }
-}
-
-fn validate_realm_organizations_all(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let Some(realms) = realms else { return };
-    for (realm_name, cfg) in realms {
-        let Some(orgs) = &cfg.organizations else {
-            continue;
-        };
-        for (slug, org) in orgs {
-            let prefix = format!("realms.{realm_name}.organizations.{slug}");
-            if org.name.trim().is_empty() {
-                issues.push(ValidationIssue {
-                    field: format!("{prefix}.name"),
-                    reason: "must not be empty".to_string(),
-                });
-            }
-            if slug.len() < 3 || slug.len() > 63 {
-                issues.push(ValidationIssue {
-                    field: prefix.clone(),
-                    reason: format!("slug '{slug}' must be 3-63 characters"),
-                });
-            }
-            if !slug
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-            {
-                issues.push(ValidationIssue {
-                    field: prefix.clone(),
-                    reason: format!(
-                        "slug '{slug}' must contain only lowercase letters, digits, and hyphens"
-                    ),
-                });
-            }
-            if slug.starts_with('-') || slug.ends_with('-') {
-                issues.push(ValidationIssue {
-                    field: prefix,
-                    reason: format!("slug '{slug}' must not start or end with a hyphen"),
                 });
             }
         }

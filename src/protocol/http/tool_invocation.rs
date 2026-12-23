@@ -47,7 +47,11 @@ async fn invoke_tool(
         Ok(t) => t,
         Err(e) => return e.into_response(),
     };
-    let claims = match state.identity.validate_token(&realm_id, &raw_token) {
+    let claims = match state
+        .identity
+        .validate_resource_token(&realm_id, &raw_token)
+        .await
+    {
         Ok(c) => c,
         Err(e) => {
             if let Some(unavailable) = super::auth::credential_unavailable_response(&e) {

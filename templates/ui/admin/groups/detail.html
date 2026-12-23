@@ -118,6 +118,9 @@
         {% for m in members %}
           {% include "ui/admin/groups/_member_row.html" %}
         {% endfor %}
+        {% if member_count > members.len() %}
+        <tr><td colspan="3" class="px-3 py-4 text-center text-sm text-ht-content-muted">{{ member_count - members.len() }} more members are not shown. Read them all with <code class="font-mono">GET /admin/groups/{id}/members</code>.</td></tr>
+        {% endif %}
       {% endif %}
     </tbody>
   </table>

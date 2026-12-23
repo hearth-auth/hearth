@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::core::{ClientId, RealmId, UserId};
+use crate::core::{ClientId, RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, StoredCredential};
 use crate::identity::error::IdentityError;
 use crate::identity::oidc::OAuthClient;
 use crate::identity::types::{ImportClientRequest, ImportUserRequest, User};
 use crate::identity::{keys, validation};
 use crate::storage::write_pipeline::WRITE_PIPELINE_DEPTH;
+use crate::storage::{Precondition, StorageError};
 
 use super::{classify_phc_algorithm, EmbeddedIdentityEngine};
 
@@ -34,10 +35,12 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &ImportUserRequest,
     ) -> Result<User, IdentityError> {
-        let (user, entries) = self.prepare_import(realm_id, request)?;
-        self.storage
-            .put_batch(realm_id, &entries)
-            .map_err(Self::storage_err)?;
+        let user = loop {
+            let (user, unclaimed, entries) = self.prepare_import(realm_id, request)?;
+            if self.write_if(realm_id, &unclaimed, &entries, &[])? {
+                break user;
+            }
+        };
 
         self.record_audit(
             realm_id,
@@ -54,7 +57,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         request: &ImportUserRequest,
-    ) -> Result<(User, ImportRows), IdentityError> {
+    ) -> Result<(User, [Precondition; 2], ImportRows), IdentityError> {
         let email = validation::validate_email(&request.email)?;
         let first_name = validation::validate_name_part(&request.first_name, "First name")?;
         let last_name = validation::validate_name_part(&request.last_name, "Last name")?;
@@ -119,6 +122,7 @@ impl EmbeddedIdentityEngine {
         let user_bytes = Self::serialize_user(&user)?;
         let user_id_bytes = keys::encode_user_id_value(&user_id);
 
+        let unclaimed = [&email_key, &id_key].map(|key| Precondition::absent(key.clone()));
         let mut entries = Vec::with_capacity(10);
         entries.push((email_key, user_id_bytes));
         entries.push((id_key, user_bytes));
@@ -142,7 +146,7 @@ impl EmbeddedIdentityEngine {
             entries.push((cred_key, cred_bytes));
         }
 
-        Ok((user, entries))
+        Ok((user, unclaimed, entries))
     }
 
     pub(super) fn import_users_in_chunks(
@@ -176,7 +180,7 @@ impl EmbeddedIdentityEngine {
     ) {
         let mut slots: Vec<ImportSlot> = Vec::with_capacity(chunk.len());
         for request in chunk {
-            let (user, entries) = match self.prepare_import(realm_id, request) {
+            let (user, unclaimed, entries) = match self.prepare_import(realm_id, request) {
                 Ok(prepared) => prepared,
                 Err(e) => {
                     slots.push(ImportSlot::Done(Err(e)));
@@ -198,7 +202,13 @@ impl EmbeddedIdentityEngine {
                 Box::new(move |audit_kvs| {
                     let mut combined = entries;
                     combined.extend_from_slice(audit_kvs);
-                    storage.enqueue_batch(&realm, &combined)
+                    storage
+                        .enqueue_write_batch_if(&realm, &unclaimed, &combined, &[])?
+                        .ok_or_else(|| {
+                            StorageError::Io(std::io::Error::other(
+                                "the user's address or id was taken meanwhile",
+                            ))
+                        })
                 }),
             );
             if let Ok(pending) = merged {
@@ -249,6 +259,27 @@ impl EmbeddedIdentityEngine {
         &self,
         request: &ImportClientRequest,
     ) -> Result<OAuthClient, IdentityError> {
+        Self::build_client(request, self.clock.now(), || {
+            self.imported_client_secret_hash(request)
+        })
+    }
+
+    pub(crate) fn check_declared_client(
+        request: &ImportClientRequest,
+        declared: &crate::identity::DeclaredClient,
+    ) -> Result<(), IdentityError> {
+        let mut client = Self::build_client(request, Timestamp::from_micros(0), || {
+            Ok(request.client_secret.clone())
+        })?;
+        client.set_cors_origins(Vec::new());
+        Self::check_declared_settings(&mut client, &declared.settings)
+    }
+
+    fn build_client(
+        request: &ImportClientRequest,
+        now: Timestamp,
+        secret_hash: impl FnOnce() -> Result<Option<String>, IdentityError>,
+    ) -> Result<OAuthClient, IdentityError> {
         let client_name = validation::validate_client_name(&request.client_name)?;
 
         super::oauth_clients::check_registration_redirect_uris(
@@ -258,14 +289,14 @@ impl EmbeddedIdentityEngine {
 
         let client_id = request.id.clone().unwrap_or_else(ClientId::generate);
 
-        let created_at = request.created_at.unwrap_or_else(|| self.clock.now());
+        let created_at = request.created_at.unwrap_or(now);
         let grant_types = if request.grant_types.is_empty() {
             crate::identity::oidc::default_grant_types()
         } else {
             request.grant_types.clone()
         };
 
-        let secret_hash = self.imported_client_secret_hash(request)?;
+        let secret_hash = secret_hash()?;
         let mut client = if let Some(secret_hash) = secret_hash {
             OAuthClient::new_confidential(
                 client_id,
@@ -343,6 +374,7 @@ impl EmbeddedIdentityEngine {
         client.set_frontchannel_logout_uri(request.frontchannel_logout_uri.clone());
         client.set_post_logout_redirect_uris(request.post_logout_redirect_uris.clone());
         client.set_cors_origins(request.cors_origins.clone());
+        client.set_yaml_managed(request.yaml_managed);
         client.set_access_token_authorization(request.access_token_authorization);
         client.set_mfa_required(request.mfa_required.into());
         if let Some(key) = request.assertion_public_key.as_deref() {

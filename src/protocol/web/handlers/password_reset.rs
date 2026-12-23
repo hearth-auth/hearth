@@ -18,7 +18,6 @@ use super::super::WebState;
 use super::login::kdf_shed_html_response;
 use super::realm_resolution::{resolve_for_source, PreAuthRealm, RealmSource};
 use super::register::captcha_check;
-use super::setup::derive_base_url;
 
 #[derive(Template)]
 #[template(path = "ui/forgot_password.html")]
@@ -237,7 +236,7 @@ pub async fn forgot_password_submit(
     Form(form): Form<ForgotPasswordForm>,
 ) -> Response {
     let captcha_ok = captcha_check(&state, &headers, peer_addr, &form.captcha_token).await;
-    forgot_password_submit_impl(state, headers, form, RealmSource::Path(None), captcha_ok).await
+    forgot_password_submit_impl(state, form, RealmSource::Path(None), captcha_ok).await
 }
 
 pub async fn forgot_password_submit_scoped(
@@ -248,14 +247,7 @@ pub async fn forgot_password_submit_scoped(
     Form(form): Form<ForgotPasswordForm>,
 ) -> Response {
     let captcha_ok = captcha_check(&state, &headers, peer_addr, &form.captcha_token).await;
-    forgot_password_submit_impl(
-        state,
-        headers,
-        form,
-        RealmSource::Path(Some(realm_name)),
-        captcha_ok,
-    )
-    .await
+    forgot_password_submit_impl(state, form, RealmSource::Path(Some(realm_name)), captcha_ok).await
 }
 
 pub async fn admin_forgot_password_submit(
@@ -265,12 +257,11 @@ pub async fn admin_forgot_password_submit(
     Form(form): Form<ForgotPasswordForm>,
 ) -> Response {
     let captcha_ok = captcha_check(&state, &headers, peer_addr, &form.captcha_token).await;
-    forgot_password_submit_impl(state, headers, form, RealmSource::Admin, captcha_ok).await
+    forgot_password_submit_impl(state, form, RealmSource::Admin, captcha_ok).await
 }
 
 async fn forgot_password_submit_impl(
     state: Arc<WebState>,
-    headers: HeaderMap,
     form: ForgotPasswordForm,
     source: RealmSource,
     captcha_ok: bool,
@@ -305,14 +296,7 @@ async fn forgot_password_submit_impl(
         .await
     {
         Ok(Some(token)) => {
-            let base = derive_base_url(
-                state
-                    .config
-                    .as_ref()
-                    .and_then(|c| c.onboarding.base_url.as_deref()),
-                &state.fallback_base_url(),
-                &headers,
-            );
+            let base = state.public_base_url();
             let reset_url = format!("{base}{action_prefix}/reset-password?token={token}");
             if let Some(email_service) = state.email.clone() {
                 let realm_branding = realm.config().email_branding.clone();
