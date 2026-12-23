@@ -7,7 +7,7 @@ use axum::http::{Request, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use hearth::audit::{AuditEngine, AuditQuery};
-use hearth::core::{Clock, IdpId, SystemClock, Timestamp};
+use hearth::core::{Clock, IdpId, PageRequest, SystemClock, Timestamp};
 use hearth::identity::email::{
     EmailBranding, EmailError, EmailMessage, EmailSender, EmailService, LoggingEmailSender,
 };
@@ -1864,12 +1864,13 @@ fn confirm_with_password(rig: &Rig, stub: &StubFederationTransport) -> Request<B
 }
 
 #[test]
-fn a_link_offered_before_the_issuer_changed_is_not_made() {
-    for changed in [false, true] {
+fn a_link_offered_before_the_provider_changed_or_went_is_not_made() {
+    for change in ["none", "issuer", "removed"] {
+        let changed = change != "none";
         let stub = Arc::new(StubFederationTransport::new());
         let rig = build_rig(Arc::clone(&stub));
         let request = confirm_with_password(&rig, &stub);
-        if changed {
+        if change == "issuer" {
             let mut config = rig
                 .identity
                 .get_idp(&rig.realm_id, &rig.idp_id)
@@ -1877,6 +1878,10 @@ fn a_link_offered_before_the_issuer_changed_is_not_made() {
                 .expect("connector");
             config.issuer = "https://other-issuer.example".to_string();
             rig.identity.register_idp(&config).expect("update");
+        }
+        if change == "removed" {
+            let removed = rig.identity.delete_idp(&rig.realm_id, &rig.idp_id);
+            removed.expect("remove");
         }
         let resp = send(&rig.app, request);
         assert_eq!(resp.status(), StatusCode::SEE_OTHER);
@@ -1889,8 +1894,47 @@ fn a_link_offered_before_the_issuer_changed_is_not_made() {
             .identity
             .list_external_identities_for_user(&rig.realm_id, user.id())
             .expect("links");
-        assert_eq!(links.is_empty(), changed, "issuer changed: {changed}");
+        assert_eq!(links.is_empty(), changed, "{change}");
     }
+}
+
+#[test]
+fn a_confirmed_sign_in_ends_with_the_providers_session() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    let (url, cookies, csrf, ticket) = confirm_page_context(&rig, &stub);
+    let mut offered = rig
+        .identity
+        .get_confirm_link_ticket(&rig.realm_id, &ticket)
+        .expect("ticket");
+    let until = SystemClock.now().add_micros(60_000_000);
+    offered.identity.session_until = Some(until);
+    let stored = rig.identity.put_confirm_link_ticket(&offered);
+    stored.expect("the provider's answer says when its session ends");
+    let form = format!("ticket={ticket}&_csrf={csrf}&password=correct-horse-battery");
+    let request = Request::builder()
+        .method("POST")
+        .header("cookie", cookies)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .uri(url)
+        .body(Body::from(form))
+        .expect("request");
+
+    send(&rig.app, request);
+
+    let page = PageRequest::new(0, 10);
+    let sessions = rig
+        .identity
+        .list_sessions_by_user(&rig.realm_id, &offered.user_id, &page)
+        .expect("sessions");
+    let [session] = sessions.items.as_slice() else {
+        panic!("one session: {:?}", sessions.items);
+    };
+    let provider = hearth::identity::ProviderSignIn::new(&rig.idp_id, Some(until));
+    assert_eq!(
+        session.sign_in(),
+        hearth::identity::SignInMethod::FederatedBy(provider)
+    );
 }
 
 #[test]
