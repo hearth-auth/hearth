@@ -689,35 +689,6 @@ pub async fn admin_api_audit_config_get(
     }
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateAuditRetentionBody {
-    pub retention_days: u32,
-    #[serde(default)]
-    pub max_rows: Option<u64>,
-}
-
-pub async fn admin_api_audit_config_put(
-    State(state): State<Arc<WebState>>,
-    RequireAdmin(_session): RequireAdmin,
-    _csrf: RequireCsrf,
-    target: TargetRealm,
-    AxumPath(_realm_name): AxumPath<String>,
-    axum::Json(body): axum::Json<UpdateAuditRetentionBody>,
-) -> Response {
-    let config = crate::audit::AuditRetentionConfig {
-        retention_days: body.retention_days,
-        max_rows: body.max_rows,
-    };
-    match state.audit.set_retention_config(target.id(), &config) {
-        Ok(()) => axum::response::Json(config).into_response(),
-        Err(e) => {
-            tracing::warn!(error = %e, "audit config update failed");
-            super::handlers_common::server_error()
-        }
-    }
-}
-
 pub async fn admin_api_audit_prune(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,

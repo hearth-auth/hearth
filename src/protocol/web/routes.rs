@@ -863,8 +863,7 @@ fn admin_application_session_and_audit_routes(routes: WebRouter) -> WebRouter {
         )
         .route(
             "/admin/api/realms/{realm}/audit/config",
-            axum::routing::get(admin::admin_api_audit_config_get)
-                .put(admin::admin_api_audit_config_put),
+            axum::routing::get(admin::admin_api_audit_config_get),
         )
         .route(
             "/admin/api/realms/{realm}/audit/prune",

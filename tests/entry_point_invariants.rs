@@ -680,7 +680,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /admin/realms/{realm}/audit/export admin_audit_export",
             "GET /admin/api/realms/{realm}/audit/events admin_api_audit_events",
             "GET /admin/api/realms/{realm}/audit/config admin_api_audit_config_get",
-            "PUT /admin/api/realms/{realm}/audit/config admin_api_audit_config_put",
             "POST /admin/api/realms/{realm}/audit/prune admin_api_audit_prune",
             "GET /admin/settings admin_system_info",
             "GET /admin/settings/editor admin_config_editor",
