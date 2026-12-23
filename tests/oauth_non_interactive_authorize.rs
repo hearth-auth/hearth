@@ -196,6 +196,7 @@ impl Fixture {
             .authorize(
                 &self.realm,
                 &AuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     client_id: client.clone(),
                     redirect_uri: REDIRECT_URI.into(),
@@ -300,7 +301,10 @@ async fn post_authorize(
     let mut req = Request::builder()
         .method("POST")
         .uri(uri)
-        .header("authorization", format!("Bearer {token}"))
+        .header(
+            "authorization",
+            format!("{} {token}", dpop.map_or("Bearer", |_| "DPoP")),
+        )
         .header("x-realm-id", f.realm.as_uuid().to_string())
         .header("content-type", "application/json");
     if let Some(proof) = dpop {
@@ -709,6 +713,7 @@ async fn realm_authorize_consumes_a_pushed_authorization_request() {
             .push_authorization_request(
                 &f.realm,
                 &PushedAuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     client_id: client.clone(),
                     redirect_uri: REDIRECT_URI.into(),
@@ -776,6 +781,7 @@ async fn json_authorize_refuses_a_pushed_request_with_an_unsupported_response_mo
             .push_authorization_request(
                 &f.realm,
                 &PushedAuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     client_id: client.clone(),
                     redirect_uri: REDIRECT_URI.into(),
@@ -938,6 +944,7 @@ async fn authorize_a_pushed_prompt(
             .push_authorization_request(
                 &f.realm,
                 &hearth::identity::PushedAuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     client_id: client.clone(),
                     redirect_uri: REDIRECT_URI.into(),

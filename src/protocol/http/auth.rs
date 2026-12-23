@@ -25,32 +25,11 @@ pub(crate) async fn extract_admin_auth(
 ) -> Result<AdminAuth, (StatusCode, Json<serde_json::Value>)> {
     let realm_id = extract_realm_id(headers)?;
 
-    let auth_header = headers
-        .get("authorization")
-        .ok_or_else(|| {
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error": "missing authorization header"})),
-            )
-        })?
-        .to_str()
-        .map_err(|_| {
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error": "invalid authorization header"})),
-            )
-        })?;
-
-    let token = auth_header.strip_prefix("Bearer ").ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error": "invalid authorization scheme"})),
-        )
-    })?;
+    let token = extract_access_token(headers)?;
 
     let claims = state
         .identity
-        .validate_token(&realm_id, token)
+        .validate_token(&realm_id, &token)
         .map_err(|e| {
             credential_unavailable_response(&e).unwrap_or_else(|| {
                 (
@@ -108,28 +87,23 @@ pub(crate) async fn enforce_admin_dpop(
         .map_or_else(|| req.uri().path().to_string(), |o| o.0.path().to_string());
     let method = req.method().as_str().to_string();
 
-    let bound = {
-        let headers = req.headers();
-        let token = headers
-            .get("authorization")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::to_owned);
-        match (token, extract_realm_id(headers)) {
-            (Some(token), Ok(realm_id)) => state
-                .identity
-                .validate_token(&realm_id, &token)
-                .ok()
-                .and_then(|claims| claims.cnf.as_ref().map(|cnf| cnf.jkt.clone()))
-                .map(|jkt| {
-                    let proof = headers
-                        .get("dpop")
-                        .and_then(|v| v.to_str().ok())
-                        .map(str::to_owned);
-                    (token, realm_id, jkt, proof)
-                }),
-            _ => None,
-        }
+    let headers = req.headers();
+    let bound = match (access_token(headers), extract_realm_id(headers)) {
+        (Some((_, token)), Ok(realm_id)) => match state.identity.validate_token(&realm_id, token) {
+            Ok(claims) => {
+                if let Err(refusal) = check_token_scheme(headers, claims.cnf.is_some()) {
+                    return refusal.into_response();
+                }
+                claims.cnf.as_ref().map(|cnf| {
+                    let proof = headers.get("dpop").and_then(|v| v.to_str().ok());
+                    let proof = proof.map(str::to_owned);
+                    (token.to_owned(), realm_id, cnf.jkt.clone(), proof)
+                })
+            }
+            Err(e) if claims_a_binding(token) => return refused_token_response(&e).into_response(),
+            Err(_) => None,
+        },
+        _ => None,
     };
     let outcome = match bound {
         Some((token, realm_id, jkt, proof)) => {
@@ -991,11 +965,7 @@ async fn user_auth_claims(
     (UserId, std::sync::Arc<crate::identity::TokenClaims>),
     (StatusCode, Json<serde_json::Value>),
 > {
-    let Some(token) = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-    else {
+    let Some((_, token)) = access_token(headers) else {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error": "invalid_token"})),
@@ -1052,14 +1022,8 @@ async fn bound_claims(
     htm: &str,
     htu: &str,
 ) -> Result<std::sync::Arc<crate::identity::TokenClaims>, (StatusCode, Json<serde_json::Value>)> {
-    let claims = validated.map_err(|e| {
-        credential_unavailable_response(&e).unwrap_or_else(|| {
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error": "invalid_token"})),
-            )
-        })
-    })?;
+    let claims = validated.map_err(|e| refused_token_response(&e))?;
+    check_token_scheme(headers, claims.cnf.is_some())?;
 
     if let Some(ref cnf) = claims.cnf {
         let proof = headers.get("dpop").and_then(|v| v.to_str().ok());
@@ -1069,7 +1033,65 @@ async fn bound_claims(
     Ok(claims)
 }
 
-pub(crate) fn extract_bearer_token(
+fn refused_token_response(
+    err: &crate::identity::IdentityError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    credential_unavailable_response(err).unwrap_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "invalid_token"})),
+        )
+    })
+}
+
+fn claims_a_binding(token: &str) -> bool {
+    crate::identity::tokens::decode_claims_unverified(token).is_ok_and(|c| c.cnf.is_some())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TokenScheme {
+    Bearer,
+    Dpop,
+}
+
+fn split_access_token(authorization: &str) -> Option<(TokenScheme, &str)> {
+    let (scheme, token) = authorization.split_once(' ')?;
+    if scheme.eq_ignore_ascii_case("bearer") {
+        Some((TokenScheme::Bearer, token))
+    } else if scheme.eq_ignore_ascii_case("dpop") {
+        Some((TokenScheme::Dpop, token))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn access_token(headers: &HeaderMap) -> Option<(TokenScheme, &str)> {
+    split_access_token(headers.get("authorization")?.to_str().ok()?)
+}
+
+pub(crate) fn check_token_scheme(
+    headers: &HeaderMap,
+    bound: bool,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let description = match (access_token(headers), bound) {
+        (Some((TokenScheme::Bearer, _)), true) => {
+            "a DPoP-bound access token must be sent as `Authorization: DPoP`"
+        }
+        (Some((TokenScheme::Dpop, _)), false) => {
+            "`Authorization: DPoP` needs a DPoP-bound access token"
+        }
+        _ => return Ok(()),
+    };
+    Err((
+        StatusCode::UNAUTHORIZED,
+        Json(serde_json::json!({
+            "error": "invalid_token",
+            "error_description": description,
+        })),
+    ))
+}
+
+pub(crate) fn extract_access_token(
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
     let auth_header = headers
@@ -1087,9 +1109,8 @@ pub(crate) fn extract_bearer_token(
                 Json(serde_json::json!({"error": "invalid authorization header"})),
             )
         })?;
-    auth_header
-        .strip_prefix("Bearer ")
-        .map(ToString::to_string)
+    split_access_token(auth_header)
+        .map(|(_, token)| token.to_string())
         .ok_or_else(|| {
             (
                 StatusCode::UNAUTHORIZED,

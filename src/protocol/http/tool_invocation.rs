@@ -43,7 +43,7 @@ async fn invoke_tool(
         Ok(id) => id,
         Err(e) => return e.into_response(),
     };
-    let raw_token = match super::auth::extract_bearer_token(&headers) {
+    let raw_token = match super::auth::extract_access_token(&headers) {
         Ok(t) => t,
         Err(e) => return e.into_response(),
     };
@@ -65,12 +65,10 @@ async fn invoke_tool(
         }
     };
 
-    if let Some(cnf) = &claims.cnf {
-        if let Err(resp) =
-            validate_dpop_if_bound(&state, &headers, &realm_id, &cnf.jkt, raw_token.as_str()).await
-        {
-            return resp;
-        }
+    if let Err(resp) =
+        check_token_binding(&state, &headers, &realm_id, &claims, raw_token.as_str()).await
+    {
+        return resp;
     }
 
     let tool_groups = match state.identity.get_realm(&realm_id).await {
@@ -138,6 +136,21 @@ async fn invoke_tool(
         ToolAccessDecision::RequireApproval => {
             check_capability_token(&state, &realm_id, &headers, &body, &claims.sub).await
         }
+    }
+}
+
+async fn check_token_binding(
+    state: &AppState,
+    headers: &HeaderMap,
+    realm_id: &crate::core::RealmId,
+    claims: &crate::identity::TokenClaims,
+    raw_token: &str,
+) -> Result<(), axum::response::Response> {
+    super::auth::check_token_scheme(headers, claims.cnf.is_some())
+        .map_err(axum::response::IntoResponse::into_response)?;
+    match &claims.cnf {
+        Some(cnf) => validate_dpop_if_bound(state, headers, realm_id, &cnf.jkt, raw_token).await,
+        None => Ok(()),
     }
 }
 

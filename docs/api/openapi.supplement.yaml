@@ -298,6 +298,9 @@ paths:
         is then issued in that organization context, and its tokens carry
         `oid`. A user who is not an active member is refused at `/authorize`
         with `access_denied`.
+
+        `dpop_jkt`, or a `DPoP` proof header on this request, ties the code to
+        that key (RFC 9449 §10): only a proof from the key redeems it.
       operationId: pushedAuthorizationRequest
       tags: [OAuth]
       requestBody:

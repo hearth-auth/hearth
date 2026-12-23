@@ -112,7 +112,7 @@ async fn client_credentials_full_flow() {
         .expect("introspect token");
 
     assert!(introspect.active, "token should be active");
-    assert_eq!(introspect.token_type.as_deref(), Some("access"));
+    assert_eq!(introspect.token_type.as_deref(), Some("Bearer"));
 
     harness
         .identity()
@@ -279,6 +279,7 @@ async fn refresh_token_rotation_e2e() {
         .authorize(
             &realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -409,6 +410,7 @@ async fn auth_code_flow_iss_matches_discovery_issuer() {
         .authorize(
             &realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -512,6 +514,7 @@ async fn conformance_rfc7662_introspection_response() {
         .authorize(
             &realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/cb".to_string(),
@@ -807,6 +810,7 @@ async fn archived_client_blocks_and_restore_allows_authorize() {
         .authorize(
             &realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/cb".to_string(),
@@ -846,6 +850,7 @@ async fn archived_client_blocks_and_restore_allows_authorize() {
         .authorize(
             &realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/cb".to_string(),

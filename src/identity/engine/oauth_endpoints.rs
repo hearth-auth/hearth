@@ -233,6 +233,11 @@ impl EmbeddedIdentityEngine {
         };
 
         let introspected_client = token_client_for_introspection(&claims);
+        let token_type = if claims.cnf.is_some() {
+            "DPoP"
+        } else {
+            "Bearer"
+        };
         Ok(IntrospectionResponse {
             active: true,
             scope: claims.scope,
@@ -241,9 +246,10 @@ impl EmbeddedIdentityEngine {
             exp: Some(claims.exp),
             iat: Some(claims.iat),
             nbf: claims.nbf,
-            token_type: Some(claims.token_type),
+            token_type: Some(token_type.to_string()),
             iss: Some(claims.iss),
-            aud: Some(claims.aud.base().to_string()),
+            aud: Some(claims.aud),
+            cnf: claims.cnf,
             mode: Some(authz_mode),
             permissions: live.permissions,
             roles: live.roles,

@@ -130,6 +130,7 @@ fn par_request_uri_carries_128_bits() {
             .push_authorization_request(
                 &realm,
                 &PushedAuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     client_id: client.client_id().clone(),
                     redirect_uri: "https://app.example.com/cb".to_string(),
@@ -169,6 +170,7 @@ fn consent_ticket_carries_128_bits() {
             .put_pending_authorization(
                 &realm,
                 &PendingAuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     realm_id: realm.clone(),
                     user_id: user.id().clone(),

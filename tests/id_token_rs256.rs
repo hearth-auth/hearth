@@ -171,6 +171,7 @@ fn code_flow(engine: &dyn IdentityEngine, realm: &RealmId, client: &ClientId) ->
         .authorize(
             realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.clone(),
                 redirect_uri: REDIRECT_URI.to_string(),

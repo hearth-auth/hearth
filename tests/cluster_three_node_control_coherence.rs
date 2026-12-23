@@ -1748,6 +1748,7 @@ async fn a_par_request_uri_is_consumed_once_across_a_leader_change() {
         .push_authorization_request(
             &seeded.realm_id,
             &hearth::identity::PushedAuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client,
                 redirect_uri: SINGLE_USE_REDIRECT.to_string(),
@@ -1797,6 +1798,7 @@ async fn an_authorization_code_is_redeemed_once_across_a_leader_change() {
         .authorize(
             &seeded.realm_id,
             &hearth::identity::AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.clone(),
                 redirect_uri: SINGLE_USE_REDIRECT.to_string(),
@@ -1987,6 +1989,7 @@ fn issue_refresh_token(
         .authorize(
             &seeded.realm_id,
             &hearth::identity::AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.clone(),
                 redirect_uri: SINGLE_USE_REDIRECT.to_string(),

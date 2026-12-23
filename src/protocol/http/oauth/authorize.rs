@@ -6,6 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 
 use crate::core::{ClientId, FormSecret, RealmId, UserId};
+use crate::identity::IdentityError;
 use crate::protocol::client_info::{extract_client_ip, PeerAddr};
 use crate::protocol::convert::oauth::proto_authorize_to_domain;
 use crate::protocol::proto::identity::v1 as pb;
@@ -14,7 +15,7 @@ use super::super::{extract_realm_id, identity_error_to_response, proto_to_rest_j
 
 use super::client_auth::{
     claimed_client, client_auth_refusal, invalid_client_response, non_empty_credential,
-    resolve_client_credentials, verify_assertion_client, RequestBudget,
+    resolve_client_credentials, token_error_to_response, verify_assertion_client, RequestBudget,
 };
 use super::{is_form_urlencoded, JsonOrForm};
 
@@ -40,9 +41,16 @@ fn ui_authorize_redirect(path: &str, query: Option<&str>) -> Response {
     }
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct JsonAuthorizationRequest {
+    #[serde(flatten)]
+    request: pb::AuthorizationRequest,
+    dpop_jkt: Option<String>,
+}
+
 pub(super) enum AuthorizePost {
     Browser(String),
-    Json(Box<pb::AuthorizationRequest>),
+    Json(Box<JsonAuthorizationRequest>),
 }
 
 impl<S> axum::extract::FromRequest<S> for AuthorizePost
@@ -53,7 +61,7 @@ where
 
     async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
         if !is_form_urlencoded(req.headers()) {
-            let Json(body) = Json::<pb::AuthorizationRequest>::from_request(req, state)
+            let Json(body) = Json::<JsonAuthorizationRequest>::from_request(req, state)
                 .await
                 .map_err(IntoResponse::into_response)?;
             return Ok(Self::Json(Box::new(body)));
@@ -111,10 +119,13 @@ fn refuse_interactive_prompt(prompt: Option<&str>) -> Option<Response> {
 async fn non_interactive_authorization_request(
     state: &AppState,
     realm_id: &RealmId,
-    body: pb::AuthorizationRequest,
+    JsonAuthorizationRequest {
+        request: body,
+        dpop_jkt,
+    }: JsonAuthorizationRequest,
     authenticated_user_id: UserId,
 ) -> Result<crate::identity::AuthorizationRequest, Response> {
-    use crate::identity::{AuthorizationRequest, IdentityError};
+    use crate::identity::AuthorizationRequest;
 
     Ok(if let Some(ref request_uri) = body.request_uri {
         let stored = match state.identity.consume_par(realm_id, request_uri).await {
@@ -156,6 +167,7 @@ async fn non_interactive_authorization_request(
         };
 
         AuthorizationRequest {
+            dpop_jkt: stored.dpop_jkt,
             organization: stored.organization,
             client_id: stored.client_id,
             redirect_uri: stored.redirect_uri,
@@ -184,6 +196,7 @@ async fn non_interactive_authorization_request(
         };
         AuthorizationRequest {
             user_id: authenticated_user_id,
+            dpop_jkt,
             ..r
         }
     })
@@ -270,6 +283,7 @@ pub(super) struct HttpParRequest {
     code_challenge: Option<String>,
     code_challenge_method: Option<String>,
     nonce: Option<String>,
+    dpop_jkt: Option<String>,
     request: Option<String>,
     request_uri: Option<String>,
     response_mode: Option<String>,
@@ -285,6 +299,7 @@ fn default_response_type() -> String {
 pub(super) async fn pushed_authorization_request(
     State(state): State<Arc<AppState>>,
     PeerAddr(peer_addr): PeerAddr,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
     JsonOrForm(body): JsonOrForm<HttpParRequest>,
 ) -> impl IntoResponse {
@@ -304,7 +319,7 @@ pub(super) async fn pushed_authorization_request(
         Ok(budget) => budget,
         Err(resp) => return resp,
     };
-    let resp = par_handler(&state, &realm_id, &headers, body).await;
+    let resp = par_handler(&state, &realm_id, uri.path(), &headers, body).await;
     budget.settle(resp.status()).await;
     resp
 }
@@ -368,9 +383,46 @@ async fn verify_par_client(
     }
 }
 
+async fn pushed_dpop_jkt(
+    state: &AppState,
+    realm_id: &RealmId,
+    path: &str,
+    headers: &HeaderMap,
+    named: Option<String>,
+) -> Result<Option<String>, Response> {
+    let refuse = |e| token_error_to_response(&e).into_response();
+    let named = named.filter(|jkt| !jkt.is_empty());
+    let Some(proof) = headers.get("DPoP") else {
+        return Ok(named);
+    };
+    let issuer = super::super::auth::issuer(&state.identity).await?;
+    let now_secs = state.clock.now().as_secs();
+    let proven = crate::identity::dpop::validate_dpop_proof(
+        proof.to_str().unwrap_or_default(),
+        "POST",
+        &format!("{issuer}{path}"),
+        now_secs,
+        None,
+        None,
+    )
+    .map_err(refuse)?;
+    if named.is_some_and(|jkt| jkt != proven.jkt) {
+        return Err(refuse(IdentityError::InvalidDPopProof {
+            reason: "dpop_jkt names another key than the DPoP proof".to_string(),
+        }));
+    }
+    state
+        .identity
+        .check_and_record_dpop_jti(realm_id, &proven.jti, now_secs)
+        .await
+        .map_err(refuse)?;
+    Ok(Some(proven.jkt))
+}
+
 async fn par_handler(
     state: &AppState,
     realm_id: &crate::core::RealmId,
+    path: &str,
     headers: &HeaderMap,
     body: HttpParRequest,
 ) -> Response {
@@ -394,7 +446,13 @@ async fn par_handler(
         None => None,
     };
 
+    let dpop_jkt = match pushed_dpop_jkt(state, realm_id, path, headers, body.dpop_jkt).await {
+        Ok(jkt) => jkt,
+        Err(resp) => return resp,
+    };
+
     let request = PushedAuthorizationRequest {
+        dpop_jkt,
         organization: body.organization.filter(|o| !o.is_empty()),
         client_id,
         redirect_uri: body.redirect_uri,
@@ -423,6 +481,7 @@ async fn par_handler(
             })),
         )
             .into_response(),
+        Err(crate::identity::IdentityError::InvalidInput { reason }) => invalid_request(&reason),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }

@@ -114,13 +114,6 @@ impl Audience {
             .map(String::as_str)
             .find(|aud| *aud != base)
     }
-
-    pub(crate) fn base(&self) -> &str {
-        match self {
-            Self::Single(a) => a,
-            Self::Multi(list) => list.first().map_or("", String::as_str),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]

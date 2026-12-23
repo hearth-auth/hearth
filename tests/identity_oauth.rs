@@ -365,6 +365,7 @@ fn refresh_token_rotation_issues_new_pair() {
         .authorize(
             &realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -452,6 +453,7 @@ fn refresh_token_rejects_forged_legacy_payload_without_fid() {
         .authorize(
             &realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -572,6 +574,7 @@ fn revoke_refresh_token_invalidates_family() {
         .authorize(
             &realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -651,7 +654,7 @@ fn introspect_active_token() {
 
     assert!(response.active, "valid token should be active");
     assert_eq!(response.sub.as_deref(), Some(&*user.id().to_string()));
-    assert_eq!(response.token_type.as_deref(), Some("access"));
+    assert_eq!(response.token_type.as_deref(), Some("Bearer"));
     assert!(response.exp.is_some());
     assert!(response.iat.is_some());
 }
@@ -755,6 +758,7 @@ fn adversarial_refresh_token_theft_detection() {
         .authorize(
             &realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/cb".to_string(),
@@ -954,58 +958,199 @@ mod oauth_proptests {
     use proptest::prelude::*;
 
     proptest! {
-        #[test]
-        fn active_token_set_consistency(
-            n_users in 1..5usize,
-            ops in proptest::collection::vec(0..3u8, 1..8),
-        ) {
-            let (_dir, engine, _clock) = setup_engine();
-            let realm = engine.create_realm(&CreateRealmRequest {
-                name: "prop-test-realm".to_string(),
-                config: None,
-            }).expect("create realm");
-            let realm_id = realm.id().clone();
+            #[test]
+            fn active_token_set_consistency(
+                n_users in 1..5usize,
+                ops in proptest::collection::vec(0..3u8, 1..8),
+            ) {
+                let (_dir, engine, _clock) = setup_engine();
+                let realm = engine.create_realm(&CreateRealmRequest {
+                    name: "prop-test-realm".to_string(),
+                    config: None,
+                }).expect("create realm");
+                let realm_id = realm.id().clone();
 
-            let client = engine.register_client(
-                &realm_id,
-                &RegisterClientRequest {
-                    client_name: "Prop Test Client".to_string(),
-                    redirect_uris: vec!["https://app.example.com/cb".to_string()],
-                    client_secret: None,
-                    grant_types: vec!["authorization_code".to_string(), "refresh_token".to_string()],
-                    require_consent: true,
-                    client_logo_url: None,
-                                        ..Default::default()
-                },
-            ).expect("register client");
+                let client = engine.register_client(
+                    &realm_id,
+                    &RegisterClientRequest {
+                        client_name: "Prop Test Client".to_string(),
+                        redirect_uris: vec!["https://app.example.com/cb".to_string()],
+                        client_secret: None,
+                        grant_types: vec!["authorization_code".to_string(), "refresh_token".to_string()],
+                        require_consent: true,
+                        client_logo_url: None,
+                                            ..Default::default()
+                    },
+                ).expect("register client");
 
-            let mut access_tokens = Vec::new();
-            let mut refresh_tokens = Vec::new();
+                let mut access_tokens = Vec::new();
+                let mut refresh_tokens = Vec::new();
 
-            for i in 0..n_users {
-                let email = format!("propuser-{i}-{}@test.com", uuid::Uuid::new_v4());
+                for i in 0..n_users {
+                    let email = format!("propuser-{i}-{}@test.com", uuid::Uuid::new_v4());
+                    let user = engine.create_user(&realm_id, &CreateUserRequest {
+                        email,
+                        display_name: format!("Prop User {i}"),
+                        ..Default::default()
+                    }).expect("create user");
+                    grant_openid_consent(&engine, &realm_id, user.id(), client.client_id());
+
+                    let auth = engine.authorize(&realm_id, &AuthorizationRequest {
+    dpop_jkt: None,
+                        organization: None,
+                        client_id: client.client_id().clone(),
+                        redirect_uri: "https://app.example.com/cb".to_string(),
+                        scope: "openid".to_string(),
+                        state: format!("state-{i}"),
+                        response_type: "code".to_string(),
+                        user_id: user.id().clone(),
+                        code_challenge: Some(pkce_challenge(TEST_PKCE_VERIFIER)),
+                        code_challenge_method: Some(CodeChallengeMethod::S256),
+                        nonce: None,
+                                            resource: None,
+                                            amr_values: Vec::new(),
+                                        response_mode: None,
+                                        request: None,
+                    }).expect("authorize");
+
+                    let tokens = engine.exchange_authorization_code(&realm_id, &TokenExchangeRequest {
+                        client_id: client.client_id().clone(),
+                        code: auth.code().to_string(),
+                        redirect_uri: "https://app.example.com/cb".to_string(),
+                        code_verifier: Some(TEST_PKCE_VERIFIER.to_string()),
+                        dpop_jkt: None,
+                        client_assertion_type: None,
+                        client_assertion: None,
+                        resource: None,
+                    }).expect("exchange");
+
+                    access_tokens.push(tokens.access_token().to_string());
+                    refresh_tokens.push(tokens.refresh_token().to_string());
+                }
+
+                let mut oracle_revoked = vec![false; access_tokens.len()];
+
+                for (i, op) in ops.iter().enumerate() {
+                    let idx = i % access_tokens.len();
+                    match op {
+                        1 => {
+                            let result = engine.refresh_tokens(
+                                &realm_id,
+                                &refresh_tokens[idx],
+                                None,
+                                None,
+                            );
+                            if oracle_revoked[idx] {
+                                prop_assert!(
+                                    matches!(
+                                        result,
+                                        Err(
+                                            IdentityError::TokenRevoked
+                                                | IdentityError::SessionNotFound
+                                        )
+                                    ),
+                                    "refresh of a revoked-session token must fail with a \
+                                     revoked-class error (TokenRevoked/SessionNotFound), \
+                                     got: {result:?}",
+                                );
+                            } else {
+                                prop_assert!(
+                                    result.is_ok(),
+                                    "refresh of a live-session token must succeed, got: {:?}",
+                                    result,
+                                );
+                                let new_pair = result.expect("checked Ok above");
+                                access_tokens[idx] = new_pair.access_token().to_string();
+                                refresh_tokens[idx] = new_pair.refresh_token().to_string();
+                            }
+                        }
+                        2 => {
+                            engine.revoke_token(
+                                &realm_id,
+                                &TokenRevocationRequest {
+                                    token: access_tokens[idx].clone(),
+                                    token_type_hint: Some("access_token".to_string()),
+                                    revoking_client_id: None,
+                                },
+                            ).expect("revoke");
+                            oracle_revoked[idx] = true;
+                        }
+                        _ => {}
+                    }
+                }
+
+                let mut active_count = 0usize;
+                for token in &access_tokens {
+                    let resp = engine.introspect_token(
+                        &realm_id,
+                        &TokenIntrospectionRequest {
+                            token: token.clone(),
+                            token_type_hint: None,
+                            introspecting_client_id: None,
+                        },
+                    ).expect("introspect");
+                    if resp.active {
+                        active_count += 1;
+                    }
+                }
+
+                let expected_active =
+                    oracle_revoked.iter().filter(|revoked| !**revoked).count();
+                prop_assert_eq!(
+                    active_count,
+                    expected_active,
+                    "active count ({}) must equal the oracle's expected active count ({})",
+                    active_count,
+                    expected_active,
+                );
+            }
+
+            #[test]
+            fn single_valid_refresh_token(n_rotations in 1..6usize) {
+                let (_dir, engine, clock) = setup_engine();
+                let realm = engine.create_realm(&CreateRealmRequest {
+                    name: "single-refresh-realm".to_string(),
+                    config: None,
+                }).expect("create realm");
+                let realm_id = realm.id().clone();
+
+                let email = format!("rotate-{}@test.com", uuid::Uuid::new_v4());
                 let user = engine.create_user(&realm_id, &CreateUserRequest {
                     email,
-                    display_name: format!("Prop User {i}"),
+                    display_name: "Rotate User".to_string(),
                     ..Default::default()
                 }).expect("create user");
+
+                let client = engine.register_client(
+                    &realm_id,
+                    &RegisterClientRequest {
+                        client_name: "Rotate Client".to_string(),
+                        redirect_uris: vec!["https://app.example.com/cb".to_string()],
+                        client_secret: None,
+                        grant_types: vec!["authorization_code".to_string(), "refresh_token".to_string()],
+                        require_consent: true,
+                        client_logo_url: None,
+                                            ..Default::default()
+                    },
+                ).expect("register client");
                 grant_openid_consent(&engine, &realm_id, user.id(), client.client_id());
 
                 let auth = engine.authorize(&realm_id, &AuthorizationRequest {
+    dpop_jkt: None,
                     organization: None,
                     client_id: client.client_id().clone(),
                     redirect_uri: "https://app.example.com/cb".to_string(),
                     scope: "openid".to_string(),
-                    state: format!("state-{i}"),
+                    state: "rotate-state".to_string(),
                     response_type: "code".to_string(),
                     user_id: user.id().clone(),
                     code_challenge: Some(pkce_challenge(TEST_PKCE_VERIFIER)),
                     code_challenge_method: Some(CodeChallengeMethod::S256),
                     nonce: None,
-                                        resource: None,
-                                        amr_values: Vec::new(),
-                                    response_mode: None,
-                                    request: None,
+                                    resource: None,
+                                    amr_values: Vec::new(),
+                                response_mode: None,
+                                request: None,
                 }).expect("authorize");
 
                 let tokens = engine.exchange_authorization_code(&realm_id, &TokenExchangeRequest {
@@ -1019,177 +1164,38 @@ mod oauth_proptests {
                     resource: None,
                 }).expect("exchange");
 
-                access_tokens.push(tokens.access_token().to_string());
-                refresh_tokens.push(tokens.refresh_token().to_string());
-            }
+                let mut current_refresh = tokens.refresh_token().to_string();
+                let mut old_refresh_tokens: Vec<String> = Vec::new();
 
-            let mut oracle_revoked = vec![false; access_tokens.len()];
+                for i in 0..n_rotations {
+                    clock.advance(1_000_000);
 
-            for (i, op) in ops.iter().enumerate() {
-                let idx = i % access_tokens.len();
-                match op {
-                    1 => {
-                        let result = engine.refresh_tokens(
-                            &realm_id,
-                            &refresh_tokens[idx],
-                            None,
-                            None,
-                        );
-                        if oracle_revoked[idx] {
-                            prop_assert!(
-                                matches!(
-                                    result,
-                                    Err(
-                                        IdentityError::TokenRevoked
-                                            | IdentityError::SessionNotFound
-                                    )
-                                ),
-                                "refresh of a revoked-session token must fail with a \
-                                 revoked-class error (TokenRevoked/SessionNotFound), \
-                                 got: {result:?}",
-                            );
-                        } else {
-                            prop_assert!(
-                                result.is_ok(),
-                                "refresh of a live-session token must succeed, got: {:?}",
-                                result,
-                            );
-                            let new_pair = result.expect("checked Ok above");
-                            access_tokens[idx] = new_pair.access_token().to_string();
-                            refresh_tokens[idx] = new_pair.refresh_token().to_string();
-                        }
+                    let new_pair = engine.refresh_tokens(&realm_id, &current_refresh, None, None)
+                        .unwrap_or_else(|e| panic!("rotation {i} failed: {e}"));
+
+                    old_refresh_tokens.push(current_refresh);
+                    current_refresh = new_pair.refresh_token().to_string();
+
+                    let resp = engine.introspect_token(
+                        &realm_id,
+                        &TokenIntrospectionRequest {
+                            token: new_pair.access_token().to_string(),
+                            token_type_hint: None,
+                            introspecting_client_id: None,
+                        },
+                    ).expect("introspect current");
+                    prop_assert!(resp.active, "rotated access token must be active at rotation {}", i);
+                }
+
+                for (i, old_token) in old_refresh_tokens.iter().enumerate() {
+                    let result = engine.refresh_tokens(&realm_id, old_token, None, None);
+                    if result.is_err() {
+                        break;
                     }
-                    2 => {
-                        engine.revoke_token(
-                            &realm_id,
-                            &TokenRevocationRequest {
-                                token: access_tokens[idx].clone(),
-                                token_type_hint: Some("access_token".to_string()),
-                                revoking_client_id: None,
-                            },
-                        ).expect("revoke");
-                        oracle_revoked[idx] = true;
-                    }
-                    _ => {}
+                    prop_assert!(false, "old refresh token {} should have been rejected", i);
                 }
-            }
-
-            let mut active_count = 0usize;
-            for token in &access_tokens {
-                let resp = engine.introspect_token(
-                    &realm_id,
-                    &TokenIntrospectionRequest {
-                        token: token.clone(),
-                        token_type_hint: None,
-                        introspecting_client_id: None,
-                    },
-                ).expect("introspect");
-                if resp.active {
-                    active_count += 1;
-                }
-            }
-
-            let expected_active =
-                oracle_revoked.iter().filter(|revoked| !**revoked).count();
-            prop_assert_eq!(
-                active_count,
-                expected_active,
-                "active count ({}) must equal the oracle's expected active count ({})",
-                active_count,
-                expected_active,
-            );
-        }
-
-        #[test]
-        fn single_valid_refresh_token(n_rotations in 1..6usize) {
-            let (_dir, engine, clock) = setup_engine();
-            let realm = engine.create_realm(&CreateRealmRequest {
-                name: "single-refresh-realm".to_string(),
-                config: None,
-            }).expect("create realm");
-            let realm_id = realm.id().clone();
-
-            let email = format!("rotate-{}@test.com", uuid::Uuid::new_v4());
-            let user = engine.create_user(&realm_id, &CreateUserRequest {
-                email,
-                display_name: "Rotate User".to_string(),
-                ..Default::default()
-            }).expect("create user");
-
-            let client = engine.register_client(
-                &realm_id,
-                &RegisterClientRequest {
-                    client_name: "Rotate Client".to_string(),
-                    redirect_uris: vec!["https://app.example.com/cb".to_string()],
-                    client_secret: None,
-                    grant_types: vec!["authorization_code".to_string(), "refresh_token".to_string()],
-                    require_consent: true,
-                    client_logo_url: None,
-                                        ..Default::default()
-                },
-            ).expect("register client");
-            grant_openid_consent(&engine, &realm_id, user.id(), client.client_id());
-
-            let auth = engine.authorize(&realm_id, &AuthorizationRequest {
-                organization: None,
-                client_id: client.client_id().clone(),
-                redirect_uri: "https://app.example.com/cb".to_string(),
-                scope: "openid".to_string(),
-                state: "rotate-state".to_string(),
-                response_type: "code".to_string(),
-                user_id: user.id().clone(),
-                code_challenge: Some(pkce_challenge(TEST_PKCE_VERIFIER)),
-                code_challenge_method: Some(CodeChallengeMethod::S256),
-                nonce: None,
-                                resource: None,
-                                amr_values: Vec::new(),
-                            response_mode: None,
-                            request: None,
-            }).expect("authorize");
-
-            let tokens = engine.exchange_authorization_code(&realm_id, &TokenExchangeRequest {
-                client_id: client.client_id().clone(),
-                code: auth.code().to_string(),
-                redirect_uri: "https://app.example.com/cb".to_string(),
-                code_verifier: Some(TEST_PKCE_VERIFIER.to_string()),
-                dpop_jkt: None,
-                client_assertion_type: None,
-                client_assertion: None,
-                resource: None,
-            }).expect("exchange");
-
-            let mut current_refresh = tokens.refresh_token().to_string();
-            let mut old_refresh_tokens: Vec<String> = Vec::new();
-
-            for i in 0..n_rotations {
-                clock.advance(1_000_000);
-
-                let new_pair = engine.refresh_tokens(&realm_id, &current_refresh, None, None)
-                    .unwrap_or_else(|e| panic!("rotation {i} failed: {e}"));
-
-                old_refresh_tokens.push(current_refresh);
-                current_refresh = new_pair.refresh_token().to_string();
-
-                let resp = engine.introspect_token(
-                    &realm_id,
-                    &TokenIntrospectionRequest {
-                        token: new_pair.access_token().to_string(),
-                        token_type_hint: None,
-                        introspecting_client_id: None,
-                    },
-                ).expect("introspect current");
-                prop_assert!(resp.active, "rotated access token must be active at rotation {}", i);
-            }
-
-            for (i, old_token) in old_refresh_tokens.iter().enumerate() {
-                let result = engine.refresh_tokens(&realm_id, old_token, None, None);
-                if result.is_err() {
-                    break;
-                }
-                prop_assert!(false, "old refresh token {} should have been rejected", i);
             }
         }
-    }
 }
 
 fn setup_consent_env() -> (
@@ -1512,6 +1518,7 @@ fn pending_authorization_ticket_is_single_use() {
     let (_dir, engine, clock, realm, user, client) = setup_consent_env();
     let now = clock.now();
     let pending = PendingAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),
         user_id: user.clone(),
@@ -1547,6 +1554,7 @@ fn pending_authorization_ticket_expires() {
     let (_dir, engine, clock, realm, user, client) = setup_consent_env();
     let now = clock.now();
     let pending = PendingAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),
         user_id: user,
@@ -1665,6 +1673,7 @@ fn concurrent_refresh_of_one_token_yields_exactly_one_success() {
             .authorize(
                 &realm_id,
                 &AuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     client_id: client.client_id().clone(),
                     redirect_uri: "https://app.example.com/callback".to_string(),
@@ -1764,6 +1773,7 @@ fn deleting_a_client_revokes_its_outstanding_refresh_tokens() {
         .authorize(
             &realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/cb".to_string(),

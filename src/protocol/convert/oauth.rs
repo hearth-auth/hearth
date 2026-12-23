@@ -95,6 +95,7 @@ pub(crate) fn proto_authorize_to_domain(
     };
 
     Ok(domain::AuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id: ClientId::new(
             uuid::Uuid::parse_str(&r.client_id)

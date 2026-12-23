@@ -41,15 +41,18 @@ impl EmbeddedIdentityEngine {
         let rotation_guard = rotation_lock.lock().expect("grant family lock poisoned");
 
         let family_key = keys::encode_grant_family(fid);
-        let family = self.load_grant_family(realm_id, &family_key)?;
+        let mut family = self.load_grant_family(realm_id, &family_key)?;
 
         if self.grant_family_is_revoked(realm_id, &family)? {
             return Err(IdentityError::TokenRevoked);
         }
 
-        if let Some(ref client_id) = family.client_id {
-            self.check_refresh_client(realm_id, client_id, dpop_jkt, bind_ctx)?;
-        }
+        let client_proves_itself = match family.client_id {
+            Some(ref client_id) => {
+                self.check_refresh_client(realm_id, client_id, dpop_jkt, bind_ctx)?
+            }
+            None => false,
+        };
 
         if !Self::refresh_token_matches_hash(refresh_token, &family.current_refresh_hash) {
             return Err(self.revoke_replayed_family(
@@ -62,6 +65,9 @@ impl EmbeddedIdentityEngine {
         }
 
         self.check_refresh_binding(realm_id, &family, session_id, now_secs, dpop_jkt, bind_ctx)?;
+        if family.bound_jkt.is_none() && !client_proves_itself {
+            family.bound_jkt = dpop_jkt.map(str::to_string);
+        }
 
         let refreshed = self.refreshed_claims(realm_id, user_id, claims, &family, resource)?;
 
@@ -130,7 +136,7 @@ impl EmbeddedIdentityEngine {
         client_id: &ClientId,
         dpop_jkt: Option<&str>,
         bind_ctx: Option<&RefreshBindContext>,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<bool, IdentityError> {
         let Some(client) = self.get_client(realm_id, client_id)? else {
             return Err(IdentityError::TokenRevoked);
         };
@@ -149,7 +155,7 @@ impl EmbeddedIdentityEngine {
         if !client.is_public() && authenticated.is_none() {
             return Err(IdentityError::InvalidClient);
         }
-        Ok(())
+        Ok(!client.is_public())
     }
 
     fn check_refresh_binding(

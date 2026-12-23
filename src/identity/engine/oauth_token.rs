@@ -171,6 +171,11 @@ impl EmbeddedIdentityEngine {
         }
 
         Self::require_dpop_for_bound_client(Some(&client), request.dpop_jkt.as_deref())?;
+        if stored_code.dpop_jkt.is_some() && stored_code.dpop_jkt != request.dpop_jkt {
+            return Err(IdentityError::InvalidGrant {
+                reason: "the authorization code is bound to another DPoP key".to_string(),
+            });
+        }
         Ok((user, client))
     }
 

@@ -28,6 +28,7 @@ fn sweep_auth_codes_deletes_expired() {
     let clock = fake_clock(T0 + 2 * ONE_HOUR);
 
     let code = StoredAuthorizationCode {
+        dpop_jkt: None,
         org_id: None,
         authorizing_session_id: None,
         issued_session_id: None,
@@ -64,6 +65,7 @@ fn sweep_auth_codes_keeps_valid() {
     let clock = fake_clock(T0 + TEN_MINUTES / 2);
 
     let code = StoredAuthorizationCode {
+        dpop_jkt: None,
         org_id: None,
         authorizing_session_id: None,
         issued_session_id: None,
@@ -171,6 +173,7 @@ fn sweep_pending_tickets_deletes_expired() {
     let clock = fake_clock(T0 + 2 * ONE_HOUR);
 
     let ticket = PendingAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),
         user_id: crate::core::UserId::generate(),
@@ -211,6 +214,7 @@ fn sweep_pending_tickets_keeps_valid() {
     let clock = fake_clock(T0 + TEN_MINUTES / 2);
 
     let ticket = PendingAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),
         user_id: crate::core::UserId::generate(),
@@ -369,6 +373,7 @@ fn sweep_respects_max_per_type() {
 
     for i in 0..5 {
         let code = StoredAuthorizationCode {
+            dpop_jkt: None,
             org_id: None,
             authorizing_session_id: None,
             issued_session_id: None,

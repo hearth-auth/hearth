@@ -683,6 +683,7 @@ pub struct AuthorizationRequest {
     pub code_challenge: Option<String>,
     pub code_challenge_method: Option<CodeChallengeMethod>,
     pub nonce: Option<String>,
+    pub dpop_jkt: Option<String>,
     pub amr_values: Vec<String>,
     pub response_mode: Option<ResponseMode>,
     pub request: Option<String>,
@@ -808,6 +809,8 @@ pub(crate) struct StoredAuthorizationCode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) nonce: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dpop_jkt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) resource: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) amr_values: Vec<String>,
@@ -915,6 +918,8 @@ pub struct JarClaims {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nonce: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpop_jkt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub organization: Option<String>,
@@ -941,6 +946,7 @@ impl JarClaims {
             }
         };
         Ok(PushedAuthorizationRequest {
+            dpop_jkt: self.dpop_jkt,
             client_id,
             redirect_uri: self.redirect_uri.unwrap_or_default(),
             scope: self.scope.unwrap_or_default(),
@@ -970,6 +976,7 @@ pub struct PushedAuthorizationRequest {
     pub code_challenge: Option<String>,
     pub code_challenge_method: Option<CodeChallengeMethod>,
     pub nonce: Option<String>,
+    pub dpop_jkt: Option<String>,
     pub request: Option<String>,
     pub response_mode: Option<String>,
     pub prompt: Option<String>,
@@ -997,6 +1004,8 @@ pub struct StoredPushedAuthorizationRequest {
     pub(crate) code_challenge_method: Option<CodeChallengeMethod>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dpop_jkt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) response_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1167,7 +1176,9 @@ pub struct IntrospectionResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iss: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub aud: Option<String>,
+    pub aud: Option<crate::identity::tokens::Audience>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cnf: Option<crate::identity::tokens::CnfClaim>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<AccessTokenAuthorization>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1191,6 +1202,7 @@ impl IntrospectionResponse {
             token_type: None,
             iss: None,
             aud: None,
+            cnf: None,
             mode: None,
             permissions: Vec::new(),
             roles: Vec::new(),

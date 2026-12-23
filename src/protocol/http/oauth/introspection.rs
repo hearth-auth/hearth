@@ -142,12 +142,8 @@ pub(super) async fn oauth_decide_permission(
         Err(e) => return e.into_response(),
     };
 
-    let token = match headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-    {
-        Some(t) => t.to_string(),
+    let token = match super::auth::access_token(&headers) {
+        Some((_, t)) => t.to_string(),
         None => {
             return (StatusCode::OK, Json(serde_json::json!({"allowed": false}))).into_response()
         }

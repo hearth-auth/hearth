@@ -268,7 +268,10 @@ async fn an_api_can_check_a_token_that_was_issued_for_it() {
             )
             .expect("introspect");
     assert!(introspected.active);
-    assert_eq!(introspected.aud.as_deref(), Some(API));
+    assert_eq!(
+        serde_json::to_value(&introspected.aud).expect("aud as JSON"),
+        API
+    );
 }
 
 #[tokio::test]

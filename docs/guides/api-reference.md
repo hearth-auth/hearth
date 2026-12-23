@@ -370,11 +370,20 @@ RFC 9449 §5.2 client metadata `dpop_bound_access_tokens` (boolean, default `fal
 `POST /register` and `POST /realms/<realm-name>/register`, which echo it in the registration
 response when it is `true`. The client JSON returned by the admin routes always carries it.
 When `true`, every token request from that client — `authorization_code`, `refresh_token`,
-`client_credentials`, `jwt-bearer` and `device_code` — must carry a `DPoP` proof header, or it is
-refused with `400 invalid_dpop_proof`. The issued tokens are bound to the proof key
+`client_credentials`, `jwt-bearer`, `device_code` and token exchange — must carry a `DPoP` proof
+header, or it is refused with `400 invalid_dpop_proof`. The issued tokens are bound to the proof key
 (`cnf.jkt`, `token_type: DPoP`). A non-boolean value is refused (`422` on the admin create routes). The same
 setting is available in `hearth.yaml` as
 `realms.<name>.applications.<app>.dpop_bound_access_tokens`.
+
+Send a bound access token as `Authorization: DPoP <token>`, with a `DPoP` proof header for the request.
+`Authorization: Bearer` with a bound token, and `Authorization: DPoP` with an unbound one, answer `401
+invalid_token`. Introspection answers `token_type: DPoP` and `cnf.jkt` for a bound token.
+
+A public client can bind a grant that has no key yet: the first refresh with a proof binds it, and
+later refreshes need the same key. To tie an authorization code to a key, send its JWK thumbprint as
+`dpop_jkt` in the authorization request, or a `DPoP` proof with the pushed request (`/as/par`). The
+code is then redeemed only with a proof from that key.
 
 ### Clients without the PKCE requirement (`require_pkce`)
 

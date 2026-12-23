@@ -261,6 +261,7 @@ fn revoking_consent_kills_the_applications_refresh_chain() {
         .authorize(
             &realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/cb".to_string(),

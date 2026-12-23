@@ -272,6 +272,7 @@ fn mint_code(fx: &Fx, org: bool) -> String {
         .authorize(
             &fx.realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: org.then(|| ORG_SLUG.to_string()),
                 client_id: fx.app_id().clone(),
                 redirect_uri: CALLBACK.to_string(),

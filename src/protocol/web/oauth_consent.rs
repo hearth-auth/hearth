@@ -49,6 +49,8 @@ pub struct AuthorizeQuery {
     #[serde(default)]
     pub nonce: String,
     #[serde(default)]
+    pub dpop_jkt: Option<String>,
+    #[serde(default)]
     pub prompt: String,
     #[serde(default)]
     pub max_age: Option<String>,
@@ -334,6 +336,7 @@ async fn plain_params(
     };
 
     Ok(AuthorizeParams {
+        dpop_jkt: q.dpop_jkt.clone().filter(|j| !j.is_empty()),
         client_id: client_id.clone(),
         redirect_uri: q.redirect_uri.clone(),
         scope: q.scope.clone(),
@@ -391,6 +394,7 @@ async fn par_params(
     };
 
     Ok(AuthorizeParams {
+        dpop_jkt: stored.dpop_jkt,
         client_id: stored.client_id,
         redirect_uri: stored.redirect_uri,
         scope: stored.scope,
@@ -647,6 +651,7 @@ async fn approve_consent(
         return err_response;
     };
     let params = AuthorizeParams {
+        dpop_jkt: pending.dpop_jkt.clone(),
         client_id: pending.client_id.clone(),
         redirect_uri: pending.redirect_uri.clone(),
         scope: approved.join(" "),
@@ -879,6 +884,7 @@ async fn jar_params(
     };
 
     let params = AuthorizeParams {
+        dpop_jkt: signed.dpop_jkt,
         client_id: signed.client_id,
         redirect_uri: signed.redirect_uri,
         scope: signed.scope,

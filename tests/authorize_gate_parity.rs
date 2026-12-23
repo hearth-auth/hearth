@@ -518,6 +518,7 @@ fn jar_jwt(
 
 fn par_request(client: &OAuthClient) -> hearth::identity::PushedAuthorizationRequest {
     hearth::identity::PushedAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id: client.client_id().clone(),
         redirect_uri: REDIRECT.to_string(),
@@ -975,6 +976,7 @@ async fn engine_authorize_honours_the_fragment_response_mode() {
         .authorize(
             &rig.realm_id,
             &hearth::identity::AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: REDIRECT.to_string(),
