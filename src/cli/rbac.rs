@@ -12,6 +12,7 @@ use crate::cli::args::OrphansAction;
 use crate::cli::args::RbacAction;
 use crate::cli::engines::build_all_engines;
 use crate::cli::engines::cli_storage_config;
+use crate::cli::engines::refuse_cluster_node_store;
 use crate::cli::engines::AllEngines;
 use crate::cli::keys::resolve_cli_kek;
 
@@ -246,6 +247,9 @@ fn run_rbac_orphans_purge(
     data_dir: &std::path::Path,
     dry_run: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if !dry_run {
+        refuse_cluster_node_store(data_dir, "hearth rbac orphans purge")?;
+    }
     let (identity, audit, rbac) = open_orphan_engines(data_dir)?;
     let mut count = 0usize;
     for realm in orphan_realms(identity.as_ref(), realm)? {

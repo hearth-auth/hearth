@@ -4,6 +4,7 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 use crate::cli::engines::build_engines;
 use crate::cli::engines::cli_storage_config;
+use crate::cli::engines::refuse_cluster_node_store;
 
 pub(crate) fn run_migrate_keycloak(
     file: &std::path::Path,
@@ -15,6 +16,9 @@ pub(crate) fn run_migrate_keycloak(
     use hearth::identity::migration::{ImportOptions, KeycloakImporter, KeycloakRealmExport};
     use uuid::Uuid;
 
+    if let (false, Some(dir)) = (dry_run, data_dir) {
+        refuse_cluster_node_store(dir, "hearth migrate keycloak")?;
+    }
     let bytes = std::fs::read(file)?;
     let export: KeycloakRealmExport = KeycloakImporter::parse(&bytes)?;
 
@@ -63,6 +67,9 @@ pub(crate) fn run_migrate_auth0(
     use hearth::identity::migration::{Auth0Bundle, Auth0ImportOptions, Auth0Importer};
     use uuid::Uuid;
 
+    if let (false, Some(dir)) = (dry_run, data_dir) {
+        refuse_cluster_node_store(dir, "hearth migrate auth0")?;
+    }
     let bytes = std::fs::read(file)?;
     let bundle: Auth0Bundle = Auth0Importer::parse(&bytes)?;
 

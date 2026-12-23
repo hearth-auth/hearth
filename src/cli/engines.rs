@@ -25,6 +25,23 @@ pub(crate) fn cli_storage_config(data_dir: &std::path::Path) -> StorageConfig {
     config
 }
 
+pub(crate) fn refuse_cluster_node_store(
+    data_dir: &std::path::Path,
+    command: &str,
+) -> Result<(), String> {
+    if !data_dir.join("raft.db").exists() {
+        return Ok(());
+    }
+    Err(format!(
+        "'{}' is a cluster node's data directory (it holds raft.db). `{command}` writes straight \
+         into the store, outside Raft: the change would exist on this node only and nothing \
+         would report the difference. Nothing was written. Change a running cluster through its \
+         HTTP API, or run the command on one new data directory and copy that directory to every \
+         node before the cluster first starts",
+        data_dir.display()
+    ))
+}
+
 pub(crate) fn oidc_config_from(config: &Config) -> OidcConfig {
     let mut oc = OidcConfig::default();
     if let Some(issuer) = &config.oidc.issuer {
