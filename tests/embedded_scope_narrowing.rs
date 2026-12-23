@@ -339,12 +339,10 @@ async fn a_tool_deny_survives_every_narrowing_scope() {
         f.grant(&["tool.send_email.invoke", deny]);
         for scope in ["tool.send_email.invoke", "mail:send", "openid mail:send"] {
             let (access, _) = f.code_flow(scope);
-            let mut expected = vec!["tool.send_email.invoke".to_string(), deny.to_string()];
-            expected.sort();
             assert_eq!(
                 permissions(&access),
-                expected,
-                "{scope} keeps {deny} and adds nothing else"
+                [deny],
+                "{scope} keeps {deny} and nothing that it denies"
             );
             assert_eq!(f.invoke_send_email(&access).await, 403, "{scope}, {deny}");
         }

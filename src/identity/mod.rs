@@ -39,7 +39,6 @@ pub mod sessions;
 pub mod signing_key_probe;
 pub mod step_up;
 pub mod tokens;
-pub mod tool_permissions;
 pub(crate) mod totp;
 mod types;
 pub mod user_code;

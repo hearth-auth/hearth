@@ -3,6 +3,7 @@ use crate::identity::oidc::OAuthClient;
 use crate::identity::prelude::*;
 use crate::identity::types::{AuthorizationScopes, ConsentKey};
 use crate::identity::{ClientTrustLevel, IdentityError};
+use crate::rbac::tool_permissions::ToolGroupMap;
 use crate::rbac::{RbacError, ResolvedPermissions, ScopeMode, ScopeRequest};
 
 use super::EmbeddedIdentityEngine;
@@ -35,6 +36,7 @@ impl EmbeddedIdentityEngine {
             .map_or((ClientTrustLevel::FirstParty, &[][..]), |c| {
                 (c.trust_level(), c.declared_scopes())
             });
+        let tool_groups = self.tool_groups(realm_id)?;
         let resolved = self
             .rbac
             .resolve_with_scopes(
@@ -48,6 +50,7 @@ impl EmbeddedIdentityEngine {
                     resource: grant.resource,
                     mode: grant.mode,
                     narrowed: grant.narrowed,
+                    tool_groups: &tool_groups,
                 },
             )
             .map_err(|e| match e {
@@ -91,6 +94,13 @@ impl EmbeddedIdentityEngine {
             })?;
         }
         Ok(resolved)
+    }
+
+    pub(super) fn tool_groups(&self, realm_id: &RealmId) -> Result<ToolGroupMap, IdentityError> {
+        Ok(self
+            .get_realm(realm_id)?
+            .map(|realm| realm.config().tool_groups.clone())
+            .unwrap_or_default())
     }
 }
 

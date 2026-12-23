@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::audit::AuditAction;
-use crate::core::{ClientId, RealmId, SessionId, Uri};
+use crate::core::{ClientId, OrganizationId, RealmId, SessionId, Uri};
 use crate::identity::claims_config::ClaimTarget;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
@@ -15,9 +15,47 @@ use crate::identity::tokens::{
 };
 use crate::identity::validation;
 use crate::rbac::error::RbacError;
+use crate::rbac::tool_permissions::{permissions_of_both, remove_denied_tools, ToolGroupMap};
+use crate::rbac::Permission;
 
 use super::EmbeddedIdentityEngine;
 use super::CLOCK_SKEW_SECS;
+
+fn parse_org_claim(org: &str) -> Option<OrganizationId> {
+    uuid::Uuid::parse_str(org.strip_prefix("org_").unwrap_or(org))
+        .ok()
+        .map(OrganizationId::new)
+}
+
+fn resolution_error(e: RbacError) -> IdentityError {
+    match e {
+        RbacError::TokenSizeExceeded {
+            limit,
+            limit_value,
+            actual,
+        } => IdentityError::TokenTooLarge {
+            limit: format!("access_token_{limit}"),
+            limit_value,
+            actual,
+        },
+        e => IdentityError::Internal {
+            reason: format!("rbac resolve failed: {e}"),
+        },
+    }
+}
+
+fn add_denies(
+    permissions: &mut Vec<Permission>,
+    others: Vec<Permission>,
+    tool_groups: &ToolGroupMap,
+) {
+    for deny in others.into_iter().filter(Permission::is_tool_deny) {
+        if !permissions.contains(&deny) {
+            permissions.push(deny);
+        }
+    }
+    remove_denied_tools(permissions, tool_groups);
+}
 
 fn token_client_for_introspection(claims: &TokenClaims) -> Option<String> {
     if let Some(raw) = claims.client_id() {
@@ -215,14 +253,8 @@ impl EmbeddedIdentityEngine {
         let live = if authz_mode == AccessTokenAuthorization::Embedded {
             crate::identity::oidc::LiveTokenAuthority::default()
         } else {
-            let org_id: Option<crate::core::OrganizationId> = self.active_org_context(
-                realm_id,
-                claims.oid.as_deref().and_then(|o| {
-                    uuid::Uuid::parse_str(o.strip_prefix("org_").unwrap_or(o))
-                        .ok()
-                        .map(crate::core::OrganizationId::new)
-                }),
-            );
+            let org_id: Option<crate::core::OrganizationId> =
+                self.active_org_context(realm_id, claims.oid.as_deref().and_then(parse_org_claim));
             self.live_token_authority(realm_id, &claims, org_id.as_ref(), None)
                 .unwrap_or_default()
         };
@@ -442,14 +474,9 @@ impl EmbeddedIdentityEngine {
             return DENY;
         };
 
-        let parse_org = |o: &str| {
-            uuid::Uuid::parse_str(o.strip_prefix("org_").unwrap_or(o))
-                .ok()
-                .map(crate::core::OrganizationId::new)
-        };
-        let token_org = claims.oid.as_deref().and_then(parse_org);
+        let token_org = claims.oid.as_deref().and_then(parse_org_claim);
         if let Some(requested) = request.organization_id.as_deref() {
-            let requested = parse_org(requested);
+            let requested = parse_org_claim(requested);
             if requested.is_none() || requested != token_org {
                 return DENY;
             }
@@ -727,21 +754,6 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
     ) -> Result<crate::identity::oidc::LiveTokenAuthority, IdentityError> {
         use crate::identity::oidc::LiveTokenAuthority;
 
-        let rbac_err = |e: RbacError| match e {
-            RbacError::TokenSizeExceeded {
-                limit,
-                limit_value,
-                actual,
-            } => IdentityError::TokenTooLarge {
-                limit: format!("access_token_{limit}"),
-                limit_value,
-                actual,
-            },
-            e => IdentityError::Internal {
-                reason: format!("rbac resolve failed: {e}"),
-            },
-        };
-
         let Ok(user_id) = Self::parse_user_id_claim(claims) else {
             return Ok(LiveTokenAuthority::default());
         };
@@ -795,11 +807,20 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
             let admitted: BTreeSet<crate::rbac::Permission> = self
                 .rbac
                 .resolve_permissions(&user_id, realm_id, org_id, Some(narrow))
-                .map_err(rbac_err)?
+                .map_err(resolution_error)?
                 .permissions
                 .into_iter()
                 .collect();
             resolved.permissions.retain(|p| admitted.contains(p));
+        }
+        let tool_groups = self.tool_groups(realm_id)?;
+        if let (None, Some(left)) = (org_id, claims.oid.as_deref().and_then(parse_org_claim)) {
+            let denies = self
+                .rbac
+                .resolve_permissions(&user_id, realm_id, Some(&left), None)
+                .map_err(resolution_error)?
+                .permissions;
+            add_denies(&mut resolved.permissions, denies, &tool_groups);
         }
 
         let granted_scopes: BTreeSet<String> = resolved.granted_scopes.iter().cloned().collect();
@@ -814,7 +835,7 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
         );
 
         if claims.act.is_some() {
-            permissions.retain(|p| claims.permissions.contains(p));
+            permissions = permissions_of_both(&permissions, &claims.permissions, &tool_groups);
             roles.clear();
             groups.clear();
         }

@@ -32,11 +32,15 @@ pub(crate) fn validate_claim_payload(
         ClaimTarget::UserInfo => "userinfo",
     };
 
-    if permissions.len() > MAX_PERMISSIONS {
+    let granted = permissions
+        .iter()
+        .filter(|p| !crate::rbac::tool_permissions::is_tool_deny(p))
+        .count();
+    if granted > MAX_PERMISSIONS {
         return Err(IdentityError::TokenTooLarge {
             limit: format!("{target_prefix}_permissions_per_token"),
             limit_value: MAX_PERMISSIONS,
-            actual: permissions.len(),
+            actual: granted,
         });
     }
     if roles.len() > MAX_ROLES {

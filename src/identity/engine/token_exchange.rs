@@ -43,16 +43,11 @@ impl EmbeddedIdentityEngine {
 
         let aud = self.exchange_audience(realm_id, request, &subject_claims)?;
 
-        let permissions: Vec<String> = {
-            let actor_perm_set: std::collections::HashSet<&str> =
-                actor_permissions_owned.iter().map(String::as_str).collect();
-            subject_claims
-                .permissions
-                .iter()
-                .filter(|p| actor_perm_set.contains(p.as_str()))
-                .cloned()
-                .collect()
-        };
+        let permissions = crate::rbac::tool_permissions::permissions_of_both(
+            &subject_claims.permissions,
+            &actor_permissions_owned,
+            &self.tool_groups(realm_id)?,
+        );
 
         let extra_claims = self.fire_pre_token_webhook(
             realm_id,

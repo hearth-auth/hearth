@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolPermissionKind {
@@ -54,6 +54,54 @@ pub fn parse_toolgroup_permission(perm: &str) -> Option<(String, ToolPermissionK
         _ => return None,
     };
     Some((group_name.to_string(), kind))
+}
+
+pub fn is_tool_deny(permission: &str) -> bool {
+    parse_tool_permission(permission)
+        .or_else(|| parse_toolgroup_permission(permission))
+        .is_some_and(|(_, kind)| kind == ToolPermissionKind::Deny)
+}
+
+pub fn remove_denied_tools<P: AsRef<str>>(permissions: &mut Vec<P>, groups: &ToolGroupMap) {
+    let denied = |parse: fn(&str) -> Option<(String, ToolPermissionKind)>| -> HashSet<String> {
+        permissions
+            .iter()
+            .filter_map(|p| parse(p.as_ref()))
+            .filter(|(_, kind)| *kind == ToolPermissionKind::Deny)
+            .map(|(name, _)| name)
+            .collect()
+    };
+    let mut denied_tools = denied(parse_tool_permission);
+    let denied_groups = denied(parse_toolgroup_permission);
+    if denied_tools.is_empty() && denied_groups.is_empty() {
+        return;
+    }
+    for group in &denied_groups {
+        denied_tools.extend(groups.get(group).into_iter().flatten().cloned());
+    }
+    let granted = |parsed: Option<(String, ToolPermissionKind)>, denied: &HashSet<String>| {
+        parsed
+            .is_none_or(|(name, kind)| kind == ToolPermissionKind::Deny || !denied.contains(&name))
+    };
+    permissions.retain(|p| {
+        granted(parse_tool_permission(p.as_ref()), &denied_tools)
+            && granted(parse_toolgroup_permission(p.as_ref()), &denied_groups)
+    });
+}
+
+pub fn permissions_of_both(one: &[String], other: &[String], groups: &ToolGroupMap) -> Vec<String> {
+    let mut both: Vec<String> = one
+        .iter()
+        .filter(|p| is_tool_deny(p) || other.contains(p))
+        .cloned()
+        .collect();
+    for deny in other.iter().filter(|p| is_tool_deny(p)) {
+        if !both.contains(deny) {
+            both.push(deny.clone());
+        }
+    }
+    remove_denied_tools(&mut both, groups);
+    both
 }
 
 pub fn evaluate_tool_access(

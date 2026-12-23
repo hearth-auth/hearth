@@ -7,7 +7,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::identity::tool_permissions::{evaluate_tool_access, ToolAccessDecision};
+use crate::rbac::tool_permissions::{evaluate_tool_access, ToolAccessDecision};
 
 use super::{auth::extract_realm_id, identity_error_to_response, AppState};
 
