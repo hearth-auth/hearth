@@ -653,6 +653,7 @@ impl AuditEngine for EmbeddedAuditEngine {
         request: &CreateAuditEvent,
         enqueue_fn: super::AuditEnqueueFn<'_>,
     ) -> Result<super::AuditPendingWrite, AuditError> {
+        let request = &super::acting::attribute(request.clone());
         if self.known_realms_only && !self.realm_is_known(&request.realm_id)? {
             return Err(AuditError::UnknownRealm);
         }
