@@ -1,0 +1,99 @@
+## ADDED Requirements
+
+### Requirement: Provider buttons
+The login page SHALL show a button for each connector of the realm, whatever its type, and the button SHALL start the sign-in at that provider. The button SHALL carry the page the user was going to. The registration page SHALL show the same buttons when anyone may register.
+
+#### Scenario: Sign-in for an app
+- **WHEN** an app sends a user to the login page and the user signs in with a provider button
+- **THEN** the user returns to the app, also when an account link had to be confirmed on the way
+- **AND** after an e-mail verification in the same browser, the next sign-in still leads to the app
+
+#### Scenario: A SAML provider
+- **WHEN** a user clicks the button of a SAML connector
+- **THEN** the browser goes to that provider's sign-in address
+
+### Requirement: A sign-in that does not finish
+When the provider refuses, the user cancels, or the answer cannot be used, the server SHALL send the browser to the login page of the same realm, and the page SHALL say what happened. The page SHALL show only its own texts, never text from the URL. A SAML response that fails its checks is refused with `HEARTH_SAML_INVALID` instead.
+
+#### Scenario: The user cancels
+- **WHEN** the provider answers that the user cancelled, over OIDC or SAML
+- **THEN** the realm's login page shows a message and still knows where the user was going
+
+### Requirement: Confirming a link
+In `confirm` mode the server SHALL link the outside identity only after the user proves that the local account is theirs, with its password, with a session of that account that began after the link was offered, or with the link mailed to an account that has neither a password nor a passkey. A form sent without such a proof SHALL NOT use up the offer. In `auto` mode the server SHALL ask in the same way when the local account holds an administrative permission in the realm, or is owner or administrator of an organization. A magic link SHALL lead back to the confirm page while a link waits for that account.
+
+#### Scenario: An account without a password
+- **WHEN** the local account has no password
+- **THEN** the page asks for no password and offers a sign-in to the account, and after it the link can be made
+
+#### Scenario: An older session, or another user's
+- **WHEN** the session began before the link was offered, or belongs to another account
+- **THEN** no link is made
+
+### Requirement: One identity of each provider
+An account SHALL hold at most one identity of each connector, also when two are linked at the same time. A second one SHALL be refused until the first is unlinked. An account that still waits for its first proof of the address SHALL take the new identity in place of the earlier one. Both rows of a link SHALL be written together or not at all.
+
+#### Scenario: The address moved to another person
+- **WHEN** another user of the same connector arrives with the address of an account that is already linked
+- **THEN** no link is made, and the first identity keeps its access
+
+### Requirement: Links belong to the issuer
+When a connector's issuer or type changes under the same key, the server SHALL remove the connector's links before it uses the new settings. A link that was offered, or a sign-in that was answered, under the old issuer SHALL be refused.
+
+#### Scenario: The key points at another provider
+- **WHEN** a user of the new issuer has the same user ID as a linked user of the old one
+- **THEN** that user does not reach the old user's account
+
+### Requirement: A mapped address is unverified
+When `claim_mappings` takes the address from another claim and it differs from the token's own `email`, the server SHALL treat it as unverified, unless `email_verified` is mapped too.
+
+#### Scenario: A user may edit the mapped claim
+- **WHEN** a token says `email_verified: true` for its own address and the mapped claim names another address
+- **THEN** no existing account is linked
+
+### Requirement: User IDs that are not addresses
+The server SHALL give a new account an address of its own when the provider names no usable address or the address is taken. That address SHALL be random, so that an account whose link is gone is never joined again by itself.
+
+#### Scenario: A name with a colon or an at sign
+- **WHEN** the user ID is `f:123:alice` or an address that a local account already uses
+- **THEN** the sign-in creates a second account
+
+#### Scenario: The link is gone
+- **WHEN** a user without a usable address signs in after the link was removed
+- **THEN** the sign-in follows the rules for a new user, and the old account is not joined
+
+### Requirement: Return address
+The server SHALL refuse a `return_to` that contains a backslash or a control character, or that begins with two slashes. An absolute URL SHALL be accepted only for a configured origin.
+
+#### Scenario: A value that a browser reads as another host
+- **WHEN** a sign-in starts with such a `return_to`
+- **THEN** the user lands on the account page of Hearth
+
+### Requirement: Microsoft sign-in
+The server SHALL refuse `type: microsoft` when it reads the configuration, and SHALL name `type: oidc` as the other way.
+
+#### Scenario: Startup with a Microsoft connector
+- **WHEN** `hearth.yaml` contains a connector with `type: microsoft`
+- **THEN** the configuration is refused with that message
+
+### Requirement: A new account comes with its link
+The server SHALL write a new account and its link to the provider in one step, or neither. When another request made the link first, the person SHALL be signed in to the account that the link names. A first sign-in that fails SHALL NOT keep the person or an administrator from using the address later.
+
+#### Scenario: Two first sign-ins at the same moment
+- **WHEN** a new person finishes two sign-ins at the same moment
+- **THEN** both end in one account
+
+#### Scenario: The first sign-in fails
+- **WHEN** the connector changes while the account is being made
+- **THEN** no account is made, and the next sign-in works
+
+### Requirement: Answers that sign nobody in
+The server SHALL refuse a provider's answer with an empty user ID, also when the user ID comes from another claim or attribute. An answer whose address belongs to a disabled account SHALL make no other account, in every link mode; when the provider did not verify that address, it SHALL get the same page as every unverified address. An account disabled while its user signs in SHALL get no session. A refused answer, a disabled account and a suspended realm SHALL lead to the realm's login page with a message.
+
+#### Scenario: A disabled account
+- **WHEN** a provider sends the verified address of a disabled account and links are switched off
+- **THEN** no account is made and the login page shows a message
+
+#### Scenario: An empty user ID
+- **WHEN** the user ID in the provider's answer is empty
+- **THEN** no account is made and the login page shows a message

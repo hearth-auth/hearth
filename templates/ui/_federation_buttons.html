@@ -1,0 +1,21 @@
+  {% if !federation_buttons.is_empty() %}
+  <div class="mt-4">
+    <div class="relative my-4">
+      <div class="absolute inset-0 flex items-center">
+        <div class="w-full border-t border-divider-subtle"></div>
+      </div>
+      <div class="relative flex justify-center text-xs">
+        <span class="bg-ht-surface-elevated px-2 text-ht-content-muted">{{ or_continue_with_label }}</span>
+      </div>
+    </div>
+    <div class="flex flex-col gap-2">
+      {% for fb in federation_buttons %}
+      <a href="{{ fb.begin_url }}"
+         data-testid="federation-button"
+         class="w-full rounded border border-divider bg-ht-surface px-4 py-2.5 text-center text-sm font-medium text-ht-content-primary hover:bg-ht-surface-hover transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand">
+        {{ sign_in_with_label }} {{ fb.display_name }}
+      </a>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}

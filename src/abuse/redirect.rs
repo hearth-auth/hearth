@@ -1,16 +1,8 @@
 #[must_use]
 pub fn validate_return_to(value: &str, allowed_origins: &[String]) -> Option<String> {
-    let s = value.trim();
+    let s = value.trim_matches(' ');
 
-    if s.is_empty() {
-        return None;
-    }
-
-    if s.contains('\n') || s.contains('\r') || s.contains('\0') {
-        return None;
-    }
-
-    if s.starts_with("//") || s.starts_with('\\') {
+    if s.is_empty() || s.contains(|c: char| c == '\\' || c.is_control()) || s.starts_with("//") {
         return None;
     }
 
@@ -93,6 +85,28 @@ mod tests {
     #[test]
     fn rejects_backslash() {
         assert!(validate_return_to("\\evil.com", &no_origins()).is_none());
+    }
+
+    #[test]
+    fn rejects_what_a_browser_reads_as_another_host() {
+        for value in [
+            "/\\evil.example/x",
+            "/\t/evil.example/x",
+            "/\t\\evil.example",
+            "\t//evil.example",
+            "/ui/\\evil.example",
+            "/\u{1}/evil.example",
+        ] {
+            assert_eq!(validate_return_to(value, &no_origins()), None, "{value:?}");
+        }
+        let origins = with_origin("https://app.example.com");
+        for value in [
+            "https://app.example.com\\@evil.example/",
+            "https://app.example.com@evil.example/",
+            "https://app.example.com/\tx",
+        ] {
+            assert_eq!(validate_return_to(value, &origins), None, "{value:?}");
+        }
     }
 
     #[test]
