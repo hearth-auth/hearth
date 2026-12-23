@@ -217,15 +217,17 @@ fn http_client_auth_still_accepts_the_right_secret_and_refuses_the_wrong_one() {
         .is_err(),
         "a wrong secret must still be refused"
     );
-    assert!(block_on(super::oauth::enforce_confidential_client_auth(
-        &state,
-        &realm_id,
-        &headers,
-        &pub_id.as_uuid().to_string(),
-        Some("stray"),
-        super::oauth::ClientAssertion::NONE
-    ))
-    .is_ok());
+    for (secret, accepted) in [(None, true), (Some("stray"), false)] {
+        let outcome = block_on(super::oauth::enforce_confidential_client_auth(
+            &state,
+            &realm_id,
+            &headers,
+            &pub_id.as_uuid().to_string(),
+            secret,
+            super::oauth::ClientAssertion::NONE,
+        ));
+        assert_eq!(outcome.is_ok(), accepted, "public client, {secret:?}");
+    }
 }
 
 #[tokio::test]
