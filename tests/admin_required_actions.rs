@@ -614,7 +614,7 @@ async fn patch_realm_config_unknown_dcr_policy_returns_400() {
 }
 
 #[tokio::test]
-async fn dcr_client_credentials_issuance_path_works_end_to_end() {
+async fn a_registered_client_gets_a_client_credentials_token() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
@@ -626,29 +626,13 @@ async fn dcr_client_credentials_issuance_path_works_end_to_end() {
         .clone()
         .oneshot(
             Request::builder()
-                .method("PATCH")
-                .uri(format!("/admin/realms/{realm_uuid}/config"))
-                .header("Authorization", format!("Bearer {token}"))
-                .header("X-Realm-ID", realm_uuid.clone())
-                .header("Content-Type", "application/json")
-                .body(Body::from(r#"{"dcr_policy":"authenticated"}"#))
-                .expect("build"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(resp.status(), StatusCode::OK);
-
-    let resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
                 .method("POST")
-                .uri("/register")
+                .uri("/clients")
                 .header("Authorization", format!("Bearer {token}"))
                 .header("X-Realm-ID", realm_uuid.clone())
                 .header("Content-Type", "application/json")
                 .body(Body::from(
-                    r#"{"client_name":"hearth-loadtest-cc","grant_types":["client_credentials"]}"#,
+                    r#"{"client_name":"hearth-loadtest-cc","grant_types":["client_credentials"],"token_endpoint_auth_method":"client_secret_basic"}"#,
                 ))
                 .expect("build"),
         )
@@ -659,7 +643,7 @@ async fn dcr_client_credentials_issuance_path_works_end_to_end() {
     let cc_client_id = reg["client_id"].as_str().expect("client_id").to_string();
     let cc_secret = reg["client_secret"]
         .as_str()
-        .expect("DCR must return a generated client_secret")
+        .expect("a generated client_secret")
         .to_string();
     assert_ne!(cc_secret, "");
 

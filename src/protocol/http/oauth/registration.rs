@@ -262,6 +262,23 @@ fn dcr_jwks(jwks: Option<serde_json::Value>) -> Result<Option<String>, Response>
     }
 }
 
+const ADMIN_REGISTERED_GRANTS: [&str; 3] = [
+    "client_credentials",
+    "urn:ietf:params:oauth:grant-type:jwt-bearer",
+    "urn:ietf:params:oauth:grant-type:token-exchange",
+];
+
+const ADMIN_ONLY_METADATA: [&str; 8] = [
+    "access_token_authorization",
+    "consent_spans_orgs",
+    "cors_origins",
+    "declared_scopes",
+    "mfa_required",
+    "require_consent",
+    "require_pkce",
+    "trust_level",
+];
+
 async fn dcr_grant_types(
     state: &AppState,
     requested: Option<Vec<String>>,
@@ -283,6 +300,11 @@ async fn dcr_grant_types(
         if !supported.contains(&name) {
             return Err(dcr_invalid_metadata(&format!(
                 "grant_type '{name}' is not supported by this authorization server"
+            )));
+        }
+        if ADMIN_REGISTERED_GRANTS.contains(&name.as_str()) {
+            return Err(dcr_invalid_metadata(&format!(
+                "grant_type '{name}' needs a client that an administrator registers"
             )));
         }
         if !grant_types.contains(&name) {
@@ -447,6 +469,12 @@ pub(super) async fn register_client_dynamic(
         return resp;
     }
 
+    if let Some(field) = ADMIN_ONLY_METADATA
+        .iter()
+        .find(|field| body.get(field).is_some())
+    {
+        return dcr_invalid_metadata(&format!("{field} is set by an administrator"));
+    }
     let metadata: DynamicRegistration = match serde_json::from_value(body) {
         Ok(metadata) => metadata,
         Err(e) => return dcr_invalid_metadata(&format!("invalid registration metadata: {e}")),

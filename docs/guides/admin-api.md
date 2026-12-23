@@ -565,13 +565,13 @@ Creates a new OAuth client. Body fields:
 | `client_name` | ✅ | Human-readable name |
 | `redirect_uris` | — | Allowed redirect URIs (required for `authorization_code` clients) |
 | `grant_types` | — | Array: `authorization_code`, `client_credentials`, `refresh_token`, `device_code` |
-| `client_secret` | — | Ignored: this endpoint registers public clients and discards any supplied secret (HEA-1750). For a confidential client, register it with DCR (`POST /register`) or the admin console's new-application form, which issue a Hearth-generated secret. The console's *Regenerate secret* only rotates the secret of a client that is already confidential; it refuses a public client, so it cannot turn a client created here into a confidential one. |
+| `token_endpoint_auth_method` | — | `client_secret_basic` or `client_secret_post` for a confidential client: Hearth generates the secret and returns it once, as `client_secret`. `private_key_jwt` needs `jwks`. Omitted: a public client. A caller-chosen `client_secret` is refused with `422`. |
 | `access_token_authorization` | — | Authorization mode: `"EMBEDDED"` (default), `"INTROSPECTION"`, `"DECISION"` |
 | `trust_level` | — | `"first_party"` or `"third_party"` (default). `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
 
 The `access_token_authorization` field controls how resource servers resolve permissions for tokens issued to this client. See [Token Authorization Modes](rbac.md#token-authorization-modes) for semantics.
 
-> **Security note:** Dynamic Client Registration (`POST /register`) ignores any `trust_level` supplied by the caller and always stores `"third_party"`. Only an admin token can grant `"first_party"` trust via this endpoint.
+> **Security note:** Dynamic Client Registration (`POST /register`) refuses a body with `trust_level` and always stores `"third_party"`. Only an admin token can grant `"first_party"` trust via this endpoint.
 
 ```bash
 curl -X POST https://auth.example.com/admin/applications \
@@ -608,7 +608,7 @@ Updates a client. All fields are optional; omitted fields are unchanged.
 | Field | Description |
 |---|---|
 | `client_name` | New display name |
-| `redirect_uris` | Replacement redirect URI list. An empty list is refused with `400`. |
+| `redirect_uris` | Replacement redirect URI list. An empty list is refused with `400` for a client whose grant types need a redirect URI. |
 | `grant_types` | Replacement grant-type list. An empty list is refused with `400`. |
 | `backchannel_logout_uri` | Back-channel logout URI; `null` clears it |
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |

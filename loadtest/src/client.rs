@@ -62,7 +62,7 @@ struct RegisteredClient {
 }
 
 #[derive(Deserialize)]
-struct DcrRegisteredClient {
+struct ConfidentialClient {
     client_id: String,
     client_secret: String,
 }
@@ -170,23 +170,6 @@ impl SeedClient {
         Ok(client.client_id)
     }
 
-    pub async fn set_dcr_policy(&self, policy: &str) -> Result<(), SeedError> {
-        let resp = self
-            .http
-            .patch(format!(
-                "{}/admin/realms/{}/config",
-                self.base_url, self.realm_id
-            ))
-            .json(&serde_json::json!({"dcr_policy": policy}))
-            .send()
-            .await?;
-        if resp.status().is_success() {
-            Ok(())
-        } else {
-            Err(status_err("set_dcr_policy", resp).await)
-        }
-    }
-
     pub async fn set_introspection_mode(&self, client_id: &str) -> Result<(), SeedError> {
         let resp = self
             .http
@@ -207,14 +190,15 @@ impl SeedClient {
     ) -> Result<(String, String), SeedError> {
         let resp = self
             .http
-            .post(format!("{}/register", self.base_url))
+            .post(format!("{}/clients", self.base_url))
             .json(&serde_json::json!({
                 "client_name": name,
                 "grant_types": ["client_credentials"],
+                "token_endpoint_auth_method": "client_secret_basic",
             }))
             .send()
             .await?;
-        let client: DcrRegisteredClient = json_or_err("register_confidential_client", resp).await?;
+        let client: ConfidentialClient = json_or_err("register_confidential_client", resp).await?;
         Ok((client.client_id, client.client_secret))
     }
 

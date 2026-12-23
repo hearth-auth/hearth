@@ -391,7 +391,7 @@ the `PATCH` is refused with `409`; set it in `hearth.yaml` as
 With `false`, a request that carries `code_challenge` is still checked as for every other
 client. A token request that sends `code_verifier` for a code issued without `code_challenge` is
 refused with `invalid_grant` (RFC 9700 §4.8.2). Dynamic client registration (`POST /register`)
-ignores `require_pkce`: a registered client always needs PKCE.
+refuses `require_pkce`: a client that registers itself always needs PKCE.
 
 ### Unauthenticated dynamic client registration
 
@@ -413,6 +413,14 @@ curl -s -X POST http://127.0.0.1:8420/register \
 `client_secret`, shown once: without `token_endpoint_auth_method` a client is registered as
 `client_secret_basic`. An app that cannot keep a secret, such as a browser or native app, sends
 `"token_endpoint_auth_method": "none"`. Metadata that Hearth does not know is ignored.
+The settings of an administrator (`require_pkce`, `trust_level`, `require_consent`,
+`access_token_authorization`, `declared_scopes`, `consent_spans_orgs`, `mfa_required`,
+`cors_origins`) are refused with `400 invalid_client_metadata`.
+
+A registered client works for users who sign in. `client_credentials`, `jwt-bearer` and
+`token-exchange` in `grant_types` are refused with `400 invalid_client_metadata`, whatever the
+`dcr_policy`: an administrator registers such a client with `POST /admin/applications`, in the
+console or in `hearth.yaml`.
 
 Whether DCR is
 open, token-gated, or disabled is controlled by `realms.<name>.auth.dcr.mode` in

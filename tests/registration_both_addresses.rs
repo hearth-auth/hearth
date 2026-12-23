@@ -147,3 +147,50 @@ async fn metadata_that_hearth_cannot_honour_is_refused_at_both_addresses() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_grant_without_a_user_needs_an_administrator() {
+    let f = setup().await;
+    for grant in [
+        "client_credentials",
+        "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        "urn:ietf:params:oauth:grant-type:token-exchange",
+    ] {
+        let grants = json!({"grant_types": ["authorization_code", grant]});
+        for (status, body) in f.register_at_both(grants).await {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{grant}: {body}");
+            assert_eq!(body["error"], "invalid_client_metadata", "{grant}: {body}");
+        }
+    }
+    let user_grants = json!({"grant_types": [
+        "authorization_code",
+        "refresh_token",
+        "urn:ietf:params:oauth:grant-type:device_code",
+    ]});
+    for (status, body) in f.register_at_both(user_grants).await {
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_setting_of_the_administrator_is_refused_not_ignored() {
+    let f = setup().await;
+    for setting in [
+        json!({"require_pkce": false}),
+        json!({"trust_level": "first_party"}),
+        json!({"require_consent": false}),
+        json!({"access_token_authorization": "EMBEDDED"}),
+        json!({"declared_scopes": ["openid"]}),
+        json!({"consent_spans_orgs": true}),
+        json!({"mfa_required": false}),
+        json!({"cors_origins": ["https://app.example.com"]}),
+    ] {
+        for (status, body) in f.register_at_both(setting.clone()).await {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{setting}: {body}");
+            assert_eq!(
+                body["error"], "invalid_client_metadata",
+                "{setting}: {body}"
+            );
+        }
+    }
+}

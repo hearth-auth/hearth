@@ -8,6 +8,9 @@ the other refused standard metadata.
 
 - **BREAKING** `POST /realms/{name}/register` without `token_endpoint_auth_method` registers a
   client with a secret. A public client asks for `none`.
+- **BREAKING** Both addresses refuse `client_credentials`, `jwt-bearer` and `token-exchange` in
+  `grant_types`. An administrator registers a client for these.
+- Both refuse the settings of an administrator, such as `require_pkce` and `trust_level`.
 - `POST /register` ignores metadata it does not know, and refuses a grant type Hearth does not have.
 - Clients registered at `/realms/{name}/register` are no longer limited to `openid`, `profile` and
   `email`. They stay third-party clients that need consent and PKCE.
@@ -16,7 +19,8 @@ the other refused standard metadata.
 ## Capabilities
 
 ### Modified Capabilities
-- `client-authentication`: two new requirements.
+- `client-authentication`: four new requirements.
+- `custom-permissions`: what dynamic registration stores for a client.
 
 ## Impact
 

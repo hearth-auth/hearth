@@ -21,3 +21,17 @@ A registration that asks for a response type other than `code`, a grant type out
 #### Scenario: The implicit grant
 - **WHEN** a client registers with `grant_types: ["implicit"]` at either address
 - **THEN** the answer is `400` with `error: "invalid_client_metadata"`
+
+### Requirement: Machine grants need an administrator
+Dynamic registration SHALL refuse the grant types `client_credentials`, `urn:ietf:params:oauth:grant-type:jwt-bearer` and `urn:ietf:params:oauth:grant-type:token-exchange` with `400 invalid_client_metadata`, in the `open` and the `authenticated` mode. An administrator registers such a client through the admin API, the console or `hearth.yaml`.
+
+#### Scenario: A registration asks for client credentials
+- **WHEN** a client registers with `grant_types: ["client_credentials"]`, with or without an initial access token
+- **THEN** the answer is `400` with `error: "invalid_client_metadata"`
+
+### Requirement: Registration refuses a setting that an administrator makes
+Dynamic registration SHALL refuse a body with `require_pkce`, `trust_level`, `require_consent`, `access_token_authorization`, `declared_scopes`, `consent_spans_orgs`, `mfa_required` or `cors_origins` with `400 invalid_client_metadata`, so that no client believes that it made the setting.
+
+#### Scenario: A client tries to switch PKCE off
+- **WHEN** a client registers with `require_pkce: false`
+- **THEN** the answer is `400` with `error: "invalid_client_metadata"`
