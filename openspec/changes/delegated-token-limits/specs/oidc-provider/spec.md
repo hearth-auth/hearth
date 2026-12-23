@@ -13,12 +13,23 @@ A token that carries `act` (RFC 8693) lets an actor call an API for a user. It S
 - **THEN** the response is `403`
 
 ### Requirement: A non-interactive authorize never widens the bearer's scope
-The JSON authorize routes SHALL refuse a request whose granted scope holds a value that the Bearer token's `scope` does not, with `400 invalid_scope`. When a permission scope limits the Bearer token, the request SHALL name such a scope too, because a grant without one carries the user's full permissions. A first-party session token without a `scope` is not limited.
+The JSON authorize routes SHALL refuse a request whose granted scope holds a value that the Bearer token's `scope` does not, or whose permissions are more than the Bearer token has now, with `400 invalid_scope`. When a permission scope limits the Bearer token, the request SHALL name such a scope too, because a grant without one carries the user's full permissions. A first-party session token without a `scope` is not limited.
 
 #### Scenario: More scope than the token has
 - **WHEN** a token with `scope` `openid` asks for a code with `openid profile`
 - **THEN** the response is `400 invalid_scope`
 
+#### Scenario: The same scope name at another resource
+- **WHEN** a token without a resource and with `scope` `notes:use` asks for `notes:use` at a resource where that name carries a permission the token does not have
+- **THEN** the response is `400 invalid_scope`
+
 #### Scenario: A limited token asks without its permission scope
 - **WHEN** a token with `scope` `openid docs.view` asks for a code with `openid`
 - **THEN** the response is `400 invalid_scope`
+
+### Requirement: A non-interactive authorize stays at the bearer's resource
+The JSON authorize routes SHALL give a Bearer token for a protected resource a code for that resource only, and SHALL refuse any other request with `400 invalid_target`.
+
+#### Scenario: A token for one resource asks without a resource
+- **WHEN** a token for a protected resource asks for a code without `resource`, or for another one
+- **THEN** the response is `400 invalid_target`

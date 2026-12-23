@@ -820,6 +820,16 @@ async fn json_authorize_refuses_a_delegated_token() {
             assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
             assert_eq!(body["error_code"], "HEARTH_CLIENT_MISMATCH", "{uri}");
             assert!(body.get("code").is_none(), "{uri}: no code may be issued");
+
+            let pushed = f.push(&client, "openid", None, None);
+            let (status, body) = post_authorize(&f, uri, &delegated, pushed.clone(), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri}, pushed: {body}");
+            let (status, body) = post_authorize(&f, uri, &own, pushed, None).await;
+            assert_eq!(
+                status,
+                StatusCode::OK,
+                "{uri}: a refused token leaves the pushed request unused: {body}"
+            );
         }
         let (status, body) = post_authorize(
             &f,
@@ -920,5 +930,310 @@ async fn json_authorize_keeps_a_permission_limited_bearer_limited() {
         )
         .await;
         assert_eq!(status, expected, "scope '{scope}': {body}");
+    }
+}
+
+const NOTES_API: &str = "https://notes.example.com/api";
+const FILES_API: &str = "https://files.example.com/api";
+
+impl Fixture {
+    fn push(
+        &self,
+        client: &ClientId,
+        scope: &str,
+        resource: Option<&str>,
+        organization: Option<&str>,
+    ) -> String {
+        let request_uri = self
+            .harness
+            .identity()
+            .push_authorization_request(
+                &self.realm,
+                &hearth::identity::PushedAuthorizationRequest {
+                    organization: organization.map(String::from),
+                    client_id: client.clone(),
+                    redirect_uri: REDIRECT_URI.into(),
+                    scope: scope.into(),
+                    state: "st".into(),
+                    resource: resource.map(String::from),
+                    response_type: "code".into(),
+                    code_challenge: Some(PKCE_CHALLENGE.into()),
+                    code_challenge_method: Some(CodeChallengeMethod::S256),
+                    nonce: None,
+                    request: None,
+                    response_mode: None,
+                    prompt: None,
+                },
+            )
+            .expect("push")
+            .request_uri;
+        serde_json::json!({
+            "client_id": client.as_uuid().to_string(),
+            "request_uri": request_uri,
+        })
+        .to_string()
+    }
+
+    fn grant_role(&self, name: &str, permissions: &[&str], scope: Scope) {
+        let role = self
+            .harness
+            .rbac()
+            .create_role(
+                &self.realm,
+                &CreateRoleRequest {
+                    name: name.into(),
+                    permissions: permissions
+                        .iter()
+                        .map(|p| Permission::new(*p).expect("permission"))
+                        .collect(),
+                    ..Default::default()
+                },
+            )
+            .expect("role");
+        self.harness
+            .rbac()
+            .assign_role(
+                &self.realm,
+                &AssignRoleRequest {
+                    subject: Subject::User(self.user.clone()),
+                    role_id: role.id,
+                    scope,
+                    assigned_by: None,
+                },
+            )
+            .expect("assign");
+    }
+
+    fn undeclared_client(&self) -> ClientId {
+        self.harness
+            .identity()
+            .register_client(
+                &self.realm,
+                &RegisterClientRequest {
+                    client_name: "notes".into(),
+                    redirect_uris: vec![REDIRECT_URI.into()],
+                    grant_types: vec!["authorization_code".into()],
+                    require_consent: false,
+                    trust_level: ClientTrustLevel::FirstParty,
+                    ..Default::default()
+                },
+            )
+            .expect("register client")
+            .client_id()
+            .clone()
+    }
+
+    fn redeem(&self, client: &ClientId, code: &str) -> String {
+        self.harness
+            .identity()
+            .exchange_authorization_code(
+                &self.realm,
+                &TokenExchangeRequest {
+                    client_id: client.clone(),
+                    code: code.to_string(),
+                    redirect_uri: REDIRECT_URI.into(),
+                    code_verifier: Some(PKCE_VERIFIER.into()),
+                    dpop_jkt: None,
+                    client_assertion_type: None,
+                    client_assertion: None,
+                    resource: None,
+                },
+            )
+            .expect("exchange")
+            .access_token()
+            .to_string()
+    }
+
+    fn browser_token(
+        &self,
+        client: &ClientId,
+        scope: &str,
+        resource: Option<&str>,
+        organization: Option<&str>,
+    ) -> String {
+        let auth = self
+            .harness
+            .identity()
+            .authorize(
+                &self.realm,
+                &AuthorizationRequest {
+                    organization: organization.map(String::from),
+                    client_id: client.clone(),
+                    redirect_uri: REDIRECT_URI.into(),
+                    response_type: "code".into(),
+                    scope: scope.into(),
+                    state: "s".into(),
+                    nonce: None,
+                    code_challenge: Some(PKCE_CHALLENGE.into()),
+                    code_challenge_method: Some(CodeChallengeMethod::S256),
+                    resource: resource.map(String::from),
+                    user_id: self.user.clone(),
+                    amr_values: vec![],
+                    response_mode: None,
+                    request: None,
+                },
+            )
+            .expect("authorize");
+        self.redeem(client, auth.code())
+    }
+
+    fn notes_scope_with_a_meaning_per_resource(&self) {
+        let bundle = |permission: &str| hearth::rbac::ScopeBundle {
+            name: "notes:use".into(),
+            display_name: "Notes".into(),
+            description: None,
+            permissions: vec![Permission::new(permission).expect("permission")],
+        };
+        for uri in [NOTES_API, FILES_API] {
+            self.harness
+                .identity()
+                .register_protected_resource(
+                    &self.realm,
+                    &hearth::identity::RegisterProtectedResourceRequest {
+                        resource_uri: uri.into(),
+                        display_name: "API".into(),
+                        scopes: vec!["notes:use".into()],
+                        required_claims: Vec::new(),
+                        introspection_client_id: None,
+                    },
+                )
+                .expect("register resource");
+        }
+        let resource = |uri: &str, permission: &str| hearth::rbac::ProtectedResource {
+            resource_uri: uri.into(),
+            display_name: "API".into(),
+            scopes: vec![bundle(permission)],
+        };
+        self.harness
+            .rbac()
+            .reconcile_protected_resources(
+                &self.realm,
+                &[
+                    resource(NOTES_API, "docs.view"),
+                    resource(FILES_API, "docs.edit"),
+                ],
+            )
+            .expect("resource scopes");
+        self.harness
+            .rbac()
+            .reconcile_scopes(
+                &self.realm,
+                &[hearth::rbac::ScopeSpec {
+                    name: "notes:use".into(),
+                    permissions: Some(vec!["docs.view".into()]),
+                }],
+            )
+            .expect("realm scope");
+    }
+}
+
+#[tokio::test]
+async fn json_authorize_compares_what_a_scope_means_at_each_resource() {
+    let f = setup().await;
+    f.grant_role("editor", &["docs.view", "docs.edit"], Scope::Realm);
+    f.notes_scope_with_a_meaning_per_resource();
+    let client = f.undeclared_client();
+    let scope = "openid notes:use";
+    let at_notes = f.browser_token(&client, scope, Some(NOTES_API), None);
+    let at_realm = f.browser_token(&client, scope, None, None);
+
+    for (what, token, resource, refusal) in [
+        ("same resource", &at_notes, Some(NOTES_API), None),
+        ("no resource", &at_notes, None, Some("invalid_target")),
+        (
+            "another resource",
+            &at_notes,
+            Some(FILES_API),
+            Some("invalid_target"),
+        ),
+        ("realm to realm", &at_realm, None, None),
+        (
+            "realm to a resource with the same permission",
+            &at_realm,
+            Some(NOTES_API),
+            None,
+        ),
+        (
+            "realm to a resource with another permission",
+            &at_realm,
+            Some(FILES_API),
+            Some("invalid_scope"),
+        ),
+    ] {
+        let pushed = ("pushed", f.push(&client, scope, resource, None));
+        let plain = resource
+            .is_none()
+            .then(|| ("plain", authorize_body(&client, scope)));
+        for (how, body) in std::iter::once(pushed).chain(plain) {
+            let (status, body) = post_authorize(&f, "/authorize", token, body, None).await;
+            match refusal {
+                None => assert_eq!(status, StatusCode::OK, "{what}, {how}: {body}"),
+                Some(error) => {
+                    assert_eq!(status, StatusCode::BAD_REQUEST, "{what}, {how}: {body}");
+                    assert_eq!(body["error"], error, "{what}, {how}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn json_authorize_keeps_the_organization_of_the_bearer() {
+    let f = setup().await;
+    let org = f
+        .harness
+        .identity()
+        .create_organization(
+            &f.realm,
+            &hearth::identity::CreateOrganizationRequest {
+                name: "acme".into(),
+                slug: "acme".into(),
+                description: None,
+                config: None,
+                attributes: std::collections::BTreeMap::new(),
+            },
+        )
+        .expect("organization")
+        .id()
+        .clone();
+    f.harness
+        .identity()
+        .add_member(
+            &f.realm,
+            &org,
+            &f.user,
+            hearth::identity::OrganizationRole::Member,
+        )
+        .expect("member");
+    let client = f.undeclared_client();
+    let in_realm = f.browser_token(&client, "openid", None, None);
+    let in_acme = f.browser_token(&client, "openid", None, Some("acme"));
+
+    for token in [&in_realm, &f.token] {
+        let body = f.push(&client, "openid", None, Some("acme"));
+        let (status, body) = post_authorize(&f, "/authorize", token, body, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"], "access_denied", "{body}");
+    }
+
+    for organization in [None, Some("acme")] {
+        let (status, body) = post_authorize(
+            &f,
+            "/authorize",
+            &in_acme,
+            f.push(&client, "openid", None, organization),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{organization:?}: {body}");
+        let token = f.redeem(&client, body["code"].as_str().expect("code"));
+        let oid = hearth::identity::tokens::decode_claims_unverified(&token)
+            .expect("claims")
+            .oid;
+        assert_eq!(
+            oid,
+            Some(org.as_uuid().to_string()),
+            "{organization:?}: the code keeps acme"
+        );
     }
 }

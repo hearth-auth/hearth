@@ -742,24 +742,9 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
             },
         };
 
-        let Ok(user_id) = Self::parse_user_id_claim(claims) else {
+        let Some((user, issued_to, mut resolved)) = self.token_grant(realm_id, claims, org_id)?
+        else {
             return Ok(LiveTokenAuthority::default());
-        };
-        let Some(user) = self.get_user(realm_id, &user_id)? else {
-            return Ok(LiveTokenAuthority::default());
-        };
-
-        let issued_to = match claims.client_id() {
-            None => None,
-            Some(raw) => {
-                let Some(client_id) = parse_issued_client_id(raw) else {
-                    return Ok(LiveTokenAuthority::default());
-                };
-                match self.get_client(realm_id, &client_id)? {
-                    Some(client) => Some(client),
-                    None => return Ok(LiveTokenAuthority::default()),
-                }
-            }
         };
         let sentinel = OAuthClient::new(
             ClientId::generate(),
@@ -768,33 +753,10 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
             self.clock.now(),
         );
         let client = issued_to.as_ref().unwrap_or(&sentinel);
-
-        let token_scopes = super::scope_grant::scope_list(claims.scope.as_deref());
-        let token_resource = claims
-            .aud
-            .resource()
-            .and_then(|r| Uri::try_from(r.to_string()).ok());
-        let mut resolved = match self.grant_scopes(
-            realm_id,
-            &super::scope_grant::ScopeGrant {
-                user_id: Some(&user_id),
-                client: issued_to.as_ref(),
-                requested: &token_scopes,
-                resource: token_resource.as_ref(),
-                org_id,
-                mode: crate::rbac::ScopeMode::Reissue,
-                narrowed: self.grant_family_narrowed(realm_id, claims.fid.as_deref()),
-                issuing: true,
-            },
-        ) {
-            Ok(resolved) => resolved,
-            Err(IdentityError::InvalidGrant { .. }) => return Ok(LiveTokenAuthority::default()),
-            Err(e) => return Err(e),
-        };
         if let Some(narrow) = narrow_scope {
             let admitted: BTreeSet<crate::rbac::Permission> = self
                 .rbac
-                .resolve_permissions(&user_id, realm_id, org_id, Some(narrow))
+                .resolve_permissions(user.id(), realm_id, org_id, Some(narrow))
                 .map_err(rbac_err)?
                 .permissions
                 .into_iter()
