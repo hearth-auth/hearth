@@ -233,6 +233,7 @@ fn restore_verifies_the_archive_before_writing_anything() {
             dry_run: true,
             skip_verify: false,
             allow_missing_signing_key: true,
+            accept_broken_audit_chain: false,
             allow_unsigned: true,
             replace_system_signing_key: false,
         },
@@ -254,6 +255,7 @@ fn restore_verifies_the_archive_before_writing_anything() {
             dry_run: false,
             skip_verify: false,
             allow_missing_signing_key: true,
+            accept_broken_audit_chain: false,
             allow_unsigned: true,
             replace_system_signing_key: false,
         },
@@ -319,6 +321,7 @@ fn create_with_sign_key_writes_an_archive_restore_verifies() {
         dry_run: true,
         skip_verify: false,
         allow_missing_signing_key: true,
+        accept_broken_audit_chain: false,
         allow_unsigned,
         replace_system_signing_key: false,
     };
@@ -588,6 +591,7 @@ fn a_rebuild_restores_offline_before_the_first_start() {
         dry_run: false,
         skip_verify: false,
         allow_missing_signing_key: false,
+        accept_broken_audit_chain: false,
         allow_unsigned: true,
         replace_system_signing_key: false,
     };

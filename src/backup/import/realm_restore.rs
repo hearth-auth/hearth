@@ -2,7 +2,7 @@ use std::io::{BufRead, Read};
 
 use tracing::warn;
 
-use crate::audit::AuditEvent;
+use crate::audit::{Actor, AuditAction, AuditEvent, AuditMetadata, ChainBreaks, CreateAuditEvent};
 use crate::core::RealmId;
 use crate::identity::{IdentityError, RealmStatus};
 
@@ -286,6 +286,9 @@ impl RealmRestore<'_> {
             (Ok(outcome), None) => {
                 self.report.audit_events.created += outcome.imported;
                 self.report.audit_events.skipped += outcome.duplicates;
+                if !audit.breaks.is_empty() {
+                    self.record_accepted_breaks(&audit.breaks)?;
+                }
                 Ok(())
             }
             (_, Some(e)) => Err(e),
@@ -297,4 +300,38 @@ impl RealmRestore<'_> {
             }
         }
     }
+
+    fn record_accepted_breaks(&mut self, breaks: &ChainBreaks) -> Result<(), BackupError> {
+        for place in breaks.listed() {
+            self.report.conflicts.push(Conflict {
+                entity_type: "audit_chain".to_string(),
+                identifier: place.clone(),
+                reason: "the chain of the archive is broken here; the event was restored as it is"
+                    .to_string(),
+            });
+        }
+        self.importer
+            .audit
+            .append(&CreateAuditEvent {
+                realm_id: self.realm.id().clone(),
+                actor: Actor::System.label(),
+                action: AuditAction::BackupRestored,
+                resource_type: "backup".to_string(),
+                resource_id: "restore".to_string(),
+                metadata: Some(AuditMetadata::of(&AcceptedBreaks {
+                    outcome: "broken_audit_chain_accepted",
+                    breaks: breaks.count(),
+                    first_breaks: breaks.listed(),
+                })),
+            })
+            .map(|_| ())
+            .map_err(|e| BackupError::Engine(format!("record the broken audit chain: {e}")))
+    }
+}
+
+#[derive(serde::Serialize)]
+struct AcceptedBreaks<'a> {
+    outcome: &'static str,
+    breaks: u64,
+    first_breaks: &'a [String],
 }

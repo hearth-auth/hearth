@@ -307,7 +307,7 @@ pub(super) fn manifest(
         }
         Manifest::write_for_upgrade(data_dir, &**fs, &listing)?;
         format::write_format(data_dir, &**fs)?;
-        tracing::warn!(
+        tracing::info!(
             data_dir = %data_dir.display(),
             ssts = ?listing.ssts.iter().map(|s| s.number).collect::<Vec<_>>(),
             "data directory brought to the current store format with the SSTs it holds now; \

@@ -11,7 +11,7 @@ use serde::Serialize;
 use tracing::instrument;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::audit::AuditEngine;
+use crate::audit::{AuditEngine, ChainBreaks};
 use crate::core::{ExportVisitor, RealmId};
 use crate::identity::prelude::*;
 use crate::identity::{CredentialExport, Realm, User};
@@ -319,22 +319,42 @@ impl BackupExporter {
     ) -> Result<bool, BackupError> {
         let mut audit_chain_included = false;
         if opts.include_audit {
+            let material = self
+                .audit
+                .export_chain_material(realm_id)
+                .map_err(|e| engine_error(&e))?;
+            let mut verifier = material
+                .as_ref()
+                .map(crate::audit::AuditChainMaterial::verifier)
+                .transpose()
+                .map_err(|e| engine_error(&e))?;
+            let mut breaks = ChainBreaks::default();
             let (events, spooled) = out.ndjson_spooled("audit.ndjson", |visit| {
-                self.audit.export_events(realm_id, visit)
+                self.audit.export_events(realm_id, &mut |event| {
+                    if let Some(verifier) = &mut verifier {
+                        breaks.observe(verifier, &event);
+                    }
+                    visit(event)
+                })
             })?;
             counts.audit_events = events;
+            if !breaks.is_empty() {
+                tracing::warn!(
+                    realm_id = %realm_id.as_uuid(),
+                    breaks = breaks.count(),
+                    "the audit log of this realm does not match its own hashes: its chain breaks \
+                     at {breaks}. A restore refuses this archive unless `hearth backup restore` \
+                     runs with --accept-broken-audit-chain"
+                );
+            }
             if let Some(member) = spooled {
-                let material = self
-                    .audit
-                    .export_chain_material(realm_id)
-                    .map_err(|e| engine_error(&e))?
-                    .ok_or_else(|| {
-                        BackupError::Engine(
-                            "realm has audit events but no chain material; refusing to write an \
-                             archive whose audit log cannot be verified on restore"
-                                .to_string(),
-                        )
-                    })?;
+                let material = material.ok_or_else(|| {
+                    BackupError::Engine(
+                        "realm has audit events but no chain material; refusing to write an \
+                         archive whose audit log cannot be verified on restore"
+                            .to_string(),
+                    )
+                })?;
                 out.bytes(
                     "audit_chain.json",
                     &Zeroizing::new(serde_json::to_vec(&material)?),

@@ -1,3 +1,4 @@
+use crate::audit::ChainBreaks;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -96,6 +97,15 @@ pub enum BackupError {
          realm, wait until it is gone, then restore the archive again.{system}"
     )]
     AlreadyRestored { names: String, system: &'static str },
+
+    #[error(
+        "the audit log of realm '{slug}' in this archive does not match its own hashes: the chain \
+         breaks {} time(s), at {breaks}. Nothing was restored. An older Hearth could split the \
+         chain itself; a changed or removed event looks the same. To restore the events as they \
+         are, run `hearth backup restore` with --accept-broken-audit-chain",
+        breaks.count()
+    )]
+    BrokenAuditChain { slug: String, breaks: ChainBreaks },
 
     #[error(
         "the target already has a realm named '{name}' with another id ({realm_id}), so the \

@@ -7,7 +7,7 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
-use crate::audit::{AuditEngine, AuditEvent, ChainVerifier};
+use crate::audit::{AuditEngine, AuditEvent, ChainBreaks, ChainVerifier};
 use crate::core::{ClientId, ImportOutcome, RealmId, UserId};
 use crate::identity::federation::IdpConfig;
 use crate::identity::{
@@ -129,6 +129,7 @@ pub struct ImportOptions {
     pub realm_target: Option<String>,
     pub dek_passphrase: Option<SecretString>,
     pub allow_missing_signing_key: bool,
+    pub accept_broken_audit_chain: bool,
     pub allowed_realm: Option<RealmId>,
     pub replace_live_system_signing_key: bool,
 }
@@ -650,7 +651,7 @@ impl BackupImporter {
         }
 
         if let Some(audit) = &members.audit {
-            report.audit_chain_verified = audit.chain_verified;
+            report.audit_chain_verified = audit.chain_verified && audit.breaks.is_empty();
             if opts.dry_run {
                 report.audit_events.created += audit.events;
             }
@@ -686,7 +687,7 @@ impl BackupImporter {
             },
             signing_key_pkcs8: signing_key_pkcs8.map(|z| z.as_slice()),
             id_token_rsa_pkcs8: id_token_rsa_pkcs8.map(|z| z.as_slice()),
-            audit: members.audit,
+            audit: members.audit.as_ref(),
             target,
             start: RealmRestoreStart {
                 run: RestoreRunId::generate(),
@@ -1006,7 +1007,7 @@ struct RealmRestore<'a> {
     create_req: CreateRealmRequest,
     signing_key_pkcs8: Option<&'a [u8]>,
     id_token_rsa_pkcs8: Option<&'a [u8]>,
-    audit: Option<CheckedAudit>,
+    audit: Option<&'a CheckedAudit>,
     target: Target,
     start: RealmRestoreStart,
     taken: TakenNames,

@@ -302,8 +302,24 @@ HMAC key, because the source realm's key is not the destination's. That means
 the hashes the archive carries are replaced, so restore checks them first:
 `audit_chain.json` holds the source realm's chain key and anchor, and the
 restore walks the exported events against them in its first pass, before it
-writes anything. A chain that does not match its own hashes aborts the restore
-with the index of the first broken link.
+writes anything. A chain that does not match its own hashes aborts the restore,
+and the message names the realm and each break: the number of the event in the
+export and its ID.
+
+A break is not always tampering. Hearth 4.18 and earlier could split the chain
+of a realm itself ([Audit chain check](./upgrading.md#audit-chain-check-after-the-move-to-one-audit-engine)).
+Hearth cannot tell the two apart. `backup create --include-audit` and
+`backup verify` report a broken chain at once, with the places. They still exit
+with `0`. `backup verify` needs `HEARTH_BACKUP_PASSPHRASE` for this check, because
+the events are encrypted; without it, it says that the chains were not checked.
+
+To restore such an archive, run `hearth backup restore` with
+`--accept-broken-audit-chain`. The events are restored as they are, the restore
+prints each break, and the audit log of the realm gets a `backup_restored` event
+with `"outcome": "broken_audit_chain_accepted"`, the number of breaks and the
+first 100 places. After the restore the check of the live log answers
+`"ok": true`: the events have new hashes, so only that event still tells you
+that the source was broken. `POST /admin/backup/restore` has no such option.
 
 The manifest records whether the chain material was written
 (`audit_chain_included`). Because the manifest is checksum-covered — and its
@@ -524,6 +540,7 @@ hearth backup restore --input <archive> [OPTIONS]
 | `--mode` | `skip` | Conflict resolution: `skip` keeps existing records. `overwrite` is **refused** when the target realm is already present, also when this same archive restored it, unless a restore of it did not finish — see below |
 | `--dry-run` | off | Parse and report without writing anything |
 | `--skip-verify` | off | Skip the integrity check restore runs before it writes. Only for a very large archive already verified out of band. **Refused whenever a verify key is configured** — usable only together with `--allow-unsigned` (see below) |
+| `--accept-broken-audit-chain` | off | Restore the audit events even though their hash chain is broken in the archive, and record each break in the audit log ([Audit chain verification](#audit-chain-verification)) |
 | `--allow-missing-signing-key` | off | Restore anyway when the archive has no restorable signing key, accepting a freshly generated key (see below) |
 | `--replace-system-signing-key` | off | With `--mode overwrite` only: also replace a **live** system realm's signing key with the archived one, signing every operator out. Never reinstalls a key the target rotated away from. See [Restoring the system realm](#restoring-the-system-realm) |
 | `--verify-key` | from `--config` | Base64url Ed25519 public key the archive's manifest must be signed with. Overrides `security.backup.verify_key` |

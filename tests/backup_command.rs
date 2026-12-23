@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use hearth::audit::EmbeddedAuditEngine;
+use hearth::audit::{AuditAction, AuditEngine, AuditQuery, EmbeddedAuditEngine};
 use hearth::backup::{ArchiveReader, BackupArchive, BackupManifest};
 use hearth::core::{Clock, PageRequest, SystemClock};
 use hearth::identity::{
@@ -359,4 +359,109 @@ fn a_server_refuses_the_folder_of_a_restore_that_was_killed() {
     assert_eq!(code, 0, "{text}");
     assert!(!marker.exists(), "{text}");
     assert_eq!(realm_names(&target), names);
+}
+
+fn drop_one_event_of_each_audit_log(data: &Path) {
+    let identity = open(data);
+    let realms = identity
+        .list_realms(&PageRequest::new(0, 100))
+        .expect("realms")
+        .items;
+    drop(identity);
+    let storage =
+        EmbeddedStorageEngine::open(StorageConfig::dev(data.to_path_buf())).expect("storage");
+    for realm in realms {
+        let events = storage
+            .scan(realm.id(), b"audit:evt:", b"audit:evt;")
+            .expect("events");
+        assert!(events.len() > 2, "an event with a neighbour on both sides");
+        storage
+            .delete(realm.id(), &events[1].key)
+            .expect("drop an event");
+    }
+}
+
+#[test]
+fn an_archive_with_a_broken_audit_chain_says_so_and_needs_a_flag() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = store_with(dir.path(), &["broken"]);
+    let identity = open(&data);
+    let realm = identity
+        .get_realm_by_name("broken")
+        .expect("get")
+        .expect("realm");
+    for n in 0..3 {
+        identity
+            .create_user(
+                realm.id(),
+                &CreateUserRequest {
+                    email: format!("more{n}@broken.example"),
+                    display_name: "User".to_string(),
+                    ..Default::default()
+                },
+            )
+            .expect("user");
+    }
+    drop(identity);
+    drop_one_event_of_each_audit_log(&data);
+
+    let archive = dir.path().join("broken.hearth-backup");
+    let (code, output) = hearth(
+        OPEN,
+        &["backup", "create", "--include-audit"],
+        &[("--data-dir", &data), ("--output", &archive)],
+    );
+    assert_eq!(code, 0, "{output}");
+    assert!(output.contains("chain breaks at event 2 ("), "{output}");
+
+    let (code, output) = hearth(OPEN, &["backup", "verify"], &[("--input", &archive)]);
+    assert_eq!(code, 0, "{output}");
+    assert!(output.contains("1 time(s), at event 2 ("), "{output}");
+    let (code, output) = hearth(None, &["backup", "verify"], &[("--input", &archive)]);
+    assert_eq!(code, 0, "{output}");
+    assert!(output.contains("were not checked"), "{output}");
+
+    let target = dir.path().join("target");
+    let (code, output) = restore(&target, &archive);
+    assert_eq!(code, 2, "{output}");
+    assert!(output.contains("--accept-broken-audit-chain"), "{output}");
+    assert!(output.contains("event 2 ("), "{output}");
+    assert!(!target.exists(), "nothing is written");
+
+    let (code, output) = hearth(
+        OPEN,
+        &[
+            "backup",
+            "restore",
+            "--allow-unsigned",
+            "--accept-broken-audit-chain",
+        ],
+        &[("--data-dir", &target), ("--input", &archive)],
+    );
+    assert_eq!(code, 0, "{output}");
+    assert!(output.contains("event 2 ("), "{output}");
+    assert_eq!(realm_names(&target), ["broken"]);
+
+    let storage =
+        Arc::new(EmbeddedStorageEngine::open(StorageConfig::dev(target.clone())).expect("storage"))
+            as Arc<dyn StorageEngine>;
+    let audit = EmbeddedAuditEngine::new(storage, Arc::new(SystemClock));
+    let accepted: Vec<String> = audit
+        .query(&AuditQuery::for_realm(realm.id().clone()))
+        .expect("audit")
+        .iter()
+        .filter(|event| event.action == AuditAction::BackupRestored)
+        .map(|event| format!("{:?}", event.metadata))
+        .collect();
+    assert_eq!(accepted.len(), 1, "{accepted:?}");
+    assert!(
+        accepted[0].contains("broken_audit_chain_accepted") && accepted[0].contains("event 2 ("),
+        "{accepted:?}"
+    );
+    assert!(
+        audit
+            .verify_integrity(realm.id(), None, None)
+            .expect("verify"),
+        "the restored log has a chain of its own"
+    );
 }

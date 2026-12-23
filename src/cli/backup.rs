@@ -326,6 +326,7 @@ pub(crate) struct RestoreFlags {
     pub(crate) dry_run: bool,
     pub(crate) skip_verify: bool,
     pub(crate) allow_missing_signing_key: bool,
+    pub(crate) accept_broken_audit_chain: bool,
     pub(crate) allow_unsigned: bool,
     pub(crate) replace_system_signing_key: bool,
 }
@@ -456,6 +457,7 @@ pub(crate) fn run_backup_restore(
         dry_run,
         skip_verify,
         allow_missing_signing_key,
+        accept_broken_audit_chain,
         allow_unsigned,
         replace_system_signing_key,
     } = flags;
@@ -495,6 +497,7 @@ pub(crate) fn run_backup_restore(
         realm_target: None,
         dek_passphrase: restore_dek_passphrase(reader.manifest.sections_encrypted)?,
         allow_missing_signing_key,
+        accept_broken_audit_chain,
         allowed_realm: None,
         replace_live_system_signing_key: replace_system_signing_key,
     };
@@ -693,7 +696,38 @@ pub(crate) fn run_backup_verify(input: &std::path::Path) -> Result<(), Box<dyn s
         .into());
     }
     tracing::info!("OK — all checksums match ({verified} files verified)");
+    warn_about_broken_audit_chains(&reader);
     Ok(())
+}
+
+fn warn_about_broken_audit_chains(reader: &hearth::backup::ArchiveReader) {
+    if !reader
+        .realms()
+        .iter()
+        .any(|realm| realm.audit_chain_included)
+    {
+        return;
+    }
+    let checked = hearth::backup::passphrase::passphrase_from_env().and_then(|passphrase| {
+        let passphrase =
+            passphrase.ok_or_else(|| "HEARTH_BACKUP_PASSPHRASE is not set".to_string())?;
+        hearth::backup::BackupImporter::audit_chain_breaks(reader, Some(passphrase))
+            .map_err(|e| e.to_string())
+    });
+    match checked {
+        Ok(broken) if broken.is_empty() => tracing::info!("OK — the audit chains are intact"),
+        Ok(broken) => {
+            for (realm, breaks) in broken {
+                tracing::warn!(
+                    "the audit log of realm '{realm}' does not match its own hashes: its chain \
+                     breaks {} time(s), at {breaks}. A restore refuses this archive unless it runs \
+                     with --accept-broken-audit-chain",
+                    breaks.count()
+                );
+            }
+        }
+        Err(e) => tracing::warn!("the audit chains in this archive were not checked: {e}"),
+    }
 }
 
 pub(crate) fn run_backup_sign(

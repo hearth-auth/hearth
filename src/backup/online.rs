@@ -304,6 +304,7 @@ fn restore_archive(
         realm_target: None,
         dek_passphrase,
         allow_missing_signing_key: false,
+        accept_broken_audit_chain: false,
         allowed_realm: job.allowed_realm,
         replace_live_system_signing_key: false,
     };

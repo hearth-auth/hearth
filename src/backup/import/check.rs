@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 
 use super::{
     archive_fingerprint, debug, drain, open_member, read_small, warn, AgentExport, ArchiveReader,
-    AuditEvent, BackupClient, BackupError, BackupImporter, BackupUserLine, BufRead, ChainVerifier,
-    Conflict, ConsentExport, Duration, FederationLinkExport, Group, GroupMembershipEdge, IdpConfig,
-    ImportOptions, MfaFactorExport, NdjsonRecords, Organization, OrganizationInvitation,
-    OrganizationMembership, OrganizationRoleGrant, PermissionRecord, Realm, RealmId,
-    RestoreProgress, RetiringSigningKeyExport, RevocationExport, Role, RoleAssignment,
+    AuditEvent, BackupClient, BackupError, BackupImporter, BackupUserLine, BufRead, ChainBreaks,
+    ChainVerifier, Conflict, ConsentExport, Duration, FederationLinkExport, Group,
+    GroupMembershipEdge, IdpConfig, ImportOptions, MfaFactorExport, NdjsonRecords, Organization,
+    OrganizationInvitation, OrganizationMembership, OrganizationRoleGrant, PermissionRecord, Realm,
+    RealmId, RestoreProgress, RetiringSigningKeyExport, RevocationExport, Role, RoleAssignment,
     ScimMappingExport, ScopeExport, UserPermissionGrant, WebhookSubscription, Zeroizing,
     ORGANIZATION_ROLES_MEMBER, RECOGNIZED_MEMBERS, RESTORE_PROGRESS_INTERVAL,
     SECOND_FACTORS_MEMBER, USER_PERMISSIONS_MEMBER,
@@ -55,6 +55,32 @@ impl BackupImporter {
         })
     }
 
+    pub fn audit_chain_breaks(
+        reader: &ArchiveReader,
+        dek_passphrase: Option<secrecy::SecretString>,
+    ) -> Result<Vec<(String, ChainBreaks)>, BackupError> {
+        let opts = ImportOptions {
+            dek_passphrase,
+            ..ImportOptions::default()
+        };
+        let dek = Self::archive_dek(reader, &opts)?;
+        let mut found = Vec::new();
+        for realm in reader.realms() {
+            let chain_declared = realm.audit_chain_included;
+            let members = Self::check_members(
+                &realm.slug,
+                reader,
+                dek.as_deref(),
+                chain_declared,
+                RESTORE_PROGRESS_INTERVAL,
+            )?;
+            if let Some(audit) = members.audit.filter(|audit| !audit.breaks.is_empty()) {
+                found.push((realm.slug.clone(), audit.breaks));
+            }
+        }
+        Ok(found)
+    }
+
     fn check_archived_realm(
         slug: &str,
         reader: &ArchiveReader,
@@ -65,6 +91,14 @@ impl BackupImporter {
         let declared = reader.realms().iter().find(|r| r.slug == slug);
         let chain_declared = declared.is_some_and(|r| r.audit_chain_included);
         let members = Self::check_members(slug, reader, dek, chain_declared, progress_interval)?;
+        if let Some(audit) = &members.audit {
+            if !audit.breaks.is_empty() && !opts.accept_broken_audit_chain {
+                return Err(BackupError::BrokenAuditChain {
+                    slug: slug.to_string(),
+                    breaks: audit.breaks.clone(),
+                });
+            }
+        }
         let realm_json = members.realm_json.as_ref().ok_or_else(|| {
             BackupError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -151,7 +185,7 @@ impl BackupImporter {
         let prefix = format!("realms/{realm_slug}/");
         let mut checked = CheckedMembers::default();
         let mut progress = RestoreProgress::new("check", progress_interval);
-        let mut chain: Option<AuditChainCheck> = None;
+        let mut chain: Option<crate::audit::AuditChainMaterial> = None;
         let mut recheck_audit = false;
         reader.visit_realm_members(realm_slug, &mut |path, raw| {
             let name = path.strip_prefix(&prefix).unwrap_or(path);
@@ -179,9 +213,7 @@ impl BackupImporter {
                     checked.id_token_key = dek.map(|_| key);
                 }
                 "audit_chain.json" => {
-                    let material: crate::audit::AuditChainMaterial =
-                        serde_json::from_slice(&read_small(&mut *member, path)?)?;
-                    chain = Some(AuditChainCheck::new(&material)?);
+                    chain = Some(serde_json::from_slice(&read_small(&mut *member, path)?)?);
                     recheck_audit = checked.audit.is_some();
                 }
                 "clients.ndjson" => {
@@ -194,7 +226,7 @@ impl BackupImporter {
                     }
                 }
                 "audit.ndjson" => {
-                    let mut verifier = chain.as_ref().map(AuditChainCheck::verifier);
+                    let mut verifier = verifier_of(chain.as_ref())?;
                     let audit = check_audit_events(&mut *member, verifier.as_mut(), &mut progress)?;
                     records = audit.events;
                     checked.audit = Some(CheckedAudit {
@@ -210,17 +242,16 @@ impl BackupImporter {
 
         if let Some(audit) = checked.audit.as_mut() {
             match &chain {
-                Some(chain) if recheck_audit => {
+                Some(_) if recheck_audit => {
                     let path = format!("{prefix}audit.ndjson");
                     reader.visit_members_in_order(
                         std::slice::from_ref(&path),
                         &mut |path, raw| {
                             let mut member = open_member(path, raw, dek)?;
-                            check_audit_events(
-                                &mut *member,
-                                Some(&mut chain.verifier()),
-                                &mut progress,
-                            )?;
+                            let mut verifier = verifier_of(chain.as_ref())?;
+                            let checked =
+                                check_audit_events(&mut *member, verifier.as_mut(), &mut progress)?;
+                            audit.breaks = checked.breaks;
                             Ok(())
                         },
                     )?;
@@ -313,32 +344,20 @@ impl CheckedMembers {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(super) struct CheckedAudit {
     pub(super) events: u64,
     pub(super) chain_verified: bool,
+    pub(super) breaks: ChainBreaks,
 }
 
-struct AuditChainCheck {
-    key: Zeroizing<Vec<u8>>,
-    anchor: String,
-}
-
-impl AuditChainCheck {
-    fn new(material: &crate::audit::AuditChainMaterial) -> Result<Self, BackupError> {
-        use base64::Engine as _;
-        let key = base64::engine::general_purpose::STANDARD
-            .decode(&material.chain_key_b64)
-            .map_err(|e| BackupError::Crypto(format!("audit chain key is not base64: {e}")))?;
-        Ok(Self {
-            key: Zeroizing::new(key),
-            anchor: material.anchor.clone(),
-        })
-    }
-
-    fn verifier(&self) -> ChainVerifier {
-        ChainVerifier::new(&self.key, &self.anchor)
-    }
+fn verifier_of(
+    chain: Option<&crate::audit::AuditChainMaterial>,
+) -> Result<Option<ChainVerifier>, BackupError> {
+    chain
+        .map(crate::audit::AuditChainMaterial::verifier)
+        .transpose()
+        .map_err(|e| BackupError::Crypto(e.to_string()))
 }
 
 fn check_audit_events(
@@ -352,13 +371,7 @@ fn check_audit_events(
         audit.events += 1;
         progress.add(1);
         if let Some(verifier) = verifier.as_deref_mut() {
-            if !verifier.check(&event) {
-                return Err(BackupError::Engine(format!(
-                    "audit chain in archive is broken at event {}; refusing to restore an \
-                     audit log that does not match its own hashes",
-                    audit.events
-                )));
-            }
+            audit.breaks.observe(verifier, &event);
         }
     }
     Ok(audit)
