@@ -282,11 +282,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 fn deliver_once(url: &str, body: &[u8], hdrs: &DeliveryHeaders<'_>) -> Result<u16, String> {
     super::ssrf::check_webhook_url(url).map_err(|e| format!("SSRF guard blocked delivery: {e}"))?;
 
-    let config = ureq::config::Config::builder()
-        .timeout_connect(Some(CONNECT_TIMEOUT))
-        .timeout_global(Some(REQUEST_TIMEOUT))
+    let config = super::outbound::config(CONNECT_TIMEOUT, REQUEST_TIMEOUT)
         .https_only(true)
-        .max_redirects(super::ssrf::MAX_WEBHOOK_REDIRECTS)
         .build();
     let agent = super::ssrf::ssrf_agent(config);
 

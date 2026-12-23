@@ -19,11 +19,8 @@ const HIBP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 const HIBP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn hibp_agent_config() -> ureq::config::Config {
-    ureq::config::Config::builder()
-        .timeout_connect(Some(HIBP_CONNECT_TIMEOUT))
-        .timeout_global(Some(HIBP_REQUEST_TIMEOUT))
+    crate::webhook::outbound::config(HIBP_CONNECT_TIMEOUT, HIBP_REQUEST_TIMEOUT)
         .https_only(true)
-        .max_redirects(crate::webhook::ssrf::MAX_WEBHOOK_REDIRECTS)
         .build()
 }
 
@@ -39,7 +36,7 @@ impl HibpTransport for UreqHibpTransport {
         );
 
         let do_request = || -> Result<String, HibpError> {
-            let agent = ureq::Agent::new_with_config(hibp_agent_config());
+            let agent = crate::webhook::outbound::agent_for_one_call(hibp_agent_config());
             let mut req = agent.get(&url).header("Add-Padding", "true");
             if let Some(key) = api_key {
                 if !key.is_empty() {
@@ -57,11 +54,9 @@ impl HibpTransport for UreqHibpTransport {
                 });
             }
 
-            resp.into_body()
-                .read_to_string()
-                .map_err(|e| HibpError::Unreachable {
-                    reason: e.to_string(),
-                })
+            crate::webhook::outbound::text(resp).map_err(|e| HibpError::Unreachable {
+                reason: e.to_string(),
+            })
         };
 
         match tokio::runtime::Handle::try_current() {
