@@ -23,7 +23,7 @@ The SP SHALL verify the signature over the canonical form of `<ds:SignedInfo>`, 
 - **THEN** the SP verifies it and accepts the response
 
 ### Requirement: Signed content holds no processing instruction
-The SP SHALL reject a processing instruction inside signed content with `SamlError::Parse`.
+The SP SHALL reject a processing instruction inside signed content with `SamlError::Parse`. An XML declaration inside signed content counts as one.
 
 #### Scenario: A processing instruction in the subject
 - **WHEN** a processing instruction stands inside the signed `NameID`
