@@ -16,7 +16,12 @@ use secrecy::SecretString;
 struct AlwaysPwnedTransport;
 
 impl HibpTransport for AlwaysPwnedTransport {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, HibpError> {
         Ok("D1DB5202398F3D7F9A6199E5410BA75FACC:9545824".to_string())
     }
 }
@@ -24,7 +29,12 @@ impl HibpTransport for AlwaysPwnedTransport {
 struct NeverPwnedTransport;
 
 impl HibpTransport for NeverPwnedTransport {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, HibpError> {
         Ok("ABCDE00000000000000000000000000000:1".to_string())
     }
 }
@@ -32,7 +42,12 @@ impl HibpTransport for NeverPwnedTransport {
 struct UnreachableTransport;
 
 impl HibpTransport for UnreachableTransport {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, HibpError> {
         Err(HibpError::Unreachable {
             reason: "simulated timeout".to_string(),
         })
