@@ -138,11 +138,12 @@ fn greeting_name_for(session: &super::auth::UiSession) -> String {
 }
 
 pub(crate) fn is_admin(state: &WebState, session: &super::auth::UiSession) -> bool {
-    crate::protocol::admin_auth::holds_admin(
-        state.rbac.as_ref(),
-        &session.realm_id,
-        &session.user_id,
-    )
+    session.realm_id == crate::identity::keys::system_realm_id()
+        && crate::protocol::admin_auth::holds_admin(
+            state.rbac.as_ref(),
+            &session.realm_id,
+            &session.user_id,
+        )
 }
 
 #[derive(Debug, Deserialize)]
