@@ -51,6 +51,11 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   the configured `issuerUrl`, before its `jwks_uri` or `token_endpoint` is used. A misconfigured
   or substituted discovery document can no longer point the client at another issuer's keys or
   endpoints.
+- Every discovered endpoint (`jwks_uri`, `authorization_endpoint`, `token_endpoint`,
+  `device_authorization_endpoint`, `introspection_endpoint`, `userinfo_endpoint`) must share the
+  issuer's origin and use `https`; plaintext `http` is accepted only on a loopback address
+  (`localhost` and `127.0.0.1` are treated as one origin). A document that points an endpoint at
+  another host, or serves one over plaintext on a public host, is refused with `DiscoveryError`.
 - **Breaking: `verifyToken` accepts only access tokens.** A token whose header `typ` is not
   `at+jwt` (RFC 9068) is refused with `TokenInvalidError`, so a refresh token or an ID token never
   works as an access token. Hearth sends this header from v5.0.0; upgrade the server first.

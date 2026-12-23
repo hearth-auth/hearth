@@ -66,6 +66,35 @@ describe("HearthClient — OIDC discovery", () => {
     );
   }
 
+  it("rejects a discovery document whose endpoint is on a foreign origin", async () => {
+    mockFetch({
+      issuer: "https://auth.example.com",
+      jwks_uri: "https://auth.example.com/jwks",
+      token_endpoint: "https://evil.example.com/token",
+    });
+    const client = new HearthClient({ issuerUrl: "https://auth.example.com" });
+    await expect(client.discover()).rejects.toThrow(DiscoveryError);
+  });
+
+  it("rejects discovery endpoints served over plaintext http on a non-loopback host", async () => {
+    mockFetch({
+      issuer: "http://auth.example.com",
+      jwks_uri: "http://auth.example.com/jwks",
+    });
+    const client = new HearthClient({ issuerUrl: "http://auth.example.com" });
+    await expect(client.discover()).rejects.toThrow(DiscoveryError);
+  });
+
+  it("accepts loopback http and treats localhost and 127.0.0.1 as one origin", async () => {
+    mockFetch({
+      issuer: "http://localhost:8420",
+      jwks_uri: "http://127.0.0.1:8420/.well-known/jwks.json",
+      token_endpoint: "http://127.0.0.1:8420/token",
+    });
+    const client = new HearthClient({ issuerUrl: "http://localhost:8420" });
+    await expect(client.discover()).resolves.toBeDefined();
+  });
+
   it("fetches discovery from {issuerUrl}/.well-known/openid-configuration", async () => {
     mockFetch(DISCOVERY_DOC);
     const client = new HearthClient({ issuerUrl: "https://auth.example.com" });

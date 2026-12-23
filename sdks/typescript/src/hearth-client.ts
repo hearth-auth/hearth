@@ -97,6 +97,21 @@ type EndpointField =
   | "device_authorization_endpoint"
   | "userinfo_endpoint";
 
+function isLoopbackHost(hostname: string): boolean {
+  return (
+    hostname === "localhost" ||
+    hostname === "::1" ||
+    hostname === "[::1]" ||
+    /^127(?:\.\d{1,3}){3}$/.test(hostname)
+  );
+}
+
+// localhost and 127.0.0.1 reach the same loopback server; treat either form as
+// the same origin on the same port so a doc served from one still validates.
+function sameLoopback(a: URL, b: URL): boolean {
+  return isLoopbackHost(a.hostname) && isLoopbackHost(b.hostname) && a.port === b.port;
+}
+
 /**
  * Primary entry point for the Hearth SDK.
  *
@@ -228,8 +243,42 @@ export class HearthClient {
       );
     }
 
+    this.validateDiscoveryEndpoints(doc);
+
     this._discovery = doc;
     return doc;
+  }
+
+  private validateDiscoveryEndpoints(doc: OidcConfiguration): void {
+    const issuerOrigin = new URL(this.issuerUrl).origin;
+    const keys = [
+      "jwks_uri",
+      "authorization_endpoint",
+      "token_endpoint",
+      "device_authorization_endpoint",
+      "introspection_endpoint",
+      "userinfo_endpoint",
+    ] as const;
+    for (const key of keys) {
+      const raw = doc[key];
+      if (typeof raw !== "string" || raw === "") continue;
+      let u: URL;
+      try {
+        u = new URL(raw);
+      } catch {
+        throw new DiscoveryError(`OIDC discovery ${key} is not a valid URL: ${raw}`);
+      }
+      if (u.origin !== issuerOrigin && !sameLoopback(u, new URL(this.issuerUrl))) {
+        throw new DiscoveryError(
+          `OIDC discovery ${key} origin ${u.origin} does not match the issuer origin ${issuerOrigin}`,
+        );
+      }
+      if (u.protocol !== "https:" && !isLoopbackHost(u.hostname)) {
+        throw new DiscoveryError(
+          `OIDC discovery ${key} must use https (or http on a loopback address): ${raw}`,
+        );
+      }
+    }
   }
 
   /**
