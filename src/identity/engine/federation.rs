@@ -7,8 +7,8 @@ use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::types::{ExternalIdChange, OrganizationRole, User};
 
+use super::access_cut::RowChange;
 use super::scim_ids::ScimSubject;
-use super::user_write::LinkedRows;
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
 pub(super) const VERIFIED_ELSEWHERE: &str = "email_verified_outside_federated_login_browser";
@@ -109,7 +109,7 @@ impl EmbeddedIdentityEngine {
         idp_id: &IdpId,
         issuer: &str,
         external_sub: &str,
-    ) -> Result<LinkedRows, IdentityError> {
+    ) -> Result<RowChange, IdentityError> {
         let connector = self.row_as_seen(realm_id, keys::encode_idp_key(idp_id))?;
         let held = connector.expected.as_deref();
         let held = held.ok_or(IdentityError::FederationInvalidState)?;
@@ -139,13 +139,14 @@ impl EmbeddedIdentityEngine {
             .map(|sub| keys::encode_federation_ext_key(idp_id, sub))
             .into_iter()
             .collect();
-        Ok(LinkedRows {
+        Ok(RowChange {
             puts: vec![
                 (reverse.key.clone(), owner),
                 (forward.key.clone(), external_sub.as_bytes().to_vec()),
             ],
             conditions: vec![connector, reverse, forward],
             deletes,
+            ..RowChange::default()
         })
     }
 

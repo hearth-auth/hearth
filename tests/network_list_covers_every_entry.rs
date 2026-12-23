@@ -751,14 +751,8 @@ async fn an_app_session_without_an_address_ends_where_a_list_is_set() {
             },
         )
         .expect("start device flow");
-    ids.approve_device_from_session(
-        &rig.realm,
-        &started.user_code,
-        &rig.user,
-        hearth::identity::SignedIn::from(&session),
-        None,
-    )
-    .expect("approve");
+    ids.approve_device_from_session(&rig.realm, &started.user_code, session.id(), None)
+        .expect("approve");
     let tokens = ids
         .poll_device_token(&rig.realm, &started.device_code, &client, None, None)
         .expect("tokens");

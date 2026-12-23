@@ -157,9 +157,13 @@ async fn make_session_cookie_header(state: &WebState) -> String {
 
     let session = state
         .identity
-        .create_session(
+        .start_session(
             realm.id(),
             user.id(),
+            state
+                .identity
+                .access_generation(realm.id(), user.id())
+                .expect("access generation"),
             &SessionContext {
                 limit_address: None,
                 ip_address: None,

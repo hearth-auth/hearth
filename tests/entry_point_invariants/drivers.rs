@@ -1207,19 +1207,8 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                     },
                 )
                 .expect("device authorize");
-            let signed_in = hearth::identity::SignedIn {
-                at: hearth::core::Timestamp::from_micros(0),
-                proof: MfaProof::None,
-                sign_in: hearth::identity::SignInMethod::Unknown,
-            };
-            id.approve_device_from_session(
-                &fx.realm,
-                &started.user_code,
-                fx.uid(),
-                signed_in,
-                None,
-            )
-            .expect("approve device");
+            id.approve_device(&fx.realm, &started.user_code, fx.uid())
+                .expect("approve device");
             (
                 Some(fx.app_id()),
                 serde_json::json!({

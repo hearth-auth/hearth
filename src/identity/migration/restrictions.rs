@@ -141,5 +141,6 @@ fn portable_totp(credential: &KeycloakCredential) -> Option<StoredMfaState> {
         enabled_at: credential.created_date.map(|ms| ms.saturating_mul(1_000)),
         pending_recovery_codes: None,
         pending_session: None,
+        replacement: None,
     })
 }

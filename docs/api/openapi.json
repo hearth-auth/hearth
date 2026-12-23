@@ -2579,6 +2579,9 @@
           "201": {
             "description": "The grant"
           },
+          "400": {
+            "description": "The user is not a member of the organization that `org_id` names"
+          },
           "403": {
             "description": "The caller does not hold the permission, or the user holds admin permissions the caller lacks"
           },
@@ -2691,6 +2694,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "The user is not a member of the organization that `org_id` names"
           },
           "403": {
             "description": "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"
@@ -4708,6 +4714,7 @@
             "name": "realm",
             "in": "path",
             "required": true,
+            "description": "The name or the ID of the realm. A realm with that name wins.\n",
             "schema": {
               "type": "string"
             }

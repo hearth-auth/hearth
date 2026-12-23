@@ -177,7 +177,15 @@ pub async fn admin_user_assign_role(
         scope,
         assigned_by: Some(session.user_id.clone()),
     };
-    match crate::protocol::admin_auth::assign_role(state.rbac.as_ref(), target.id(), &req) {
+    match crate::protocol::admin_auth::assign_role_to_user(
+        &state.identity,
+        state.rbac.as_ref(),
+        target.id(),
+        &uid,
+        &req,
+    )
+    .await
+    {
         Ok(_) => {
             audit_role_event(
                 &state,
@@ -314,7 +322,14 @@ pub async fn admin_user_grant_permission(
         granted_at: Timestamp::from_micros(0),
         granted_by: Some(session.user_id.clone()),
     };
-    match state.rbac.grant_user_permission(target.id(), &grant) {
+    match crate::protocol::admin_auth::grant_permission_to_user(
+        &state.identity,
+        state.rbac.as_ref(),
+        target.id(),
+        &grant,
+    )
+    .await
+    {
         Ok(_) => {
             super::record_change(
                 &state,

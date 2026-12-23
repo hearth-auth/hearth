@@ -27,14 +27,12 @@ impl Waiting {
             .expect("session")
             .id()
             .clone();
-        let waits = UpdateUserRequest {
-            status: Some(UserStatus::PendingVerification),
-            ..UpdateUserRequest::default()
-        };
-        let user = f.update(user.id(), &waits).expect("waits");
+        let mut user = f.stored(user.id()).expect("stored user");
+        user.set_status(UserStatus::PendingVerification);
+        let row = EmbeddedIdentityEngine::serialize_user(&user).expect("user row");
         f.storage
-            .delete(&f.realm, &keys::encode_left_waiting(user.id()))
-            .expect("as after a registration");
+            .put(&f.realm, &keys::encode_user_id(user.id()), &row)
+            .expect("a waiting account that still has a session");
         let idp = IdpId::generate();
         let config = IdpConfig {
             id: idp.clone(),
@@ -309,15 +307,15 @@ fn a_verified_sign_in_ends_every_link_mailed_before() {
 
         let mail = w.mail(verified);
 
+        assert_eq!(
+            engine.validate_magic_link(realm, magic.token()).is_err(),
+            verified
+        );
         let new = password("a new password of the owner 3");
         assert_eq!(
             engine
                 .reset_password_with_token(realm, &reset, &new)
                 .is_err(),
-            verified
-        );
-        assert_eq!(
-            engine.validate_magic_link(realm, magic.token()).is_err(),
             verified
         );
         assert_eq!(w.open(&registration).is_err(), verified);
@@ -435,4 +433,20 @@ fn a_link_that_ends_while_it_is_opened_activates_nothing() {
     w.f.assert_hook_ran();
     let stored = w.f.stored(w.user.id()).expect("user");
     assert_eq!(stored.status(), UserStatus::PendingVerification);
+}
+
+#[test]
+fn an_administrator_who_activates_a_waiting_account_ends_what_was_opened_before() {
+    let w = Waiting::new();
+    let (engine, realm, id) = (&w.f.engine, &w.f.realm, w.user.id());
+    let before = engine.access_generation(realm, id).expect("before");
+
+    w.f.update(id, &activate()).expect("activate");
+
+    assert!(!w.password_works(STRANGERS));
+    assert!(engine
+        .get_session(realm, &w.session)
+        .expect("session")
+        .is_none());
+    assert_ne!(engine.access_generation(realm, id).expect("after"), before);
 }

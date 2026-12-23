@@ -4,7 +4,7 @@ use crate::identity::keys;
 use crate::identity::types::Organization;
 use crate::storage::Precondition;
 
-use super::user_write::LinkedRows;
+use super::access_cut::RowChange;
 use super::EmbeddedIdentityEngine;
 
 impl EmbeddedIdentityEngine {
@@ -13,7 +13,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         org_id: &OrganizationId,
         change: impl Fn(&mut Organization) -> Result<(), IdentityError>,
-        mut linked: impl FnMut(&Organization) -> Result<LinkedRows, IdentityError>,
+        mut linked: impl FnMut(&Organization) -> Result<RowChange, IdentityError>,
     ) -> Result<(Organization, Organization), IdentityError> {
         let key = keys::encode_org_id(org_id);
         loop {

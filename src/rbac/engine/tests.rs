@@ -1385,3 +1385,48 @@ fn a_rename_beside_a_creation_or_a_deletion_leaves_one_role_per_name() {
         create(&gone).expect("the name of a deleted role is free");
     }
 }
+
+#[test]
+fn leaving_an_organization_or_the_realm_removes_the_users_own_permissions() {
+    let (engine, _storage, realm) = mk_counting_engine();
+    engine.seed_realm(&realm).expect("seed");
+    let user = UserId::generate();
+    let (left, kept) = (OrganizationId::generate(), OrganizationId::generate());
+    let in_org = |org_id: &OrganizationId| Scope::Org {
+        org_id: org_id.clone(),
+    };
+    for scope in [in_org(&left), in_org(&kept), Scope::Realm] {
+        engine
+            .grant_user_permission(
+                &realm,
+                &UserPermissionGrant {
+                    realm_id: realm.clone(),
+                    user_id: user.clone(),
+                    permission: perm("billing.read"),
+                    scope,
+                    granted_at: Timestamp::from_micros(1),
+                    granted_by: None,
+                },
+            )
+            .expect("grant");
+    }
+    let held = || -> Vec<Scope> {
+        engine
+            .load_user_permissions(&realm, &user)
+            .expect("grants")
+            .into_iter()
+            .map(|grant| grant.scope)
+            .collect()
+    };
+
+    engine
+        .purge_org_roles_for_user(&realm, &left, &user)
+        .expect("leave the organization");
+    assert_eq!(held().len(), 2);
+    assert!(!held().contains(&in_org(&left)));
+
+    engine
+        .purge_user_from_realm(&realm, &user)
+        .expect("leave the realm");
+    assert_eq!(held(), Vec::new());
+}

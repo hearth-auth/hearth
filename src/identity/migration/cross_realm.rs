@@ -117,12 +117,20 @@ pub fn execute_cross_realm_migration(
     let sys = keys::system_realm_id();
     let mut report = CrossRealmMigrationReport::default();
 
-    let completed_key = keys::config_migration_completed_key(src_slug);
     if migration_completed(storage, src_slug)? {
         info!(
             src_slug,
             "cross-realm migration already completed; skipping"
         );
+        return Ok(report);
+    }
+
+    if let Some(failed) = unfinished_restore(engine, [src_realm_id, dst_realm_id])
+        .map_err(|e| not_started(src_slug, &e))?
+    {
+        error!("migration: nobody was migrated; the next start tries again: {failed}");
+        report.failed += 1;
+        report.failed_users.push(failed);
         return Ok(report);
     }
 
@@ -144,14 +152,7 @@ pub fn execute_cross_realm_migration(
     user_ids.append(&mut unfinished);
 
     if user_ids.is_empty() {
-        if let Err(e) = storage.put(&sys, &completed_key, b"done") {
-            warn!(
-                error = %e,
-                src_slug,
-                "migration: failed to write completion marker for empty source; \
-                 re-run may re-scan source realm unnecessarily"
-            );
-        }
+        mark_completed(storage, src_slug);
         return Ok(report);
     }
 
@@ -202,13 +203,8 @@ pub fn execute_cross_realm_migration(
             "migration: some users were not migrated and stay in the source realm; \
              the next start tries them again"
         );
-    } else if let Err(e) = storage.put(&sys, &completed_key, b"done") {
-        warn!(
-            error = %e,
-            src_slug,
-            "migration: failed to write completion marker; \
-             re-run will re-migrate all users — check storage health"
-        );
+    } else {
+        mark_completed(storage, src_slug);
     }
 
     info!(
@@ -220,6 +216,17 @@ pub fn execute_cross_realm_migration(
     );
 
     Ok(report)
+}
+
+fn mark_completed(storage: &dyn StorageEngine, src_slug: &str) {
+    let key = keys::config_migration_completed_key(src_slug);
+    if let Err(e) = storage.put(&keys::system_realm_id(), &key, DONE_MARKER) {
+        warn!(
+            error = %e,
+            src_slug,
+            "migration: the completion was not stored; the next start checks every user again"
+        );
+    }
 }
 
 pub fn migration_completed(
@@ -238,6 +245,23 @@ fn not_started(src_slug: &str, reason: &dyn std::fmt::Display) -> CrossRealmMigr
         source_realm: src_slug.to_string(),
         reason: reason.to_string(),
     }
+}
+
+fn unfinished_restore(
+    engine: &dyn IdentityEngine,
+    realms: [&RealmId; 2],
+) -> Result<Option<String>, IdentityError> {
+    for realm_id in realms {
+        let realm = engine.get_realm(realm_id)?;
+        if let Some(realm) = realm.filter(|realm| realm.unfinished_restore().is_some()) {
+            return Ok(Some(format!(
+                "a restore of the realm '{}' did not finish; run the restore again, or unsuspend \
+                 the realm to open it as it is",
+                realm.name()
+            )));
+        }
+    }
+    Ok(None)
 }
 
 fn refuse_other_destination(

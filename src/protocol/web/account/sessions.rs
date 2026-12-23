@@ -124,7 +124,7 @@ pub async fn revoke_session(
         .await
     {
         Ok(()) | Err(IdentityError::SessionNotFound) => {
-            audit_self_session_revoke(&state, &session, &target, false);
+            audit_self_session_revoke(&state, &session, &target);
         }
         Err(e) => {
             tracing::warn!(error = %e, "revoke_session failed");
@@ -153,60 +153,25 @@ pub async fn revoke_other_sessions(
         return resp;
     }
 
-    let batch = crate::core::MAX_PAGE_LIMIT;
-    let mut offset = 0u64;
-    loop {
-        let page = match state
-            .identity
-            .list_sessions_by_user(
-                &session.realm_id,
-                &session.user_id,
-                &crate::core::PageRequest::new(offset, batch),
-            )
-            .await
-        {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!(error = %e, "revoke_other: list_sessions_by_user failed");
-                return handlers_common::server_error();
-            }
-        };
-        let n = page.items.len() as u64;
-        for s in &page.items {
-            if s.id() == &session.session_id || s.is_revoked() {
-                continue;
-            }
-            let sid = s.id().clone();
-            match state.identity.revoke_session(&session.realm_id, &sid).await {
-                Ok(()) | Err(IdentityError::SessionNotFound) => {
-                    audit_self_session_revoke(&state, &session, &sid, true);
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, session_id = %sid.as_uuid(), "revoke_session failed in batch");
-                }
-            }
-        }
-        if n == 0 || offset + n >= page.total {
-            break;
-        }
-        offset += n;
+    if let Err(e) = state
+        .identity
+        .revoke_all_user_sessions(
+            &session.realm_id,
+            &session.user_id,
+            Some(&session.session_id),
+        )
+        .await
+    {
+        tracing::warn!(error = %e, "revoke_other: the sessions were not revoked");
+        return handlers_common::server_error();
     }
 
     Redirect::to("/ui/account/sessions").into_response()
 }
 
-fn audit_self_session_revoke(
-    state: &Arc<WebState>,
-    session: &UiSession,
-    target: &SessionId,
-    batch: bool,
-) {
+fn audit_self_session_revoke(state: &Arc<WebState>, session: &UiSession, target: &SessionId) {
     use crate::audit::{AuditAction, CreateAuditEvent};
-    let metadata = if batch {
-        serde_json::json!({ "via": "self", "batch": true })
-    } else {
-        serde_json::json!({ "via": "self" })
-    };
+    let metadata = serde_json::json!({ "via": "self" });
     if let Err(e) = state.audit.append(&CreateAuditEvent {
         realm_id: session.realm_id.clone(),
         actor: session.user_id.as_uuid().to_string(),

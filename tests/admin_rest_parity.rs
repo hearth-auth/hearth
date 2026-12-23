@@ -709,10 +709,13 @@ async fn reserved_permissions_are_not_granted_directly() {
     let target = f.user("target");
     let uri = format!("/admin/users/{}/permissions", target.as_uuid());
 
+    let acme = f.org("acme");
+    f.join(&acme, &target);
+
     for (permission, org) in [
         ("hearth.admin", None),
         ("hearth.users.admin", None),
-        ("hearth.admin", Some(f.org("acme"))),
+        ("hearth.admin", Some(acme)),
     ] {
         let mut body = json!({ "permission": permission });
         if let Some(org) = &org {
@@ -764,6 +767,7 @@ async fn user_permission_grant_needs_an_existing_org_scope() {
     let target = f.user("target");
     let uri = format!("/admin/users/{}/permissions", target.as_uuid());
     let org = f.org("real");
+    f.join(&org, &target);
     let (control, body) = f
         .call(
             "POST",

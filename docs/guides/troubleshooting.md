@@ -41,7 +41,7 @@ This guide covers the most common errors operators encounter when running Hearth
 1. Go to `/ui/admin/realms/<realm-name>/users/<user-id>`.
 2. Click **Reset MFA codes**.
 3. Share the new recovery codes with the user over a separate channel.
-4. The user can then log in with a recovery code and re-enroll their TOTP device.
+4. The user signs in with a recovery code. On **Account → Authenticator app**, the user removes the lost app with another recovery code and sets up a new one. Where a second factor is required, the old app and the remaining codes work until the new app is confirmed.
 
 **Remediation — API:**
 ```bash

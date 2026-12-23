@@ -61,7 +61,8 @@ pub trait CredentialEngine: Send + Sync {
         user_id: &UserId,
         ra_session_token: &str,
         ra_expires_at: Timestamp,
+        access_generation: uuid::Uuid,
         current_password: &CleartextPassword,
         new_password: &CleartextPassword,
-    ) -> Result<(), IdentityError>;
+    ) -> Result<uuid::Uuid, IdentityError>;
 }

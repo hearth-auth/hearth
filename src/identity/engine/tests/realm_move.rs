@@ -7,6 +7,7 @@ use crate::identity::migration::cross_realm::{
     execute_cross_realm_migration, CrossRealmMigrateOptions, CrossRealmMigrationError,
     CrossRealmMigrationReport,
 };
+use crate::identity::types::{RealmRestoreStart, RestoreRunId};
 use crate::identity::{
     AgentOwner, CreateAgentRequest, CreateOrganizationRequest, OrganizationRole,
 };
@@ -373,6 +374,52 @@ fn an_unfinished_move_refuses_another_destination_and_changes_nothing() {
         assert!(portal.is_complete_in(&portal.destination), "{when}");
     }
     assert!(refused > 5, "only {refused} moves were refused");
+}
+
+#[test]
+fn a_move_waits_for_a_restore_that_is_not_finished() {
+    for half_source in [true, false] {
+        let mut portal = Portal::new();
+        let restore = RealmRestoreStart {
+            run: RestoreRunId::generate(),
+            archive: "a".to_string(),
+            status: RealmStatus::Active,
+        };
+        let request = CreateRealmRequest {
+            name: "half".to_string(),
+            config: None,
+        };
+        let half = portal
+            .engine
+            .import_realm(&request, None, None, Some(&restore))
+            .expect("begin the restore")
+            .id()
+            .clone();
+        if half_source {
+            portal.source = half.clone();
+        } else {
+            portal.destination = half.clone();
+        }
+
+        let report = portal.migrate(&portal.destination, false).expect("report");
+
+        assert_eq!((report.migrated, report.failed), (0, 1), "{report:?}");
+        assert!(
+            report.failed_users[0].contains("'half'"),
+            "{:?}",
+            report.failed_users
+        );
+        portal
+            .engine
+            .finish_realm_restore(&half, restore.run)
+            .expect("finish the restore");
+        let report = portal.migrate(&portal.destination, false).expect("report");
+        assert!(
+            !report.failed_users.concat().contains("restore"),
+            "{report:?}"
+        );
+        assert_eq!(report.failed, 0, "{report:?}");
+    }
 }
 
 #[test]
