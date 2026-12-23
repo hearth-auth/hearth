@@ -252,7 +252,7 @@ async fn reconcile_federation_wires_claim_mappings_to_idp() {
                 "https://login.microsoftonline.com/tenant-id/discovery/v2.0/keys".to_string(),
             ),
             client_id: Some("app-id".to_string()),
-            client_secret: Some("app-secret".to_string()),
+            client_secret: Some(hearth::core::FormSecret::new("app-secret".to_string())),
             scopes: None,
             claim_mappings: Some(claim_mappings.clone()),
             leeway_seconds: None,

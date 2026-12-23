@@ -19,7 +19,7 @@ export function suffix(k) {
 /**
  * The run's realms from the environment `e` (k6's __ENV): one object per realm
  * with its `number` (1-based), `name`, `appClientId`, `apiClientId`,
- * `apiSecret` ('' until prepare.js has set it), `secretVar` (the variable
+ * `apiSecret` ('' when it is not set), `secretVar` (the variable
  * that holds the secret), and `ccClientId` and `ccSecret` (the
  * client_credentials client: STRESS_CC_*, else the api client).
  */

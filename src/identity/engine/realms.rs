@@ -101,6 +101,17 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
+    pub(super) fn require_realm_to_configure(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(), IdentityError> {
+        match self.get_realm(realm_id)?.map(|realm| realm.status()) {
+            None => Err(IdentityError::RealmNotFound),
+            Some(RealmStatus::DeletingInProgress) => Err(IdentityError::RealmSuspended),
+            Some(_) => Ok(()),
+        }
+    }
+
     pub(super) fn check_resource_quota(
         &self,
         realm_id: &RealmId,

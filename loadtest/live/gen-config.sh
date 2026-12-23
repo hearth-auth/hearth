@@ -212,10 +212,9 @@ EOF
         require_consent: false
       # Confidential client for token introspection (a resource server).
       # hearth.yaml owns its access_token_authorization mode (#513).
-      # prepare.js regenerates its secret so each request checks a SHA-256
-      # digest, not an Argon2id hash: the way an operator runs a busy API.
       api:
         name: "Stress API"
+        trust_level: first_party
         confidential: true
         client_secret: "\${STRESS_API_SECRET}"
         grant_types: [client_credentials]
@@ -253,7 +252,7 @@ STRESS_API_SECRET=$api_secret
 STRESS_METRICS_TOKEN=$metrics_token
 EOF
 # Realms 2 and up, after realm 1's lines. Each starts with the declared api
-# secret; prepare.js gives each realm's api client a new one.
+# secret.
 if [ "$realms" -gt 1 ]; then
   {
     echo "STRESS_REALMS=$realms"
