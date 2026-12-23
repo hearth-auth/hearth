@@ -13,6 +13,17 @@ describe("HearthClient — construction", () => {
     expect(() => new HearthClient({ issuerUrl: "" })).toThrow(ConfigurationError);
   });
 
+  it("keeps clientSecret out of serialized output but readable as a property", () => {
+    const client = new HearthClient({
+      issuerUrl: "https://auth.example.com",
+      clientId: "cid",
+      clientSecret: "sh-secret",
+    });
+    expect(JSON.stringify(client)).not.toContain("sh-secret");
+    expect(Object.keys(client)).not.toContain("clientSecret");
+    expect(client.clientSecret).toBe("sh-secret");
+  });
+
   it("throws ConfigurationError when issuerUrl is not a valid URL", () => {
     expect(() => new HearthClient({ issuerUrl: "not-a-url" })).toThrow(ConfigurationError);
   });

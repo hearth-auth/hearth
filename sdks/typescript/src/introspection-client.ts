@@ -62,6 +62,8 @@ export class IntrospectionClient {
     this.endpoint = config.introspectionEndpoint;
     this.clientId = config.clientId;
     this.clientSecret = config.clientSecret;
+    // Keep the secret out of JSON.stringify and console.log output.
+    Object.defineProperty(this, "clientSecret", { enumerable: false });
     this.httpTimeout = config.httpTimeout ?? 10_000;
   }
 

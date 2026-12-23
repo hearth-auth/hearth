@@ -140,3 +140,11 @@ def test_register_client_omits_unset_auth_method(respx_mock):
     assert "token_endpoint_auth_method" not in json.loads(
         route.calls.last.request.content
     )
+
+
+def test_oauth_client_repr_hides_the_secret():
+    from hearth import OAuthClient
+
+    client = OAuthClient(id="c1", name="App", secret="sh-secret")
+    assert client.secret == "sh-secret"
+    assert "sh-secret" not in repr(client)

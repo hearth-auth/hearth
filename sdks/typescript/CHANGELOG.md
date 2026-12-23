@@ -30,6 +30,9 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   keeping the previous subject's answer. Public hook signatures are unchanged.
 
 ### Security
+- `clientSecret` is no longer an enumerable property on `HearthClient` or `IntrospectionClient`,
+  so it is left out of `JSON.stringify` and `console.log` output while staying readable for the
+  token calls that need it.
 - Browser auth `handleCallback` now surfaces an OAuth error redirect (`?error=…`) as a thrown
   error instead of attempting a doomed code exchange, and strips `code`, `state` and `error` from
   the address bar after handling, so the authorization code no longer lingers in history,

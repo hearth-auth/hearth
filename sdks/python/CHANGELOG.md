@@ -88,6 +88,8 @@ All notable changes to `hearth-python` are documented here.
   `403`.
 
 ### Security
+- `OAuthClient.secret` is kept out of the model's `repr`, so a freshly generated client secret is
+  not shown when the object is logged or printed. The value is still readable as `.secret`.
 - **Breaking: `verify_token` accepts only access tokens.** A token whose header `typ` is not
   `at+jwt` (RFC 9068) is refused with `TokenInvalidError`, so a refresh token or an ID token never
   works as an access token. Hearth sends this header from v5.0.0; upgrade the server first.

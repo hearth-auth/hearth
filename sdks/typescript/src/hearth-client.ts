@@ -140,6 +140,9 @@ export class HearthClient {
     this.issuerUrl = config.issuerUrl.replace(/\/$/, "");
     this.clientId = config.clientId;
     this.clientSecret = config.clientSecret;
+    // Keep the secret out of JSON.stringify and console.log output; it stays
+    // readable as a property for the token calls that need it.
+    Object.defineProperty(this, "clientSecret", { enumerable: false });
     if (config.audience === "") {
       throw new ConfigurationError(
         'audience must not be empty — leave it unset for the default "hearth"',
