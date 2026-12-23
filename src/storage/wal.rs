@@ -338,15 +338,11 @@ impl Drop for LeaderGuard<'_> {
         if self.disarmed {
             return;
         }
-        let (highest_issued, first_queued) = {
-            let mut gs = self.group.lock_unpoisoned();
-            gs.leader_active = false;
-            let first_queued = gs.pending.front().map(|slot| slot.ticket);
-            gs.pending.clear();
-            (gs.next_ticket.saturating_sub(1), first_queued)
-        };
-
-        let failed_from = self.in_flight_from.or(first_queued);
+        let mut gs = self.group.lock_unpoisoned();
+        let failed_from = self
+            .in_flight_from
+            .or(gs.pending.front().map(|slot| slot.ticket));
+        gs.pending.clear();
 
         let (lock, cv) = self.signal;
         {
@@ -359,8 +355,10 @@ impl Drop for LeaderGuard<'_> {
                     ));
                 }
             }
-            sig.completed = sig.completed.max(highest_issued);
+            sig.completed = sig.completed.max(gs.next_ticket.saturating_sub(1));
         }
+        gs.leader_active = false;
+        drop(gs);
         cv.notify_all();
     }
 }
