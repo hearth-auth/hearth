@@ -490,6 +490,35 @@ fn verifying_in_another_browser_activates_the_account_without_the_federated_link
 }
 
 #[test]
+fn the_link_is_also_removed_while_its_connector_is_switched_off() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_fed_rig(Arc::clone(&stub));
+    let (_, token, _) = pending_jit_account(&rig, &stub, "st-off", "ext-off", "off@corp.example");
+    let connector = rig
+        .identity
+        .get_idp(&rig.realm_id, &rig.idp_id)
+        .expect("read the connector")
+        .expect("the connector");
+    rig.identity
+        .disable_idp(&rig.realm_id, &rig.idp_id)
+        .expect("switch the connector off");
+
+    let resp = verify_in_browser(&rig, &token, &[]);
+    assert_eq!(resp.status(), StatusCode::OK, "{}", body_text(resp));
+
+    rig.identity
+        .register_idp(&connector)
+        .expect("switch the connector on");
+    assert_eq!(
+        rig.identity
+            .find_user_by_external_identity(&rig.realm_id, &rig.idp_id, "ext-off")
+            .expect("lookup"),
+        None,
+        "the link does not come back with the connector"
+    );
+}
+
+#[test]
 fn jit_with_a_verified_upstream_email_is_active_and_verified() {
     let stub = Arc::new(StubFederationTransport::new());
     let rig = build_fed_rig(Arc::clone(&stub));

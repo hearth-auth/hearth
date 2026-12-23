@@ -118,7 +118,7 @@ impl EmbeddedIdentityEngine {
         keep: Option<&ProviderSubject>,
         found: &mut SignInRows,
     ) -> Result<(), IdentityError> {
-        for idp in self.list_idps(realm_id)? {
+        for idp in self.stored_idps(realm_id)? {
             let kept = keep
                 .filter(|keep| keep.idp_id == idp.id)
                 .map(|keep| keep.external_sub.as_str());

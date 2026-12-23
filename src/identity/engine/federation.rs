@@ -60,6 +60,26 @@ impl EmbeddedIdentityEngine {
         );
         Ok(())
     }
+
+    pub(super) fn stored_idps(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<Vec<crate::identity::federation::IdpConfig>, IdentityError> {
+        let prefix = keys::fed_idp_scan_prefix();
+        let end = keys::prefix_end(&prefix);
+        let entries = self
+            .storage
+            .scan(realm_id, &prefix, &end)
+            .map_err(Self::storage_err)?;
+        entries
+            .iter()
+            .map(|entry| {
+                serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })
+            })
+            .collect()
+    }
 }
 
 impl FederationEngine for EmbeddedIdentityEngine {
@@ -108,45 +128,17 @@ impl FederationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         name: &str,
     ) -> Result<Option<crate::identity::federation::IdpConfig>, IdentityError> {
-        let prefix = keys::fed_idp_scan_prefix();
-        let end = keys::prefix_end(&prefix);
-        let entries = self
-            .storage
-            .scan(realm_id, &prefix, &end)
-            .map_err(Self::storage_err)?;
-        for entry in &entries {
-            let cfg: crate::identity::federation::IdpConfig = serde_json::from_slice(&entry.value)
-                .map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            if cfg.name == name && !cfg.disabled {
-                return Ok(Some(cfg));
-            }
-        }
-        Ok(None)
+        let mut idps = self.list_idps(realm_id)?.into_iter();
+        Ok(idps.find(|idp| idp.name == name))
     }
 
     fn list_idps(
         &self,
         realm_id: &RealmId,
     ) -> Result<Vec<crate::identity::federation::IdpConfig>, IdentityError> {
-        let prefix = keys::fed_idp_scan_prefix();
-        let end = keys::prefix_end(&prefix);
-        let entries = self
-            .storage
-            .scan(realm_id, &prefix, &end)
-            .map_err(Self::storage_err)?;
-        let mut out = Vec::with_capacity(entries.len());
-        for entry in &entries {
-            let cfg: crate::identity::federation::IdpConfig = serde_json::from_slice(&entry.value)
-                .map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            if !cfg.disabled {
-                out.push(cfg);
-            }
-        }
-        Ok(out)
+        let mut idps = self.stored_idps(realm_id)?;
+        idps.retain(|idp| !idp.disabled);
+        Ok(idps)
     }
 
     fn disable_idp(
