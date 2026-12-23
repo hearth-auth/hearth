@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 import jwt
 
-from .claims import Claims
+from .claims import Claims, _refuse_sender_bound
 from .errors import (
     ConfigurationError,
     DiscoveryError,
@@ -598,6 +598,7 @@ class HearthClient:
            else the client's ``audience`` (default ``"hearth"``). Always on.
         5. Verify ``nbf`` is not more than 5 s in the future.
         6. Verify ``iat`` is not more than 5 s in the future.
+        7. Refuse a sender-bound token (``cnf``): the SDK checks no DPoP proofs.
 
         :param token: Raw JWT string.
         :param audience: Expected ``aud`` value for this call.  When ``None`` or
@@ -671,7 +672,9 @@ class HearthClient:
         except jwt.PyJWTError as exc:
             raise TokenInvalidError(str(exc) or type(exc).__name__) from exc
 
-        return Claims(payload)
+        claims = Claims(payload)
+        _refuse_sender_bound(claims)
+        return claims
 
     # ------------------------------------------------------------------
     # §4.5.1 — client_credentials (M2M)

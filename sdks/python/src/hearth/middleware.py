@@ -41,12 +41,13 @@ from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 from typing import TYPE_CHECKING, get_args
 
-from .claims import Claims
+from .claims import _SENDER_BOUND, Claims, _refuse_sender_bound
 from .errors import (
     AuthorizationModeMismatchError,
     ConfigurationError,
     JWKSFetchError,
     TokenAudienceError,
+    TokenInvalidError,
 )
 from .types import AccessTokenAuthorizationMode
 
@@ -176,6 +177,7 @@ class _Guard:
                 return self._client.verify_token(token, audience=self._audience)
             if self._audience not in claims.audiences():
                 raise TokenAudienceError(self._audience, claims.audiences())
+            _refuse_sender_bound(claims)
             return claims
         except _Refused:
             raise
@@ -183,7 +185,10 @@ class _Guard:
             # The token was never checked, so do not call it invalid.
             raise _Refused(503, "Service Unavailable") from exc
         except Exception as exc:  # any failure to verify is an invalid token
-            raise _Refused(401, "Unauthorized", _INVALID_TOKEN_CHALLENGE) from exc
+            challenge = _INVALID_TOKEN_CHALLENGE
+            if isinstance(exc, TokenInvalidError) and exc.reason == _SENDER_BOUND:
+                challenge += f', error_description="{_SENDER_BOUND}"'
+            raise _Refused(401, "Unauthorized", challenge) from exc
 
     def _authorize(self, token: str, claims: Claims) -> tuple[bool, Claims]:
         if self._mode == "decision":

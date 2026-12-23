@@ -19,6 +19,16 @@ from .errors import (
     TokenNotYetValidError,
 )
 
+_SENDER_BOUND = (
+    "the token is bound to a DPoP key, and this SDK does not check DPoP proofs"
+)
+
+
+def _refuse_sender_bound(claims: Claims) -> None:
+    """Refuse a token that is only good with a proof the SDK does not check."""
+    if claims.get("cnf") is not None:
+        raise TokenInvalidError(_SENDER_BOUND)
+
 
 class Claims:
     """Typed accessor for a decoded JWT's claims (spec §4).

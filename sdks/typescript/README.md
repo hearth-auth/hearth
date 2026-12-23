@@ -835,7 +835,9 @@ const { api_key } = await client.post(`/v1/agents/${agent.agent_id}/credentials/
 
 ### DPoP-bound tokens (RFC 9449)
 
-Bind an access token to an EC key pair so it cannot be replayed by a token thief:
+> The SDK does not check DPoP proofs yet. It therefore refuses a DPoP-bound access token (one with a `cnf` claim) with `401`, in every mode, and `verifyToken` throws `TokenInvalidError`. An API that uses this SDK cannot be called with a bound token; Hearth's own endpoints check the proof.
+
+A bound access token is only good together with a proof signed by its EC key. To request one:
 
 ```typescript
 import { generateKeyPairSync, sign, createHash, randomUUID } from "node:crypto";

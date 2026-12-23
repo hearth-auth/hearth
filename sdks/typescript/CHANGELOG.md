@@ -18,6 +18,9 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   revoked session at once, use introspection or decision mode.
 
 ### Security
+- **A DPoP-bound access token is refused** with `401` in every mode, and
+  `verifyToken` throws `TokenInvalidError`. The SDK does not check DPoP proofs yet, so it accepted such
+  a token from anyone who held it.
 - **One token check behind every request helper** — `hearthMiddleware`, `hearthFastifyHook`,
   `withHearthAuth`, `hearthEdgeMiddleware` and `getHearthClaims` give the same answer for the
   same token and mode. `getHearthClaims` now follows the client's `expectedMode` and takes

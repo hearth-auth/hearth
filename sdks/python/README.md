@@ -40,6 +40,10 @@ FastAPI dependency's `audience=`. The client ID is not the audience: only ID
 tokens are checked against a client ID (OIDC Core). An empty `audience` raises
 `ConfigurationError`.
 
+### DPoP-bound tokens
+
+The SDK does not check DPoP proofs yet. It therefore refuses a DPoP-bound access token (one with a `cnf` claim) with `401`, in every mode, and `verify_token` raises `TokenInvalidError`. Hearth's own endpoints check the proof.
+
 ## Permission delivery modes
 
 Hearth supports three permission delivery modes controlled by the `access_token_authorization`
