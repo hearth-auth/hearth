@@ -150,6 +150,12 @@ pub fn from_identity_error(err: &crate::identity::IdentityError) -> ScimError {
         IdentityError::RealmNotFound | IdentityError::RealmSuspended => {
             ScimError::forbidden("realm unavailable")
         }
+        _ if crate::protocol::http::credential_unavailable_response(err).is_some() => {
+            ScimError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the server cannot serve this request right now; retry shortly",
+            )
+        }
         _ => {
             tracing::warn!(error = %err, "SCIM mapping to internal error");
             ScimError::internal()

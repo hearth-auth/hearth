@@ -9,6 +9,7 @@
   (:require [clojure.string :as str]
             [clojure.tools.logging :refer [info warn]]
             [jepsen [checker :as checker]
+                    [control :as c]
                     [nemesis :as nemesis]]
             [jepsen.hearth.db :as hdb]))
 
@@ -93,6 +94,17 @@
           (:error r)
           {:status (:status r) :body (:body r)}))))
 
+(defn- warn-lagging-logs!
+  "Puts the end of each lagging node's log into the run's output, where it
+  can be read without the run's artifact."
+  [test nodes]
+  (try
+    (doseq [[node tail] (c/on-nodes test nodes
+                                    (fn [_ _] (c/exec :tail :-n 200 hdb/log-file)))]
+      (warn "last log lines of the lagging node" node (str "\n" tail)))
+    (catch Exception e
+      (warn e "the logs of the lagging nodes cannot be read"))))
+
 (defn nemesis
   "Handles {:f :converge}: waits for every running node to reach the same
   last_applied_index. Compose it with the fault nemeses."
@@ -112,7 +124,8 @@
                                       opts default-recovery-timeout-ms)})]
           (if (:converged? result)
             (info "nodes converged at last_applied_index" (:index result))
-            (warn "nodes did not converge:" (:lagging result) (:indices result)))
+            (do (warn "nodes did not converge:" (:lagging result) (:indices result))
+                (warn-lagging-logs! test (:lagging result))))
           (assoc op :type :info :value result)))
 
       (teardown! [_ _test])))

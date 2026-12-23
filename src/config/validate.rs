@@ -691,6 +691,35 @@ fn validate_cluster_all(cluster: Option<&ClusterConfig>, issues: &mut Vec<Valida
             });
         }
     }
+    validate_cluster_addresses(cluster, issues);
+}
+
+fn validate_cluster_addresses(cluster: &ClusterConfig, issues: &mut Vec<ValidationIssue>) {
+    let forms_the_cluster =
+        !cluster.join_existing && cluster.peers.iter().all(|p| cluster.node_id <= p.id);
+    if forms_the_cluster && crate::cluster::is_wildcard_address(&cluster.peer_address) {
+        issues.push(ValidationIssue {
+            field: "cluster.peer_address".to_string(),
+            reason: format!(
+                "'{}' is a wildcard. This node has the lowest node ID, so it forms the cluster \
+                 and stores this address as the one that the other nodes dial, and it cannot be \
+                 changed later. Set the IP address on which the other nodes reach this node",
+                cluster.peer_address
+            ),
+        });
+    }
+    for (i, peer) in cluster.peers.iter().enumerate() {
+        if crate::cluster::is_wildcard_address(&peer.address) {
+            issues.push(ValidationIssue {
+                field: format!("cluster.peers[{i}].address"),
+                reason: format!(
+                    "'{}' is a wildcard, which no node can dial. Set the address on which this \
+                     node reaches node {}",
+                    peer.address, peer.id
+                ),
+            });
+        }
+    }
     if cluster
         .peer_address
         .parse::<std::net::SocketAddr>()

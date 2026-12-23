@@ -38,6 +38,7 @@ pub struct NodeInfo {
     pub cluster_id: Option<ClusterId>,
     pub build_version: String,
     pub signing_key: SigningKeyCheck,
+    pub store_digest: Option<Vec<u8>>,
 }
 
 impl NodeInfo {
@@ -47,6 +48,7 @@ impl NodeInfo {
             cluster_id: self.cluster_id.map(|id| id.as_uuid().to_string()),
             build_version: self.build_version.clone(),
             signing_key_check: self.signing_key.to_wire().into(),
+            store_digest: self.store_digest.clone(),
         }
     }
 
@@ -65,6 +67,7 @@ impl NodeInfo {
             cluster_id,
             build_version: response.build_version,
             signing_key,
+            store_digest: response.store_digest,
         })
     }
 }
@@ -88,6 +91,7 @@ mod tests {
                     cluster_id,
                     build_version: "4.16.0-3-gabcdef0".to_string(),
                     signing_key,
+                    store_digest: cluster_id.is_none().then(|| vec![7; 32]),
                 };
                 assert_eq!(NodeInfo::from_response(info.to_response()), Ok(info));
             }

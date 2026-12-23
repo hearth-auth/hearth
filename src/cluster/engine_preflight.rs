@@ -62,6 +62,10 @@ impl ClusterEngine {
             cluster_id: self.cluster_id(),
             build_version: BUILD_VERSION.to_string(),
             signing_key,
+            store_digest: match self.cluster_id() {
+                None => self.forming.as_ref().and_then(|forming| forming.digest()),
+                Some(_) => None,
+            },
         })
     }
 
@@ -176,6 +180,7 @@ mod tests {
             cluster_id: Some(A),
             build_version: "4.16.0".to_string(),
             signing_key: SigningKeyCheck::Unwrapped,
+            store_digest: None,
         }
     }
 
@@ -246,6 +251,7 @@ mod tests {
             cluster_id: Some(B),
             build_version: "4.15.2".to_string(),
             signing_key: SigningKeyCheck::Failed,
+            store_digest: None,
         };
         assert_eq!(
             judged(all_wrong.clone()),
