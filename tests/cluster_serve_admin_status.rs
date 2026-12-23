@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
+use hearth::cluster::HearthLogStore;
 use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::key_encryption::StorageKek;
 use hearth::identity::prelude::*;
@@ -1164,4 +1165,48 @@ async fn a_node_whose_raft_log_cannot_be_written_ends_with_the_reason() {
         "node 1".into()
     })
     .await;
+}
+
+async fn append_entries_that_are_not_applied(data_dir: &Path, count: u64) {
+    use openraft::storage::{RaftLogStorage, RaftLogStorageExt};
+    let mut log = HearthLogStore::open(&data_dir.join("raft.db")).expect("open the Raft log");
+    let state = log.get_log_state().await.expect("log state");
+    let last = state.last_log_id.expect("the node has a log");
+    let entries = (1..=count).map(|n| openraft::Entry {
+        log_id: openraft::LogId::new(last.leader_id, last.index + n),
+        payload: openraft::EntryPayload::Blank,
+    });
+    log.blocking_append(entries).await.expect("append");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leader_that_stopped_with_a_backlog_starts_again() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    let logs = || f.logs();
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    for node in nodes {
+        await_readyz(&f.client, node.port, (200, "\"ready\""), 40, logs).await;
+    }
+    let mut leader = None;
+    for (n, node) in nodes.iter().enumerate() {
+        let url = node_url(node, "/admin/cluster/status");
+        let (_, status) = admin_json(&f.client, reqwest::Method::GET, &url, &token, None).await;
+        if status["role"] == "leader" {
+            leader = Some(n);
+        }
+    }
+    let leader = leader.expect("one node leads");
+
+    drop(servers.remove(leader));
+    let data = f.path().join(format!("data{}", nodes[leader].id));
+    append_entries_that_are_not_applied(&data, 2_000).await;
+    let _restarted = spawn_node(f.path(), &nodes[leader], &configs[leader]);
+
+    await_readyz(&f.client, nodes[leader].port, (200, "\"ready\""), 40, logs).await;
 }
