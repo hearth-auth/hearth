@@ -46,4 +46,4 @@ If the leader's answer is lost, the outcome is unknown and the follower answers 
 ## Risks / Trade-offs
 
 - [The leader does the hashing for all nodes] → Off the hot path; at most 64 threads write for followers at once.
-- [The Jepsen `audit` test has not run on this change] → It stays an expected failure until a real run passes.
+- [The Jepsen `audit` test injects no faults] → `tests/cluster_audit_chain.rs` covers a leader that dies and a lost answer.

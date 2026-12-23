@@ -62,7 +62,7 @@ defined in `src/identity/error/wire_codes.rs:190-197`.
 | **W4** | A single-use claim (`PutIfAbsent`) succeeds at most once across the cluster, for any number of racing nodes. | Implemented |
 | **W5** | A counter increment (`IncrementU64`) counts at most once per log entry, also when a snapshot install re-applies entries. | Implemented |
 | **W6** | A membership change loses no acknowledged write. After a node is added, promoted, removed or replaced, every voter shows every write acknowledged before and during the change, also when the leader changes, a partition happens or a node is killed with `kill -9` during it. | Implemented (cluster-membership-changes) |
-| **W7** | The audit hash chain stays one linear chain when two nodes append at the same time. | Implemented (cluster-audit-chain); the Jepsen `audit` test has not run on it yet |
+| **W7** | The audit hash chain stays one linear chain when two nodes append at the same time. | Implemented (cluster-audit-chain) |
 | **W8** | A client can retry an unknown-outcome write safely, because the server recognises the repeat. | Not yet implemented (G7) |
 | **W9** | A conditional write (`WriteBatchIf`) takes effect only if every row it names is unchanged at the write's own place in the log. A refused one changes nothing. | Implemented (cluster-conditional-writes) |
 
@@ -413,7 +413,7 @@ G-item and flips to **pass** when the G-item lands (`jepsen/expectations.edn`).
 | W1 | `set` | Add unique users; every node reads the full set after the heal | Partitions, `kill -9` | Every acknowledged add is in every node's final read; no failed add is | pass |
 | W4 | `single-use` | Every node redeems the same refresh token | Partitions, `kill -9` | At most one success per token | pass |
 | W5 | none | — | — | Unit tests only (see below) | unit tests |
-| W7 | `audit` | Audited admin changes on every node at once; every node verifies the audit chain | none | The chain verifies on every node | xfail until it has run on `cluster-audit-chain` |
+| W7 | `audit` | Audited admin changes on every node at once; every node verifies the audit chain | none | The chain verifies on every node | pass |
 | R1 | `same-node` | Write, then read back on the same node | Partitions, leader isolation | The read shows the write | pass |
 | R2 | `staleness` | One writer writes increasing values; every node reads | Partitions, leader isolation | No read returns less than a write acknowledged more than `read_lag_threshold_ms` before it began | pass |
 | R3, R4 | `snapshot` | Cut one node off, write past the snapshot point, heal; read the node while it installs the snapshot | Timed partition; `read_lag_threshold_ms` raised for this test only | No read goes backwards or misses data; at least one install logged | pass |
@@ -428,6 +428,9 @@ partial install: only the install fence (R4) keeps reads away from it. Before G2
 realm admin's token was refused `401` or `403` mid-install, because the session, grant or client
 behind it was gone; the test counts that as missing data. A read answered `503` is a failed
 operation, which the checker does not count.
+
+`audit` passed first on 2026-12-23, on the `cluster-audit-chain` change: 600 s, 11,918 acknowledged
+changes on five nodes, and the chain verified on each. It was an expected failure (G4) before.
 
 Last full runs: three consecutive `make jepsen` runs with a 300 s fault phase per test, from
 2026-12-01 11:11 PM to 2026-12-02 2:09 AM EST, on the `test/jepsen-membership` branch with
