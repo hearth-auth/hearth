@@ -152,7 +152,7 @@ impl EmbeddedIdentityEngine {
         request: &UpdateRealmRequest,
         operation: &'static str,
         audit_ctx: Option<&AuditContext>,
-        precondition: impl FnOnce(&Realm) -> Result<(), IdentityError>,
+        precondition: impl Fn(&Realm) -> Result<(), IdentityError>,
     ) -> Result<(RealmStatus, Realm), IdentityError> {
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected { operation });
@@ -164,63 +164,37 @@ impl EmbeddedIdentityEngine {
             super::validation::validate_realm_name(new_name)?;
         }
         let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
-        let mut realm = self
-            .get_realm(realm_id)?
-            .ok_or(IdentityError::RealmNotFound)?;
-
-        if realm.status() == RealmStatus::DeletingInProgress {
-            return Err(IdentityError::RealmSuspended);
-        }
-        precondition(&realm)?;
-        let previous_status = realm.status();
-        let previous_mfa = crate::identity::realm_requires_mfa(realm.config());
-
         let now = self.clock.now();
-        let old_name = realm.name().to_string();
-
-        if let Some(ref config) = request.config {
-            if let Some(ref wh) = config.pre_token_webhook {
-                wh.validate()
-                    .map_err(|reason| IdentityError::InvalidInput { reason })?;
-            }
-            if let Some(ref wh) = config.approval_webhook {
-                wh.validate()
-                    .map_err(|reason| IdentityError::InvalidInput { reason })?;
-            }
-            self.check_realm_argon2_floor(config)?;
-        }
-
-        if let Some(ref name) = request.name {
-            realm.set_name(name.clone());
-        }
-        if let Some(status) = request.status {
-            realm.set_status(status);
-        }
-        if let Some(ref config) = request.config {
-            realm.set_config(config.clone());
-        }
-        realm.set_updated_at(now);
-
-        let sys_realm = keys::system_realm_id();
-        let realm_key = keys::encode_realm_id(realm_id);
-        let realm_bytes = Self::serialize_realm(&realm)?;
-
-        if realm.name() == old_name {
-            self.storage
-                .put(&sys_realm, &realm_key, &realm_bytes)
-                .map_err(Self::storage_err)?;
-        } else {
-            let old_name_key = keys::encode_realm_name(&old_name);
-            let new_name_key = keys::encode_realm_name(realm.name());
-            let name_value = realm_id.as_uuid().as_bytes().to_vec();
-            self.storage
-                .put_batch(
-                    &sys_realm,
-                    &[(realm_key, realm_bytes), (new_name_key, name_value)],
-                )
-                .map_err(Self::storage_err)?;
-            let _ = self.storage.delete(&sys_realm, &old_name_key);
-        }
+        let (before, realm) = self
+            .modify_realm(realm_id, |realm| {
+                if realm.status() == RealmStatus::DeletingInProgress {
+                    return Err(IdentityError::RealmSuspended);
+                }
+                precondition(realm)?;
+                if let Some(ref config) = request.config {
+                    if let Some(ref wh) = config.pre_token_webhook {
+                        wh.validate()
+                            .map_err(|reason| IdentityError::InvalidInput { reason })?;
+                    }
+                    if let Some(ref wh) = config.approval_webhook {
+                        wh.validate()
+                            .map_err(|reason| IdentityError::InvalidInput { reason })?;
+                    }
+                    self.check_realm_argon2_floor(config)?;
+                    realm.set_config(config.clone());
+                }
+                if let Some(ref name) = request.name {
+                    realm.set_name(name.clone());
+                }
+                if let Some(status) = request.status {
+                    realm.set_status(status);
+                }
+                realm.set_updated_at(now);
+                Ok(())
+            })?
+            .ok_or(IdentityError::RealmNotFound)?;
+        let previous_status = before.status();
+        let previous_mfa = crate::identity::realm_requires_mfa(before.config());
 
         if request.status.is_some() {
             let id = realm_id.clone();
@@ -282,28 +256,6 @@ impl RealmEngine for EmbeddedIdentityEngine {
 
         let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
 
-        if self.get_realm_by_name(&request.name)?.is_some() {
-            return Err(IdentityError::DuplicateRealmName);
-        }
-
-        let sys_realm = keys::system_realm_id();
-        let cooldown_key = keys::encode_realm_slug_reservation(&request.name);
-        if let Some(bytes) = self
-            .storage
-            .get(&sys_realm, &cooldown_key)
-            .map_err(Self::storage_err)?
-        {
-            if let Ok(reservation) = serde_json::from_slice::<StoredSlugReservation>(&bytes) {
-                let now_micros = self.clock.now().as_micros();
-                if now_micros < reservation.expires_at_micros {
-                    return Err(IdentityError::SlugInCooldown {
-                        slug: request.name.clone(),
-                    });
-                }
-                let _ = self.storage.delete(&sys_realm, &cooldown_key);
-            }
-        }
-
         let now = self.clock.now();
         let realm_id = RealmId::generate();
         let config = request.config.clone().unwrap_or_default();
@@ -328,9 +280,6 @@ impl RealmEngine for EmbeddedIdentityEngine {
             now,
             now,
         );
-        let realm_bytes = Self::serialize_realm(&realm)?;
-        let realm_key = keys::encode_realm_id(&realm_id);
-        let key_storage_key = keys::encode_realm_signing_key(&realm_id);
         let key_plaintext = Zeroizing::new(realm_signing_key.pkcs8_bytes().to_vec());
         let kek = self
             .config
@@ -339,19 +288,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             .map(crate::storage::kek::StorageKek::as_bytes);
         let key_stored = crate::identity::key_encryption::wrap_key(&key_plaintext, kek)?;
 
-        let name_key = keys::encode_realm_name(&request.name);
-        let name_value = realm_id.as_uuid().as_bytes().to_vec();
-
-        self.storage
-            .put_batch(
-                &sys_realm,
-                &[
-                    (realm_key, realm_bytes),
-                    (key_storage_key, key_stored),
-                    (name_key, name_value),
-                ],
-            )
-            .map_err(Self::storage_err)?;
+        self.insert_realm(&realm, key_stored, true)?;
 
         self.realm_signing_keys
             .insert(&realm_id, Arc::new(realm_signing_key));
@@ -433,22 +370,23 @@ impl RealmEngine for EmbeddedIdentityEngine {
     fn apply_system_realm_mfa_required(&self, required: bool) -> Result<bool, IdentityError> {
         let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
         let sys_realm = keys::system_realm_id();
-        let mut realm = self
-            .get_realm(&sys_realm)?
-            .ok_or(IdentityError::RealmNotFound)?;
         let setting = crate::identity::MfaSetting::from(Some(required));
-        if realm.config().mfa_required == setting {
+        let now = self.clock.now();
+        let (before, _) = self
+            .modify_realm(&sys_realm, |realm| {
+                if realm.config().mfa_required != setting {
+                    let mut config = realm.config().clone();
+                    config.mfa_required = setting;
+                    realm.set_config(config);
+                    realm.set_updated_at(now);
+                }
+                Ok(())
+            })?
+            .ok_or(IdentityError::RealmNotFound)?;
+        if before.config().mfa_required == setting {
             return Ok(false);
         }
-        let previous = crate::identity::realm_requires_mfa(realm.config());
-        let mut config = realm.config().clone();
-        config.mfa_required = setting;
-        realm.set_config(config);
-        realm.set_updated_at(self.clock.now());
-        let realm_bytes = Self::serialize_realm(&realm)?;
-        self.storage
-            .put(&sys_realm, &keys::encode_realm_id(&sys_realm), &realm_bytes)
-            .map_err(Self::storage_err)?;
+        let previous = crate::identity::realm_requires_mfa(before.config());
         if previous != required {
             self.record_mfa_requirement_changed(&sys_realm, None, previous, required)?;
         }
@@ -491,38 +429,25 @@ impl RealmEngine for EmbeddedIdentityEngine {
 
         let ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
 
-        let existing_realm = self.get_realm(realm_id)?;
+        let existing_realm = self
+            .modify_realm(realm_id, |realm| {
+                if !matches!(
+                    realm.status(),
+                    RealmStatus::Archived | RealmStatus::DeletingInProgress
+                ) {
+                    return Err(IdentityError::RealmNotArchived);
+                }
+                realm.set_status(RealmStatus::DeletingInProgress);
+                Ok(())
+            })?
+            .map(|(before, _)| before);
         let realm_exists = existing_realm.is_some();
-
-        if let Some(ref realm) = existing_realm {
-            if !matches!(
-                realm.status(),
-                RealmStatus::Archived | RealmStatus::DeletingInProgress
-            ) {
-                return Err(IdentityError::RealmNotArchived);
-            }
-        }
-
         let sys_realm = keys::system_realm_id();
-        let realm_key = keys::encode_realm_id(realm_id);
-
         if realm_exists {
-            if let Some(ref t) = existing_realm {
-                let mut in_progress = t.clone();
-                in_progress.set_status(RealmStatus::DeletingInProgress);
-                let in_progress_bytes =
-                    serde_json::to_vec(&in_progress).map_err(|e| IdentityError::Serialization {
-                        reason: e.to_string(),
-                    })?;
-                self.storage
-                    .put(&sys_realm, &realm_key, &in_progress_bytes)
-                    .map_err(Self::storage_err)?;
-                let id = realm_id.clone();
-                self.publish_control(Some(control::ControlOp::SetRealmStatus(
-                    id,
-                    RealmStatus::DeletingInProgress,
-                )));
-            }
+            self.publish_control(Some(control::ControlOp::SetRealmStatus(
+                realm_id.clone(),
+                RealmStatus::DeletingInProgress,
+            )));
         }
 
         drop(ops_guard);
@@ -740,17 +665,8 @@ impl RealmEngine for EmbeddedIdentityEngine {
 
         let realm_id = requested_id.unwrap_or_else(RealmId::generate);
 
-        let sys_realm = keys::system_realm_id();
-        let realm_key = keys::encode_realm_id(&realm_id);
-        if self
-            .storage
-            .get(&sys_realm, &realm_key)
-            .map_err(Self::storage_err)?
-            .is_some()
+        if self.get_realm(&realm_id)?.is_some() || self.get_realm_by_name(&request.name)?.is_some()
         {
-            return Err(IdentityError::DuplicateRealmName);
-        }
-        if self.get_realm_by_name(&request.name)?.is_some() {
             return Err(IdentityError::DuplicateRealmName);
         }
 
@@ -774,8 +690,6 @@ impl RealmEngine for EmbeddedIdentityEngine {
             now,
             now,
         );
-        let realm_bytes = Self::serialize_realm(&realm)?;
-        let key_storage_key = keys::encode_realm_signing_key(&realm_id);
         let key_plaintext = Zeroizing::new(realm_signing_key.pkcs8_bytes().to_vec());
         let kek = self
             .config
@@ -784,19 +698,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             .map(crate::storage::kek::StorageKek::as_bytes);
         let key_stored = crate::identity::key_encryption::wrap_key(&key_plaintext, kek)?;
 
-        let name_key = keys::encode_realm_name(&request.name);
-        let name_value = realm_id.as_uuid().as_bytes().to_vec();
-
-        self.storage
-            .put_batch(
-                &sys_realm,
-                &[
-                    (realm_key, realm_bytes),
-                    (key_storage_key, key_stored),
-                    (name_key, name_value),
-                ],
-            )
-            .map_err(Self::storage_err)?;
+        self.insert_realm(&realm, key_stored, false)?;
 
         {
             let id = realm_id.clone();
