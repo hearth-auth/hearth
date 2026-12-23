@@ -1,7 +1,10 @@
 /**
  * `hearthFastifyHook` inside a real Fastify app: a refused request must never
- * reach the route handler, whatever `onSend` hooks the app registers.
+ * reach the route handler, whatever `onSend` hooks the app registers, also when
+ * the client hangs up early. CI runs this file against older Fastify releases too.
  */
+import net from "node:net";
+import type { AddressInfo } from "node:net";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import Fastify from "fastify";
 import { HearthClient } from "../src/hearth-client.js";
@@ -91,6 +94,46 @@ describe.each(onSendSetups)("hearthFastifyHook with %s", (_name, setup) => {
   it("answers 403 without the permission and does not run the handler", async () => {
     const { response, handler } = await send(setup, await issuer.sign({ permissions: [] }));
     expect(response.statusCode).toBe(403);
+    expect(handler).not.toHaveBeenCalled();
+  });
+});
+
+describe.each(["onRequest", "preHandler"] as const)("a client that hangs up, %s hook", (hook) => {
+  it.each([
+    ["no token", async () => ""],
+    [
+      "a missing permission",
+      async () => `Authorization: Bearer ${await issuer.sign({ permissions: [] })}\r\n`,
+    ],
+  ])("a refused request with %s does not run the handler", async (_name, header) => {
+    vi.stubGlobal("fetch", vi.fn(issuer.fetchImpl()));
+    const app = Fastify();
+    let refusals = 0;
+    app.addHook("onSend", async () => {
+      refusals += 1;
+      await new Promise((done) => setTimeout(done, 5));
+    });
+    app.addHook(
+      hook,
+      hearthFastifyHook({
+        client: new HearthClient({ issuerUrl: issuer.issuer }),
+        requiredPermission: "docs.write",
+      }),
+    );
+    const handler = vi.fn(async () => ({ deleted: true }));
+    app.delete("/docs/1", handler);
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const { port } = app.server.address() as AddressInfo;
+    const request = `DELETE /docs/1 HTTP/1.1\r\nHost: x\r\n${await header()}\r\n`;
+
+    for (let i = 1; i <= 10; i += 1) {
+      const socket = net.connect(port, "127.0.0.1", () => {
+        socket.write(request, () => socket.destroy());
+      });
+      await vi.waitFor(() => expect(refusals).toBeGreaterThanOrEqual(i), { interval: 1 });
+      await new Promise((done) => setTimeout(done, 15));
+    }
+    await app.close();
     expect(handler).not.toHaveBeenCalled();
   });
 });
