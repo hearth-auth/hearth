@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import ipaddress
+import uuid
 from typing import Any
-from urllib.parse import SplitResult, urlsplit
+from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 
 import httpx
 import jwt
@@ -90,13 +91,13 @@ class HearthClient:
             )
         self._base = base_url.rstrip("/")
         _require_secure_base(self._base)
-        self._realm = realm_id
+        self._base, self._realm, self._issuer = _split_base(self._base, realm_id)
         self._token = access_token
         self._audience = audience
         self._client_id = client_id
         self._client_secret = client_secret
         self._jwks_cache = JwksCache(
-            f"{self._base}/.well-known/jwks.json", ttl=jwks_ttl, timeout=timeout
+            f"{self._issuer}/.well-known/jwks.json", ttl=jwks_ttl, timeout=timeout
         )
         self._realm_metadata: dict[str, Any] | None = None  # realm discovery, cached
         self._http = httpx.Client(
@@ -654,7 +655,7 @@ class HearthClient:
             raise TokenInvalidError("header has no kid")
 
         key = self._jwks_cache.get_key(kid)
-        expected_iss = (issuer_url or self._base).rstrip("/")
+        expected_iss = (issuer_url or self._issuer).rstrip("/")
         expected_aud = audience or self._audience
 
         # PyJWT checks the signature first, then exp, iss, aud, nbf and iat,
@@ -879,6 +880,45 @@ class HearthClient:
 
     def __exit__(self, *args):
         self.close()
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+        return True
+    except ValueError:
+        return False
+
+
+def _split_base(base: str, realm_setting: str) -> tuple[str, str, str]:
+    """Derive ``(root, realm, issuer)`` from the configured address.
+
+    When the address ends in ``/realms/{name}`` (a trailing slash is already
+    stripped, any path before it stays part of the root, ``{name}`` is decoded
+    once) the root is the rest and the realm is that name; otherwise the root is
+    the whole address and the realm is the setting. A setting that is a
+    different *name* from the one in the address is a configuration error; a
+    UUID setting may name the same realm, so the paths use the name and
+    ``X-Realm-ID`` the setting. ``issuer`` is ``{root}/realms/{realm}``.
+    """
+    base = base.rstrip("/")
+    parts = urlsplit(base)
+    segs = parts.path.split("/")
+    url_realm: str | None = None
+    root = base
+    if len(segs) >= 2 and segs[-2] == "realms" and segs[-1]:
+        url_realm = unquote(segs[-1])
+        root = urlunsplit((parts.scheme, parts.netloc, "/".join(segs[:-2]), "", "")).rstrip("/")
+    if url_realm is not None:
+        if realm_setting and not _is_uuid(realm_setting) and realm_setting != url_realm:
+            raise ConfigurationError(
+                f'realm "{realm_setting}" does not match the realm "{url_realm}" in the base URL'
+            )
+        realm = url_realm
+    else:
+        realm = realm_setting
+    issuer = f"{root}/realms/{realm}" if realm else root
+    return root, realm, issuer
 
 
 def _require_secure_base(base_url: str) -> None:

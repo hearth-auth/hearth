@@ -51,7 +51,7 @@ def _sign_jwt(private_key, payload: dict, kid: str) -> str:
 
 
 def _valid_payload(
-    issuer: str = "http://localhost:8420",
+    issuer: str = "http://localhost:8420/realms/realm-1",
     permissions: list | None = None,
     roles: list | None = None,
 ) -> dict:
@@ -169,7 +169,7 @@ class TestHearthFastAPIDepBasic:
             import httpx
 
             jwks = _make_jwks(x_b64, kid)
-            respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
+            respx_mock.get("http://localhost:8420/realms/realm-1/.well-known/jwks.json").mock(
                 return_value=httpx.Response(200, json=jwks)
             )
         return HearthFastAPIDep(client=client, mode="embedded")
@@ -267,7 +267,7 @@ class TestHearthFastAPIDepPermissions:
         from hearth.fastapi import HearthFastAPIDep
 
         jwks = _make_jwks(x_b64, kid)
-        respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
+        respx_mock.get("http://localhost:8420/realms/realm-1/.well-known/jwks.json").mock(
             return_value=httpx.Response(200, json=jwks)
         )
         client = HearthClient("http://localhost:8420", realm_id="realm-1")
@@ -308,7 +308,7 @@ class TestHearthFastAPIDepPermissions:
 
         private_key, x_b64, kid = _make_ed25519_key()
         jwks = _make_jwks(x_b64, kid)
-        respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
+        respx_mock.get("http://localhost:8420/realms/realm-1/.well-known/jwks.json").mock(
             return_value=httpx.Response(200, json=jwks)
         )
         client = HearthClient("http://localhost:8420", realm_id="realm-1")
@@ -352,7 +352,7 @@ class TestRequirePermission:
 
         private_key, x_b64, kid = _make_ed25519_key()
         jwks = _make_jwks(x_b64, kid)
-        respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
+        respx_mock.get("http://localhost:8420/realms/realm-1/.well-known/jwks.json").mock(
             return_value=httpx.Response(200, json=jwks)
         )
         client = HearthClient("http://localhost:8420", realm_id="realm-1")
@@ -430,7 +430,7 @@ class TestFastAPIIntegration:
         from hearth.fastapi import HearthFastAPIDep, VerifiedClaims
 
         jwks = _make_jwks(x_b64, kid)
-        respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
+        respx_mock.get("http://localhost:8420/realms/realm-1/.well-known/jwks.json").mock(
             return_value=httpx.Response(200, json=jwks)
         )
 
