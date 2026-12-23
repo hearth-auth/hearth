@@ -18,6 +18,7 @@ pub(crate) struct OfflineStore {
     pub(crate) audit: Arc<dyn AuditEngine>,
     pub(crate) rbac: Arc<dyn RbacEngine>,
     pub(crate) config: Config,
+    pub(crate) data_dir: PathBuf,
 }
 
 impl OfflineStore {
@@ -46,6 +47,15 @@ impl OfflineStore {
             return Err(format!(
                 "data directory '{}' does not exist; pass --data-dir or a --config whose \
                  storage.data_dir names the node's store",
+                data_dir.display()
+            )
+            .into());
+        }
+        if !holds_a_store(&data_dir)? {
+            return Err(format!(
+                "data directory '{}' holds no store. Check that --data-dir or --config names the \
+                 right one. For a new server, start `hearth serve` and create the first \
+                 administrator on the setup page",
                 data_dir.display()
             )
             .into());
@@ -96,6 +106,16 @@ impl OfflineStore {
             audit,
             rbac,
             config,
+            data_dir,
         })
     }
+}
+
+fn holds_a_store(data_dir: &Path) -> std::io::Result<bool> {
+    for file in ["FORMAT", "hearth.wal", "hearth.keys"] {
+        if data_dir.join(file).try_exists()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

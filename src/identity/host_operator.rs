@@ -80,11 +80,7 @@ fn create(
     request: &CreateUserRequest,
 ) -> Result<HostOperator, HostOperatorError> {
     let system = crate::identity::keys::system_realm_id();
-    let nobody = identity
-        .list_users(&system, &PageRequest::new(0, 1))?
-        .items
-        .is_empty();
-    if nobody && super::onboarding::is_first_run(identity)? {
+    if super::onboarding::never_set_up(identity)? {
         return Err(HostOperatorError::NotSetUp);
     }
     if identity

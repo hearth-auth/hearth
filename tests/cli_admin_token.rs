@@ -9,6 +9,7 @@ use tower::ServiceExt;
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, EmbeddedAuditEngine};
 use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::key_encryption::StorageKek;
+use hearth::identity::onboarding::{consume_setup_token, ensure_setup_token};
 use hearth::identity::prelude::*;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
@@ -483,6 +484,11 @@ fn create(config: &Path, more: &[&str]) -> Run {
     hearth(&args)
 }
 
+fn setup_link(e: &Engines, data_dir: &Path) -> Option<String> {
+    let identity = e.identity.as_ref();
+    ensure_setup_token(identity, data_dir, None, None, None, false).expect("setup token")
+}
+
 fn holds_admin(e: &Engines, email: &str) -> bool {
     let user = e.identity.get_user_by_email(&system_realm(), email);
     let user = user.expect("read").expect("account");
@@ -589,6 +595,13 @@ fn admin_create_needs_a_stopped_server_a_store_that_was_set_up_and_no_cluster() 
     let dir = tempfile::tempdir().expect("tempdir");
     let empty = dir.path().join("empty");
     std::fs::create_dir(&empty).expect("empty data dir");
+    let run = create(&write_config(dir.path(), &empty), &["--user", NEW_OPERATOR]);
+    assert_ne!(run.code, Some(0), "a folder without a store");
+    assert!(run.stderr.contains("setup page"), "{}", run.stderr);
+    let files = std::fs::read_dir(&empty).expect("folder").count();
+    assert_eq!(files, 0, "the folder stays empty, so the service can start");
+
+    drop(open(&empty));
     let run = create(&write_config(dir.path(), &empty), &["--user", NEW_OPERATOR]);
     assert_ne!(run.code, Some(0), "a store that was never set up");
     assert!(run.stderr.contains("setup page"), "{}", run.stderr);
@@ -709,4 +722,59 @@ fn admin_create_needs_the_key_the_store_was_written_with() {
         let user = e.identity.get_user_by_email(&system_realm(), NEW_OPERATOR);
         assert!(user.expect("read").is_none(), "{keys:?}: no account");
     }
+}
+
+#[test]
+fn admin_create_closes_the_setup_page_of_the_first_start() {
+    for realm in [Some("customers"), None] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let link = {
+            let e = open(&data_dir);
+            let link = setup_link(&e, &data_dir).expect("the first start opens the page");
+            if let Some(name) = realm {
+                let request = CreateRealmRequest {
+                    name: name.into(),
+                    config: None,
+                };
+                e.identity.create_realm(&request).expect("realm");
+            }
+            link
+        };
+        if realm.is_none() {
+            seed_store(&data_dir);
+        }
+        let config = write_config(dir.path(), &data_dir);
+        let run = create(&config, &["--user", NEW_OPERATOR]);
+        assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+
+        let e = open(&data_dir);
+        let after_a_restart = setup_link(&e, &data_dir);
+        assert_eq!(after_a_restart, None, "realm {realm:?}");
+        let page = consume_setup_token(e.identity.as_ref(), &data_dir, &link);
+        assert!(page.is_err(), "realm {realm:?}: the old link still works");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn admin_create_says_what_to_do_when_the_link_cannot_be_written() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_dir = dir.path().join("data");
+    seed_store(&data_dir);
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full");
+    let out = Command::new(env!("CARGO_BIN_EXE_hearth"))
+        .args(["admin", "create", "--user", NEW_OPERATOR, "--config"])
+        .arg(write_config(dir.path(), &data_dir))
+        .env_remove("HEARTH_KEK")
+        .env("HEARTH_MASTER_KEY", MASTER_KEY)
+        .stdout(full.expect("/dev/full"))
+        .output()
+        .expect("run hearth");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("was created") && stderr.contains("another address"),
+        "{stderr}"
+    );
 }

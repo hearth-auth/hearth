@@ -1,10 +1,11 @@
 ## Why
 
-When no administrator could sign in to the console, there was no way back. The setup page is closed once a realm exists, and `hearth admin token` needs an account that holds `hearth.admin`. A server whose realms all come from `hearth.yaml` never showed the setup page at all.
+When no administrator could sign in to the console, there was no way back. The setup page is closed once a realm exists, and `hearth admin token` needs an account that holds `hearth.admin`. A server whose realms all come from `hearth.yaml` opens the setup page only with the token of its first start.
 
 ## What Changes
 
 - New command `hearth admin create`. On the host of a stopped server it creates a new operator, an account in the system realm with `hearth.admin`, and prints a link that sets the password once.
+- The command closes the setup page of the first start. A server with an account in the system realm no longer opens that page again at a start.
 
 ## Capabilities
 

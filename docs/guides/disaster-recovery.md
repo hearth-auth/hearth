@@ -790,9 +790,16 @@ system realm, or when the realms come from `hearth.yaml` and the server never ha
 create a new one on the host. You need the host's shell, the same
 `hearth.yaml` and the same `HEARTH_MASTER_KEY` and `HEARTH_KEK` as the server.
 
+Run it as the user that runs the service: files that root creates in the data directory can stop the
+service from starting. With the unit from `deploy/systemd`, `systemd-run` gives the command that user
+and the environment of the service:
+
 ```bash
 systemctl stop hearth
-hearth admin create --config /etc/hearth/hearth.yaml --user ops@example.com
+systemd-run --pipe --wait --uid=hearth --gid=hearth \
+  --property=WorkingDirectory=/var/lib/hearth \
+  --property=EnvironmentFile=/etc/hearth/hearth.env \
+  /usr/local/bin/hearth admin create --config /etc/hearth/hearth.yaml --user ops@example.com
 systemctl start hearth
 ```
 
@@ -803,6 +810,7 @@ whoever opens it first owns the account. The first sign-in then asks for a secon
 - It creates a new account and never changes an existing one. When the address is already taken in
   the system realm, use another address, then repair the old account in the console.
 - It also works while other operators exist, and says how many there are.
+- It closes the setup page of the first start, if that was never used.
 - The audit trail of the system realm records the account and the role, with `issuer` set to
   `host CLI`.
 - A cluster node's data directory is refused, because the account would exist on that node only.

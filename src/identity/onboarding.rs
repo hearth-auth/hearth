@@ -79,6 +79,12 @@ pub fn is_first_run(engine: &dyn IdentityEngine) -> Result<bool, IdentityError> 
     Ok(page.items.is_empty())
 }
 
+pub(super) fn never_set_up(engine: &dyn IdentityEngine) -> Result<bool, IdentityError> {
+    let system = crate::identity::keys::system_realm_id();
+    let accounts = engine.list_users(&system, &crate::core::PageRequest::new(0, 1))?;
+    Ok(accounts.items.is_empty() && is_first_run(engine)?)
+}
+
 pub fn ensure_setup_token(
     engine: &dyn IdentityEngine,
     data_dir: &Path,
@@ -101,7 +107,7 @@ pub fn ensure_setup_token(
         return Ok(Some(token));
     }
 
-    if is_first_run(engine)? {
+    if never_set_up(engine)? {
         let token = generate_setup_token()?;
         write_setup_token_file(&path, &token)?;
         log_and_notify_setup_url(
@@ -194,7 +200,7 @@ pub fn consume_setup_token(
     }
 }
 
-fn remove_setup_token(data_dir: &Path) {
+pub fn remove_setup_token(data_dir: &Path) {
     let path = setup_token_path(data_dir);
     if path.exists() {
         if let Err(e) = std::fs::remove_file(&path) {
