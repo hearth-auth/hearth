@@ -721,7 +721,7 @@ async fn mfa_challenge_post_with_pending_required_action_blocks_session() {
             &rig.realm_id,
             &rig.user_id,
             &UpdateUserRequest {
-                required_actions: Some(vec![RequiredAction::UpdatePassword]),
+                add_required_actions: vec![RequiredAction::UpdatePassword],
                 ..Default::default()
             },
         )

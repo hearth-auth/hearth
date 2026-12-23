@@ -76,6 +76,7 @@ mod token_validation;
 pub(super) mod txn;
 mod user_search;
 mod user_walk;
+mod user_write;
 mod users;
 mod webhooks;
 
