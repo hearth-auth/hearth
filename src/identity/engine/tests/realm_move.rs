@@ -276,6 +276,7 @@ impl Portal {
             "usr:srch:ob:",
             "rba:role_use:",
             "rba:group_use:",
+            "org:id:",
         ];
         rows.filter(|(key, _)| !of_the_realm.iter().any(|prefix| key.starts_with(prefix)))
             .collect()

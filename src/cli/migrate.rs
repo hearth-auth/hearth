@@ -18,14 +18,13 @@ pub(crate) fn run_migrate_keycloak(
     realm: Option<&str>,
     dry_run: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(dir) = data_dir {
+        refuse_cluster_node_store(dir, "hearth migrate keycloak", dry_run)?;
+    }
     let export: KeycloakRealmExport = KeycloakImporter::parse(&std::fs::read(file)?)?;
-    run_import(
-        "keycloak",
-        data_dir,
-        realm,
-        dry_run,
-        |identity, rbac, realm| KeycloakImporter::new(identity, rbac).import_realm(&export, realm),
-    )
+    run_import(data_dir, realm, dry_run, |identity, rbac, realm| {
+        KeycloakImporter::new(identity, rbac).import_realm(&export, realm)
+    })
 }
 
 pub(crate) fn run_migrate_auth0(
@@ -34,18 +33,16 @@ pub(crate) fn run_migrate_auth0(
     realm: Option<&str>,
     dry_run: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(dir) = data_dir {
+        refuse_cluster_node_store(dir, "hearth migrate auth0", dry_run)?;
+    }
     let bundle: Auth0Bundle = Auth0Importer::parse(&std::fs::read(file)?)?;
-    run_import(
-        "auth0",
-        data_dir,
-        realm,
-        dry_run,
-        |identity, rbac, realm| Auth0Importer::new(identity, rbac).import_bundle(&bundle, realm),
-    )
+    run_import(data_dir, realm, dry_run, |identity, rbac, realm| {
+        Auth0Importer::new(identity, rbac).import_bundle(&bundle, realm)
+    })
 }
 
 fn run_import(
-    source: &str,
     data_dir: Option<&std::path::Path>,
     realm: Option<&str>,
     dry_run: bool,
@@ -69,7 +66,6 @@ fn run_import(
             "--data-dir is required for a real migration (use --dry-run to validate without \
              writing)",
         )?;
-        refuse_cluster_node_store(data_dir, &format!("hearth migrate {source}"), dry_run)?;
         std::fs::create_dir_all(data_dir)?;
         cli_storage_config(data_dir)
     };
