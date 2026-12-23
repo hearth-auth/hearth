@@ -1,11 +1,11 @@
 {% extends "ui/_layout.html" %}
-{% block title %}Not Found{% endblock %}
+{% block title %}{{ title }}{% endblock %}
 {% block body %}
 <div class="flex flex-col items-center py-16 text-center">
   <div class="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-ht-surface-elevated">
     <svg class="h-8 w-8 text-ht-content-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
   </div>
-  <h1 class="mb-2 font-display text-2xl font-medium text-ht-content-primary">Not Found</h1>
+  <h1 class="mb-2 font-display text-2xl font-medium text-ht-content-primary">{{ title }}</h1>
   <p class="mb-6 text-sm text-ht-content-muted">{{ message }}</p>
   <a href="/ui/" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Return to the dashboard</a>
 </div>

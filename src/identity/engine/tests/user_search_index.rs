@@ -322,3 +322,22 @@ proptest::proptest! {
         }
     }
 }
+
+#[test]
+fn a_search_finds_a_name_with_a_letter_that_ends_in_byte_ff() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    create(&engine, &realm, "pierre@example.com", "Pierre Lou\u{ff}s");
+    create(&engine, &realm, "li@example.com", "Li ab\u{5fff}");
+    create(&engine, &realm, "other@example.com", "Louis Pierre");
+    merge_all(&engine, &realm);
+
+    for (query, email) in [
+        ("lou\u{ff}", "pierre@example.com"),
+        ("lou\u{ff}s", "pierre@example.com"),
+        ("Pierre Lou\u{ff}s", "pierre@example.com"),
+        ("ab\u{5fff}", "li@example.com"),
+    ] {
+        assert_eq!(emails(&search(&engine, &realm, query)), [email], "{query}");
+    }
+}

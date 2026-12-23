@@ -1,4 +1,5 @@
 use super::*;
+use crate::backup::DekWrappingParams;
 
 #[test]
 fn missing_passphrase_for_encrypted_archive_returns_error() {
@@ -87,6 +88,7 @@ fn unrecognized_member_is_hard_error() {
             slug: slug.to_string(),
             record_counts: RecordCounts::default(),
             audit_chain_included: false,
+            direct_grants_included: false,
         }],
         checksums: std::collections::BTreeMap::new(),
         sections_encrypted: true,
@@ -178,6 +180,7 @@ fn make_archive_with_signing_key(
             slug: slug.to_string(),
             record_counts: RecordCounts::default(),
             audit_chain_included: false,
+            direct_grants_included: false,
         }],
         checksums: std::collections::BTreeMap::new(),
         sections_encrypted: true,
@@ -281,7 +284,7 @@ fn signing_key_round_trips_when_present() {
     };
     source
         .identity
-        .import_realm(&create_req, Some(realm_id.clone()), None)
+        .import_realm(&create_req, Some(realm_id.clone()), None, None)
         .expect("source realm");
     let original_pkcs8 = source
         .identity
@@ -413,7 +416,7 @@ fn the_check_pass_parses_every_record_member() {
         }
         let mut line: &[u8] = b"{\"id\": [\n";
         assert!(
-            check_records(
+            super::super::check::check_records(
                 name,
                 &mut line,
                 &mut RestoreProgress::new("check", RESTORE_PROGRESS_INTERVAL)
@@ -451,4 +454,43 @@ fn a_malformed_record_line_is_refused_before_any_write() {
             .is_none(),
         "nothing may be written before every record line parsed"
     );
+}
+
+#[test]
+fn a_record_longer_than_the_limit_is_refused_before_any_write() {
+    let archive_dir = TempDir::new().expect("archive tmpdir");
+    let rig = make_rig();
+    let realm_uuid = "00000000-0000-0000-0000-000000000869";
+    let line = "x".repeat(17 * 1024 * 1024);
+    let archive_path = make_test_archive_with(
+        &archive_dir,
+        "long",
+        realm_uuid,
+        &[("roles.ndjson", line.as_str())],
+    );
+    let reader = BackupArchive::open(&archive_path).expect("open");
+
+    let err = importer(&rig)
+        .import_realm("long", &reader, &opts_with_passphrase())
+        .expect_err("a record of 17 MiB must be refused");
+
+    assert!(err.to_string().contains("longer than"), "got {err}");
+}
+
+#[test]
+fn key_derivation_costs_far_above_ours_are_refused_at_once() {
+    let dek = BackupExporter::generate_dek().expect("dek");
+    let (wrapped, params) =
+        BackupExporter::wrap_dek_at_cost(&dek, &test_passphrase(), (8, 1, 1)).expect("wrap");
+    for (m_cost, t_cost, p_cost) in [(u32::MAX, 1, 1), (8, u32::MAX, 1), (8, 1, u32::MAX)] {
+        let params = DekWrappingParams {
+            m_cost,
+            t_cost,
+            p_cost,
+            ..params.clone()
+        };
+        let err = BackupExporter::unwrap_dek(&wrapped, &params, &test_passphrase())
+            .expect_err("the costs are refused");
+        assert!(err.to_string().contains("above the limits"), "{err}");
+    }
 }

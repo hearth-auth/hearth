@@ -6,7 +6,7 @@ use crate::audit::AuditEngine;
 use crate::core::{Clock, EpochCell, LockUnpoisoned, RealmId};
 use crate::identity::keys;
 use crate::identity::tokens::{self, SigningKey};
-use crate::identity::types::RealmStatus;
+use crate::identity::types::{RealmStatus, RestoreRunId};
 use crate::identity::webauthn::WebAuthnChallengeStore;
 use crate::storage::StorageEngine;
 
@@ -72,6 +72,10 @@ pub struct EmbeddedIdentityEngine {
     pub(super) txn_locks: advisory_lock::AdvisoryLockMap,
     // INVARIANT: guard held for the entire sync realm lifecycle operation; released when the method returns.
     pub(super) realm_ops_lock: Mutex<()>,
+    // INVARIANT: guard held only while an id is added or removed; the id stays in the set until its cascade ends.
+    pub(super) running_realm_deletes: Arc<Mutex<std::collections::HashSet<RealmId>>>,
+    // INVARIANT: guard held only while a run is added, removed or looked up; a run is in the set from before its claim is written until it ends.
+    pub(super) running_realm_restores: Mutex<std::collections::HashSet<RestoreRunId>>,
     // INVARIANT: guard held for the entire sync org write operation; released when the method returns.
     pub(super) org_write_lock: Mutex<()>,
     pub(super) search_merge_lock: Mutex<std::collections::HashMap<RealmId, Vec<u8>>>,
