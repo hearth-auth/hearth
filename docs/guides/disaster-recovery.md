@@ -187,6 +187,21 @@ This is **handled automatically**: Hearth's WAL reader (see
 everything after the last fully-verified record. Operators do not
 intervene for the normal torn-write case.
 
+A power loss can also leave a run of zero bytes at the end of the WAL. Hearth
+drops it in the same way.
+
+### When Hearth refuses to start
+
+If complete records follow the damaged part, the damage is not a torn tail:
+
+```
+WAL segment is corrupt at byte offset N, but valid records follow it
+```
+
+Hearth stops, whatever the length of the damaged part, and leaves the file as it
+is, because truncation would discard acknowledged writes. Copy the data directory
+first, then restore the latest backup.
+
 ### When operator action is required
 
 - **The warning persists across multiple restarts.** This indicates the
@@ -217,15 +232,16 @@ that moment (a full disk, a failing device) can still leave the header short.
 You see this at startup:
 
 ```
-WARN storage: WAL recovery: header is shorter than one complete header
-              (write fault during segment creation or rotation) —
+WARN storage: WAL recovery: header is incomplete (write fault or power
+              loss during segment creation or rotation) —
               re-initialising an empty segment; no record can be lost
               because the record region starts at byte 82
 ```
 
 This is **handled automatically**, and it loses nothing. Records begin at byte
 82, and the shortest record is 24 bytes, so a segment of 81 bytes or fewer holds
-no record at all. Hearth re-initialises it as an empty segment and starts.
+no record at all. The same is true of a segment of exactly 82 zero bytes, which a
+power loss can leave. Hearth re-initialises it as an empty segment and starts.
 
 If the fault happened during a *rotation*, the writes that segment held were
 already flushed to an SST before the truncation, so they are still on disk.
@@ -252,6 +268,10 @@ that one does hold records.
 A write fault in the WAL fences it. A fenced node serves reads normally and
 refuses **every** write, because bytes written after a torn record are discarded
 on replay: acknowledging them would acknowledge data that recovery throws away.
+Writes that were already waiting when the fault happened are refused too. The node
+also stops flushing its memtable, on shutdown too, because the memtable holds the
+refused writes. The log then says `memtable flush on shutdown failed; the WAL still
+holds every acknowledged write`, which is expected.
 
 You see this once, when it engages:
 

@@ -42,6 +42,8 @@ pub struct FaultConfig {
     pub fail_next_rename: Arc<AtomicBool>,
     pub fail_next_remove_file: Arc<AtomicBool>,
     pub fail_next_sync_dir: Arc<AtomicBool>,
+    pub tear_next_write: Arc<AtomicBool>,
+    pub fail_next_wal_header_sync: Arc<AtomicBool>,
     pub kill_countdown: Arc<AtomicU64>,
     pub kill_waits_for_marker: Arc<AtomicBool>,
     pub kill_at_marker: Arc<AtomicBool>,
@@ -66,6 +68,8 @@ impl Default for FaultConfig {
             fail_next_rename: Arc::new(AtomicBool::new(false)),
             fail_next_remove_file: Arc::new(AtomicBool::new(false)),
             fail_next_sync_dir: Arc::new(AtomicBool::new(false)),
+            tear_next_write: Arc::new(AtomicBool::new(false)),
+            fail_next_wal_header_sync: Arc::new(AtomicBool::new(false)),
             kill_countdown: Arc::new(AtomicU64::new(u64::MAX)),
             kill_waits_for_marker: Arc::new(AtomicBool::new(false)),
             kill_at_marker: Arc::new(AtomicBool::new(false)),
@@ -102,6 +106,14 @@ impl FaultConfig {
 
     pub fn arm_sync_dir_failure(&self) {
         self.fail_next_sync_dir.store(true, Ordering::SeqCst);
+    }
+
+    pub fn arm_torn_write(&self) {
+        self.tear_next_write.store(true, Ordering::SeqCst);
+    }
+
+    pub fn arm_wal_header_sync_failure(&self) {
+        self.fail_next_wal_header_sync.store(true, Ordering::SeqCst);
     }
 
     pub fn kill_after_ops(&self, n: u64) {
@@ -190,6 +202,9 @@ impl FaultConfig {
         self.fail_next_rename.store(false, Ordering::SeqCst);
         self.fail_next_remove_file.store(false, Ordering::SeqCst);
         self.fail_next_sync_dir.store(false, Ordering::SeqCst);
+        self.tear_next_write.store(false, Ordering::SeqCst);
+        self.fail_next_wal_header_sync
+            .store(false, Ordering::SeqCst);
         self.writes_before_failure.store(u64::MAX, Ordering::SeqCst);
         self.write_count.store(0, Ordering::SeqCst);
         self.kill_countdown.store(u64::MAX, Ordering::SeqCst);
@@ -300,7 +315,9 @@ impl FsFile for FaultFsFile {
             return Err(io::Error::other("injected write fault"));
         }
         let count = self.config.write_count.fetch_add(1, Ordering::SeqCst);
-        if count >= self.config.writes_before_failure.load(Ordering::SeqCst) {
+        if self.config.tear_next_write.swap(false, Ordering::SeqCst)
+            || count >= self.config.writes_before_failure.load(Ordering::SeqCst)
+        {
             let half = buf.len() / 2;
             if half > 0 {
                 self.inner.write_all(&buf[..half])?;
@@ -331,6 +348,14 @@ impl FsFile for FaultFsFile {
         self.config.tick(&self.path)?;
         if self.config.fail_next_sync.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other("injected sync fault"));
+        }
+        if self.path.extension().is_some_and(|ext| ext == "wal")
+            && self
+                .config
+                .fail_next_wal_header_sync
+                .swap(false, Ordering::SeqCst)
+        {
+            return Err(io::Error::other("injected WAL header sync fault"));
         }
         let result = self.inner.sync_all();
         if result.is_ok() {

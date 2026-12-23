@@ -470,6 +470,7 @@ impl EmbeddedStorageEngine {
     }
 
     fn flush_holding_lock(&self) -> Result<(), StorageError> {
+        self.wal.refuse_if_fenced()?;
         let flushed = self.active_memtable.flush_streaming(|map| {
             let sst_num = self
                 .sst_counter
