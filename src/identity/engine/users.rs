@@ -510,6 +510,7 @@ impl EmbeddedIdentityEngine {
                         if session.is_valid(self.clock.now()) {
                             self.tell_clients_of_logout(realm_id, &session_id, user_id);
                         }
+                        doomed.push(keys::encode_session_child(session.browser(), &session_id));
                         doomed.extend(keys::session_created_keys(
                             &session_id,
                             session.created_at(),
