@@ -598,11 +598,6 @@ mod tests {
     }
 
     #[test]
-    fn pre_token_webhook_egress_refuses_redirect_to_internal() {
-        assert_redirect_refused("identity::pre_token_webhook");
-    }
-
-    #[test]
     fn admin_test_ping_egress_refuses_redirect_to_internal() {
         assert_redirect_refused("web::admin::webhooks::fire_test_ping");
     }

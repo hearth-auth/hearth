@@ -106,6 +106,10 @@ fn sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {
                 .route_layer(cont.clone()),
         )
         .route(
+            "/mfa-recovery",
+            axum::routing::get(handlers::mfa_recovery_form),
+        )
+        .route(
             "/mfa-otp-challenge",
             axum::routing::get(handlers::mfa_otp_challenge_form)
                 .post(handlers::mfa_otp_challenge_submit)
@@ -859,8 +863,7 @@ fn admin_application_session_and_audit_routes(routes: WebRouter) -> WebRouter {
         )
         .route(
             "/admin/api/realms/{realm}/audit/config",
-            axum::routing::get(admin::admin_api_audit_config_get)
-                .put(admin::admin_api_audit_config_put),
+            axum::routing::get(admin::admin_api_audit_config_get),
         )
         .route(
             "/admin/api/realms/{realm}/audit/prune",

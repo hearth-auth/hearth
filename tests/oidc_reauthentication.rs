@@ -10,9 +10,10 @@ use hearth::core::{Clock, RealmId, SystemClock, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    CleartextPassword, ClientTrustLevel, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, OAuthClient, RealmConfig,
-    RegisterClientRequest, TokenExchangeRequest, UpdateUserRequest, UserStatus,
+    CleartextPassword, ClientTrustLevel, CodeChallengeMethod, CreateRealmRequest,
+    CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
+    OAuthClient, PushedAuthorizationRequest, RealmConfig, RegisterClientRequest,
+    TokenExchangeRequest, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::EmbeddedRbacEngine;
@@ -407,4 +408,64 @@ async fn a_forged_marker_does_not_skip_the_sign_in() {
         is_sign_in_page(&rig, &next),
         "a marker without a valid signature must not skip the sign-in, got {next}"
     );
+}
+
+fn pushed_uri(rig: &Rig, prompt: Option<&str>, max_age: Option<u32>) -> String {
+    let challenge = URL_SAFE_NO_PAD.encode(ring::digest::digest(
+        &ring::digest::SHA256,
+        VERIFIER.as_bytes(),
+    ));
+    let pushed = rig
+        .identity
+        .push_authorization_request(
+            &rig.realm_id,
+            &PushedAuthorizationRequest {
+                organization: None,
+                client_id: rig.client.client_id().clone(),
+                redirect_uri: CALLBACK.to_string(),
+                scope: "openid".to_string(),
+                state: "s-782".to_string(),
+                resource: None,
+                response_type: "code".to_string(),
+                code_challenge: Some(challenge),
+                code_challenge_method: Some(CodeChallengeMethod::S256),
+                nonce: Some("n-782".to_string()),
+                request: None,
+                response_mode: None,
+                prompt: prompt.map(str::to_string),
+                max_age,
+            },
+        )
+        .expect("push");
+    format!(
+        "/ui/realms/{}/oauth/authorize?client_id={}&request_uri={}",
+        rig.realm_name,
+        rig.client.client_id().as_uuid(),
+        form_urlencoded::byte_serialize(pushed.request_uri.as_bytes()).collect::<String>()
+    )
+}
+
+#[tokio::test]
+async fn a_pushed_request_for_a_new_sign_in_completes_after_it() {
+    for (prompt, max_age) in [(Some("login"), None), (None, Some(0))] {
+        let rig = build_rig();
+        let what = format!("{prompt:?} {max_age:?}");
+        let mut browser = signed_in_browser(&rig).await;
+        let resp = browser.get(&pushed_uri(&rig, prompt, max_age)).await;
+        let to_login = location(&resp).expect("authorize redirects");
+        assert!(is_sign_in_page(&rig, &to_login), "{what}: got {to_login}");
+        let before = unix_secs();
+        let (next, _) = complete_forced_sign_in(&rig, &mut browser, &to_login).await;
+        assert!(next.starts_with(CALLBACK), "{what}: got {next}");
+        assert_eq!(query_param(&next, "state").as_deref(), Some("s-782"));
+        let claims = id_token_claims(&rig, &next);
+        assert_eq!(claims["nonce"], "n-782", "{what}: {claims}");
+        assert!(claims["auth_time"].as_i64() >= Some(before), "{what}");
+    }
+
+    let rig = build_rig();
+    let mut browser = signed_in_browser(&rig).await;
+    let resp = browser.get(&pushed_uri(&rig, None, Some(3600))).await;
+    let next = location(&resp).expect("authorize redirects");
+    assert!(next.starts_with(CALLBACK), "a recent sign-in: {next}");
 }

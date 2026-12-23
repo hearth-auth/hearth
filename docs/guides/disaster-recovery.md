@@ -717,22 +717,16 @@ tokens fail. Never use a window after a compromise.
    its local signing-key and token-claims caches when it sees the epoch
    move. You do not need to restart the other nodes.
 
-2. **Force re-issuance of all in-flight tokens.** Existing access tokens
-   stay valid until they hit `exp`. To invalidate all active sessions
-   immediately, bump the session version for the realm — clients will
-   re-authenticate against the new key on their next request:
+2. **Know when tokens signed by the old key stop working.** After a
+   revoking rotation Hearth refuses them at once, access tokens and refresh
+   tokens alike, so every app has to sign its users in again. A resource
+   server that checks tokens by itself refuses them once it has fetched the
+   new JWKS: restart it, or clear its JWKS cache, if you cannot wait for the
+   cache to expire.
 
-   ```bash
-   curl -s -X POST \
-     -H "Authorization: Bearer $ADMIN_TOKEN" \
-     -H "X-Realm-ID: <realm-uuid>" \
-     https://auth.example.com/admin/realms/<realm-uuid>/sv-bump-all
-   # Returns: {"bumped":<n>}
-   # Returns 404 if session versioning is disabled for this realm.
-   ```
-
-   Also requires `hearth.realm.admin`. This is a heavy operation — it
-   generates one delta entry per active session.
+   A rotation does not end browser sign-ins. To end one, revoke the session
+   with `DELETE /admin/sessions/{id}` (list a user's sessions with
+   `GET /admin/users/{id}/sessions`).
 
 3. **Verify rotation took effect.** After a revoking rotation the
    realm's JWKS carries only the new key. After a rotation with a

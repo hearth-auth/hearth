@@ -1,19 +1,16 @@
-use std::sync::Arc;
-
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use crate::core::{ClientId, RealmId};
 
-use super::super::{extract_realm_id, resolve_realm_by_name, AppState};
+use super::super::AppState;
 
 async fn cors_origin_for_client(
     state: &AppState,
     realm_id: &RealmId,
     client_id: &ClientId,
     request_origin: &str,
-) -> Option<axum::http::HeaderValue> {
+) -> Option<HeaderValue> {
     let client = state
         .identity
         .get_client(realm_id, client_id)
@@ -24,7 +21,7 @@ async fn cors_origin_for_client(
         extract_origin_base(allowed_origin).is_some_and(|base| base == origin_base)
     });
     if allowed {
-        axum::http::HeaderValue::from_str(request_origin).ok()
+        HeaderValue::from_str(request_origin).ok()
     } else {
         None
     }
@@ -45,7 +42,7 @@ pub(super) async fn apply_cors_to_response(
     client_id: &ClientId,
     request_headers: &HeaderMap,
 ) {
-    let Some(origin_val) = request_headers.get(axum::http::header::ORIGIN) else {
+    let Some(origin_val) = request_headers.get(header::ORIGIN) else {
         return;
     };
     let Ok(origin_str) = origin_val.to_str() else {
@@ -54,61 +51,33 @@ pub(super) async fn apply_cors_to_response(
     if let Some(allow_origin) = cors_origin_for_client(state, realm_id, client_id, origin_str).await
     {
         let h = resp.headers_mut();
+        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allow_origin);
         h.insert(
-            axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN,
-            allow_origin,
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("DPoP-Nonce"),
         );
+        h.append(header::VARY, HeaderValue::from_static("Origin"));
     }
 }
 
-fn token_options_preflight(
-    State(_state): State<Arc<AppState>>,
-    headers: &HeaderMap,
-    _realm_id: RealmId,
-) -> Response {
-    build_cors_preflight_response(headers.get(axum::http::header::ORIGIN))
-}
-
-pub(super) fn build_cors_preflight_response(origin: Option<&axum::http::HeaderValue>) -> Response {
+pub(super) async fn preflight(headers: HeaderMap) -> Response {
     let mut resp = StatusCode::NO_CONTENT.into_response();
     let h = resp.headers_mut();
     h.insert(
-        axum::http::header::ACCESS_CONTROL_ALLOW_METHODS,
-        axum::http::HeaderValue::from_static("POST, OPTIONS"),
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("POST, OPTIONS"),
     );
     h.insert(
-        axum::http::HeaderName::from_static("access-control-allow-headers"),
-        axum::http::HeaderValue::from_static("Authorization, Content-Type"),
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("Authorization, Content-Type, DPoP, X-Realm-ID"),
     );
     h.insert(
-        axum::http::HeaderName::from_static("access-control-max-age"),
-        axum::http::HeaderValue::from_static("86400"),
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("86400"),
     );
-    if let Some(origin_hv) = origin {
-        if let Ok(hv) = axum::http::HeaderValue::try_from(origin_hv.as_bytes()) {
-            h.insert(axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, hv);
-        }
+    h.insert(header::VARY, HeaderValue::from_static("Origin"));
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
     }
     resp
-}
-
-pub(super) async fn token_preflight(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
-    let Ok(realm_id) = extract_realm_id(&headers) else {
-        return StatusCode::NO_CONTENT.into_response();
-    };
-    token_options_preflight(State(state), &headers, realm_id)
-}
-
-pub(super) async fn realm_token_preflight(
-    State(state): State<Arc<AppState>>,
-    Path(realm_name): Path<String>,
-    headers: HeaderMap,
-) -> Response {
-    let Ok(realm_id) = resolve_realm_by_name(&state, &realm_name).await else {
-        return StatusCode::NO_CONTENT.into_response();
-    };
-    token_options_preflight(State(state), &headers, realm_id)
 }

@@ -330,6 +330,7 @@ fn device_pair(h: &common::TestHarness, realm: &RealmId, client: &ClientId) -> (
             &DeviceAuthorizationRequest {
                 client_id: client.clone(),
                 scope: None,
+                resource: None,
             },
         )
         .expect("device authorize");
@@ -338,7 +339,7 @@ fn device_pair(h: &common::TestHarness, realm: &RealmId, client: &ClientId) -> (
         .expect("approve device");
     let resp = h
         .identity()
-        .poll_device_token(realm, &auth.device_code, client, None)
+        .poll_device_token(realm, &auth.device_code, client, None, None)
         .expect("poll device token");
     (
         resp.access_token().to_string(),
