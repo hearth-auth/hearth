@@ -1,7 +1,18 @@
+use crate::protocol::scim::body::without_schema;
 use crate::protocol::scim::error::ScimError;
 use crate::protocol::scim::types::{boolean_or_text, PatchOp, ScimEmail, ScimName, ScimUser};
 
+fn refuse_empty(ops: &[PatchOp]) -> Result<(), ScimError> {
+    if ops.is_empty() {
+        return Err(ScimError::invalid_syntax(
+            "PATCH requires a non-empty Operations list",
+        ));
+    }
+    Ok(())
+}
+
 pub fn apply_user_patch(u: &mut ScimUser, ops: &[PatchOp]) -> Result<(), ScimError> {
+    refuse_empty(ops)?;
     for op in ops {
         apply_one_user(u, op)?;
     }
@@ -17,10 +28,10 @@ fn apply_one_user(u: &mut ScimUser, op: &PatchOp) -> Result<(), ScimError> {
         )));
     }
 
-    match op.path.as_deref() {
+    match op.path.as_deref().map(without_schema) {
         None => {
             if verb == "remove" {
-                return Err(ScimError::invalid_syntax("PATCH remove requires a path"));
+                return Err(ScimError::no_target("PATCH remove requires a path"));
             }
             let Some(serde_json::Value::Object(map)) = op.value.clone() else {
                 return Err(ScimError::invalid_syntax(
@@ -52,9 +63,11 @@ fn set_user_attr(
 ) -> Result<(), ScimError> {
     match path.to_ascii_lowercase().as_str() {
         "active" => {
-            u.active = value
-                .and_then(|v| boolean_or_text(v).ok())
-                .ok_or_else(|| ScimError::invalid_value("active must be boolean"))?;
+            u.active = Some(
+                value
+                    .and_then(|v| boolean_or_text(v).ok())
+                    .ok_or_else(|| ScimError::invalid_value("active must be boolean"))?,
+            );
         }
         "displayname" => match value {
             Some(serde_json::Value::String(s)) => u.display_name = Some(s),
@@ -116,6 +129,8 @@ pub fn apply_group_patch(
     ops: &[PatchOp],
 ) -> Result<(), ScimError> {
     use crate::protocol::scim::types::ScimMember;
+    refuse_empty(ops)?;
+    refuse_empty(ops)?;
     for op in ops {
         let verb = op.op.to_ascii_lowercase();
         if verb != "add" && verb != "replace" && verb != "remove" {
@@ -124,7 +139,7 @@ pub fn apply_group_patch(
                 op.op
             )));
         }
-        let path = op.path.as_deref();
+        let path = op.path.as_deref().map(without_schema);
         if path.is_some_and(|p| p.contains('[')) {
             return Err(ScimError::invalid_path(
                 "bracketed PATCH paths are not supported",
@@ -215,7 +230,7 @@ mod tests {
                 primary: Some(true),
                 r#type: None,
             }],
-            active: true,
+            active: Some(true),
             meta: None,
         }
     }
@@ -229,7 +244,7 @@ mod tests {
             value: Some(json!(false)),
         };
         apply_user_patch(&mut u, &[op]).expect("apply");
-        assert!(!u.active);
+        assert_eq!(u.active, Some(false));
     }
 
     #[test]
@@ -280,7 +295,7 @@ mod tests {
             value: Some(json!({"active": false, "displayName": "Ali"})),
         };
         apply_user_patch(&mut u, &[op]).expect("apply");
-        assert!(!u.active);
+        assert_eq!(u.active, Some(false));
         assert_eq!(u.display_name.as_deref(), Some("Ali"));
     }
 

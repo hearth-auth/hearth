@@ -57,6 +57,10 @@ impl ScimError {
         Self::bad_request("invalidSyntax", detail)
     }
 
+    pub fn no_target(detail: impl Into<String>) -> Self {
+        Self::bad_request("noTarget", detail)
+    }
+
     pub fn invalid_value(detail: impl Into<String>) -> Self {
         Self::bad_request("invalidValue", detail)
     }

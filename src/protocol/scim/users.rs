@@ -16,6 +16,7 @@ use crate::identity::{CreateUserRequest, UpdateUserRequest, User, UserStatus};
 use crate::protocol::admin_auth::check_user_admin_ceiling;
 use crate::protocol::http::AppState;
 use crate::protocol::scim::auth::{authenticate, ScimAuth, ScimResource};
+use crate::protocol::scim::body::ScimBody;
 use crate::protocol::scim::error::{from_ceiling_error, from_identity_error, ScimError};
 use crate::protocol::scim::etag::{check_if_match, resource_response};
 use crate::protocol::scim::filter::{self, FilterExpr};
@@ -69,7 +70,7 @@ fn user_to_scim(user: &User, external_id: Option<String>, base: &ScimBase) -> Sc
             primary: Some(true),
             r#type: None,
         }],
-        active: matches!(user.status(), UserStatus::Active),
+        active: Some(user.status() == UserStatus::Active),
         meta: Some(Meta {
             resource_type: "User".to_string(),
             created: iso8601(user.created_at().as_micros()),
@@ -110,6 +111,14 @@ fn name_parts(u: &ScimUser) -> (String, String) {
             n.family_name.clone().unwrap_or_default(),
         ),
         None => (String::new(), String::new()),
+    }
+}
+
+const fn status_of(active: bool) -> UserStatus {
+    if active {
+        UserStatus::Active
+    } else {
+        UserStatus::Disabled
     }
 }
 
@@ -159,7 +168,7 @@ pub async fn create_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     base: ScimBase,
-    Json(body): Json<ScimUser>,
+    ScimBody(body): ScimBody<ScimUser>,
 ) -> Response {
     let auth = match authenticate(&headers, &state, ScimResource::Users).await {
         Ok(a) => a,
@@ -232,7 +241,7 @@ async fn create_user_admitted(
             Err(e) => return from_identity_error(&e).into_response(),
         };
 
-        if !body.active {
+        if body.active == Some(false) {
             let _ = state
                 .identity
                 .update_user(
@@ -518,7 +527,7 @@ pub async fn replace_user(
     headers: HeaderMap,
     base: ScimBase,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
-    Json(body): Json<ScimUser>,
+    ScimBody(body): ScimBody<ScimUser>,
 ) -> Response {
     let auth = match authenticate(&headers, &state, ScimResource::Users).await {
         Ok(a) => a,
@@ -559,11 +568,7 @@ pub async fn replace_user(
         display_name,
         first_name: Some(first_name),
         last_name: Some(last_name),
-        status: Some(if body.active {
-            UserStatus::Active
-        } else {
-            UserStatus::Disabled
-        }),
+        status: body.active.map(status_of),
         attributes: None,
         required_actions: None,
         email_otp_enabled: None,
@@ -606,7 +611,7 @@ pub async fn patch_user(
     headers: HeaderMap,
     base: ScimBase,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
-    Json(body): Json<PatchRequest>,
+    ScimBody(body): ScimBody<PatchRequest>,
 ) -> Response {
     let auth = match authenticate(&headers, &state, ScimResource::Users).await {
         Ok(a) => a,
@@ -652,6 +657,7 @@ pub async fn patch_user(
         .flatten();
 
     let mut scim = user_to_scim(&existing, current_ext.clone(), &base);
+    scim.active = None;
     if let Err(e) = apply_user_patch(&mut scim, &body.operations) {
         return e.into_response();
     }
@@ -694,18 +700,12 @@ pub async fn patch_user(
 fn patched_user_update(scim: &ScimUser, existing: &User) -> UpdateUserRequest {
     let (first_name, last_name) = name_parts(scim);
     let email = primary_email(scim);
-    let status = if scim.active {
-        UserStatus::Active
-    } else {
-        UserStatus::Disabled
-    };
-
     let req = UpdateUserRequest {
         email: Some(email),
         display_name: scim.display_name.clone().or(Some(String::new())),
         first_name: Some(first_name),
         last_name: Some(last_name),
-        status: Some(status),
+        status: scim.active.map(status_of),
         attributes: None,
         required_actions: None,
         email_otp_enabled: None,

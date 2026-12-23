@@ -104,7 +104,7 @@ fn user_attr(u: &ScimUser, attr: &str) -> Option<String> {
         "username" => Some(u.user_name.clone()),
         "externalid" => u.external_id.clone(),
         "displayname" => u.display_name.clone(),
-        "active" => Some(bool_as_str(u.active)),
+        "active" => u.active.map(bool_as_str),
         "id" => u.id.clone(),
         "name.familyname" => u.name.as_ref().and_then(|n| n.family_name.clone()),
         "name.givenname" => u.name.as_ref().and_then(|n| n.given_name.clone()),
@@ -335,7 +335,7 @@ mod tests {
                 primary: Some(true),
                 r#type: None,
             }],
-            active: true,
+            active: Some(true),
             meta: None,
         }
     }
@@ -444,7 +444,7 @@ mod tests {
         let expr = parse("active eq true").expect("parse");
         assert!(matches_user(&expr, &user()));
         let mut u = user();
-        u.active = false;
+        u.active = Some(false);
         assert!(!matches_user(&expr, &u));
     }
 }

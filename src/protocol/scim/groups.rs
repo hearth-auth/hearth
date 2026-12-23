@@ -16,6 +16,7 @@ use crate::identity::{
 use crate::protocol::admin_auth::{check_org_admin_ceiling, check_users_admin_ceiling};
 use crate::protocol::http::AppState;
 use crate::protocol::scim::auth::{authenticate, ScimAuth, ScimResource};
+use crate::protocol::scim::body::ScimBody;
 use crate::protocol::scim::error::{from_ceiling_error, from_identity_error, ScimError};
 use crate::protocol::scim::etag::{check_if_match, resource_response};
 use crate::protocol::scim::filter::{self, FilterExpr};
@@ -369,7 +370,7 @@ pub async fn create_group(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     base: ScimBase,
-    Json(body): Json<ScimGroup>,
+    ScimBody(body): ScimBody<ScimGroup>,
 ) -> Response {
     let auth = match authenticate(&headers, &state, ScimResource::Groups).await {
         Ok(a) => a,
@@ -657,7 +658,7 @@ pub async fn replace_group(
     headers: HeaderMap,
     base: ScimBase,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
-    Json(body): Json<ScimGroup>,
+    ScimBody(body): ScimBody<ScimGroup>,
 ) -> Response {
     let auth = match authenticate(&headers, &state, ScimResource::Groups).await {
         Ok(a) => a,
@@ -742,7 +743,7 @@ pub async fn patch_group(
     headers: HeaderMap,
     base: ScimBase,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
-    Json(body): Json<PatchRequest>,
+    ScimBody(body): ScimBody<PatchRequest>,
 ) -> Response {
     let auth = match authenticate(&headers, &state, ScimResource::Groups).await {
         Ok(a) => a,
