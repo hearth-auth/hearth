@@ -51,7 +51,7 @@ pub(crate) async fn run_serve_tls(
     app_router: axum::Router,
     tls: TlsListenerParts,
     shutdown_signal: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
-    reloader: Reloader,
+    reloader: Arc<Reloader>,
     reload_notify: Arc<Notify>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
@@ -87,7 +87,6 @@ pub(crate) async fn run_serve_tls(
     {
         let reloadable_clone = Arc::new(tls.reloadable);
         let client_verifier = tls.client_verifier;
-        let reloader = Arc::new(reloader);
         tokio::spawn(async move {
             let mut sig = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
                 .expect("failed to register SIGHUP handler");

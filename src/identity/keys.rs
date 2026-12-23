@@ -896,6 +896,10 @@ pub(crate) fn config_snapshot_key() -> Vec<u8> {
     CONFIG_SNAPSHOT_KEY.as_bytes().to_vec()
 }
 
+pub(crate) fn config_applied_files_key() -> Vec<u8> {
+    b"config:applied_files".to_vec()
+}
+
 const CONFIG_ORPHAN_PREFIX: &str = "config:orphan:";
 
 pub(crate) fn config_orphan_key(slug: &str) -> Vec<u8> {

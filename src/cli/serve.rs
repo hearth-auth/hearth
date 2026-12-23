@@ -33,7 +33,12 @@ use crate::cli::tls::build_tls_acceptor;
 use crate::cli::tls::run_serve_tls;
 use crate::report_startup_fatal;
 
+pub(crate) use cluster_file::ClusterFile;
+
+const CLUSTER_FILE_INTERVAL: Duration = Duration::from_secs(2);
+
 mod background;
+mod cluster_file;
 mod guards;
 mod identity;
 mod reconcile;
@@ -108,7 +113,10 @@ pub(crate) async fn run_serve(
 
     let onboarding = setup::prepare_onboarding(&mut config, &node, &engines)?;
 
-    let reconciled = reconcile::reconcile_config(&config, &node, &mut engines, verbose).await?;
+    let cluster_file = ClusterFile::open(&config, &node, config_path.as_deref())?;
+    let reconciled =
+        reconcile::reconcile_config(&config, &node, &mut engines, verbose, cluster_file.as_ref())
+            .await?;
 
     let audit_chain =
         background::start_background_tasks(&config, &node, &engines, events, &shutdown_signal_rx);
@@ -162,8 +170,9 @@ pub(crate) async fn run_serve(
     let drain_secs = config.operational.shutdown_timeout_secs;
     spawn_shutdown_listener(shutdown_signal_tx, drain_secs);
 
+    let reloader = reloader_for(&engines, &protocol, dev, cluster_file);
     let mut drain_incomplete =
-        serve_until_shutdown(&config, dev, protocol, &engines, tls, &shutdown_signal_rx).await?;
+        serve_until_shutdown(&config, protocol, reloader, tls, &shutdown_signal_rx).await?;
 
     if !drain_peer_listeners(node.raft_server, &shutdown_signal_rx, drain_secs).await {
         drain_incomplete = true;
@@ -183,6 +192,27 @@ pub(crate) async fn run_serve(
 
     info!("Hearth server stopped");
     Ok(())
+}
+
+fn reloader_for(
+    engines: &identity::Engines<'_>,
+    protocol: &router::Protocol,
+    dev: bool,
+    cluster: Option<ClusterFile>,
+) -> Arc<Reloader> {
+    let path = protocol.reload_config_path.clone();
+    Arc::new(Reloader {
+        engine: Arc::clone(&engines.identity),
+        rbac: Arc::clone(&engines.rbac),
+        running: path
+            .as_deref()
+            .map(RestartSettings::read)
+            .unwrap_or_default(),
+        config_path: path,
+        dev,
+        registry: Arc::clone(&engines.permission_registry),
+        cluster,
+    })
 }
 
 fn spawn_shutdown_listener(
@@ -416,22 +446,15 @@ fn print_serve_panel(
 
 async fn serve_until_shutdown(
     config: &hearth::config::Config,
-    dev: bool,
     protocol: router::Protocol,
-    engines: &identity::Engines<'_>,
+    reloader: Arc<Reloader>,
     tls: Option<crate::cli::tls::TlsListenerParts>,
     shutdown_signal_rx: &ShutdownSignal,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let drain_secs = config.operational.shutdown_timeout_secs;
-    let running = protocol.reload_config_path.as_deref();
-    let reloader = Reloader {
-        engine: Arc::clone(&engines.identity),
-        rbac: Arc::clone(&engines.rbac),
-        running: running.map(RestartSettings::read).unwrap_or_default(),
-        config_path: protocol.reload_config_path.clone(),
-        dev,
-        registry: Arc::clone(&engines.permission_registry),
-    };
+    if reloader.cluster.is_some() {
+        spawn_cluster_file_follower(Arc::clone(&reloader));
+    }
     if let Some(tls) = tls {
         let tls_drain_incomplete = run_serve_tls(
             protocol.addr,
@@ -469,9 +492,21 @@ async fn serve_until_shutdown(
     Ok(drain_incomplete)
 }
 
+fn spawn_cluster_file_follower(reloader: Arc<Reloader>) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(CLUSTER_FILE_INTERVAL);
+        loop {
+            every.tick().await;
+            let reloader = Arc::clone(&reloader);
+            if let Err(e) = tokio::task::spawn_blocking(move || reloader.follow_cluster()).await {
+                error!(error = %e, "the check of hearth.yaml against the cluster stopped");
+            }
+        }
+    });
+}
+
 #[cfg(unix)]
-fn spawn_sighup_reloader(reloader: Reloader, notify: Arc<Notify>) {
-    let reloader = Arc::new(reloader);
+fn spawn_sighup_reloader(reloader: Arc<Reloader>, notify: Arc<Notify>) {
     tokio::spawn(async move {
         let mut sig = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
             .expect("failed to register SIGHUP handler");

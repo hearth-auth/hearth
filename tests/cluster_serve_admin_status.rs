@@ -1,7 +1,7 @@
 use hearth_test_support::poll;
 
 use std::fmt::Write as _;
-use std::hash::{BuildHasher, RandomState};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -68,8 +68,10 @@ fn next_ports(count: u16) -> u16 {
         "fewer than 1,000 ports below the ephemeral range"
     );
     let next = NEXT.get_or_init(|| {
-        let start = RandomState::new().hash_one(std::process::id()) % u64::from(span);
-        AtomicU32::new(u32::try_from(start).expect("start is below span"))
+        let run = std::env::var("NEXTEST_RUN_ID").unwrap_or_default();
+        let slot = std::env::var("NEXTEST_TEST_GLOBAL_SLOT")
+            .map_or(0, |slot| slot.parse().expect("a slot number"));
+        AtomicU32::new(first_port_offset(&run, slot, span))
     });
     loop {
         let offset = next.fetch_add(u32::from(count), Ordering::Relaxed) % span;
@@ -77,6 +79,27 @@ fn next_ports(count: u16) -> u16 {
             return LOWEST_TEST_PORT + u16::try_from(offset).expect("offset is below span");
         }
     }
+}
+
+const PORTS_PER_TEST: u32 = 100;
+
+fn first_port_offset(run: &str, slot: u32, span: u32) -> u32 {
+    let mut hasher = DefaultHasher::new();
+    run.hash(&mut hasher);
+    let blocks = span / PORTS_PER_TEST;
+    let first = u32::try_from(hasher.finish() % u64::from(blocks)).expect("a block number");
+    (first + slot) % blocks * PORTS_PER_TEST
+}
+
+#[test]
+fn tests_that_run_together_take_their_ports_from_different_blocks() {
+    let span = 12_768;
+    let mut offsets: Vec<u32> = (0..64).map(|s| first_port_offset("run", s, span)).collect();
+    offsets.sort_unstable();
+    for pair in offsets.windows(2) {
+        assert!(pair[1] - pair[0] >= PORTS_PER_TEST, "{offsets:?}");
+    }
+    assert!(offsets[63] + PORTS_PER_TEST <= span, "{offsets:?}");
 }
 
 fn ephemeral_low() -> u16 {
@@ -1079,4 +1102,280 @@ async fn the_cli_replaces_a_dead_voter_end_to_end() {
     for output in &outputs {
         assert!(!output.contains(&token), "the token was printed:\n{output}");
     }
+}
+
+fn declare(config: &Path, realms: &str) {
+    let yaml = std::fs::read_to_string(config).expect("read config");
+    let unlimited = "security:\n  rate_limiting: { admin_per_minute: 0 }\n";
+    let yaml = if yaml.contains(unlimited) {
+        yaml
+    } else {
+        yaml.replace("security:\n", unlimited)
+    };
+    let shared = yaml.split("realms:\n").next().expect("a first part");
+    std::fs::write(config, format!("{shared}realms:\n{realms}")).expect("write config");
+}
+
+impl FourNodes {
+    async fn await_all(&self, nodes: &[NodeSpec], answer: (u16, &str)) {
+        for node in nodes {
+            await_readyz(&self.client, node.port, answer, 40, || self.logs()).await;
+        }
+    }
+
+    async fn realms(&self, node: &NodeSpec, token: &str) -> Vec<(String, String)> {
+        let url = node_url(node, "/admin/realms");
+        let (status, body) =
+            admin_json(&self.client, reqwest::Method::GET, &url, token, None).await;
+        assert_eq!(status, 200, "GET {url}: {body}");
+        let text = |realm: &serde_json::Value, key: &str| {
+            realm[key].as_str().unwrap_or_default().to_string()
+        };
+        let mut realms: Vec<(String, String)> = body["items"]
+            .as_array()
+            .expect("a page of realms")
+            .iter()
+            .map(|realm| (text(realm, "name"), text(realm, "status")))
+            .filter(|(name, _)| ["acme", "late", "newer"].contains(&name.as_str()))
+            .collect();
+        realms.sort();
+        realms
+    }
+
+    async fn await_realms(&self, node: &NodeSpec, token: &str, names: &[&str]) {
+        poll::eventually(Duration::from_secs(30), async || {
+            let realms = self.realms(node, token).await;
+            let seen: Vec<&str> = realms.iter().map(|(name, _)| name.as_str()).collect();
+            if seen == names && realms.iter().all(|r| r.1 == realms[0].1) {
+                Ok(())
+            } else {
+                Err(Diagnosis(move || format!("{realms:?}\n{}", self.logs())))
+            }
+        })
+        .await;
+    }
+
+    async fn leader(&self, nodes: &[NodeSpec], token: &str) -> usize {
+        poll::eventually(Duration::from_secs(20), async || {
+            for (i, node) in nodes.iter().enumerate() {
+                let url = node_url(node, "/admin/cluster/status");
+                let get = reqwest::Method::GET;
+                let (_, body) = admin_json(&self.client, get, &url, token, None).await;
+                if body["role"] == "leader" {
+                    return Ok(i);
+                }
+            }
+            Err(Diagnosis(|| self.logs()))
+        })
+        .await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nodes_that_start_or_reload_together_create_a_new_realm_once() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+
+    let (servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    for node in nodes {
+        f.await_realms(node, &token, &["acme"]).await;
+    }
+
+    for config in &configs {
+        declare(config, "  acme: {}\n  late: {}\n");
+    }
+    for server in &servers {
+        let sent = Command::new("kill")
+            .args(["-HUP", &server.0.id().to_string()])
+            .status()
+            .expect("run kill");
+        assert!(sent.success());
+    }
+    f.await_realms(&nodes[0], &token, &["acme", "late"]).await;
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    f.await_realms(&nodes[2], &token, &["acme", "late"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_with_another_file_changes_nothing_and_is_not_ready() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    let before = f.realms(&nodes[0], &token).await;
+
+    let leader = f.leader(nodes, &token).await;
+    let follower = (leader + 1) % 3;
+    let mut others = nodes.to_vec();
+    others.remove(follower);
+    drop(servers.remove(follower));
+    declare(&configs[follower], "  newer: {}\n");
+    let (_restarted, _) = spawn_node(f.path(), &nodes[follower], &configs[follower]);
+
+    f.await_all(&nodes[follower..=follower], (503, "config_differs"))
+        .await;
+    let way_out = (503, "run `hearth config reload` on the leader");
+    f.await_all(&nodes[follower..=follower], way_out).await;
+    f.await_all(&others, (200, "\"ready\"")).await;
+    assert_eq!(f.realms(&nodes[leader], &token).await, before);
+    let log = f.log_of(nodes[follower].id);
+    assert!(
+        log.contains("differs from the file that the cluster applied: put the same hearth.yaml"),
+        "{log}"
+    );
+
+    declare(&configs[follower], "  acme: {}\n");
+    f.await_all(nodes, (200, "\"ready\"")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_leader_applies_a_new_file_and_never_an_old_one() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let leader = f.leader(nodes, &token).await;
+    let mut servers: Vec<Option<Server>> = servers.drain(..).map(Some).collect();
+    let followers: Vec<usize> = (0..3).filter(|i| *i != leader).collect();
+    for &i in &followers {
+        servers[i] = None;
+        declare(&configs[i], "  acme: {}\n  late: {}\n");
+        servers[i] = Some(spawn_node(f.path(), &nodes[i], &configs[i]).0);
+        f.await_all(&nodes[i..=i], (503, "config_differs")).await;
+    }
+    servers[leader] = None;
+    let serving: Vec<NodeSpec> = followers.iter().map(|&i| nodes[i].clone()).collect();
+    f.await_all(&serving, (200, "\"ready\"")).await;
+    f.await_realms(&serving[0], &token, &["acme", "late"]).await;
+
+    servers[leader] = Some(spawn_node(f.path(), &nodes[leader], &configs[leader]).0);
+    f.await_all(&nodes[leader..=leader], (503, "config_differs"))
+        .await;
+    let ahead = f.leader(&serving, &token).await;
+    servers[followers[ahead]] = None;
+    f.await_all(&serving[1 - ahead..=1 - ahead], (200, "\"ready\""))
+        .await;
+    f.await_realms(&serving[1 - ahead], &token, &["acme", "late"])
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_of_each_node_in_turn_brings_a_new_file_in_once() {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+    let (servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let mut restarted = Vec::new();
+    for ((server, node), config) in servers.into_iter().zip(nodes).zip(&configs) {
+        drop(server);
+        declare(config, "  acme: {}\n  late: {}\n");
+        restarted.push(spawn_node(f.path(), node, config).0);
+        poll::eventually(Duration::from_secs(40), async || {
+            match readyz_of(&f.client, node.port).await {
+                Some((200, _)) => Ok(()),
+                Some((503, body)) if body.contains("config_differs") => Ok(()),
+                other => Err(Diagnosis(move || format!("{other:?}\n{}", f.logs()))),
+            }
+        })
+        .await;
+    }
+
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    for node in nodes {
+        f.await_realms(node, &token, &["acme", "late"]).await;
+    }
+    let applied: usize = nodes
+        .iter()
+        .map(|n| {
+            f.log_of(n.id)
+                .matches("the cluster applied hearth.yaml")
+                .count()
+        })
+        .sum();
+    assert_eq!(applied, 1, "{}", f.logs());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_leader_does_not_apply_a_file_that_changed_after_its_start() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let token = mint_token(&f.seed, &configs[0]);
+    for config in &configs {
+        declare(config, "  acme: {}\n");
+    }
+    let (servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let leader = f.leader(nodes, &token).await;
+    let mut servers: Vec<Option<Server>> = servers.into_iter().map(Some).collect();
+    let followers: Vec<usize> = (0..3).filter(|i| *i != leader).collect();
+    for &i in &followers {
+        servers[i] = None;
+        declare(&configs[i], "  acme: {}\n  late: {}\n");
+        servers[i] = Some(spawn_node(f.path(), &nodes[i], &configs[i]).0);
+        f.await_all(&nodes[i..=i], (503, "config_differs")).await;
+        declare(&configs[i], "  acme: {}\n  newer: {}\n");
+    }
+    servers[leader] = None;
+    let serving: Vec<NodeSpec> = followers.iter().map(|&i| nodes[i].clone()).collect();
+    let ahead = f.leader(&serving, &token).await;
+    poll::eventually(Duration::from_secs(15), async || {
+        let log = f.log_of(serving[ahead].id);
+        if log.contains("changed on the disk after this node read it") {
+            return Ok(());
+        }
+        Err(Diagnosis(move || log.clone()))
+    })
+    .await;
+    f.await_all(&serving, (503, "config_differs")).await;
+    f.await_realms(&serving[ahead], &token, &["acme"]).await;
+
+    let running = servers[followers[ahead]].as_ref().expect("the new leader");
+    let sent = Command::new("kill")
+        .args(["-HUP", &running.0.id().to_string()])
+        .status()
+        .expect("run kill");
+    assert!(sent.success());
+    f.await_realms(&serving[ahead], &token, &["acme", "newer"])
+        .await;
+    f.await_all(&serving, (200, "\"ready\"")).await;
 }

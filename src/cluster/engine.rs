@@ -173,6 +173,10 @@ impl Drop for StartUpReads {
     }
 }
 
+pub const CONFIG_DIFFERS_WAY_OUT: &str =
+    "put the same hearth.yaml on every node, then run `hearth config reload` on the leader, or \
+     restart the other nodes without waiting for this one to become ready";
+
 pub struct ClusterEngine {
     inner: Arc<EmbeddedStorageEngine>,
     raft: Option<openraft::Raft<HearthRaftConfig>>,
@@ -192,6 +196,7 @@ pub struct ClusterEngine {
     removal: Option<Arc<Removal>>,
     join_existing: bool,
     peers_drift: Option<Arc<std::sync::atomic::AtomicBool>>,
+    config_differs: std::sync::atomic::AtomicBool,
 }
 
 impl ClusterEngine {
@@ -217,6 +222,7 @@ impl ClusterEngine {
             removal: None,
             join_existing: false,
             peers_drift: None,
+            config_differs: false.into(),
         }
     }
 
@@ -375,6 +381,7 @@ impl ClusterEngine {
             removal: Some(removal),
             join_existing: config.join_existing,
             peers_drift: Some(peers_drift),
+            config_differs: false.into(),
         })
     }
 
@@ -490,14 +497,25 @@ impl ClusterEngine {
                 m.membership_config.membership().voter_ids().count(),
             )
         });
-        leader.or_else(|| {
-            let gate = self.read_gate.as_ref()?;
-            gate.refusal_at(gate.now_ms()).map(|refusal| match refusal {
-                Refusal::NotInContact => "not_in_contact",
-                Refusal::ReplicationLag => "replication_lag",
-                Refusal::InstallingSnapshot => "installing_snapshot",
+        leader
+            .or_else(|| {
+                let gate = self.read_gate.as_ref()?;
+                gate.refusal_at(gate.now_ms()).map(|refusal| match refusal {
+                    Refusal::NotInContact => "not_in_contact",
+                    Refusal::ReplicationLag => "replication_lag",
+                    Refusal::InstallingSnapshot => "installing_snapshot",
+                })
             })
-        })
+            .or_else(|| {
+                self.config_differs
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    .then_some("config_differs")
+            })
+    }
+
+    pub fn set_config_differs(&self, differs: bool) -> bool {
+        self.config_differs
+            .swap(differs, std::sync::atomic::Ordering::AcqRel)
     }
 
     pub fn peers_drift(&self) -> bool {

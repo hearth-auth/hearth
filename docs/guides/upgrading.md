@@ -580,6 +580,12 @@ What the file no longer names is now switched off on each start and reload, also
    declared twice, a role with a `hearth.*` permission and an unknown `scope_kind`. Such a role was
    left out before, with a line in the log.
 
+### `hearth.yaml` in a cluster
+
+Only the leader now applies the file, and a node whose file differs from the applied one is not
+ready. Before the upgrade, make `realms`, `auth` and `email.branding` the same in the file of every
+node. See [Changing `hearth.yaml` in a cluster](./clustering.md#changing-hearthyaml-in-a-cluster).
+
 ### What the file check refuses
 
 `hearth config validate` now uses the same check as the start, and both refuse more. Run it with the

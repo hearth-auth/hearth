@@ -56,10 +56,11 @@ test-group = 'three-node-cluster'
 # cluster-membership-changes 3.5 to 3.7 on real `hearth serve` processes: the
 # 3.5 test watches a joining node wait past the 120 s start-up deadline of a
 # cold cluster, the 3.6 test replaces a node and restarts another, and the 3.7
-# test replaces a node with the `hearth cluster members` CLI. They get 240 s
+# test replaces a node with the `hearth cluster members` CLI. The new-leader
+# tests restart two nodes that each wait 10 s for their turn. They get 240 s
 # (60 s x 4).
 [[profile.default.overrides]]
-filter = 'binary(cluster_serve_admin_status) & test(/joining_node|reports_drift|cli_replaces/)'
+filter = 'binary(cluster_serve_admin_status) & test(/joining_node|reports_drift|cli_replaces|a_new_leader/)'
 slow-timeout = { period = "60s", terminate-after = 4 }
 
 # The peer message-size tests write several MiB and, for the snapshot case,

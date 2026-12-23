@@ -5,6 +5,7 @@ use tracing::{error, info, warn};
 use hearth::config::reconcile::{MigrationHistoryRecord, OrphanRecord};
 use hearth::config::{Config, RealmYamlConfig};
 
+use super::cluster_file::{ClusterFile, Turn};
 use super::identity::Engines;
 use super::storage::NodeStorage;
 use crate::cli::rbac::log_orphaned_references;
@@ -20,8 +21,16 @@ pub(super) async fn reconcile_config(
     node: &NodeStorage,
     engines: &mut Engines<'_>,
     verbose: bool,
+    cluster_file: Option<&ClusterFile>,
 ) -> Result<Reconciled, Box<dyn std::error::Error>> {
-    apply_config_diff(config, node, engines)?;
+    let turn = match cluster_file {
+        Some(file) => file.turn_at_start().await,
+        None => Turn::Apply,
+    };
+    let applies = turn == Turn::Apply;
+    if applies {
+        apply_config_diff(config, node, engines)?;
+    }
 
     engines
         .window
@@ -45,32 +54,25 @@ pub(super) async fn reconcile_config(
         engines.rbac.as_ref(),
     );
 
-    let current_snapshot = hearth::config::ConfigSnapshot::from_config(config, node.clock.now());
-    match hearth::config::reconcile::save_snapshot(node.storage.as_ref(), &current_snapshot) {
-        Ok(()) => {}
-        Err(e) => {
-            error!(error = %e, "failed to persist config snapshot; next startup will treat config as unchanged");
+    if applies {
+        finish_apply(config, node, engines);
+        if let Some(file) = cluster_file {
+            file.applied_at_start();
         }
     }
 
-    if config.demo.enabled {
-        let ie = Arc::clone(&engines.identity);
-        let demo_config = config.clone();
-        tokio::task::spawn_blocking(move || {
-            hearth::config::reconcile::seed_demo_realms(ie.as_ref(), &demo_config);
-        });
-    }
-
-    run_realm_migrations(config, node, engines);
-
     log_orphaned_references(engines.identity.as_ref(), engines.rbac.as_ref(), config);
 
-    let orphaned_realms = hearth::config::reconcile::detect_orphaned_realms(
-        engines.identity.as_ref(),
-        config,
-        node.storage.as_ref(),
-        node.clock.now(),
-    );
+    let orphaned_realms = if matches!(turn, Turn::Apply | Turn::Applied) {
+        hearth::config::reconcile::detect_orphaned_realms(
+            engines.identity.as_ref(),
+            config,
+            node.storage.as_ref(),
+            node.clock.now(),
+        )
+    } else {
+        Vec::new()
+    };
 
     warn_about_system_sourced_policies(engines);
 
@@ -87,6 +89,25 @@ pub(super) async fn reconcile_config(
         orphaned_realms,
         migration_records,
     })
+}
+
+fn finish_apply(config: &Config, node: &NodeStorage, engines: &Engines<'_>) {
+    let current_snapshot = hearth::config::ConfigSnapshot::from_config(config, node.clock.now());
+    if let Err(e) =
+        hearth::config::reconcile::save_snapshot(node.storage.as_ref(), &current_snapshot)
+    {
+        error!(error = %e, "failed to persist config snapshot; next startup will treat config as unchanged");
+    }
+
+    if config.demo.enabled {
+        let ie = Arc::clone(&engines.identity);
+        let demo_config = config.clone();
+        tokio::task::spawn_blocking(move || {
+            hearth::config::reconcile::seed_demo_realms(ie.as_ref(), &demo_config);
+        });
+    }
+
+    run_realm_migrations(config, node, engines);
 }
 
 fn apply_config_diff(

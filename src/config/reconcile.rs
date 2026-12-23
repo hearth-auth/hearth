@@ -10,8 +10,8 @@ use crate::config::{
 use crate::core::{ClientId, RealmId, Timestamp};
 use crate::identity::error::IdentityError;
 use crate::identity::keys::{
-    config_migration_history_key, config_migration_history_scan_prefix, config_orphan_key,
-    config_orphan_scan_prefix, config_snapshot_key, prefix_end,
+    config_applied_files_key, config_migration_history_key, config_migration_history_scan_prefix,
+    config_orphan_key, config_orphan_scan_prefix, config_snapshot_key, prefix_end,
 };
 use crate::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, DemoSeedSpec, EmbeddedIdentityEngine,
@@ -790,6 +790,29 @@ pub fn save_snapshot(
             reason: format!("config snapshot serialisation: {e}"),
         })?;
     storage.put_batch(&sys, &[(key, bytes)])
+}
+
+const APPLIED_FILES_KEPT: usize = 100;
+
+pub fn load_applied_files(storage: &dyn StorageEngine) -> Result<Vec<String>, StorageError> {
+    let sys = crate::identity::keys::system_realm_id();
+    let stored = storage.get(&sys, &config_applied_files_key())?;
+    let text = stored.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    Ok(text
+        .iter()
+        .flat_map(|t| t.lines())
+        .map(str::to_string)
+        .collect())
+}
+
+pub fn save_applied_file(storage: &dyn StorageEngine, digest: &str) -> Result<(), StorageError> {
+    let sys = crate::identity::keys::system_realm_id();
+    let mut files = load_applied_files(storage)?;
+    files.retain(|known| known != digest);
+    files.push(digest.to_string());
+    let kept = files.len().saturating_sub(APPLIED_FILES_KEPT);
+    let bytes = files[kept..].join("\n").into_bytes();
+    storage.put_batch(&sys, &[(config_applied_files_key(), bytes)])
 }
 
 pub fn apply_diff(

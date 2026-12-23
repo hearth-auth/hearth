@@ -42,7 +42,7 @@ pub trait MembershipAuditor: Send + Sync {
 pub use config::{ClusterConfig, PeerConfig};
 pub use engine::{
     is_not_leader, ClusterBuildError, ClusterEngine, ClusterError, ClusterStorageAdapter,
-    MembershipChange, StartUpReads, DEFAULT_MAX_WRITES_IN_FLIGHT,
+    MembershipChange, StartUpReads, CONFIG_DIFFERS_WAY_OUT, DEFAULT_MAX_WRITES_IN_FLIGHT,
 };
 pub use log_store::{ClusterIdentity, HearthLogReader, HearthLogStore};
 pub use network::{HearthNetworkFactory, PeerFaults};

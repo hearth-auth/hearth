@@ -18,11 +18,7 @@ impl RestartSettings {
     }
 
     fn of(yaml: &str) -> Self {
-        let mut found = BTreeMap::new();
-        if let Ok(tree) = serde_norway::from_str::<Value>(yaml) {
-            collect(&tree, &mut Vec::new(), &mut found);
-        }
-        Self(found)
+        Self(settings(yaml, |path| !applied_by_a_reload(path)))
     }
 
     #[must_use]
@@ -35,16 +31,47 @@ impl RestartSettings {
     }
 }
 
-fn collect(value: &Value, path: &mut Vec<String>, found: &mut BTreeMap<String, [u8; 32]>) {
+pub fn shared_digest(path: &Path) -> std::io::Result<String> {
+    let yaml = env::substitute_env_vars(&std::fs::read_to_string(path)?).0;
+    Ok(digest_of(&yaml))
+}
+
+fn digest_of(yaml: &str) -> String {
+    let mut hasher = Sha256::new();
+    for (key, value) in settings(yaml, applied_by_a_reload) {
+        hasher.update(Sha256::digest(key));
+        hasher.update(value);
+    }
+    hex::encode(hasher.finalize())
+}
+
+fn settings(yaml: &str, wanted: fn(&[String]) -> bool) -> BTreeMap<String, [u8; 32]> {
+    let mut found = BTreeMap::new();
+    if let Ok(tree) = serde_norway::from_str::<Value>(yaml) {
+        collect(&tree, &mut Vec::new(), wanted, &mut found);
+    }
+    found
+}
+
+fn collect(
+    value: &Value,
+    path: &mut Vec<String>,
+    wanted: fn(&[String]) -> bool,
+    found: &mut BTreeMap<String, [u8; 32]>,
+) {
     if let Value::Mapping(map) = value {
         for (key, child) in map {
             if let Some(key) = key.as_str() {
                 path.push(key.to_string());
-                collect(child, path, found);
+                collect(child, path, wanted, found);
                 path.pop();
             }
         }
-    } else if !applied_by_a_reload(path) {
+        if !map.is_empty() {
+            return;
+        }
+    }
+    if wanted(path) {
         let text = serde_norway::to_string(value).unwrap_or_default();
         found.insert(path.join("."), Sha256::digest(text).into());
     }
@@ -62,7 +89,7 @@ fn applied_by_a_reload(path: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::RestartSettings;
+    use super::{digest_of, RestartSettings};
 
     const RUNNING: &str = "
 token: { access_token_ttl: 15m }
@@ -104,6 +131,25 @@ realms: { acme: { session_ttl: 1h, web: { product_name: One } } }
             ),
         ] {
             assert_eq!(changed(from, to), [key]);
+        }
+    }
+
+    #[test]
+    fn the_shared_digest_covers_what_the_store_takes_and_nothing_of_the_node() {
+        let digest = digest_of(RUNNING);
+        for (from, to) in [
+            ("15m", "5m"),
+            ("[a.example.com]", "[b.example.com]"),
+            ("product_name: One", "product_name: Two"),
+        ] {
+            assert_eq!(digest_of(&RUNNING.replace(from, to)), digest);
+        }
+        for (from, to) in [
+            ("session_ttl: 1h", "session_ttl: 2h"),
+            ("mfa_required: true", "mfa_required: false"),
+            ("acme: {", "late: {}, acme: {"),
+        ] {
+            assert_ne!(digest_of(&RUNNING.replace(from, to)), digest, "{to}");
         }
     }
 

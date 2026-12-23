@@ -9,6 +9,8 @@ use hearth::config::{Config, RestartSettings, ValidationIssue};
 use hearth::identity::IdentityEngine;
 use hearth::rbac::RbacEngine;
 
+use crate::cli::serve::ClusterFile;
+
 pub(crate) fn effective_config_path(config_path: Option<&std::path::Path>) -> Option<PathBuf> {
     if let Some(path) = config_path {
         return Some(path.to_path_buf());
@@ -61,14 +63,17 @@ pub(crate) struct Reloader {
     pub(crate) dev: bool,
     pub(crate) registry: RegistrySwap,
     pub(crate) running: RestartSettings,
+    pub(crate) cluster: Option<ClusterFile>,
 }
 
 impl Reloader {
     pub(crate) fn run(&self) {
         let path = self.config_path.as_deref();
-        let (engine, rbac) = (self.engine.as_ref(), self.rbac.as_ref());
-        if !run_config_reconciliation(engine, rbac, path, self.dev, &self.registry) {
-            return;
+        match &self.cluster {
+            None if !self.apply() => return,
+            None => {}
+            Some(_) if self.checked().is_none() => return,
+            Some(file) => file.reload(|| self.apply()),
         }
         let settings = path.map_or_else(Vec::new, |path| {
             RestartSettings::read(path).changed_since(&self.running)
@@ -79,6 +84,35 @@ impl Reloader {
                 "these changed settings of hearth.yaml are NOT in force; restart Hearth to apply them"
             );
         }
+    }
+
+    pub(crate) fn follow_cluster(&self) {
+        if let Some(file) = &self.cluster {
+            file.follow(|| self.apply(), || self.adopt());
+        }
+    }
+
+    fn apply(&self) -> bool {
+        let path = self.config_path.as_deref();
+        let (engine, rbac) = (self.engine.as_ref(), self.rbac.as_ref());
+        run_config_reconciliation(engine, rbac, path, self.dev, &self.registry)
+    }
+
+    fn checked(&self) -> Option<Config> {
+        load_config(self.dev, self.config_path.as_deref())
+            .map_err(
+                |e| error!(error = %e, "hearth.yaml was not loaded; the earlier settings stay"),
+            )
+            .ok()
+    }
+
+    fn adopt(&self) -> bool {
+        let Some(config) = self.checked() else {
+            return false;
+        };
+        self.registry
+            .store(Arc::new(build_permission_registry(&config)));
+        true
     }
 }
 

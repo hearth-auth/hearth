@@ -80,7 +80,9 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   whose leader died reports it within `cluster.read_lag_threshold_ms`, before its
   own election timeout (1.5–3 s) passes. It reports `"replication_lag"` while the
   node's applied entries lag beyond the threshold, and `"installing_snapshot"`
-  while it installs a snapshot. A learner reports `"learner"` until it is
+  while it installs a snapshot. A node whose `hearth.yaml` differs from the applied one
+  reports `"config_differs"` (see
+  [Changing `hearth.yaml` in a cluster](#changing-hearthyaml-in-a-cluster)). A learner reports `"learner"` until it is
   promoted, also once it has caught up: it replicates, but counts towards no
   quorum (see [Joining a running cluster](#joining-a-running-cluster-clusterjoin_existing)).
   A node removed from its cluster reports
@@ -552,6 +554,31 @@ other voters. A learner, and a node in the joint phase of a change, are not
 checked.
 
 ---
+
+### Changing `hearth.yaml` in a cluster
+
+`realms` (without `web`), `auth` and `email.branding` go into the shared store, so they must be the
+same on every node. Only the leader applies them:
+
+1. Put the new file on **every** node.
+2. Run `hearth config reload` on every node. The leader applies the file. The other nodes take it over
+   within a few seconds. The leader answers `GET /admin/cluster/status` with `"role": "leader"`.
+
+A restart works too: a leader applies its file when it starts, or when it becomes the leader, if the
+cluster never applied that file. It does not apply a file again that a later file replaced, so a node
+with an old file cannot put old settings back. **To go back to an earlier file**, put it on every
+node and run `hearth config reload` on the leader.
+
+A node whose file differs from the applied one logs it and answers `/readyz` with `503` and
+`"cluster": "config_differs"`. It keeps serving requests, but a load balancer takes it out. When the
+applied file is on its disk, it becomes ready by itself. During a rolling restart the nodes with the
+new file are therefore not ready until the leader has it. Go on without waiting for them. **If your rollout waits for each node to be
+ready** (a Kubernetes StatefulSet does), it stops at the first node: change the file on every node and
+reload instead of restarting. Hearth compares the values after it has
+filled in the `${VAR}` references, so a different environment variable counts as a different file.
+
+If a part of the file cannot be applied, the leader logs each realm and part, and keeps running. Fix
+the cause and reload on the leader.
 
 ### System-realm tokens
 
