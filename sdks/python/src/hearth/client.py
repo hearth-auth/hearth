@@ -12,6 +12,7 @@ from .errors import (
     ConfigurationError,
     DiscoveryError,
     HearthError,
+    IntrospectionError,
     TokenAudienceError,
     TokenExpiredError,
     TokenInvalidError,
@@ -470,7 +471,7 @@ class HearthClient:
         request is sent.
 
         :raises ConfigurationError: when ``client_id`` or ``client_secret`` is missing.
-        :raises HearthError: on non-200 HTTP responses.
+        :raises IntrospectionError: when the introspection request fails (non-200).
         """
         if not client_id or not client_secret:
             raise ConfigurationError(
@@ -489,7 +490,10 @@ class HearthClient:
             json=body,
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise IntrospectionError(
+                f"introspection failed: HTTP {resp.status_code}",
+                cause=HearthError(resp.status_code, resp.text),
+            )
         return IntrospectResponse(**resp.json())
 
     # ------------------------------------------------------------------

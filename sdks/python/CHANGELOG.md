@@ -5,6 +5,9 @@ All notable changes to `hearth-python` are documented here.
 ## [Unreleased]
 
 ### Changed
+- **Breaking: `introspect()` raises `IntrospectionError`** (was `HearthError`) when the
+  introspection request fails (non-200). The original `HearthError`, with its status code and
+  body, is available on the exception's `.cause`.
 - **Breaking: the package needs Python 3.11 or later.** It never worked on 3.10: `import hearth`
   failed there. pip on 3.10 now refuses the package.
 - **Breaking: `HearthDjangoMiddleware` checks every Bearer token**, also without

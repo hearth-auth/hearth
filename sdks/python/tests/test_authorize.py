@@ -15,6 +15,7 @@ from hearth.client import HearthClient
 from hearth.errors import (
     ConfigurationError,
     HearthError,
+    IntrospectionError,
 )
 
 from .signing import install_test_key, sign_jwt
@@ -161,8 +162,10 @@ class TestIntrospect:
             return_value=httpx.Response(401, text="unauthorized")
         )
         c = self._client()
-        with pytest.raises(HearthError):
+        with pytest.raises(IntrospectionError) as exc:
             c.introspect("tok", client_id="cid", client_secret="sec")
+        assert isinstance(exc.value.cause, HearthError)
+        assert exc.value.cause.status_code == 401
 
 
 # ---------------------------------------------------------------------------
