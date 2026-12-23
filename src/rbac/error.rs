@@ -53,6 +53,9 @@ pub enum RbacError {
     YamlManaged {
         kind: &'static str,
     },
+    RoleMadeByHand {
+        name: String,
+    },
     InvalidScope {
         reason: String,
     },
@@ -98,6 +101,13 @@ impl fmt::Display for RbacError {
                 f,
                 "this role grants '{permission}', which works only in the whole realm; \
                  assign the role for the realm, not for one organization"
+            ),
+            Self::RoleMadeByHand { name } => write!(
+                f,
+                "role '{name}' was made by hand, and its permissions or scope kind differ from \
+                 hearth.yaml, which does not take it over: its holders would get other rights. \
+                 Declare it with the permissions and scope kind that it has now, or leave it out \
+                 of hearth.yaml until you have renamed or deleted it"
             ),
             Self::RoleArchived => f.write_str("role is archived; restore it before assigning"),
             Self::RoleInUse {
