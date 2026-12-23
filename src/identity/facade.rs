@@ -9,7 +9,7 @@ use super::{
     AuthenticationOptions, AuthorizationRequest, AuthorizationResponse, AuthorizationScopes,
     BulkResult, CleartextPassword, ClientCredentialsRequest, ClientCredentialsResponse,
     ClientExtensionResults, ClientId, CodeChallengeMethod, CompleteAuthenticationParams,
-    ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry, ConsentRecord,
+    ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry, ConsentPreview, ConsentRecord,
     CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest, CreateScimUserRequest,
     CreateUserRequest, CreateWebhookRequest, DemoSeedOutcome, DemoSeedSpec,
     DeviceAuthorizationRequest, DeviceAuthorizationResponse, FederationLinkExport, IdentityError,
@@ -905,6 +905,11 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<Vec<ConsentListEntry>, IdentityError>;
+        fn consent_preview(
+            realm_id: &RealmId,
+            key: &ConsentKey,
+            scopes: &[String],
+        ) -> Result<ConsentPreview, IdentityError>;
         fn grant_consent(
             realm_id: &RealmId,
             grant: &ConsentGrant,

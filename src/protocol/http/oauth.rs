@@ -23,7 +23,7 @@ mod userinfo;
 
 use token_grants::token_exchange;
 
-use super::{auth, extract_admin_auth, require_admin_permission, require_app_admin};
+use super::{auth, require_app_admin};
 use authorize::{authorize, authorize_browser_redirect, pushed_authorization_request};
 use client_auth::{
     backfill_client_id, invalid_client_response, parse_basic_auth, refresh_error_to_response,

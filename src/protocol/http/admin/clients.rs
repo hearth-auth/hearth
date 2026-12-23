@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -12,10 +12,10 @@ use crate::protocol::convert::oauth::client_page_to_proto;
 use crate::protocol::proto::identity::v1 as pb;
 
 use super::super::{
-    extract_admin_auth, identity_error_to_response, proto_to_rest_json, require_admin_permission,
-    require_app_admin, AdminAuth, AppState,
+    identity_error_to_response, proto_to_rest_json, require_app_admin, AdminAuth, AppState,
 };
 use super::common::PaginationParams;
+use super::gate::{Admin, ClientsAdmin};
 
 async fn require_admin_of_app(
     state: &AppState,
@@ -32,18 +32,10 @@ async fn require_admin_of_app(
 }
 
 pub(super) async fn admin_list_clients(
+    Admin { auth, .. }: Admin<ClientsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(params): Query<PaginationParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.clients.admin") {
-        return e.into_response();
-    }
-
     match state
         .identity
         .list_clients(&auth.realm_id, &params.as_page_request())
@@ -59,18 +51,10 @@ pub(super) async fn admin_list_clients(
 }
 
 pub(super) async fn admin_register_client(
+    Admin { auth, .. }: Admin<ClientsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.clients.admin") {
-        return e.into_response();
-    }
-
     let request = match super::oauth::admin_registration_request(body) {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -109,17 +93,10 @@ pub(super) async fn admin_register_client(
 }
 
 pub(super) async fn admin_regenerate_client_secret(
+    Admin { auth, .. }: Admin<ClientsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.clients.admin") {
-        return e.into_response();
-    }
     let Ok(client_uuid) = id.parse::<uuid::Uuid>() else {
         return (
             StatusCode::BAD_REQUEST,
@@ -147,18 +124,10 @@ pub(super) async fn admin_regenerate_client_secret(
 }
 
 pub(super) async fn admin_get_client(
+    Admin { auth, .. }: Admin<ClientsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.clients.admin") {
-        return e.into_response();
-    }
-
     let client_uuid: uuid::Uuid = match id.parse() {
         Ok(u) => u,
         Err(_) => {
@@ -293,19 +262,11 @@ fn update_request(
 }
 
 pub(super) async fn admin_update_client(
+    Admin { auth, .. }: Admin<ClientsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<AdminUpdateClientBody>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.clients.admin") {
-        return e.into_response();
-    }
-
     let client_uuid: uuid::Uuid = match id.parse() {
         Ok(u) => u,
         Err(_) => {
@@ -372,18 +333,10 @@ pub(super) async fn admin_update_client(
 }
 
 pub(super) async fn admin_delete_client(
+    Admin { auth, .. }: Admin<ClientsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.clients.admin") {
-        return e.into_response();
-    }
-
     let client_uuid: uuid::Uuid = match id.parse() {
         Ok(u) => u,
         Err(_) => {

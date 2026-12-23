@@ -1,17 +1,13 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use axum::Json;
 
-use crate::core::RealmId;
-
-use super::super::{
-    extract_admin_auth, identity_error_to_response, require_admin_permission,
-    require_user_admin_ceiling, AdminAuth, AppState,
-};
+use super::super::{identity_error_to_response, require_user_admin_ceiling, AdminAuth, AppState};
 use super::common::{require_user_in_realm, PaginationParams};
+use super::gate::{Admin, UsersAdmin};
 
 async fn require_session_owner_ceiling(
     state: &AppState,
@@ -28,18 +24,11 @@ async fn require_session_owner_ceiling(
 }
 
 pub(super) async fn admin_list_user_sessions(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(user_id_str): Path<String>,
     Query(params): Query<PaginationParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
     let Ok(uuid) = user_id_str.parse::<uuid::Uuid>() else {
         return (
             StatusCode::BAD_REQUEST,
@@ -94,17 +83,10 @@ pub(super) async fn admin_list_user_sessions(
 }
 
 pub(super) async fn admin_revoke_session(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(session_id_str): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
     let Ok(uuid) = session_id_str.parse::<uuid::Uuid>() else {
         return (
             StatusCode::BAD_REQUEST,
@@ -139,32 +121,4 @@ pub(super) async fn admin_revoke_session(
         }
         Err(e) => identity_error_to_response(&e).into_response(),
     }
-}
-
-fn scoped_realm_for_recovery(
-    auth: &AdminAuth,
-    path_realm_id: RealmId,
-) -> Result<RealmId, Response> {
-    if auth.realm_id == path_realm_id || auth.realm_id.as_uuid().is_nil() {
-        return Ok(path_realm_id);
-    }
-    Err((
-        StatusCode::FORBIDDEN,
-        Json(serde_json::json!({"error": "forbidden"})),
-    )
-        .into_response())
-}
-
-pub(super) fn recovery_target_realm(
-    auth: &AdminAuth,
-    realm_id_str: &str,
-) -> Result<RealmId, Response> {
-    let realm_uuid: uuid::Uuid = realm_id_str.parse().map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "invalid realm ID"})),
-        )
-            .into_response()
-    })?;
-    scoped_realm_for_recovery(auth, RealmId::new(realm_uuid))
 }

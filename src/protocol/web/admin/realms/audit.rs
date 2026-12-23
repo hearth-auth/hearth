@@ -1,3 +1,7 @@
+use tokio_stream::StreamExt as _;
+
+use crate::audit::{AuditError, AuditEvent};
+
 use super::*;
 use crate::identity::audit_prune::realm_retention;
 
@@ -589,90 +593,80 @@ pub async fn admin_audit_export(
         },
     );
 
-    let limit = params.limit.unwrap_or(10_000).min(10_000);
-    let query = audit_filter_query(target.id(), &params, limit);
-
     let use_csv = params.format.as_deref() == Some("csv");
-    match state.audit.query(&query) {
-        Ok(events) => {
-            let realm_slug = target.0.name().to_string();
-            let today = format_today_date(state.clock.now());
-            if use_csv {
-                audit_export_csv(&events, &realm_slug, &today)
-            } else {
-                audit_export_ndjson(&events, &realm_slug, &today)
-            }
-        }
-        Err(e) => {
+    let mut query = audit_filter_query(target.id(), &params, 0);
+    query.limit = params.limit;
+    let mut pages = crate::audit::off_thread::export(&state.audit, query);
+    let first = match pages.next().await {
+        Some(Ok(page)) => page,
+        Some(Err(e)) => {
             tracing::warn!(error = %e, "audit export query failed");
-            super::handlers_common::server_error()
+            return super::handlers_common::server_error();
         }
-    }
+        None => Vec::new(),
+    };
+    let encode = move |events: &[AuditEvent]| {
+        if use_csv {
+            Ok(csv_rows(events))
+        } else {
+            ndjson_rows(events)
+        }
+    };
+    let head = if use_csv { CSV_HEAD } else { "" };
+    let body = tokio_stream::once(Ok(head.to_owned()))
+        .chain(tokio_stream::once(encode(&first)))
+        .chain(pages.map(move |page| encode(&page?)))
+        .map(|chunk| chunk.inspect_err(|e| tracing::warn!(error = %e, "audit export broke off")));
+
+    let (extension, content_type) = if use_csv {
+        ("csv", "text/csv; charset=utf-8")
+    } else {
+        ("ndjson", "application/x-ndjson")
+    };
+    let realm_slug = target.0.name();
+    let today = format_today_date(state.clock.now());
+    let disposition = format!("attachment; filename=\"audit-{realm_slug}-{today}.{extension}\"");
+    axum::response::Response::builder()
+        .status(200)
+        .header("Content-Type", content_type)
+        .header("Content-Disposition", disposition)
+        .body(axum::body::Body::from_stream(body))
+        .unwrap_or_else(|_| super::handlers_common::server_error())
 }
 
-fn audit_export_csv(
-    events: &[crate::audit::AuditEvent],
-    realm_slug: &str,
-    today: &str,
-) -> Response {
+const CSV_HEAD: &str = "id,timestamp,action,actor,resource_type,resource_id,metadata\n";
+
+fn csv_rows(events: &[AuditEvent]) -> String {
     let mut csv = String::with_capacity(events.len() * 128);
-    csv.push_str("id,timestamp,action,actor,resource_type,resource_id,metadata\n");
     for e in events {
-        csv_append_field(&mut csv, e.id.as_uuid().to_string().as_str());
-        csv.push(',');
-        csv_append_field(&mut csv, &format!("{}", e.timestamp.as_micros()));
-        csv.push(',');
-        csv_append_field(&mut csv, e.action.as_str());
-        csv.push(',');
-        csv_append_field(&mut csv, &e.actor);
-        csv.push(',');
-        csv_append_field(&mut csv, &e.resource_type);
-        csv.push(',');
-        csv_append_field(&mut csv, &e.resource_id);
-        csv.push(',');
-        let meta = e
-            .metadata
-            .as_ref()
-            .map_or_else(String::new, ToString::to_string);
-        csv_append_field(&mut csv, &meta);
+        let metadata = e.metadata.as_ref().map(ToString::to_string);
+        for field in [
+            e.id.as_uuid().to_string().as_str(),
+            &e.timestamp.as_micros().to_string(),
+            e.action.as_str(),
+            &e.actor,
+            &e.resource_type,
+            &e.resource_id,
+        ] {
+            csv_append_field(&mut csv, field);
+            csv.push(',');
+        }
+        csv_append_field(&mut csv, metadata.as_deref().unwrap_or_default());
         csv.push('\n');
     }
-    let filename = format!("audit-{realm_slug}-{today}.csv");
-    let disposition = format!("attachment; filename=\"{filename}\"");
-    axum::response::Response::builder()
-        .status(200)
-        .header("Content-Type", "text/csv; charset=utf-8")
-        .header("Content-Disposition", disposition)
-        .body(axum::body::Body::from(csv))
-        .unwrap_or_else(|_| super::handlers_common::server_error())
+    csv
 }
 
-fn audit_export_ndjson(
-    events: &[crate::audit::AuditEvent],
-    realm_slug: &str,
-    today: &str,
-) -> Response {
+fn ndjson_rows(events: &[AuditEvent]) -> Result<String, AuditError> {
     let mut ndjson = String::with_capacity(events.len() * 256);
     for e in events {
-        match serde_json::to_string(e) {
-            Ok(line) => {
-                ndjson.push_str(&line);
-                ndjson.push('\n');
-            }
-            Err(err) => {
-                tracing::warn!(error = %err, "audit export serialize failed");
-                return super::handlers_common::server_error();
-            }
-        }
+        let line = serde_json::to_string(e).map_err(|e| AuditError::Serialization {
+            reason: e.to_string(),
+        })?;
+        ndjson.push_str(&line);
+        ndjson.push('\n');
     }
-    let filename = format!("audit-{realm_slug}-{today}.ndjson");
-    let disposition = format!("attachment; filename=\"{filename}\"");
-    axum::response::Response::builder()
-        .status(200)
-        .header("Content-Type", "application/x-ndjson")
-        .header("Content-Disposition", disposition)
-        .body(axum::body::Body::from(ndjson))
-        .unwrap_or_else(|_| super::handlers_common::server_error())
+    Ok(ndjson)
 }
 
 pub async fn admin_api_audit_config_get(

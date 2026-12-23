@@ -1,3 +1,7 @@
+use std::sync::Arc;
+
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -73,6 +77,38 @@ pub async fn authenticate(
             actor_permissions: admin.permissions,
             provisioning_token: false,
         })
+    }
+}
+
+#[derive(Debug)]
+pub struct UsersCaller(pub ScimAuth);
+
+#[derive(Debug)]
+pub struct GroupsCaller(pub ScimAuth);
+
+impl FromRequestParts<Arc<AppState>> for UsersCaller {
+    type Rejection = ScimError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, ScimError> {
+        authenticate(&parts.headers, state, ScimResource::Users)
+            .await
+            .map(Self)
+    }
+}
+
+impl FromRequestParts<Arc<AppState>> for GroupsCaller {
+    type Rejection = ScimError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, ScimError> {
+        authenticate(&parts.headers, state, ScimResource::Groups)
+            .await
+            .map(Self)
     }
 }
 

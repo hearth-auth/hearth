@@ -17,6 +17,11 @@ pub use edit::{
     admin_user_delete, admin_user_edit_form, admin_user_edit_submit, DeleteUserForm, EditUserForm,
     UserOrgView,
 };
+pub use import::{
+    admin_admin_users_import_form, admin_admin_users_import_submit,
+    admin_admin_users_import_template_csv, admin_users_import_form, admin_users_import_submit,
+    admin_users_import_template_csv,
+};
 pub use list::{
     admin_admin_user_create_alias, admin_admin_users_list, admin_users_list, UserListParams,
 };
@@ -775,6 +780,7 @@ pub async fn admin_users_bulk_action(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath(realm_name): AxumPath<String>,
+    headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<BulkActionForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -789,14 +795,16 @@ pub async fn admin_users_bulk_action(
         .map(crate::core::UserId::new)
         .collect();
 
+    let secure = state.is_secure_request(&headers);
+    let list = format!("/ui/admin/realms/{realm_name}/users");
+    let show = |outcome: Flash| {
+        super::templates::redirect_with_flash(&list, &outcome.message, outcome.kind, secure)
+    };
     if user_ids.is_empty() {
-        return Redirect::to(&format!(
-            "/ui/admin/realms/{realm_name}/users?flash=no_users_selected"
-        ))
-        .into_response();
+        return show(Flash::error("No users were selected."));
     }
 
-    match form.bulk_action.as_str() {
+    let outcome = match form.bulk_action.as_str() {
         "deactivate" => {
             if user_ids.iter().any(|uid| {
                 crate::protocol::admin_auth::is_own_operator_account(
@@ -807,345 +815,13 @@ pub async fn admin_users_bulk_action(
             }) {
                 return super::handlers_common::bad_request(crate::protocol::admin_auth::OWN_ADMIN);
             }
-            bulk::bulk_deactivate_users(&state, &session, target.id(), &realm_name, &user_ids).await
+            bulk::deactivate(&state, &session, target.id(), &user_ids).await
         }
-        "send_invite" => {
-            bulk::bulk_send_invites(&state, &session, target.id(), &realm_name, &user_ids).await
-        }
-        "assign_role" => bulk::bulk_assign_role(
-            &state,
-            &session,
-            target.id(),
-            &realm_name,
-            &user_ids,
-            &form.role_id,
-        ),
-        _ => Redirect::to(&format!(
-            "/ui/admin/realms/{realm_name}/users?flash=unknown_action"
-        ))
-        .into_response(),
-    }
-}
-
-#[derive(Template)]
-#[template(path = "ui/admin/users/import.html")]
-struct UserImportTemplate {
-    error: Option<String>,
-    realm_name: String,
-    list_url: String,
-    chrome: bool,
-    active: &'static str,
-    user_email: Option<String>,
-    is_admin: bool,
-    flash: Option<Flash>,
-    csrf: Option<String>,
-    narrow: bool,
-    product_name: String,
-    logo_url: String,
-    realm_theme_url: Option<String>,
-    inline_theme_css: Option<String>,
-}
-
-pub async fn admin_users_import_form(
-    State(state): State<Arc<WebState>>,
-    RequireAdmin(session): RequireAdmin,
-    target: TargetRealm,
-    AxumPath(realm_name): AxumPath<String>,
-) -> Response {
-    render(&UserImportTemplate {
-        error: None,
-        realm_name: realm_name.clone(),
-        list_url: format!("/ui/admin/realms/{realm_name}/users"),
-        chrome: true,
-        active: "users",
-        user_email: Some(session.user_email.clone()),
-        is_admin: true,
-        flash: None,
-        csrf: session.csrf.clone(),
-        narrow: false,
-        product_name: state.product_name_for(target.id()),
-        logo_url: state.logo_url.clone(),
-        realm_theme_url: state.realm_theme_url(),
-        inline_theme_css: state.inline_theme_css(),
-    })
-}
-
-pub async fn admin_users_import_template_csv(
-    RequireAdmin(_session): RequireAdmin,
-    AxumPath(_realm_name): AxumPath<String>,
-) -> Response {
-    let csv = "email,name,role\nexample@company.com,Jane Doe,admin\n";
-    axum::response::Response::builder()
-        .status(axum::http::StatusCode::OK)
-        .header("Content-Type", "text/csv; charset=utf-8")
-        .header(
-            "Content-Disposition",
-            "attachment; filename=\"users_template.csv\"",
-        )
-        .body(axum::body::Body::from(csv))
-        .unwrap_or_else(|_| super::handlers_common::server_error())
-}
-
-struct ImportSummary {
-    created: usize,
-    updated: usize,
-    skipped: usize,
-    errors: Vec<String>,
-}
-
-pub async fn admin_users_import_submit(
-    State(state): State<Arc<WebState>>,
-    RequireAdmin(session): RequireAdmin,
-    target: TargetRealm,
-    AxumPath(realm_name): AxumPath<String>,
-    mut multipart: axum::extract::Multipart,
-) -> Response {
-    let import::UserImportUpload {
-        csv_bytes,
-        col_email,
-        col_name,
-        col_role,
-        csrf_token,
-    } = import::read_user_import_upload(&mut multipart).await;
-
-    if let Err(resp) = verify_csrf_form_field(&session, &csrf_token) {
-        return resp;
-    }
-
-    let render_error = |error: String| {
-        render(&UserImportTemplate {
-            error: Some(error),
-            realm_name: realm_name.clone(),
-            list_url: format!("/ui/admin/realms/{realm_name}/users"),
-            chrome: true,
-            active: "users",
-            user_email: Some(session.user_email.clone()),
-            is_admin: true,
-            flash: None,
-            csrf: session.csrf.clone(),
-            narrow: false,
-            product_name: state.product_name_for(target.id()),
-            logo_url: state.logo_url.clone(),
-            realm_theme_url: state.realm_theme_url(),
-            inline_theme_css: state.inline_theme_css(),
-        })
+        "send_invite" => bulk::send_invites(&state, &session, target.id(), &user_ids).await,
+        "assign_role" => bulk::assign_role(&state, &session, target.id(), &user_ids, &form.role_id),
+        _ => Flash::error("Choose an action."),
     };
-
-    let bytes = match csv_bytes {
-        Some(b) if !b.is_empty() => b,
-        _ => return render_error("No file uploaded.".to_string()),
-    };
-
-    let Ok(text) = String::from_utf8(bytes) else {
-        return render_error("File is not valid UTF-8.".to_string());
-    };
-
-    if col_email.is_empty() {
-        return render_error("Email column mapping is required.".to_string());
-    }
-
-    let summary = match process_csv_import_admitted(
-        Arc::clone(&state),
-        session.clone(),
-        target.id().clone(),
-        text,
-        col_email,
-        col_name,
-        col_role,
-    )
-    .await
-    {
-        Ok(summary) => summary,
-        Err(refusal) => {
-            let page = render_error(refusal.message());
-            return refusal.respond(page);
-        }
-    };
-    let flash = format!(
-        "import_done:created={},updated={},skipped={},errors={}",
-        summary.created,
-        summary.updated,
-        summary.skipped,
-        summary.errors.len()
-    );
-
-    Redirect::to(&format!(
-        "/ui/admin/realms/{realm_name}/users?flash={flash}"
-    ))
-    .into_response()
-}
-
-enum CsvImportRefusal {
-    Busy(std::time::Duration),
-    Failed,
-}
-
-impl CsvImportRefusal {
-    fn message(&self) -> String {
-        match self {
-            Self::Busy(retry_after) => format!(
-                "The server is busy creating other users. Try the import again in {} s.",
-                retry_after.as_secs().max(1)
-            ),
-            Self::Failed => "The import failed. Try again.".to_string(),
-        }
-    }
-
-    fn respond(self, mut page: Response) -> Response {
-        match self {
-            Self::Busy(retry_after) => {
-                *page.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
-                page.headers_mut().insert(
-                    axum::http::header::RETRY_AFTER,
-                    axum::http::HeaderValue::from(retry_after.as_secs().max(1)),
-                );
-            }
-            Self::Failed => *page.status_mut() = StatusCode::INTERNAL_SERVER_ERROR,
-        }
-        page
-    }
-}
-
-async fn process_csv_import_admitted(
-    state: Arc<WebState>,
-    session: super::auth::UiSession,
-    realm_id: crate::core::RealmId,
-    text: String,
-    col_email: String,
-    col_name: String,
-    col_role: String,
-) -> Result<ImportSummary, CsvImportRefusal> {
-    match crate::identity::user_create_gate()
-        .admitted(import::process_csv_import(
-            &state, &session, &realm_id, &text, &col_email, &col_name, &col_role,
-        ))
-        .await
-    {
-        Ok(summary) => Ok(summary),
-        Err(crate::identity::UserCreateGateError::Overloaded { retry_after }) => {
-            Err(CsvImportRefusal::Busy(retry_after))
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "CSV user import task failed");
-            Err(CsvImportRefusal::Failed)
-        }
-    }
-}
-
-pub async fn admin_admin_users_import_form(
-    State(state): State<Arc<WebState>>,
-    RequireAdmin(session): RequireAdmin,
-) -> Response {
-    render(&UserImportTemplate {
-        error: None,
-        realm_name: String::new(),
-        list_url: "/ui/admin/admin-users".to_string(),
-        chrome: true,
-        active: "admin-users",
-        user_email: Some(session.user_email.clone()),
-        is_admin: true,
-        flash: None,
-        csrf: session.csrf.clone(),
-        narrow: false,
-        product_name: state.product_name.clone(),
-        logo_url: state.logo_url.clone(),
-        realm_theme_url: state.realm_theme_url(),
-        inline_theme_css: state.inline_theme_css(),
-    })
-}
-
-pub async fn admin_admin_users_import_template_csv(
-    RequireAdmin(_session): RequireAdmin,
-) -> Response {
-    let csv = "email,name,role\nexample@company.com,Jane Doe,admin\n";
-    axum::response::Response::builder()
-        .status(axum::http::StatusCode::OK)
-        .header("Content-Type", "text/csv; charset=utf-8")
-        .header(
-            "Content-Disposition",
-            "attachment; filename=\"users_template.csv\"",
-        )
-        .body(axum::body::Body::from(csv))
-        .unwrap_or_else(|_| super::handlers_common::server_error())
-}
-
-pub async fn admin_admin_users_import_submit(
-    State(state): State<Arc<WebState>>,
-    RequireAdmin(session): RequireAdmin,
-    mut multipart: axum::extract::Multipart,
-) -> Response {
-    let system_realm = crate::identity::keys::system_realm_id();
-
-    let import::UserImportUpload {
-        csv_bytes,
-        col_email,
-        col_name,
-        col_role,
-        csrf_token,
-    } = import::read_user_import_upload(&mut multipart).await;
-
-    if let Err(resp) = verify_csrf_form_field(&session, &csrf_token) {
-        return resp;
-    }
-
-    let render_error = |error: String| {
-        render(&UserImportTemplate {
-            error: Some(error),
-            realm_name: String::new(),
-            list_url: "/ui/admin/admin-users".to_string(),
-            chrome: true,
-            active: "admin-users",
-            user_email: Some(session.user_email.clone()),
-            is_admin: true,
-            flash: None,
-            csrf: session.csrf.clone(),
-            narrow: false,
-            product_name: state.product_name.clone(),
-            logo_url: state.logo_url.clone(),
-            realm_theme_url: state.realm_theme_url(),
-            inline_theme_css: state.inline_theme_css(),
-        })
-    };
-
-    let bytes = match csv_bytes {
-        Some(b) if !b.is_empty() => b,
-        _ => return render_error("No file uploaded.".to_string()),
-    };
-
-    let Ok(text) = String::from_utf8(bytes) else {
-        return render_error("File is not valid UTF-8.".to_string());
-    };
-
-    if col_email.is_empty() {
-        return render_error("Email column mapping is required.".to_string());
-    }
-
-    let summary = match process_csv_import_admitted(
-        Arc::clone(&state),
-        session.clone(),
-        system_realm.clone(),
-        text,
-        col_email,
-        col_name,
-        col_role,
-    )
-    .await
-    {
-        Ok(summary) => summary,
-        Err(refusal) => {
-            let page = render_error(refusal.message());
-            return refusal.respond(page);
-        }
-    };
-    let flash = format!(
-        "import_done:created={},updated={},skipped={},errors={}",
-        summary.created,
-        summary.updated,
-        summary.skipped,
-        summary.errors.len()
-    );
-
-    Redirect::to(&format!("/ui/admin/admin-users?flash={flash}")).into_response()
+    show(outcome)
 }
 
 #[cfg(test)]

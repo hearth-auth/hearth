@@ -158,6 +158,7 @@ pub async fn admin_users_list(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath(_realm_name): AxumPath<String>,
+    headers: axum::http::HeaderMap,
     DedupQuery(params): DedupQuery<UserListParams>,
 ) -> Response {
     let search_query = params.q.clone().unwrap_or_default();
@@ -180,7 +181,7 @@ pub async fn admin_users_list(
                 active: "users",
                 user_email: Some(session.user_email.clone()),
                 is_admin: true,
-                flash,
+                flash: flash.or_else(|| super::templates::take_flash_cookie(&headers)),
                 csrf: session.csrf.clone(),
                 narrow: false,
                 product_name: state.product_name_for(target.id()),
@@ -203,6 +204,7 @@ pub async fn admin_admin_user_create_alias() -> axum::response::Redirect {
 pub async fn admin_admin_users_list(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
+    headers: axum::http::HeaderMap,
     DedupQuery(params): DedupQuery<UserListParams>,
 ) -> Response {
     let system_realm = crate::identity::keys::system_realm_id();
@@ -224,7 +226,7 @@ pub async fn admin_admin_users_list(
                 active: "admin-users",
                 user_email: Some(session.user_email.clone()),
                 is_admin: true,
-                flash,
+                flash: flash.or_else(|| super::templates::take_flash_cookie(&headers)),
                 csrf: session.csrf.clone(),
                 narrow: false,
                 product_name: state.product_name.clone(),

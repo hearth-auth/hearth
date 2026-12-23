@@ -1,18 +1,18 @@
-use std::collections::BTreeMap;
+use super::*;
+use crate::protocol::web::auth::UiSession;
+use crate::rbac::{Role, Scope, Subject};
 
-use super::{Arc, CreateUserRequest, ImportSummary, UpdateUserRequest, WebState};
+const TEMPLATE_CSV: &str = "email,name,role\nexample@company.com,Jane Doe,realm.member\n";
 
-pub(super) struct UserImportUpload {
-    pub(super) csv_bytes: Option<Vec<u8>>,
-    pub(super) col_email: String,
-    pub(super) col_name: String,
-    pub(super) col_role: String,
-    pub(super) csrf_token: String,
+struct UserImportUpload {
+    csv_bytes: Option<Vec<u8>>,
+    col_email: String,
+    col_name: String,
+    col_role: String,
+    csrf_token: String,
 }
 
-pub(super) async fn read_user_import_upload(
-    multipart: &mut axum::extract::Multipart,
-) -> UserImportUpload {
+async fn read_user_import_upload(multipart: &mut axum::extract::Multipart) -> UserImportUpload {
     let mut upload = UserImportUpload {
         csv_bytes: None,
         col_email: String::new(),
@@ -44,249 +44,395 @@ pub(super) async fn read_user_import_upload(
     upload
 }
 
-struct CsvImportColumns {
-    count: usize,
-    email: usize,
-    name: Option<usize>,
-    role: Option<usize>,
+#[derive(Default)]
+struct ImportSummary {
+    created: usize,
+    updated: usize,
+    not_imported: usize,
+    problems: Vec<String>,
 }
 
-fn csv_import_columns(
-    header_line: &str,
-    col_email: &str,
-    col_name: &str,
-    col_role: &str,
-) -> Result<CsvImportColumns, String> {
-    let headers: Vec<&str> = header_line.split(',').map(str::trim).collect();
-    let idx_email = headers.iter().position(|h| *h == col_email);
-    let idx_name = if col_name.is_empty() {
-        None
-    } else {
-        headers.iter().position(|h| *h == col_name)
-    };
-    let idx_role = if col_role.is_empty() {
-        None
-    } else {
-        headers.iter().position(|h| *h == col_role)
-    };
-
-    match idx_email {
-        Some(email) => Ok(CsvImportColumns {
-            count: headers.len(),
-            email,
-            name: idx_name,
-            role: idx_role,
-        }),
-        None => Err(format!("Column '{col_email}' not found in CSV header.")),
+impl ImportSummary {
+    fn refuse(&mut self, row: usize, reason: impl std::fmt::Display) {
+        self.not_imported += 1;
+        self.problems.push(format!("Row {row}: {reason}."));
     }
 }
 
-pub(super) async fn process_csv_import(
-    state: &Arc<WebState>,
-    session: &crate::protocol::web::auth::UiSession,
-    realm_id: &crate::core::RealmId,
-    text: &str,
-    col_email: &str,
-    col_name: &str,
-    col_role: &str,
-) -> ImportSummary {
-    let mut summary = ImportSummary {
-        created: 0,
-        updated: 0,
-        skipped: 0,
-        errors: Vec::new(),
-    };
-
-    let mut lines = text.lines();
-    let Some(header_line) = lines.next() else {
-        return summary;
-    };
-
-    let columns = match csv_import_columns(header_line, col_email, col_name, col_role) {
-        Ok(columns) => columns,
-        Err(error) => {
-            summary.errors.push(error);
-            return summary;
-        }
-    };
-
-    for (line_num, line) in lines.enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let fields: Vec<&str> = line.splitn(columns.count, ',').map(str::trim).collect();
-        let email = match fields.get(columns.email) {
-            Some(e) if !e.is_empty() => (*e).to_owned(),
-            _ => {
-                summary
-                    .errors
-                    .push(format!("Row {}: missing email.", line_num + 2));
-                summary.skipped += 1;
-                continue;
+fn csv_records(text: &str) -> Result<Vec<Vec<String>>, String> {
+    let mut records = Vec::new();
+    let mut record = Vec::new();
+    let mut field = String::new();
+    let mut open_quote = None;
+    let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if open_quote.is_some() && chars.peek() == Some(&'"') => {
+                chars.next();
+                field.push('"');
             }
-        };
-        let name = columns
-            .name
-            .and_then(|i| fields.get(i))
-            .copied()
-            .unwrap_or("")
-            .to_string();
-        let role_slug = columns
-            .role
-            .and_then(|i| fields.get(i))
-            .copied()
-            .unwrap_or("")
-            .to_string();
-
-        let row = ImportRow {
-            number: line_num + 2,
-            email: &email,
-            name: &name,
-            role_slug: &role_slug,
-        };
-        import_csv_row(state, session, realm_id, &mut summary, &row).await;
+            '"' if open_quote.is_some() => open_quote = None,
+            _ if open_quote.is_some() => field.push(c),
+            '"' if field.trim().is_empty() => {
+                field.clear();
+                open_quote = Some(records.len() + 1);
+            }
+            ',' => record.push(std::mem::take(&mut field)),
+            '\n' => {
+                record.push(std::mem::take(&mut field));
+                records.push(std::mem::take(&mut record));
+            }
+            _ => field.push(c),
+        }
     }
-
-    summary
+    if let Some(row) = open_quote {
+        return Err(format!("Row {row}: a quotation mark is not closed."));
+    }
+    record.push(field);
+    records.push(record);
+    for field in records.iter_mut().flatten() {
+        *field = field.trim().to_owned();
+    }
+    Ok(records)
 }
 
-struct ImportRow<'a> {
+struct CsvRow<'a> {
     number: usize,
     email: &'a str,
     name: &'a str,
-    role_slug: &'a str,
+    role: &'a str,
 }
 
-async fn import_csv_row(
-    state: &Arc<WebState>,
-    session: &crate::protocol::web::auth::UiSession,
-    realm_id: &crate::core::RealmId,
-    summary: &mut ImportSummary,
-    row: &ImportRow<'_>,
-) {
-    let ImportRow {
-        number: row,
-        email,
-        name,
-        role_slug,
-    } = *row;
-    let existing = state
-        .identity
-        .search_users(
-            realm_id,
-            email,
-            &crate::core::PageRequest::new(0, 1),
-            None,
-            crate::identity::search::SortDir::default(),
-        )
-        .await
-        .ok()
-        .and_then(|mut r| {
-            r.items.retain(|u| u.email().eq_ignore_ascii_case(email));
-            r.items.into_iter().next()
-        });
+async fn process_csv_import(
+    state: &WebState,
+    session: &UiSession,
+    realm_id: &RealmId,
+    upload: &UserImportUpload,
+    text: &str,
+) -> Result<ImportSummary, String> {
+    let records = csv_records(text)?;
+    let (header, rows) = records.split_first().ok_or("The file is empty.")?;
+    let column = |name: &str| match header.iter().position(|h| h == name) {
+        _ if name.is_empty() => Ok(None),
+        None => Err(format!("Column '{name}' not found in CSV header.")),
+        found => Ok(found),
+    };
+    let email = column(&upload.col_email)?;
+    let name = column(&upload.col_name)?;
+    let role = column(&upload.col_role)?;
+    let roles = state
+        .rbac
+        .list_roles(realm_id, None, usize::MAX)
+        .map_err(|e| format!("The roles could not be read: {e}."))?
+        .items;
 
-    if let Some(user) = existing {
-        if !name.is_empty() {
-            let req = UpdateUserRequest {
-                display_name: Some(name.to_string()),
-                first_name: None,
-                last_name: None,
-                attributes: None,
-                status: None,
-                email: None,
-                add_required_actions: Vec::new(),
-                remove_required_actions: Vec::new(),
-                email_otp_enabled: None,
-            };
-            if let Err(e) = state
-                .identity_as(session)
-                .update_user(realm_id, user.id(), &req)
-                .await
-            {
-                tracing::warn!(
-                    error = %e,
-                    email = %crate::identity::email::mask_email_address(email),
-                    "import update failed"
-                );
-                summary
-                    .errors
-                    .push(format!("Row {row}: update failed — {e}."));
-                return;
-            }
+    let mut summary = ImportSummary::default();
+    for (index, fields) in rows.iter().enumerate() {
+        if fields.iter().all(String::is_empty) {
+            continue;
         }
-        assign_role_by_slug(state, session, realm_id, user.id(), role_slug);
-        summary.updated += 1;
-    } else {
-        let req = CreateUserRequest {
-            email: email.to_string(),
-            display_name: if name.is_empty() {
-                String::new()
-            } else {
-                name.to_string()
-            },
-            first_name: String::new(),
-            last_name: String::new(),
-            attributes: BTreeMap::new(),
+        let number = index + 2;
+        if fields.len() > header.len() {
+            let reason = "more fields than the header. Put a value that holds a comma in quotes";
+            summary.refuse(number, reason);
+            continue;
+        }
+        let value = |at: Option<usize>| at.and_then(|i| fields.get(i)).map_or("", String::as_str);
+        let row = CsvRow {
+            number,
+            email: value(email),
+            name: value(name),
+            role: value(role),
         };
-        match state.identity_as(session).create_user(realm_id, &req).await {
-            Ok(user) => {
-                assign_role_by_slug(state, session, realm_id, user.id(), role_slug);
-                summary.created += 1;
-            }
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    email = %crate::identity::email::mask_email_address(email),
-                    "import create_user failed"
-                );
-                summary
-                    .errors
-                    .push(format!("Row {row}: create failed — {e}."));
-            }
+        if let Err(reason) = import_row(state, session, realm_id, &roles, &mut summary, &row).await
+        {
+            summary.refuse(number, reason);
         }
     }
+    Ok(summary)
 }
 
-fn assign_role_by_slug(
-    state: &Arc<WebState>,
-    session: &crate::protocol::web::auth::UiSession,
-    realm_id: &crate::core::RealmId,
-    user_id: &crate::core::UserId,
-    role_slug: &str,
-) {
-    if role_slug.is_empty() {
-        return;
+async fn import_row(
+    state: &WebState,
+    session: &UiSession,
+    realm_id: &RealmId,
+    roles: &[Role],
+    summary: &mut ImportSummary,
+    row: &CsvRow<'_>,
+) -> Result<(), String> {
+    if row.email.is_empty() {
+        return Err("missing email".to_owned());
     }
-    let Ok(page) = state.rbac.list_roles(realm_id, None, usize::MAX) else {
-        return;
-    };
-    let roles = page.items;
-    let Some(role) = roles
+    let role = roles
         .iter()
-        .find(|r| r.name.eq_ignore_ascii_case(role_slug))
-    else {
-        return;
+        .find(|role| role.name.eq_ignore_ascii_case(row.role));
+    if role.is_none() && !row.role.is_empty() {
+        return Err(format!("there is no role '{}'", row.role));
+    }
+    let failed = |e: crate::identity::IdentityError| e.to_string();
+    let existing = state.identity.get_user_by_email(realm_id, row.email);
+    let user_id = if let Some(user) = existing.map_err(failed)? {
+        if !row.name.is_empty() {
+            let request = UpdateUserRequest {
+                display_name: Some(row.name.to_owned()),
+                ..UpdateUserRequest::default()
+            };
+            let identity = state.identity_as(session);
+            let updated = identity.update_user(realm_id, user.id(), &request).await;
+            updated.map_err(failed)?;
+        }
+        summary.updated += 1;
+        user.id().clone()
+    } else {
+        let request = CreateUserRequest {
+            email: row.email.to_owned(),
+            display_name: row.name.to_owned(),
+            ..CreateUserRequest::default()
+        };
+        let identity = state.identity_as(session);
+        let created = if crate::identity::keys::is_system_realm(realm_id) {
+            identity.create_admin_user(&request).await
+        } else {
+            identity.create_user(realm_id, &request).await
+        };
+        summary.created += 1;
+        created
+            .inspect_err(|_| summary.created -= 1)
+            .map_err(failed)?
+            .id()
+            .clone()
     };
-    let req = crate::rbac::AssignRoleRequest {
-        subject: crate::rbac::Subject::User(user_id.clone()),
+    if let Some(role) = role {
+        if let Err(e) = give_role(state, session, realm_id, &user_id, role) {
+            summary.problems.push(format!(
+                "Row {}: the user was imported, but did not get the role '{}': {e}.",
+                row.number, role.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn give_role(
+    state: &WebState,
+    session: &UiSession,
+    realm_id: &RealmId,
+    user_id: &crate::core::UserId,
+    role: &Role,
+) -> Result<(), crate::rbac::RbacError> {
+    let request = crate::rbac::AssignRoleRequest {
+        subject: Subject::User(user_id.clone()),
         role_id: role.id.clone(),
-        scope: crate::rbac::Scope::Realm,
-        assigned_by: None,
+        scope: Scope::Realm,
+        assigned_by: Some(session.user_id.clone()),
     };
-    match crate::protocol::admin_auth::assign_role(state.rbac.as_ref(), realm_id, &req) {
-        Ok(_) => super::audit_role_event(
+    crate::protocol::admin_auth::assign_role(state.rbac.as_ref(), realm_id, &request)?;
+    super::audit_role_event(
+        state,
+        session,
+        realm_id,
+        user_id,
+        true,
+        "realm",
+        &realm_id.as_uuid().to_string(),
+        &role.name,
+    );
+    Ok(())
+}
+
+#[derive(Template)]
+#[template(path = "ui/admin/users/import.html")]
+struct UserImportTemplate {
+    error: Option<String>,
+    problems: Vec<String>,
+    realm_name: String,
+    list_url: String,
+    chrome: bool,
+    active: &'static str,
+    user_email: Option<String>,
+    is_admin: bool,
+    flash: Option<Flash>,
+    csrf: Option<String>,
+    narrow: bool,
+    product_name: String,
+    logo_url: String,
+    realm_theme_url: Option<String>,
+    inline_theme_css: Option<String>,
+}
+
+struct ImportPage {
+    state: Arc<WebState>,
+    session: UiSession,
+    realm_id: RealmId,
+    realm_name: String,
+}
+
+impl ImportPage {
+    fn of_realm(
+        state: Arc<WebState>,
+        session: UiSession,
+        target: &TargetRealm,
+        realm_name: String,
+    ) -> Self {
+        Self {
             state,
             session,
-            realm_id,
-            user_id,
-            true,
-            "realm",
-            &realm_id.as_uuid().to_string(),
-            &role.name,
-        ),
-        Err(e) => {
-            tracing::warn!(error = %e, role_slug = %role_slug, "import assign_role failed");
+            realm_id: target.id().clone(),
+            realm_name,
         }
     }
+
+    fn of_administrators(state: Arc<WebState>, session: UiSession) -> Self {
+        Self {
+            state,
+            session,
+            realm_id: crate::identity::keys::system_realm_id(),
+            realm_name: String::new(),
+        }
+    }
+
+    fn list_url(&self) -> String {
+        if self.realm_name.is_empty() {
+            return "/ui/admin/admin-users".to_owned();
+        }
+        format!("/ui/admin/realms/{}/users", self.realm_name)
+    }
+
+    fn render(&self, error: Option<String>, problems: Vec<String>) -> Response {
+        let state = &self.state;
+        let (active, product_name) = if self.realm_name.is_empty() {
+            ("admin-users", state.product_name.clone())
+        } else {
+            ("users", state.product_name_for(&self.realm_id))
+        };
+        render(&UserImportTemplate {
+            error,
+            problems,
+            realm_name: self.realm_name.clone(),
+            list_url: self.list_url(),
+            chrome: true,
+            active,
+            user_email: Some(self.session.user_email.clone()),
+            is_admin: true,
+            flash: None,
+            csrf: self.session.csrf.clone(),
+            narrow: false,
+            product_name,
+            logo_url: state.logo_url.clone(),
+            realm_theme_url: state.realm_theme_url(),
+            inline_theme_css: state.inline_theme_css(),
+        })
+    }
+
+    async fn submit(
+        self,
+        headers: &axum::http::HeaderMap,
+        mut multipart: axum::extract::Multipart,
+    ) -> Response {
+        let mut upload = read_user_import_upload(&mut multipart).await;
+        if let Err(resp) = verify_csrf_form_field(&self.session, &upload.csrf_token) {
+            return resp;
+        }
+        let refuse = |error: &str| self.render(Some(error.to_owned()), Vec::new());
+        let Some(bytes) = upload.csv_bytes.take().filter(|bytes| !bytes.is_empty()) else {
+            return refuse("No file uploaded.");
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            return refuse("File is not valid UTF-8.");
+        };
+        if upload.col_email.is_empty() {
+            return refuse("Email column mapping is required.");
+        }
+
+        let import = process_csv_import(&self.state, &self.session, &self.realm_id, &upload, &text);
+        let summary = match crate::identity::user_create_gate().admitted(import).await {
+            Ok(Ok(summary)) => summary,
+            Ok(Err(reason)) => return refuse(&reason),
+            Err(crate::identity::UserCreateGateError::Overloaded { retry_after }) => {
+                let secs = retry_after.as_secs().max(1);
+                let page = refuse(&format!(
+                    "The server is busy creating other users. Try the import again in {secs} s."
+                ));
+                return create::user_create_overloaded_page(page, secs);
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "CSV user import task failed");
+                let mut page = refuse("The import failed. Try again.");
+                *page.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+                return page;
+            }
+        };
+        let counts = format!("{} created, {} updated", summary.created, summary.updated);
+        if summary.problems.is_empty() {
+            let secure = self.state.is_secure_request(headers);
+            let message = format!("CSV import: {counts}.");
+            return super::templates::redirect_with_flash(
+                &self.list_url(),
+                &message,
+                "success",
+                secure,
+            );
+        }
+        let error = format!("{counts}, {} not imported.", summary.not_imported);
+        self.render(Some(error), summary.problems)
+    }
+}
+
+pub async fn admin_users_import_form(
+    State(state): State<Arc<WebState>>,
+    RequireAdmin(session): RequireAdmin,
+    target: TargetRealm,
+    AxumPath(realm_name): AxumPath<String>,
+) -> Response {
+    ImportPage::of_realm(state, session, &target, realm_name).render(None, Vec::new())
+}
+
+pub async fn admin_users_import_submit(
+    State(state): State<Arc<WebState>>,
+    RequireAdmin(session): RequireAdmin,
+    target: TargetRealm,
+    AxumPath(realm_name): AxumPath<String>,
+    headers: axum::http::HeaderMap,
+    multipart: axum::extract::Multipart,
+) -> Response {
+    let page = ImportPage::of_realm(state, session, &target, realm_name);
+    page.submit(&headers, multipart).await
+}
+
+pub async fn admin_admin_users_import_form(
+    State(state): State<Arc<WebState>>,
+    RequireAdmin(session): RequireAdmin,
+) -> Response {
+    ImportPage::of_administrators(state, session).render(None, Vec::new())
+}
+
+pub async fn admin_admin_users_import_submit(
+    State(state): State<Arc<WebState>>,
+    RequireAdmin(session): RequireAdmin,
+    headers: axum::http::HeaderMap,
+    multipart: axum::extract::Multipart,
+) -> Response {
+    let page = ImportPage::of_administrators(state, session);
+    page.submit(&headers, multipart).await
+}
+
+pub async fn admin_users_import_template_csv(RequireAdmin(_session): RequireAdmin) -> Response {
+    template_csv()
+}
+
+pub async fn admin_admin_users_import_template_csv(
+    RequireAdmin(_session): RequireAdmin,
+) -> Response {
+    template_csv()
+}
+
+fn template_csv() -> Response {
+    let headers = [
+        ("Content-Type", "text/csv; charset=utf-8"),
+        (
+            "Content-Disposition",
+            "attachment; filename=\"users_template.csv\"",
+        ),
+    ];
+    (headers, TEMPLATE_CSV).into_response()
 }

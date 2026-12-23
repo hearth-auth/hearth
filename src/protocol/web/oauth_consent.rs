@@ -24,9 +24,9 @@ use super::auth::{CookieSecret, UiSession};
 use super::authorize_gate::{
     issue_code, parse_method, parse_response_mode, run_authorize_gates, AuthorizeParams, Gate,
 };
+use super::consent_view::ConsentView;
 use super::handlers::append_cookie;
 use super::handlers_common;
-use super::scope_rows::{ScopeRow, ScopeTexts};
 use super::templates::render;
 use super::WebState;
 
@@ -79,8 +79,7 @@ struct ConsentTemplate {
     client_logo_url: Option<String>,
     client_host: Option<String>,
     return_host: String,
-    resource_name: Option<String>,
-    scopes: Vec<(ScopeRow, bool)>,
+    consent: ConsentView,
     ticket: String,
     csrf: Option<String>,
     chrome: bool,
@@ -660,28 +659,11 @@ pub async fn consent_page(
     let Some(key) = pending_consent_key(&pending) else {
         return handlers_common::bad_request("consent ticket invalid");
     };
-    let existing = state
-        .identity
-        .get_consent(&session.realm_id, &key)
-        .await
-        .ok()
-        .flatten();
-
-    let texts = match ScopeTexts::read(&state, &session.realm_id).await {
-        Ok(texts) => texts,
+    let scopes = &pending.requested_scopes;
+    let consent = match ConsentView::load(&state, &session.realm_id, &key, scopes).await {
+        Ok(consent) => consent,
         Err(e) => return handlers_common::lookup_failed(&e),
     };
-    let requested = pending.requested_scopes.iter().map(String::as_str);
-    let scopes = texts
-        .rows(pending.resource.as_deref(), requested)
-        .into_iter()
-        .map(|scope| {
-            let already_granted = existing
-                .as_ref()
-                .is_some_and(|r| r.granted_scopes.contains(&scope.name));
-            (scope, already_granted)
-        })
-        .collect();
 
     let admin = super::handlers::is_admin(state.as_ref(), &session);
     let tmpl = ConsentTemplate {
@@ -689,8 +671,7 @@ pub async fn consent_page(
         client_logo_url: client.client_logo_url().map(str::to_string),
         client_host: client.metadata_url().and_then(url_host).map(str::to_string),
         return_host: address_host(&pending.redirect_uri),
-        resource_name: pending.resource.as_deref().map(|r| texts.resource_name(r)),
-        scopes,
+        consent,
         ticket,
         csrf: session.csrf.clone(),
         chrome: true,
@@ -760,8 +741,9 @@ pub async fn consent_submit(
     let clear_cookie =
         format!("{CONSENT_TICKET_COOKIE}=; HttpOnly; Path=/ui; SameSite=Lax; Max-Age=0");
 
+    let nothing_ticked = form.scopes.is_empty() && !pending.requested_scopes.is_empty();
     match form.decision.as_str() {
-        "approve" => {
+        "approve" if !nothing_ticked => {
             approve_consent(&state, &session, &headers, &form, &pending, &clear_cookie).await
         }
         _ => deny_consent(&state, &session, &pending, &clear_cookie).await,

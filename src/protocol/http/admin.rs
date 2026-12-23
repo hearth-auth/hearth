@@ -26,9 +26,7 @@ use clients::{
     admin_delete_client, admin_get_client, admin_list_clients, admin_regenerate_client_secret,
     admin_register_client, admin_update_client,
 };
-use common::{
-    reject_system_realm_write, require_group_in_realm, require_user_in_realm, PaginationParams,
-};
+use common::{require_group_in_realm, require_user_in_realm, PaginationParams};
 use cross_realm::{
     admin_create_cross_realm_policy, admin_delete_cross_realm_policy,
     admin_list_cross_realm_policies,
@@ -67,7 +65,6 @@ use webhooks::{
 pub(super) use clients::deserialize_nullable_jwks;
 #[cfg(feature = "dev-endpoints")]
 pub(super) use dev::{dev_probe_user, dev_seed_password, dev_seed_session, dev_seed_token};
-pub(super) use gate::{Admin, AdminPermission};
 
 mod audit;
 mod backup;
@@ -76,7 +73,8 @@ mod common;
 mod cross_realm;
 #[cfg(feature = "dev-endpoints")]
 mod dev;
-mod gate;
+pub(super) mod gate;
+pub(crate) use gate::{Admin, ClusterOperator};
 mod groups;
 mod orgs;
 mod rbac_extras;

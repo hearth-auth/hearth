@@ -1,0 +1,8 @@
+{% if !consent.claims.is_empty() %}
+<div>
+  <p class="mb-2 font-mono text-[11px] uppercase tracking-[0.12em] text-ht-content-muted">Information it receives</p>
+  <ul class="space-y-1 rounded-md bg-ht-surface-base p-3 ring-1 ring-divider-subtle">
+    {% for item in consent.claims %}{% include "ui/oauth/_consent_item.html" %}{% endfor %}
+  </ul>
+</div>
+{% endif %}
