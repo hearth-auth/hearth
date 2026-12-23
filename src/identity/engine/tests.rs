@@ -74,6 +74,7 @@ mod advisory_locks;
 mod authorization_codes;
 mod authorize_requests;
 mod claims_cache;
+mod client_metadata;
 mod client_secrets;
 mod clients;
 mod delegation;

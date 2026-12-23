@@ -1,4 +1,7 @@
-use crate::core::{ClientId, PageRequest, PagedResult, RealmId};
+use std::sync::Arc;
+
+use crate::core::{ClientId, PageRequest, PagedResult, RealmId, UserId};
+use crate::identity::federation::FederationHttpTransport;
 use crate::identity::{IdentityError, OAuthClient, RegisterClientRequest, UpdateClientRequest};
 
 pub trait ClientEngine: Send + Sync {
@@ -6,6 +9,14 @@ pub trait ClientEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         request: &RegisterClientRequest,
+    ) -> Result<OAuthClient, IdentityError>;
+
+    fn client_of_metadata_document(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        url: &str,
+        http: &Arc<dyn FederationHttpTransport>,
     ) -> Result<OAuthClient, IdentityError>;
 
     fn verify_client_assertion(

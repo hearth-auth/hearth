@@ -3,6 +3,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 
 use crate::core::{ClientId, RealmId};
+use crate::identity::client_metadata::parse_client_id;
 use crate::protocol::admin_auth::TokenRateLimiter;
 
 use super::super::{
@@ -117,14 +118,13 @@ async fn verify_endpoint_client(
         return Err(invalid_client_response());
     };
 
-    let client_uuid = raw_id.parse::<uuid::Uuid>().map_err(|_| {
+    let client_id = parse_client_id(&raw_id).ok_or_else(|| {
         (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error": "invalid_client"})),
         )
             .into_response()
     })?;
-    let client_id = ClientId::new(client_uuid);
 
     crate::identity::client_auth::authenticate_client(
         &state.identity,
@@ -154,7 +154,7 @@ pub(super) fn claimed_client(
 ) -> Option<ClientId> {
     let mut claimed = body_client_id.unwrap_or_default().to_string();
     backfill_client_id(headers, &mut claimed, assertion_type, assertion);
-    claimed.parse::<uuid::Uuid>().ok().map(ClientId::new)
+    parse_client_id(&claimed)
 }
 
 pub(super) struct RequestBudget<'a> {
@@ -440,7 +440,7 @@ pub(super) async fn verify_assertion_client(
         return Err(invalid_client_response());
     };
     let client_id = match body_client_id.and_then(non_empty_credential) {
-        Some(raw) => raw.parse::<uuid::Uuid>().ok().map(ClientId::new),
+        Some(raw) => parse_client_id(raw),
         None => crate::identity::client_auth::assertion_named_client(
             Some(crate::identity::client_auth::CLIENT_ASSERTION_TYPE_JWT_BEARER),
             Some(assertion),
@@ -523,10 +523,9 @@ pub(crate) async fn enforce_confidential_client_auth(
             return Err(basic_body_mismatch_response());
         }
     }
-    let Ok(uuid) = body_client_id.parse::<uuid::Uuid>() else {
+    let Some(client_id) = parse_client_id(body_client_id) else {
         return Ok(());
     };
-    let client_id = ClientId::new(uuid);
     let client = match state.identity.get_client(realm_id, &client_id).await {
         Ok(c) => c,
         Err(e) => return Err(identity_error_to_response(&e).into_response()),

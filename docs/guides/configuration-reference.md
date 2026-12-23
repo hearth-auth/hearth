@@ -1421,6 +1421,7 @@ The policy comes from this file only. To change it, edit `hearth.yaml` and reloa
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `mode` | string | `"disabled"` | DCR policy: `"disabled"` (only admins may create clients), `"open"` (any caller may register a client — unauthenticated), or `"authenticated"` (requires an RFC 7591 §3.1 initial access token: a bearer token issued by this realm whose `permissions` claim carries `hearth.clients.admin` or `hearth.admin`; any other valid token is refused with `403 insufficient_scope`). |
+| `client_id_metadata_documents` | bool | `false` | Accept an `https` address as `client_id` and read the app's name and redirect addresses from the document there ([details](api-reference.md#client-id-metadata-documents)). Hearth then sends `GET` requests to public addresses that apps name. Does not depend on `mode`. |
 
 ```yaml
 realms:
@@ -2120,6 +2121,7 @@ Every field's default value at a glance.
 | `realms.<name>.auth.webauthn_attestation` | `require_large_blob` | `false` |
 | `realms.<name>.auth.registration` | `mode` | `"disabled"` |
 | `realms.<name>.auth.dcr` | `mode` | `"disabled"` |
+| `realms.<name>.auth.dcr` | `client_id_metadata_documents` | `false` |
 | `realms.<name>.auth.password_policy` | `breach_check` | `true` |
 | `realms.<name>.auth.email_code` | `ttl` | `"10m"` |
 | `realms.<name>.auth.email_code` | `max_attempts` | `5` |

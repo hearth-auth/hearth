@@ -6,6 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 
 use crate::core::{ClientId, RealmId};
+use crate::identity::client_metadata::parse_client_id;
 use crate::identity::JwtBearerRequest;
 use crate::protocol::client_info::{extract_client_ip, PeerAddr};
 use crate::protocol::convert::oauth::{
@@ -53,7 +54,7 @@ pub(super) async fn token_exchange(
         body.client_assertion_type.as_deref(),
         body.client_assertion.as_deref(),
     );
-    let client_id = body.client_id.parse::<uuid::Uuid>().ok().map(ClientId::new);
+    let client_id = parse_client_id(&body.client_id);
 
     let source = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
     let claimed = client_id

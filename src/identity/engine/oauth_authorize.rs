@@ -1,3 +1,4 @@
+use crate::identity::oidc::{has_csrf_protection, NO_CSRF_PROTECTION};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ring::rand::SecureRandom;
@@ -139,7 +140,7 @@ impl EmbeddedIdentityEngine {
         }
 
         if bearer_session.is_some()
-            && self.consent_state(
+            && self.consent_to_ask(
                 realm_id,
                 &client,
                 &crate::identity::types::ConsentKey {
@@ -311,9 +312,13 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        if request.state.is_empty() {
+        if !has_csrf_protection(
+            &request.state,
+            request.code_challenge.as_deref(),
+            request.nonce.as_deref(),
+        ) {
             return Err(IdentityError::InvalidGrant {
-                reason: "state parameter is required for CSRF protection".to_string(),
+                reason: NO_CSRF_PROTECTION.to_string(),
             });
         }
 
@@ -337,6 +342,7 @@ impl EmbeddedIdentityEngine {
         if client.status() != ApplicationStatus::Active {
             return Err(IdentityError::InvalidClient);
         }
+        self.refuse_unaccepted_metadata_client(realm_id, &client)?;
         if !client.allows_grant_type(crate::identity::oidc::GRANT_AUTHORIZATION_CODE) {
             return Err(IdentityError::UnsupportedGrantType);
         }
@@ -626,9 +632,13 @@ impl EmbeddedIdentityEngine {
                 reason: "response_type must be 'code'".to_string(),
             });
         }
-        if effective.state.is_empty() {
+        if !has_csrf_protection(
+            &effective.state,
+            effective.code_challenge.as_deref(),
+            effective.nonce.as_deref(),
+        ) {
             return Err(IdentityError::InvalidInput {
-                reason: "state must not be empty".to_string(),
+                reason: NO_CSRF_PROTECTION.to_string(),
             });
         }
         Self::check_dpop_jkt(effective.dpop_jkt.as_deref())?;
@@ -646,6 +656,7 @@ impl EmbeddedIdentityEngine {
             .get_client(realm_id, &effective.client_id)?
             .ok_or(IdentityError::ClientNotFound)?;
         Self::refuse_inactive_client(&client)?;
+        self.refuse_unaccepted_metadata_client(realm_id, &client)?;
 
         if !client.accepts_redirect_uri(&effective.redirect_uri) {
             return Err(IdentityError::InvalidRedirectUri);

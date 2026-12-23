@@ -21,7 +21,7 @@ use super::CLOCK_SKEW_SECS;
 
 fn token_client_for_introspection(claims: &TokenClaims) -> Option<String> {
     if let Some(raw) = claims.client_id() {
-        return parse_issued_client_id(raw).map(|c| issued_client_id(&c));
+        return parse_issued_client_id(raw).map(|_| raw.to_string());
     }
     if claims.sid == "none" {
         return claims
@@ -596,7 +596,9 @@ impl EmbeddedIdentityEngine {
                 return Err(IdentityError::InvalidToken);
             }
             if let Some(ref client_id) = request.client_id {
-                if !claims.aud.contains(issued_client_id(client_id).as_str()) {
+                if Self::logout_hint_client(&claims).as_ref() != Some(client_id)
+                    && !claims.aud.contains(issued_client_id(client_id).as_str())
+                {
                     return Err(IdentityError::ClientMismatch);
                 }
             }
@@ -837,7 +839,10 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
             .get_realm(realm_id)?
             .ok_or(IdentityError::RealmNotFound)?;
         let issuer = format!("{}/realms/{}", self.config.oidc.issuer, realm.name());
-        Ok(Self::build_discovery_document(&issuer))
+        let mut discovery = Self::build_discovery_document(&issuer);
+        discovery.client_id_metadata_document_supported =
+            realm.config().client_id_metadata_documents;
+        Ok(discovery)
     }
 
     fn live_token_authority(

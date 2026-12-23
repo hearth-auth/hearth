@@ -97,10 +97,8 @@ pub(crate) fn proto_authorize_to_domain(
     Ok(domain::AuthorizationRequest {
         dpop_jkt: None,
         organization: None,
-        client_id: ClientId::new(
-            uuid::Uuid::parse_str(&r.client_id)
-                .map_err(|_| "invalid client_id UUID".to_string())?,
-        ),
+        client_id: crate::identity::client_metadata::parse_client_id(&r.client_id)
+            .ok_or_else(|| "invalid client_id".to_string())?,
         redirect_uri: r.redirect_uri,
         scope: r.scope,
         state: r.state,
@@ -133,10 +131,8 @@ pub(crate) fn proto_token_exchange_to_domain(
     r: &pb::TokenExchangeRequest,
 ) -> Result<domain::TokenExchangeRequest, String> {
     Ok(domain::TokenExchangeRequest {
-        client_id: ClientId::new(
-            uuid::Uuid::parse_str(&r.client_id)
-                .map_err(|_| "invalid client_id UUID".to_string())?,
-        ),
+        client_id: crate::identity::client_metadata::parse_client_id(&r.client_id)
+            .ok_or_else(|| "invalid client_id".to_string())?,
         code: r.code.clone(),
         redirect_uri: r.redirect_uri.clone(),
         code_verifier: r.code_verifier.clone(),

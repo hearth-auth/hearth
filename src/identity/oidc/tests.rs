@@ -304,6 +304,7 @@ fn discovery_document_serde_round_trip() {
         request_object_signing_alg_values_supported: Vec::new(),
         request_parameter_supported: true,
         request_uri_parameter_supported: false,
+        client_id_metadata_document_supported: false,
     };
 
     let json = serde_json::to_string(&doc).expect("serialize");

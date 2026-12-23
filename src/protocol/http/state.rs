@@ -40,6 +40,7 @@ pub struct AppState {
     pub email: Option<Arc<crate::identity::email::EmailService>>,
 
     pub public_base_url: String,
+    pub default_realm: Option<String>,
 
     pub abuse_guards: Arc<crate::abuse::runtime::AbuseGuards>,
 }
@@ -81,6 +82,7 @@ impl AppState {
             request_shaper: Arc::new(RequestShaper::new()),
             email: None,
             public_base_url: "http://localhost:8420".to_string(),
+            default_realm: None,
             abuse_guards: Arc::new(crate::abuse::runtime::AbuseGuards::disabled()),
         }
     }
@@ -121,6 +123,7 @@ impl AppState {
             request_shaper: Arc::new(RequestShaper::new()),
             email: None,
             public_base_url: "http://localhost:8420".to_string(),
+            default_realm: None,
             abuse_guards: Arc::new(crate::abuse::runtime::AbuseGuards::disabled()),
         }
     }
@@ -221,6 +224,12 @@ impl AppState {
     #[must_use]
     pub fn with_email(mut self, email: Option<Arc<crate::identity::email::EmailService>>) -> Self {
         self.email = email;
+        self
+    }
+
+    #[must_use]
+    pub fn with_default_realm(mut self, name: Option<String>) -> Self {
+        self.default_realm = name;
         self
     }
 

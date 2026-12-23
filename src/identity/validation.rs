@@ -333,6 +333,15 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), IdentityError> {
     if !has_address {
         return Err(no_scheme());
     }
+    let authority = rest
+        .strip_prefix("//")
+        .and_then(|address| address.split(['/', '?']).next())
+        .unwrap_or_default();
+    if authority.contains('@') || uri.contains('\\') {
+        return Err(IdentityError::InvalidInput {
+            reason: "redirect URI must not contain a user name or a backslash".to_string(),
+        });
+    }
     match scheme.as_str() {
         "https" => {}
         "http" => {

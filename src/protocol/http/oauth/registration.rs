@@ -600,6 +600,7 @@ async fn dcr_client_request(
     let slug = generate_unique_slug(Arc::clone(state), realm_id, &base_slug).await;
     let request = crate::identity::RegisterClientRequest {
         client_name,
+        cors_origins: crate::identity::client_metadata::web_origins(&metadata.redirect_uris),
         redirect_uris: metadata.redirect_uris,
         generated_client_secret: auth_method
             .mints_secret()

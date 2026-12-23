@@ -36,6 +36,7 @@ use cors::{apply_cors_to_response, preflight};
 use device::device_authorization;
 use discovery::{
     jwks, oidc_discovery, protected_resource_metadata, realm_jwks, realm_oidc_discovery,
+    realm_protected_resource_metadata,
 };
 use introspection::{oauth_decide_permission, token_introspection, token_revocation};
 pub(super) use registration::{
@@ -59,6 +60,18 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
         .route(
             "/.well-known/oauth-protected-resource",
             get(protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/realms/{realm}",
+            get(realm_protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server/realms/{realm}",
+            get(realm_oidc_discovery),
+        )
+        .route(
+            "/.well-known/openid-configuration/realms/{realm}",
+            get(realm_oidc_discovery),
         )
         .route("/jwks", get(jwks))
         .route("/certs", get(jwks))
@@ -105,7 +118,9 @@ fn endpoints() -> axum::Router<Arc<AppState>> {
         .route(
             "/register",
             post(register_client_dynamic)
-                .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL)),
+                .options(preflight)
+                .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL))
+                .route_layer(axum::middleware::map_response(allow_any_origin)),
         )
         .route("/userinfo", get(userinfo).post(userinfo))
         .route("/v1/me/permissions", get(me_permissions))

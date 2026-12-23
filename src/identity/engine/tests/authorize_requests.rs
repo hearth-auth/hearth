@@ -459,6 +459,33 @@ fn redirect_uri_wildcard_rejected() {
 }
 
 #[test]
+fn a_redirect_uri_that_hides_its_host_is_refused() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    for uri in [
+        "https://good.example.com@evil.example/cb",
+        "https://user:pass@evil.example/cb",
+        "https://evil.example\\@good.example.com/cb",
+        "myapp://good.example.com@evil.example/cb",
+    ] {
+        let err = engine
+            .register_client(
+                &realm,
+                &RegisterClientRequest {
+                    client_name: "Hidden".to_string(),
+                    redirect_uris: vec![uri.to_string()],
+                    ..Default::default()
+                },
+            )
+            .expect_err(uri);
+        assert!(
+            matches!(&err, IdentityError::InvalidInput { reason } if reason.contains("user name")),
+            "{uri}: {err}"
+        );
+    }
+}
+
+#[test]
 fn redirect_uri_http_non_localhost_rejected() {
     let (_dir, engine, _clock) = setup_engine();
     let realm = create_test_realm(&engine);

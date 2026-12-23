@@ -12,6 +12,9 @@ use subtle::ConstantTimeEq;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{ClientId, RealmId, Timestamp, UserId};
+use crate::identity::client_metadata::{parse_client_id, url_host};
+use crate::identity::oidc::{has_csrf_protection, ApplicationStatus, NO_CSRF_PROTECTION};
+use crate::identity::OAuthClient;
 use crate::identity::{
     canonicalize_scopes, IdentityError, MfaProof, PendingAuthorizationRequest, ResponseMode,
     SignInMethod,
@@ -78,6 +81,8 @@ struct ConsentScopeRow {
 struct ConsentTemplate {
     client_name: String,
     client_logo_url: Option<String>,
+    client_host: Option<String>,
+    return_host: String,
     scopes: Vec<ConsentScopeRow>,
     ticket: String,
     csrf: Option<String>,
@@ -132,14 +137,54 @@ async fn signed_out_realm(
     headers: &axum::http::HeaderMap,
     q: &AuthorizeQuery,
 ) -> Option<RealmId> {
-    let client_id = ClientId::new(uuid::Uuid::parse_str(&q.client_id).ok()?);
+    let client_id = parse_client_id(&q.client_id)?;
     let last_used = super::auth::cookie_value_from_headers(headers, super::auth::LAST_REALM_COOKIE)
         .filter(|name| !name.is_empty());
     let realm = super::realm_resolver::resolve(state, last_used)
         .await
         .ok()?;
     let client = state.identity.get_client(realm.id(), &client_id).await;
-    client.ok()?.map(|_| realm.id().clone())
+    let known = client.ok()?.is_some() || names_a_metadata_document(state, realm.id(), q).await;
+    known.then(|| realm.id().clone())
+}
+
+async fn names_a_metadata_document(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    q: &AuthorizeQuery,
+) -> bool {
+    url_host(&q.client_id).is_some() && accepts_metadata_documents(state, realm).await
+}
+
+async fn accepts_metadata_documents(state: &Arc<WebState>, realm: &RealmId) -> bool {
+    matches!(
+        state.identity.get_realm(realm).await,
+        Ok(Some(realm)) if realm.config().client_id_metadata_documents
+    )
+}
+
+async fn metadata_client(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    user: &UserId,
+    url: &str,
+) -> Result<OAuthClient, Response> {
+    let http = state.outgoing_http();
+    match state
+        .identity
+        .client_of_metadata_document(realm, user, url, &http)
+        .await
+    {
+        Ok(client) => Ok(client),
+        Err(IdentityError::InvalidInput { reason }) => Err(handlers_common::bad_request(&reason)),
+        Err(IdentityError::RateLimited) => Err(handlers_common::bad_request(
+            "too many new applications were opened; try again in ten minutes",
+        )),
+        Err(e) => {
+            tracing::warn!(error = %e, "client metadata document: the client was not stored");
+            Err(handlers_common::server_error())
+        }
+    }
 }
 
 async fn send_to_sign_in(
@@ -221,10 +266,19 @@ async fn authorize_get_impl(
     headers: &axum::http::HeaderMap,
 ) -> Response {
     let now = state.clock.now();
-    let (mut params, max_age) = match authorize_params(state, realm, q).await {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
+    if session.is_none()
+        && q.prompt != "none"
+        && q.request.is_none()
+        && q.request_uri.is_none()
+        && names_a_metadata_document(state, realm, q).await
+    {
+        return super::reauthentication::sign_in_redirect(state, realm, raw_query, now).await;
+    }
+    let (mut params, max_age) =
+        match authorize_params(state, realm, q, session.as_ref().map(|s| &s.user_id)).await {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
     if crate::identity::oidc::prompt_contradicts_itself(&params.prompt) {
         return contradictory_prompt(state, realm, &params).await;
     }
@@ -274,6 +328,7 @@ async fn authorize_params(
     state: &Arc<WebState>,
     realm: &RealmId,
     q: &AuthorizeQuery,
+    user: Option<&UserId>,
 ) -> Result<(AuthorizeParams, Option<String>), Response> {
     if q.request.is_some() && q.request_uri.is_some() {
         return Err(handlers_common::bad_request(
@@ -281,27 +336,62 @@ async fn authorize_params(
         ));
     }
     if let Some(ref request_uri) = q.request_uri {
-        return par_params(state, realm, q, request_uri).await;
+        let (params, max_age) = par_params(state, realm, q, request_uri).await?;
+        let client_id = params.client_id.as_uuid().to_string();
+        let client = current_client(state, realm, user, &client_id).await?;
+        if !client.accepts_redirect_uri(&params.redirect_uri) {
+            return Err(handlers_common::bad_request("invalid redirect_uri"));
+        }
+        return Ok((params, max_age));
     }
 
-    let Ok(client_uuid) = uuid::Uuid::parse_str(&q.client_id) else {
-        return Err(handlers_common::bad_request("invalid client_id"));
-    };
-    let client_id = ClientId::new(client_uuid);
-    let client = match state.identity.get_client(realm, &client_id).await {
-        Ok(Some(c)) => c,
-        Ok(None) => return Err(handlers_common::bad_request("unknown client")),
-        Err(e) => {
-            tracing::warn!(error = %e, "authorize_get: get_client failed");
-            return Err(handlers_common::server_error());
-        }
-    };
+    let client = current_client(state, realm, user, &q.client_id).await?;
 
     if let Some(ref request_jwt) = q.request {
         return jar_params(state, realm, &client, request_jwt).await;
     }
     let params = plain_params(state, realm, &client, q).await?;
     Ok((params, q.max_age.clone()))
+}
+
+async fn current_client(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    user: Option<&UserId>,
+    named: &str,
+) -> Result<OAuthClient, Response> {
+    let Some(client_id) = parse_client_id(named) else {
+        return Err(handlers_common::bad_request("invalid client_id"));
+    };
+    let mut client = match state.identity.get_client(realm, &client_id).await {
+        Ok(client) => client,
+        Err(e) => {
+            tracing::warn!(error = %e, "authorize_get: get_client failed");
+            return Err(handlers_common::server_error());
+        }
+    };
+    let document = match &client {
+        Some(client) => client.metadata_url().map(str::to_string),
+        None => url_host(named).map(|_| named.to_string()),
+    };
+    if let Some(url) = document {
+        if let Some(user) = user {
+            client = Some(metadata_client(state, realm, user, &url).await?);
+        } else if !accepts_metadata_documents(state, realm).await {
+            client = None;
+        }
+    }
+    client
+        .filter(|c| c.status() == ApplicationStatus::Active)
+        .ok_or_else(|| handlers_common::bad_request("unknown client"))
+}
+
+fn address_host(address: &str) -> String {
+    address
+        .parse::<axum::http::Uri>()
+        .ok()
+        .and_then(|uri| uri.host().map(ToString::to_string))
+        .unwrap_or_else(|| address.to_string())
 }
 
 async fn plain_params(
@@ -314,10 +404,8 @@ async fn plain_params(
     if q.response_type != "code" {
         return Err(handlers_common::bad_request("response_type must be 'code'"));
     }
-    if q.state.is_empty() {
-        return Err(handlers_common::bad_request(
-            "state parameter is required for CSRF protection",
-        ));
+    if !has_csrf_protection(&q.state, Some(&q.code_challenge), Some(&q.nonce)) {
+        return Err(handlers_common::bad_request(NO_CSRF_PROTECTION));
     }
     if !client.accepts_redirect_uri(&q.redirect_uri) {
         return Err(handlers_common::bad_request("invalid redirect_uri"));
@@ -426,7 +514,7 @@ async fn par_params(
     };
 
     if !q.client_id.is_empty() {
-        let Ok(q_client) = uuid::Uuid::parse_str(&q.client_id).map(ClientId::new) else {
+        let Some(q_client) = parse_client_id(&q.client_id) else {
             return Err(handlers_common::bad_request("invalid client_id"));
         };
         if q_client != stored.client_id {
@@ -550,6 +638,8 @@ pub async fn consent_page(
     let tmpl = ConsentTemplate {
         client_name: client.client_name().to_string(),
         client_logo_url: client.client_logo_url().map(str::to_string),
+        client_host: client.metadata_url().and_then(url_host).map(str::to_string),
+        return_host: address_host(&pending.redirect_uri),
         scopes,
         ticket,
         csrf: session.csrf.clone(),
@@ -916,10 +1006,12 @@ async fn jar_params(
     if signed.response_type != "code" {
         return Err(handlers_common::bad_request("response_type must be 'code'"));
     }
-    if signed.state.is_empty() {
-        return Err(handlers_common::bad_request(
-            "state parameter is required for CSRF protection",
-        ));
+    if !has_csrf_protection(
+        &signed.state,
+        signed.code_challenge.as_deref(),
+        signed.nonce.as_deref(),
+    ) {
+        return Err(handlers_common::bad_request(NO_CSRF_PROTECTION));
     }
     if !client.accepts_redirect_uri(&signed.redirect_uri) {
         return Err(handlers_common::bad_request("invalid redirect_uri"));

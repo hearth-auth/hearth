@@ -20,13 +20,22 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &RegisterClientRequest,
     ) -> Result<OAuthClient, IdentityError> {
+        self.store_client_as(realm_id, &ClientId::generate(), request, None)
+    }
+
+    pub(super) fn store_client_as(
+        &self,
+        realm_id: &RealmId,
+        client_id: &ClientId,
+        request: &RegisterClientRequest,
+        metadata_document: Option<crate::identity::oidc::MetadataDocument>,
+    ) -> Result<OAuthClient, IdentityError> {
         self.check_client_registration_allowed(realm_id)?;
         let client_name = validation::validate_client_name(&request.client_name)?;
         refuse_password_grant(&request.grant_types)?;
 
         check_registration_redirect_uris(&request.grant_types, &request.redirect_uris)?;
 
-        let client_id = ClientId::generate();
         let now = self.clock.now();
 
         let grant_types = if request.grant_types.is_empty() {
@@ -57,12 +66,15 @@ impl EmbeddedIdentityEngine {
         };
 
         self.apply_registered_client_settings(realm_id, &mut client, request)?;
+        if let Some(document) = metadata_document {
+            client.set_metadata_document(document);
+        }
 
         let client_bytes =
             serde_json::to_vec(&client).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
             })?;
-        let key = keys::encode_oauth_client(&client_id);
+        let key = keys::encode_oauth_client(client_id);
         self.storage
             .put(realm_id, &key, &client_bytes)
             .map_err(Self::storage_err)?;
@@ -302,6 +314,16 @@ impl EmbeddedIdentityEngine {
         client_id: &crate::core::ClientId,
         request: &crate::identity::oidc::UpdateClientRequest,
     ) -> Result<OAuthClient, IdentityError> {
+        self.rewrite_client(realm_id, client_id, request, None)
+    }
+
+    pub(super) fn rewrite_client(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+        request: &crate::identity::oidc::UpdateClientRequest,
+        metadata_document: Option<crate::identity::oidc::MetadataDocument>,
+    ) -> Result<OAuthClient, IdentityError> {
         let key = keys::encode_oauth_client(client_id);
         let bytes = self
             .storage
@@ -328,6 +350,10 @@ impl EmbeddedIdentityEngine {
             client.set_id_token_signed_response_alg(
                 self.resolve_client_id_token_alg(realm_id, Some(alg))?,
             );
+        }
+
+        if let Some(document) = metadata_document {
+            client.set_metadata_document(document);
         }
 
         let updated_bytes =
@@ -357,13 +383,7 @@ impl EmbeddedIdentityEngine {
         request: &crate::identity::oidc::UpdateClientRequest,
     ) -> Result<(), IdentityError> {
         if let Some(name) = &request.client_name {
-            let trimmed = name.trim();
-            if trimmed.is_empty() {
-                return Err(IdentityError::InvalidInput {
-                    reason: "client_name cannot be empty".to_string(),
-                });
-            }
-            client.set_client_name(trimmed.to_string());
+            client.set_client_name(validation::validate_client_name(name)?);
         }
         if let Some(uris) = &request.redirect_uris {
             client.set_redirect_uris(uris.clone());
@@ -731,6 +751,16 @@ impl ClientEngine for EmbeddedIdentityEngine {
     ) -> Result<OAuthClient, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.store_new_client(realm_id, request)
+    }
+
+    fn client_of_metadata_document(
+        &self,
+        realm_id: &RealmId,
+        user_id: &crate::core::UserId,
+        url: &str,
+        http: &std::sync::Arc<dyn crate::identity::federation::FederationHttpTransport>,
+    ) -> Result<OAuthClient, IdentityError> {
+        self.read_metadata_client(realm_id, user_id, url, http.as_ref())
     }
 
     fn update_client(

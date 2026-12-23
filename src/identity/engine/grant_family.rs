@@ -277,7 +277,11 @@ impl EmbeddedIdentityEngine {
         validate_claim_payload(ClaimTarget::AccessToken, &roles, &groups, &permissions)?;
 
         if let Some(ref cid) = family.client_id {
-            crate::identity::tokens::TokenClaims::insert_client_id(&mut custom, cid);
+            let issued = resolved_client.as_ref().map_or_else(
+                || crate::identity::tokens::issued_client_id(cid),
+                OAuthClient::issued_client_id,
+            );
+            crate::identity::tokens::TokenClaims::insert_client_id(&mut custom, issued);
         }
 
         let embedded = authz_mode == AccessTokenAuthorization::Embedded;

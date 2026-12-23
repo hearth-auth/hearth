@@ -551,7 +551,7 @@ fn adversarial_open_redirect_non_registered_uri_rejected() {
 }
 
 #[test]
-fn adversarial_csrf_missing_state_rejected() {
+fn a_request_without_any_csrf_protection_is_refused() {
     let (_dir, engine, _clock) = setup_engine();
     let realm = create_test_realm(&engine);
     let client = register_test_client(&engine, &realm);
@@ -568,8 +568,8 @@ fn adversarial_csrf_missing_state_rejected() {
             state: String::new(),
             response_type: "code".to_string(),
             user_id: user.id().clone(),
-            code_challenge: Some(pkce_challenge(TEST_PKCE_VERIFIER)),
-            code_challenge_method: Some(CodeChallengeMethod::S256),
+            code_challenge: None,
+            code_challenge_method: None,
             nonce: None,
             resource: None,
             amr_values: Vec::new(),
@@ -579,6 +579,6 @@ fn adversarial_csrf_missing_state_rejected() {
     );
     assert!(
         matches!(result, Err(IdentityError::InvalidGrant { .. })),
-        "missing state must be rejected, got: {result:?}"
+        "a request with no state, nonce or PKCE must be refused, got: {result:?}"
     );
 }

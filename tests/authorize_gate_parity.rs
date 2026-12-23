@@ -761,6 +761,12 @@ async fn a_parameter_missing_from_the_request_object_is_missing() {
             &format!("&{name}={encoded}"),
         );
         let resp = get(&rig, &uri, &session_cookie(&rig)).await;
+        if name == "state" {
+            let loc = location(&resp);
+            assert!(redirect_param(&loc, "code", false).is_some(), "got {loc}");
+            assert_eq!(redirect_param(&loc, "state", false), None, "got {loc}");
+            continue;
+        }
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{name}");
     }
 }

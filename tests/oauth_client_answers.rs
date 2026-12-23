@@ -13,6 +13,7 @@ use base64::Engine as _;
 use hearth::core::{ClaimValue, Clock, FakeClock, RealmId, SessionId, Timestamp, UserId};
 use hearth::identity::claims_config::{ClaimMapping, ClaimProfile, ClaimSource};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
+use hearth::identity::federation::{FederationHttpTransport, StubFederationTransport};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     ClientTrustLevel, CreateRealmRequest, CreateUserRequest, MfaProof, OAuthClient, RealmConfig,
@@ -42,6 +43,7 @@ struct Rig {
     realm_name: String,
     user: UserId,
     notices: tokio::sync::mpsc::UnboundedReceiver<(String, String)>,
+    web: Arc<StubFederationTransport>,
 }
 
 fn realm_config() -> RealmConfig {
@@ -115,6 +117,7 @@ async fn rig_with(config: RealmConfig) -> Rig {
         Arc::clone(&email),
         data,
     ));
+    let web = Arc::new(StubFederationTransport::new());
     let ui = web::router(
         WebState::new(
             h.identity_arc(),
@@ -125,7 +128,8 @@ async fn rig_with(config: RealmConfig) -> Rig {
             Some(email),
             h.clock_arc(),
         )
-        .with_dev_mode(false),
+        .with_dev_mode(false)
+        .with_federation_http(Arc::clone(&web) as Arc<dyn FederationHttpTransport>),
     );
     let api = http::router(Arc::new(AppState::new(
         h.identity_arc(),
@@ -142,6 +146,7 @@ async fn rig_with(config: RealmConfig) -> Rig {
         realm_name,
         user,
         notices,
+        web,
     }
 }
 
@@ -324,6 +329,8 @@ impl Rig {
         let params: Vec<(String, String)> =
             form_urlencoded::parse(uri.split_once('?').expect("query").1.as_bytes())
                 .into_owned()
+                .collect::<BTreeMap<String, String>>()
+                .into_iter()
                 .collect();
         let borrowed: Vec<(&str, &str)> = params
             .iter()
@@ -385,6 +392,20 @@ impl Rig {
         lifetime_secs: i64,
         prompt: &str,
     ) -> String {
+        let exp = self.clock.now().as_micros() / 1_000_000 + lifetime_secs;
+        self.signed_request_with(
+            client,
+            key,
+            &[("exp", exp.into()), ("prompt", prompt.into())],
+        )
+    }
+
+    fn signed_request_with(
+        &self,
+        client: &OAuthClient,
+        key: &Ed25519KeyPair,
+        changes: &[(&str, Value)],
+    ) -> String {
         let now = self.clock.now().as_micros() / 1_000_000;
         let issuer = self
             .h
@@ -393,13 +414,16 @@ impl Rig {
             .expect("discovery")
             .issuer;
         let client_id = client.client_id().as_uuid().to_string();
-        let body = json!({
-            "iss": client_id, "aud": issuer, "iat": now, "exp": now + lifetime_secs,
+        let mut body = json!({
+            "iss": client_id, "aud": issuer, "iat": now, "exp": now + 60,
             "jti": uuid::Uuid::new_v4().to_string(), "client_id": client_id,
             "response_type": "code", "redirect_uri": CALLBACK, "scope": "openid",
-            "state": "s", "prompt": prompt, "code_challenge": challenge(),
+            "state": "s", "code_challenge": challenge(),
             "code_challenge_method": "S256",
         });
+        for (claim, value) in changes {
+            body[*claim] = value.clone();
+        }
         let signed = format!(
             "{}.{}",
             URL_SAFE_NO_PAD.encode(json!({"alg": "EdDSA", "kid": "k"}).to_string()),
@@ -1152,4 +1176,438 @@ async fn native_app_redirect_addresses_are_accepted() {
         let sent = location(&resp).is_some_and(|to| to.starts_with(&format!("{address}?code=")));
         assert_eq!(sent, accepted, "{address}: {}", resp.status());
     }
+}
+
+#[tokio::test]
+async fn a_request_with_pkce_does_not_need_state() {
+    let rig = rig().await;
+    let client = rig.client("app");
+    let (signing, key) = rig.signing_client();
+    let without_state = |uri: String| uri.replace("&state=s", "");
+    let signed = rig.signed_request_with(&signing, &key, &[("state", Value::Null)]);
+    for uri in [
+        without_state(rig.authorize_uri(&client, &[])),
+        rig.push(&client, &[("state", "")]).await,
+        signed,
+    ] {
+        let mut browser = Browser::new(rig.ui.clone());
+        rig.sign_in(&mut browser);
+        let callback = location(&browser.get(&uri).await).expect("a redirect");
+        assert_eq!(query_param(&callback, "state"), None, "{callback}");
+        assert!(query_param(&callback, "code").is_some(), "{callback}");
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_must_name_a_scope_is_told_so() {
+    let rig = rig().await;
+    let client = rig.client("app");
+    rig.h
+        .identity()
+        .update_client(
+            &rig.realm,
+            client.client_id(),
+            &UpdateClientRequest {
+                trust_level: Some(ClientTrustLevel::ThirdParty),
+                ..UpdateClientRequest::default()
+            },
+        )
+        .expect("third-party client");
+    let mut browser = Browser::new(rig.ui.clone());
+    rig.sign_in(&mut browser);
+    let uri = rig
+        .authorize_uri(&client, &[])
+        .replace(&query(&[("scope", "openid profile email")]), "scope=");
+    let to = location(&browser.get(&uri).await).expect("a redirect");
+    assert_eq!(query_param(&to, "error").as_deref(), Some("invalid_scope"));
+    assert_eq!(
+        query_param(&to, "error_description").as_deref(),
+        Some("the scope parameter is required")
+    );
+}
+
+const DOCUMENT: &str = "https://editor.example.com/oauth/client.json";
+
+fn with_metadata_documents() -> RealmConfig {
+    RealmConfig {
+        client_id_metadata_documents: true,
+        ..realm_config()
+    }
+}
+
+fn metadata_document(callback: &str) -> String {
+    json!({
+        "client_id": DOCUMENT,
+        "client_name": "Editor",
+        "redirect_uris": [callback],
+        "token_endpoint_auth_method": "none",
+    })
+    .to_string()
+}
+
+fn editor_params<'a>(challenge: &'a str, callback: &'a str) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("client_id", DOCUMENT),
+        ("redirect_uri", callback),
+        ("response_type", "code"),
+        ("scope", "openid profile"),
+        ("code_challenge", challenge),
+        ("code_challenge_method", "S256"),
+    ]
+}
+
+async fn page(resp: Response) -> String {
+    let bytes = to_bytes(resp.into_body(), 1 << 20).await.expect("page");
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn hidden(page: &str, name: &str) -> String {
+    page.split(&format!("name=\"{name}\" value=\""))
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("a hidden field")
+        .to_string()
+}
+
+async fn document_at(rig: &Rig, address: &str) -> Value {
+    let path = &address[address.find("://").map_or(0, |i| i + 3)..];
+    let request = Request::builder()
+        .uri(&path[path.find('/').expect("a path")..])
+        .body(Body::empty())
+        .expect("request");
+    let resp = rig.api.clone().oneshot(request).await.expect("response");
+    assert_eq!(resp.status(), StatusCode::OK, "GET {address}");
+    body_json(resp).await
+}
+
+#[tokio::test]
+async fn a_client_signs_a_user_in_without_being_registered() {
+    let rig = rig_with(with_metadata_documents()).await;
+    rig.web
+        .stub("GET", DOCUMENT, 200, metadata_document(CALLBACK));
+
+    let resource = document_at(
+        &rig,
+        &format!(
+            "https://h/.well-known/oauth-protected-resource/realms/{}",
+            rig.realm_name
+        ),
+    )
+    .await;
+    let issuer = resource["authorization_servers"][0]
+        .as_str()
+        .expect("issuer");
+    let (host, realm_path) = issuer.split_at(issuer.find("/realms/").expect("a realm issuer"));
+    let server = document_at(
+        &rig,
+        &format!("{host}/.well-known/oauth-authorization-server{realm_path}"),
+    )
+    .await;
+    assert_eq!(server["issuer"], issuer);
+    assert_eq!(server["client_id_metadata_document_supported"], true);
+
+    let mut browser = Browser::new(rig.ui.clone());
+    let challenge = challenge();
+    let uri = rig.scoped(&query(&editor_params(&challenge, CALLBACK)));
+    let back = rig.sent_to_sign_in(&mut browser, &uri).await;
+    assert!(rig.web.recorded().is_empty(), "read only for a user");
+    rig.sign_in(&mut browser);
+    let to = location(&browser.get(&back).await).expect("a redirect");
+    assert_eq!(to, "/ui/oauth/consent");
+
+    let consent = page(browser.get(&to).await).await;
+    for shown in ["Editor", "editor.example.com", "app.example.com"] {
+        assert!(consent.contains(shown), "{shown}: {consent}");
+    }
+    let form = [
+        ("_csrf", hidden(&consent, "_csrf")),
+        ("ticket", hidden(&consent, "ticket")),
+        ("scope", "openid".to_string()),
+        ("scope", "profile".to_string()),
+        ("decision", "approve".to_string()),
+    ]
+    .map(|(name, value)| (name.to_string(), value));
+    let callback =
+        location(&browser.post_form("/ui/oauth/consent", &form).await).expect("a redirect");
+    let code = query_param(&callback, "code").expect("code");
+    assert_eq!(query_param(&callback, "iss").as_deref(), Some(issuer));
+
+    let resp = rig
+        .post(
+            "/token",
+            &[
+                ("grant_type", "authorization_code"),
+                ("client_id", DOCUMENT),
+                ("code", &code),
+                ("redirect_uri", CALLBACK),
+                ("code_verifier", VERIFIER),
+            ],
+        )
+        .await;
+    let status = resp.status();
+    let tokens = body_json(resp).await;
+    assert_eq!(status, StatusCode::OK, "{tokens}");
+    let id = claims(tokens["id_token"].as_str().expect("ID token"));
+    assert_eq!(id["aud"], DOCUMENT, "{id}");
+    assert_eq!(id["azp"], DOCUMENT, "{id}");
+    let access = claims(tokens["access_token"].as_str().expect("access token"));
+    assert_eq!(access["client_id"], DOCUMENT, "{access}");
+
+    let refresh = tokens["refresh_token"].as_str().expect("refresh token");
+    let resp = rig
+        .post(
+            "/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("client_id", DOCUMENT),
+                ("refresh_token", refresh),
+            ],
+        )
+        .await;
+    let status = resp.status();
+    let renewed = body_json(resp).await;
+    assert_eq!(status, StatusCode::OK, "{renewed}");
+    let access = claims(renewed["access_token"].as_str().expect("access token"));
+    assert_eq!(access["client_id"], DOCUMENT, "{access}");
+
+    let hint = tokens["id_token"].as_str().expect("ID token");
+    let resp = rig
+        .post(
+            "/end_session",
+            &[("id_token_hint", hint), ("client_id", DOCUMENT)],
+        )
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK, "{}", page(resp).await);
+}
+
+#[tokio::test]
+async fn a_metadata_document_is_read_again_after_an_hour() {
+    let rig = rig_with(with_metadata_documents()).await;
+    rig.web
+        .stub("GET", DOCUMENT, 200, metadata_document(CALLBACK));
+    let mut browser = Browser::new(rig.ui.clone());
+    rig.sign_in(&mut browser);
+    let challenge = challenge();
+    let uri = rig.scoped(&query(&editor_params(&challenge, CALLBACK)));
+    let stranger = rig.scoped(&query(&editor_params(
+        &challenge,
+        "https://other.example.com/cb",
+    )));
+    for _ in 0..2 {
+        assert!(browser.get(&uri).await.status().is_redirection());
+        assert_eq!(
+            browser.get(&stranger).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(rig.web.recorded().len(), 1);
+    rig.clock.advance(3_600 * 1_000_000);
+    rig.sign_in(&mut browser);
+    assert!(browser.get(&uri).await.status().is_redirection());
+    assert_eq!(rig.web.recorded().len(), 2);
+}
+
+#[tokio::test]
+async fn an_archived_metadata_client_stays_archived() {
+    let rig = rig_with(with_metadata_documents()).await;
+    rig.web
+        .stub("GET", DOCUMENT, 200, metadata_document(CALLBACK));
+    let mut browser = Browser::new(rig.ui.clone());
+    rig.sign_in(&mut browser);
+    let challenge = challenge();
+    let uri = rig.scoped(&query(&editor_params(&challenge, CALLBACK)));
+    assert_eq!(
+        location(&browser.get(&uri).await).as_deref(),
+        Some("/ui/oauth/consent")
+    );
+    let client = hearth::identity::client_metadata::parse_client_id(DOCUMENT).expect("client");
+    rig.h
+        .identity()
+        .update_client(
+            &rig.realm,
+            &client,
+            &UpdateClientRequest {
+                status: Some(hearth::identity::ApplicationStatus::Archived),
+                ..UpdateClientRequest::default()
+            },
+        )
+        .expect("archive");
+    for _ in 0..2 {
+        let to = location(&browser.get(&uri).await).unwrap_or_default();
+        assert_ne!(to, "/ui/oauth/consent");
+        assert_eq!(query_param(&to, "code"), None, "{to}");
+        rig.clock.advance(3_600 * 1_000_000);
+        rig.sign_in(&mut browser);
+    }
+}
+
+#[tokio::test]
+async fn a_realm_reads_no_metadata_document_unless_it_is_allowed() {
+    let rig = rig().await;
+    rig.web
+        .stub("GET", DOCUMENT, 200, metadata_document(CALLBACK));
+    let challenge = challenge();
+    let uri = rig.scoped(&query(&editor_params(&challenge, CALLBACK)));
+    let mut browser = Browser::new(rig.ui.clone());
+    assert_eq!(browser.get(&uri).await.status(), StatusCode::BAD_REQUEST);
+    rig.sign_in(&mut browser);
+    assert_eq!(browser.get(&uri).await.status(), StatusCode::BAD_REQUEST);
+    assert!(rig.web.recorded().is_empty());
+}
+
+#[tokio::test]
+async fn one_user_cannot_make_hearth_read_many_documents() {
+    let rig = rig_with(with_metadata_documents()).await;
+    let mut browser = Browser::new(rig.ui.clone());
+    rig.sign_in(&mut browser);
+    let challenge = challenge();
+    for n in 0..15 {
+        let mut params = editor_params(&challenge, CALLBACK);
+        let address = format!("https://n{n}.example.com/c");
+        params[0].1 = &address;
+        let uri = rig.scoped(&query(&params));
+        assert_eq!(browser.get(&uri).await.status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(rig.web.recorded().len(), 10);
+}
+
+fn editor_at(name: &str, callback: &str) -> String {
+    metadata_document(callback).replace("Editor", name)
+}
+
+fn editor_uuid() -> String {
+    hearth::identity::client_metadata::parse_client_id(DOCUMENT)
+        .expect("client")
+        .as_uuid()
+        .to_string()
+}
+
+impl Rig {
+    fn editor_uri(&self, client_id: &str, callback: &str) -> String {
+        let challenge = challenge();
+        let mut params = editor_params(&challenge, callback);
+        params[0].1 = client_id;
+        self.scoped(&query(&params))
+    }
+
+    async fn editor_pushed(&self) -> Result<String, StatusCode> {
+        let challenge = challenge();
+        let resp = self
+            .post("/as/par", &editor_params(&challenge, CALLBACK))
+            .await;
+        if resp.status() != StatusCode::CREATED {
+            return Err(resp.status());
+        }
+        let pushed = body_json(resp).await;
+        let request_uri = pushed["request_uri"].as_str().expect("request_uri");
+        Ok(self.scoped(&query(&[
+            ("client_id", DOCUMENT),
+            ("request_uri", request_uri),
+        ])))
+    }
+}
+
+async fn rig_with_a_known_editor() -> (Rig, Browser) {
+    let rig = rig_with(with_metadata_documents()).await;
+    rig.web
+        .stub("GET", DOCUMENT, 200, metadata_document(CALLBACK));
+    let mut browser = Browser::new(rig.ui.clone());
+    rig.sign_in(&mut browser);
+    let to = location(&browser.get(&rig.editor_uri(DOCUMENT, CALLBACK)).await);
+    assert_eq!(to.as_deref(), Some("/ui/oauth/consent"));
+    (rig, browser)
+}
+
+#[tokio::test]
+async fn turning_the_setting_off_stops_a_known_document_client_every_way() {
+    let (rig, mut browser) = rig_with_a_known_editor().await;
+    let pushed = rig.editor_pushed().await.expect("pushed");
+    rig.h
+        .identity()
+        .update_realm(
+            &rig.realm,
+            &hearth::identity::UpdateRealmRequest {
+                config: Some(realm_config()),
+                ..Default::default()
+            },
+        )
+        .expect("turn off");
+    for uri in [
+        rig.editor_uri(DOCUMENT, CALLBACK),
+        rig.editor_uri(&editor_uuid(), CALLBACK),
+        pushed,
+    ] {
+        assert_eq!(
+            browser.get(&uri).await.status(),
+            StatusCode::BAD_REQUEST,
+            "{uri}"
+        );
+    }
+    let signed_out = Browser::new(rig.ui.clone())
+        .get(&rig.editor_uri(&editor_uuid(), CALLBACK))
+        .await;
+    assert_eq!(signed_out.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(rig.editor_pushed().await, Err(StatusCode::UNAUTHORIZED));
+}
+
+#[tokio::test]
+async fn a_redirect_address_the_document_dropped_is_refused_every_way() {
+    let (rig, mut browser) = rig_with_a_known_editor().await;
+    rig.web.stub(
+        "GET",
+        DOCUMENT,
+        200,
+        metadata_document("https://new.example.com/cb"),
+    );
+    rig.clock.advance(3_600 * 1_000_000);
+    rig.sign_in(&mut browser);
+    let pushed = rig.editor_pushed().await.expect("pushed");
+    for uri in [
+        pushed,
+        rig.editor_uri(&editor_uuid(), CALLBACK),
+        rig.editor_uri(DOCUMENT, CALLBACK),
+    ] {
+        assert_eq!(
+            browser.get(&uri).await.status(),
+            StatusCode::BAD_REQUEST,
+            "{uri}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_name_is_limited_each_time_the_document_is_read() {
+    let (rig, mut browser) = rig_with_a_known_editor().await;
+    rig.web
+        .stub("GET", DOCUMENT, 200, editor_at(&"n".repeat(257), CALLBACK));
+    rig.clock.advance(3_600 * 1_000_000);
+    rig.sign_in(&mut browser);
+    let resp = browser.get(&rig.editor_uri(DOCUMENT, CALLBACK)).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_document_client_asks_for_consent_at_every_sign_in() {
+    let (rig, mut browser) = rig_with_a_known_editor().await;
+    let consent = page(browser.get("/ui/oauth/consent").await).await;
+    let form = [
+        ("_csrf", hidden(&consent, "_csrf")),
+        ("ticket", hidden(&consent, "ticket")),
+        ("scope", "openid".to_string()),
+        ("scope", "profile".to_string()),
+        ("decision", "approve".to_string()),
+    ]
+    .map(|(name, value)| (name.to_string(), value));
+    let callback =
+        location(&browser.post_form("/ui/oauth/consent", &form).await).expect("a redirect");
+    assert!(query_param(&callback, "code").is_some(), "{callback}");
+
+    let uri = rig.editor_uri(DOCUMENT, CALLBACK);
+    let again = location(&browser.get(&uri).await);
+    assert_eq!(again.as_deref(), Some("/ui/oauth/consent"));
+    let silent = location(&browser.get(&format!("{uri}&prompt=none")).await).expect("a redirect");
+    assert_eq!(
+        query_param(&silent, "error").as_deref(),
+        Some("consent_required")
+    );
 }
