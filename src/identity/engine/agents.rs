@@ -478,7 +478,10 @@ impl AgentEngine for EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         let mut items: Vec<Agent> = Vec::new();
-        for entry in entries.iter().take(limit + 1) {
+        for entry in &entries {
+            if items.len() > limit {
+                break;
+            }
             let agent: Agent = if scan_by_owner {
                 let key_str = String::from_utf8_lossy(&entry.key);
                 let agent_uuid_str = key_str.rsplit(':').next().unwrap_or("");
