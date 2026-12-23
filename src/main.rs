@@ -178,9 +178,9 @@ fn run_migrate_command(source: MigrateSource) {
 
 fn run_config_command(action: ConfigAction) {
     match action {
-        ConfigAction::Reload { url, pid_file } => {
-            if let Err(e) = run_config_reload(url.as_deref(), pid_file.as_deref()) {
-                tracing::error!("error: {e}");
+        ConfigAction::Reload { pid_file, config } => {
+            if let Err(e) = run_config_reload(pid_file.as_deref(), config.as_deref()) {
+                report_startup_fatal(&format!("error: {e}"));
                 std::process::exit(1);
             }
         }

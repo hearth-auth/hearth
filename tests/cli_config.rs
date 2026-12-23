@@ -532,3 +532,50 @@ fn example_written_config_fails_validate_naming_production_gaps() {
         "report must name both TLS remediations; got: {stderr}"
     );
 }
+
+#[cfg(unix)]
+fn reload_in(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(hearth_bin())
+        .args(["config", "reload"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("run hearth config reload")
+}
+
+#[cfg(unix)]
+#[test]
+fn reload_finds_the_server_through_the_configured_data_dir() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join("store");
+    std::fs::create_dir(&store).expect("store");
+    let yaml = VALID_CONFIG.replace("/tmp/hearth-test", &store.display().to_string());
+    std::fs::write(dir.path().join("custom.yaml"), &yaml).expect("config");
+
+    let missing = reload_in(dir.path(), &["--config", "custom.yaml"]);
+    assert_eq!(missing.status.code(), Some(1));
+    let message = String::from_utf8_lossy(&missing.stderr);
+    assert!(message.contains("store/hearth.pid"), "{message}");
+
+    let mut server = Command::new("sleep").arg("60").spawn().expect("stand-in");
+    std::fs::write(store.join("hearth.pid"), server.id().to_string()).expect("pid file");
+    let lock = std::fs::File::create(store.join("LOCK")).expect("lock file");
+
+    let stale = reload_in(dir.path(), &["--config", "custom.yaml"]);
+    assert_eq!(stale.status.code(), Some(1));
+    let message = String::from_utf8_lossy(&stale.stderr);
+    assert!(message.contains("no server is running"), "{message}");
+    assert!(
+        server.try_wait().expect("stand-in state").is_none(),
+        "a process that is not the server must not get the signal"
+    );
+
+    fs2::FileExt::lock_exclusive(&lock).expect("hold the lock as a server does");
+    let sent = reload_in(dir.path(), &["--config", "custom.yaml"]);
+    assert_eq!(sent.status.code(), Some(0), "{sent:?}");
+    let message = String::from_utf8_lossy(&sent.stdout);
+    assert!(message.contains("to reload"), "{message}");
+    assert_eq!(server.wait().expect("signalled").signal(), Some(1));
+}
