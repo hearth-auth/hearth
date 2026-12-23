@@ -573,6 +573,25 @@ What the file no longer names is now switched off on each start and reload, also
    declared twice, a role with a `hearth.*` permission and an unknown `scope_kind`. Such a role was
    left out before, with a line in the log.
 
+### What the file check refuses
+
+`hearth config validate` now uses the same check as the start, and both refuse more. Run it with the
+new version before you upgrade. New refusals:
+
+- a name that is written twice at one place, for example two realms with the same name;
+- `applications` and `oauth_clients` in one realm: move everything under `applications`;
+- an identity provider without `client_id`, `client_secret`, an endpoint or `jwks_uri` that its type
+  needs;
+- `type: microsoft`, which accepted every Microsoft tenant. Use `type: oidc` with your tenant, as in
+  the [federation guide](./federation.md), and keep the provider's key: your users then stay linked;
+- a claim mapping that fills `roles` or `groups` from a constant, an attribute or another list. Put
+  such a value into a claim with another name;
+- the keys `oidc.enforce_nonces` and `oidc.require_pkce_for_confidential_clients`, which had no
+  effect: remove them;
+- a `server.bind_address` that is a name and not an IP address, a `server.default_realm` that the
+  file does not declare, and a `security.dpop_nonce_secret` or `security.key_encryption_key` that is
+  not 64 hex characters.
+
 ## Cluster upgrades
 
 Cluster mode is experimental. A release that changes the Raft log format or the peer transport

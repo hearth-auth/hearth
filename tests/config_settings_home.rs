@@ -396,6 +396,10 @@ fn a_realm_that_cannot_be_applied_fails_the_shared_check() {
             "{ email: { templates: { invitation: { text_body: Hello } } } }",
             "{{accept_url}}",
         ),
+        (
+            "{ email: { templates: { welcome: { text_body: Hello } } } }",
+            "{{set_password_url}}",
+        ),
     ] {
         let issues = first_issue_for(realm);
         assert!(

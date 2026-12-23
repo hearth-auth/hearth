@@ -18,6 +18,7 @@ use crate::telemetry::ObservabilityConfig;
 mod config_checks;
 mod email;
 mod realm_auth;
+mod startup;
 
 use email::validate_email_all;
 use realm_auth::validate_realm_auth_configs_all;
@@ -27,6 +28,8 @@ struct DevModeYaml {
     #[serde(default)]
     dev_mode: bool,
 }
+
+pub use startup::parse_key_32;
 
 pub fn yaml_declares_dev_mode(yaml: &str) -> bool {
     serde_norway::from_str::<DevModeYaml>(yaml).is_ok_and(|dm| dm.dev_mode)
@@ -119,6 +122,8 @@ impl Config {
         {
             return Err(err);
         }
+        serde_norway::from_str::<serde_norway::Value>(&substituted)
+            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
         if yaml_declares_dev_mode(&substituted) {
             return Err(ConfigError::ValidationError {
                 field: "dev_mode".to_string(),
@@ -220,6 +225,8 @@ impl Config {
         {
             return Err(err);
         }
+        serde_norway::from_str::<serde_norway::Value>(&substituted)
+            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
         let mut config: Self = serde_norway::from_str(&substituted)
             .map_err(|e| ConfigError::ParseError(e.to_string()))?;
         config.config_warnings = warnings;
@@ -274,6 +281,7 @@ impl Config {
         }
 
         self.validate_onboarding_and_security(&mut issues);
+        startup::validate_startup_all(self, &mut issues);
 
         if !self.dev_mode {
             let mut env_issues = Vec::new();
@@ -358,6 +366,17 @@ impl SecurityYaml {
                 "must be >= 1 (a bound of 0 would shed every admin login); \
                  omit the key to default to the small reserved admin pool",
             ));
+        }
+        for (field, bound) in [
+            ("max_in_flight", self.password.kdf.max_in_flight),
+            ("admin_max_in_flight", self.password.kdf.admin_max_in_flight),
+        ] {
+            if bound.is_some_and(|bound| bound > tokio::sync::Semaphore::MAX_PERMITS) {
+                return Err(invalid(
+                    &format!("security.password.kdf.{field}"),
+                    "is larger than the server can count",
+                ));
+            }
         }
         if self.password.kdf.max_queue_wait_ms == 0 {
             return Err(invalid(

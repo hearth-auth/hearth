@@ -3,7 +3,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::{ClaimProfile, RealmId};
+use crate::core::{ClaimMapping, ClaimProfile, ClaimSource, RealmId};
 
 use super::types::{PermissionDefinition, ProtectedResource, Role, RoleId, ScopeBundle};
 
@@ -212,6 +212,19 @@ pub struct RealmPermissionRegistry {
     pub claim_profile: Option<ClaimProfile>,
 }
 
+fn allowed_sources(mapping: &ClaimMapping) -> Result<(), &'static str> {
+    match (mapping.claim.as_str(), &mapping.source) {
+        (
+            "roles",
+            ClaimSource::RolesFromAssignments | ClaimSource::RoleSubset { .. } | ClaimSource::Omit,
+        )
+        | ("groups", ClaimSource::GroupsFromMemberships | ClaimSource::Omit) => Ok(()),
+        ("roles", _) => Err("roles_from_assignments, role_subset, omit"),
+        ("groups", _) => Err("groups_from_memberships, omit"),
+        _ => Ok(()),
+    }
+}
+
 impl RealmPermissionRegistry {
     pub fn validate(&self) -> Result<(), Vec<RegistryError>> {
         let mut errors: Vec<RegistryError> = Vec::new();
@@ -224,7 +237,8 @@ impl RealmPermissionRegistry {
 
         let role_ids: HashSet<&RoleId> = self.roles.iter().map(|r| &r.id).collect();
 
-        for bundle in &self.scopes {
+        let resource_bundles = self.protected_resources.iter().flat_map(|r| &r.scopes);
+        for bundle in self.scopes.iter().chain(resource_bundles) {
             if let Err(reason) = validate_bundle_name(&bundle.name) {
                 errors.push(RegistryError::InvalidScopeBundleName {
                     name: bundle.name.clone(),
@@ -242,30 +256,6 @@ impl RealmPermissionRegistry {
                         bundle_name: bundle.name.clone(),
                         permission: perm.to_string(),
                     });
-                }
-            }
-        }
-
-        for resource in &self.protected_resources {
-            for bundle in &resource.scopes {
-                if let Err(reason) = validate_bundle_name(&bundle.name) {
-                    errors.push(RegistryError::InvalidScopeBundleName {
-                        name: bundle.name.clone(),
-                        reason,
-                    });
-                }
-                if bundle.permissions.is_empty() {
-                    errors.push(RegistryError::EmptyScopeBundle {
-                        bundle_name: bundle.name.clone(),
-                    });
-                }
-                for perm in &bundle.permissions {
-                    if !declared_perms.contains(perm.as_str()) {
-                        errors.push(RegistryError::UndeclaredPermissionInBundle {
-                            bundle_name: bundle.name.clone(),
-                            permission: perm.to_string(),
-                        });
-                    }
                 }
             }
         }
@@ -301,6 +291,13 @@ impl RealmPermissionRegistry {
                 if TIER1_CLAIMS.contains(&mapping.claim.as_str()) {
                     errors.push(RegistryError::ForbiddenClaimTarget {
                         claim: mapping.claim.clone(),
+                    });
+                } else if let Err(allowed) = allowed_sources(mapping) {
+                    errors.push(RegistryError::InvalidClaimName {
+                        claim: mapping.claim.clone(),
+                        reason: format!(
+                            "it may only hold what the user has; allowed sources: {allowed}"
+                        ),
                     });
                 } else if !TIER2_CLAIMS.contains(&mapping.claim.as_str()) {
                     if let Err(reason) = validate_tier3_claim_name(&mapping.claim) {

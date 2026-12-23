@@ -84,6 +84,23 @@ pub(super) fn check_provider(
     .map(|_| ())
 }
 
+fn refuse_microsoft(
+    idp_name: &str,
+    provider: &FederationProviderYaml,
+) -> Result<(), IdentityError> {
+    if provider.kind == "microsoft" {
+        return Err(IdentityError::InvalidInput {
+            reason: format!(
+                "federation connector '{idp_name}': `type: microsoft` is not available, because \
+                 it accepts every Microsoft tenant. Name your tenant with `type: oidc` and its \
+                 issuer, endpoints and jwks_uri; keep the key '{idp_name}', so that the links of \
+                 your users stay"
+            ),
+        });
+    }
+    Ok(())
+}
+
 fn build_idp_config(
     realm_id: &RealmId,
     idp_id: &IdpId,
@@ -97,6 +114,7 @@ fn build_idp_config(
         return build_saml_idp_config(realm_id, idp_id, idp_name, provider);
     }
 
+    refuse_microsoft(idp_name, provider)?;
     let preset = preset_lookup(&provider.kind);
     let kind = match (preset, provider.kind.as_str()) {
         (Some(p), _) => p.kind,
@@ -105,7 +123,7 @@ fn build_idp_config(
             return Err(IdentityError::InvalidInput {
                 reason: format!(
                     "unknown federation provider type '{other}' \
-                     (expected: oidc|google|microsoft|apple|github|saml)"
+                     (expected: oidc|google|apple|github|saml)"
                 ),
             });
         }
@@ -117,29 +135,25 @@ fn build_idp_config(
         .or_else(|| preset.map(|p| p.display_name.to_string()))
         .unwrap_or_else(|| idp_name.to_string());
 
-    let issuer = provider
-        .issuer
-        .clone()
-        .or_else(|| preset.map(|p| p.issuer.to_string()))
-        .ok_or_else(|| IdentityError::InvalidInput {
-            reason: format!("federation connector '{idp_name}' is missing `issuer`"),
-        })?;
-    let authorization_endpoint = provider
-        .authorization_endpoint
-        .clone()
-        .or_else(|| preset.map(|p| p.authorization_endpoint.to_string()))
-        .ok_or_else(|| IdentityError::InvalidInput {
-            reason: format!(
-                "federation connector '{idp_name}' is missing `authorization_endpoint`"
-            ),
-        })?;
-    let token_endpoint = provider
-        .token_endpoint
-        .clone()
-        .or_else(|| preset.map(|p| p.token_endpoint.to_string()))
-        .ok_or_else(|| IdentityError::InvalidInput {
-            reason: format!("federation connector '{idp_name}' is missing `token_endpoint`"),
-        })?;
+    let required = |key: &str, value: &Option<String>, default: Option<&str>| {
+        value
+            .clone()
+            .or_else(|| default.map(str::to_string))
+            .ok_or_else(|| IdentityError::InvalidInput {
+                reason: format!("federation connector '{idp_name}' is missing `{key}`"),
+            })
+    };
+    let issuer = required("issuer", &provider.issuer, preset.map(|p| p.issuer))?;
+    let authorization_endpoint = required(
+        "authorization_endpoint",
+        &provider.authorization_endpoint,
+        preset.map(|p| p.authorization_endpoint),
+    )?;
+    let token_endpoint = required(
+        "token_endpoint",
+        &provider.token_endpoint,
+        preset.map(|p| p.token_endpoint),
+    )?;
     let userinfo_endpoint = provider
         .userinfo_endpoint
         .clone()
@@ -148,6 +162,13 @@ fn build_idp_config(
         .jwks_uri
         .clone()
         .or_else(|| preset.and_then(|p| p.jwks_uri.map(str::to_string)));
+    if kind == IdpKind::Oidc {
+        required("jwks_uri", &jwks_uri, None)?;
+    }
+    let client_id = required("client_id", &provider.client_id, None)?;
+    if kind != IdpKind::Apple && provider.client_secret.is_none() {
+        required("client_secret", &None, None)?;
+    }
 
     let scopes = provider
         .scopes
@@ -175,7 +196,7 @@ fn build_idp_config(
         userinfo_endpoint,
         jwks_uri,
         scopes,
-        client_id: provider.client_id.clone().unwrap_or_default(),
+        client_id,
         client_secret: FederationSecret::new(
             provider
                 .client_secret

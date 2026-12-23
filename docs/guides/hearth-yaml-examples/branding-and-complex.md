@@ -270,10 +270,13 @@ realms:
       link_existing_accounts: confirm
       providers:
         microsoft:
-          type: microsoft
+          type: oidc
           display_name: "Microsoft (Acme)"
           # Pin to your tenant to prevent cross-tenant token acceptance.
           issuer: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/v2.0"
+          authorization_endpoint: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/authorize"
+          token_endpoint: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/token"
+          jwks_uri: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/discovery/v2.0/keys"
           client_id: "${AZURE_CLIENT_ID}"
           client_secret: "${AZURE_CLIENT_SECRET}"
     permissions:
@@ -339,9 +342,7 @@ realms:
 - `auth.token.*` inside a realm overrides global `token.*` TTLs for that realm only.
 - `scim.bearer_token` and `federation.providers` can coexist; each handles a different
   enterprise integration path (SCIM = provisioning, federation = authentication).
-- `federation.providers.microsoft.issuer` pins to a single Azure AD tenant. Omitting the
-  tenant-specific issuer allows tokens from _any_ Microsoft tenant — a security risk for
-  B2B deployments.
+- `federation.providers.microsoft` names a single Azure AD tenant in the issuer and the endpoints.
 - `claims.mappings` with the source `org_context` injects the user's active organization ID
   (`oid` claim) so downstream services can make org-scoped authorization decisions without
   querying Hearth.

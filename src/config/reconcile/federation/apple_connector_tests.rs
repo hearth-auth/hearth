@@ -93,14 +93,11 @@ fn non_pem_apple_key_is_refused() {
 
 #[test]
 fn other_presets_keep_their_kinds() {
-    for (kind, expected) in [
-        ("google", IdpKind::Oidc),
-        ("microsoft", IdpKind::Oidc),
-        ("github", IdpKind::GitHub),
-    ] {
+    for (kind, expected) in [("google", IdpKind::Oidc), ("github", IdpKind::GitHub)] {
         let y = FederationProviderYaml {
             kind: kind.to_string(),
             client_id: Some("cid".to_string()),
+            client_secret: Some(crate::core::FormSecret::new("secret".to_string())),
             ..FederationProviderYaml::default_oidc()
         };
         let cfg = build(&y).unwrap_or_else(|e| panic!("{kind} config: {e}"));

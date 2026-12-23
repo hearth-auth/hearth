@@ -183,17 +183,19 @@ realms:
       link_existing_accounts: confirm
       providers:
         azure:
-          type: microsoft
+          type: oidc
           display_name: "Microsoft (Contoso)"
           # Always pin to your tenant to prevent cross-tenant token acceptance.
           issuer: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/v2.0"
+          authorization_endpoint: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/authorize"
+          token_endpoint: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/token"
+          jwks_uri: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/discovery/v2.0/keys"
           client_id:     "${AZURE_CLIENT_ID}"
           client_secret: "${AZURE_CLIENT_SECRET}"
 ```
 
-> **Security:** omitting `issuer` causes Hearth to accept tokens from *any* Azure AD
-> tenant — a critical misconfiguration for single-tenant applications. Always set `issuer`
-> in production.
+> **Name your tenant.** Use the tenant ID in all four addresses, not `common` or
+> `organizations`. `type: microsoft`, which accepted every tenant, is refused.
 
 ### Azure UPN claim mapping
 
@@ -312,7 +314,7 @@ realms:
 For **PingFederate**, substitute Ping's base URL for `your-domain.okta.com` above.
 
 > `type: oidc` requires all four endpoint fields (`issuer`, `authorization_endpoint`,
-> `token_endpoint`, `jwks_uri`). For presets (`google`, `microsoft`, `apple`, `github`)
+> `token_endpoint`, `jwks_uri`). For presets (`google`, `apple`, `github`)
 > these are inferred and do not need to be supplied.
 
 > The optional `userinfo_endpoint` field can be added for IdPs that return richer claims
@@ -514,8 +516,11 @@ token. Some IdPs use non-standard claim names. Use `claim_mappings` to remap the
 ```yaml
 providers:
   azure:
-    type: microsoft
+    type: oidc
     issuer: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/v2.0"
+    authorization_endpoint: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/authorize"
+    token_endpoint: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/token"
+    jwks_uri: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/discovery/v2.0/keys"
     client_id:     "${AZURE_CLIENT_ID}"
     client_secret: "${AZURE_CLIENT_SECRET}"
     claim_mappings:
@@ -535,7 +540,7 @@ Common remappings:
 | Okta (custom app) | `email` | `email_address` |
 | PingFederate | `name` | `cn` |
 
-> `claim_mappings` applies only to `type: oidc`, `google`, `microsoft`, `apple`, and `github`
+> `claim_mappings` applies only to `type: oidc`, `google`, `apple`, and `github`
 > providers. For `type: saml`, use `attribute_map` instead (see the SAML section above).
 
 ---
@@ -547,7 +552,7 @@ Common remappings:
 | **Identity Providers** (Admin Console → Identity Providers → Add) | `realms.<name>.federation.providers` in `hearth.yaml` | Hearth's providers are YAML-only; UI is read-only |
 | **Identity Provider type: Google** | `type: google` | Same OAuth 2.0 / OIDC flow |
 | **Identity Provider type: GitHub** | `type: github` | Same OAuth 2.0 flow (no OIDC) |
-| **Identity Provider type: Microsoft** | `type: microsoft` | Add `issuer` to pin to a specific tenant |
+| **Identity Provider type: Microsoft** | `type: oidc` | Name your tenant in the issuer and the endpoints |
 | **Identity Provider type: OIDC v1.0** | `type: oidc` | Supply `issuer`, `authorization_endpoint`, `token_endpoint`, `jwks_uri` |
 | **Identity Provider type: SAML v2.0** | `type: saml` | Supply `entity_id`, `sso_url`, `idp_certificate_pem` |
 | **Display Name** | `display_name` | Optional; defaults to the provider key |
@@ -573,7 +578,7 @@ Common remappings:
 |---|---|---|
 | **Connections → Social → Google** | `type: google` | |
 | **Connections → Social → GitHub** | `type: github` | |
-| **Connections → Enterprise → Microsoft Entra ID** | `type: microsoft` with `issuer` tenant pin | |
+| **Connections → Enterprise → Microsoft Entra ID** | `type: oidc` with the tenant in the issuer and the endpoints | |
 | **Connections → Enterprise → OIDC** | `type: oidc` with explicit endpoints | |
 | **Connections → Enterprise → SAML** | `type: saml` | |
 | **Connection Name** | Provider key (the map key under `providers:`) | Becomes the `?idp=` URL parameter |
@@ -595,16 +600,16 @@ Common remappings:
 ## Full provider field reference
 
 The following fields are available on every provider entry. Fields marked *preset-inferred*
-are auto-populated for named presets (`google`, `microsoft`, `apple`, `github`) and do not
+are auto-populated for named presets (`google`, `apple`, `github`) and do not
 need to be specified unless you want to override a default.
 
 | Field | Type | Presets | Description |
 |---|---|---|---|
-| `type` | string | — | **Required.** One of: `google`, `microsoft`, `apple`, `github`, `oidc`, `saml` |
+| `type` | string | — | **Required.** One of: `google`, `apple`, `github`, `oidc`, `saml` |
 | `display_name` | string | optional | Button label shown on the login page |
 | `client_id` | string | required | OAuth client ID registered at the upstream IdP |
 | `client_secret` | string | required | OAuth client secret (use env var: `"${MY_SECRET}"`) |
-| `issuer` | string | preset-inferred | OIDC issuer URL. Required for `type: oidc`. Use on `microsoft` to pin a tenant. |
+| `issuer` | string | preset-inferred | OIDC issuer URL. Required for `type: oidc`. |
 | `authorization_endpoint` | string | preset-inferred | Required for `type: oidc` |
 | `token_endpoint` | string | preset-inferred | Required for `type: oidc` |
 | `jwks_uri` | string | preset-inferred | Required for `type: oidc` |

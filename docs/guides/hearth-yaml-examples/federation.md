@@ -93,17 +93,20 @@ realms:
       link_existing_accounts: confirm
       providers:
         azure:
-          type: microsoft
+          type: oidc
           display_name: "Microsoft (Contoso)"
           # Pin to your tenant to prevent cross-tenant token acceptance.
           # Replace {tenant-id} with your Azure AD tenant GUID or domain.
           issuer: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/v2.0"
+          authorization_endpoint: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/authorize"
+          token_endpoint: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/token"
+          jwks_uri: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/discovery/v2.0/keys"
           client_id:     "${AZURE_CLIENT_ID}"
           client_secret: "${AZURE_CLIENT_SECRET}"
 ```
 
-- Without `issuer`, the `microsoft` preset accepts tokens from *any* Azure AD tenant — a
-  security risk for single-tenant applications. Always set `issuer` in production.
+- Use the tenant ID in all four addresses, not `common` or `organizations`: those accept every
+  tenant. `type: microsoft` is refused for that reason.
 - Azure maps the user's UPN to the `email` claim differently than standard OIDC. If email is
   not populated, add `claim_mappings: { email: "upn" }` to the provider block.
 
@@ -173,7 +176,7 @@ add a `claim_mappings` map to the provider block: `claim_mappings: { email: "upn
 Hearth's `email` field from the `upn` claim.
 
 - `type: oidc` requires all four endpoint fields (`issuer`, `authorization_endpoint`,
-  `token_endpoint`, `jwks_uri`). For presets (`google`, `microsoft`, etc.) these are inferred.
+  `token_endpoint`, `jwks_uri`). For presets (`google`, `apple`, `github`) these are inferred.
 - The optional `userinfo_endpoint` may be added for IdPs that return richer profile data there.
 
 ---

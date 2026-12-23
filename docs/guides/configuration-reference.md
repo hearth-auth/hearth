@@ -1232,7 +1232,7 @@ Each template holds `subject`, `html_body` and `text_body`. A part that you leav
 |------|--------------|---------------------|
 | `verification` | `{{verification_url}}` | `{{verification_url}}` |
 | `password_reset` | `{{reset_url}}` | `{{reset_url}}` |
-| `welcome` | `{{user_email}}`, `{{set_password_url}}` | — |
+| `welcome` | `{{user_email}}`, `{{set_password_url}}` | `{{set_password_url}}` |
 | `invitation` | `{{accept_url}}`, `{{org_name}}`, `{{inviter_email}}` | `{{accept_url}}` |
 
 Every kind also has `{{product_name}}`, `{{support_email}}` and `{{custom_footer_text}}`. An unknown kind, an unknown placeholder, or a body without its link stops startup, and `hearth config validate` reports it.
@@ -1523,7 +1523,7 @@ Each entry under `providers` declares one external identity provider. The `type`
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `type` | string | *required* | Protocol selector: `oidc` (generic), `google`, `microsoft`, `apple`, `github`, or `saml`. Presets (`google`, `microsoft`, etc.) have discovery URLs and scopes pre-filled. |
+| `type` | string | *required* | Protocol selector: `oidc` (generic), `google`, `apple`, `github`, or `saml`. For Microsoft Entra ID use `oidc` with your tenant. Presets (`google`, etc.) have discovery URLs and scopes pre-filled. |
 | `display_name` | string | preset default | Human-readable label shown on the login button. Overrides the preset default. |
 | `client_id` | string | — | OAuth client ID registered at the upstream IdP. |
 | `client_secret` | string | — | OAuth client secret. Use `${ENV_VAR}` substitution — never commit plaintext. |
@@ -1675,7 +1675,7 @@ Declarative role, permission, group, and scope setup for the realm's RBAC model.
 | `claims` | object | *(defaults)* | OPTIONAL override of the realm's token claim profile. Absent → default profile emits `roles`, `groups`, `permissions`, `oid` with their standard shapes. Note: under the layered profile model in [`openspec/specs/custom-permissions/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/custom-permissions/spec.md), `roles`, `groups`, AND `permissions` are gated `first_party_only: true` by default — third-party clients receive none of these by default. |
 | `claims.mappings` | array of mapping | `[]` | Ordered list of claim mappings appended after the built-in defaults and evaluated under the **layered gate-aware fallback model** per (claim-name, token-target) tuple. NOT last-wins replacement — when a YAML override's release gates fail for a given context, evaluation falls back to the default mapping for the same (claim, target) rather than suppressing the claim entirely. See `openspec/specs/custom-permissions/spec.md` §"Evaluation and merge model" for the authoritative rule. |
 | `claims.mappings[].claim` | string | *required* | Target JWT claim name. Tier 1 claims (JWT-registered, identity, authorization, tenant-routing, OIDC flow, token-binding, client-identity, proof-of-possession, delegation-attestation, and verification-attestation claims) rejected at config load. See `openspec/specs/custom-permissions/spec.md` §"Claim name tiers" for the full Tier 1 list. |
-| `claims.mappings[].source` | enum | *required* | One of: `roles_from_assignments`, `groups_from_memberships`, `effective_permissions`, `org_context`, `canonical_user_field` (with `field` — closed enum of OIDC standard fields), `user_attribute` (with `attribute` — `User.attributes` map lookup, **disjoint from canonical**), `role_subset` (with `prefix`), `constant` (with `value`), `omit`. |
+| `claims.mappings[].source` | mapping | *required* | Holds the key `source` and the keys of that kind, for example `source: { source: role_subset, prefix: "my-app." }`. For the claim `roles` only `roles_from_assignments`, `role_subset` and `omit` are allowed, for `groups` only `groups_from_memberships` and `omit`. One of: `roles_from_assignments`, `groups_from_memberships`, `effective_permissions`, `org_context`, `canonical_user_field` (with `field` — closed enum of OIDC standard fields), `user_attribute` (with `attribute` — `User.attributes` map lookup, **disjoint from canonical**), `role_subset` (with `prefix`), `constant` (with `value`), `omit`. |
 | `claims.mappings[].include_in_access_token` | bool | `true` | Whether this claim appears in access tokens. |
 | `claims.mappings[].include_in_id_token` | bool | `true` | Whether this claim appears in ID tokens. |
 | `claims.mappings[].include_in_userinfo` | bool | `false` | Whether this claim is emitted by the `/userinfo` endpoint. The merge model evaluates per (claim, token-target) — a YAML override gated for ID tokens does NOT suppress the default's UserInfo emission. |
