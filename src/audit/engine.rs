@@ -8,7 +8,7 @@ use ring::rand::SecureRandom as _;
 use zeroize::Zeroizing;
 
 use crate::codec;
-use crate::core::{AuditEventId, Clock, RealmId, Timestamp};
+use crate::core::{AuditEventId, Clock, LockUnpoisoned, RealmId, Timestamp};
 use crate::storage::{ScanEntry, StorageEngine};
 
 use super::error::AuditError;
@@ -157,13 +157,7 @@ impl EmbeddedAuditEngine {
 
     fn realm_is_known(&self, realm_id: &RealmId) -> Result<bool, AuditError> {
         let system = RealmId::system();
-        if *realm_id == system
-            || self
-                .chain_locks
-                .lock()
-                .expect("chain_locks mutex poisoned")
-                .contains_key(realm_id)
-        {
+        if *realm_id == system || self.chain_locks.lock_unpoisoned().contains_key(realm_id) {
             return Ok(true);
         }
         Ok(self
@@ -174,7 +168,7 @@ impl EmbeddedAuditEngine {
 
     fn get_realm_hmac_key(&self, realm_id: &RealmId) -> Result<[u8; 32], AuditError> {
         {
-            let cache = self.hmac_key_cache.lock().expect("hmac_key_cache poisoned");
+            let cache = self.hmac_key_cache.lock_unpoisoned();
             if let Some(k) = cache.get(realm_id) {
                 return Ok(*k);
             }
@@ -212,14 +206,14 @@ impl EmbeddedAuditEngine {
             key
         };
 
-        let mut cache = self.hmac_key_cache.lock().expect("hmac_key_cache poisoned");
+        let mut cache = self.hmac_key_cache.lock_unpoisoned();
         cache.insert(realm_id.clone(), key_bytes);
         Ok(key_bytes)
     }
 
     fn peek_realm_hmac_key(&self, realm_id: &RealmId) -> Result<Option<[u8; 32]>, AuditError> {
         {
-            let cache = self.hmac_key_cache.lock().expect("hmac_key_cache poisoned");
+            let cache = self.hmac_key_cache.lock_unpoisoned();
             if let Some(k) = cache.get(realm_id) {
                 return Ok(Some(*k));
             }
@@ -240,7 +234,7 @@ impl EmbeddedAuditEngine {
                     plaintext.len()
                 ),
             })?;
-        let mut cache = self.hmac_key_cache.lock().expect("hmac_key_cache poisoned");
+        let mut cache = self.hmac_key_cache.lock_unpoisoned();
         cache.insert(realm_id.clone(), key_bytes);
         Ok(Some(key_bytes))
     }
@@ -279,21 +273,13 @@ impl EmbeddedAuditEngine {
 
     #[cfg(test)]
     pub(crate) fn holds_realm_state(&self, realm_id: &RealmId) -> bool {
-        let lock = self
-            .chain_locks
-            .lock()
-            .expect("chain_locks mutex poisoned")
-            .contains_key(realm_id);
-        let key = self
-            .hmac_key_cache
-            .lock()
-            .expect("hmac_key_cache poisoned")
-            .contains_key(realm_id);
+        let lock = self.chain_locks.lock_unpoisoned().contains_key(realm_id);
+        let key = self.hmac_key_cache.lock_unpoisoned().contains_key(realm_id);
         lock || key
     }
 
     fn realm_chain_lock(&self, realm_id: &RealmId) -> Arc<Mutex<Option<ChainHead>>> {
-        let mut map = self.chain_locks.lock().expect("chain_locks mutex poisoned");
+        let mut map = self.chain_locks.lock_unpoisoned();
         if let Some(lock) = map.get(realm_id) {
             Arc::clone(lock)
         } else {
@@ -304,7 +290,7 @@ impl EmbeddedAuditEngine {
     }
 
     fn realm_lock(locks: &RealmLocks, realm_id: &RealmId) -> Arc<Mutex<()>> {
-        let mut map = locks.lock().expect("realm locks mutex poisoned");
+        let mut map = locks.lock_unpoisoned();
         map.retain(|_, lock| Arc::strong_count(lock) > 1);
         Arc::clone(
             map.entry(realm_id.clone())
@@ -534,40 +520,33 @@ impl AuditEngine for EmbeddedAuditEngine {
         if key != keys::chain_head_key() {
             return;
         }
-        let Ok(map) = self.chain_locks.lock() else {
-            return;
-        };
+        let map = self.chain_locks.lock_unpoisoned();
         let Some(lock) = map.get(realm_id).map(Arc::clone) else {
             return;
         };
         drop(map);
-        if let Ok(mut cached) = lock.try_lock() {
+        if let Some(mut cached) = lock.try_lock_unpoisoned() {
             *cached = None;
         }
         drop(lock);
     }
 
     fn on_replicated_snapshot(&self) {
-        let Ok(map) = self.chain_locks.lock() else {
-            return;
-        };
+        let map = self.chain_locks.lock_unpoisoned();
         let locks: Vec<Arc<Mutex<Option<ChainHead>>>> = map.values().map(Arc::clone).collect();
         drop(map);
         for lock in locks {
-            if let Ok(mut cached) = lock.try_lock() {
+            if let Some(mut cached) = lock.try_lock_unpoisoned() {
                 *cached = None;
             }
         }
     }
 
     fn forget_realm(&self, realm_id: &RealmId) {
-        if let Ok(mut map) = self.chain_locks.lock() {
-            map.remove(realm_id);
-        }
-        if let Ok(mut cache) = self.hmac_key_cache.lock() {
-            if let Some(mut key) = cache.remove(realm_id) {
-                zeroize::Zeroize::zeroize(&mut key);
-            }
+        self.chain_locks.lock_unpoisoned().remove(realm_id);
+        let forgotten = self.hmac_key_cache.lock_unpoisoned().remove(realm_id);
+        if let Some(mut key) = forgotten {
+            zeroize::Zeroize::zeroize(&mut key);
         }
     }
 
@@ -604,7 +583,7 @@ impl AuditEngine for EmbeddedAuditEngine {
         let chain_lock_for_rollback = Arc::clone(&chain_lock);
 
         let (event, durable_handle) = {
-            let mut cached = chain_lock.lock().expect("realm chain lock poisoned");
+            let mut cached = chain_lock.lock_or_reset(|cached| *cached = None);
 
             let hmac_key = self.get_realm_hmac_key(&request.realm_id)?;
 
@@ -672,9 +651,7 @@ impl AuditEngine for EmbeddedAuditEngine {
         };
 
         let on_failure: Box<dyn FnOnce() + Send> = Box::new(move || {
-            let mut c = chain_lock_for_rollback
-                .lock()
-                .expect("realm chain lock poisoned");
+            let mut c = chain_lock_for_rollback.lock_or_reset(|cached| *cached = None);
             *c = None;
         });
 
@@ -720,7 +697,7 @@ impl AuditEngine for EmbeddedAuditEngine {
             return Ok(super::AuditImportOutcome::default());
         }
         let import_lock = Self::realm_lock(&self.import_locks, realm_id);
-        let _import = import_lock.lock().expect("realm import lock poisoned");
+        let _import = import_lock.lock_unpoisoned();
         let hmac_key = self.get_realm_hmac_key(realm_id)?;
 
         let known = self.held_event_ids(realm_id)?;
@@ -756,7 +733,7 @@ impl AuditEngine for EmbeddedAuditEngine {
                 continue;
             };
             if let Err(e) = self.storage.await_batch_durable(handle) {
-                *chain_lock.lock().expect("realm chain lock poisoned") = None;
+                *chain_lock.lock_or_reset(|cached| *cached = None) = None;
                 return Err(AuditError::from(e));
             }
             run.our_seq = Some(head.seq);

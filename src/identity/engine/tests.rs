@@ -33,6 +33,7 @@ mod filtered_lists;
 mod refresh_races;
 
 mod aat_chain_links;
+mod aat_derive_expiry;
 mod act_chain_ceiling;
 mod approval_expiry;
 mod delegation_audit_required;
@@ -82,6 +83,7 @@ mod delegation;
 mod dpop_replay;
 mod email_links;
 mod failed_sign_ins;
+mod locks_after_a_panic;
 mod login_rate_limit;
 mod mfa_verification;
 mod password_auth;

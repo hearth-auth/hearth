@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use openraft::error::RaftError;
@@ -201,6 +201,7 @@ pub struct ClusterEngine {
     clock: Arc<dyn Clock>,
     cluster_identity: Option<Arc<ClusterIdentity>>,
     retired: Option<Arc<RetiredNodes>>,
+    state_machine_alive: Option<Weak<()>>,
     membership: Option<membership::MembershipOps>,
     preflight: Option<preflight::Preflight>,
     removal: Option<Arc<Removal>>,
@@ -226,6 +227,7 @@ impl ClusterEngine {
             clock_offset: ClockOffsetMonitor::default(),
             cluster_identity: None,
             retired: None,
+            state_machine_alive: None,
             membership: None,
             preflight: None,
             removal: None,
@@ -305,6 +307,7 @@ impl ClusterEngine {
             open_state(&mut log_store, sm_engine, &observer_slot, &raft_db_path).await?;
         let state_machine = state_machine.with_read_gate(Arc::clone(&read_gate));
         let retired = state_machine.retired_nodes();
+        let state_machine_alive = state_machine.alive();
 
         let cluster_identity = log_store
             .cluster_identity()
@@ -384,6 +387,7 @@ impl ClusterEngine {
             clock_offset: ClockOffsetMonitor::default(),
             cluster_identity: Some(cluster_identity),
             retired: Some(retired),
+            state_machine_alive: Some(state_machine_alive),
             membership: Some(membership),
             preflight: Some(preflight),
             removal: Some(removal),
@@ -491,6 +495,17 @@ impl ClusterEngine {
         }
         let leader = self.raft.as_ref().and_then(|raft| {
             let metrics = raft.metrics();
+            let state_machine_gone = self
+                .state_machine_alive
+                .as_ref()
+                .is_some_and(|alive| alive.strong_count() == 0);
+            let log_half_written = self
+                .cluster_identity
+                .as_ref()
+                .is_some_and(|identity| identity.log_is_half_written());
+            if state_machine_gone || log_half_written || metrics.has_changed().is_err() {
+                return Some("raft_stopped");
+            }
             let m = metrics.borrow();
             if waits_as_learner(m.id, m.membership_config.membership(), self.join_existing) {
                 return Some("learner");

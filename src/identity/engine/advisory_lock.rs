@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{Arc, LockResult, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use crate::core::LockUnpoisoned;
 
 pub(super) type AdvisoryLockMap = Mutex<HashMap<String, Arc<Mutex<()>>>>;
 
@@ -12,7 +14,7 @@ pub(super) struct AdvisoryLock<'a> {
 impl<'a> AdvisoryLock<'a> {
     pub(super) fn acquire(map: &'a AdvisoryLockMap, key: &str) -> Self {
         let inner = {
-            let mut guard = map.lock().expect("advisory lock map poisoned");
+            let mut guard = map.lock_unpoisoned();
             Arc::clone(
                 guard
                     .entry(key.to_string())
@@ -26,12 +28,12 @@ impl<'a> AdvisoryLock<'a> {
         }
     }
 
-    pub(super) fn lock(&self) -> LockResult<MutexGuard<'_, ()>> {
-        self.inner.lock()
+    pub(super) fn hold(&self) -> MutexGuard<'_, ()> {
+        self.inner.lock_unpoisoned()
     }
 
-    pub(super) fn try_lock(&self) -> std::sync::TryLockResult<MutexGuard<'_, ()>> {
-        self.inner.try_lock()
+    pub(super) fn try_hold(&self) -> Option<MutexGuard<'_, ()>> {
+        self.inner.try_lock_unpoisoned()
     }
 
     #[cfg(test)]
@@ -42,9 +44,7 @@ impl<'a> AdvisoryLock<'a> {
 
 impl Drop for AdvisoryLock<'_> {
     fn drop(&mut self) {
-        let Ok(mut guard) = self.map.lock() else {
-            return;
-        };
+        let mut guard = self.map.lock_unpoisoned();
         if let Some(existing) = guard.get(&self.key) {
             if Arc::strong_count(existing) == 2 && Arc::ptr_eq(existing, &self.inner) {
                 guard.remove(&self.key);

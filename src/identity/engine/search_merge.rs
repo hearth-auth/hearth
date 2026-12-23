@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
@@ -16,10 +17,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         max_entries: usize,
     ) -> Result<usize, IdentityError> {
-        let mut cursors = self
-            .search_merge_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cursors = self.search_merge_lock.lock_unpoisoned();
 
         let cursor = cursors.get(realm_id).map(Vec::as_slice);
         let outbox = self.read_outbox(realm_id, cursor, max_entries.max(1))?;
