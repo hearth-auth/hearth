@@ -862,3 +862,14 @@ def test_validate_discovery_endpoints():
         "http://localhost:8420",
         loop,
     )
+
+
+def test_http_clients_refuse_redirects():
+    from hearth import HearthClient
+    from hearth.jwks import JwksCache
+
+    c = HearthClient(base_url="https://auth.example.com/realms/acme", realm_id="acme")
+    assert c._http.follow_redirects is False
+
+    cache = JwksCache("https://auth.example.com/realms/acme/.well-known/jwks.json")
+    assert cache._http.follow_redirects is False

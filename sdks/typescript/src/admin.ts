@@ -467,6 +467,7 @@ async function forwardToGlobalFetch(request: Request, httpTimeout: number): Prom
     method: request.method,
     headers: request.headers,
     body,
+    redirect: "error",
     signal: AbortSignal.timeout(httpTimeout),
   });
 }

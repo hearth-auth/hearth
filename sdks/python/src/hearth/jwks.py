@@ -60,7 +60,7 @@ class JwksCache:
         self._miss_fetched_at: float | None = None  # re-fetch for an unknown kid
         read = httpx.Timeout(timeout).read
         self._time_limit = math.inf if read is None else read
-        self._http = httpx.Client(timeout=timeout)
+        self._http = httpx.Client(timeout=timeout, follow_redirects=False)
         self._lock = threading.Lock()
         self._fetches = 0  # finished fetches, failed ones included
         self._error: JWKSFetchError | None = None  # of the latest fetch

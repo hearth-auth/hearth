@@ -101,6 +101,7 @@ class HearthClient:
         self._http = httpx.Client(
             headers={"X-Realm-ID": realm_id},
             timeout=timeout,
+            follow_redirects=False,
         )
 
     def _post_realm_path(self, url: str, **kwargs: Any) -> httpx.Response:

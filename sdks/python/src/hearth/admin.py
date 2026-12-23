@@ -118,6 +118,7 @@ class AdminClient:
             timeout=httpx.Timeout(timeout),
         )
         self._http = self._generated.get_httpx_client()
+        self._http.follow_redirects = False
 
     def _send(
         self, endpoint: ModuleType, ok: tuple[int, ...], **kwargs: Any

@@ -80,6 +80,7 @@ export class HearthApiClient {
     const url = `${baseUrl.replace(/\/$/, "")}/admin/bootstrap`;
     const resp = await fetch(url, {
       method: "POST",
+      redirect: "error",
       signal: AbortSignal.timeout(DEFAULT_HTTP_TIMEOUT_MS),
     });
     if (!resp.ok) {
@@ -300,7 +301,7 @@ export class HearthApiClient {
   }
 
   private send(url: string, init?: RequestInit): Promise<Response> {
-    return fetch(url, { ...init, signal: AbortSignal.timeout(this.httpTimeout) });
+    return fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(this.httpTimeout) });
   }
 
   private async post<T>(path: string, body: unknown, accessToken?: string): Promise<T> {

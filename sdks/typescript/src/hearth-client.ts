@@ -209,6 +209,7 @@ export class HearthClient {
     let resp: Response;
     try {
       resp = await fetch(url, {
+        redirect: "error",
         signal: AbortSignal.timeout(this.httpTimeout),
       });
     } catch (err) {
@@ -367,6 +368,7 @@ export class HearthClient {
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(body),
+        redirect: "error",
         signal: AbortSignal.timeout(this.httpTimeout),
       });
       if (!resp.ok) return false;
@@ -735,7 +737,7 @@ export class HearthClient {
   /** `fetch` with the configured timeout; a network failure becomes `OAuthFlowError(0)`. */
   private async send(url: string, init: RequestInit): Promise<Response> {
     try {
-      return await fetch(url, { ...init, signal: AbortSignal.timeout(this.httpTimeout) });
+      return await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(this.httpTimeout) });
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       throw new OAuthFlowError(0, "request_failed", `Request to ${url} failed: ${detail}`);

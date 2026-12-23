@@ -56,6 +56,9 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   issuer's origin and use `https`; plaintext `http` is accepted only on a loopback address
   (`localhost` and `127.0.0.1` are treated as one origin). A document that points an endpoint at
   another host, or serves one over plaintext on a public host, is refused with `DiscoveryError`.
+- Every outbound request sets `redirect: "error"`, so the SDK refuses to follow an HTTP redirect:
+  a 3xx is an error, not a silent hop to another host that would resend the request body (a client
+  secret included) or take JWKS keys from there.
 - **Breaking: `verifyToken` accepts only access tokens.** A token whose header `typ` is not
   `at+jwt` (RFC 9068) is refused with `TokenInvalidError`, so a refresh token or an ID token never
   works as an access token. Hearth sends this header from v5.0.0; upgrade the server first.

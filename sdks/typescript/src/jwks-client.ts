@@ -300,6 +300,7 @@ export class JwksClient {
     let resp: Response;
     try {
       resp = await fetch(this.jwksUri, {
+        redirect: "error",
         signal: AbortSignal.timeout(this.httpTimeout),
       });
     } catch (err) {

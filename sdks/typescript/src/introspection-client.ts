@@ -94,6 +94,7 @@ export class IntrospectionClient {
           "Content-Type": "application/x-www-form-urlencoded",
         },
         body,
+        redirect: "error",
         signal: AbortSignal.timeout(this.httpTimeout),
       });
     } catch (err) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -141,9 +142,9 @@ func (c *Client) setRealmHeader(req *http.Request) {
 // sets another bound. The options are applied in order.
 func NewClient(baseURL, realmID string, opts ...ClientOption) *Client {
 	c := &Client{
-		baseURL:  baseURL,
+		baseURL:  strings.TrimRight(baseURL, "/"),
 		realmID:  realmID,
-		http:     &http.Client{Timeout: DefaultHTTPTimeout},
+		http:     noRedirect(&http.Client{Timeout: DefaultHTTPTimeout}),
 		audience: DefaultAudience,
 	}
 	for _, opt := range opts {
@@ -161,7 +162,7 @@ func Bootstrap(ctx context.Context, baseURL string) (*BootstrapResponse, error) 
 		return nil, err
 	}
 	var result BootstrapResponse
-	if err := doRequest(&http.Client{Timeout: DefaultHTTPTimeout}, req, &result); err != nil {
+	if err := doRequest(noRedirect(&http.Client{Timeout: DefaultHTTPTimeout}), req, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -492,6 +493,20 @@ func (c *Client) postWithToken(ctx context.Context, path string, body, result an
 	}
 
 	return doRequest(c.http, httpReq, result)
+}
+
+var errNoRedirect = errors.New("hearth: refusing to follow an HTTP redirect")
+
+// noRedirect returns a copy of c that refuses HTTP redirects, so a 3xx from a
+// Hearth endpoint becomes an error instead of a silent hop to another host
+// (which would resend the request body, a client secret included). The
+// caller's client is never mutated.
+func noRedirect(c *http.Client) *http.Client {
+	clone := *c
+	clone.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return errNoRedirect
+	}
+	return &clone
 }
 
 func doRequest(client *http.Client, req *http.Request, result any) error {
