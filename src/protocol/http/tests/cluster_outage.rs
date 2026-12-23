@@ -31,6 +31,26 @@ impl ClusterOutage {
     }
 }
 
+const FIRST_DEVICE_READ_WORKS: u8 = 5;
+const DEVICE_READS_FAIL: u8 = 6;
+
+impl ClusterOutage {
+    fn fail_device_read(&self) -> Result<(), crate::storage::StorageError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let next = DEVICE_READS_FAIL;
+        let ready = FIRST_DEVICE_READ_WORKS;
+        match self.mode.compare_exchange(ready, next, SeqCst, SeqCst) {
+            Err(mode) if mode == DEVICE_READS_FAIL => {
+                Err(crate::storage::StorageError::ClusterUnavailable {
+                    cause: crate::storage::ClusterUnavailableCause::NoLeader,
+                    reason: "no leader reachable at 10.9.9.9:8421".to_string(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 impl StorageEngine for ClusterOutage {
     fn serves_reads(&self) -> Result<(), crate::storage::StorageError> {
         if self.mode.load(std::sync::atomic::Ordering::SeqCst) == 4 {
@@ -47,6 +67,9 @@ impl StorageEngine for ClusterOutage {
         k: &[u8],
     ) -> Result<Option<Vec<u8>>, crate::storage::StorageError> {
         self.fail_read()?;
+        if k.starts_with(b"oauth:ucode:") {
+            self.fail_device_read()?;
+        }
         self.inner.get(r, k)
     }
     fn put(
@@ -358,6 +381,8 @@ async fn an_unreadable_client_is_unavailable_not_third_party() {
     );
 }
 
+const WEB_SECRET: [u8; 32] = [7; 32];
+
 struct OutageFixture {
     storage: Arc<ClusterOutage>,
     identity: Arc<EmbeddedIdentityEngine>,
@@ -453,7 +478,7 @@ impl OutageFixture {
             Arc::clone(&self.rbac),
             Arc::clone(&self.audit),
             onboarding,
-            crate::protocol::web::CookieSecret::random(),
+            crate::protocol::web::CookieSecret::from_bytes(WEB_SECRET),
             Some(email),
             Arc::clone(&self.clock),
         ))
@@ -643,4 +668,129 @@ async fn a_client_with_valid_credentials_gets_503_not_401_in_an_outage() {
         assert_unavailable(fixture.api(), post(uri, assertion()), code).await;
         fixture.outage(0);
     }
+}
+
+struct DeviceSignIn {
+    fixture: OutageFixture,
+    realm: RealmId,
+    user: crate::core::UserId,
+    user_code: String,
+    cookies: crate::protocol::web::auth::IssuedCookies,
+}
+
+impl DeviceSignIn {
+    fn new() -> Self {
+        let fixture = OutageFixture::new();
+        let realm = fixture.realm("acme");
+        let user = fixture
+            .identity
+            .create_user(
+                &realm,
+                &crate::identity::CreateUserRequest {
+                    email: "ann@example.com".to_string(),
+                    display_name: "Ann".to_string(),
+                    first_name: String::new(),
+                    last_name: String::new(),
+                    attributes: std::collections::BTreeMap::default(),
+                },
+            )
+            .expect("user")
+            .id()
+            .clone();
+        let client = fixture
+            .identity
+            .register_client(
+                &realm,
+                &crate::identity::RegisterClientRequest {
+                    client_name: "tv".to_string(),
+                    grant_types: vec!["urn:ietf:params:oauth:grant-type:device_code".to_string()],
+                    require_consent: true,
+                    ..Default::default()
+                },
+            )
+            .expect("client")
+            .client_id()
+            .clone();
+        let user_code = fixture
+            .identity
+            .device_authorize(
+                &realm,
+                &crate::identity::DeviceAuthorizationRequest {
+                    client_id: client,
+                    scope: Some("openid".to_string()),
+                    resource: None,
+                },
+            )
+            .expect("device code")
+            .user_code;
+        let session = fixture
+            .identity
+            .create_session(&realm, &user, &crate::identity::SessionContext::default())
+            .expect("session");
+        let secret = crate::protocol::web::CookieSecret::from_bytes(WEB_SECRET);
+        let cookies =
+            crate::protocol::web::auth::issue_auth_cookies(&secret, &realm, session.id(), false);
+        Self {
+            fixture,
+            realm,
+            user,
+            user_code,
+            cookies,
+        }
+    }
+
+    fn submit(&self, decision: &str) -> axum::http::Request<axum::body::Body> {
+        let pair = |cookie: &str| cookie.split(';').next().unwrap_or_default().to_string();
+        let csrf = pair(&self.cookies.csrf_cookie);
+        let token = csrf.split_once('=').expect("csrf cookie").1;
+        let code = &self.user_code;
+        let mut request = form(
+            "/ui/device",
+            format!("user_code={code}&csrf_token={token}{decision}"),
+        );
+        let cookie = format!("{}; {csrf}", pair(&self.cookies.session_cookie));
+        request
+            .headers_mut()
+            .insert("cookie", cookie.parse().expect("cookie"));
+        request
+    }
+
+    async fn landing(&self, decision: &str) -> String {
+        let answer = self.fixture.web().oneshot(self.submit(decision)).await;
+        let answer = answer.expect("answer");
+        assert_eq!(answer.status(), StatusCode::SEE_OTHER, "{decision}");
+        let location = answer.headers().get("location").expect("location");
+        location.to_str().expect("ascii").to_string()
+    }
+}
+
+#[tokio::test]
+async fn the_device_page_answers_503_when_the_code_cannot_be_read() {
+    for (decision, outage) in [
+        ("", DEVICE_READS_FAIL),
+        ("&decision=approve", DEVICE_READS_FAIL),
+        ("&decision=approve", FIRST_DEVICE_READ_WORKS),
+        ("&decision=deny", DEVICE_READS_FAIL),
+    ] {
+        let device = DeviceSignIn::new();
+        device.fixture.outage(outage);
+        assert_unavailable(device.fixture.web(), device.submit(decision), None).await;
+        device.fixture.outage(0);
+        let consents = device
+            .fixture
+            .identity
+            .list_consents_by_user(&device.realm, &device.user)
+            .expect("consents");
+        assert_eq!(consents.len(), 0, "after {decision:?}");
+        let landing = device.landing("&decision=approve").await;
+        assert_eq!(landing, "/ui/device?flash=approved", "after {decision:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_device_code_that_was_approved_twice_is_invalid_not_an_error() {
+    let device = DeviceSignIn::new();
+    let approve = "&decision=approve";
+    assert_eq!(device.landing(approve).await, "/ui/device?flash=approved");
+    assert_eq!(device.landing(approve).await, "/ui/device?flash=invalid");
 }

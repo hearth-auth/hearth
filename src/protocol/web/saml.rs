@@ -131,7 +131,7 @@ pub async fn sp_acs(
         }
 
         if let Ok(false) = parse_response(&xml).map(|answer| answer.is_success()) {
-            audit_saml_failure(&state, &realm, "status");
+            saml_sign_in_failed(&state, &realm, "", "status");
             return super::federation::login_error(
                 &realm_name,
                 "federation_denied",
@@ -253,19 +253,7 @@ async fn accept_saml_assertion(
         Ok(o) => o,
         Err(e) => {
             tracing::warn!(error = %e, "SAML identity resolution failed");
-            crate::protocol::audit_log::record(
-                state.audit.as_ref(),
-                &CreateAuditEvent {
-                    realm_id: realm.clone(),
-                    actor: "system".to_string(),
-                    action: AuditAction::SamlLoginFailed,
-                    resource_type: "saml".to_string(),
-                    resource_id: assertion.id.clone(),
-                    metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({ "reason": "link" }),
-                    )),
-                },
-            );
+            saml_sign_in_failed(state, realm, &assertion.id, "link");
             let code = super::federation::link_error_code(&e);
             return super::federation::login_error(realm_name, code, Some(&return_to));
         }
@@ -315,19 +303,7 @@ async fn consume_saml_assertion(
         .mark_saml_assertion_consumed(realm, &bag.idp_id, &assertion.id, sentinel_expiry_secs)
         .await
     {
-        crate::protocol::audit_log::record(
-            state.audit.as_ref(),
-            &CreateAuditEvent {
-                realm_id: realm.clone(),
-                actor: "system".to_string(),
-                action: AuditAction::SamlLoginFailed,
-                resource_type: "saml".to_string(),
-                resource_id: assertion.id.clone(),
-                metadata: Some(crate::audit::AuditMetadata::of(
-                    &serde_json::json!({ "reason": "replay" }),
-                )),
-            },
-        );
+        saml_sign_in_failed(state, realm, &assertion.id, "replay");
         return Err(saml_refusal(SamlError::Replay));
     }
     Ok(())
@@ -361,23 +337,12 @@ fn audit_saml_acs_result(
             "SAML assertion accepted; login pending a further step"
         );
     } else {
-        crate::protocol::audit_log::record(
-            state.audit.as_ref(),
-            &CreateAuditEvent {
-                realm_id: realm.clone(),
-                actor: "system".to_string(),
-                action: AuditAction::SamlLoginFailed,
-                resource_type: "saml".to_string(),
-                resource_id: assertion_id.to_owned(),
-                metadata: Some(crate::audit::AuditMetadata::of(
-                    &serde_json::json!({ "reason": "session" }),
-                )),
-            },
-        );
+        saml_sign_in_failed(state, realm, assertion_id, "session");
     }
 }
 
-fn audit_saml_failure(state: &WebState, realm: &RealmId, reason: &str) {
+fn saml_sign_in_failed(state: &WebState, realm: &RealmId, assertion_id: &str, reason: &str) {
+    crate::metrics::metrics().count_sign_in(realm, "failure");
     crate::protocol::audit_log::record(
         state.audit.as_ref(),
         &CreateAuditEvent {
@@ -385,7 +350,7 @@ fn audit_saml_failure(state: &WebState, realm: &RealmId, reason: &str) {
             actor: "system".to_string(),
             action: AuditAction::SamlLoginFailed,
             resource_type: "saml".to_string(),
-            resource_id: String::new(),
+            resource_id: assertion_id.to_string(),
             metadata: Some(crate::audit::AuditMetadata::of(
                 &serde_json::json!({ "reason": reason }),
             )),
@@ -399,7 +364,7 @@ fn reject_saml_response(state: &WebState, realm: &RealmId, error: &IdentityError
         _ => "parse",
     };
     tracing::warn!(%reason, error = %error, "SAML response rejected");
-    audit_saml_failure(state, realm, reason);
+    saml_sign_in_failed(state, realm, "", reason);
     if matches!(error, IdentityError::Saml(_)) {
         saml_endpoint_error(error)
     } else {

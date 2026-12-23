@@ -13,7 +13,7 @@ pub(super) struct RequestMetrics {
     pub(super) http_request_duration_seconds: HistogramVec,
     pub(super) auth_attempts_total: CounterVec,
     pub(super) tokens_issued_total: CounterVec,
-    pub(super) active_sessions: Gauge,
+    pub(super) active_sessions: IntGauge,
     pub(super) storage_operation_duration_seconds: HistogramVec,
     pub(super) audit_integrity_failures_total: Counter,
 }
@@ -124,9 +124,9 @@ pub(super) fn request_metrics(registry: &Registry) -> RequestMetrics {
         .register(Box::new(tokens_issued_total.clone()))
         .expect("metric registration succeeds on a fresh registry");
 
-    let active_sessions = Gauge::new(
+    let active_sessions = IntGauge::new(
         "hearth_active_sessions",
-        "Instantaneous count of active sessions across all realms",
+        "Stored sessions of all realms that have not ended, counted at each scrape",
     )
     .expect("metric descriptor is valid");
     registry
