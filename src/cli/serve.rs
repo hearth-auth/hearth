@@ -65,6 +65,15 @@ const DEV_MODE_BANNER: &str = "DEV MODE ACTIVE — security reductions in effect
      (3) the first-run setup URL is logged with its full setup token. \
      DO NOT expose this server on a non-loopback address.";
 
+fn report_refused_file(dev: bool, config_path: Option<&std::path::Path>) {
+    let Some(path) = effective_config_path(config_path) else {
+        return;
+    };
+    if let Err(report) = config_validation_report(&path, dev) {
+        report_startup_fatal(report.trim_end());
+    }
+}
+
 pub(crate) async fn run_serve(
     dev: bool,
     config_path: Option<PathBuf>,
@@ -72,17 +81,8 @@ pub(crate) async fn run_serve(
     bind_override: Option<String>,
     verbose: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut config = match load_config(dev, config_path.as_deref()) {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            if let Some(path) = effective_config_path(config_path.as_deref()) {
-                if let Err(report) = config_validation_report(&path, dev) {
-                    report_startup_fatal(report.trim_end());
-                }
-            }
-            return Err(e);
-        }
-    };
+    let mut config = load_config(dev, config_path.as_deref())
+        .inspect_err(|_| report_refused_file(dev, config_path.as_deref()))?;
     let serve_start = std::time::Instant::now();
 
     apply_serve_overrides(
