@@ -588,3 +588,15 @@ pub fn declare_scopes(rbac: &dyn RbacEngine, realm: &hearth::core::RealmId, scop
     rbac.reconcile_scopes(realm, &specs)
         .expect("declare scopes");
 }
+
+#[must_use]
+pub fn new_member() -> hearth::identity::InvitationAcceptor {
+    hearth::identity::InvitationAcceptor::NewMember(hearth::identity::NewMember {
+        display_name: "New Member".to_string(),
+        first_name: String::new(),
+        last_name: String::new(),
+        password: hearth::identity::CleartextPassword::from_string(
+            "correct horse battery 42".to_string(),
+        ),
+    })
+}

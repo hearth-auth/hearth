@@ -4,9 +4,10 @@ use crate::identity::error::IdentityError;
 use crate::identity::mfa_policy::check_org_requirement;
 use crate::identity::prelude::*;
 use crate::identity::types::{
-    AgentOwner, CreateInvitationRequest, CreateOrganizationRequest, ExternalIdChange, Organization,
-    OrganizationInvitation, OrganizationMembership, OrganizationRole, OrganizationStatus, Page,
-    ScimMembersStored, UpdateOrganizationRequest, UpdateScimOrganizationRequest,
+    AgentOwner, CreateInvitationRequest, CreateOrganizationRequest, ExternalIdChange,
+    InvitationAcceptor, InvitationDetails, Organization, OrganizationInvitation,
+    OrganizationMembership, OrganizationRole, OrganizationStatus, Page, ScimMembersStored,
+    UpdateOrganizationRequest, UpdateScimOrganizationRequest,
 };
 use crate::identity::{keys, validation};
 use crate::rbac::RbacError;
@@ -495,8 +496,17 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         token: &str,
+        acceptor: &InvitationAcceptor,
     ) -> Result<OrganizationMembership, IdentityError> {
-        self.redeem_invitation(realm_id, token)
+        self.redeem_invitation(realm_id, token, acceptor)
+    }
+
+    fn invitation_details(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<InvitationDetails, IdentityError> {
+        self.invitation_details(realm_id, token)
     }
 
     fn revoke_invitation(

@@ -2229,7 +2229,11 @@ async fn restore_carries_invitations_that_still_redeem() {
 
     let membership = dst
         .identity()
-        .accept_invitation(&restored_realm, &token)
+        .accept_invitation(
+            &restored_realm,
+            &token,
+            &hearth_test_support::common::new_member(),
+        )
         .expect(
             "the invitation link must still redeem after the restore — the token index is what it \
              resolves through",

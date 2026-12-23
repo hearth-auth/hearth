@@ -408,10 +408,8 @@ async fn a_registration_answers_the_same_for_a_free_a_waiting_a_taken_and_a_dele
         "taken@example.com",
         "gone@example.com",
     ];
-    for (n, email) in addresses.into_iter().enumerate() {
+    for email in addresses {
         let answer = Browser::default().register(&rig, email).await;
-        let mails = rig.mails(n + 1).await;
-        assert_eq!(mails[n].to, email);
         let cookies: Vec<(String, String)> = answer
             .cookies
             .iter()
@@ -428,4 +426,15 @@ async fn a_registration_answers_the_same_for_a_free_a_waiting_a_taken_and_a_dele
     for (answer, email) in answers.iter().zip(addresses).skip(1) {
         assert_eq!(answer, &answers[0], "{email}");
     }
+    Browser::default().register(&rig, "last@example.com").await;
+    let mails = rig.mails(4).await;
+    let mut to: Vec<&str> = mails.iter().map(|mail| mail.to.as_str()).collect();
+    to.sort_unstable();
+    let expected = [
+        "free@example.com",
+        "free@example.com",
+        "last@example.com",
+        "taken@example.com",
+    ];
+    assert_eq!(to, expected, "a deleted address gets no mail");
 }

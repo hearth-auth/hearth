@@ -129,7 +129,6 @@ impl EmbeddedIdentityEngine {
             running_realm_deletes: Arc::default(),
             running_realm_restores: std::sync::Mutex::default(),
             // INVARIANT: guard held for entire sync org write op; released when method returns.
-            org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
             approval_client: Arc::new(
@@ -222,7 +221,6 @@ impl EmbeddedIdentityEngine {
             running_realm_deletes: Arc::default(),
             running_realm_restores: std::sync::Mutex::default(),
             // INVARIANT: guard held for entire sync org write op; released when method returns.
-            org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
             approval_client: Arc::new(

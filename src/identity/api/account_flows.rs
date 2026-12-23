@@ -63,6 +63,13 @@ pub trait AccountFlowEngine: Send + Sync {
         user_id: &UserId,
     ) -> Result<String, IdentityError>;
 
+    fn request_verification_link(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        asked: bool,
+    ) -> Result<Option<String>, IdentityError>;
+
     fn issue_provider_verification_token(
         &self,
         realm_id: &RealmId,
