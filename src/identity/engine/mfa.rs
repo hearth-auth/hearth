@@ -1,4 +1,3 @@
-use ring::rand::SecureRandom;
 use zeroize::Zeroizing;
 
 use crate::audit::{Actor, AuditAction, AuditContext};
@@ -125,47 +124,12 @@ impl EmbeddedIdentityEngine {
             .key_encryption_key
             .as_ref()
             .map(crate::storage::kek::StorageKek::as_bytes);
-        let storage_key = keys::mfa_dek_key();
-
-        let key_bytes: [u8; 32] = if let Some(raw) = self
-            .storage
-            .get(realm_id, &storage_key)
-            .map_err(Self::storage_err)?
-        {
-            let plaintext =
-                crate::identity::key_encryption::unwrap_key_strict(&raw, kek).map_err(|e| {
-                    IdentityError::SigningError {
-                        reason: format!("MFA DEK unwrap failed: {e}"),
-                    }
-                })?;
-            if plaintext.len() != 32 {
-                return Err(IdentityError::SigningError {
-                    reason: format!(
-                        "MFA DEK has wrong length: {} bytes (expected 32)",
-                        plaintext.len()
-                    ),
-                });
-            }
-            let mut arr = [0u8; 32];
-            arr.copy_from_slice(&plaintext);
-            arr
-        } else {
-            let rng = ring::rand::SystemRandom::new();
-            let mut key = [0u8; 32];
-            rng.fill(&mut key)
-                .map_err(|_| IdentityError::SigningError {
-                    reason: "MFA DEK generation failed".into(),
-                })?;
-            let wrapped = crate::identity::key_encryption::wrap_key(&key, kek).map_err(|e| {
-                IdentityError::SigningError {
-                    reason: format!("MFA DEK wrap failed: {e}"),
-                }
-            })?;
-            self.storage
-                .put(realm_id, &storage_key, &wrapped)
-                .map_err(Self::storage_err)?;
-            key
-        };
+        let key_bytes = crate::storage::kek::existing_or_new_secret::<IdentityError>(
+            self.storage.as_ref(),
+            realm_id,
+            &keys::mfa_dek_key(),
+            kek,
+        )?;
 
         let mut cache = self.mfa_dek_cache.lock_unpoisoned();
         cache.insert(realm_id.clone(), key_bytes);

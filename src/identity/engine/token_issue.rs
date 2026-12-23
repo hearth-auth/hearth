@@ -323,41 +323,18 @@ impl TokenEngine for EmbeddedIdentityEngine {
         self.get_realm(realm_id)?
             .ok_or(IdentityError::RealmNotFound)?;
 
-        let secret_key = keys::dpop_nonce_secret_key();
         let kek = self
             .config
             .key_encryption_key
             .as_ref()
             .map(crate::storage::kek::StorageKek::as_bytes);
 
-        let secret: [u8; 32] = if let Some(raw) = self
-            .storage
-            .get(realm_id, &secret_key)
-            .map_err(Self::storage_err)?
-        {
-            let plaintext = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)?;
-            plaintext
-                .as_slice()
-                .try_into()
-                .map_err(|_| IdentityError::Internal {
-                    reason: format!(
-                        "dpop nonce secret has wrong length {} (expected 32)",
-                        plaintext.len()
-                    ),
-                })?
-        } else {
-            use ring::rand::SecureRandom as _;
-            let rng = ring::rand::SystemRandom::new();
-            let mut bytes = [0u8; 32];
-            rng.fill(&mut bytes).map_err(|_| IdentityError::Internal {
-                reason: "dpop nonce secret: ring CSPRNG error".to_string(),
-            })?;
-            let stored = crate::identity::key_encryption::wrap_key(&bytes, kek)?;
-            self.storage
-                .put(realm_id, &secret_key, &stored)
-                .map_err(Self::storage_err)?;
-            bytes
-        };
+        let secret = crate::storage::kek::existing_or_new_secret::<IdentityError>(
+            self.storage.as_ref(),
+            realm_id,
+            &keys::dpop_nonce_secret_key(),
+            kek,
+        )?;
 
         let mut cache = self.dpop_nonce_cache.lock_unpoisoned();
         cache.insert(realm_id.clone(), secret);
