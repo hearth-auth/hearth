@@ -122,6 +122,7 @@ pub async fn admin_onboarding_realm_post(
     }
 
     let realm_config = RealmConfig {
+        mfa_required: Some(true).into(),
         web_theme_name: Some(selected_theme.clone()),
         web_theme_css: Some(theme_css(&selected_theme).to_string()),
         ..RealmConfig::default()

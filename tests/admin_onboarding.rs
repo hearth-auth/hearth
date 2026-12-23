@@ -33,6 +33,7 @@ fn null_email_service() -> Arc<EmailService> {
 
 struct Rig {
     app: axum::Router,
+    identity: Arc<dyn IdentityEngine>,
     admin_session_id: SessionId,
 }
 
@@ -147,6 +148,7 @@ fn build_rig(pre_create_realm: bool) -> Rig {
 
     Rig {
         app,
+        identity,
         admin_session_id: admin_session.id().clone(),
     }
 }
@@ -255,6 +257,12 @@ async fn step1_creates_realm_and_redirects() {
         "redirects to step 2: {loc}"
     );
     assert!(loc.contains("realm=acme"), "realm param present: {loc}");
+    let realm = rig
+        .identity
+        .get_realm_by_name("acme")
+        .expect("read")
+        .expect("realm");
+    assert!(hearth::identity::realm_requires_mfa(realm.config()));
 }
 
 #[tokio::test]
