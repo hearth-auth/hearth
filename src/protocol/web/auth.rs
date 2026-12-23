@@ -1003,7 +1003,6 @@ fn url_encode(input: &str) -> String {
                 out.push(b as char);
             }
             _ => {
-                // INVARIANT: writing to `String` via `fmt::Write` is infallible.
                 let _ = write!(out, "%{b:02X}");
             }
         }

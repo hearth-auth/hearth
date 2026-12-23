@@ -1007,11 +1007,11 @@ impl Wal {
 
         apply()?;
 
-        // INVARIANT: every mutation of `rotation.record_counter` — here, in
-        // `commit_batch`, and in `rotate_locked` — happens while this same file
-        // mutex is held.  No other writer can take a record number between the
-        // reservation below and the rollback, so releasing it is race-free.
         let (record_num, nonce, aad, dek) = {
+            // INVARIANT: every mutation of `rotation.record_counter` — here, in
+            // `commit_batch`, and in `rotate_locked` — happens while this same file
+            // mutex is held.  No other writer can take a record number between the
+            // reservation below and the rollback, so releasing it is race-free.
             let mut rot = self
                 .rotation
                 .lock()

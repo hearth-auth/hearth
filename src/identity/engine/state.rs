@@ -58,7 +58,7 @@ pub struct EmbeddedIdentityEngine {
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) ip_login_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
     pub(super) webauthn_challenges: WebAuthnChallengeStore,
-    // INVARIANT: inner (per-user) guard held only across the sync count-check + create window; no .await in scope.
+    // INVARIANT: inner (per-user) guard held only across the sync count-check and eviction; no .await in scope.
     pub(super) session_limit_locks: advisory_lock::AdvisoryLockMap,
     // INVARIANT: inner (per-realm) guard held only across the sync JTI check-and-consume window; no .await in scope.
     pub(super) jti_locks: advisory_lock::AdvisoryLockMap,
@@ -69,9 +69,9 @@ pub struct EmbeddedIdentityEngine {
     // INVARIANT: outer guard released in scoped block before inner per-txn lock is acquired.
     // INVARIANT: inner (per-txn) guard held only across the sync guard-read + sign + guard-write; no .await in scope.
     pub(super) txn_locks: advisory_lock::AdvisoryLockMap,
-    // INVARIANT: guard held for the entire sync realm lifecycle operation; released when the method returns.
+    // INVARIANT: guard held across the sync realm lifecycle operation; delete_realm releases it before the cascade.
     pub(super) realm_ops_lock: Mutex<()>,
-    // INVARIANT: guard held for the entire sync org write operation; released when the method returns.
+    // INVARIANT: taken by create_organization and redeem_invitation only, until they return.
     pub(super) org_write_lock: Mutex<()>,
     pub(super) search_merge_lock: Mutex<std::collections::HashMap<RealmId, Vec<u8>>>,
     pub(super) hibp: Arc<crate::identity::hibp::HibpClient>,
@@ -86,16 +86,15 @@ pub struct EmbeddedIdentityEngine {
     pub(super) dpop_nonce_cache: Mutex<HashMap<RealmId, [u8; 32]>>,
     pub(super) blocked_dpop_jkt_cache: Arc<ShardedEpochMap<String, ()>>,
     pub(super) revoked_jti_cache: Arc<ShardedEpochMap<String, i64>>,
-    // INVARIANT: guard released before method returns; no .await in scope.
     pub(super) agent_rate_monitor: crate::abuse::agent_monitor::AgentRateMonitor,
     // INVARIANT: outer guard released in scoped block before inner per-code lock is acquired.
-    // INVARIANT: inner (per-code) guard held only across the sync load + validate + delete window; no .await in scope.
+    // INVARIANT: inner (per-code) guard held only across the sync load and the single-use claim; no .await in scope.
     pub(super) code_exchange_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     pub(super) session_row_locks: advisory_lock::AdvisoryLockMap,
     // INVARIANT: inner (per-family) guard held only across the sync rotation window; no .await in scope.
     pub(super) grant_family_locks: advisory_lock::AdvisoryLockMap,
     // INVARIANT: outer guard released inside otp_redemption_lock() before returning the inner Arc.
-    // INVARIANT: inner (per-code) guard held only across the sync verify window; no .await in scope.
+    // INVARIANT: inner guard (one per user for TOTP and recovery codes, one per nonce for mailed codes) held only across the sync verify window; no .await in scope.
     pub(super) otp_redemption_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 

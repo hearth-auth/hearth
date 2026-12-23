@@ -275,8 +275,6 @@ impl WebAuthnChallengeStore {
         if pending.ceremony_type != ceremony_type {
             return Err(ChallengeRedemptionError::CeremonyMismatch);
         }
-        // INVARIANT: `get` above proved the key is present and the map is
-        // still locked, so the removal cannot fail.
         map.remove(key).ok_or(ChallengeRedemptionError::NotFound)
     }
 
