@@ -659,7 +659,10 @@ class HearthClient:
         # RFC 9068 §4: a refresh or ID token is signed with a key of the same realm.
         typ = header.get("typ")
         if str(typ).lower() not in ("at+jwt", "application/at+jwt"):
-            raise TokenInvalidError(f"not an access token: the header typ is {typ!r}")
+            raise TokenInvalidError(
+                f'not an access token: the header typ is {typ!r}, not "at+jwt" '
+                "(Hearth before v5.0.0 does not send it)"
+            )
 
         kid = header.get("kid")
         if not kid:

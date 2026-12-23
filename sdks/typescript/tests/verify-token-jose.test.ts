@@ -146,7 +146,10 @@ describe("verifyToken() through jose — capability scenarios", () => {
     if (accepted) {
       expect((await result).subject()).toBe("user123");
     } else {
-      await expect(result).rejects.toBeInstanceOf(TokenInvalidError);
+      const err = await result.catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(TokenInvalidError);
+      expect((err as Error).message).toContain(`typ is ${JSON.stringify(typ)}, not "at+jwt"`);
+      expect((err as Error).message).toContain("before v5.0.0");
     }
   });
 });

@@ -213,6 +213,8 @@ func TestVerifyTokenAcceptsOnlyAnAccessTokenHeader(t *testing.T) {
 		var invalid *TokenInvalidError
 		if claims != nil || !errors.As(err, &invalid) {
 			t.Errorf("typ %v: got claims %v, error %v", tc.typ, claims, err)
+		} else if !strings.Contains(err.Error(), "before v5.0.0") {
+			t.Errorf("typ %v: the error does not name the server version: %v", tc.typ, err)
 		}
 	}
 }

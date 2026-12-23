@@ -617,7 +617,7 @@ def test_only_an_access_token_header_is_accepted(typ, accepted, hearth):
     if accepted:
         client.verify_token(signed)
     else:
-        with pytest.raises(TokenInvalidError, match="typ"):
+        with pytest.raises(TokenInvalidError, match=r"typ is .*before v5\.0\.0"):
             client.verify_token(signed)
 
 

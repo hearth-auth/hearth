@@ -180,7 +180,7 @@ func (c *Client) VerifyToken(ctx context.Context, token string, audience ...stri
 	// RFC 9068 §4: a refresh or ID token is signed with a key of the same realm.
 	typ, _ := jws.Headers[0].ExtraHeaders[jose.HeaderType].(string)
 	if t := strings.ToLower(typ); t != "at+jwt" && t != "application/at+jwt" {
-		return nil, &TokenInvalidError{Reason: fmt.Sprintf("not an access token: the header typ is %q", typ)}
+		return nil, &TokenInvalidError{Reason: fmt.Sprintf("not an access token: the header typ is %q, not \"at+jwt\" (Hearth before v5.0.0 does not send it)", typ)}
 	}
 
 	// 2. Look up the signing key by kid from the JWKS cache.

@@ -1,4 +1,4 @@
-import { createLocalJWKSet, jwtVerify, errors as joseErrors } from "jose";
+import { createLocalJWKSet, decodeProtectedHeader, jwtVerify, errors as joseErrors } from "jose";
 import type { GetKeyFunction, JWSHeaderParameters, FlattenedJWSInput } from "jose";
 import type { JsonWebKey } from "./types.js";
 import { Claims, refuseSenderBound } from "./claims.js";
@@ -225,10 +225,10 @@ export class JwksClient {
         try {
           return await doVerify(keySet);
         } catch (retryErr) {
-          return this.mapJoseError(retryErr, issuer, audience);
+          return this.mapJoseError(token, retryErr, issuer, audience);
         }
       }
-      return this.mapJoseError(firstErr, issuer, audience);
+      return this.mapJoseError(token, firstErr, issuer, audience);
     }
   }
 
@@ -236,7 +236,12 @@ export class JwksClient {
    * Map a `jose` error onto the SDK error taxonomy (openspec/specs/sdk-support-contract/spec.md).
    * `issuer` and `audience` are the values the check actually used.
    */
-  private mapJoseError(err: unknown, issuer: string, audience: string | string[]): never {
+  private mapJoseError(
+    token: string,
+    err: unknown,
+    issuer: string,
+    audience: string | string[],
+  ): never {
     if (err instanceof TokenVerificationError) throw err;
     if (err instanceof joseErrors.JWTExpired) {
       const exp = err.payload?.exp;
@@ -257,6 +262,13 @@ export class JwksClient {
         const actual = Array.isArray(raw) ? (raw as string[]) : [String(raw ?? "")];
         const expected = Array.isArray(audience) ? (audience[0] ?? "") : audience;
         throw new TokenAudienceError(expected, actual);
+      }
+      if (claim === "typ") {
+        const typ = JSON.stringify(decodeProtectedHeader(token).typ);
+        throw new TokenInvalidError(
+          `not an access token: the header typ is ${typ}, not "at+jwt" ` +
+            "(Hearth before v5.0.0 does not send it)",
+        );
       }
       throw new TokenInvalidError(`JWT claim validation failed (${claim}): ${err.message}`);
     }
