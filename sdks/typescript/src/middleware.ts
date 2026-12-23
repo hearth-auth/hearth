@@ -435,8 +435,8 @@ export function hearthFastifyHook(opts: HearthMiddlewareOptions) {
       (proceed) => {
         if (proceed) done();
       },
-      // Fastify reads done(undefined) as "go on".
-      (err?: Error) => done(err ?? new Error("the token check failed")),
+      // Fastify reads any falsy value as "go on".
+      (err?: Error) => done(err || new Error("the token check failed")),
     );
   };
 }
