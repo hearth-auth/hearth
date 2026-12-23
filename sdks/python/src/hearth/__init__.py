@@ -72,9 +72,6 @@ from .types import (
     Realm,
     RegisterClientRequest,
     Role,
-    SvDeltaEntry,
-    SvDeltaResponse,
-    SvSnapshotResponse,
     TokenResponse,
     UpdateClientRequest,
     UpdateGroupRequest,
@@ -149,7 +146,4 @@ __all__ = [  # noqa: RUF022
     "CheckPermissionRequest",
     "CheckPermissionResponse",
     "DeviceAuthorizationResponse",
-    "SvDeltaEntry",
-    "SvDeltaResponse",
-    "SvSnapshotResponse",
 ]

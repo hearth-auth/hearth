@@ -1,48 +1,25 @@
-import { HearthApiClient, createHearth } from "@hearth-auth/sdk";
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import { HearthClient } from "@hearth-auth/sdk";
 
-export const CLIENT_ID = process.env.HEARTH_CLIENT_ID!;
 export const REDIRECT_URI = process.env.HEARTH_REDIRECT_URI!;
 
-// Lazy singletons: defer construction until first request so that
-// `npm run build` succeeds when env vars are absent from the build env.
-let _client: HearthApiClient | undefined;
-let _jwks: ReturnType<typeof createRemoteJWKSet> | undefined;
+let client: HearthClient | undefined;
 
-export function getHearthClient(): HearthApiClient {
-  if (!_client) {
-    _client = new HearthApiClient({
-      baseUrl: process.env.HEARTH_BASE_URL!,
-      realmId: process.env.HEARTH_REALM_ID!,
-    });
-  }
-  return _client;
-}
-
-function getJwks() {
-  if (!_jwks) {
-    _jwks = createRemoteJWKSet(
-      new URL(`${process.env.HEARTH_BASE_URL!}/.well-known/jwks.json`),
-    );
-  }
-  return _jwks;
-}
-
-export async function verifyAccessToken(token: string) {
-  const { payload } = await jwtVerify(token, getJwks(), {
-    issuer: process.env.HEARTH_BASE_URL!,
+/** The one Hearth client of this app: it caches the realm's signing keys. */
+export function hearth(): HearthClient {
+  // Built on first use, so that `npm run build` works without env vars.
+  client ??= new HearthClient({
+    issuerUrl: process.env.HEARTH_ISSUER!,
+    clientId: process.env.HEARTH_CLIENT_ID!,
   });
-  return payload;
+  return client;
 }
 
-// Client-side RBAC facade — verifies the in-memory JWT against the realm JWKS
-// (fetched once, then cached), then reads its claims. The checks are async.
-// Only available after import on the client; do not import server-only modules here.
-export function makeHearthFacade(getToken: () => string | null | undefined) {
-  return createHearth({
-    baseUrl: process.env.HEARTH_BASE_URL!,
-    realmId: process.env.HEARTH_REALM_ID!,
-    issuerUrl: process.env.HEARTH_BASE_URL!,
-    getToken,
-  });
-}
+/** Where this app keeps the session. JavaScript cannot read these cookies. */
+export const SESSION_COOKIES = ["access_token", "refresh_token", "id_token"];
+
+export const COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === "production",
+  sameSite: "lax",
+  path: "/",
+} as const;

@@ -20,7 +20,6 @@ interface RawPayload {
   iat?: number;
   jti?: string;
   scope?: string;
-  scopes?: string[];
   roles?: string[];
   permissions?: string[];
   groups?: string[];
@@ -116,9 +115,8 @@ export class Claims {
     return this.payload.jti ?? null;
   }
 
-  /** The `scope` claim split into individual scopes (or `scopes` array if present). */
+  /** The `scope` claim split into individual scopes. */
   scopes(): string[] {
-    if (this.payload.scopes) return this.payload.scopes;
     const scope = this.payload.scope;
     if (!scope) return [];
     return scope.split(/\s+/).filter(Boolean);
@@ -131,12 +129,14 @@ export class Claims {
 
   /** Returns true iff the token's `roles` claim contains the given role. */
   hasRole(role: string): boolean {
-    return (this.payload.roles ?? []).includes(role);
+    const roles = this.payload.roles;
+    return Array.isArray(roles) && roles.includes(role);
   }
 
   /** Returns true iff the token's `permissions` claim contains the given permission. */
   hasPermission(permission: string): boolean {
-    return (this.payload.permissions ?? []).includes(permission);
+    const permissions = this.payload.permissions;
+    return Array.isArray(permissions) && permissions.includes(permission);
   }
 
   /** The raw `scope` claim (space-delimited string), or empty string if absent. */
@@ -188,5 +188,19 @@ export class Claims {
   /** A frozen shallow copy of the whole JWT payload. */
   raw(): Readonly<Record<string, unknown>> {
     return Object.freeze({ ...this.payload });
+  }
+}
+
+/**
+ * Refuse a sender-bound token (`cnf`, RFC 9449): it is only good together with
+ * a proof of its key, and the SDK does not check such proofs yet.
+ *
+ * @internal
+ */
+export function refuseSenderBound(claims: Claims): void {
+  if (claims.get("cnf") != null) {
+    throw new TokenInvalidError(
+      "the token is bound to a DPoP key, and this SDK does not check DPoP proofs",
+    );
   }
 }

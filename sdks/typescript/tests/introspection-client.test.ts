@@ -42,6 +42,22 @@ describe("IntrospectionClient.introspect()", () => {
     expect(result.sub).toBe("u1");
   });
 
+  it("form-encodes the credentials before Base64 (RFC 6749 §2.3.1)", async () => {
+    for (const secret of ["a+b", "a%41b", "a:b", "a b", "pässword", "密码"]) {
+      const spy = stub(new Response(JSON.stringify({ active: true })));
+      await new IntrospectionClient({
+        introspectionEndpoint: ENDPOINT,
+        clientId: "client+1",
+        clientSecret: secret,
+      }).introspect("tok");
+      const init = (spy.mock.calls[0] as unknown as [string, RequestInit])[1];
+      const basic = String(new Headers(init.headers).get("Authorization")).slice("Basic ".length);
+      const parts = atob(basic).split(":");
+      const decoded = parts.map((part) => new URLSearchParams(`v=${part}`).get("v"));
+      expect(decoded).toEqual(["client+1", secret]);
+    }
+  });
+
   it.each(["true", 1, null, undefined])("active %j is not an active token", async (active) => {
     stub(Response.json({ active, sub: "u1" }));
     expect((await makeClient().introspect("tok")).active).toBe(false);

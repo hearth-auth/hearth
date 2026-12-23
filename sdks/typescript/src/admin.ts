@@ -1,5 +1,5 @@
 import createClient, { type Client } from "openapi-fetch";
-import { HearthError } from "./client.js";
+import { DEFAULT_HTTP_TIMEOUT_MS, HearthError } from "./client.js";
 import { ConfigurationError } from "./errors.js";
 import type { components, paths } from "./generated/admin/schema.js";
 import type {
@@ -24,8 +24,43 @@ export type UpdateOrganizationParams = Schemas["AdminUpdateOrganizationRequest"]
 export type AdminApplication = Schemas["v1OAuthClient"];
 /** Body of `POST /admin/applications`. */
 export type CreateApplicationParams = Schemas["v1RegisterClientRequest"];
-/** Body of `PATCH /admin/applications/{client_id}`; absent fields are unchanged. */
-export type UpdateApplicationParams = Schemas["v1UpdateClientRequest"];
+/**
+ * Body of `PATCH /admin/applications/{client_id}`; absent fields are unchanged.
+ * `trust_level` and `access_token_authorization` accept the names that
+ * `createClient` uses and the words that the route reads.
+ */
+export type UpdateApplicationParams = Omit<
+  Schemas["v1UpdateClientRequest"],
+  "trust_level" | "access_token_authorization"
+> & {
+  trust_level?: keyof typeof TRUST_LEVEL_WORDS;
+  access_token_authorization?: keyof typeof AUTHORIZATION_WORDS;
+};
+
+// The PATCH route takes a word it does not know for the default value, so the
+// SDK sends only the words it does know.
+const TRUST_LEVEL_WORDS = {
+  CLIENT_TRUST_LEVEL_FIRST_PARTY: "first_party",
+  CLIENT_TRUST_LEVEL_THIRD_PARTY: "third_party",
+  first_party: "first_party",
+  third_party: "third_party",
+} as const;
+const AUTHORIZATION_WORDS = {
+  EMBEDDED: "embedded",
+  INTROSPECTION: "introspection",
+  DECISION: "decision",
+  embedded: "embedded",
+  introspection: "introspection",
+  decision: "decision",
+} as const;
+
+function word<K extends string>(words: Record<K, string>, field: string, value?: K) {
+  if (value === undefined) return undefined;
+  if (!Object.keys(words).includes(value)) {
+    throw new ConfigurationError(`AdminClient: unknown ${field} "${value}"`);
+  }
+  return words[value];
+}
 
 /** A role, as the `/admin/roles` routes return it. */
 export type AdminRole = Schemas["AdminRole"];
@@ -61,16 +96,35 @@ export class AdminClient {
    * @param baseUrl - Root URL of the Hearth instance.
    * @param realmId - Realm to administer; sent as `X-Realm-ID`.
    * @param accessToken - Token whose subject holds the admin role in that realm.
+   * @param httpTimeout - Time limit of each HTTP request in milliseconds.
    * @throws {@link ConfigurationError} when any argument is empty.
    */
-  constructor(baseUrl: string, realmId: string, accessToken: string) {
+  constructor(
+    baseUrl: string,
+    realmId: string,
+    accessToken: string,
+    httpTimeout = DEFAULT_HTTP_TIMEOUT_MS,
+  ) {
     if (!baseUrl) throw new ConfigurationError("AdminClient: baseUrl is required");
     if (!realmId) throw new ConfigurationError("AdminClient: realmId is required");
     if (!accessToken) throw new ConfigurationError("AdminClient: accessToken is required");
     this.api = createClient<paths>({
       baseUrl: baseUrl.replace(/\/$/, ""),
       headers: { "X-Realm-ID": realmId, Authorization: `Bearer ${accessToken}` },
-      fetch: forwardToGlobalFetch,
+      fetch: (request) => forwardToGlobalFetch(request, httpTimeout),
+    });
+    // A URL parser resolves "." and "..", also percent-encoded, so such an id
+    // would send the call to another route.
+    this.api.use({
+      onRequest({ params }) {
+        for (const [name, id] of Object.entries(params.path ?? {})) {
+          if (["", ".", ".."].includes(String(id))) {
+            throw new ConfigurationError(
+              `AdminClient: ${name} "${id}" cannot be used in a URL path`,
+            );
+          }
+        }
+      },
     });
   }
 
@@ -177,7 +231,16 @@ export class AdminClient {
     return unwrap(
       this.api.PATCH("/admin/applications/{client_id}", {
         params: { path: { client_id: clientId } },
-        body: params,
+        // The generated type knows only the proto names.
+        body: {
+          ...params,
+          trust_level: word(TRUST_LEVEL_WORDS, "trust_level", params.trust_level),
+          access_token_authorization: word(
+            AUTHORIZATION_WORDS,
+            "access_token_authorization",
+            params.access_token_authorization,
+          ),
+        } as Schemas["v1UpdateClientRequest"],
       }),
     );
   }
@@ -398,11 +461,12 @@ async function unwrap<T>(
  * `(url, init)`, read at call time, so the SDK keeps one transport shape and a
  * stubbed global `fetch` sees every admin call.
  */
-async function forwardToGlobalFetch(request: Request): Promise<Response> {
+async function forwardToGlobalFetch(request: Request, httpTimeout: number): Promise<Response> {
   const body = request.body === null ? undefined : await request.text();
   return globalThis.fetch(request.url, {
     method: request.method,
     headers: request.headers,
     body,
+    signal: AbortSignal.timeout(httpTimeout),
   });
 }

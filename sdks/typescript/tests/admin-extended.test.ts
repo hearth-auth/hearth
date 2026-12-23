@@ -5,6 +5,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { AdminClient } from "../src/admin.js";
+import { ConfigurationError } from "../src/errors.js";
 
 const BASE = "https://auth.example.com";
 const REALM = "realm_abc";
@@ -43,7 +44,74 @@ describe("AdminClient — Users", () => {
 
 // ── OAuth Clients ──────────────────────────────────────────────────────────
 
+describe("AdminClient — ids that change the route", () => {
+  const calls: Record<string, (admin: AdminClient, id: string) => Promise<unknown>> = {
+    getUser: (a, id) => a.getUser(id),
+    updateUser: (a, id) => a.updateUser(id, {}),
+    deleteUser: (a, id) => a.deleteUser(id),
+    sendPasswordEmail: (a, id) => a.sendPasswordEmail(id),
+    getRealm: (a, id) => a.getRealm(id),
+    deleteRealm: (a, id) => a.deleteRealm(id),
+    getClient: (a, id) => a.getClient(id),
+    updateClient: (a, id) => a.updateClient(id, {}),
+    regenerateClientSecret: (a, id) => a.regenerateClientSecret(id),
+    deleteClient: (a, id) => a.deleteClient(id),
+    getRole: (a, id) => a.getRole(id),
+    updateRole: (a, id) => a.updateRole(id, {}),
+    deleteRole: (a, id) => a.deleteRole(id),
+    getGroup: (a, id) => a.getGroup(id),
+    updateGroup: (a, id) => a.updateGroup(id, {}),
+    deleteGroup: (a, id) => a.deleteGroup(id),
+    getOrganization: (a, id) => a.getOrganization(id),
+    updateOrganization: (a, id) => a.updateOrganization(id, {}),
+    deleteOrganization: (a, id) => a.deleteOrganization(id),
+    "listMemberRoles, organization": (a, id) => a.listMemberRoles(id, "u1"),
+    "listMemberRoles, user": (a, id) => a.listMemberRoles("o1", id),
+    "addMemberRole, organization": (a, id) => a.addMemberRole(id, "u1", "r"),
+    "addMemberRole, user": (a, id) => a.addMemberRole("o1", id, "r"),
+    "removeMemberRole, organization": (a, id) => a.removeMemberRole(id, "u1", "r"),
+    "removeMemberRole, user": (a, id) => a.removeMemberRole("o1", id, "r"),
+    "removeMemberRole, role": (a, id) => a.removeMemberRole("o1", "u1", id),
+  };
+
+  it.each(Object.keys(calls))("%s refuses them and sends nothing", async (name) => {
+    for (const id of ["", ".", ".."]) {
+      await expect(calls[name](makeAdmin(), id)).rejects.toThrow(ConfigurationError);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe("AdminClient — OAuth Clients CRUD", () => {
+  it("updateClient sends the words that the route reads", async () => {
+    // PATCH takes any other string for the default, so the proto names that
+    // create and register use must not be sent here.
+    const cases = [
+      ["CLIENT_TRUST_LEVEL_FIRST_PARTY", "first_party", "INTROSPECTION", "introspection"],
+      ["first_party", "first_party", "introspection", "introspection"],
+      ["CLIENT_TRUST_LEVEL_THIRD_PARTY", "third_party", "DECISION", "decision"],
+      ["third_party", "third_party", "EMBEDDED", "embedded"],
+    ] as const;
+    for (const [trust, trustWord, mode, modeWord] of cases) {
+      vi.mocked(fetch).mockResolvedValue(mockOk({ client_id: "cli1" }));
+      await makeAdmin().updateClient("cli1", {
+        trust_level: trust,
+        access_token_authorization: mode,
+      });
+      const [, init] = vi.mocked(fetch).mock.lastCall as [string, RequestInit];
+      expect(JSON.parse(init.body as string)).toEqual({
+        trust_level: trustWord,
+        access_token_authorization: modeWord,
+      });
+    }
+  });
+
+  it("updateClient refuses an unknown trust level", async () => {
+    const params = { trust_level: "CLIENT_TRUST_LEVEL_UNSPECIFIED" } as never;
+    await expect(makeAdmin().updateClient("cli1", params)).rejects.toThrow(ConfigurationError);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("createClient POSTs to /admin/applications", async () => {
     vi.mocked(fetch).mockResolvedValue(mockOk({ client_id: "cli1", client_name: "My App" }, 201));
     const admin = makeAdmin();
