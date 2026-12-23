@@ -1,7 +1,8 @@
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::{ClientId, RealmId, Uri, UserId};
+use crate::core::{ClientId, ClientTrustLevel, OrganizationId, RealmId, Uri, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::mfa_policy::any_user_organization;
 use crate::identity::oidc::{ApplicationStatus, OAuthClient, StoredGrantFamily};
 use crate::identity::prelude::*;
 use crate::identity::tokens::Audience;
@@ -9,7 +10,7 @@ use crate::identity::types::{
     BulkResult, CreateUserRequest, DelegationGrantEntry, StoredDelegationGrant, UpdateUserRequest,
     User, UserStatus,
 };
-use crate::rbac::error::RbacError;
+use crate::rbac::{ScopeMode, ScopeRequest};
 
 use super::AuditGap;
 use super::EmbeddedIdentityEngine;
@@ -57,23 +58,31 @@ impl EmbeddedIdentityEngine {
         if required_roles.is_empty() {
             return Ok(false);
         }
-        let rbac_err = |e: RbacError| IdentityError::Internal {
-            reason: format!("rbac lookup failed: {e}"),
-        };
-        for assignment in self
-            .rbac
-            .list_user_assignments(realm_id, user_id)
-            .map_err(rbac_err)?
-        {
-            let role = self
+        let holds_one = |org_id: Option<&OrganizationId>| {
+            let effective = self
                 .rbac
-                .get_role(realm_id, &assignment.role_id)
-                .map_err(rbac_err)?;
-            if role.is_some_and(|r| required_roles.iter().any(|req| req == &r.name)) {
-                return Ok(true);
-            }
+                .resolve_with_scopes(
+                    realm_id,
+                    &ScopeRequest {
+                        user_id: Some(user_id),
+                        org_id,
+                        requested: &[],
+                        trust_level: ClientTrustLevel::FirstParty,
+                        declared: &[],
+                        resource: None,
+                        mode: ScopeMode::Reissue,
+                        narrowed: false,
+                    },
+                )
+                .map_err(|e| IdentityError::Internal {
+                    reason: format!("rbac lookup failed: {e}"),
+                })?;
+            Ok(effective.roles.iter().any(|r| required_roles.contains(r)))
+        };
+        if holds_one(None)? {
+            return Ok(true);
         }
-        Ok(false)
+        any_user_organization(self, realm_id, user_id, |org_id| holds_one(Some(org_id)))
     }
 
     pub(super) fn refuse_inactive_client(client: &OAuthClient) -> Result<(), IdentityError> {

@@ -584,8 +584,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Patch realm branding config */
-        patch: operations["adminPatchRealmBranding"];
+        patch?: never;
         trace?: never;
     };
     "/admin/realms/{id}/email-templates": {
@@ -614,11 +613,9 @@ export interface paths {
         };
         /** Get an email template */
         get: operations["adminGetRealmEmailTemplate"];
-        /** Replace an email template */
-        put: operations["adminPutRealmEmailTemplate"];
+        put?: never;
         post?: never;
-        /** Delete an email template (revert to default) */
-        delete: operations["adminDeleteRealmEmailTemplate"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -682,23 +679,6 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
-        trace?: never;
-    };
-    "/admin/realms/{realm_id}/config": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** Patch realm config */
-        patch: operations["adminPatchRealmConfig"];
         trace?: never;
     };
     "/admin/realms/{realm_id}/users/{user_id}/required-actions": {
@@ -3043,30 +3023,6 @@ export interface operations {
             };
         };
     };
-    adminPatchRealmBranding: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": Record<string, never>;
-            };
-        };
-        responses: {
-            /** @description Updated branding config */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
     adminListRealmEmailTemplates: {
         parameters: {
             query?: never;
@@ -3101,52 +3057,6 @@ export interface operations {
         responses: {
             /** @description Email template */
             200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    adminPutRealmEmailTemplate: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-                kind: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": Record<string, never>;
-            };
-        };
-        responses: {
-            /** @description Updated template */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    adminDeleteRealmEmailTemplate: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-                kind: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Template deleted */
-            204: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3263,30 +3173,6 @@ export interface operations {
             };
             /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED) */
             409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    adminPatchRealmConfig: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                realm_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": Record<string, never>;
-            };
-        };
-        responses: {
-            /** @description Updated config */
-            200: {
                 headers: {
                     [name: string]: unknown;
                 };

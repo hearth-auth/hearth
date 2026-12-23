@@ -535,6 +535,10 @@ oidc:
 #     web:
 #       theme: cloud                    # light theme for this realm
 #       custom_css: /etc/hearth/customer-portal.css   # optional realm CSS
+#       primary_color: "#2563EB"        # buttons and links on this realm's pages
+#       logo_file: /etc/hearth/customer-portal.svg    # .svg, .png or .jpg
+#     audit:
+#       retention_days: 365             # default 90; 0 keeps audit events for ever
 #     auth:
 #       mfa_required: true              # require MFA for all users
 #       passkey_requires_mfa: false     # enforce TOTP even after passkey login (regulated environments)
@@ -562,15 +566,6 @@ oidc:
 #     password_memory_cost: 131072      # stricter for internal use
 #     web:
 #       theme: midnight                 # violet/purple dark theme
-#     organizations:
-#       acme-corp:
-#         name: "Acme Corporation"
-#         description: "Main enterprise customer"
-#         config:
-#           max_members: 500
-#       beta-testers:
-#         name: "Beta Testers"
-#         description: "Early access program"
 #
 #     # --- Custom attribute definitions ------------------------------------
 #     # Declare the allowed attribute keys for user and organization records

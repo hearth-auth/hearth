@@ -1701,38 +1701,6 @@
             "description": "Branding config"
           }
         }
-      },
-      "patch": {
-        "summary": "Patch realm branding config",
-        "operationId": "adminPatchRealmBranding",
-        "tags": [
-          "Admin"
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Updated branding config"
-          }
-        }
       }
     },
     "/admin/realms/{id}/email-templates": {
@@ -1787,76 +1755,6 @@
         "responses": {
           "200": {
             "description": "Email template"
-          }
-        }
-      },
-      "put": {
-        "summary": "Replace an email template",
-        "operationId": "adminPutRealmEmailTemplate",
-        "tags": [
-          "Admin"
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "kind",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Updated template"
-          }
-        }
-      },
-      "delete": {
-        "summary": "Delete an email template (revert to default)",
-        "operationId": "adminDeleteRealmEmailTemplate",
-        "tags": [
-          "Admin"
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "kind",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Template deleted"
           }
         }
       }
@@ -1979,40 +1877,6 @@
           },
           "409": {
             "description": "The realm is archived or being deleted (HEARTH_REALM_ARCHIVED)"
-          }
-        }
-      }
-    },
-    "/admin/realms/{realm_id}/config": {
-      "patch": {
-        "summary": "Patch realm config",
-        "operationId": "adminPatchRealmConfig",
-        "tags": [
-          "Admin"
-        ],
-        "parameters": [
-          {
-            "name": "realm_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Updated config"
           }
         }
       }

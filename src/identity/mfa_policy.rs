@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::core::{ClientId, PageRequest, RealmId, UserId, MAX_PAGE_LIMIT};
+use crate::core::{ClientId, OrganizationId, PageRequest, RealmId, UserId, MAX_PAGE_LIMIT};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::{IdentityEngine, RealmConfig};
@@ -60,6 +60,18 @@ fn org_requires_mfa(
     realm_id: &RealmId,
     user_id: &UserId,
 ) -> Result<bool, IdentityError> {
+    any_user_organization(engine, realm_id, user_id, |org_id| {
+        let org = engine.get_organization(realm_id, org_id)?;
+        Ok(org.is_some_and(|o| o.config().mfa_required.0))
+    })
+}
+
+pub(super) fn any_user_organization(
+    engine: &dyn IdentityEngine,
+    realm_id: &RealmId,
+    user_id: &UserId,
+    matches: impl Fn(&OrganizationId) -> Result<bool, IdentityError>,
+) -> Result<bool, IdentityError> {
     let mut cursor: Option<String> = None;
     loop {
         let page = engine.list_user_organizations(
@@ -69,8 +81,7 @@ fn org_requires_mfa(
             MAX_PAGE_LIMIT as usize,
         )?;
         for membership in &page.items {
-            let org = engine.get_organization(realm_id, membership.org_id())?;
-            if org.is_some_and(|o| o.config().mfa_required.0) {
+            if matches(membership.org_id())? {
                 return Ok(true);
             }
         }

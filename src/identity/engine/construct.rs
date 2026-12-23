@@ -15,8 +15,8 @@ use crate::identity::webauthn::WebAuthnChallengeStore;
 use crate::storage::StorageEngine;
 
 use super::{
-    control, orphan_audit, scim_paging, EmbeddedIdentityEngine, IdentityConfig, ShardedEpochMap,
-    REALM_EPOCH_WINDOWS,
+    control, failed_sign_ins, orphan_audit, scim_paging, EmbeddedIdentityEngine, IdentityConfig,
+    ShardedEpochMap, REALM_EPOCH_WINDOWS,
 };
 
 impl EmbeddedIdentityEngine {
@@ -77,6 +77,7 @@ impl EmbeddedIdentityEngine {
             dummy_hash,
             dummy_hashes: Mutex::new(std::collections::HashMap::new()),
             orphan_audit: orphan_audit::OrphanAuditLimiter::new(),
+            failed_sign_ins: failed_sign_ins::FailedSignInBudget::new(),
             scim_page_memo: scim_paging::PositionMemo::new(),
             signing_key,
             realm_signing_keys: Arc::new(ShardedEpochMap::new()),
@@ -167,6 +168,7 @@ impl EmbeddedIdentityEngine {
             dummy_hash,
             dummy_hashes: Mutex::new(std::collections::HashMap::new()),
             orphan_audit: orphan_audit::OrphanAuditLimiter::new(),
+            failed_sign_ins: failed_sign_ins::FailedSignInBudget::new(),
             scim_page_memo: scim_paging::PositionMemo::new(),
             signing_key,
             realm_signing_keys: Arc::new(ShardedEpochMap::new()),

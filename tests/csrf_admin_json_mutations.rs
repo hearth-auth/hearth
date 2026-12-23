@@ -235,12 +235,6 @@ fn json_routes(rig: &Rig) -> Vec<Route> {
             body: "{}",
             handler_may_422: false,
         },
-        Route {
-            method: "POST",
-            uri: "/ui/admin/settings/editor/visual/apply".to_string(),
-            body: "{}",
-            handler_may_422: false,
-        },
     ]
 }
 

@@ -495,7 +495,8 @@ impl EmbeddedIdentityEngine {
     ) -> Result<Session, IdentityError> {
         self.require_active_realm(realm_id)?;
 
-        self.check_realm_network_policy(realm_id, context.ip_address.as_deref())?;
+        self.check_realm_network_policy(realm_id, context.ip_address.as_deref())
+            .inspect_err(|_| self.audit_network_refusal(realm_id, user_id, context))?;
 
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(quotas) = &realm.config().quotas {
@@ -736,9 +737,11 @@ impl EmbeddedIdentityEngine {
 
         let session_audit_ctx = AuditContext {
             actor: Actor::User(user_id.clone()),
-            metadata: Some(AuditMetadata::of(&audit_metadata::ClientOrigin {
+            metadata: Some(AuditMetadata::of(&audit_metadata::NewSession {
                 ip: context.ip_address.as_deref(),
                 ua: context.user_agent_raw.as_deref(),
+                method: context.sign_in.label(),
+                second_factor: context.second_factor_label(),
             })),
         };
         let audit_request = CreateAuditEvent {

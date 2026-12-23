@@ -512,17 +512,6 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     }
     /**
      * @param string $id
-     * @param null|\stdClass $requestBody
-     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
-     *
-     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
-     */
-    public function adminPatchRealmBranding(string $id, ?\stdClass $requestBody = null, string $fetch = self::FETCH_OBJECT)
-    {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminPatchRealmBranding($id, $requestBody), $fetch);
-    }
-    /**
-     * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
@@ -538,32 +527,9 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
-    public function adminDeleteRealmEmailTemplate(string $id, string $kind, string $fetch = self::FETCH_OBJECT)
-    {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminDeleteRealmEmailTemplate($id, $kind), $fetch);
-    }
-    /**
-     * @param string $id
-     * @param string $kind
-     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
-     *
-     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
-     */
     public function adminGetRealmEmailTemplate(string $id, string $kind, string $fetch = self::FETCH_OBJECT)
     {
         return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminGetRealmEmailTemplate($id, $kind), $fetch);
-    }
-    /**
-     * @param string $id
-     * @param string $kind
-     * @param null|\stdClass $requestBody
-     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
-     *
-     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
-     */
-    public function adminPutRealmEmailTemplate(string $id, string $kind, ?\stdClass $requestBody = null, string $fetch = self::FETCH_OBJECT)
-    {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminPutRealmEmailTemplate($id, $kind, $requestBody), $fetch);
     }
     /**
      * Publishes a new signing key and revokes every retired key for the realm. Tokens signed with the old key stop validating immediately, which is what makes this a usable remedy for a leaked key. A planned rotation may opt into a grace window with `grace_period_secs`; do not use it after a compromise, because the window protects whoever holds the leaked key too.
@@ -607,17 +573,6 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     public function identityAdminServiceUnsuspendRealm(string $id, string $fetch = self::FETCH_OBJECT)
     {
         return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\IdentityAdminServiceUnsuspendRealm($id), $fetch);
-    }
-    /**
-     * @param string $realmId
-     * @param null|\stdClass $requestBody
-     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
-     *
-     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
-     */
-    public function adminPatchRealmConfig(string $realmId, ?\stdClass $requestBody = null, string $fetch = self::FETCH_OBJECT)
-    {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminPatchRealmConfig($realmId, $requestBody), $fetch);
     }
     /**
      * @param string $realmId

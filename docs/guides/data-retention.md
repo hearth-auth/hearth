@@ -13,7 +13,7 @@
 
 | Data category | Default retention | Configurable? | Automated cleanup? |
 |---|---|---|---|
-| Audit log events | 90 days | No | Yes (background pruner) |
+| Audit log events | 90 days | Yes (`realms.<name>.audit.retention_days`) | Yes (background pruner) |
 | Sessions | 24 hours | Yes (`auth.session_ttl`) | Yes (TTL on write) |
 | Access tokens | 15 minutes | Yes (`token.access_token_ttl`) | Yes (TTL; verified on use) |
 | Refresh tokens | 7 days | Yes (`token.refresh_token_ttl`) | Yes (TTL; rotation replaces the stored hash, the family row is swept at `expires_at`) |
@@ -50,7 +50,7 @@ SESSION="<value of the hearth_ui_session cookie>"
 CSRF="<value of the hearth_ui_csrf cookie>"
 ```
 
-`{realm}` is the realm's name. The console and its API cannot change the period.
+`{realm}` is the realm's name. The period is set in `hearth.yaml`; the console and its API only read it.
 
 **Read the current policy:**
 
@@ -58,6 +58,15 @@ CSRF="<value of the hearth_ui_csrf cookie>"
 curl https://auth.example.com/ui/admin/api/realms/{realm}/audit/config \
   -b "hearth_ui_session=$SESSION; hearth_ui_csrf=$CSRF"
 # → { "retention_days": 90 }
+```
+
+**Set a custom retention window** in `hearth.yaml`, then restart or reload Hearth:
+
+```yaml
+realms:
+  my-realm:
+    audit:
+      retention_days: 365   # 0 = never prune automatically
 ```
 
 **Force an immediate prune** (delete events beyond the current window right now):
@@ -73,10 +82,10 @@ curl -X POST https://auth.example.com/ui/admin/api/realms/{realm}/audit/prune \
 
 | Framework | Minimum audit log retention | With Hearth |
 |---|---|---|
-| SOC 2 Type II | 90 days | Covered by the 90 days Hearth keeps |
-| ISO 27001 | 1 year | Export to external storage |
-| PCI DSS 4.0 | 1 year (12 months online) | Export to external storage |
-| HIPAA | 6 years from date of creation | Export to external storage |
+| SOC 2 Type II | 90 days | `retention_days: 90` *(default)* |
+| ISO 27001 | 1 year | `retention_days: 365` |
+| PCI DSS 4.0 | 1 year (12 months online) | `retention_days: 365` |
+| HIPAA | 6 years from date of creation | `retention_days: 0` + external archive |
 | GDPR | No fixed minimum — retain only as long as necessary | Document your lawful basis in the privacy notice |
 
 :::note[HIPAA]

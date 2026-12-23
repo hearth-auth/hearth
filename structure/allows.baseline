@@ -38,7 +38,6 @@ tests/backup.rs clippy::too_many_lines 2
 tests/backup_http.rs clippy::too_many_lines 3
 tests/backup_system_realm.rs clippy::too_many_lines 2
 tests/claims_config.rs clippy::too_many_lines 1
-tests/config_editor_apply_archive_guard.rs clippy::too_many_lines 1
 tests/consent_delegations.rs clippy::too_many_lines 1
 tests/cross_cutting_phase1.rs clippy::too_many_lines 1
 tests/csrf_admin_json_mutations.rs clippy::too_many_lines 1

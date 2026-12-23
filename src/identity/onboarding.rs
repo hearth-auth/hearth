@@ -395,7 +395,7 @@ impl OnboardingService {
         remove_setup_token(&self.data_dir);
 
         self.email
-            .send_verification_email(admin_email, &verification_url, None, None, None)?;
+            .send_verification_email(admin_email, &verification_url, None, None)?;
 
         Ok(SetupOutcome {
             realm_id,

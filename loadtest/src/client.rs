@@ -190,7 +190,7 @@ impl SeedClient {
     ) -> Result<(String, String), SeedError> {
         let resp = self
             .http
-            .post(format!("{}/clients", self.base_url))
+            .post(format!("{}/admin/applications", self.base_url))
             .json(&serde_json::json!({
                 "client_name": name,
                 "grant_types": ["client_credentials"],

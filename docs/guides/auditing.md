@@ -26,6 +26,14 @@ Every significant identity operation emits an audit event:
 
 Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (user ID or "system"), `resource_type`, `resource_id`, and an optional `metadata` object.
 
+### Failed sign-ins
+
+A refused sign-in writes `login_failed` with the client's address in `metadata.ip`. `metadata.method` is `password`, `passkey` or `email_link`; for the second step, `metadata.stage` is `mfa` and `metadata.factor` names the factor instead (`totp`, `recovery_code`, `email_code`, `passkey`). A name that matches no account is recorded as `unknown_account`, never as typed. If `metadata.account` is `claimed`, the refused passkey or link named this account, but nobody proved to be its owner. A fault of the server itself, such as a storage error, is not recorded as a failed sign-in.
+
+To keep an attack from filling the disk, a realm records at most 600 failed sign-ins of these kinds in 10 minutes, known and unknown accounts together. Further ones are counted, and the next recorded event holds their number in `metadata.not_recorded`. `login_locked` and wrong second-factor codes are always recorded. The limit counts per server, so a cluster of three can record up to three times as many.
+
+`session_created` holds the method in `metadata.method` and, when one was used, the second factor in `metadata.second_factor`.
+
 ---
 
 ## Viewing events
@@ -134,7 +142,7 @@ SESSION="<value of the hearth_ui_session cookie>"
 CSRF="<value of the hearth_ui_csrf cookie>"
 ```
 
-`{realm}` is the realm's name. Events are kept for 90 days. The console and its API cannot change the period.
+`{realm}` is the realm's name. The period is set in `hearth.yaml`; the console and its API only read it.
 
 ### Read the current retention policy
 
@@ -152,6 +160,25 @@ Response:
 ```
 
 A value of `0` means unlimited retention — events are never automatically pruned.
+
+### Change the retention policy
+
+Set it in `hearth.yaml`, then restart or reload Hearth:
+
+```yaml
+realms:
+  my-realm:
+    audit:
+      retention_days: 365   # 0 = never prune automatically
+```
+
+**Special values:**
+
+| Value | Effect |
+|---|---|
+| `90` | Default — keep events for 90 days |
+| `0` | Unlimited — never automatically prune |
+| `N` | Keep events for N days; prune older on next scheduled run |
 
 ### Scheduled vs. manual pruning
 
@@ -205,6 +232,8 @@ curl -X POST https://auth.example.com/admin/realms/production/audit/verify \
 
 A clean result returns `200 OK` with a summary of the verified event count. A broken chain returns a non-2xx status with the position of the first inconsistency.
 
+If a realm answers "not ok" right after an upgrade, see [Audit chain check after the move to one audit engine](./upgrading.md#audit-chain-check-after-the-move-to-one-audit-engine): older versions could split the chain without changing an event.
+
 ### Admin API (bearer token)
 
 Both operations are also available on the REST admin API, for scripts that authenticate
@@ -252,4 +281,24 @@ curl -sf "https://auth.example.com/admin/realms/$REALM/audit/export" \
 
 ### Retention recommendations
 
-Hearth keeps events for 90 days. A framework that asks for more, such as PCI DSS (1 year), needs a scheduled export to external storage like the one above.
+| Use case | `retention_days` |
+|---|---|
+| General production (recommended minimum) | `90` |
+| PCI-DSS / SOC 2 (requires 1 year) | `365` |
+| GDPR-sensitive (minimize stored PII) | `30`–`90` + external archive |
+| Developer / staging environment | `7`–`30` |
+| Unlimited (self-managed deletion) | `0` |
+
+### Per-realm retention
+
+Each realm has its own retention policy. A multi-tenant deployment might set a short window for dev realms and a longer one for production:
+
+```yaml
+realms:
+  dev:
+    audit:
+      retention_days: 14
+  production:
+    audit:
+      retention_days: 365
+```

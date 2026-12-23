@@ -11,8 +11,8 @@ use crate::identity::webauthn::WebAuthnChallengeStore;
 use crate::storage::StorageEngine;
 
 use super::{
-    advisory_lock, control, id_token_keys, orphan_audit, scim_paging, AttemptTracker,
-    IdentityConfig, RetiringSigningKey, ShardedEpochMap,
+    advisory_lock, control, failed_sign_ins, id_token_keys, orphan_audit, scim_paging,
+    AttemptTracker, IdentityConfig, RetiringSigningKey, ShardedEpochMap,
 };
 
 pub struct EmbeddedIdentityEngine {
@@ -24,6 +24,7 @@ pub struct EmbeddedIdentityEngine {
     pub(super) dummy_hash: String,
     pub(super) dummy_hashes: Mutex<std::collections::HashMap<RealmId, String>>,
     pub(super) orphan_audit: orphan_audit::OrphanAuditLimiter,
+    pub(super) failed_sign_ins: failed_sign_ins::FailedSignInBudget,
     pub(super) scim_page_memo: scim_paging::PositionMemo,
     pub(super) signing_key: Arc<SigningKey>,
     pub(super) realm_signing_keys: Arc<ShardedEpochMap<RealmId, Arc<SigningKey>>>,

@@ -36,25 +36,9 @@ Every member has exactly one **organization role**:
 
 In addition, members may have **additional RBAC roles** scoped to the organization (see [RBAC: org-scoped assignments](rbac.mdx#5-assign-a-role-to-a-user-or-group)).
 
-## Declaring organizations in config
+## Where organizations live
 
-Organizations listed under `realms.<name>.organizations:` in `hearth.yaml` are reconciled at startup — created if absent, updated if changed.
-
-```yaml
-realms:
-  my-realm:
-    organizations:
-      acme-corp:
-        name: "Acme Corp"
-        description: "Acme account"
-        config:
-          max_members: 50
-          mfa_required: true
-      beta-customer:
-        name: "Beta Customer"
-```
-
-The YAML key (`acme-corp`) becomes the URL-safe slug. `max_members` is optional; omit it for unlimited membership. `mfa_required` is optional and defaults to `false`. Members and invitations are runtime-only and cannot be seeded from YAML.
+Organizations are data, like users. Create and change them in the Admin console, with the admin REST API or through SCIM. `hearth.yaml` holds settings only: a file with a `realms.<name>.organizations` block is refused with an error that names the key. Organizations that an earlier version created from the file stay as they are.
 
 ## Managing organizations via the Admin UI
 
@@ -242,7 +226,7 @@ Slugs must also be unique within the realm. Once set, a slug cannot be changed v
 | Field | Default | Description |
 |-------|---------|-------------|
 | `max_members` | unlimited | Maximum number of active members. Invitation acceptance fails when the limit would be exceeded. |
-| `mfa_required` | `false` | When `true`, every member must use MFA, even where the realm does not require it. It can only tighten the realm policy. Set it in YAML under `config`, with `mfa_required` on the admin REST API, or with the **Members need MFA** checkbox in the Admin console. Organizations created through SCIM start with `false`. |
+| `mfa_required` | `false` | When `true`, every member must use MFA, even where the realm does not require it. It can only tighten the realm policy. Set it with `mfa_required` on the admin REST API, or with the **Members need MFA** checkbox in the Admin console. Organizations created through SCIM start with `false`. |
 
 ## Cascading deletes
 

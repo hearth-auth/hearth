@@ -135,7 +135,7 @@ impl EmbeddedIdentityEngine {
             None,
             AuditAction::AuthorizationCodeExchanged,
             "authz_code",
-            &request.code,
+            &Self::audit_code_reference(&code_hash),
         )?;
 
         let refresh_token = if client.allows_refresh_token() {
