@@ -151,6 +151,7 @@ fn a_delegation_whose_audit_write_fails_issues_no_token() {
             user.id(),
             session.id(),
             &crate::identity::TokenIssuanceContext {
+                amr: Vec::new(),
                 client_id: None,
                 granted_scopes: std::iter::once("mcp:tools:invoke".to_string()).collect(),
                 oid: None,

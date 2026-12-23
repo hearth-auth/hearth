@@ -813,47 +813,6 @@ async fn an_action_that_an_administrator_asked_for_needs_a_fresh_sign_in_too() {
 }
 
 #[tokio::test]
-async fn a_pushed_request_from_an_old_session_ends_it_and_asks_the_app_to_start_again() {
-    let rig = rig().await;
-    rig.set_password();
-    let app = rig.app_with_mfa("authorization_code");
-    let mut old = rig.sign_in(SignInMethod::Password, MfaProof::None);
-    rig.wait(TWO_HOURS);
-    let pushed = rig
-        .h
-        .identity()
-        .push_authorization_request(
-            &rig.realm,
-            &PushedAuthorizationRequest {
-                client_id: app.clone(),
-                redirect_uri: CALLBACK.to_string(),
-                scope: "openid".to_string(),
-                state: "s1".to_string(),
-                resource: None,
-                organization: None,
-                response_type: "code".to_string(),
-                code_challenge: Some("A".repeat(43)),
-                code_challenge_method: Some(CodeChallengeMethod::S256),
-                nonce: None,
-                request: None,
-                response_mode: None,
-                prompt: None,
-                max_age: None,
-            },
-        )
-        .expect("push");
-    let query: String = form_urlencoded::Serializer::new(String::new())
-        .append_pair("client_id", &app.as_uuid().to_string())
-        .append_pair("request_uri", &pushed.request_uri)
-        .finish();
-    let to = rig.authorize(&mut old, &query).await;
-    assert!(to.starts_with(CALLBACK), "{to}");
-    assert!(to.contains("error=login_required"), "{to}");
-    let to = rig.authorize(&mut old, &plain_query(&app)).await;
-    assert!(to.contains("/login"), "the old session is over: {to}");
-}
-
-#[tokio::test]
 async fn a_started_totp_set_up_belongs_to_the_session_that_started_it() {
     let rig = rig().await;
     rig.set_password();
@@ -1146,13 +1105,7 @@ async fn signing_in_again_leads_back_to_the_app_and_its_set_up() {
     let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
     rig.wait(TWO_HOURS);
     let login = rig.authorize(&mut browser, &plain_query(&app)).await;
-    let page = body_text(browser.get(&login).await).await;
-    let action = login.split('?').next().expect("path");
-    let mut fields = hidden_fields(&page, action);
-    fields.push(("email".to_string(), "user@example.com".to_string()));
-    fields.push(("password".to_string(), PASSWORD.to_string()));
-    let resp = browser.post_form(action, &fields).await;
-    let back = location(&resp).expect("the sign-in goes on");
+    let back = rig.sign_in_at(&mut browser, &login).await;
     assert!(back.contains("/oauth/authorize?"), "{back}");
     let resp = browser.get(&back).await;
     assert_eq!(location(&resp).as_deref(), Some(ENROL_MFA));
@@ -1236,6 +1189,7 @@ impl Rig {
             .validate_token(&self.realm, first.access_token())
             .expect("the first token");
         let request = AuthorizationRequest {
+            dpop_jkt: None,
             client_id: app.clone(),
             redirect_uri: CALLBACK.to_string(),
             scope: "openid".to_string(),
@@ -1374,4 +1328,166 @@ async fn a_signed_request_from_an_old_session_comes_back_without_the_spent_objec
     let (_, back) = to.split_once("/login?return_to=").expect("sign-in page");
     assert!(back.contains("redirect_uri"), "{to}");
     assert!(!back.contains("request%3D"), "{to}");
+}
+
+const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+const API: &str = "https://api.example.com";
+
+impl Rig {
+    async fn sign_in_at(&self, browser: &mut Browser, login: &str) -> String {
+        let page = body_text(browser.get(login).await).await;
+        let action = login.split('?').next().expect("path");
+        let mut fields = hidden_fields(&page, action);
+        fields.push(("email".to_string(), "user@example.com".to_string()));
+        fields.push(("password".to_string(), PASSWORD.to_string()));
+        location(&browser.post_form(action, &fields).await).expect("the sign-in goes on")
+    }
+
+    async fn set_up_totp(&self, browser: &mut Browser) -> String {
+        let page = body_text(browser.get(ENROL_MFA).await).await;
+        let secret = page
+            .split_once("break-all\">")
+            .and_then(|(_, rest)| rest.split('<').next())
+            .expect("TOTP secret");
+        let mut fields = hidden_fields(&page, ENROL_MFA);
+        fields.push(("code".to_string(), self.totp_code(secret.trim(), 0)));
+        location(&browser.post_form(ENROL_MFA, &fields).await).expect("the flow goes on")
+    }
+}
+
+fn claims(token: &str) -> serde_json::Value {
+    let body = token.split('.').nth(1).expect("claims");
+    let body = URL_SAFE_NO_PAD.decode(body).expect("base64url");
+    serde_json::from_slice(&body).expect("JSON")
+}
+
+#[tokio::test]
+async fn a_pushed_request_keeps_its_dpop_key_through_a_new_sign_in_and_a_set_up() {
+    let without = redeem_pushed_after_set_up(None).await;
+    assert!(
+        matches!(without, Err(IdentityError::InvalidGrant { .. })),
+        "{:?}",
+        without.err()
+    );
+    let tokens = redeem_pushed_after_set_up(Some(challenge()))
+        .await
+        .expect("tokens for the key");
+    let access = claims(tokens.access_token());
+    assert_eq!(access["cnf"]["jkt"], challenge(), "{access}");
+}
+
+async fn redeem_pushed_after_set_up(
+    dpop_jkt: Option<String>,
+) -> Result<OidcTokenResponse, IdentityError> {
+    let rig = rig().await;
+    rig.set_password();
+    let app = rig.app_with_mfa("authorization_code");
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    rig.wait(TWO_HOURS);
+    let pushed = rig
+        .h
+        .identity()
+        .push_authorization_request(
+            &rig.realm,
+            &PushedAuthorizationRequest {
+                client_id: app.clone(),
+                redirect_uri: CALLBACK.to_string(),
+                scope: "openid".to_string(),
+                state: "s1".to_string(),
+                resource: None,
+                organization: None,
+                response_type: "code".to_string(),
+                code_challenge: Some(challenge()),
+                code_challenge_method: Some(CodeChallengeMethod::S256),
+                nonce: None,
+                request: None,
+                response_mode: None,
+                prompt: None,
+                max_age: None,
+                id_token_hint: None,
+                dpop_jkt: Some(challenge()),
+            },
+        )
+        .expect("push");
+    let query: String = form_urlencoded::Serializer::new(String::new())
+        .append_pair("client_id", &app.as_uuid().to_string())
+        .append_pair("request_uri", &pushed.request_uri)
+        .finish();
+    let login = rig.authorize(&mut browser, &query).await;
+    assert!(login.contains("/login?return_to="), "{login}");
+    assert!(!login.contains("request_uri"), "{login}");
+    let back = rig.sign_in_at(&mut browser, &login).await;
+    assert_eq!(
+        location(&browser.get(&back).await).as_deref(),
+        Some(ENROL_MFA)
+    );
+    let callback = rig.set_up_totp(&mut browser).await;
+    assert!(callback.starts_with(CALLBACK), "{callback}");
+    let code = callback
+        .split_once("code=")
+        .and_then(|(_, rest)| rest.split('&').next())
+        .expect("a code");
+    rig.h.identity().exchange_authorization_code(
+        &rig.realm,
+        &TokenExchangeRequest {
+            client_id: app,
+            code: code.to_string(),
+            redirect_uri: CALLBACK.to_string(),
+            code_verifier: Some(VERIFIER.to_string()),
+            dpop_jkt,
+            client_assertion_type: None,
+            client_assertion: None,
+            resource: None,
+        },
+    )
+}
+
+#[tokio::test]
+async fn a_device_keeps_its_resource_when_the_user_first_sets_up_a_factor() {
+    let rig = rig().await;
+    rig.set_password();
+    let id = rig.h.identity();
+    id.register_protected_resource(
+        &rig.realm,
+        &hearth::identity::RegisterProtectedResourceRequest {
+            resource_uri: API.to_string(),
+            display_name: "API".to_string(),
+            scopes: vec![],
+            required_claims: vec![],
+            introspection_client_id: None,
+        },
+    )
+    .expect("resource");
+    let app = rig.app_with_mfa(DEVICE_GRANT);
+    let started = id
+        .device_authorize(
+            &rig.realm,
+            &DeviceAuthorizationRequest {
+                client_id: app.clone(),
+                scope: Some("openid".to_string()),
+                resource: Some(API.to_string()),
+            },
+        )
+        .expect("start");
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let signed_in_at = rig.clock.now().as_micros() / 1_000_000;
+    let fields = [
+        ("user_code", started.user_code.as_str()),
+        ("decision", "approve"),
+    ];
+    let to = submit(&mut browser, "/ui/device", "csrf_token", &fields).await;
+    assert_eq!(location(&to).as_deref(), Some(ENROL_MFA));
+    assert_eq!(rig.set_up_totp(&mut browser).await, "/ui/device");
+    let to = submit(&mut browser, "/ui/device", "csrf_token", &fields).await;
+    assert_eq!(location(&to).as_deref(), Some("/ui/device?flash=approved"));
+    let tokens = id
+        .poll_device_token(&rig.realm, &started.device_code, &app, None, None)
+        .expect("device token");
+    let access = claims(tokens.access_token());
+    assert_eq!(access["aud"], API, "{access}");
+    for method in ["pwd", "otp", "mfa"] {
+        let amr = access["amr"].as_array().expect("amr");
+        assert!(amr.contains(&json!(method)), "{method}: {access}");
+    }
+    assert_eq!(claims(tokens.id_token())["auth_time"], signed_in_at);
 }

@@ -164,6 +164,15 @@ impl WebState {
     }
 
     #[must_use]
+    pub(super) fn outgoing_http(
+        &self,
+    ) -> Arc<dyn crate::identity::federation::FederationHttpTransport> {
+        self.federation_http
+            .clone()
+            .unwrap_or_else(|| Arc::new(crate::identity::federation::UreqFederationTransport))
+    }
+
+    #[must_use]
     pub fn with_federation_http(
         mut self,
         transport: Arc<dyn crate::identity::federation::FederationHttpTransport>,

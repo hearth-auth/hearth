@@ -12,6 +12,7 @@ pub struct TokenIssuanceContext {
     pub oid: Option<String>,
     pub resource: Option<crate::core::Uri>,
     pub dpop_jkt: Option<String>,
+    pub amr: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +62,7 @@ pub struct IdentityConfig {
     pub slug_cooldown_secs: u64,
     pub key_encryption_key: Option<crate::identity::key_encryption::StorageKek>,
     pub max_act_chain_depth: u8,
+    pub backchannel_logout: crate::identity::backchannel_logout::BackchannelLogoutDispatcher,
 }
 
 impl Default for IdentityConfig {
@@ -79,6 +81,8 @@ impl Default for IdentityConfig {
             slug_cooldown_secs: 30 * 86_400,
             key_encryption_key: None,
             max_act_chain_depth: 3,
+            backchannel_logout:
+                crate::identity::backchannel_logout::BackchannelLogoutDispatcher::default(),
         }
     }
 }

@@ -2367,6 +2367,7 @@ fn rs256_id_token(
         .authorize(
             realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.clone(),
                 redirect_uri: "https://rp.example.com/cb".to_string(),

@@ -124,6 +124,7 @@ impl Fixture {
             .authorize(
                 &self.realm,
                 &AuthorizationRequest {
+                    dpop_jkt: None,
                     client_id: deterministic_client_id(REALM, "fp"),
                     redirect_uri: REDIRECT_URI.into(),
                     response_type: "code".into(),
