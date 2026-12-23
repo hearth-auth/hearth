@@ -90,6 +90,12 @@ describe("HearthClient — OIDC discovery", () => {
     const client = new HearthClient({ issuerUrl: "https://auth.example.com" });
     await expect(client.discover()).rejects.toThrow(DiscoveryError);
   });
+
+  it("throws DiscoveryError when the discovery issuer does not match issuerUrl", async () => {
+    mockFetch({ issuer: "https://evil.example.com", jwks_uri: "https://evil.example.com/jwks" });
+    const client = new HearthClient({ issuerUrl: "https://auth.example.com" });
+    await expect(client.discover()).rejects.toThrow(DiscoveryError);
+  });
 });
 
 describe("HearthClient — jwksClient()", () => {

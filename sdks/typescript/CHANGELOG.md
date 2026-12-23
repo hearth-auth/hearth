@@ -30,6 +30,10 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   keeping the previous subject's answer. Public hook signatures are unchanged.
 
 ### Security
+- The OIDC discovery document is rejected with `DiscoveryError` when its `issuer` does not equal
+  the configured `issuerUrl`, before its `jwks_uri` or `token_endpoint` is used. A misconfigured
+  or substituted discovery document can no longer point the client at another issuer's keys or
+  endpoints.
 - **Breaking: `verifyToken` accepts only access tokens.** A token whose header `typ` is not
   `at+jwt` (RFC 9068) is refused with `TokenInvalidError`, so a refresh token or an ID token never
   works as an access token. Hearth sends this header from v5.0.0; upgrade the server first.

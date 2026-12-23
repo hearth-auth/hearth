@@ -213,6 +213,14 @@ export class HearthClient {
       throw new DiscoveryError("OIDC discovery document is missing required field: jwks_uri");
     }
 
+    if (doc.issuer !== this.issuerUrl) {
+      throw new DiscoveryError(
+        `OIDC discovery issuer mismatch: expected "${this.issuerUrl}", got ${
+          doc.issuer === undefined ? "(absent)" : `"${doc.issuer}"`
+        }`,
+      );
+    }
+
     this._discovery = doc;
     return doc;
   }
