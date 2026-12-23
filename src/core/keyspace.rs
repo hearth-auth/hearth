@@ -6,6 +6,8 @@ pub const LIVE_SESSION_KEY_PREFIX: &[u8] = b"ses:live:";
 
 pub const COUNTED_KEY_PREFIXES: &[&[u8]] = &[USER_RECORD_KEY_PREFIX, LIVE_SESSION_KEY_PREFIX];
 
+pub const NODE_LOCAL_KEY_PREFIX: &[u8] = b"rl:";
+
 pub const REALM_ID_PREFIX: &str = "realm:id:";
 
 #[must_use]

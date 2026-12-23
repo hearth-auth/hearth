@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use crate::protocol::http::AppState;
-use crate::protocol::scim::error::ScimError;
+use crate::protocol::scim::error::{from_identity_error, ScimError};
 
 pub const HEADER_MOUNT_BASE: &str = "/scim/v2";
 
@@ -72,7 +72,7 @@ pub async fn bind_path_realm(
         Ok(None) => return ScimError::not_found("realm not found").into_response(),
         Err(e) => {
             tracing::warn!(error = %e, "SCIM realm-path realm lookup failed");
-            return ScimError::internal().into_response();
+            return from_identity_error(&e).into_response();
         }
     };
 

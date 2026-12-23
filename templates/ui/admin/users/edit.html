@@ -75,7 +75,22 @@
         <option value="Disabled" {% if form_status == "Disabled" %}selected{% endif %}>Disabled</option>
         <option value="PendingVerification" {% if form_status == "PendingVerification" %}selected{% endif %}>Pending verification</option>
       </select>
+      {% if sign_in.unproven %}
+      <p id="unproven-sign-in" class="mt-2 rounded-lg bg-warning/[0.12] px-4 py-3 text-sm font-medium text-warning-fg" role="status">
+        Nobody has verified this address yet. Another status removes the password and every other
+        sign-in method set so far. Afterwards, send a password email or set a password below.
+      </p>
+      {% endif %}
     </div>
+
+    {% if sign_in.may_set_password %}
+    <div>
+      <label for="password" class="block text-sm font-medium text-ht-content-secondary">New password (optional)</label>
+      <input type="password" id="password" name="password" autocomplete="new-password"
+             aria-describedby="password-hint" class="mt-1 input">
+      <p id="password-hint" class="mt-1.5 text-xs text-ht-content-muted">For a user who cannot get a password email.</p>
+    </div>
+    {% endif %}
 
     <div class="flex items-center gap-2 rounded-sm border border-divider bg-ht-surface-elevated px-3 py-3">
       <input type="checkbox" id="admin" name="admin" value="on" {% if is_user_admin %}checked{% endif %}

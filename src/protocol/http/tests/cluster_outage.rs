@@ -1,4 +1,5 @@
 use super::*;
+use crate::identity::prelude::*;
 
 struct ClusterOutage {
     inner: Arc<EmbeddedStorageEngine>,
@@ -355,4 +356,291 @@ async fn an_unreadable_client_is_unavailable_not_third_party() {
         crate::protocol::error_codes::CLUSTER_UNAVAILABLE,
         "{body}"
     );
+}
+
+struct OutageFixture {
+    storage: Arc<ClusterOutage>,
+    identity: Arc<EmbeddedIdentityEngine>,
+    rbac: Arc<dyn RbacEngine>,
+    audit: Arc<dyn AuditEngine>,
+    clock: Arc<dyn Clock>,
+    dir: tempfile::TempDir,
+}
+
+impl OutageFixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = StorageConfig::dev(dir.path().to_path_buf());
+        let storage = Arc::new(ClusterOutage {
+            inner: Arc::new(EmbeddedStorageEngine::open(config).expect("open storage")),
+            mode: std::sync::atomic::AtomicU8::new(0),
+        });
+        let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
+        let engine = Arc::clone(&storage) as Arc<dyn StorageEngine>;
+        let rbac: Arc<dyn RbacEngine> = Arc::new(EmbeddedRbacEngine::new(
+            Arc::clone(&engine),
+            Arc::clone(&clock),
+        ));
+        let audit: Arc<dyn AuditEngine> = Arc::new(EmbeddedAuditEngine::new(
+            Arc::clone(&engine),
+            Arc::clone(&clock),
+        ));
+        let identity = Arc::new(
+            EmbeddedIdentityEngine::with_rbac(
+                engine,
+                Arc::clone(&clock),
+                IdentityConfig {
+                    credential: CredentialConfig::fast_for_testing(),
+                    ..IdentityConfig::default()
+                },
+                Arc::clone(&rbac),
+                Arc::clone(&audit),
+            )
+            .expect("identity engine"),
+        );
+        Self {
+            storage,
+            identity,
+            rbac,
+            audit,
+            clock,
+            dir,
+        }
+    }
+
+    fn realm(&self, name: &str) -> RealmId {
+        self.identity
+            .create_realm(&crate::identity::CreateRealmRequest {
+                name: name.to_string(),
+                config: None,
+            })
+            .expect("realm")
+            .id()
+            .clone()
+    }
+
+    fn api(&self) -> axum::Router {
+        router(Arc::new(AppState::new(
+            Arc::clone(&self.identity) as Arc<dyn IdentityEngine>,
+            Arc::clone(&self.rbac),
+            Arc::clone(&self.audit),
+            Arc::clone(&self.clock),
+        )))
+    }
+
+    fn web(&self) -> axum::Router {
+        use crate::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
+        let identity = Arc::clone(&self.identity) as Arc<dyn IdentityEngine>;
+        let email = Arc::new(
+            EmailService::new(
+                Arc::new(LoggingEmailSender::new()),
+                "Hearth".to_string(),
+                None,
+                EmailBranding::default(),
+                String::new(),
+                None,
+            )
+            .expect("email service"),
+        );
+        let onboarding = Arc::new(crate::identity::onboarding::OnboardingService::new(
+            Arc::clone(&identity),
+            Arc::clone(&self.rbac),
+            Arc::clone(&email),
+            self.dir.path().to_path_buf(),
+        ));
+        crate::protocol::web::router(crate::protocol::web::WebState::new(
+            identity,
+            Arc::clone(&self.rbac),
+            Arc::clone(&self.audit),
+            onboarding,
+            crate::protocol::web::CookieSecret::random(),
+            Some(email),
+            Arc::clone(&self.clock),
+        ))
+    }
+
+    fn outage(&self, mode: u8) {
+        self.storage
+            .mode
+            .store(mode, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn form(uri: &str, body: String) -> axum::http::Request<axum::body::Body> {
+    axum::http::Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(axum::body::Body::from(body))
+        .expect("request")
+}
+
+fn page(uri: &str) -> axum::http::Request<axum::body::Body> {
+    axum::http::Request::builder()
+        .uri(uri)
+        .body(axum::body::Body::empty())
+        .expect("request")
+}
+
+async fn assert_unavailable(
+    app: axum::Router,
+    request: axum::http::Request<axum::body::Body>,
+    code: Option<&str>,
+) {
+    let what = format!("{} {}", request.method(), request.uri());
+    let resp = app.oneshot(request).await.expect("response");
+    let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get(axum::http::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    let body = axum::body::to_bytes(resp.into_body(), 64_000)
+        .await
+        .expect("body");
+    let body = String::from_utf8_lossy(&body);
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{what}: {body}");
+    assert!(retry_after.is_some_and(|s| s >= 1), "{what}: Retry-After");
+    assert!(!body.contains("10.9.9.9"), "{what}: detail leaked: {body}");
+    if let Some(code) = code {
+        let json: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(json["error_code"], code, "{what}: {json}");
+    }
+}
+
+#[tokio::test]
+async fn realm_path_routes_answer_503_while_reads_are_refused() {
+    let fixture = OutageFixture::new();
+    fixture.realm("acme");
+    fixture.outage(3);
+    let code = Some(crate::protocol::error_codes::CLUSTER_UNAVAILABLE);
+    for uri in [
+        "/realms/acme/.well-known/openid-configuration",
+        "/realms/acme/.well-known/jwks.json",
+        "/realms/acme/userinfo",
+    ] {
+        assert_unavailable(fixture.api(), page(uri), code).await;
+    }
+    for uri in [
+        "/realms/acme/token",
+        "/realms/acme/introspect",
+        "/realms/acme/revoke",
+    ] {
+        let body = "grant_type=refresh_token&refresh_token=x&token=x&client_id=x".to_string();
+        assert_unavailable(fixture.api(), form(uri, body), code).await;
+    }
+    assert_unavailable(fixture.api(), page("/realms/acme/scim/v2/Users"), None).await;
+}
+
+#[tokio::test]
+async fn hosted_pages_answer_503_while_reads_are_refused() {
+    let fixture = OutageFixture::new();
+    fixture.realm("acme");
+    fixture.outage(3);
+    for uri in [
+        "/ui/realms/acme/login",
+        "/ui/realms/acme/device",
+        "/ui/realms/acme/oauth/authorize?client_id=x",
+        "/ui/realms/acme/federation/begin?idp=x",
+        "/ui/realms/acme/federation/saml/begin?idp=x",
+    ] {
+        assert_unavailable(fixture.web(), page(uri), None).await;
+    }
+}
+
+#[tokio::test]
+async fn a_client_with_valid_credentials_gets_503_not_401_in_an_outage() {
+    use base64::Engine as _;
+    use ring::signature::KeyPair as _;
+
+    let fixture = OutageFixture::new();
+    let realm = fixture.realm("acme");
+    let secret = crate::identity::GeneratedClientSecret::generate();
+    let with_secret = fixture
+        .identity
+        .register_client(
+            &realm,
+            &crate::identity::RegisterClientRequest {
+                client_name: "secret".to_string(),
+                generated_client_secret: Some(secret.clone()),
+                grant_types: vec!["client_credentials".to_string()],
+                ..Default::default()
+            },
+        )
+        .expect("client")
+        .client_id()
+        .clone();
+
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+        .expect("key");
+    let key = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("key");
+    let jwks = serde_json::json!({"keys": [{
+        "kty": "OKP", "crv": "Ed25519", "kid": "k1", "alg": "EdDSA", "use": "sig",
+        "x": b64.encode(key.public_key().as_ref()),
+    }]});
+    let with_key = fixture
+        .identity
+        .register_client(
+            &realm,
+            &crate::identity::RegisterClientRequest {
+                client_name: "key".to_string(),
+                grant_types: vec!["client_credentials".to_string()],
+                jwks: Some(jwks.to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("client")
+        .client_id()
+        .clone();
+    let issuer = format!("{}/realms/acme", fixture.identity.oidc_discovery().issuer);
+    let assertion = || {
+        let id = with_key.as_uuid().to_string();
+        let now = fixture.clock.now().as_secs();
+        let claims = serde_json::json!({
+            "iss": id, "sub": id, "aud": issuer, "exp": now + 60, "iat": now,
+            "jti": uuid::Uuid::new_v4().to_string(),
+        });
+        let signed = format!(
+            "{}.{}",
+            b64.encode(r#"{"alg":"EdDSA","typ":"JWT","kid":"k1"}"#),
+            b64.encode(claims.to_string())
+        );
+        let signature = b64.encode(key.sign(signed.as_bytes()).as_ref());
+        format!(
+            "token=x&client_id={}&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3A\
+             client-assertion-type%3Ajwt-bearer&client_assertion={signed}.{signature}",
+            with_key.as_uuid()
+        )
+    };
+    let post = |uri: &str, body: String| {
+        let mut request = form(uri, body);
+        request.headers_mut().insert(
+            "x-realm-id",
+            realm.as_uuid().to_string().parse().expect("header"),
+        );
+        request
+    };
+    let secret_form = format!(
+        "token=x&client_id={}&client_secret={}",
+        with_secret.as_uuid(),
+        secret.expose()
+    );
+    let code = Some(crate::protocol::error_codes::CLUSTER_UNAVAILABLE);
+
+    for uri in ["/introspect", "/revoke"] {
+        for body in [secret_form.clone(), assertion()] {
+            let resp = fixture
+                .api()
+                .oneshot(post(uri, body))
+                .await
+                .expect("response");
+            assert_eq!(resp.status(), StatusCode::OK, "{uri} before the outage");
+        }
+        fixture.outage(3);
+        assert_unavailable(fixture.api(), post(uri, secret_form.clone()), code).await;
+        assert_unavailable(fixture.api(), post(uri, assertion()), code).await;
+        fixture.outage(1);
+        assert_unavailable(fixture.api(), post(uri, assertion()), code).await;
+        fixture.outage(0);
+    }
 }
