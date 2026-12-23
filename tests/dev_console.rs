@@ -246,6 +246,44 @@ async fn the_credentials_twin_has_the_bootstrap_shape() {
 }
 
 #[tokio::test]
+async fn the_credentials_twin_works_when_the_dev_realm_has_a_network_list() {
+    let rig = build_rig(true);
+    let ask = || {
+        send(
+            &rig,
+            request("GET", "/dev/credentials", LOOPBACK.into())
+                .body(Body::empty())
+                .expect("req"),
+        )
+    };
+    ask().await;
+    let realm = rig
+        .identity
+        .get_realm_by_name("dev-realm")
+        .expect("lookup")
+        .expect("dev-realm exists");
+    let mut config = realm.config().clone();
+    config.cidr_policy = Some(hearth::identity::CidrPolicy {
+        allow: vec!["127.0.0.1".to_string()],
+        deny: Vec::new(),
+    });
+    rig.identity
+        .update_realm(
+            realm.id(),
+            &hearth::identity::UpdateRealmRequest {
+                config: Some(config),
+                ..Default::default()
+            },
+        )
+        .expect("set the list");
+    let body: serde_json::Value =
+        serde_json::from_str(&body_text(ask().await).await).expect("json");
+    for key in ["access_token", "refresh_token"] {
+        assert_ne!(body[key], "", "{key}");
+    }
+}
+
+#[tokio::test]
 async fn one_click_opens_the_admin_console() {
     let rig = build_rig(true);
     let resp = send(

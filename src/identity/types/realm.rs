@@ -200,6 +200,13 @@ pub struct RealmConfig {
     pub audit_retention_days: Option<u32>,
 }
 
+impl RealmConfig {
+    pub(crate) fn email_code_ttl_secs(&self) -> u64 {
+        self.email_otp_expiry_seconds
+            .unwrap_or(crate::identity::otp::OTP_EXPIRY_SECS)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalWebhookConfig {
     pub url: String,

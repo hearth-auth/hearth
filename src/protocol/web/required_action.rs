@@ -268,18 +268,6 @@ pub(super) async fn start_browser_actions(
     }
 
     let secure = state.is_secure_request(headers);
-    if let Err(e) = state
-        .identity
-        .check_realm_network_policy(realm, ctx.ip_address.as_deref())
-        .await
-    {
-        tracing::info!(
-            error = %e,
-            realm_id = %realm.as_uuid(),
-            "required actions: the realm's network policy refuses this login"
-        );
-        return Some(forbidden_page());
-    }
     let mfa_proof = ctx.mfa_proof;
     let realm_config = match state.identity.get_realm(realm).await {
         Ok(r) => r.map(|r| r.config().clone()),
@@ -409,7 +397,7 @@ pub(super) fn client_context(
     crate::protocol::client_info::build_session_context(headers, peer_addr, &state.trusted_proxies)
 }
 
-fn forbidden_page() -> Response {
+pub(super) fn forbidden_page() -> Response {
     let mut page = handlers_common::ForbiddenTemplate::new(None);
     page.chrome = false;
     super::templates::render_status(&page, StatusCode::FORBIDDEN)
@@ -499,6 +487,8 @@ pub async fn resume_oidc_flow(
         tracing::warn!("resume_oidc_flow: RA session carries unparseable OIDC params");
         return handlers_common::server_error();
     };
+
+    params.browser_address.clone_from(&client.ip_address);
 
     if let Some(mut refusal) = mfa_use_gate(state, realm, &user_id, &params).await {
         append_cookie(&mut refusal, &clear_cookie);
@@ -1035,7 +1025,7 @@ pub async fn update_password_submit(
     }
 
     if let Err(response) = update_password::change_required_password(
-        &state, &headers, &realm, &user_id, &token, &claims, &form, csrf_echo,
+        &state, &realm, &user_id, &token, &claims, &form, csrf_echo,
     )
     .await
     {

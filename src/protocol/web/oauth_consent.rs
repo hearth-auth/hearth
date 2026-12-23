@@ -106,10 +106,10 @@ pub async fn authorize_get(
     Query(q): Query<AuthorizeQuery>,
 ) -> Response {
     let (realm, session) = match session {
-        Ok(session) => (session.realm_id.clone(), Some(session)),
-        Err(to_sign_in) => match signed_out_realm(&state, &headers, &q).await {
-            Some(realm) => (realm, None),
-            None => return to_sign_in,
+        Ok(session) => (session.realm_id.clone(), Ok(session)),
+        Err(answer) => match signed_out_realm(&state, &headers, &q).await {
+            Some(realm) => (realm, Err(network_refusal(answer))),
+            None => return answer,
         },
     };
     let raw_query = raw_query.unwrap_or_default();
@@ -127,9 +127,24 @@ pub async fn authorize_get_scoped(
     let Ok(Some(realm)) = state.identity.get_realm_by_name(&realm_name).await else {
         return handlers_common::not_found("Realm not found");
     };
-    let session = session.ok().filter(|s| &s.realm_id == realm.id());
+    let cookie_realm = realm_of_session_cookie(&state, &headers).await;
+    let same_realm = cookie_realm.is_some_and(|r| r.id() == realm.id());
+    let session = match session {
+        Ok(session) if &session.realm_id == realm.id() => Ok(session),
+        Err(answer) if same_realm => Err(network_refusal(answer)),
+        _ => Err(None),
+    };
     let raw_query = raw_query.unwrap_or_default();
     authorize_get_impl(&state, session, realm.id(), &q, &raw_query, &headers).await
+}
+
+async fn realm_of_session_cookie(
+    state: &WebState,
+    headers: &axum::http::HeaderMap,
+) -> Option<crate::identity::Realm> {
+    let cookie = super::auth::cookie_value_from_headers(headers, super::auth::SESSION_COOKIE)?;
+    let (_, realm) = super::auth::parse_session_cookie(&state.cookie_secret, cookie)?;
+    state.identity.get_realm(&realm).await.ok().flatten()
 }
 
 async fn signed_out_realm(
@@ -140,12 +155,21 @@ async fn signed_out_realm(
     let client_id = parse_client_id(&q.client_id)?;
     let last_used = super::auth::cookie_value_from_headers(headers, super::auth::LAST_REALM_COOKIE)
         .filter(|name| !name.is_empty());
-    let realm = super::realm_resolver::resolve(state, last_used)
-        .await
-        .ok()?;
-    let client = state.identity.get_client(realm.id(), &client_id).await;
-    let known = client.ok()?.is_some() || names_a_metadata_document(state, realm.id(), q).await;
-    known.then(|| realm.id().clone())
+    let last_used = super::realm_resolver::resolve(state, last_used).await.ok();
+    let of_session = realm_of_session_cookie(state, headers).await;
+    for realm in [of_session, last_used].into_iter().flatten() {
+        let client = state.identity.get_client(realm.id(), &client_id).await;
+        if client.is_ok_and(|c| c.is_some())
+            || names_a_metadata_document(state, realm.id(), q).await
+        {
+            return Some(realm.id().clone());
+        }
+    }
+    None
+}
+
+fn network_refusal(answer: Response) -> Option<Response> {
+    (answer.status() == axum::http::StatusCode::FORBIDDEN).then_some(answer)
 }
 
 async fn names_a_metadata_document(
@@ -259,20 +283,27 @@ async fn refuse_another_user(
 
 async fn authorize_get_impl(
     state: &Arc<WebState>,
-    session: Option<UiSession>,
+    session: Result<UiSession, Option<Response>>,
     realm: &RealmId,
     q: &AuthorizeQuery,
     raw_query: &str,
     headers: &axum::http::HeaderMap,
 ) -> Response {
     let now = state.clock.now();
+    let (session, refused) = match session {
+        Ok(session) => (Some(session), None),
+        Err(refused) => (None, refused),
+    };
     if session.is_none()
         && q.prompt != "none"
         && q.request.is_none()
         && q.request_uri.is_none()
         && names_a_metadata_document(state, realm, q).await
     {
-        return super::reauthentication::sign_in_redirect(state, realm, raw_query, now).await;
+        return match refused {
+            Some(page) => page,
+            None => super::reauthentication::sign_in_redirect(state, realm, raw_query, now).await,
+        };
     }
     let (mut params, max_age) =
         match authorize_params(state, realm, q, session.as_ref().map(|s| &s.user_id)).await {
@@ -287,12 +318,16 @@ async fn authorize_get_impl(
         .then(|| super::reauthentication::plain_query(&params, max_age.as_deref()));
     let raw_query = single_use.as_deref().unwrap_or(raw_query);
     let Some(ref session) = session else {
+        if let Some(page) = refused.filter(|_| params.prompt != "none") {
+            return page;
+        }
         return send_to_sign_in(state, realm, &params, raw_query, now).await;
     };
     params.mfa_proof = session.mfa_proof;
     params.sign_in = session.sign_in;
     params.session_id = Some(session.session_id.clone());
     params.resume = Some(raw_query.to_string());
+    params.browser_address.clone_from(&session.client_ip);
     let Ok(freshness) =
         super::reauthentication::SignInFreshness::parse(&params.prompt, max_age.as_deref())
     else {
@@ -494,6 +529,7 @@ async fn plain_params(
         sign_in: SignInMethod::Unknown,
         session_id: None,
         resume: None,
+        browser_address: None,
     })
 }
 
@@ -555,6 +591,7 @@ async fn par_params(
         sign_in: SignInMethod::Unknown,
         session_id: None,
         resume: None,
+        browser_address: None,
     };
     Ok((params, max_age))
 }
@@ -824,6 +861,7 @@ async fn approve_consent(
         sign_in: session.sign_in,
         session_id: Some(session.session_id.clone()),
         resume: None,
+        browser_address: session.client_ip.clone(),
     };
     let refusal = consent_gate_refusal(state, session, headers, &params).await;
     if let Some(mut refusal) = refusal {
@@ -1063,6 +1101,7 @@ async fn jar_params(
         sign_in: SignInMethod::Unknown,
         session_id: None,
         resume: None,
+        browser_address: None,
     };
     Ok((params, max_age.map(|secs| secs.to_string())))
 }
