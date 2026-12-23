@@ -174,7 +174,7 @@ pub(crate) fn run_config_reload(
     };
     let pid_path = match pid_file {
         Some(path) => path.to_path_buf(),
-        None => PathBuf::from(config.storage.data_dir).join("hearth.pid"),
+        None => crate::cli::serve::server_data_dir(&config).join("hearth.pid"),
     };
     let pid_str = std::fs::read_to_string(&pid_path).map_err(|e| {
         format!(

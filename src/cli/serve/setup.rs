@@ -84,12 +84,7 @@ pub(super) fn prepare_onboarding(
         build_email_sender(config, mailcatcher_state.as_ref(), Arc::clone(&node.clock))?;
     let email_service = Arc::new(build_email_service(email_sender, config)?);
 
-    let env_override = std::env::var("HEARTH_DEV_DATA_DIR").ok();
-    let data_dir = setup_data_dir(
-        config.dev_mode,
-        env_override.as_deref(),
-        &config.storage.data_dir,
-    );
+    let data_dir = server_data_dir(config);
     let setup_token: Option<String> = if config.onboarding.enabled {
         match hearth::identity::onboarding::ensure_setup_token(
             engines.identity.as_ref(),
@@ -115,6 +110,15 @@ pub(super) fn prepare_onboarding(
         data_dir,
         setup_token,
     })
+}
+
+pub(crate) fn server_data_dir(config: &Config) -> PathBuf {
+    let env_override = std::env::var("HEARTH_DEV_DATA_DIR").ok();
+    setup_data_dir(
+        config.dev_mode,
+        env_override.as_deref(),
+        &config.storage.data_dir,
+    )
 }
 
 fn setup_data_dir(dev_mode: bool, env_override: Option<&str>, config_data_dir: &str) -> PathBuf {

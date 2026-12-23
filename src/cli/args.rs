@@ -390,7 +390,10 @@ pub(crate) enum ConfigAction {
         )]
         config: PathBuf,
 
-        #[arg(long, help = "Check the file as `hearth serve --dev` does")]
+        #[arg(
+            long,
+            help = "The server runs with `--dev`: check the file and look for the server as `hearth serve --dev` does"
+        )]
         dev: bool,
 
         #[arg(

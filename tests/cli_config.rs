@@ -579,3 +579,33 @@ fn reload_finds_the_server_through_the_configured_data_dir() {
     assert!(message.contains("to reload"), "{message}");
     assert_eq!(server.wait().expect("signalled").signal(), Some(1));
 }
+
+#[cfg(unix)]
+#[test]
+fn reload_looks_for_a_dev_server_where_a_dev_server_keeps_its_data() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("hearth.yaml"), "server: { port: 9000 }\n").expect("config");
+    for (variable, value, expected) in [
+        (
+            "HEARTH_DEV_DATA_DIR",
+            "/srv/dev-store",
+            "/srv/dev-store/hearth.pid",
+        ),
+        (
+            "TMPDIR",
+            "/srv/tmp",
+            "/srv/tmp/hearth-dev-onboarding/hearth.pid",
+        ),
+    ] {
+        let missing = Command::new(hearth_bin())
+            .args(["config", "reload", "--dev"])
+            .env_remove("HEARTH_DEV_DATA_DIR")
+            .env(variable, value)
+            .current_dir(dir.path())
+            .output()
+            .expect("run hearth config reload");
+        assert_eq!(missing.status.code(), Some(1));
+        let message = String::from_utf8_lossy(&missing.stderr);
+        assert!(message.contains(expected), "{variable}: {message}");
+    }
+}
