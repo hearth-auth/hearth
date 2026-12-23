@@ -78,13 +78,13 @@ realms:
       passkey_requires_mfa: true   # enforce TOTP step after passkey authentication
       mfa_methods:
         - totp
-        - webauthn          # without it, no user can register a passkey
+        - webauthn          # lets users register a passkey
 ```
 
 - Passkeys are inherently multi-factor (possession + biometric). `passkey_requires_mfa: true`
   adds an explicit TOTP step on top — use only when a compliance control explicitly mandates it.
-- Setting `passkey_requires_mfa: true` without configuring `mfa_methods` accepts all enrolled
-  MFA factors (TOTP and WebAuthn hardware keys).
+- Keep `webauthn` in `mfa_methods`. Without it, no user can register a passkey.
+- The extra step is asked only of users who have set up TOTP.
 
 ---
 

@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use hearth::core::{ClientId, Clock as _, RealmId, SessionId, SystemClock, UserId};
+use hearth::core::{ClientId, Clock, FakeClock, RealmId, SessionId, SystemClock, UserId};
 use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
@@ -67,7 +67,13 @@ fn realm_config(methods: &[&str], mfa_required: bool) -> RealmConfig {
 }
 
 async fn rig(methods: &[&str], mfa_required: bool) -> Rig {
-    let h = TestHarness::in_process().await.expect("harness");
+    rig_with_clock(methods, mfa_required, Arc::new(SystemClock)).await
+}
+
+async fn rig_with_clock(methods: &[&str], mfa_required: bool, clock: Arc<dyn Clock>) -> Rig {
+    let h = TestHarness::in_process_with_clock(clock)
+        .await
+        .expect("harness");
     let identity = h.identity_arc();
     let realm = identity
         .create_realm(&CreateRealmRequest {
@@ -897,6 +903,57 @@ async fn email_codes_still_work_when_they_are_all_the_user_has() {
     fields.push(("code".to_string(), rest.trim().chars().take(6).collect()));
     browser.post_form(EMAIL_STEP, &fields).await;
     assert!(browser.has_cookie(SESSION));
+}
+
+async fn signs_in_with_a_code_of_age(lifetime: Option<u64>, resend: bool, age: i64) -> bool {
+    let clock = Arc::new(FakeClock::new(SystemClock.now()));
+    let rig = rig_with_clock(&["totp", "email_otp"], false, Arc::clone(&clock) as _).await;
+    let config = RealmConfig {
+        email_otp_expiry_seconds: lifetime,
+        ..realm_config(&["totp", "email_otp"], false)
+    };
+    rig.h
+        .identity()
+        .update_realm(
+            &rig.realm,
+            &UpdateRealmRequest {
+                config: Some(config),
+                ..Default::default()
+            },
+        )
+        .expect("update realm");
+    rig.set_password();
+    rig.enable_email_codes();
+    let (mut browser, _) = rig.password_step().await;
+    let mut page = body_text(browser.get(EMAIL_STEP).await).await;
+    if resend {
+        clock.advance(240 * 1_000_000);
+        page = body_text(browser.get(&format!("{EMAIL_STEP}?resend=1")).await).await;
+    }
+    let mut fields = hidden_fields(&page, EMAIL_STEP);
+    let mail = rig.mail.0.lock().expect("mailbox").pop().expect("an email");
+    let (_, rest) = mail.rsplit_once(": ").expect("code in the mail");
+    fields.push(("code".to_string(), rest.trim().chars().take(6).collect()));
+    clock.advance(age * 1_000_000);
+    browser.post_form(EMAIL_STEP, &fields).await;
+    browser.has_cookie(SESSION)
+}
+
+#[tokio::test]
+async fn a_mailed_code_works_for_as_long_as_the_mail_says() {
+    for (lifetime, resend, age, works) in [
+        (None, false, 590, true),
+        (None, false, 610, false),
+        (None, true, 590, true),
+        (Some(1_800), false, 1_790, true),
+        (Some(60), false, 70, false),
+    ] {
+        assert_eq!(
+            signs_in_with_a_code_of_age(lifetime, resend, age).await,
+            works,
+            "lifetime {lifetime:?}, sent again: {resend}, typed after {age} s"
+        );
+    }
 }
 
 #[tokio::test]

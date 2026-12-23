@@ -125,6 +125,42 @@ fn a_session_records_how_the_user_signed_in_or_why_the_network_policy_refused() 
 }
 
 #[test]
+fn a_flood_of_refused_addresses_does_not_hide_a_wrong_password() {
+    let (_dir, engine, clock, audit) = setup_engine_with_audit();
+    let realm = engine
+        .create_realm(&CreateRealmRequest {
+            name: "office".to_string(),
+            config: Some(RealmConfig {
+                cidr_policy: Some(CidrPolicy {
+                    deny: vec!["198.51.100.0/24".to_string()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        })
+        .expect("realm")
+        .id()
+        .clone();
+    let user = create_test_user(&engine, &realm);
+    for _ in 0..RECORDED_PER_WINDOW + 5 {
+        engine
+            .check_realm_network_policy(&realm, Some("198.51.100.9"))
+            .expect_err("the network policy refuses this address");
+    }
+    let limit = usize::try_from(RECORDED_PER_WINDOW).expect("limit");
+    assert_eq!(
+        events(&audit, &realm, AuditAction::LoginFailed).len(),
+        limit,
+        "refusals have a limit of their own"
+    );
+    clock.advance(1_000);
+    let wrong = CleartextPassword::new(b"not-the-password".to_vec());
+    let _ = engine.verify_password(&realm, user.id(), &wrong);
+    let details = last(&audit, &realm, AuditAction::LoginFailed);
+    assert_eq!(details["method"], "password", "{details}");
+}
+
+#[test]
 fn a_flood_of_failed_sign_ins_is_counted_and_not_all_recorded() {
     let (_dir, engine, clock, audit) = setup_engine_with_audit();
     let realm = create_test_realm(&engine);
