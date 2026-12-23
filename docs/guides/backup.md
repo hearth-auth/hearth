@@ -658,9 +658,10 @@ hearth backup restore \
 > Use the command line for a larger archive.
 >
 > A restore, over HTTP or from the command line, also looks at the volume of the data directory
-> before it writes the first record. It needs six times the size of the unpacked records there, plus
-> the same 5 %. That is what the log and the files took at most in our measurements. If there is
-> less, it says how much it needs and changes nothing. In a cluster only the node that takes the
+> before it writes the first record. It needs twelve times the size of the unpacked records there,
+> plus the same 5 %. In our measurements the log and the files took up to ten times that size for a
+> moment, and up to six times at the end. If there is less, it says how much it needs and changes
+> nothing. In a cluster only the node that takes the
 > request can look at its own volume: check the other nodes yourself.
 >
 > **Password costs.** A realm whose `password_memory_cost` or `password_time_cost` is below today's

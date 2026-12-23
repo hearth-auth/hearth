@@ -5,7 +5,7 @@ const MIB: u64 = 1024 * 1024;
 
 const MOST_ROOM_KEPT: u64 = 1024 * MIB;
 
-const DISK_PER_RECORD_BYTE: u64 = 6;
+const DISK_PER_RECORD_BYTE: u64 = 12;
 
 pub fn check_room(incoming: u64) -> io::Result<()> {
     check_volume(&std::env::temp_dir(), "temporary directory", incoming)
