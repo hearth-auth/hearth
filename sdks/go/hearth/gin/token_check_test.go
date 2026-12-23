@@ -49,3 +49,14 @@ func TestRefusalStatusAndChallenge(t *testing.T) {
 		}
 	}
 }
+
+func TestBearerSchemeIgnoresCase(t *testing.T) {
+	ti := newTestIssuer(t)
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	req.Header.Set("Authorization", "bearer "+ti.sign(t, nil))
+	rr := httptest.NewRecorder()
+	newRouter(ti.client()).ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("got %d, want 200", rr.Code)
+	}
+}

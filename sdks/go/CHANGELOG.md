@@ -5,6 +5,9 @@ All notable changes to `hearth-go` are documented here.
 ## [Unreleased]
 
 ### Security
+- **A token without an `exp` claim is refused** with `*TokenInvalidError`.
+- **Claim names are read exactly** — a signed custom claim such as `Permissions` no longer
+  replaces `permissions`.
 - **Admin calls refuse an id that would change the route** — an empty id, `.` or `..` now
   fails with `*ConfigurationError` before a request is sent. The HTTP library resolved it as a
   path step, so the call could reach another object.
@@ -68,6 +71,8 @@ All notable changes to `hearth-go` are documented here.
   Hearth to apply changes; read them with `GetRealm`/`ListRealms` (HEA-2171).
 
 ### Fixed
+- **`CompleteLogin` refuses an empty code verifier** with `*ConfigurationError`, before any request.
+- **The `Authorization` scheme may be written `bearer`** — its case does not count (RFC 9110 §11.1).
 - **Junk tokens no longer cause a key download each** — for tokens that name an unknown
   signing key, the client downloads the realm's keys at most once per 10 seconds.
 - **A confidential client can log in, refresh and use the device flow** — `CompleteLogin`,

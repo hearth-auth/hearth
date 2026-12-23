@@ -84,7 +84,7 @@ def _extract_bearer_asgi(scope: dict) -> str | None:
     for name, value in scope.get("headers", []):
         if name.lower() == b"authorization":
             auth = value.decode("latin-1")
-            if auth.startswith("Bearer "):
+            if auth[:7].lower() == "bearer ":
                 return auth[7:]
     return None
 
@@ -92,7 +92,7 @@ def _extract_bearer_asgi(scope: dict) -> str | None:
 def _extract_bearer_environ(environ: dict) -> str | None:
     """Return the Bearer token from a WSGI environ dict, or None."""
     auth = environ.get("HTTP_AUTHORIZATION", "")
-    if auth.startswith("Bearer "):
+    if auth[:7].lower() == "bearer ":
         return auth[7:]
     return None
 

@@ -184,11 +184,13 @@ class HearthClient:
         :param code: Authorization code from the callback ``code`` query parameter.
         :param code_verifier: PKCE verifier returned by :meth:`begin_login`.
         :param redirect_uri: Same ``redirect_uri`` used in :meth:`begin_login`.
-        :raises ConfigurationError: if ``client_id`` is not set.
+        :raises ConfigurationError: if ``client_id`` or *code_verifier* is empty.
         :raises HearthError: on non-200 HTTP responses.
         """
         if not self._client_id:
             raise ConfigurationError("client_id is required for complete_login")
+        if not code_verifier:
+            raise ConfigurationError("code_verifier is required for complete_login")
         return self.exchange_code(
             code, self._client_id, self._client_secret, redirect_uri, code_verifier
         )
@@ -672,6 +674,7 @@ class HearthClient:
                 issuer=expected_iss,
                 audience=expected_aud,
                 leeway=_CLOCK_SKEW_SECONDS,
+                options={"require": ["exp"]},
             )
         except jwt.ExpiredSignatureError as exc:
             raise TokenExpiredError(

@@ -292,8 +292,8 @@ export class HearthClient {
       throw new ConfigurationError("realmId is required for authorize()");
     }
     const body: Record<string, string> = { permission };
-    if (opts?.organizationId) body["organization_id"] = opts.organizationId;
-    if (opts?.resource) body["resource"] = opts.resource;
+    if (opts?.organizationId !== undefined) body["organization_id"] = opts.organizationId;
+    if (opts?.resource !== undefined) body["resource"] = opts.resource;
 
     try {
       const resp = await fetch(`${this.issuerUrl}/oauth/authorize`, {
@@ -414,6 +414,7 @@ export class HearthClient {
    * @param code - The `code` query parameter from the callback URL.
    * @param codeVerifier - The verifier returned by {@link beginLogin}.
    * @param redirectUri - The same redirect URI passed to {@link beginLogin}.
+   * @throws {@link ConfigurationError} when `codeVerifier` is empty.
    * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
    */
   async completeLogin(
@@ -421,6 +422,9 @@ export class HearthClient {
     codeVerifier: string,
     redirectUri: string,
   ): Promise<TokenResponse> {
+    if (!codeVerifier) {
+      throw new ConfigurationError("codeVerifier is required for completeLogin()");
+    }
     return this.exchangeCode(code, redirectUri, { codeVerifier });
   }
 

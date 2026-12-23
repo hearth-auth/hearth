@@ -160,7 +160,7 @@ class HearthFastAPIDep:
             "Authorization", ""
         )
 
-        token = auth_header[7:] if auth_header.startswith("Bearer ") else None
+        token = auth_header[7:] if auth_header[:7].lower() == "bearer " else None
         try:
             claims = self._guard.check(token)
         except _Refused as refusal:

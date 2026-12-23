@@ -24,6 +24,7 @@ package hearthgin
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	hearth "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
@@ -76,7 +77,7 @@ func WithOnUnauthorized(fn func(c *gin.Context)) MiddlewareOption {
 // defaultExtractor strips the "Bearer " prefix from the Authorization header.
 func defaultExtractor(c *gin.Context) string {
 	auth := c.GetHeader("Authorization")
-	if len(auth) > 7 && auth[:7] == "Bearer " {
+	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
 		return auth[7:]
 	}
 	return ""

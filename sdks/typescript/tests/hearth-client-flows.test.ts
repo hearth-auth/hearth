@@ -272,6 +272,14 @@ describe("HearthClient.completeLogin()", () => {
     expect(body.get("redirect_uri")).toBe("https://app.example.com/callback");
     expect(result.access_token).toBe(TOKEN_RESPONSE.access_token);
   });
+
+  it("refuses an empty codeVerifier before any request", async () => {
+    const spy = stubFetch([json(TOKEN_RESPONSE)]);
+    await expect(
+      makeClient().completeLogin("code", "", "https://app.example.com/callback"),
+    ).rejects.toThrow(ConfigurationError);
+    expect(apiCalls(spy)).toHaveLength(0);
+  });
 });
 
 // ── userinfo ───────────────────────────────────────────────────────────────

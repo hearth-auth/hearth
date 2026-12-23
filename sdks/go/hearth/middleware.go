@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 )
 
 // MiddlewareConfig configures a RequirePermission middleware factory.
@@ -73,7 +74,7 @@ func ClaimsFromContext(ctx context.Context) (*Claims, bool) {
 // bearerToken is the default TokenExtractor: strips "Bearer " prefix.
 func bearerToken(r *http.Request) string {
 	auth := r.Header.Get("Authorization")
-	if len(auth) > 7 && auth[:7] == "Bearer " {
+	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
 		return auth[7:]
 	}
 	return ""

@@ -197,3 +197,13 @@ describe("Claims.notBefore()", () => {
     expect(new Claims({}).notBefore()).toBeNull();
   });
 });
+
+// ── scopes() ───────────────────────────────────────────────────────────────
+
+describe("Claims.scopes()", () => {
+  it("reads the scope claim, not a custom claim named scopes", () => {
+    const c = Claims.decode(forgeJwt({ scope: "openid docs", scopes: ["admin"] }));
+    expect(c.scopes()).toEqual(["openid", "docs"]);
+    expect(c.hasScope("admin")).toBe(false);
+  });
+});

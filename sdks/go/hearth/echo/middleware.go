@@ -24,6 +24,7 @@ package hearthecho
 
 import (
 	"net/http"
+	"strings"
 
 	hearth "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 	"github.com/labstack/echo/v5"
@@ -78,7 +79,7 @@ func WithOnUnauthorized(fn func(c *echo.Context) error) MiddlewareOption {
 // defaultExtractor strips the "Bearer " prefix from the Authorization header.
 func defaultExtractor(c *echo.Context) string {
 	auth := c.Request().Header.Get("Authorization")
-	if len(auth) > 7 && auth[:7] == "Bearer " {
+	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
 		return auth[7:]
 	}
 	return ""

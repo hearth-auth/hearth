@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	josejson "github.com/go-jose/go-jose/v4/json"
 	"github.com/google/uuid"
 )
 
@@ -286,7 +287,7 @@ func decodeClaims(token string) *rbacClaims {
 		}
 	}
 	var claims rbacClaims
-	if err := json.Unmarshal(payload, &claims); err != nil {
+	if err := josejson.Unmarshal(payload, &claims); err != nil {
 		return nil
 	}
 	return &claims

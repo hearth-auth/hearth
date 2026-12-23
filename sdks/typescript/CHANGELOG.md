@@ -24,6 +24,10 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   revoked session at once, use introspection or decision mode.
 
 ### Security
+- **`authorize()` sends an empty `organizationId` or `resource`**, and Hearth refuses it. The SDK
+  left it out, so the check ran without that limit.
+- **`scopes()`, `hasScope()` and `requiredScope` read only the `scope` claim**, not a custom claim
+  named `scopes`.
 - **Admin calls refuse an id that would change the route** — an empty id, `.` or `..` now
   fails with `ConfigurationError` before a request is sent. The HTTP library resolved it as a
   path step, so the call could reach another object.
@@ -100,6 +104,7 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   (HEA-2171).
 
 ### Fixed
+- **`completeLogin` refuses an empty code verifier** with `ConfigurationError`, before any request.
 - **Junk tokens no longer cause a key download each** — for tokens that name an unknown
   signing key, the client downloads the realm's keys at most once per 10 seconds. Requests that need the keys at the same time share one download.
 - **Browser logout ends the Hearth session** — `createHearthAuth` sends the browser to the
