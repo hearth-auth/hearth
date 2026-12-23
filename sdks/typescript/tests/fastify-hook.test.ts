@@ -137,3 +137,44 @@ describe.each(["onRequest", "preHandler"] as const)("a client that hangs up, %s 
     expect(handler).not.toHaveBeenCalled();
   });
 });
+
+describe("a hook that is not called the way Fastify calls it", () => {
+  it.each([
+    ["a token of another key", () => other.sign({ permissions: ["docs.write"] })],
+    ["a token without the permission", () => issuer.sign({})],
+    ["a permitted token", () => issuer.sign({ permissions: ["docs.write"] })],
+  ])("answers 500 when an async wrapper leaves out done: %s", async (_name, sign) => {
+    vi.stubGlobal("fetch", vi.fn(issuer.fetchImpl()));
+    const handler = vi.fn(async () => ({ deleted: true }));
+    const hook = hearthFastifyHook({
+      client: new HearthClient({ issuerUrl: issuer.issuer }),
+      requiredPermission: "docs.write",
+    }) as unknown as (request: unknown, reply: unknown) => Promise<void>;
+    const app = Fastify();
+    app.addHook("onRequest", async (request, reply) => {
+      await hook(request, reply);
+    });
+    app.delete("/docs/1", handler);
+    const response = await app.inject({
+      method: "DELETE",
+      url: "/docs/1",
+      headers: { authorization: `Bearer ${await sign()}` },
+    });
+    await app.close();
+    expect(response.statusCode).toBe(500);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("passes an error on when the check fails without a reason", async () => {
+    const client = new HearthClient({ issuerUrl: issuer.issuer });
+    const headers = {
+      get authorization(): string {
+        throw undefined;
+      },
+    };
+    const done = vi.fn();
+    hearthFastifyHook({ client })({ headers } as never, {} as never, done);
+    await vi.waitFor(() => expect(done).toHaveBeenCalled());
+    expect(done.mock.calls[0]![0]).toBeInstanceOf(Error);
+  });
+});
