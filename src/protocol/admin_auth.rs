@@ -888,11 +888,22 @@ pub(crate) fn takes_own_admin(
     crate::identity::keys::is_system_realm(realm_id)
         && !rbac
             .resolve_without(actor, realm_id, removal)
-            .is_ok_and(|held| {
-                held.permissions
-                    .iter()
-                    .any(|p| p.as_str() == "hearth.admin")
-            })
+            .is_ok_and(|held| gives_admin(&held))
+}
+
+pub(crate) fn holds_admin(
+    rbac: &dyn crate::rbac::RbacEngine,
+    realm_id: &RealmId,
+    user: &UserId,
+) -> bool {
+    rbac.resolve_uncapped(user, realm_id, None)
+        .is_ok_and(|held| gives_admin(&held))
+}
+
+fn gives_admin(held: &crate::rbac::ResolvedPermissions) -> bool {
+    held.permissions
+        .iter()
+        .any(|p| p.as_str() == SUPERUSER_PERMISSION)
 }
 
 pub(crate) fn is_own_operator_account(realm_id: &RealmId, actor: &UserId, target: &UserId) -> bool {

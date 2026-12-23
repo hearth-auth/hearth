@@ -4,7 +4,8 @@ The last administrator of a server could delete or disable their own account, or
 
 ## What Changes
 
-- An operator, an administrator in the system realm, cannot delete or disable their own account or take away their own `hearth.admin`. Another operator has to do it. The admin API answers `409`, the console shows the reason.
+- An operator, an administrator in the system realm, cannot delete or disable their own account or take away their own `hearth.admin`. Another operator has to do it. The admin API and SCIM answer `409`, the console shows the reason.
+- The limits on the size of a token no longer decide who may use the console. An operator in more than 50 groups, for example, got `403` on every page and could not undo it.
 - The console lists everybody who holds `hearth.admin` in the realm, however they got it.
 - "Revoke" and the check box "Admin role" change nothing while the user also gets the rights from somewhere else. The console names each group, role or direct permission to take away first.
 

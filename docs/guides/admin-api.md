@@ -72,9 +72,10 @@ holders of a changed role over a token limit, the log says how many users get no
 **Your own operator account.** An operator, a user with `hearth.admin` in the system realm, cannot
 delete or disable their own account, and cannot take away their own `hearth.admin`, for example by
 deleting the group it comes from. `PATCH`/`DELETE /admin/users/{id}` and the `disable` operation of
-`POST /admin/users/bulk` answer `409 own_account`; the console shows the reason. Let another
-operator make the change. This is one check before the change: two operators who remove each other at
-the same moment can both succeed.
+`POST /admin/users/bulk` answer `409 own_account`, SCIM answers `409`; the console shows the reason.
+Let another operator make the change. This is one check before the change. Two operators who remove
+each other at the same moment can both succeed, and so can one operator who sends two removals of
+their own rights at the same moment. Keep at least two operators.
 
 ### List users
 

@@ -9,17 +9,9 @@ pub(super) fn check_user_admin(
     realm_id: &RealmId,
     user_id: &crate::core::UserId,
 ) -> bool {
-    match state
-        .rbac
-        .resolve_permissions(user_id, realm_id, None, None)
-    {
-        Ok(resolved) => resolved
-            .permissions
-            .iter()
-            .any(|p| p.as_str() == "hearth.admin"),
-        Err(_) => false,
-    }
+    crate::protocol::admin_auth::holds_admin(state.rbac.as_ref(), realm_id, user_id)
 }
+
 pub(super) fn check_admin_ends_with_the_role(
     state: &Arc<WebState>,
     realm_id: &RealmId,

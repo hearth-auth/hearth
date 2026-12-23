@@ -11,7 +11,7 @@ use hearth::protocol::http::AppState;
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{
     AssignRoleRequest, AssignmentId, CreateGroupRequest, CreateRoleRequest, GroupId, GroupMember,
-    Permission, RoleId, Scope, Subject, UserPermissionGrant,
+    Permission, RbacError, RoleId, Scope, Subject, UserPermissionGrant,
 };
 use hearth_test_support::common;
 use serde_json::json;
@@ -484,4 +484,92 @@ async fn the_console_lists_every_administrator_and_names_what_else_gives_the_rig
         !f.is_admin(&f.tenant, &member),
         "now the role is the last source"
     );
+}
+
+#[tokio::test]
+async fn an_operator_over_a_token_limit_still_runs_the_console() {
+    let f = Fixture::new().await;
+    let rbac = f.h.rbac();
+    let admin_role = f.realm_admin(&f.system);
+    let role_with = |name: String, permissions: Vec<Permission>| {
+        let request = CreateRoleRequest {
+            name,
+            permissions,
+            ..CreateRoleRequest::default()
+        };
+        rbac.create_role(&f.system, &request).expect("role").id
+    };
+
+    let many_groups = f.operator("groups");
+    let member = GroupMember::User(many_groups.clone());
+    let groups: Vec<_> = (0..51)
+        .map(|n| f.group_with(&f.system, &format!("g{n}"), &member))
+        .collect();
+    let leave = format!(
+        "groups/{}/members/user/{}/remove",
+        groups[0].as_uuid(),
+        many_groups.as_uuid()
+    );
+
+    let many_roles = f.operator("roles");
+    let subject = Subject::User(many_roles.clone());
+    let roles: Vec<_> = (0..50)
+        .map(|n| {
+            f.assign(
+                &f.system,
+                subject.clone(),
+                &role_with(format!("r{n}"), vec![]),
+            )
+        })
+        .collect();
+    let unassign = format!(
+        "users/{}/roles/{}/unassign",
+        many_roles.as_uuid(),
+        roles[0].as_uuid()
+    );
+
+    let many_permissions = f.operator("permissions");
+    let wide = (0..100).map(|n| Permission::new(format!("app.p{n}")).expect("name"));
+    let wide = role_with("wide".into(), wide.collect());
+    f.assign(&f.system, Subject::User(many_permissions.clone()), &wide);
+    let delete = format!("rbac/roles/{}/delete", wide.as_uuid());
+
+    for (operator, undo) in [
+        (&many_groups, leave),
+        (&many_roles, unassign),
+        (&many_permissions, delete),
+    ] {
+        f.assign(&f.system, Subject::User(operator.clone()), &admin_role);
+        let token = || rbac.resolve_permissions(operator, &f.system, None, None);
+        assert!(
+            matches!(token(), Err(RbacError::TokenSizeExceeded { .. })),
+            "{undo}: a token stays refused"
+        );
+        let page = f.page(operator, "system", None).await;
+        let email = f.h.identity().get_user(&f.system, operator).expect("read");
+        assert!(
+            page.contains(email.expect("user").email()),
+            "{undo}: listed"
+        );
+        let answer = f.post(operator, &format!("system/{undo}"), "", false).await;
+        assert_eq!(answer.status(), StatusCode::SEE_OTHER, "{undo}");
+        assert!(f.is_admin(&f.system, operator), "{undo}");
+    }
+
+    let user = f.h.identity().create_user(&f.tenant, &user_request("over"));
+    let user = user.expect("user").id().clone();
+    for n in 0..51 {
+        f.group_with(
+            &f.tenant,
+            &format!("g{n}"),
+            &GroupMember::User(user.clone()),
+        );
+    }
+    let held = f.realm_admin(&f.tenant);
+    f.assign(&f.tenant, Subject::User(user.clone()), &held);
+    let page = f.page(&many_groups, &f.tenant_name, None).await;
+    assert!(page.contains("over@example.com"));
+    let revoke = format!("{}/admins/{}/revoke", f.tenant_name, user.as_uuid());
+    f.post(&many_groups, &revoke, "", false).await;
+    assert_eq!(f.assignments(&user), 0, "Revoke works over the limit");
 }

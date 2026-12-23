@@ -1,6 +1,8 @@
 use axum::body::{Body, Bytes};
-use hearth::core::RealmId;
-use hearth::identity::{CreateUserRequest, MfaProof, SessionContext};
+use hearth::core::{RealmId, UserId};
+use hearth::identity::{
+    CreateUserRequest, MfaProof, SessionContext, UpdateUserRequest, UserStatus,
+};
 use hearth::protocol::http::AppState;
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use hearth_test_support::common::TestHarness;
@@ -142,6 +144,7 @@ struct Caller {
     name: &'static str,
     bearer: Option<String>,
     realm: RealmId,
+    id: UserId,
 }
 
 impl Rig {
@@ -172,6 +175,11 @@ impl Rig {
             identity.create_user(realm, &request)
         };
         let user = user.expect("user").id().clone();
+        let active = UpdateUserRequest {
+            status: Some(UserStatus::Active),
+            ..Default::default()
+        };
+        identity.update_user(realm, &user, &active).expect("active");
         if let Some(role) = role {
             let role = self.h.rbac().get_role_by_name(realm, role);
             let assign = AssignRoleRequest {
@@ -193,6 +201,7 @@ impl Rig {
             name,
             bearer: Some(tokens.expect("tokens").access_token().to_string()),
             realm: realm.clone(),
+            id: user,
         }
     }
 
@@ -261,6 +270,7 @@ async fn every_admin_and_scim_route_refuses_a_request_that_would_work() {
         name,
         bearer: bearer.map(str::to_string),
         realm: tenant.clone(),
+        id: UserId::new(uuid::Uuid::nil()),
     };
     let refused = [
         stranger("nobody", None),
@@ -305,6 +315,36 @@ async fn every_admin_and_scim_route_refuses_a_request_that_would_work() {
         }
         if !answers.iter().any(past_the_check) {
             wrong.push(format!("{template}: no admin gets in: {answers:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
+}
+
+#[tokio::test]
+async fn no_route_ends_the_callers_own_operator_account() {
+    let rig = Rig::new().await;
+    let system = RealmId::new(uuid::Uuid::nil());
+    let mut wrong = Vec::new();
+    for (template, method, uri) in admin_routes(&system) {
+        if method == "GET" {
+            continue;
+        }
+        let operator = rig.user("an operator", &system, Some("realm.admin"));
+        let id = operator.id.as_uuid().to_string();
+        let uri = uri.replace(&uuid::Uuid::from_u128(0xff).to_string(), &id);
+        for body in [
+            r#"{"status":"USER_STATUS_DISABLED"}"#.to_string(),
+            r#"{"userName":"own@example.com","active":false}"#.to_string(),
+            r#"{"Operations":[{"op":"replace","path":"active","value":false}]}"#.to_string(),
+            format!(r#"{{"operation":"disable","user_ids":["{id}"]}}"#),
+        ] {
+            let (status, _) = rig.send(&method, &uri, &body, &operator).await;
+            let user = rig.h.identity().get_user(&system, &operator.id);
+            let active = user.expect("read").map(|user| user.status());
+            if active != Some(UserStatus::Active) {
+                wrong.push(format!("{template} answers {status} to {body}"));
+                break;
+            }
         }
     }
     assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
