@@ -49,7 +49,7 @@ impl EmbeddedIdentityEngine {
 
         let aud = self.exchange_audience(realm_id, request, &subject_claims)?;
 
-        let signing_key = self.get_signing_key_or_default(realm_id);
+        let signing_key = self.issuing_key(realm_id)?;
         let jti = uuid::Uuid::new_v4().to_string();
         let mut issued_claims = self.exchanged_token_claims(
             realm_id,

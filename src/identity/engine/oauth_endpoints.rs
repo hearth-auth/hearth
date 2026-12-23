@@ -863,7 +863,7 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
             &granted_scopes,
             claims.oid.as_deref(),
             ClaimTarget::AccessToken,
-        );
+        )?;
 
         if claims.act.is_some() {
             permissions = permissions_of_both(
@@ -944,7 +944,7 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
             &scope_set,
             claims.oid.as_deref(),
             ClaimTarget::UserInfo,
-        );
+        )?;
 
         let email = custom.text("email").map(str::to_string);
         let name = custom.text("name").map(str::to_string);

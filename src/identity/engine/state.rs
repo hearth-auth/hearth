@@ -60,8 +60,6 @@ pub struct EmbeddedIdentityEngine {
     pub(super) webauthn_challenges: WebAuthnChallengeStore,
     // INVARIANT: inner (per-user) guard held only across the sync count-check + create window; no .await in scope.
     pub(super) session_limit_locks: advisory_lock::AdvisoryLockMap,
-    // INVARIANT: inner (per-realm) guard held only across the sync JTI check-and-consume window; no .await in scope.
-    pub(super) jti_locks: advisory_lock::AdvisoryLockMap,
     pub(super) token_redemption_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     // INVARIANT: outer guard released in scoped block before inner per-request lock is acquired.
     // INVARIANT: inner (per-request) guard held only across the sync read-check-mint-write window; no .await in scope.

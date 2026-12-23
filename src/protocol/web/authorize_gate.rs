@@ -5,15 +5,15 @@ use axum::response::{IntoResponse, Redirect, Response};
 use crate::core::{ClientId, RealmId, SessionId, Timestamp, UserId};
 use crate::identity::ra_token::OidcParams;
 use crate::identity::{
-    canonicalize_scopes, AuthorizationRequest, CodeChallengeMethod, ConsentState, MfaProof,
-    PendingAuthorizationRequest, ResponseMode, SignInMethod,
+    canonicalize_scopes, ApplicationStatus, AuthorizationRequest, CodeChallengeMethod,
+    ConsentState, MfaProof, PendingAuthorizationRequest, ResponseMode, SignInMethod,
 };
 
 use super::handlers::append_cookie;
 use super::handlers_common;
 use super::oauth_consent::{
-    authorization_error_redirect, build_authorization_redirect, issue_ticket_cookie, ErrorReturn,
-    CONSENT_TICKET_TTL_SECS,
+    authorization_error_redirect, build_authorization_redirect, issue_ticket_cookie,
+    require_redirect_uri, ErrorReturn, CONSENT_TICKET_TTL_SECS,
 };
 use super::WebState;
 
@@ -273,8 +273,12 @@ async fn consent_gate(
     now: Timestamp,
 ) -> Response {
     match state.identity.get_client(realm, &params.client_id).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return handlers_common::bad_request("unknown client"),
+        Ok(Some(client)) if client.status() == ApplicationStatus::Active => {
+            if let Err(refusal) = require_redirect_uri(&client, &params.redirect_uri) {
+                return refusal;
+            }
+        }
+        Ok(_) => return handlers_common::bad_request("unknown client"),
         Err(e) => {
             tracing::warn!(error = %e, "authorize: get_client failed at the consent gate");
             return handlers_common::server_error();
@@ -525,6 +529,20 @@ pub(super) async fn issue_code(
         Err(crate::identity::IdentityError::InvalidTarget { .. }) => handlers_common::bad_request(
             "invalid_target: resource is not a registered protected resource",
         ),
+        Err(
+            e @ (crate::identity::IdentityError::InvalidGrant { .. }
+            | crate::identity::IdentityError::InvalidInput { .. }),
+        ) => {
+            tracing::info!(error = %e, "authorize: the request was refused at code issuance");
+            let to = ErrorReturn {
+                redirect_uri: &params.redirect_uri,
+                state: &params.state,
+                response_mode: params.response_mode.as_ref(),
+            };
+            let why = "the request cannot be used; its nonce was used already, or a parameter is \
+                       missing or invalid";
+            authorization_error_redirect(state, realm, &to, "invalid_request", why).await
+        }
         Err(e) => {
             tracing::warn!(error = %e, "authorize: code issuance failed");
             handlers_common::server_error()

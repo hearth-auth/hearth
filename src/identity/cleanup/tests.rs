@@ -1271,3 +1271,44 @@ fn the_session_family_sweep_caches_none_of_the_families_it_checks() {
         "(hot-tier entries, block-cache bytes): the sweep cached nothing"
     );
 }
+
+#[test]
+fn sweep_expired_removes_abandoned_provider_sign_ins_and_keeps_open_ones() {
+    use crate::identity::federation::StateBag;
+
+    let (s, _dir) = storage();
+    let realm = RealmId::generate();
+    let clock = fake_clock(T0 + ONE_HOUR);
+    let mut kept = Vec::new();
+    for (name, expires_at) in [("old", T0 + ONE_HOUR - 1), ("open", T0 + ONE_HOUR + 1)] {
+        let bag = serde_json::to_vec(&StateBag {
+            state_token: name.to_string(),
+            realm_id: realm.clone(),
+            idp_id: crate::core::IdpId::generate(),
+            nonce: "n".to_string(),
+            pkce_verifier: "v".to_string(),
+            return_to: "/".to_string(),
+            expires_at: Timestamp::from_micros(expires_at),
+            apple_user_json: None,
+        })
+        .expect("state");
+        let state = keys::encode_federation_state_key(name);
+        s.put(&realm, &state, &bag).expect("put state");
+        let confirm = keys::encode_federation_confirm_key(name);
+        let ticket = format!(r#"{{"expires_at":{expires_at}}}"#);
+        s.put(&realm, &confirm, ticket.as_bytes())
+            .expect("put ticket");
+        kept = vec![state, confirm];
+    }
+
+    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default());
+
+    assert_eq!(stats.federation_states_deleted, 2, "{stats:?}");
+    for key in kept {
+        assert!(
+            s.get(&realm, &key).expect("get").is_some(),
+            "an open sign-in was removed: {}",
+            String::from_utf8_lossy(&key)
+        );
+    }
+}

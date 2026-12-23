@@ -25,5 +25,5 @@ pub use signature::{
 pub use sp::{SamlSpOutcome, SamlSpService};
 pub use types::{
     AttributeMap, SamlIdpConfig, SamlNameIdFormat, SamlStateBag, SAML_ASSERTION_SENTINEL_SKEW_SECS,
-    SAML_STATE_MAX_PER_REALM, SAML_STATE_TTL_SECS,
+    SAML_STATE_TTL_SECS,
 };

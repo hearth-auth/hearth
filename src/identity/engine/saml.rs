@@ -222,30 +222,6 @@ impl EmbeddedIdentityEngine {
         &self,
         bag: &crate::identity::federation::saml::SamlStateBag,
     ) -> Result<(), IdentityError> {
-        let now_secs = self.clock.now().as_micros() / 1_000_000;
-        let live = crate::identity::cleanup::sweep_saml_states(
-            &bag.realm_id,
-            self.storage.as_ref(),
-            now_secs,
-        )
-        .map(|_| ())
-        .and_then(|()| {
-            let prefix = keys::saml_state_scan_prefix();
-            let end = keys::prefix_end(&prefix);
-            self.storage
-                .scan(&bag.realm_id, &prefix, &end)
-                .map(|e| e.len())
-        })
-        .map_err(Self::storage_err)?;
-        if live >= crate::identity::federation::saml::SAML_STATE_MAX_PER_REALM {
-            tracing::warn!(
-                realm = %bag.realm_id,
-                live,
-                "SAML request-state capacity reached; refusing new SP-initiated login"
-            );
-            return Err(IdentityError::RateLimited);
-        }
-
         let key = keys::encode_saml_state_key(&bag.token);
         let bytes = serde_json::to_vec(bag).map_err(|e| IdentityError::Serialization {
             reason: e.to_string(),

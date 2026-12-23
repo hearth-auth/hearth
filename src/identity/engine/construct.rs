@@ -113,7 +113,6 @@ impl EmbeddedIdentityEngine {
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             webauthn_challenges: WebAuthnChallengeStore::new(),
             session_limit_locks: Mutex::new(HashMap::new()),
-            jti_locks: Mutex::new(HashMap::new()),
             token_redemption_locks: Mutex::new(HashMap::new()),
             approval_locks: Mutex::new(HashMap::new()),
             // INVARIANT: outer guard released in scoped block before inner per-txn lock is acquired.
@@ -203,7 +202,6 @@ impl EmbeddedIdentityEngine {
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             webauthn_challenges: WebAuthnChallengeStore::new(),
             session_limit_locks: Mutex::new(HashMap::new()),
-            jti_locks: Mutex::new(HashMap::new()),
             token_redemption_locks: Mutex::new(HashMap::new()),
             approval_locks: Mutex::new(HashMap::new()),
             // INVARIANT: outer guard released in scoped block before inner per-txn lock is acquired.

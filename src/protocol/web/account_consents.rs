@@ -89,7 +89,10 @@ pub async fn account_applications(
     State(state): State<Arc<WebState>>,
     session: UiSession,
 ) -> Response {
-    let rows = load_consents(&state, &session).await;
+    let rows = match load_consents(&state, &session).await {
+        Ok(rows) => rows,
+        Err(e) => return handlers_common::lookup_failed(&e),
+    };
     let admin = super::handlers::is_admin(state.as_ref(), &session);
     render(&AccountApplicationsTemplate {
         consents: rows,
@@ -108,7 +111,10 @@ pub async fn account_applications(
 }
 
 pub async fn consents_index(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
-    let rows = load_consents(&state, &session).await;
+    let rows = match load_consents(&state, &session).await {
+        Ok(rows) => rows,
+        Err(e) => return handlers_common::lookup_failed(&e),
+    };
     let admin = super::handlers::is_admin(state.as_ref(), &session);
     let mut tmpl = ConsentsIndexTemplate::new(
         &session,
@@ -178,8 +184,9 @@ pub async fn revoke_all_consents(
             return handlers_common::server_error();
         }
     };
+    let mut failed = false;
     for entry in &entries {
-        let _ = state
+        let revoked = state
             .identity
             .revoke_consent(
                 &session.realm_id,
@@ -187,21 +194,33 @@ pub async fn revoke_all_consents(
                 &entry.record.client_id,
                 &crate::audit::Actor::User(session.user_id.clone()),
             )
-            .await
-            .is_ok();
+            .await;
+        match revoked {
+            Ok(_) | Err(IdentityError::ConsentNotFound) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "revoke_all_consents: one consent was not revoked");
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        return handlers_common::server_error();
     }
     Redirect::to("/ui/account/applications").into_response()
 }
 
-async fn load_consents(state: &Arc<WebState>, session: &UiSession) -> Vec<ConsentRow> {
+async fn load_consents(
+    state: &Arc<WebState>,
+    session: &UiSession,
+) -> Result<Vec<ConsentRow>, IdentityError> {
     let texts = ScopeTexts::read(state, &session.realm_id)
         .await
         .unwrap_or_default();
-    state
+    let entries = state
         .identity
         .list_consents_by_user(&session.realm_id, &session.user_id)
-        .await
-        .unwrap_or_default()
+        .await?;
+    Ok(entries
         .into_iter()
         .map(|e: ConsentListEntry| ConsentRow {
             client_id: e.record.client_id.as_uuid().to_string(),
@@ -213,7 +232,7 @@ async fn load_consents(state: &Arc<WebState>, session: &UiSession) -> Vec<Consen
             updated_at: format_ts(e.record.updated_at),
             updated_at_iso: super::format_ts_iso(e.record.updated_at),
         })
-        .collect()
+        .collect())
 }
 
 fn format_ts(ts: crate::core::Timestamp) -> String {

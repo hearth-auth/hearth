@@ -2015,3 +2015,92 @@ async fn consent_given_in_an_organization_is_bound_to_it() {
         "consent in acme does not cover realm context"
     );
 }
+
+async fn decide(
+    rig: &Rig,
+    cookie: &str,
+    csrf: &str,
+    ticket: &str,
+    decision: &str,
+) -> axum::response::Response {
+    let form = format!("_csrf={csrf}&ticket={ticket}&decision={decision}");
+    rig.app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ui/oauth/consent")
+                .header(
+                    header::COOKIE,
+                    with_ticket_cookie(cookie, &rig.alice_id, ticket),
+                )
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(form))
+                .expect("req"),
+        )
+        .await
+        .expect("oneshot")
+}
+
+#[tokio::test]
+async fn a_request_refused_at_the_last_step_goes_back_to_the_app() {
+    let rig = build_rig();
+    let csrf = "csrf-nonce";
+    let cookie = auth_cookie(&rig.realm_id, &rig.alice_session, csrf);
+    let open = authorize_get(&rig, &cookie, &[("nonce", "n1")]).await;
+    let ticket = ticket_from_response(&open).expect("ticket");
+    let first = decide(&rig, &cookie, csrf, &ticket, "approve&scope=profile").await;
+    let first = continue_target(&first).expect("first answer");
+    assert!(first.contains("code="), "{first}");
+
+    let again = authorize_get(&rig, &cookie, &[("nonce", "n1")]).await;
+    let again = location_header(&again).expect("an answer for the app, not an error page");
+    assert!(again.starts_with("https://app.example.com/cb?"), "{again}");
+    assert_eq!(
+        query_param(&again, "error").as_deref(),
+        Some("invalid_request")
+    );
+    assert_eq!(query_param(&again, "state").as_deref(), Some("xyz"));
+}
+
+#[tokio::test]
+async fn approving_no_scope_is_a_refusal_and_stores_nothing() {
+    let rig = build_rig();
+    let csrf = "csrf-none";
+    let cookie = auth_cookie(&rig.realm_id, &rig.alice_session, csrf);
+    let open = authorize_get(&rig, &cookie, &[]).await;
+    let ticket = ticket_from_response(&open).expect("ticket");
+    let answer = decide(&rig, &cookie, csrf, &ticket, "approve").await;
+    let to = continue_target(&answer).expect("an answer for the app");
+    assert!(to.contains("error=access_denied"), "{to}");
+    let consents = rig
+        .identity
+        .list_consents_by_user(&rig.realm_id, &rig.alice_id)
+        .expect("consents");
+    assert_eq!(consents.len(), 0, "nothing was approved");
+}
+
+#[tokio::test]
+async fn a_decision_never_goes_to_an_address_the_app_no_longer_has() {
+    for decision in ["deny", "approve&scope=profile"] {
+        let rig = build_rig();
+        let csrf = "csrf-gone";
+        let cookie = auth_cookie(&rig.realm_id, &rig.alice_session, csrf);
+        let open = authorize_get(&rig, &cookie, &[]).await;
+        let ticket = ticket_from_response(&open).expect("ticket");
+        rig.identity
+            .update_client(
+                &rig.realm_id,
+                rig.untrusted_client.client_id(),
+                &hearth::identity::UpdateClientRequest {
+                    redirect_uris: Some(vec!["https://app.example.com/new".to_string()]),
+                    ..Default::default()
+                },
+            )
+            .expect("replace the address");
+        let answer = decide(&rig, &cookie, csrf, &ticket, decision).await;
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{decision}");
+        assert_eq!(location_header(&answer), None, "{decision}");
+        assert_eq!(continue_target(&answer), None, "{decision}");
+    }
+}

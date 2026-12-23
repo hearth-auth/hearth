@@ -8,7 +8,8 @@ fn with_legacy_ids(engine: &EmbeddedIdentityEngine, realm: &RealmId, token: &str
     claims.sid = format!("session_{}", claims.sid);
     claims.tid = format!("realm_{}", claims.tid);
     engine
-        .get_signing_key_or_default(realm)
+        .issuing_key(realm)
+        .expect("signing key")
         .issue_token(&claims)
         .expect("re-sign")
 }

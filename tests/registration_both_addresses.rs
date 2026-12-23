@@ -66,6 +66,13 @@ impl Fixture {
             .await
             .expect("response");
             let status = resp.status();
+            assert_eq!(
+                resp.headers()
+                    .get("cache-control")
+                    .map(axum::http::HeaderValue::as_bytes),
+                Some(&b"no-store"[..]),
+                "an answer that can hold a client secret must not be cached"
+            );
             let bytes = to_bytes(resp.into_body(), 1 << 20).await.expect("body");
             answers.push((status, serde_json::from_slice(&bytes).expect("JSON")));
         }

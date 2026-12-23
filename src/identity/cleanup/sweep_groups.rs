@@ -1,10 +1,10 @@
 use super::{
     record, sweep_aat_records, sweep_actor_jtis, sweep_auth_codes, sweep_client_assertion_jtis,
     sweep_consumed_markers, sweep_delegation_parent_index, sweep_device_codes, sweep_dpop_jtis,
-    sweep_grant_families, sweep_jar_jtis, sweep_oidc_nonces, sweep_par_requests,
-    sweep_pending_tickets, sweep_revoked_jtis, sweep_saml_assertions, sweep_saml_states,
-    sweep_session_family_index, sweep_session_parent_links, sweep_sessions, CleanupConfig,
-    CleanupStats,
+    sweep_federation_states, sweep_grant_families, sweep_jar_jtis, sweep_magic_links,
+    sweep_oidc_nonces, sweep_par_requests, sweep_pending_tickets, sweep_revoked_jtis,
+    sweep_saml_assertions, sweep_saml_states, sweep_session_family_index,
+    sweep_session_parent_links, sweep_sessions, CleanupConfig, CleanupStats,
 };
 use crate::core::{RealmId, Timestamp};
 use crate::storage::StorageEngine;
@@ -51,6 +51,20 @@ pub(super) fn sweep_short_lived_grants(
         errors,
         "PAR request",
         sweep_par_requests(realm_id, storage, now, config.max_per_type),
+    );
+    record(
+        realm_id,
+        &mut stats.magic_links_deleted,
+        errors,
+        "magic link",
+        sweep_magic_links(realm_id, storage, now),
+    );
+    record(
+        realm_id,
+        &mut stats.federation_states_deleted,
+        errors,
+        "federated sign-in state",
+        sweep_federation_states(realm_id, storage, now),
     );
 }
 

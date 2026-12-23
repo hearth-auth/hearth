@@ -58,6 +58,7 @@ const WEBAUTHN_CRED_PREFIX: &str = "webauthn:cred:";
 const WEBAUTHN_DISC_PREFIX: &str = "webauthn:disc:";
 
 const MAGIC_LINK_PREFIX: &str = "magic:link:";
+const NEWEST_MAGIC_LINK_PREFIX: &str = "magic:newest:";
 
 const EMAIL_VERIFY_PREFIX: &str = "email:verify:";
 
@@ -546,6 +547,14 @@ pub(crate) fn magic_link_token_scan_prefix() -> Vec<u8> {
     MAGIC_LINK_PREFIX.as_bytes().to_vec()
 }
 
+pub(crate) fn encode_newest_magic_link(email: &str) -> Vec<u8> {
+    format!("{NEWEST_MAGIC_LINK_PREFIX}{}", hash_rate_limit_email(email)).into_bytes()
+}
+
+pub(crate) fn newest_magic_link_scan_prefix() -> Vec<u8> {
+    NEWEST_MAGIC_LINK_PREFIX.as_bytes().to_vec()
+}
+
 pub(crate) fn encode_email_verify_token(token_hash: &str) -> Vec<u8> {
     format!("{EMAIL_VERIFY_PREFIX}{token_hash}").into_bytes()
 }
@@ -759,6 +768,14 @@ pub(crate) fn encode_federation_state_key(state_token: &str) -> Vec<u8> {
 
 pub(crate) fn encode_federation_confirm_key(ticket: &str) -> Vec<u8> {
     format!("{FED_CONFIRM_PREFIX}{ticket}").into_bytes()
+}
+
+pub(crate) fn fed_state_scan_prefix() -> Vec<u8> {
+    FED_STATE_PREFIX.as_bytes().to_vec()
+}
+
+pub(crate) fn fed_confirm_scan_prefix() -> Vec<u8> {
+    FED_CONFIRM_PREFIX.as_bytes().to_vec()
 }
 
 pub(crate) fn encode_federation_ext_key(idp_id: &IdpId, external_sub: &str) -> Vec<u8> {
@@ -1012,7 +1029,12 @@ const DPOP_JTI_PREFIX: &str = "agt:dpop:jti:";
 const DPOP_NONCE_SECRET_KEY: &str = "agt:dpop:nonce-secret";
 
 pub(crate) fn encode_dpop_jti(jti: &str) -> Vec<u8> {
-    format!("{DPOP_JTI_PREFIX}{jti}").into_bytes()
+    use sha2::{Digest, Sha256};
+    format!(
+        "{DPOP_JTI_PREFIX}{}",
+        hex::encode(Sha256::digest(jti.as_bytes()))
+    )
+    .into_bytes()
 }
 
 pub(crate) fn dpop_jti_scan_prefix() -> Vec<u8> {

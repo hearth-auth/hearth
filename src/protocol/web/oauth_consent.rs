@@ -374,9 +374,7 @@ async fn authorize_params(
         let (params, max_age) = par_params(state, realm, q, request_uri).await?;
         let client_id = params.client_id.as_uuid().to_string();
         let client = current_client(state, realm, user, &client_id).await?;
-        if !client.accepts_redirect_uri(&params.redirect_uri) {
-            return Err(handlers_common::bad_request("invalid redirect_uri"));
-        }
+        require_redirect_uri(&client, &params.redirect_uri)?;
         return Ok((params, max_age));
     }
 
@@ -421,6 +419,14 @@ async fn current_client(
         .ok_or_else(|| handlers_common::bad_request("unknown client"))
 }
 
+pub(super) fn require_redirect_uri(client: &OAuthClient, uri: &str) -> Result<(), Response> {
+    if client.accepts_redirect_uri(uri) {
+        Ok(())
+    } else {
+        Err(handlers_common::bad_request("invalid redirect_uri"))
+    }
+}
+
 fn address_host(address: &str) -> String {
     address
         .parse::<axum::http::Uri>()
@@ -442,9 +448,7 @@ async fn plain_params(
     if !has_csrf_protection(&q.state, Some(&q.code_challenge), Some(&q.nonce)) {
         return Err(handlers_common::bad_request(NO_CSRF_PROTECTION));
     }
-    if !client.accepts_redirect_uri(&q.redirect_uri) {
-        return Err(handlers_common::bad_request("invalid redirect_uri"));
-    }
+    require_redirect_uri(client, &q.redirect_uri)?;
 
     let Some(response_mode) = parse_response_mode(q.response_mode.as_deref()) else {
         return Err(authorization_error_redirect(
@@ -798,8 +802,10 @@ async fn approve_consent(
     clear_cookie: &str,
 ) -> Response {
     let client_id = pending.client_id.as_uuid().to_string();
-    let user = Some(&session.user_id);
-    if let Err(mut refusal) = current_client(state, &session.realm_id, user, &client_id).await {
+    let still_there = current_client(state, &session.realm_id, Some(&session.user_id), &client_id)
+        .await
+        .and_then(|client| require_redirect_uri(&client, &pending.redirect_uri));
+    if let Err(mut refusal) = still_there {
         append_cookie(&mut refusal, clear_cookie);
         return refusal;
     }
@@ -810,6 +816,10 @@ async fn approve_consent(
         if !requested.contains(&s) {
             return handlers_common::bad_request("scope not in original request");
         }
+    }
+
+    if approved.is_empty() && !requested.is_empty() {
+        return deny_consent(state, session, pending, clear_cookie).await;
     }
 
     let method = parse_method(pending.code_challenge_method.as_deref().unwrap_or(""));
@@ -916,6 +926,14 @@ async fn deny_consent(
     pending: &PendingAuthorizationRequest,
     clear_cookie: &str,
 ) -> Response {
+    let client_id = pending.client_id.as_uuid().to_string();
+    let still_there = current_client(state, &session.realm_id, Some(&session.user_id), &client_id)
+        .await
+        .and_then(|client| require_redirect_uri(&client, &pending.redirect_uri));
+    if let Err(mut refusal) = still_there {
+        append_cookie(&mut refusal, clear_cookie);
+        return refusal;
+    }
     audit_consent_event(
         state,
         &session.realm_id,
@@ -1052,9 +1070,7 @@ async fn jar_params(
     ) {
         return Err(handlers_common::bad_request(NO_CSRF_PROTECTION));
     }
-    if !client.accepts_redirect_uri(&signed.redirect_uri) {
-        return Err(handlers_common::bad_request("invalid redirect_uri"));
-    }
+    require_redirect_uri(client, &signed.redirect_uri)?;
     if signed.code_challenge.is_some() != signed.code_challenge_method.is_some()
         || (signed.code_challenge.is_none() && client.pkce_required())
     {

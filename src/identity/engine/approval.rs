@@ -231,7 +231,7 @@ impl EmbeddedIdentityEngine {
             custom: crate::core::CustomClaims::new(),
         };
         let token = self
-            .get_signing_key_or_default(realm_id)
+            .issuing_key(realm_id)?
             .issue_token(&claims)
             .map_err(|e| IdentityError::SigningError {
                 reason: e.to_string(),

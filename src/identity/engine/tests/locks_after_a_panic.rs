@@ -19,7 +19,6 @@ fn a_panic_under_a_shared_lock_does_not_stop_later_requests() {
     panic_under(&engine.ip_login_rate_trackers);
     for locks in [
         &engine.session_limit_locks,
-        &engine.jti_locks,
         &engine.token_redemption_locks,
         &engine.approval_locks,
         &engine.txn_locks,
