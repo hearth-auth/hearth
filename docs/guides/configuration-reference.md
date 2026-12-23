@@ -652,10 +652,10 @@ agree on every endpoint. Enforcement is unconditional; advertisement is not:
 |---|---|
 | Passkey login challenge — `passkey_login_begin{,_scoped,_admin}` (`src/protocol/web/handlers/passkey_login.rs`) | Yes — reads the realm config |
 | `POST /ui/account/passkeys/register-begin` (`src/protocol/web/account.rs`) | Yes — reads the realm config |
-| `POST /ui/account/passkeys/step-up-begin` (`src/protocol/web/account.rs`) | **No — hard-codes `"preferred"`** |
+| `POST /ui/account/passkeys/step-up-begin` (`src/protocol/web/account.rs`) | `"required"`: a passkey that confirms a change of sign-in methods must verify the user. `"preferred"` in the first 5 minutes after a password sign-in, if `mfa_methods` no longer offers passkeys: the password and the key together are the proof |
 | `POST /webauthn/auth/begin` (`src/protocol/http/mfa.rs`) | **No — hard-codes `"preferred"`** |
 
-On the two hard-coded endpoints a realm set to `"required"` still refuses an unverified
+On the hard-coded endpoint a realm set to `"required"` still refuses an unverified
 assertion, so this is not an authentication bypass — but the browser is told UV is optional
 and the ceremony then fails at completion rather than prompting for the gesture up front.
 Tracked as a defect in [`reports/documentation-truth-sweep-2026-09-21.md`](https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/documentation-truth-sweep-2026-09-21.md); documented here

@@ -146,6 +146,8 @@ enum AuditAction {
   AUDIT_ACTION_CLUSTER_MEMBER_PROMOTED = 124;
   AUDIT_ACTION_CLUSTER_MEMBER_REMOVED = 125;
   AUDIT_ACTION_CLUSTER_MEMBER_REPLACED = 126;
+  // The mail about a changed sign-in method could not be sent
+  AUDIT_ACTION_SIGN_IN_NOTICE_FAILED = 135;
 }
 
 // A recorded audit event in the append-only log.

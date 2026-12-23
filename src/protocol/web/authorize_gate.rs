@@ -35,6 +35,7 @@ pub(super) struct AuthorizeParams {
     pub mfa_proof: MfaProof,
     pub sign_in: SignInMethod,
     pub session_id: Option<SessionId>,
+    pub resume: Option<String>,
 }
 
 impl AuthorizeParams {
@@ -80,6 +81,7 @@ impl AuthorizeParams {
                 Some(id) => Some(SessionId::new(uuid::Uuid::parse_str(id).ok()?)),
                 None => None,
             },
+            resume: None,
         })
     }
 
@@ -162,18 +164,35 @@ pub(super) async fn mfa_use_gate(
         }
     }
 
+    Some(
+        send_app_back_to_sign_in(
+            state,
+            realm,
+            params,
+            "this application requires a second factor; sign in again",
+        )
+        .await,
+    )
+}
+
+pub(super) async fn send_app_back_to_sign_in(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    params: &AuthorizeParams,
+    why: &str,
+) -> Response {
     match state.identity.get_client(realm, &params.client_id).await {
         Ok(Some(_)) => {}
-        Ok(None) => return Some(handlers_common::bad_request("unknown client")),
+        Ok(None) => return handlers_common::bad_request("unknown client"),
         Err(e) => {
-            tracing::warn!(error = %e, "authorize: get_client failed at the MFA-use gate");
-            return Some(handlers_common::server_error());
+            tracing::warn!(error = %e, "authorize: get_client failed before a new sign-in");
+            return handlers_common::server_error();
         }
     }
     if let Some(session_id) = params.session_id.as_ref() {
         if let Err(e) = state.identity.revoke_session(realm, session_id).await {
             tracing::warn!(error = %e, "authorize: revoking an unproved session failed");
-            return Some(handlers_common::server_error());
+            return handlers_common::server_error();
         }
     }
     let error_return = ErrorReturn {
@@ -181,16 +200,7 @@ pub(super) async fn mfa_use_gate(
         state: &params.state,
         response_mode: params.response_mode.as_ref(),
     };
-    Some(
-        authorization_error_redirect(
-            state,
-            realm,
-            &error_return,
-            "login_required",
-            "this application requires a second factor; sign in again",
-        )
-        .await,
-    )
+    authorization_error_redirect(state, realm, &error_return, "login_required", why).await
 }
 
 pub(super) async fn refuse_if_silent(
@@ -519,6 +529,7 @@ mod tests {
             mfa_proof: MfaProof::Proved,
             sign_in: SignInMethod::Password,
             session_id: None,
+            resume: None,
         }
     }
 

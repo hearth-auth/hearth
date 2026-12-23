@@ -99,8 +99,9 @@ pub use second_factors::{
     FactorEnrolment, OfferedMethods, SecondFactor, SecondFactors, SignInStep,
 };
 pub use step_up::{
-    has_step_up_credential, password_retry_after, totp_retry_after, verify_operator_step_up,
-    verify_step_up, SecondFactorProof, StepUpAssertion, StepUpError, StepUpProof,
+    password_retry_after, set_up_needs_new_sign_in, step_up_need, step_up_takes_a_tap,
+    totp_retry_after, verify_operator_step_up, verify_step_up, SecondFactorProof, SignedIn,
+    StepUpAssertion, StepUpError, StepUpNeed, StepUpProof,
 };
 pub use tokens::{
     decode_claims_unverified, validate_token_with_time, verify_assertion_signature,

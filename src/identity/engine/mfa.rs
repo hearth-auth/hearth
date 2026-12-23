@@ -2,7 +2,7 @@ use ring::rand::SecureRandom;
 use zeroize::Zeroizing;
 
 use crate::audit::{Actor, AuditAction, AuditContext};
-use crate::core::{RealmId, UserId};
+use crate::core::{RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
@@ -381,10 +381,11 @@ impl MfaEngine for EmbeddedIdentityEngine {
             .map(|state| state.secret_base32.clone()))
     }
 
-    fn enroll_totp(
+    fn enroll_totp_in_session(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        session: Option<&SessionId>,
     ) -> Result<TotpEnrollment, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.require_mfa_method(realm_id, "totp")?;
@@ -405,6 +406,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
             last_used_step: None,
             enabled_at: None,
             pending_recovery_codes: Some(recovery_codes.clone()),
+            pending_session: session.map(|id| id.as_uuid().to_string()),
         };
         loop {
             let seen = match self.load_mfa_row(realm_id, user_id)? {
@@ -491,6 +493,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
                 state.enabled_at = Some(enabled_at);
                 state.recovery_code_hashes.clone_from(&recovery_hashes);
                 state.pending_recovery_codes = None;
+                state.pending_session = None;
                 Ok(())
             })?;
             self.clear_mfa_attempts(realm_id, user_id);
@@ -628,9 +631,10 @@ impl MfaEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        session: Option<&SessionId>,
     ) -> Result<Option<Vec<String>>, IdentityError> {
         match self.load_mfa_state(realm_id, user_id)? {
-            Some(state) if !state.enabled => Ok(state.pending_recovery_codes),
+            Some(state) if state.set_up_started_by(session) => Ok(state.pending_recovery_codes),
             _ => Ok(None),
         }
     }
@@ -639,9 +643,10 @@ impl MfaEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        session: Option<&SessionId>,
     ) -> Result<Option<String>, IdentityError> {
         match self.load_mfa_state(realm_id, user_id)? {
-            Some(state) if !state.enabled => Ok(Some(state.secret_base32)),
+            Some(state) if state.set_up_started_by(session) => Ok(Some(state.secret_base32)),
             _ => Ok(None),
         }
     }
@@ -851,6 +856,15 @@ impl MfaEngine for EmbeddedIdentityEngine {
         credential_id: &[u8],
     ) -> Result<(), IdentityError> {
         self.remove_webauthn_credential(realm_id, user_id, credential_id)
+    }
+
+    fn remove_own_passkey(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        credential_id: &[u8],
+    ) -> Result<(), IdentityError> {
+        self.remove_passkey_but_not_the_last_way_in(realm_id, user_id, credential_id)
     }
 
     fn rename_webauthn_credential(

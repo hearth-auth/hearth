@@ -283,6 +283,31 @@ pub async fn enroll_mfa_page(
     }
 }
 
+async fn record_totp_set_up(state: &Arc<WebState>, realm: &RealmId, user_id: &UserId) {
+    crate::protocol::sign_in_change_mail::notify_sign_in_change(
+        &state.identity,
+        state.email.as_ref(),
+        &state.audit,
+        realm,
+        user_id,
+        crate::identity::email::SignInChange::Totp,
+    )
+    .await;
+    clear_persisted_action(state, realm, user_id, RequiredAction::EnrollMfa).await;
+    if let Err(e) = state.audit.append(&CreateAuditEvent {
+        realm_id: realm.clone(),
+        actor: user_id.as_uuid().to_string(),
+        action: AuditAction::RequiredActionCompleted,
+        resource_type: "user".to_string(),
+        resource_id: user_id.as_uuid().to_string(),
+        metadata: Some(crate::audit::AuditMetadata::of(
+            &serde_json::json!({ "action_type": "ENROLL_MFA" }),
+        )),
+    }) {
+        tracing::warn!(error = %e, "enroll_mfa_submit: audit append failed");
+    }
+}
+
 pub async fn enroll_mfa_submit(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -301,10 +326,12 @@ pub async fn enroll_mfa_submit(
         Ok(user_id) => user_id,
         Err(response) => return response,
     };
-    if let Ok(EnrollMfaStatus::ProveOld(_)) =
-        enroll_mfa_status(&state, &realm, &user_id, &claims).await
-    {
-        return Redirect::to("/required-action/enroll-mfa").into_response();
+    match enroll_mfa_status(&state, &realm, &user_id, &claims).await {
+        Ok(EnrollMfaStatus::ProveOld(_)) => {
+            return Redirect::to("/required-action/enroll-mfa").into_response();
+        }
+        Ok(_) => {}
+        Err(()) => return handlers_common::server_error(),
     }
     let realm_clone = realm.clone();
     let user_id_clone = user_id.clone();
@@ -351,19 +378,7 @@ pub async fn enroll_mfa_submit(
         Ok(()) => {}
     }
 
-    clear_persisted_action(&state, &realm, &user_id, RequiredAction::EnrollMfa).await;
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: realm.clone(),
-        actor: user_id.as_uuid().to_string(),
-        action: AuditAction::RequiredActionCompleted,
-        resource_type: "user".to_string(),
-        resource_id: user_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({ "action_type": "ENROLL_MFA" }),
-        )),
-    }) {
-        tracing::warn!(error = %e, "enroll_mfa_submit: audit append failed");
-    }
+    record_totp_set_up(&state, &realm, &user_id).await;
     let mut claims = claims;
     claims.record_enrolled_factor();
     let secure = state.is_secure_request(&headers);

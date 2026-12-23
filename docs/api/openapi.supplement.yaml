@@ -397,9 +397,11 @@ paths:
         First-party tokens only: a token issued to a third-party client is
         refused with 403 `forbidden`. Requires a step-up proof. An access
         token alone is one factor, so enrolling with it would turn a stolen
-        token into a permanent credential. Supply exactly one of `password`,
-        `totp_code`, or `assertion`. An account that holds none of those
-        credentials needs no proof.
+        token into a permanent credential. An account that holds TOTP or a
+        passkey supplies `totp_code`, or an `assertion` that verified the user;
+        an account that holds only a password supplies `password`. An account
+        that holds none of them, or whose user proved a second factor at
+        sign-in, needs no field within 5 minutes of the sign-in.
       operationId: webauthnRegisterBegin
       tags: [Auth]
       security:
@@ -615,10 +617,11 @@ paths:
     delete:
       summary: Delete a WebAuthn credential
       description: >-
-        First-party tokens only. The body MUST carry a step-up proof — the
-        account password, a current TOTP code, or an assertion from an
-        enrolled passkey — as enrolment does; without one the answer is
-        403 step_up_required.
+        First-party tokens only. The body MUST carry the same step-up proof
+        as enrolment: a current TOTP code, or an assertion from an enrolled
+        passkey that verified the user. Without one the answer is
+        403 step_up_required, unless the user proved a second factor at a
+        sign-in within the last 5 minutes.
       operationId: webauthnDeleteCredential
       tags: [Auth]
       security:
@@ -658,6 +661,11 @@ paths:
           description: Credential deleted
         "403":
           description: Missing or wrong step-up proof (step_up_required), or a third-party client's token
+        "409":
+          description: >
+            The passkey is the last way to sign in to the account
+            (`error_code` `HEARTH_LAST_SIGN_IN_METHOD`). Add a password,
+            another passkey or an outside sign-in first.
         "429":
           description: >
             `too_many_attempts` (`error_code` `HEARTH_RATE_LIMITED`) — the

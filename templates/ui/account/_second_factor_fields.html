@@ -1,0 +1,16 @@
+{% if step_up.totp %}
+<div>
+  <label for="{{ proof_id }}_totp_code" class="block text-sm font-medium text-ht-content-secondary">6-digit code from your authenticator app</label>
+  <input type="text" id="{{ proof_id }}_totp_code" name="totp_code" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code"
+         {% if !step_up.passkey %}required{% endif %}
+         class="mt-1 input">
+</div>
+{% endif %}
+{% if step_up.passkey %}
+<input type="hidden" name="step_up_assertion" value="" data-passkey-proof>
+<p class="text-sm text-ht-content-muted">
+  {% if step_up.totp %}Leave the code empty to confirm with a passkey instead.{% else %}Your browser asks for your passkey when you continue.{% endif %}
+</p>
+<div data-passkey-proof-error hidden
+     class="rounded-lg bg-danger/[0.12] px-4 py-3 text-sm font-medium text-danger-fg" role="alert"></div>
+{% endif %}

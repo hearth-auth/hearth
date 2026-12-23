@@ -133,6 +133,7 @@ pub(crate) fn domain_audit_action_to_proto(a: &domain::AuditAction) -> pb::Audit
         domain::AuditAction::ClusterMemberPromoted => pb::AuditAction::ClusterMemberPromoted,
         domain::AuditAction::ClusterMemberRemoved => pb::AuditAction::ClusterMemberRemoved,
         domain::AuditAction::ClusterMemberReplaced => pb::AuditAction::ClusterMemberReplaced,
+        domain::AuditAction::SignInNoticeFailed => pb::AuditAction::SignInNoticeFailed,
     }
 }
 

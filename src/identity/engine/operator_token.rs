@@ -57,7 +57,8 @@ impl EmbeddedIdentityEngine {
             },
             None,
             None,
-        );
+        )
+        .with_sign_in_time(None);
 
         let token_config = TokenConfig {
             access_token_ttl_secs: ttl_secs,

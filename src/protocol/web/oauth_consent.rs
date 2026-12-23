@@ -188,6 +188,9 @@ async fn authorize_get_impl(
     };
     let single_use = (q.request.is_some() || q.request_uri.is_some())
         .then(|| super::reauthentication::plain_query(&params, max_age.as_deref()));
+    if q.request_uri.is_none() {
+        params.resume = single_use.clone().or(raw_query.map(str::to_string));
+    }
     if let Some(resp) = super::reauthentication::reauthentication_gate(
         state,
         realm,
@@ -350,6 +353,7 @@ async fn plain_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        resume: None,
     })
 }
 
@@ -408,6 +412,7 @@ async fn par_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        resume: None,
     };
     Ok((params, max_age))
 }
@@ -665,6 +670,7 @@ async fn approve_consent(
         mfa_proof: session.mfa_proof,
         sign_in: session.sign_in,
         session_id: Some(session.session_id.clone()),
+        resume: None,
     };
     let refusal = consent_gate_refusal(state, session, headers, &params).await;
     if let Some(mut refusal) = refusal {
@@ -899,6 +905,7 @@ async fn jar_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        resume: None,
     };
     Ok((params, max_age.map(|secs| secs.to_string())))
 }
