@@ -762,13 +762,20 @@ async fn another_person_ends_the_sign_in_that_replaced_the_one_in_the_cookie() {
 
 #[tokio::test]
 async fn an_app_that_outlives_its_sign_in_still_belongs_to_the_browser() {
-    for next in [ADA, GRACE] {
+    for (next, from_before_the_update) in [(ADA, false), (GRACE, false), (ADA, true)] {
         let clock = Arc::new(FakeClock::new(SystemClock.now()));
         let (rig, _notices) = Rig::with_clock(Arc::clone(&clock) as _).await;
         let identity = rig.h.identity();
         let mut browser = rig.browser();
         log_in(&mut browser, "sign-out", ADA, PASSWORD).await;
         let old = held(&browser);
+        if from_before_the_update {
+            let link = format!("oauth:session_child:{0}:{0}", old.as_uuid()).into_bytes();
+            let storage = rig.h.storage();
+            let written = storage.get(&rig.realm, &link).expect("read");
+            assert!(written.is_some(), "a sign-in writes its link");
+            storage.delete(&rig.realm, &link).expect("delete");
+        }
         let expires = identity
             .get_session(&rig.realm, &old)
             .expect("read")
