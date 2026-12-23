@@ -140,7 +140,7 @@ The access token stays in memory. The refresh token, ID token and the PKCE verif
 
 ## RBAC capabilities
 
-Every predicate verifies the token returned by `getToken()` before it reads a claim: the EdDSA signature against the realm JWKS (fetched from `issuerUrl` once, then cached), plus `exp`, `nbf`, `iat`, `iss` (must equal `issuerUrl`) and `aud` (must contain `audience`, default `"hearth"`). When the token is absent or does not verify, every predicate resolves `false`. With `sessionVersions` enabled, a predicate may reject with `SessionVersionRevokedError` or `SessionVersionCacheStaleError`.
+Every predicate verifies the token returned by `getToken()` before it reads a claim: the EdDSA signature against the realm JWKS (fetched from `issuerUrl` once, then cached), plus `exp`, `nbf`, `iat`, `iss` (must equal `issuerUrl`) and `aud` (must contain `audience`, default `"hearth"`). When the token is absent or does not verify, every predicate resolves `false`.
 
 ```typescript
 const hearth = createHearth({
@@ -272,17 +272,6 @@ const info = await client.userinfo(accessToken);
 const { roles, groups, permissions } = await client.mePermissions(accessToken);
 ```
 
-### Session-version feed
-
-`svSnapshot` and `svDelta` read the session-version feed (RFC HEA-930) that lets a resource server see session revocations without introspecting every token. Both need `realmId` and a service token with the `hearth.sv_feed` scope.
-
-```typescript
-const snap = await client.svSnapshot(serviceToken); // { current_seq, versions: { [sessionId]: minSv } }
-const delta = await client.svDelta(serviceToken, snap.current_seq, 500); // null when nothing changed
-```
-
-`SessionVersionCache` runs this loop for you and checks a token's `sv` claim without a network call.
-
 ---
 
 ## JWKS and discovery
@@ -407,9 +396,9 @@ Errors raised by the SDK itself extend `HearthSdkError`:
 | `TokenInvalidError` | Bad signature, wrong algorithm, malformed JWT |
 | `TokenIssuerError`, `TokenAudienceError` | `iss` mismatch / `aud` does not contain the configured `audience` |
 | `IntrospectionError` | The introspection request failed or returned non-JSON |
-| `OAuthFlowError` | A token, userinfo, permissions or session-version request failed (`statusCode`, `errorCode`) |
+| `OAuthFlowError` | A token, userinfo, or permissions request failed (`statusCode`, `errorCode`) |
 | `AuthorizationModeMismatchError` | Introspection echoed a mode other than `expectedMode` |
-| `RequiredActionError`, `SessionVersionRevokedError`, `SessionVersionCacheStaleError` | See their doc comments |
+| `RequiredActionError` | See its doc comment |
 
 Any JWT-shaped string in an error message is replaced with `[redacted]`, so logging an error does not log a token.
 
@@ -453,7 +442,7 @@ interface HearthClientConfig {
   clientId?: string;            // needed for login flows, introspection
   audience?: string;            // expected `aud` on verifyToken; default "hearth"; always checked
   clientSecret?: string;        // confidential clients only
-  realmId?: string;             // sent as X-Realm-ID; needed by authorize, mePermissions, sv feed, magic link
+  realmId?: string;             // sent as X-Realm-ID; needed by authorize, mePermissions, magic link
   httpTimeout?: number;         // ms, default 10 000
   jwksTtl?: number;             // ms, default 5 minutes
   introspectionEndpoint?: string;
@@ -468,7 +457,6 @@ interface HearthOptions {
   audience?: string;            // expected `aud`; default "hearth"
   // called on every predicate check
   getToken: () => string | null | undefined | Promise<string | null | undefined>;
-  sessionVersions?: SessionVersionConfig;
 }
 
 // HearthFacade — returned by createHearth(); each predicate verifies the token first
@@ -477,8 +465,6 @@ interface HearthFacade {
   hasRole(role: string): Promise<boolean>;
   inGroup(group: string): Promise<boolean>;
   inOrg(org: string): Promise<boolean>;
-  sessionVersionCacheAge(): number;
-  stop(): void;
   client: { permissions(): Promise<MePermissionsResponse> };
 }
 
@@ -849,7 +835,9 @@ const { api_key } = await client.post(`/v1/agents/${agent.agent_id}/credentials/
 
 ### DPoP-bound tokens (RFC 9449)
 
-Bind an access token to an EC key pair so it cannot be replayed by a token thief:
+> The SDK does not check DPoP proofs yet. It therefore refuses a DPoP-bound access token (one with a `cnf` claim) with `401`, in every mode, and `verifyToken` throws `TokenInvalidError`. An API that uses this SDK cannot be called with a bound token; Hearth's own endpoints check the proof.
+
+A bound access token is only good together with a proof signed by its EC key. To request one:
 
 ```typescript
 import { generateKeyPairSync, sign, createHash, randomUUID } from "node:crypto";

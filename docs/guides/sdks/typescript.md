@@ -238,8 +238,7 @@ if (await hearth.hasPermission("invoices.write")) {
 They resolve `false` when `getToken()` returns nothing or the token does not
 verify. `getToken` may return the token or a `Promise` of it. `audience`
 (default `"hearth"`) sets the `aud` the token must carry; see
-[Audience](#audience). With `sessionVersions` enabled, a check may reject with
-`SessionVersionRevokedError` or `SessionVersionCacheStaleError`.
+[Audience](#audience).
 
 ### Browser token storage
 
@@ -563,7 +562,7 @@ if (!result.active) {
 // result.permissions, result.roles, result.groups
 ```
 
-### UserInfo, live permissions and the session-version feed
+### UserInfo and live permissions
 
 ```typescript
 // OIDC claims released by the granted scopes (sub is always present)
@@ -571,15 +570,10 @@ const info = await client.userinfo(accessToken);
 
 // Roles, groups and permissions as they are now on the server (needs realmId)
 const { roles, groups, permissions } = await client.mePermissions(accessToken);
-
-// Session-version feed (needs realmId and a service token with the hearth.sv_feed scope)
-const snap = await client.svSnapshot(serviceToken);
-const delta = await client.svDelta(serviceToken, snap.current_seq, 500); // null when nothing changed
 ```
 
-`SessionVersionCache` runs the snapshot and delta loop for you and checks a token's `sv` claim
-without a network call. Call `client.invalidateCache()` to drop the cached discovery document,
-JWKS and introspection client.
+Call `client.invalidateCache()` to drop the cached discovery document, JWKS and introspection
+client.
 
 ### Admin API
 
@@ -631,7 +625,7 @@ Errors raised by the SDK itself extend `HearthSdkError`:
 | `TokenInvalidError` | Bad signature, wrong algorithm, malformed JWT |
 | `TokenIssuerError`, `TokenAudienceError` | `iss` mismatch / `aud` does not contain the configured `audience` |
 | `IntrospectionError` | The introspection request failed or returned non-JSON |
-| `OAuthFlowError` | A token, userinfo, permissions or session-version request failed (`statusCode`, `errorCode`) |
+| `OAuthFlowError` | A token, userinfo, or permissions request failed (`statusCode`, `errorCode`) |
 | `AuthorizationModeMismatchError` | Introspection echoed a mode other than `expectedMode` |
 
 `AdminClient` and `HearthApiClient` throw `HearthError` on a non-2xx response, with `status`

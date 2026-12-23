@@ -5,7 +5,7 @@ import {
   JWKSFetchError,
   TokenVerificationError,
 } from "./errors.js";
-import { Claims } from "./claims.js";
+import { Claims, refuseSenderBound } from "./claims.js";
 import type { HearthClient } from "./hearth-client.js";
 import type { AccessTokenAuthorizationMode, AuthorizePermissionOptions } from "./types.js";
 
@@ -33,7 +33,7 @@ export type PermissionChecker = (token: string) => Promise<boolean>;
  * Returns a mode-aware permission checker for the given `permission`.
  *
  * Every mode returns `false` for a token whose `aud` does not contain the client's
- * `audience`, and for a `required_action` token. Then, by mode:
+ * `audience`, for a `required_action` token and for a sender-bound (DPoP) token. Then, by mode:
  * - **embedded** — verifies the JWT with `client.verifyToken()` (EdDSA signature
  *   against the realm's cached JWKS, plus `exp`, `nbf`, `iss` and `aud`), then
  *   checks the `permissions` claim. No per-request network traffic
@@ -62,6 +62,7 @@ export function requirePermission(
     let claims: Claims;
     try {
       claims = mode === "embedded" ? await client.verifyToken(token) : Claims.decode(token);
+      refuseSenderBound(claims);
     } catch {
       return false;
     }

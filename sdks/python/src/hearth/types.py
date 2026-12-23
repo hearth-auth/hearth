@@ -1,8 +1,15 @@
 """Hearth API request and response types."""
 
-from typing import Any, Generic, Literal, TypeVar
+from typing import Generic, Literal, TypeVar
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_serializer
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    field_serializer,
+)
 
 T = TypeVar("T")
 
@@ -418,7 +425,7 @@ class IntrospectResponse(BaseModel):
     configured ``expected_mode``.
     """
 
-    active: bool
+    active: StrictBool
     sub: str | None = None
     client_id: str | None = None
     scope: str | None = None
@@ -445,7 +452,7 @@ class CheckPermissionRequest(BaseModel):
 class CheckPermissionResponse(BaseModel):
     """Response from POST /oauth/authorize."""
 
-    allowed: bool
+    allowed: StrictBool
     sub: str | None = None
     permission: str | None = None
 
@@ -476,33 +483,3 @@ class DeviceAuthorizationResponse(BaseModel):
     expires_in: int
     interval: int = 5
     verification_uri_complete: str | None = None
-
-
-# ---------------------------------------------------------------------------
-# Session-version feed (HEA-930)
-# ---------------------------------------------------------------------------
-
-
-class SvDeltaEntry(BaseModel):
-    """A single session-version bump event."""
-
-    seq: int
-    session_id: str
-    min_sv: int
-    bumped_at: int | None = None
-
-
-class SvDeltaResponse(BaseModel):
-    """Response from GET /oauth/session-versions?since=<seq>."""
-
-    realm: str
-    next_seq: int
-    deltas: list[SvDeltaEntry]
-
-
-class SvSnapshotResponse(BaseModel):
-    """Response from GET /oauth/session-versions/snapshot."""
-
-    realm: str
-    current_seq: int
-    versions: Any  # dict[session_id → min_sv]
