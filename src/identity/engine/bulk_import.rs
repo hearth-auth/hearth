@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::core::{ClientId, RealmId, UserId};
+use crate::core::{ClientId, RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, StoredCredential};
 use crate::identity::error::IdentityError;
 use crate::identity::oidc::OAuthClient;
@@ -263,6 +263,25 @@ impl EmbeddedIdentityEngine {
         &self,
         request: &ImportClientRequest,
     ) -> Result<OAuthClient, IdentityError> {
+        Self::build_client(request, self.clock.now(), || {
+            self.imported_client_secret_hash(request)
+        })
+    }
+
+    pub(crate) fn check_declared_client(
+        request: &ImportClientRequest,
+    ) -> Result<(), IdentityError> {
+        Self::build_client(request, Timestamp::from_micros(0), || {
+            Ok(request.client_secret.clone())
+        })
+        .map(|_| ())
+    }
+
+    fn build_client(
+        request: &ImportClientRequest,
+        now: Timestamp,
+        secret_hash: impl FnOnce() -> Result<Option<String>, IdentityError>,
+    ) -> Result<OAuthClient, IdentityError> {
         let client_name = validation::validate_client_name(&request.client_name)?;
 
         super::oauth_clients::check_registration_redirect_uris(
@@ -272,14 +291,14 @@ impl EmbeddedIdentityEngine {
 
         let client_id = request.id.clone().unwrap_or_else(ClientId::generate);
 
-        let created_at = request.created_at.unwrap_or_else(|| self.clock.now());
+        let created_at = request.created_at.unwrap_or(now);
         let grant_types = if request.grant_types.is_empty() {
             crate::identity::oidc::default_grant_types()
         } else {
             request.grant_types.clone()
         };
 
-        let secret_hash = self.imported_client_secret_hash(request)?;
+        let secret_hash = secret_hash()?;
         let mut client = if let Some(secret_hash) = secret_hash {
             OAuthClient::new_confidential(
                 client_id,

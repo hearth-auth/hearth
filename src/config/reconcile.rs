@@ -6,6 +6,7 @@ use uuid::Uuid;
 use crate::config::{
     ApplicationYamlConfig, AuthConfig, Config, ConfigDiff, ConfigSnapshot, DemoConfig,
     OrganizationYamlConfig, RealmYamlConfig, SeedUserYamlConfig, SeedingYamlConfig,
+    ValidationIssue,
 };
 use crate::core::{ClientId, RealmId, Timestamp};
 use crate::identity::error::IdentityError;
@@ -14,8 +15,9 @@ use crate::identity::keys::{
     config_orphan_scan_prefix, config_snapshot_key, prefix_end,
 };
 use crate::identity::{
-    CleartextPassword, CreateRealmRequest, CreateUserRequest, DemoSeedSpec, IdentityEngine, Realm,
-    RealmConfig, RealmStatus, UpdateRealmRequest, UpdateUserRequest, User, UserStatus,
+    CleartextPassword, CreateRealmRequest, CreateUserRequest, DemoSeedSpec, EmbeddedIdentityEngine,
+    IdentityEngine, Realm, RealmConfig, RealmStatus, UpdateRealmRequest, UpdateUserRequest, User,
+    UserStatus,
 };
 use crate::rbac::{AssignRoleRequest, RbacEngine, Scope, Subject};
 use crate::storage::{StorageEngine, StorageError};
@@ -27,7 +29,7 @@ mod rbac;
 
 use applications::DesiredApp;
 pub use federation::cap_federation_leeway;
-use federation::reconcile_federation_for_realm;
+use federation::{check_provider, reconcile_federation_for_realm};
 use organizations::DesiredOrg;
 use rbac::reconcile_rbac_for_realm;
 
@@ -227,13 +229,11 @@ fn seed_realm_or_log(rbac: &dyn RbacEngine, realm_id: &RealmId, realm_name: &str
     }
 }
 
-fn reconcile_protected_resources_for_realm(
-    engine: &dyn IdentityEngine,
-    realm_id: &RealmId,
+fn declared_protected_resources(
     realm_name: &str,
     yaml_cfg: &RealmYamlConfig,
-) -> Result<(), IdentityError> {
-    let declared: Vec<crate::identity::RegisterProtectedResourceRequest> = yaml_cfg
+) -> Vec<crate::identity::RegisterProtectedResourceRequest> {
+    yaml_cfg
         .protected_resources
         .as_deref()
         .unwrap_or_default()
@@ -248,7 +248,74 @@ fn reconcile_protected_resources_for_realm(
                 .as_deref()
                 .map(|key| deterministic_client_id(realm_name, key)),
         })
-        .collect();
+        .collect()
+}
+
+pub(super) fn check_realm(name: &str, realm: &RealmYamlConfig) -> Vec<ValidationIssue> {
+    let mut issues = Vec::new();
+    let mut check = |field: String, result: Result<(), IdentityError>| {
+        if let Err(e) = result {
+            issues.push(ValidationIssue {
+                field,
+                reason: e.to_string(),
+            });
+        }
+    };
+    check(
+        format!("realms.{name}.protected_resources"),
+        EmbeddedIdentityEngine::declared_resource_uris(&declared_protected_resources(name, realm))
+            .map(|_| ()),
+    );
+    for (key, app) in realm
+        .oauth_clients
+        .as_ref()
+        .or(realm.applications.as_ref())
+        .into_iter()
+        .flatten()
+    {
+        check(
+            format!("realms.{name}.applications.{key}"),
+            EmbeddedIdentityEngine::check_declared_client(
+                &DesiredApp::new(name, key, app).import_request(),
+            ),
+        );
+    }
+    let organizations = realm.organizations.as_ref();
+    for (slug, org) in organizations.into_iter().flatten() {
+        check(
+            format!("realms.{name}.organizations.{slug}"),
+            crate::identity::validate_organization(slug, &org.name).map(|_| ()),
+        );
+    }
+    let declared = organizations.map_or(0, |orgs| orgs.len() as u64);
+    if let Some(max) = realm.quotas.as_ref().and_then(|q| q.orgs) {
+        if declared > max {
+            check(
+                format!("realms.{name}.organizations"),
+                Err(IdentityError::InvalidInput {
+                    reason: format!(
+                        "{declared} organizations are more than quotas.max_orgs ({max})"
+                    ),
+                }),
+            );
+        }
+    }
+    for (idp, provider) in realm.federation.iter().flat_map(|f| &f.providers) {
+        check(
+            format!("realms.{name}.federation.providers.{idp}"),
+            check_provider(idp, provider),
+        );
+    }
+    issues
+}
+
+fn reconcile_protected_resources_for_realm(
+    engine: &dyn IdentityEngine,
+    realm_id: &RealmId,
+    realm_name: &str,
+    yaml_cfg: &RealmYamlConfig,
+) -> Result<(), IdentityError> {
+    let declared = declared_protected_resources(realm_name, yaml_cfg);
     let report = engine.reconcile_protected_resources(realm_id, &declared)?;
     if !report.is_empty() {
         info!(

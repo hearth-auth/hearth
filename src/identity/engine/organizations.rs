@@ -33,8 +33,7 @@ impl EmbeddedIdentityEngine {
                 }
             }
         }
-        let slug = validation::validate_slug(&request.slug)?;
-        let name = validation::validate_display_name(&request.name)?;
+        let (slug, name) = validation::validate_organization(&request.slug, &request.name)?;
 
         let slug_lower = slug.to_ascii_lowercase();
         if self.config.reserved_slugs.iter().any(|r| r == &slug_lower) {
