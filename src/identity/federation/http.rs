@@ -27,11 +27,8 @@ const FED_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 const FED_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn federation_agent_config() -> ureq::config::Config {
-    ureq::config::Config::builder()
-        .timeout_connect(Some(FED_CONNECT_TIMEOUT))
-        .timeout_global(Some(FED_REQUEST_TIMEOUT))
+    crate::webhook::outbound::config(FED_CONNECT_TIMEOUT, FED_REQUEST_TIMEOUT)
         .https_only(true)
-        .max_redirects(crate::webhook::ssrf::MAX_WEBHOOK_REDIRECTS)
         .build()
 }
 
@@ -81,7 +78,7 @@ impl FederationHttpTransport for UreqFederationTransport {
         };
 
         let status: u16 = response.status().into();
-        let body = response.into_body().read_to_string().map_err(|e| {
+        let body = crate::webhook::outbound::text(response).map_err(|e| {
             IdentityError::FederationUpstreamError {
                 provider: "transport".to_string(),
                 reason: format!("failed to read response body: {e}"),

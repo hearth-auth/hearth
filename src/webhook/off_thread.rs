@@ -124,12 +124,12 @@ fn test_ping(url: &str, secret: Option<&str>, now: Timestamp) -> (bool, String) 
         Ok(b) => b,
         Err(e) => return (false, format!("Failed to build payload: {e}")),
     };
-    let config = ureq::config::Config::builder()
-        .timeout_connect(Some(std::time::Duration::from_secs(5)))
-        .timeout_global(Some(std::time::Duration::from_secs(10)))
-        .https_only(true)
-        .max_redirects(super::ssrf::MAX_WEBHOOK_REDIRECTS)
-        .build();
+    let config = super::outbound::config(
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(10),
+    )
+    .https_only(true)
+    .build();
     let agent = super::ssrf::ssrf_agent(config);
     let mut req = agent
         .post(url)

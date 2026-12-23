@@ -55,11 +55,8 @@ fn deliver_backchannel_logout(uri: &str, logout_token: &str) -> Result<(), Strin
     crate::webhook::ssrf::check_webhook_url(uri)
         .map_err(|e| format!("SSRF guard blocked back-channel logout: {e}"))?;
 
-    let config = ureq::config::Config::builder()
-        .timeout_connect(Some(BCL_CONNECT_TIMEOUT))
-        .timeout_global(Some(BCL_REQUEST_TIMEOUT))
+    let config = crate::webhook::outbound::config(BCL_CONNECT_TIMEOUT, BCL_REQUEST_TIMEOUT)
         .https_only(true)
-        .max_redirects(crate::webhook::ssrf::MAX_WEBHOOK_REDIRECTS)
         .build();
     let agent = crate::webhook::ssrf::ssrf_agent(config);
 

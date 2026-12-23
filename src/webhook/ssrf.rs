@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use ureq::config::Config as UreqConfig;
 use ureq::http::Uri;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq::unversioned::transport::NextTimeout;
 
 use crate::core::IpRange;
 
@@ -121,11 +121,7 @@ impl<R: Resolver> Resolver for SsrfResolver<R> {
 }
 
 pub(crate) fn ssrf_agent(config: UreqConfig) -> ureq::Agent {
-    ureq::Agent::with_parts(
-        config,
-        DefaultConnector::new(),
-        SsrfResolver::<DefaultResolver>::default(),
-    )
+    super::outbound::agent_with_resolver(config, SsrfResolver::<DefaultResolver>::default())
 }
 
 fn extract_host_port(url: &str) -> Result<(String, u16), WebhookError> {
@@ -570,11 +566,10 @@ mod tests {
     }
 
     fn assert_redirect_refused(egress_path: &str) {
-        let agent = ureq::config::Config::builder()
-            .max_redirects(MAX_WEBHOOK_REDIRECTS)
-            .timeout_global(Some(std::time::Duration::from_secs(5)))
-            .build()
-            .new_agent();
+        let limit = std::time::Duration::from_secs(5);
+        let agent = crate::webhook::outbound::agent_for_one_call(
+            crate::webhook::outbound::config(limit, limit).build(),
+        );
         let (redirect_url, hit_rx) = spawn_redirect_to_internal();
 
         let _ = agent.post(&redirect_url).send(b"{}");
