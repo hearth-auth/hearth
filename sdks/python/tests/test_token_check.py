@@ -422,3 +422,21 @@ def test_asgi_does_not_block_the_event_loop_while_it_fetches_keys(hearth):
         return longest
 
     assert asyncio.run(main()) < 0.3
+
+
+@pytest.mark.parametrize("permission", [None, ""])
+def test_a_permission_that_is_not_set_is_refused_at_setup(permission):
+    client = HearthClient(BASE, "acme")
+    dep = HearthFastAPIDep(client=client, mode="embedded")
+    for set_up in (
+        lambda: RequirePermissionMiddleware(
+            None, client=client, permission=permission, mode="embedded"
+        ),
+        lambda: WsgiPermissionMiddleware(
+            None, client=client, permission=permission, mode="embedded"
+        ),
+        lambda: require_permission(permission, client=client, mode="embedded"),
+        lambda: fastapi_permission(permission, dep=dep),
+    ):
+        with pytest.raises(ConfigurationError, match="permission is empty"):
+            set_up()

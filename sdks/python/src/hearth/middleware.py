@@ -96,6 +96,13 @@ def _extract_bearer_environ(environ: dict) -> str | None:
     return None
 
 
+def _named(permission: str) -> str:
+    """Refuse an unset permission: ``_Guard`` reads ``None`` as "check no permission"."""
+    if not permission:
+        raise ConfigurationError("permission is empty", field="permission")
+    return permission
+
+
 class _Guard:
     """The token check behind the ASGI, WSGI, Django and FastAPI adapters.
 
@@ -260,7 +267,7 @@ class RequirePermissionMiddleware:
         self._app = app
         self._guard = _Guard(
             client,
-            permission,
+            _named(permission),
             mode,
             client_id=client_id,
             client_secret=client_secret,
@@ -332,7 +339,7 @@ class WsgiPermissionMiddleware:
         self._app = app
         self._guard = _Guard(
             client,
-            permission,
+            _named(permission),
             mode,
             client_id=client_id,
             client_secret=client_secret,

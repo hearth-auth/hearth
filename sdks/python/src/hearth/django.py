@@ -42,7 +42,7 @@ except ImportError as _exc:  # pragma: no cover
     ) from _exc
 
 from .client import HearthClient
-from .middleware import _extract_bearer_environ, _Guard, _Refused
+from .middleware import _extract_bearer_environ, _Guard, _named, _Refused
 
 #: One client, and so one key cache, per address and realm.
 _client_for = lru_cache(HearthClient)
@@ -168,8 +168,8 @@ def require_permission(
         client's own.
     :param organization_id: Accept only tokens issued in this organization.
     :param resource: Accept only tokens whose ``aud`` names this RFC 8707 resource.
-    :raises ConfigurationError: on a request, without a client or with
-        an unknown mode.
+    :raises ConfigurationError: at once for an empty *permission*; on a request,
+        without a client or with an unknown mode.
 
     Usage::
 
@@ -183,6 +183,7 @@ def require_permission(
         def my_view(request):
             ...
     """
+    _named(permission)
 
     def decorator(view_func: Callable) -> Callable:
         @wraps(view_func)
