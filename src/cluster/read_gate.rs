@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use rand_core::{OsRng, RngCore};
 
-use crate::cluster::types::FollowerStamp;
+use crate::cluster::types::{FollowerStamp, ForwardDeadline};
 
 const INSTALL_HOLD: u64 = 1 << 63;
 const LAG_HOLD: u64 = 1 << 62;
@@ -81,6 +81,17 @@ impl ReadGate {
     pub(crate) fn echoed_ms_at(&self, echo: Option<FollowerStamp>, now_ms: u64) -> Option<u64> {
         echo.filter(|e| e.process_epoch == self.epoch && e.monotonic_ms <= now_ms)
             .map(|e| e.monotonic_ms)
+    }
+
+    pub(crate) fn in_time(&self, deadline: Option<ForwardDeadline>) -> bool {
+        self.in_time_at(deadline, self.now_ms())
+    }
+
+    pub(crate) fn in_time_at(&self, deadline: Option<ForwardDeadline>, now_ms: u64) -> bool {
+        deadline.is_some_and(|d| {
+            self.echoed_ms_at(Some(d.leader_stamp), now_ms)
+                .is_some_and(|stamped| now_ms - stamped < d.good_for_ms)
+        })
     }
 
     pub(crate) fn record_contact_once_applied(&self, at_ms: u64, leader_commit: Option<u64>) {
@@ -256,6 +267,29 @@ mod tests {
         if let Some(before) = before_the_gate {
             assert_eq!(gate.ms_at(before), 0);
         }
+    }
+
+    #[test]
+    fn a_forwarded_call_is_in_time_until_its_sender_gives_up() {
+        let gate = ReadGate::new(T);
+        let sent = |leader_stamp| {
+            Some(ForwardDeadline {
+                leader_stamp,
+                good_for_ms: 12_000,
+            })
+        };
+        let at_1000 = sent(gate.stamp_at(1_000));
+        assert!(gate.in_time_at(at_1000, 1_000));
+        assert!(gate.in_time_at(at_1000, 2_375), "a busy second is fine");
+        assert!(gate.in_time_at(at_1000, 12_999));
+        assert!(!gate.in_time_at(at_1000, 13_000));
+        assert!(
+            !gate.in_time_at(at_1000, 999),
+            "a stamp from the future is not this gate's"
+        );
+        assert!(!gate.in_time_at(None, 1_000));
+        let earlier_process = sent(ReadGate::new(T).stamp_at(1_000));
+        assert!(!gate.in_time_at(earlier_process, 1_000));
     }
 
     #[test]

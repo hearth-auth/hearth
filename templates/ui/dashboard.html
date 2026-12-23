@@ -60,7 +60,7 @@
   <h1 class="font-display text-2xl font-medium text-ht-content-primary">Welcome, {{ greeting_name }}</h1>
   {% match user_email %}{% when Some with (email) %}<p class="mt-0.5 text-xs text-ht-content-muted">{{ email }}</p>{% when None %}{% endmatch %}
   <p class="mt-1 text-sm text-ht-content-muted">
-    Hearth admin console. Manage your account below or use the admin surface if you have the <code class="rounded-sm bg-ht-surface-elevated px-1.5 py-0.5 text-xs">hearth.admin</code> role.
+    Hearth admin console. Manage your account below or use the admin surface if you have the <code class="rounded-sm bg-ht-surface-elevated px-1.5 py-0.5 text-xs">hearth.admin</code> role in the system realm.
   </p>
 </div>
 
@@ -146,8 +146,8 @@
 {% if !is_admin %}
 <p class="mt-8 text-sm text-ht-content-muted">
   Admin sections are hidden because you do not have the
-  <code class="rounded-sm bg-ht-surface-elevated px-1.5 py-0.5 text-xs">hearth.admin</code> role. Ask an administrator to grant it if
-  you need access.
+  <code class="rounded-sm bg-ht-surface-elevated px-1.5 py-0.5 text-xs">hearth.admin</code> role in the system realm. Ask an
+  administrator of that realm if you need access.
 </p>
 {% endif %}
 {% endblock %}

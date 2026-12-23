@@ -8,6 +8,7 @@ use openraft::{Config as RaftConfig, Membership, RaftMetrics, ServerState};
 use tokio::task::spawn_blocking;
 use tracing::{info, warn};
 
+use crate::cluster::leader_stamps::LeaderStamps;
 use crate::cluster::log_store::{ClusterIdentity, HearthLogStore, RemovedMark};
 use crate::cluster::network::{HearthNetworkFactory, LeaderForwarder, PeerFaults};
 use crate::cluster::peer_identity::PeerStanding;
@@ -16,7 +17,9 @@ use crate::cluster::read_gate::{ReadGate, Refusal};
 use crate::cluster::removal::{self, Removal};
 use crate::cluster::server::{IncomingRpcDispatch, LeaderRpcAnswer};
 use crate::cluster::state_machine::{HearthStateMachine, RetiredNodes};
-use crate::cluster::types::{ClusterId, FollowerStamp, HearthNode, HearthRaftConfig, RaftCommand};
+use crate::cluster::types::{
+    ClusterId, FollowerStamp, ForwardDeadline, HearthNode, HearthRaftConfig, RaftCommand,
+};
 use crate::cluster::wire::{self, SNAPSHOT_CHUNK_BYTES};
 use crate::cluster::ClusterConfig;
 use crate::cluster::ReplicatedWriteObserver;
@@ -140,13 +143,14 @@ pub enum ClusterError {
 struct Forwarding {
     client: LeaderForwarder,
     permits: tokio::sync::Semaphore,
+    stamps: LeaderStamps,
 }
 
 pub const MAX_CONCURRENT_FORWARDED_WRITES: usize = 256;
 
 pub const DEFAULT_MAX_WRITES_IN_FLIGHT: usize = 32;
 
-const FORWARD_GRACE: Duration = Duration::from_secs(2);
+const FORWARD_GRACE: Duration = Duration::from_millis(ClusterConfig::FORWARD_GRACE_MS);
 
 pub(crate) const ELECTION_TIMEOUT_MAX_MS: u64 = 3000;
 
@@ -333,6 +337,7 @@ impl ClusterEngine {
         let forwarding = Forwarding {
             client: network_factory.leader_forwarder(),
             permits: tokio::sync::Semaphore::new(MAX_CONCURRENT_FORWARDED_WRITES),
+            stamps: LeaderStamps::default(),
         };
 
         let raft = new_raft(config.node_id, network_factory, log_store, state_machine).await?;
@@ -965,6 +970,7 @@ impl IncomingRpcDispatch for ClusterEngine {
         payload: &[u8],
         leader_quorum_ack_age_ms: Option<u64>,
         follower_stamp_echo: Option<FollowerStamp>,
+        leader_stamp: Option<FollowerStamp>,
         arrived: std::time::Instant,
     ) -> Result<LeaderRpcAnswer, String> {
         let raft = self.raft.as_ref().ok_or("Raft not initialised")?;
@@ -973,6 +979,7 @@ impl IncomingRpcDispatch for ClusterEngine {
         let gate = self.read_gate.as_ref().ok_or("Raft not initialised")?;
         let contact_ms = gate.echoed_ms_at(follower_stamp_echo, gate.ms_at(arrived));
         let reach = LogReach::of(&req);
+        let leader = req.vote.leader_id.node_id;
         let resp = raft.append_entries(req).await.map_err(|e| e.to_string())?;
         note_append_entries(gate, contact_ms, leader_quorum_ack_age_ms, reach, &resp);
         let accepted = matches!(
@@ -982,6 +989,9 @@ impl IncomingRpcDispatch for ClusterEngine {
         );
         if !matches!(resp, openraft::raft::AppendEntriesResponse::HigherVote(_)) {
             self.heard_from_leader();
+            if let (Some(forwarding), Some(stamp)) = (self.forwarding.as_ref(), leader_stamp) {
+                forwarding.stamps.note(leader, stamp);
+            }
         }
         Ok(LeaderRpcAnswer {
             payload: wire::encode(&resp)?,
@@ -1020,8 +1030,12 @@ impl IncomingRpcDispatch for ClusterEngine {
         })
     }
 
-    async fn forward_write(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let outcome = self.serve_forwarded_write(payload).await;
+    async fn forward_write(
+        &self,
+        payload: &[u8],
+        deadline: Option<ForwardDeadline>,
+    ) -> Result<Vec<u8>, String> {
+        let outcome = self.serve_forwarded_write(payload, deadline).await;
         wire::encode(&outcome)
     }
 
@@ -1029,8 +1043,12 @@ impl IncomingRpcDispatch for ClusterEngine {
         self.local_node_info().await
     }
 
-    async fn forward_membership_change(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let outcome = self.serve_forwarded_members_call(payload).await?;
+    async fn forward_membership_change(
+        &self,
+        payload: &[u8],
+        deadline: Option<ForwardDeadline>,
+    ) -> Result<Vec<u8>, String> {
+        let outcome = self.serve_forwarded_members_call(payload, deadline).await?;
         wire::encode(&outcome)
     }
 }
