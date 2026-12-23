@@ -1,3 +1,11 @@
+"use client";
+
+/**
+ * `@hearth-auth/sdk/react` — React provider and hooks.
+ *
+ * A separate entry point, because loading it loads React.
+ */
+
 import * as React from "react";
 import type { HearthFacade } from "./hearth.js";
 

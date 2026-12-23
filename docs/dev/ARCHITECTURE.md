@@ -431,6 +431,34 @@ The configuration file covers these categories:
 - **Observability**: log level, log format (human-readable or JSON), metrics endpoint
 - **Operational**: request queue depth, request timeout, connection limits, graceful shutdown timeout, backup schedule and destination
 
+### 11.4 Adding a Setting
+
+`hearth.yaml` is the only home of a setting. The console and the API show it; they do not store
+a second value for it. To add one:
+
+1. **Key.** Add the field to the block it belongs to, in `src/config/types/`: a realm setting to
+   `RealmYamlConfig` or one of its blocks, a login connector setting to `FederationProviderYaml`,
+   an application setting to `ApplicationYamlConfig`, a server-wide setting to its section of
+   `Config`. Every struct and enum that the file is read into carries `deny_unknown_fields`, also
+   when its type lives outside `src/config/`. In an internally tagged enum, write a variant
+   without fields as `Name {}`: serde ignores unknown keys beside a plain `Name`. A type that is
+   also stored (in `RealmConfig`, for example) does not carry `deny_unknown_fields`: an older
+   server could not read a record with a newer field. Read the file into a separate YAML type and
+   convert it, as `ClaimSourceYaml` does.
+2. **Check.** Refuse a value that Hearth cannot apply in `Config::validate_all`. Start-up, reload,
+   `hearth config validate` and the console's config editor all call it, so a check anywhere else
+   is a check that one of them misses. `validate_all` also converts each realm, so an error from
+   `to_realm_config` counts as a check, and it runs the checks of the reconciler
+   (`reconcile::check_realm`): add a reason to refuse an application, an organization, a connector
+   or a protected resource to the function that both use. A duration goes in the list in
+   `src/config/durations.rs`, which refuses zero, negative and unreadable values. Never discard a
+   value that does not parse (`.ok()`, `_ =>`).
+3. **Effect.** Carry a realm setting into `RealmConfig` in `realm_conversion.rs`; a connector or an
+   application is carried in `src/config/reconcile/`.
+4. **Proof and docs.** Add the key to `EVERY_REALM_SETTING` in `tests/config_settings_home.rs`
+   (realm settings), to `hearth.maximal.yaml` and to `docs/guides/configuration-reference.md`. The
+   tests in that file fail when a key is ignored, or is accepted and changes nothing.
+
 ---
 
 ## 12. Type and Data Model Conventions

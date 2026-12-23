@@ -1039,6 +1039,7 @@ fn a_portal_message_starts_a_fresh_sign_in_for_the_providers_user() {
 fn a_second_portal_message_in_a_row_is_refused() {
     let corp = corp_with(|config| config.portal_sign_in = true);
     let first = post_acs_from(&corp.app, &portal_message(CORP, None), "", &[]);
+    assert_eq!(first.status(), 303, "the first starts");
     let cookies = cookie_pairs(&first);
     let second = post_acs_from(
         &corp.app,

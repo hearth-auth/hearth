@@ -51,8 +51,12 @@ struct Rig {
     admin_realm_id: RealmId,
 }
 
-#[allow(clippy::too_many_lines)]
 fn build_rig() -> Rig {
+    build_rig_for(IdpKind::Oidc)
+}
+
+#[allow(clippy::too_many_lines)]
+fn build_rig_for(kind: IdpKind) -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
     let _ = temp.keep();
@@ -96,7 +100,7 @@ fn build_rig() -> Rig {
             id: idp_id.clone(),
             realm_id: realm.id().clone(),
             name: "google".to_string(),
-            kind: IdpKind::Oidc,
+            kind,
             display_name: "Sign in with Google".to_string(),
             issuer: "https://accounts.google.com".to_string(),
             authorization_endpoint: "https://accounts.google.com/o/oauth2/v2/auth".to_string(),
@@ -421,4 +425,36 @@ async fn detail_publishes_the_callback_url_that_is_sent_upstream() {
         )),
         "the relative `/realms/.../federation/callback` form is not a real route"
     );
+}
+
+#[tokio::test]
+async fn detail_shows_the_acs_address_of_a_saml_provider() {
+    let rig = build_rig_for(IdpKind::Saml);
+    let response = rig
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/ui/admin/realms/{}/identity-providers/{}",
+                    rig.realm_name,
+                    rig.idp_id.as_uuid()
+                ))
+                .header(header::HOST, "localhost")
+                .header(header::COOKIE, admin_cookie(&rig, "csrf-acs"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    assert!(
+        text.contains(&format!(
+            "/ui/realms/{}/federation/saml/acs</code>",
+            rig.realm_name
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("/federation/callback"), "{text}");
 }

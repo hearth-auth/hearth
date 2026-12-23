@@ -74,68 +74,84 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn load_or_create_saml_signing_key(
+    fn load_saml_signing_key(
         &self,
         realm_id: &RealmId,
-        issuer_cn: &str,
-    ) -> Result<Arc<crate::identity::tokens::RsaSigningKey>, IdentityError> {
-        let key_str = realm_id.as_uuid().to_string();
+    ) -> Result<Option<Arc<crate::identity::tokens::RsaSigningKey>>, IdentityError> {
+        let cache_key = realm_id.as_uuid().to_string();
+        if let Some(key) = self
+            .realm_saml_keys
+            .lock()
+            .expect("saml key cache")
+            .get(&cache_key)
         {
-            let cache = self.realm_saml_keys.lock().expect("saml key cache");
-            if let Some(k) = cache.get(&key_str) {
-                return Ok(k.clone());
-            }
+            return Ok(Some(Arc::clone(key)));
         }
-        let sys_realm = keys::system_realm_id();
-        let storage_key = keys::encode_realm_saml_key(realm_id);
-
-        use SamlStoredKey as Stored;
-
+        let Some(raw) = self
+            .storage
+            .get(
+                &keys::system_realm_id(),
+                &keys::encode_realm_saml_key(realm_id),
+            )
+            .map_err(Self::storage_err)?
+        else {
+            return Ok(None);
+        };
         let kek = self
             .config
             .key_encryption_key
             .as_ref()
             .map(crate::storage::kek::StorageKek::as_bytes);
-        let key = if let Some(raw) = self
-            .storage
-            .get(&sys_realm, &storage_key)
-            .map_err(Self::storage_err)?
-        {
-            let json_bytes = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)?;
-            let stored: Stored =
-                serde_json::from_slice(&json_bytes).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            crate::identity::tokens::RsaSigningKey::from_pkcs8_and_cert(
-                &stored.pkcs8,
-                &stored.cert,
-            )?
-        } else {
-            let generated = crate::identity::tokens::RsaSigningKey::generate(
-                issuer_cn,
-                3650,
-                self.clock.now(),
-            )?;
-            let stored_struct = Stored {
-                pkcs8: generated.pkcs8_bytes().to_vec(),
-                cert: generated.cert_der().to_vec(),
-            };
-            let json_bytes =
-                serde_json::to_vec(&stored_struct).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            let body = crate::identity::key_encryption::wrap_key(&json_bytes, kek)?;
-            self.storage
-                .put(&sys_realm, &storage_key, &body)
-                .map_err(Self::storage_err)?;
-            generated
-        };
-        let arc = Arc::new(key);
-        {
-            let mut cache = self.realm_saml_keys.lock().expect("saml key cache");
-            cache.insert(key_str, arc.clone());
+        let json = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)?;
+        let stored: SamlStoredKey =
+            serde_json::from_slice(&json).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        let key = Arc::new(crate::identity::tokens::RsaSigningKey::from_pkcs8_and_cert(
+            &stored.pkcs8,
+            &stored.cert,
+        )?);
+        self.realm_saml_keys
+            .lock()
+            .expect("saml key cache")
+            .insert(cache_key, Arc::clone(&key));
+        Ok(Some(key))
+    }
+
+    pub(super) fn load_or_create_saml_signing_key(
+        &self,
+        realm_id: &RealmId,
+        issuer_cn: &str,
+    ) -> Result<Arc<crate::identity::tokens::RsaSigningKey>, IdentityError> {
+        if let Some(key) = self.load_saml_signing_key(realm_id)? {
+            return Ok(key);
         }
-        Ok(arc)
+        let candidate =
+            crate::identity::tokens::RsaSigningKey::generate(issuer_cn, 3650, self.clock.now())?;
+        let json = serde_json::to_vec(&SamlStoredKey {
+            pkcs8: candidate.pkcs8_bytes().to_vec(),
+            cert: candidate.cert_der().to_vec(),
+        })
+        .map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
+        let kek = self
+            .config
+            .key_encryption_key
+            .as_ref()
+            .map(crate::storage::kek::StorageKek::as_bytes);
+        let wrapped = crate::identity::key_encryption::wrap_key(&json, kek)?;
+        self.storage
+            .put_if_absent(
+                &keys::system_realm_id(),
+                &keys::encode_realm_saml_key(realm_id),
+                &wrapped,
+            )
+            .map_err(Self::storage_err)?;
+        self.load_saml_signing_key(realm_id)?
+            .ok_or_else(|| IdentityError::Internal {
+                reason: "the realm's SAML key is missing right after it was stored".to_string(),
+            })
     }
 
     pub(super) fn store_saml_state(

@@ -1,6 +1,7 @@
 mod abuse;
 mod custom_css;
 pub mod diff;
+mod durations;
 mod env;
 pub mod error;
 pub mod reconcile;
