@@ -1192,7 +1192,16 @@ type TakeName = fn(&EmbeddedRbacEngine, &RealmId);
 
 #[test]
 fn a_role_that_takes_a_free_name_reaches_nobody_through_old_rows() {
-    let take_name: [(&str, TakeName); 3] = [
+    let take_name: [(&str, TakeName); 4] = [
+        ("a restored role", |e, realm| {
+            let (source, from) = mk_engine();
+            let id = mk_role(&source, &from, "ghost", "docs.delete");
+            let mut role = RoleEngine::get_role(&source, &from, &id)
+                .expect("get")
+                .expect("role");
+            role.realm_id = realm.clone();
+            e.import_role(realm, &role, false).expect("import");
+        }),
         ("a new role", |e, realm| {
             mk_role(e, realm, "ghost", "docs.delete");
         }),
@@ -1227,4 +1236,37 @@ fn a_role_that_takes_a_free_name_reaches_nobody_through_old_rows() {
         assert!(e.get_role_by_name(&realm, "ghost").expect("get").is_some());
         assert_eq!(org_permissions(&e, &realm, &org, &user), [], "{how}");
     }
+}
+
+#[test]
+fn a_restored_role_keeps_its_own_holders_and_takes_none_from_the_role_it_replaces() {
+    let (e, realm) = mk_engine();
+    let org = OrganizationId::new(uuid::Uuid::new_v4());
+    let user = UserId::generate();
+    let id = mk_role(&e, &realm, "billing", "docs.read");
+    e.add_additional_role(&realm, &org, &user, "billing", None)
+        .expect("extra role");
+
+    let role = RoleEngine::get_role(&e, &realm, &id)
+        .expect("get")
+        .expect("role");
+    e.import_role(&realm, &role, true).expect("import");
+    assert_eq!(
+        org_permissions(&e, &realm, &org, &user),
+        [perm("docs.read")],
+        "the same role, restored over itself"
+    );
+
+    let (source, from) = mk_engine();
+    let other = mk_role(&source, &from, "billing", "docs.delete");
+    let mut role = RoleEngine::get_role(&source, &from, &other)
+        .expect("get")
+        .expect("role");
+    role.realm_id = realm.clone();
+    e.import_role(&realm, &role, false).expect("import");
+    assert_eq!(
+        org_permissions(&e, &realm, &org, &user),
+        [],
+        "another role that takes over the name"
+    );
 }

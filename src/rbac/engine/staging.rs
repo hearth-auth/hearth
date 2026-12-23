@@ -182,11 +182,20 @@ impl EmbeddedRbacEngine {
         Ok(rows)
     }
 
-    pub(super) fn store_new_role(&self, realm_id: &RealmId, role: &Role) -> Result<(), RbacError> {
+    pub(super) fn store_named_role(
+        &self,
+        realm_id: &RealmId,
+        role: &Role,
+    ) -> Result<(), RbacError> {
         let _guard = self
             .assign_write_lock
             .lock()
             .expect("assign write lock poisoned");
+        let stale = if self.load_role_id_by_name(realm_id, &role.name)? == Some(role.id.clone()) {
+            Vec::new()
+        } else {
+            self.org_rows_named(realm_id, &role.name)?
+        };
         self.store.write_batch(
             realm_id,
             &[
@@ -196,7 +205,7 @@ impl EmbeddedRbacEngine {
                     Self::ser(&role.id)?,
                 ),
             ],
-            &self.org_rows_named(realm_id, &role.name)?,
+            &stale,
         )?;
         Ok(())
     }

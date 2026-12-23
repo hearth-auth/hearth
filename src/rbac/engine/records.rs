@@ -180,14 +180,7 @@ impl RbacRecordEngine for EmbeddedRbacEngine {
         if exists && !overwrite {
             return Ok(ImportOutcome::Skipped);
         }
-        let name_key = keys::encode_role_name(realm_id, &role.name);
-        self.store.put_batch(
-            realm_id,
-            &[
-                (role_key, Self::ser(role)?),
-                (name_key, Self::ser(&role.id)?),
-            ],
-        )?;
+        self.store_named_role(realm_id, role)?;
         Ok(if exists {
             ImportOutcome::Overwritten
         } else {

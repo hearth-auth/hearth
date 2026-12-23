@@ -43,7 +43,7 @@ impl RoleEngine for EmbeddedRbacEngine {
 
         self.check_role_parents_no_cycle(realm_id, &role.id, &role.parent_roles)?;
 
-        self.store_new_role(realm_id, &role)?;
+        self.store_named_role(realm_id, &role)?;
 
         Ok(role)
     }
