@@ -21,7 +21,7 @@ pub(super) async fn reconcile_config(
     engines: &mut Engines<'_>,
     verbose: bool,
 ) -> Result<Reconciled, Box<dyn std::error::Error>> {
-    apply_config_diff(config, node, engines);
+    apply_config_diff(config, node, engines)?;
 
     engines
         .window
@@ -89,7 +89,11 @@ pub(super) async fn reconcile_config(
     })
 }
 
-fn apply_config_diff(config: &Config, node: &NodeStorage, engines: &Engines<'_>) {
+fn apply_config_diff(
+    config: &Config,
+    node: &NodeStorage,
+    engines: &Engines<'_>,
+) -> Result<(), String> {
     let prev_snapshot = match hearth::config::reconcile::load_snapshot(node.storage.as_ref()) {
         Ok(snap) => snap,
         Err(e) => {
@@ -112,21 +116,17 @@ fn apply_config_diff(config: &Config, node: &NodeStorage, engines: &Engines<'_>)
         );
     }
 
-    let _consumed_rotations = match hearth::config::reconcile::apply_diff(
+    let changes = hearth::config::reconcile::apply_diff(
         &config_diffs,
         config,
         engines.identity.as_ref(),
         engines.rbac.as_ref(),
         engines.audit.as_ref(),
-    ) {
-        Ok(rotated) => rotated,
-        Err(e) => {
-            error!(error = %e, "config diff application failed");
-            Vec::new()
-        }
-    };
+    )
+    .err()
+    .map(|e| e.to_string());
 
-    match hearth::config::reconcile::reconcile_realms(
+    let realms = match hearth::config::reconcile::reconcile_realms(
         engines.identity.as_ref(),
         engines.rbac.as_ref(),
         config,
@@ -145,11 +145,29 @@ fn apply_config_diff(config: &Config, node: &NodeStorage, engines: &Engines<'_>)
                     "realm reconciliation complete"
                 );
             }
+            None
         }
-        Err(e) => {
-            error!(error = %e, "realm reconciliation failed");
-        }
+        Err(e) => Some(e.to_string()),
+    };
+    not_applied(config, changes, realms)
+}
+
+fn not_applied(
+    config: &Config,
+    changes: Option<String>,
+    realms: Option<String>,
+) -> Result<(), String> {
+    let e = match (changes, realms) {
+        (None, None) => return Ok(()),
+        (Some(e), None) | (None, Some(e)) => e,
+        (Some(changes), Some(realms)) if realms.contains(&changes) => realms,
+        (Some(changes), Some(realms)) => format!("{changes}; {realms}"),
+    };
+    if config.cluster.is_none() {
+        return Err(format!("hearth.yaml could not be applied: {e}"));
     }
+    error!(error = e, "hearth.yaml could not be applied on this node");
+    Ok(())
 }
 
 fn warn_about_system_sourced_policies(engines: &Engines<'_>) {
@@ -178,6 +196,18 @@ async fn require_default_realm(config: &Config, node: &NodeStorage, engines: &mu
             .await
         {
             Ok(Some(_)) => {}
+            Ok(None)
+                if config
+                    .realms
+                    .as_ref()
+                    .is_some_and(|realms| realms.contains_key(name)) =>
+            {
+                error!(
+                    realm_name = %name,
+                    "server.default_realm names a declared realm that does not exist yet; \
+                     nobody can sign in to it"
+                );
+            }
             Ok(None) => {
                 error!(
                     realm_name = %name,

@@ -238,6 +238,8 @@ pub struct OAuthClient {
     grant_types_enforced: bool,
     #[serde(default = "default_require_pkce")]
     require_pkce: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    yaml_managed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     metadata_document: Option<MetadataDocument>,
 }
@@ -305,6 +307,7 @@ impl OAuthClient {
             mfa_required: MfaSetting::default(),
             grant_types_enforced: true,
             require_pkce: true,
+            yaml_managed: false,
             metadata_document: None,
         }
     }
@@ -344,6 +347,7 @@ impl OAuthClient {
             mfa_required: MfaSetting::default(),
             grant_types_enforced: true,
             require_pkce: true,
+            yaml_managed: false,
             metadata_document: None,
         }
     }
@@ -386,6 +390,10 @@ impl OAuthClient {
 
     pub fn grant_types(&self) -> &[String] {
         &self.grant_types
+    }
+
+    pub(crate) fn set_default_grant_types(&mut self) {
+        self.grant_types = default_grant_types();
     }
 
     pub(crate) fn set_grant_types(&mut self, grant_types: Vec<String>) {
@@ -441,6 +449,10 @@ impl OAuthClient {
 
     pub(crate) fn set_client_secret_hash(&mut self, hash: String) {
         self.client_secret_hash = Some(hash);
+    }
+
+    pub(crate) fn remove_client_secret(&mut self) {
+        self.client_secret_hash = None;
     }
 
     pub fn require_consent(&self) -> bool {
@@ -607,7 +619,45 @@ impl OAuthClient {
     }
 
     pub fn is_yaml_managed(&self) -> bool {
-        self.client_id.as_uuid().get_version_num() == 5
+        self.yaml_managed
+    }
+
+    pub(crate) fn set_yaml_managed(&mut self, yaml_managed: bool) {
+        self.yaml_managed = yaml_managed;
+    }
+
+    pub(crate) fn changed_keys(&self, before: &Self) -> Vec<&'static str> {
+        macro_rules! changed {
+            ($($field:ident => $key:literal),* $(,)?) => {
+                [$((self.$field != before.$field).then_some($key)),*]
+            };
+        }
+        changed! {
+            client_name => "name",
+            slug => "slug",
+            redirect_uris => "redirect_uris",
+            cors_origins => "cors_origins",
+            client_secret_hash => "client_secret",
+            grant_types => "grant_types",
+            trust_level => "trust_level",
+            require_consent => "require_consent",
+            client_logo_url => "client_logo_url",
+            declared_scopes => "declared_scopes",
+            consent_spans_orgs => "consent_spans_orgs",
+            status => "status",
+            backchannel_logout_uri => "backchannel_logout_uri",
+            frontchannel_logout_uri => "frontchannel_logout_uri",
+            post_logout_redirect_uris => "post_logout_redirect_uris",
+            access_token_authorization => "access_token_authorization",
+            jwks => "jwks",
+            id_token_signed_response_alg => "id_token_signed_response_alg",
+            dpop_bound_access_tokens => "dpop_bound_access_tokens",
+            mfa_required => "mfa_required",
+            require_pkce => "require_pkce",
+        }
+        .into_iter()
+        .flatten()
+        .collect()
     }
 }
 
@@ -634,6 +684,12 @@ pub struct UpdateClientRequest {
     pub mfa_required: Option<Option<bool>>,
     pub cors_origins: Option<Vec<String>>,
     pub require_pkce: Option<bool>,
+}
+
+#[derive(Clone, Default)]
+pub struct DeclaredClient {
+    pub settings: UpdateClientRequest,
+    pub client_secret: Option<String>,
 }
 
 #[derive(Debug, Clone)]

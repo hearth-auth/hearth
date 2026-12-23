@@ -511,8 +511,8 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         ),
         IdentityError::YamlManagedResource { .. } => (
             StatusCode::CONFLICT,
-            "this resource is managed by hearth.yaml: it cannot be deleted, and its \
-             credentials and security profile cannot be changed, at runtime",
+            "this resource is declared in hearth.yaml: change or remove it there, \
+             then reload Hearth",
         ),
         IdentityError::DuplicateRealmName => (StatusCode::CONFLICT, "duplicate realm name"),
         IdentityError::DuplicateEmail | IdentityError::EmailReserved => {

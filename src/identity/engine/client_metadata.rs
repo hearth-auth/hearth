@@ -57,7 +57,7 @@ impl EmbeddedIdentityEngine {
                 redirect_uris: Some(metadata.redirect_uris),
                 ..UpdateClientRequest::default()
             };
-            return self.rewrite_client(realm_id, &client_id, &changes, Some(document));
+            return self.rewrite_client(realm_id, &client_id, &changes, None, Some(document));
         }
         let request = RegisterClientRequest {
             cors_origins,

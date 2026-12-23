@@ -9,7 +9,7 @@ fails, and records how it fails. It complements the in-repo load test
 | `gen-config.sh` | Secrets, CA and HTTPS leaf, `hearth.yaml` for one production node |
 | `k6/lib.js` | Sign-in through the hosted login form + authorization code + PKCE; admin helpers |
 | `k6/realms.js` | The realms of a run with several (`REALMS`), and how VUs and imported users spread over them (`k6/test_realms.mjs` tests it) |
-| `k6/prepare.js` | Makes the `api` client a resource server, regenerates its secret, bulk-imports users |
+| `k6/prepare.js` | Bulk-imports users |
 | `k6/stress.js` | One open-loop ramp of one journey (or a mix) |
 | `k6/schedule.js` | The ramp's steps: `start + i * step`, or a list of rates (`RATES_PM`); `k6/test_schedule.mjs` tests it |
 | `k6/ids.js` | Lists the first `IDS_COUNT` user ids through the admin API (the #913 cold read's working sets; for a cursor-paged API), or with `IDS_CHECK` looks each id of a file up through it (the #913 seed's usable check) |
@@ -45,10 +45,10 @@ otherwise measure the limiters, not the server (all limiters stay on):
 | `operational.max_connections` / `max_connections_per_ip` | 1,024 / 64 | 20,000 |
 | `token.access_token_ttl` | 15 min | 1 h (the maximum) |
 
-The `api` client is switched to `access_token_authorization: introspection`
-(admin API only) and its secret regenerated, so introspection checks a SHA-256
-digest instead of an Argon2id hash. That is how an operator runs a busy
-resource server.
+The `api` client is declared with `access_token_authorization: introspection`
+and a secret in `hearth.yaml`. Hearth checks that secret with Argon2id once
+after each start and then remembers it in memory, so introspection does not
+pay for the hash on each call.
 
 ## Journeys
 
@@ -182,8 +182,6 @@ to `gen-config.sh`; later commands read it from the bundle's `generator.env`. Wi
 - **Generator settings.** `generator.env` keeps realm 1 in the old variables and adds
   `STRESS_REALMS=<N>` and, for realm k ≥ 2, `STRESS_REALM_<k>`, `STRESS_APP_CLIENT_ID_<k>`,
   `STRESS_API_CLIENT_ID_<k>` (UUID v5 of `<realm>/<key>`) and `STRESS_API_SECRET_<k>`.
-  `prepare.js` regenerates every realm's `api` secret, and `deploy` writes all of them to every
-  generator.
 - **Users.** `cloud.sh import <from> <to>` splits the range evenly over the realms in
   contiguous blocks: with `USERS=1000000` and `REALMS=10`, realm 1 gets `bulk00000000` …
   `bulk00099999`, realm 2 `bulk00100000` … `bulk00199999`, and so on. A batch never crosses a
