@@ -102,7 +102,11 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   `HearthApiClient` has. With the server root, logout answered `400` and ended nothing.
 - **A duplicated tab no longer signs the user out** — tabs that share a session take turns
   to refresh, and share the new tokens and the logout, with `sessionStorage` and
-  `localStorage`.
+  `localStorage`. A copied tab that did not run while the other one refreshed drops its old
+  tokens and needs a new sign-in; the other tab stays signed in. To notice this, the SDK keeps
+  a SHA-256 of the newest refresh token in `localStorage`.
+- **`handleCallback` refuses a callback when no login is running.** It accepted one without `state`.
+- **`logout()` without an ID token returns to the application.** Hearth answered `400`.
 - **A scheduled refresh that fails is tried again**, first after 5 s, then with a growing
   pause of up to 60 s. When Hearth refuses the refresh token (`invalid_grant`), the facade
   drops every token and `isAuthenticated()` turns `false`.
