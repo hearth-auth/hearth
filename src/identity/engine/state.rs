@@ -41,7 +41,6 @@ pub struct EmbeddedIdentityEngine {
     pub(super) realm_epoch_due: Box<[AtomicI64]>,
     pub(super) realm_status_cache: Arc<EpochCell<HashMap<RealmId, RealmStatus>>>,
     // INVARIANT: guard is always released inside a scoped block before any I/O or storage call.
-    pub(super) realm_saml_keys: Mutex<HashMap<String, Arc<crate::identity::tokens::RsaSigningKey>>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) attempt_trackers: Mutex<HashMap<String, AttemptTracker>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.

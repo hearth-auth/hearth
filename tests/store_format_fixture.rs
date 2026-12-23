@@ -373,7 +373,7 @@ fn no_command_upgrades_a_store_whose_user_lists_are_incomplete() {
         vec!["rbac", "orphans", "list"],
         vec!["rbac", "orphans", "purge"],
         vec!["admin", "token", "--user", "ops@example.com"],
-        vec!["admin", "create", "--email", "ops@example.com"],
+        vec!["admin", "create", "--user", "ops@example.com"],
     ] {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_hearth"))
             .args(&args)

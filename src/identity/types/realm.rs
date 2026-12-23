@@ -552,3 +552,11 @@ mod tests {
         assert_eq!(text.find_value(&attrs), "", "a missing key gives \"\"");
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SamlKeyStep {
+    Publish,
+    Switch,
+    Now,
+}

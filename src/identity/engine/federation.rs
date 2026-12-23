@@ -496,6 +496,22 @@ impl FederationEngine for EmbeddedIdentityEngine {
         self.load_or_create_saml_signing_key(realm_id, issuer_cn)
     }
 
+    fn saml_signing_certificates(
+        &self,
+        realm_id: &RealmId,
+        issuer_cn: &str,
+    ) -> Result<Vec<Vec<u8>>, IdentityError> {
+        self.saml_certificates(realm_id, issuer_cn)
+    }
+
+    fn replace_saml_signing_key(
+        &self,
+        realm_id: &RealmId,
+        step: crate::identity::SamlKeyStep,
+    ) -> Result<Vec<u8>, IdentityError> {
+        self.replace_saml_key(realm_id, step)
+    }
+
     fn put_saml_state(
         &self,
         bag: &crate::identity::federation::saml::SamlStateBag,

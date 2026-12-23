@@ -656,6 +656,18 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
             crate::identity::federation::saml::SamlError::UnknownIdp => {
                 (StatusCode::NOT_FOUND, "SAML entity not found")
             }
+            crate::identity::federation::saml::SamlError::NoSigningKey => (
+                StatusCode::CONFLICT,
+                "the realm has no SAML signing key yet: it gets one with its first SAML metadata",
+            ),
+            crate::identity::federation::saml::SamlError::NoKeyWaiting => (
+                StatusCode::CONFLICT,
+                "no new SAML signing key waits: use step=publish first, or step=now",
+            ),
+            crate::identity::federation::saml::SamlError::KeyWaiting => (
+                StatusCode::CONFLICT,
+                "a new SAML signing key already waits: use step=switch, or step=now",
+            ),
             _ => (StatusCode::BAD_REQUEST, "invalid SAML message"),
         },
         IdentityError::SigningError { .. }
