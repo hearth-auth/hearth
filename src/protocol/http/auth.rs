@@ -665,6 +665,10 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::AuthMethodNotAllowed { .. } => {
             (StatusCode::FORBIDDEN, "authentication method not permitted")
         }
+        IdentityError::MfaCannotBeMet => (
+            StatusCode::BAD_REQUEST,
+            "MFA cannot be required here: no method in the mfa_methods of this realm satisfies it",
+        ),
         IdentityError::MfaMethodNotAllowed { .. } => (
             StatusCode::FORBIDDEN,
             "mfa method not offered by this realm",

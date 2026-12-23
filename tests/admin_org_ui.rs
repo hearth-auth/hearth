@@ -9,7 +9,7 @@ use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CleartextPassword, CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest,
     CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, OrganizationRole,
-    UpdateUserRequest, UserStatus,
+    RealmConfig, UpdateRealmRequest, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -41,6 +41,7 @@ struct Rig {
     org_realm_id: RealmId,
     audit: Arc<dyn hearth::audit::AuditEngine>,
     rbac: Arc<dyn RbacEngine>,
+    identity: Arc<dyn IdentityEngine>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -204,6 +205,7 @@ fn build_rig_with_email(email: Option<Arc<EmailService>>) -> Rig {
         org_realm_id: realm.id().clone(),
         audit,
         rbac: authz,
+        identity,
     }
 }
 
@@ -541,6 +543,60 @@ async fn org_pages_show_the_stored_mfa_setting() {
         "Yes"
     );
     assert!(mfa_checkbox(&org_page(&rig, &cookie, &edit).await).contains("checked"));
+}
+
+#[tokio::test]
+async fn the_console_refuses_mfa_that_no_allowed_method_can_meet() {
+    let rig = build_rig();
+    let csrf = "csrf-org-unmet";
+    let cookie = admin_cookie(&rig, csrf);
+    let config = RealmConfig {
+        mfa_required: Some(false).into(),
+        mfa_methods: Some(vec!["email_otp".to_string()]),
+        ..RealmConfig::default()
+    };
+    let update = UpdateRealmRequest {
+        config: Some(config),
+        ..Default::default()
+    };
+    rig.identity
+        .update_realm(&rig.org_realm_id, &update)
+        .expect("update realm");
+    let orgs = "/ui/admin/realms/acme/organizations";
+    let edit = format!("{orgs}/{}/edit", rig.org_id.as_uuid());
+    for path in [format!("{orgs}/new"), edit] {
+        let response = rig
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&path)
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Body::from(format!(
+                        "name=Typed+Name&slug=typed-name&description=&status=Active\
+                         &max_members=7&mfa_required=1&_csrf={csrf}"
+                    )))
+                    .expect("build request"),
+            )
+            .await
+            .expect("oneshot");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        let body = to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .expect("body");
+        let page = String::from_utf8(body.to_vec()).expect("utf-8");
+        assert!(page.contains("mfa_methods"), "{path}: names the setting");
+        assert!(page.contains("Typed Name"), "{path}: keeps the form");
+        assert!(mfa_checkbox(&page).contains("checked"), "{path}");
+    }
+    let org = rig
+        .identity
+        .get_organization(&rig.org_realm_id, &rig.org_id)
+        .expect("lookup")
+        .expect("org");
+    assert_eq!(org.name(), "Customer One");
 }
 
 #[tokio::test]

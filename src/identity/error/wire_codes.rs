@@ -63,7 +63,7 @@ impl IdentityError {
 
             Self::RealmSuspended => Some("HEARTH_REALM_SUSPENDED"),
 
-            Self::InvalidInput { .. } | Self::InvalidAttribute { .. } => {
+            Self::InvalidInput { .. } | Self::InvalidAttribute { .. } | Self::MfaCannotBeMet => {
                 Some("HEARTH_INVALID_INPUT")
             }
 

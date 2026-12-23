@@ -431,7 +431,7 @@ Body fields:
 | `slug` | ✅ | URL-safe identifier, 3–63 lowercase alphanumeric/hyphen chars. It cannot be changed later |
 | `display_name` | ✅ | Human-readable name |
 | `member_limit` | — | Maximum number of members (omit for no limit) |
-| `mfa_required` | — | `true` requires MFA for every member. Default `false`. It can only tighten the realm policy |
+| `mfa_required` | — | `true` requires MFA for every member. Default `false`. It can only tighten the realm policy. `400` when the realm's `mfa_methods` has no method that satisfies MFA |
 | `attributes` | — | Key-value metadata map |
 
 ```json
@@ -455,7 +455,8 @@ Answers `201 Created` with the new organization.
 
 Changes only the fields you send. Accepted fields: `display_name`, `status` (`active` or
 `suspended`), `member_limit`, `mfa_required` and `attributes`. A request that sends `slug` is
-refused with `400`, because the slug cannot change.
+refused with `400`, because the slug cannot change. Switching `mfa_required` on is refused with
+`400` when the realm's `mfa_methods` has no method that satisfies MFA (`totp` or `webauthn`).
 
 To replace the attribute map:
 

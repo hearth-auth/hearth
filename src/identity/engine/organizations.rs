@@ -1,6 +1,7 @@
 use crate::audit::{AuditAction, AuditContext, AuditMetadata};
 use crate::core::{AgentId, InvitationId, OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
+use crate::identity::mfa_policy::check_org_requirement;
 use crate::identity::prelude::*;
 use crate::identity::types::{
     AgentOwner, CreateInvitationRequest, CreateOrganizationRequest, ExternalIdChange, Organization,
@@ -58,6 +59,7 @@ impl EmbeddedIdentityEngine {
         let org_id = OrganizationId::generate();
         let description = request.description.clone().unwrap_or_default();
         let config = request.config.clone().unwrap_or_default();
+        check_org_requirement(realm.config(), false.into(), config.mfa_required)?;
 
         let mut org = Organization::new(
             org_id.clone(),
@@ -201,6 +203,11 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                 org.set_status(status);
             }
             if let Some(ref config) = request.config {
+                let realm = self
+                    .get_realm(realm_id)?
+                    .ok_or(IdentityError::RealmNotFound)?;
+                let before = org.config().mfa_required;
+                check_org_requirement(realm.config(), before, config.mfa_required)?;
                 org.set_config(config.clone());
             }
             if let Some(ref attrs) = request.attributes {
