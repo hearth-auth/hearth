@@ -923,9 +923,11 @@ const body = new URLSearchParams({
   subject_token: subjectToken,
   subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
   requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
-  scope: "openid",
+  scope: "docs:read", // at most what the subject token and the agent's login both hold
+  client_id: agent.login.client_id,
+  client_secret: agent.login.client_secret,
 });
-const resp = await fetch(`${baseUrl}/token`, { method: "POST", body, headers: { Authorization: `Basic ${creds}` } });
+const resp = await fetch(`${baseUrl}/realms/${realmName}/token`, { method: "POST", body });
 const { access_token } = await resp.json();
 // Exchanged token contains: act: { sub: "<actor-client-id>" }  (RFC 8693 §4.1)
 ```
@@ -933,12 +935,9 @@ const { access_token } = await resp.json();
 ### Attenuating Authorization Tokens — AATs (Phase D)
 
 ```typescript
-// These routes take the bare UUID of an agent.
-const agentUuid = agent.id.replace(/^agt_/, "");
-
 // Issue a root AAT for an agent
 const rootAat = await post("/v1/aats", {
-  agent_id: agentUuid,
+  agent_id: agent.id,
   tools: [
     { tool: "read_docs", actions: ["read"] },
     { tool: "search_files", actions: ["read"] },
@@ -961,8 +960,8 @@ const childAat = await post("/v1/aats/derive", {
 ```typescript
 // Issue a single-use transaction token binding agent-a → agent-b
 const txn = await post("/v1/transaction-tokens", {
-  requesting_agent_id: agentUuid,
-  target_agent_id: targetAgentUuid,
+  requesting_agent_id: agent.id,
+  target_agent_id: targetAgent.id,
   txn_id: `txn-${crypto.randomUUID()}`,
 });
 

@@ -236,7 +236,7 @@ def make_dpop_proof(htm: str, htu: str, nonce: str | None = None) -> str:
     return f"{signing_input}.{base64.urlsafe_b64encode(raw_sig).rstrip(b'=').decode()}"
 
 # ── client_credentials + DPoP ─────────────────────────────────────────────
-token_url = f"{base_url}/realms/{realm_id}/token"
+token_url = f"{base_url}/realms/{realm_name}/token"
 resp = httpx.post(token_url, data={"grant_type": "client_credentials"}, auth=(client_id, secret),
                   headers={"DPoP": make_dpop_proof("POST", token_url)})
 nonce = resp.headers.get("dpop-nonce")
@@ -246,19 +246,20 @@ access_token = resp.json()["access_token"]
 # Decoded JWT claims will contain: cnf.jkt == thumbprint
 
 # ── AAT (admin token required for /v1/aats) ────────────────────────────────
+admin = {"Authorization": f"Bearer {admin_token}", "X-Realm-ID": realm_id}
 root_aat = httpx.post(f"{base_url}/v1/aats", json={
-    "realm_id": realm_id, "agent_id": agent_id,
-    "tools": [{"tool_name": "read_docs", "constraints": None}],
+    "agent_id": agent_id,
+    "tools": [{"tool": "read_docs", "actions": ["read"]}],
+    "scope": [],
     "expires_in_secs": 3600,
-}, headers={"Authorization": f"Bearer {admin_token}"}).json()
+}, headers=admin).json()
 
 # ── Transaction token ──────────────────────────────────────────────────────
 txn = httpx.post(f"{base_url}/v1/transaction-tokens", json={
-    "realm_id": realm_id,
     "requesting_agent_id": agent_a_id,
     "target_agent_id": agent_b_id,
     "txn_id": f"txn-{uuid.uuid4()}",
-}, headers={"Authorization": f"Bearer {admin_token}"}).json()
+}, headers=admin).json()
 ```
 
 For the full surface (draft tracking, RFC 8693 exchange, Agent Card), see the [TypeScript SDK README](../typescript/README.md#agent-authentication-m5).

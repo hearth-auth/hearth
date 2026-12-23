@@ -684,21 +684,20 @@ vals := url.Values{
     "subject_token":         {subjectToken},
     "subject_token_type":    {"urn:ietf:params:oauth:token-type:access_token"},
     "requested_token_type":  {"urn:ietf:params:oauth:token-type:access_token"},
-    "scope":                 {"openid"},
+    "scope":                 {"docs:read"}, // at most what the subject token and the agent's login both hold
+    "client_id":             {login["client_id"].(string)},
+    "client_secret":         {login["client_secret"].(string)},
 }
-resp, _ := http.PostForm(baseURL+"/token", vals)
+resp, _ := http.PostForm(baseURL+"/realms/"+realmName+"/token", vals)
 // Exchanged token contains: act.sub = actorClientID (RFC 8693 §4.1)
 ```
 
 ### AATs and Transaction Tokens (Phase D)
 
 ```go
-// These routes take the bare UUID of an agent.
-agentUUID := strings.TrimPrefix(agent["id"].(string), "agt_")
-
 // Issue root AAT
 rootAat, _ := post(ctx, "/v1/aats", map[string]interface{}{
-    "agent_id": agentUUID,
+    "agent_id": agent["id"],
     "tools":    []map[string]interface{}{{"tool": "read_docs", "actions": []string{"read"}}},
     "scope":    []string{},
     "expires_in_secs": 3600,
@@ -714,8 +713,8 @@ childAat, _ := post(ctx, "/v1/aats/derive", map[string]interface{}{
 
 // Issue transaction token (agent-a → agent-b, single-use, 60s TTL)
 txn, _ := post(ctx, "/v1/transaction-tokens", map[string]interface{}{
-    "requesting_agent_id": agentUUID,
-    "target_agent_id":     targetAgentUUID,
+    "requesting_agent_id": agent["id"],
+    "target_agent_id":     targetAgent["id"],
     "txn_id":              "txn-" + uuid.New().String(),
 })
 
