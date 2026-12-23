@@ -386,6 +386,7 @@ pub async fn check_user_admin_ceiling(
         realm_id,
         target,
         actor_permissions,
+        None,
         &mut budget,
     )
     .await
@@ -401,9 +402,17 @@ async fn user_ceiling(
     realm_id: &RealmId,
     target: &UserId,
     actor_permissions: &[String],
+    addition: Option<&RoleAddition>,
     budget: &mut usize,
 ) -> Result<(), UserCeilingError> {
-    let held = target_admin_permissions(identity, rbac, realm_id, target, budget).await?;
+    let mut refuse = addition.is_none();
+    let held = target_admin_permissions(identity, rbac, realm_id, target, budget, &mut |held| {
+        refuse |= addition.is_some_and(|a| a.exceeds_a_token(held));
+    })
+    .await?;
+    if !refuse {
+        return Ok(());
+    }
     match admin_ceiling_gap(actor_permissions, held.iter().map(String::as_str)) {
         None => Ok(()),
         Some(missing) => {
@@ -423,6 +432,7 @@ async fn target_admin_permissions(
     realm_id: &RealmId,
     target: &UserId,
     budget: &mut usize,
+    each: &mut (dyn FnMut(&crate::rbac::ResolvedPermissions) + Send),
 ) -> Result<std::collections::BTreeSet<String>, UserCeilingError> {
     let mut held = std::collections::BTreeSet::new();
     let mut collect = |org: Option<&crate::core::OrganizationId>| {
@@ -431,8 +441,9 @@ async fn target_admin_permissions(
         }
         *budget -= 1;
         let resolved = rbac
-            .resolve_permissions(target, realm_id, org, None)
+            .resolve_uncapped(target, realm_id, org)
             .map_err(|e| ceiling_unresolved(realm_id, "the target's permissions", &e))?;
+        each(&resolved);
         held.extend(
             resolved
                 .permissions
@@ -479,11 +490,78 @@ async fn target_admin_permissions(
     Ok(held)
 }
 
+#[derive(Default)]
+struct RoleAddition {
+    permissions: std::collections::BTreeSet<crate::rbac::Permission>,
+    roles: std::collections::BTreeSet<String>,
+}
+
+impl RoleAddition {
+    fn of(
+        rbac: &dyn crate::rbac::RbacEngine,
+        realm_id: &RealmId,
+        role: &crate::rbac::Role,
+        req: &crate::rbac::UpdateRoleRequest,
+    ) -> Result<Option<Self>, crate::rbac::RbacError> {
+        let before = Self::conferred(rbac, realm_id, &role.permissions, &role.parent_roles)?;
+        let mut after = Self::conferred(
+            rbac,
+            realm_id,
+            req.permissions.as_ref().unwrap_or(&role.permissions),
+            req.parent_roles.as_ref().unwrap_or(&role.parent_roles),
+        )?;
+        after
+            .permissions
+            .retain(|p| !before.permissions.contains(p));
+        after.roles.retain(|r| !before.roles.contains(r));
+        let adds = !after.permissions.is_empty() || !after.roles.is_empty();
+        Ok(adds.then_some(after))
+    }
+
+    fn conferred(
+        rbac: &dyn crate::rbac::RbacEngine,
+        realm_id: &RealmId,
+        permissions: &[crate::rbac::Permission],
+        parents: &[crate::rbac::RoleId],
+    ) -> Result<Self, crate::rbac::RbacError> {
+        let mut all = Self::default();
+        all.permissions.extend(permissions.iter().cloned());
+        let mut seen = std::collections::HashSet::new();
+        let mut queue = parents.to_vec();
+        while let Some(id) = queue.pop() {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let Some(role) = rbac.get_role(realm_id, &id)? else {
+                continue;
+            };
+            if role.status == crate::rbac::RoleStatus::Archived {
+                continue;
+            }
+            all.permissions.extend(role.permissions);
+            all.roles.insert(role.name);
+            queue.extend(role.parent_roles);
+        }
+        Ok(all)
+    }
+
+    fn exceeds_a_token(&self, held: &crate::rbac::ResolvedPermissions) -> bool {
+        let mut permissions = self.permissions.clone();
+        permissions.extend(held.permissions.iter().cloned());
+        let mut roles = self.roles.clone();
+        roles.extend(held.roles.iter().cloned());
+        let permissions: Vec<_> = permissions.into_iter().collect();
+        let roles: Vec<_> = roles.into_iter().collect();
+        crate::rbac::enforce_token_caps(&permissions, &roles, &[]).is_err()
+    }
+}
+
 struct CeilingWalk<'a> {
     identity: &'a crate::identity::IdentityFacade,
     rbac: &'a dyn crate::rbac::RbacEngine,
     realm_id: &'a RealmId,
     actor: &'a [String],
+    addition: Option<RoleAddition>,
     users: std::collections::HashSet<UserId>,
     groups: std::collections::HashSet<crate::rbac::GroupId>,
     budget: usize,
@@ -502,6 +580,7 @@ impl<'a> CeilingWalk<'a> {
             rbac,
             realm_id,
             actor,
+            addition: None,
             users: std::collections::HashSet::new(),
             groups: std::collections::HashSet::new(),
             budget: MAX_CEILING_RESOLUTIONS,
@@ -509,20 +588,25 @@ impl<'a> CeilingWalk<'a> {
         }
     }
 
+    fn holds_nothing_admin(&mut self, user: &UserId) -> Result<bool, UserCeilingError> {
+        if self.holders.is_none() {
+            self.holders = Some(admin_holders(self.rbac, self.realm_id)?);
+        }
+        Ok(self.holders.as_ref().is_some_and(|h| !h.contains(user)))
+    }
+
     async fn user(&mut self, user: &UserId) -> Result<(), UserCeilingError> {
+        if self.addition.is_some() && self.holds_nothing_admin(user)? {
+            return Ok(());
+        }
         if !self.users.insert(user.clone()) {
             return Ok(());
         }
         if self.users.len() > MAX_CEILING_AFFECTED_USERS {
             return Err(ceiling_too_large(self.realm_id, "the affected users"));
         }
-        if self.users.len() > CEILING_DIRECT_CHECKS {
-            if self.holders.is_none() {
-                self.holders = Some(admin_holders(self.rbac, self.realm_id)?);
-            }
-            if self.holders.as_ref().is_some_and(|h| !h.contains(user)) {
-                return Ok(());
-            }
+        if self.users.len() > CEILING_DIRECT_CHECKS && self.holds_nothing_admin(user)? {
+            return Ok(());
         }
         user_ceiling(
             self.identity,
@@ -530,6 +614,7 @@ impl<'a> CeilingWalk<'a> {
             self.realm_id,
             user,
             self.actor,
+            self.addition.as_ref(),
             &mut self.budget,
         )
         .await
@@ -655,11 +740,16 @@ pub async fn check_role_change_admin_ceiling(
     else {
         return Ok(());
     };
-    if !role_change_removes_admin_permission(rbac, realm_id, &role, change)? {
-        return Ok(());
-    }
-
     let mut walk = CeilingWalk::new(identity, rbac, realm_id, actor_permissions);
+    if !role_change_removes_admin_permission(rbac, realm_id, &role, change)? {
+        if let RoleChange::Update(req) = change {
+            walk.addition = RoleAddition::of(rbac, realm_id, &role, req)
+                .map_err(|e| ceiling_unresolved(realm_id, "the role's new definition", &e))?;
+        }
+        if walk.addition.is_none() {
+            return Ok(());
+        }
+    }
     for (id, name) in roles_inheriting_from(rbac, realm_id, &role)? {
         let mut cursor: Option<String> = None;
         loop {
@@ -978,7 +1068,9 @@ pub(crate) fn realm_wide_permissions(
     let Ok(user) = subject.parse::<uuid::Uuid>() else {
         return Ok(Vec::new());
     };
-    let realm_wide = rbac.realm_wide_permissions(realm_id, &UserId::new(user))?;
+    let realm_wide = rbac
+        .resolve_uncapped(&UserId::new(user), realm_id, None)?
+        .permissions;
     Ok(claims
         .permissions
         .iter()

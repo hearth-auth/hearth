@@ -44,6 +44,7 @@ enum LinkKind {
     MagicLink,
     PasswordReset,
     Verification,
+    ProviderLink,
 }
 
 impl LinkKind {
@@ -52,6 +53,7 @@ impl LinkKind {
             Self::MagicLink => EmailFlow::MagicLink,
             Self::PasswordReset => EmailFlow::PasswordReset,
             Self::Verification => EmailFlow::Verification,
+            Self::ProviderLink => EmailFlow::ProviderLink,
         }
     }
 }
@@ -159,6 +161,27 @@ impl EmailService {
         self.deliver_off_request_path(LinkKind::Verification, check, email);
     }
 
+    pub fn send_provider_link_off_request_path(
+        self: &std::sync::Arc<Self>,
+        check: OutboundCheck,
+        email: LinkEmail,
+    ) {
+        self.deliver_off_request_path(LinkKind::ProviderLink, check, email);
+    }
+
+    fn send_provider_link_email(
+        &self,
+        to: &str,
+        url: &str,
+        realm_branding: Option<&EmailBranding>,
+        _stored: Option<&LocalizedEmailTemplate>,
+    ) -> Result<(), EmailError> {
+        let branding = self.resolve_branding(realm_branding);
+        let mut msg = templates::render_provider_link(url, &branding)?;
+        msg.to = to.to_string();
+        self.sender.send(&msg)
+    }
+
     fn deliver_off_request_path(
         self: &std::sync::Arc<Self>,
         kind: LinkKind,
@@ -189,6 +212,7 @@ impl EmailService {
             LinkKind::MagicLink => Self::send_magic_link_email,
             LinkKind::PasswordReset => Self::send_password_reset_email,
             LinkKind::Verification => Self::send_verification_email,
+            LinkKind::ProviderLink => Self::send_provider_link_email,
         };
         if let Err(e) = send(
             self,
@@ -207,6 +231,9 @@ impl EmailService {
                 }
                 LinkKind::Verification => {
                     tracing::warn!(error = %error, "verification email: send failed");
+                }
+                LinkKind::ProviderLink => {
+                    tracing::warn!(error = %error, "provider link email: send failed");
                 }
             }
         }

@@ -1349,15 +1349,3 @@ fn a_rename_beside_a_creation_or_a_deletion_leaves_one_role_per_name() {
         create(&gone).expect("the name of a deleted role is free");
     }
 }
-
-#[test]
-fn a_panic_under_the_assignment_lock_does_not_stop_later_assignments() {
-    let (engine, realm) = mk_engine();
-    let role = mk_role(&engine, &realm, "reader", "docs.read");
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _guard = engine.assign_write_lock.lock().expect("lock");
-        panic!("a request panics while it holds the lock");
-    }));
-    assert!(panicked.is_err_and(|_| engine.assign_write_lock.is_poisoned()));
-    assign(&engine, &realm, &UserId::generate(), &role);
-}

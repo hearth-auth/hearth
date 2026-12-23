@@ -13757,6 +13757,9 @@ func ParseAdminUpdateRoleResponse(rsp *http.Response) (*AdminUpdateRoleResponse,
 	case rsp.StatusCode == 400:
 		break // No content-type
 
+	case rsp.StatusCode == 403:
+		break // No content-type
+
 	case rsp.StatusCode == 404:
 		break // No content-type
 

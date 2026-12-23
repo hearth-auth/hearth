@@ -130,7 +130,7 @@ fn a_deleted_realm_leaves_no_key_in_memory_after_a_panic() {
 
     crate::core::LockUnpoisoned::lock_unpoisoned(&engine.mfa_dek_cache).clear();
     let secret = engine
-        .load_pending_totp_secret(&realm, &user)
+        .load_pending_totp_secret(&realm, &user, None)
         .expect("the stored key of the new realm opens the secret");
     assert!(secret.is_some_and(|s| !s.is_empty()));
 }

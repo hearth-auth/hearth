@@ -2,7 +2,7 @@ use ring::rand::SecureRandom;
 use zeroize::Zeroizing;
 
 use crate::audit::{Actor, AuditAction, AuditContext};
-use crate::core::{RealmId, SessionId, UserId};
+use crate::core::{LockUnpoisoned, RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
@@ -12,8 +12,6 @@ use crate::identity::webauthn::{
     self, AuthenticationOptions, CompleteAuthenticationParams, RegistrationOptions,
     WebAuthnAuthResult, WebAuthnCredentialInfo,
 };
-
-use crate::core::LockUnpoisoned;
 use crate::storage::Precondition;
 
 use super::failed_sign_ins::{Account, Step};
