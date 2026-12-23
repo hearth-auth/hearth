@@ -94,9 +94,6 @@ impl EmbeddedIdentityEngine {
             stored_code.access_generation,
             stored_code.authorizing_session_id.as_ref(),
         )?;
-        if let Some(authorizing) = stored_code.authorizing_session_id.as_ref() {
-            self.link_token_session(realm_id, session.id(), authorizing)?;
-        }
 
         let family_id = uuid::Uuid::new_v4().to_string();
         let iat = now.as_micros() / 1_000_000;

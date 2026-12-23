@@ -663,3 +663,140 @@ fn a_refresh_on_a_node_that_has_not_seen_the_suspension_yet_is_refused() {
         Err(IdentityError::RealmSuspended)
     ));
 }
+
+fn sign_in_over(
+    engine: &EmbeddedIdentityEngine,
+    realm: &RealmId,
+    user: &UserId,
+    replaces: Option<&SessionId>,
+) -> SessionId {
+    engine
+        .create_session(
+            realm,
+            user,
+            &SessionContext {
+                replaces: replaces.cloned(),
+                ..SessionContext::default()
+            },
+        )
+        .expect("sign in")
+        .id()
+        .clone()
+}
+
+fn open_app(
+    engine: &EmbeddedIdentityEngine,
+    realm: &RealmId,
+    user: &UserId,
+    browser: &SessionId,
+) -> Result<SessionId, IdentityError> {
+    engine
+        .create_derived_session(
+            realm,
+            user,
+            crate::identity::MfaProof::None,
+            engine.access_generation(realm, user).expect("generation"),
+            Some(browser),
+        )
+        .map(|session| session.id().clone())
+}
+
+#[test]
+fn an_app_opened_while_its_sign_in_ends_ends_with_it() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let browser = sign_in_over(&f.engine, &f.realm, &user, None);
+    let first = open_app(&f.engine, &f.realm, &user, &browser).expect("open an app");
+    let (opens, from) = (user.clone(), browser.clone());
+    f.after_reading(keys::encode_session_id(&first), move |engine, realm| {
+        open_app(engine, realm, &opens, &from).expect("the sign-in has not ended yet");
+    });
+
+    f.engine
+        .revoke_session(&f.realm, &browser)
+        .expect("end the sign-in");
+
+    f.assert_hook_ran();
+    assert_eq!(live_sessions(&f, &user), 0);
+}
+
+#[test]
+fn a_sign_out_during_a_renewal_leaves_no_app_without_its_sign_in() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let browser = sign_in_over(&f.engine, &f.realm, &user, None);
+    let app = open_app(&f.engine, &f.realm, &user, &browser).expect("open the app");
+    let ended = browser.clone();
+    f.after_reading(keys::encode_session_id(&browser), move |engine, realm| {
+        engine.revoke_session(realm, &ended).expect("sign out");
+    });
+
+    let again = sign_in_over(&f.engine, &f.realm, &user, Some(&browser));
+
+    f.assert_hook_ran();
+    let live = |session| {
+        f.engine
+            .get_session(&f.realm, session)
+            .expect("read the session")
+            .is_some()
+    };
+    assert!(live(&again));
+    assert!(!live(&browser) && !live(&app));
+}
+
+#[test]
+fn a_renewal_during_a_sign_out_keeps_the_sign_in_and_its_apps_together() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let browser = sign_in_over(&f.engine, &f.realm, &user, None);
+    let app = open_app(&f.engine, &f.realm, &user, &browser).expect("open the app");
+    let renewed = Arc::new(std::sync::Mutex::new(None));
+    let (slot, who, old) = (Arc::clone(&renewed), user.clone(), browser.clone());
+    f.after_reading(keys::encode_session_id(&app), move |engine, realm| {
+        *slot.lock().expect("slot") = Some(sign_in_over(engine, realm, &who, Some(&old)));
+    });
+
+    f.engine
+        .revoke_session(&f.realm, &browser)
+        .expect("end the old sign-in");
+
+    f.assert_hook_ran();
+    let again = renewed.lock().expect("slot").clone().expect("renewed");
+    let live = |session| {
+        f.engine
+            .get_session(&f.realm, session)
+            .expect("read the session")
+            .is_some()
+    };
+    assert_eq!(live(&again), live(&app));
+    assert!(!live(&browser));
+}
+
+#[test]
+fn two_renewals_of_one_sign_in_at_once_do_not_share_the_browser() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let browser = sign_in_over(&f.engine, &f.realm, &user, None);
+    let app = open_app(&f.engine, &f.realm, &user, &browser).expect("open the app");
+    let renewed = Arc::new(std::sync::Mutex::new(None));
+    let (slot, who, old) = (Arc::clone(&renewed), user.clone(), browser.clone());
+    f.after_reading(keys::encode_session_id(&browser), move |engine, realm| {
+        *slot.lock().expect("slot") = Some(sign_in_over(engine, realm, &who, Some(&old)));
+    });
+
+    let late = sign_in_over(&f.engine, &f.realm, &user, Some(&browser));
+    f.assert_hook_ran();
+    let first = renewed.lock().expect("slot").clone().expect("renewed");
+    f.engine
+        .revoke_session(&f.realm, &late)
+        .expect("end the later one");
+
+    let live = |session| {
+        f.engine
+            .get_session(&f.realm, session)
+            .expect("read the session")
+            .is_some()
+    };
+    assert!(live(&first) && live(&app));
+    assert!(!live(&late));
+}

@@ -693,11 +693,13 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<Option<crate::core::Timestamp>, IdentityError> {
-        let mut first = session_id.clone();
-        while let Some(parent) = self.session_parent(realm_id, &first)? {
-            first = parent;
-        }
-        Ok(self.get_session(realm_id, &first)?.map(|s| s.created_at()))
+        let Some(session) = self.get_session(realm_id, session_id)? else {
+            return Ok(None);
+        };
+        let Some(parent) = self.session_parent(realm_id, session_id)? else {
+            return Ok(Some(session.signed_in_at()));
+        };
+        self.session_signed_in_at(realm_id, &parent)
     }
 
     fn verify_jar(

@@ -15,6 +15,9 @@ pub enum SessionOrigin {
         browser: Option<SessionId>,
     },
     OperatorToken,
+    SignInAgain {
+        browser: SessionId,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -120,6 +123,7 @@ pub struct SessionContext {
     pub device_label: Option<String>,
     pub mfa_proof: MfaProof,
     pub sign_in: SignInMethod,
+    pub replaces: Option<SessionId>,
 }
 
 impl SessionContext {
@@ -177,7 +181,7 @@ impl Session {
     ) -> Self {
         let signed_in_at = match &origin {
             SessionOrigin::App { signed_in_at, .. } => *signed_in_at,
-            SessionOrigin::SignIn | SessionOrigin::OperatorToken => created_at,
+            _ => created_at,
         };
         let idle_deadline = limits.idle.map(|idle| created_at.add_micros(idle));
         let absolute_deadline = limits
@@ -206,14 +210,32 @@ impl Session {
         self.last_used_at.unwrap_or(self.last_refreshed_at)
     }
 
-    pub(crate) fn origin(&self) -> &SessionOrigin {
-        &self.origin
+    pub(crate) fn is_app(&self) -> bool {
+        matches!(self.origin, SessionOrigin::App { .. })
+    }
+
+    pub(crate) fn is_sign_in(&self) -> bool {
+        matches!(
+            self.origin,
+            SessionOrigin::SignIn | SessionOrigin::SignInAgain { .. }
+        )
+    }
+
+    pub(crate) fn browser(&self) -> &SessionId {
+        match &self.origin {
+            SessionOrigin::App {
+                browser: Some(browser),
+                ..
+            }
+            | SessionOrigin::SignInAgain { browser } => browser,
+            _ => &self.id,
+        }
     }
 
     pub(crate) fn signed_in_at(&self) -> Timestamp {
         match &self.origin {
             SessionOrigin::App { signed_in_at, .. } => *signed_in_at,
-            SessionOrigin::SignIn | SessionOrigin::OperatorToken => self.created_at,
+            _ => self.created_at,
         }
     }
 

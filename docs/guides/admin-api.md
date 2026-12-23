@@ -620,7 +620,7 @@ declared in `hearth.yaml` answers `409` and does not change: edit the file inste
 | `client_name` | New display name |
 | `redirect_uris` | Replacement redirect URI list. An empty list is refused with `400` for a client whose grant types need a redirect URI. |
 | `grant_types` | Replacement grant-type list. An empty list is refused with `400`. |
-| `backchannel_logout_uri` | Back-channel logout URI; `null` clears it. The client gets a signed logout token there each time one of its sessions ends: a sign-out, an administrator revoking it, or the user being disabled or deleted. Suspending a realm sends none, and neither does ending a browser session on the console or account page |
+| `backchannel_logout_uri` | Back-channel logout URI; `null` clears it. The client gets a signed logout token there each time one of its sessions ends: a sign-out, an administrator revoking it, or the user being disabled or deleted. When a sign-in ends, every app that the user opened from it is signed out and gets its token. Suspending a realm sends none |
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |
 | `post_logout_redirect_uris` | Replacement post-logout redirect list |
 | `require_consent` | Whether to show the OAuth consent screen |

@@ -170,6 +170,7 @@ async fn make_session_cookie_header(state: &WebState) -> String {
                 device_label: None,
                 mfa_proof: hearth::identity::MfaProof::None,
                 sign_in: hearth::identity::SignInMethod::Unknown,
+                ..SessionContext::default()
             },
         )
         .await
