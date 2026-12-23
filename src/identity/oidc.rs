@@ -945,6 +945,8 @@ pub(crate) struct StoredAuthorizationCode {
     pub(crate) auth_time: Option<Timestamp>,
     #[serde(default)]
     pub(crate) access_generation: uuid::Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) browser_address: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1301,6 +1303,7 @@ pub(crate) struct StoredDeviceCode {
     pub(crate) resource: Option<crate::core::Uri>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) signed_in_at: Option<Timestamp>,
+    pub(crate) browser_address: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

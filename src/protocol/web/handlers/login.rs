@@ -73,7 +73,7 @@ pub(super) struct LoginTemplate {
     user_email: Option<String>,
     is_admin: bool,
     flash: Option<Flash>,
-    csrf: Option<String>,
+    pub(super) csrf: Option<String>,
     narrow: bool,
     product_name: String,
     logo_url: String,
@@ -300,26 +300,19 @@ impl std::fmt::Debug for LoginForm {
 
 pub(crate) fn kdf_shed_html_response(
     state: &super::WebState,
-    headers: &HeaderMap,
     retry_after: std::time::Duration,
-    email: Option<String>,
-    return_to: Option<String>,
-    form_action: Option<String>,
+    retry_url: Option<String>,
 ) -> Response {
     let secs = retry_after.as_secs().max(1);
-    let secure = state.is_secure_request(headers);
-    let (csrf_value, csrf_cookie) = super::auth::fresh_csrf_cookie(secure);
     let tmpl = super::handlers_common::KdfShedTemplate {
         retry_after_secs: secs,
-        email: email.unwrap_or_default(),
-        return_to,
-        form_action,
+        retry_url,
         chrome: false,
         active: "",
         user_email: None,
         is_admin: false,
         flash: None,
-        csrf: Some(csrf_value),
+        csrf: None,
         narrow: true,
         product_name: state.product_name.clone(),
         logo_url: state.logo_url.clone(),
@@ -329,10 +322,17 @@ pub(crate) fn kdf_shed_html_response(
     let mut resp = super::templates::render_status(&tmpl, StatusCode::SERVICE_UNAVAILABLE);
     resp.headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from(secs));
-    if let Ok(v) = HeaderValue::from_str(&csrf_cookie) {
-        resp.headers_mut().append(header::SET_COOKIE, v);
-    }
     resp
+}
+
+pub(super) fn with_return_to(page: &str, return_to: Option<&str>) -> String {
+    match return_to {
+        Some(to) => format!(
+            "{page}?return_to={}",
+            form_urlencoded::byte_serialize(to.as_bytes()).collect::<String>()
+        ),
+        None => page.to_string(),
+    }
 }
 
 pub async fn login_submit(
@@ -371,6 +371,7 @@ pub async fn admin_login_submit(
 }
 
 struct LoginRenderCtx {
+    csrf: Option<String>,
     action_prefix: String,
     return_to: Option<String>,
     show_register: bool,
@@ -382,6 +383,13 @@ struct LoginRenderCtx {
 }
 
 impl LoginRenderCtx {
+    fn login_url(&self) -> String {
+        with_return_to(
+            &format!("{}/login", self.action_prefix),
+            self.return_to.as_deref(),
+        )
+    }
+
     fn error_page(&self, message: &str, status: StatusCode, email: Option<&str>) -> Response {
         let mut tmpl = LoginTemplate::new(
             Some(message.to_string()),
@@ -395,6 +403,7 @@ impl LoginRenderCtx {
         if let Some(email) = email {
             tmpl.email = email.to_string();
         }
+        tmpl.csrf.clone_from(&self.csrf);
         tmpl.realm_theme_url.clone_from(&self.realm_theme);
         tmpl.inline_theme_css.clone_from(&self.inline_theme_css);
         render_status(&tmpl, status)
@@ -449,14 +458,7 @@ impl LoginRenderCtx {
         );
         tmpl.email = submitted_email.to_string();
         tmpl.csrf = Some(csrf_value);
-        tmpl.reload_url = Some(match &self.return_to {
-            Some(rt) => format!(
-                "{}/login?return_to={}",
-                self.action_prefix,
-                form_urlencoded::byte_serialize(rt.as_bytes()).collect::<String>()
-            ),
-            None => format!("{}/login", self.action_prefix),
-        });
+        tmpl.reload_url = Some(self.login_url());
         tmpl.realm_theme_url.clone_from(&self.realm_theme);
         tmpl.inline_theme_css.clone_from(&self.inline_theme_css);
         let mut resp = render_status(&tmpl, StatusCode::UNPROCESSABLE_ENTITY);
@@ -501,31 +503,19 @@ async fn login_submit_gated(
     }
 
     let is_admin = prepared.is_admin;
-    let shed_email = prepared.email.clone();
-    let shed_return_to = form.return_to.clone();
+    let retry_url = prepared.render_ctx.login_url();
     let shed_state = state.clone();
-    let shed_headers = headers.clone();
     let finish = Box::pin(login_finish(state, headers, form, prepared));
     let gated = if is_admin {
         admin_gate().admitted(finish).await
     } else {
         gate().admitted(finish).await
     };
-    let form_action = if is_admin {
-        "/ui/admin/login"
-    } else {
-        "/ui/login"
-    };
     match gated {
         Ok(response) => response,
-        Err(KdfGateError::Overloaded { retry_after }) => kdf_shed_html_response(
-            &shed_state,
-            &shed_headers,
-            retry_after,
-            Some(shed_email),
-            shed_return_to,
-            Some(form_action.to_string()),
-        ),
+        Err(KdfGateError::Overloaded { retry_after }) => {
+            kdf_shed_html_response(&shed_state, retry_after, Some(retry_url))
+        }
         Err(KdfGateError::Join(_)) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -557,6 +547,7 @@ async fn login_prepare(
     };
 
     let render_ctx = LoginRenderCtx {
+        csrf: super::auth::csrf_cookie_value_from_headers(headers).map(str::to_string),
         action_prefix,
         return_to,
         show_register: registration_enabled(&realm),
@@ -567,7 +558,7 @@ async fn login_prepare(
         inline_theme_css: state.inline_theme_css(),
     };
 
-    let client_ip = session_ctx.ip_address.clone().unwrap_or_default();
+    let client_ip = session_ctx.limit_address.clone().unwrap_or_default();
 
     check_login_request_allowed(state, headers, form, &realm, &render_ctx, &email)?;
 
@@ -1062,49 +1053,12 @@ fn with_locale_query(path: &str, locale: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn kdf_shed_template_renders_retry_form_when_action_is_provided() {
-        use askama::Template as _;
-        let tmpl = super::super::handlers_common::KdfShedTemplate {
-            retry_after_secs: 5,
-            email: "alice@example.com".to_string(),
-            return_to: None,
-            form_action: Some("/ui/login".to_string()),
-            chrome: false,
-            active: "",
-            user_email: None,
-            is_admin: false,
-            flash: None,
-            csrf: Some("test-csrf-token".to_string()),
-            narrow: true,
-            product_name: "Hearth".to_string(),
-            logo_url: "/_/logo.svg".to_string(),
-            realm_theme_url: None,
-            inline_theme_css: None,
-        };
-        let html = tmpl.render().expect("template renders");
-        assert!(
-            html.contains("kdf-shed-retry-form"),
-            "retry form testid present in: {html}"
-        );
-        assert!(
-            html.contains("alice@example.com"),
-            "email pre-filled in: {html}"
-        );
-        assert!(
-            html.contains("5 second"),
-            "retry-after count present in: {html}"
-        );
-    }
+    use askama::Template as _;
 
-    #[test]
-    fn kdf_shed_template_renders_back_link_when_no_form_action() {
-        use askama::Template as _;
-        let tmpl = super::super::handlers_common::KdfShedTemplate {
-            retry_after_secs: 2,
-            email: String::new(),
-            return_to: None,
-            form_action: None,
+    fn shed_page(retry_after_secs: u64, retry_url: Option<&str>) -> String {
+        super::super::handlers_common::KdfShedTemplate {
+            retry_after_secs,
+            retry_url: retry_url.map(str::to_string),
             chrome: false,
             active: "",
             user_email: None,
@@ -1116,42 +1070,33 @@ mod tests {
             logo_url: "/_/logo.svg".to_string(),
             realm_theme_url: None,
             inline_theme_css: None,
-        };
-        let html = tmpl.render().expect("template renders");
-        assert!(
-            !html.contains("kdf-shed-retry-form"),
-            "no retry form when action is None in: {html}"
-        );
-        assert!(
-            html.contains("Back to home"),
-            "back-to-home link present in: {html}"
-        );
+        }
+        .render()
+        .expect("template renders")
+    }
+
+    #[test]
+    fn kdf_shed_template_links_back_to_the_page_when_it_is_known() {
+        let html = shed_page(5, Some("/ui/login"));
+        assert!(html.contains("kdf-shed-retry-link"), "{html}");
+        assert!(html.contains("href=\"/ui/login\""), "{html}");
+        assert!(!html.contains("<form"), "{html}");
+        assert!(html.contains("5 second"), "{html}");
+    }
+
+    #[test]
+    fn kdf_shed_template_renders_back_link_when_no_page_is_known() {
+        let html = shed_page(2, None);
+        assert!(!html.contains("kdf-shed-retry-link"), "{html}");
+        assert!(html.contains("Back to home"), "{html}");
     }
 
     #[test]
     fn kdf_shed_template_pluralises_seconds_correctly() {
-        use askama::Template as _;
-        let make = |secs: u64| super::super::handlers_common::KdfShedTemplate {
-            retry_after_secs: secs,
-            email: String::new(),
-            return_to: None,
-            form_action: None,
-            chrome: false,
-            active: "",
-            user_email: None,
-            is_admin: false,
-            flash: None,
-            csrf: None,
-            narrow: true,
-            product_name: "Hearth".to_string(),
-            logo_url: "/_/logo.svg".to_string(),
-            realm_theme_url: None,
-            inline_theme_css: None,
-        };
-        let singular = make(1).render().expect("renders");
+        let singular = shed_page(1, None);
         assert!(singular.contains("1 second"), "singular: {singular}");
         assert!(!singular.contains("1 seconds"), "no trailing s: {singular}");
-        let plural = make(30).render().expect("renders");
+        let plural = shed_page(30, None);
         assert!(plural.contains("30 seconds"), "plural: {plural}");
     }
 }

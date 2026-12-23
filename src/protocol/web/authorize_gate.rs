@@ -38,6 +38,7 @@ pub(super) struct AuthorizeParams {
     pub sign_in: SignInMethod,
     pub session_id: Option<SessionId>,
     pub resume: Option<String>,
+    pub browser_address: Option<String>,
 }
 
 impl AuthorizeParams {
@@ -84,6 +85,7 @@ impl AuthorizeParams {
             sign_in: p.sign_in,
             session_id: p.session_id.clone(),
             resume: None,
+            browser_address: None,
         })
     }
 
@@ -512,6 +514,7 @@ pub(super) async fn issue_code(
             &request,
             params.mfa_proof,
             params.session_id.as_ref(),
+            params.browser_address.as_deref(),
         )
         .await
     {
@@ -552,6 +555,7 @@ mod tests {
             sign_in: SignInMethod::Password,
             session_id: None,
             resume: None,
+            browser_address: None,
         }
     }
 

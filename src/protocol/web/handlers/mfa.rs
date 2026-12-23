@@ -21,7 +21,7 @@ use super::super::auth::{
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
 use super::dashboard::append_cookie;
-use super::login::kdf_shed_html_response;
+use super::login::{kdf_shed_html_response, with_return_to};
 use super::realm_resolution::internal_error_response;
 
 #[derive(Template)]
@@ -227,7 +227,7 @@ pub async fn mfa_challenge_submit(
         return_to: pending.return_to.as_deref(),
         page: "/ui/mfa-challenge",
     };
-    let verify_result = match verify_code(&state, &headers, &check, code).await {
+    let verify_result = match verify_code(&state, &check, code).await {
         Ok(result) => result,
         Err(response) => return response,
     };
@@ -244,9 +244,7 @@ pub async fn mfa_challenge_submit(
 
     {
         let nonce = &pending.nonce;
-        let exp_secs = u64::try_from(state.clock.now().as_secs())
-            .unwrap_or_default()
-            .saturating_add(super::auth::MFA_PENDING_TTL_SECS);
+        let exp_secs = super::auth::spent_mfa_nonce_until(state.clock.now());
         match state
             .identity
             .redeem_mfa_nonce(&pending.realm_id, nonce, exp_secs)
@@ -391,7 +389,6 @@ pub(in crate::protocol::web) struct CodeCheck<'a> {
 
 pub(in crate::protocol::web) async fn verify_code(
     state: &Arc<WebState>,
-    headers: &HeaderMap,
     check: &CodeCheck<'_>,
     code: &str,
 ) -> Result<Result<(), IdentityError>, Response> {
@@ -425,11 +422,8 @@ pub(in crate::protocol::web) async fn verify_code(
         Ok(result) => Ok(result),
         Err(KdfGateError::Overloaded { retry_after }) => Err(kdf_shed_html_response(
             state,
-            headers,
             retry_after,
-            None,
-            check.return_to.map(str::to_string),
-            Some(check.page.to_string()),
+            Some(with_return_to(check.page, check.return_to)),
         )),
         Err(KdfGateError::Join(e)) => {
             tracing::warn!(error = %e, "mfa-challenge: recovery-code task failed");
@@ -718,7 +712,12 @@ pub async fn mfa_enroll_required_submit(
         None => state.dev_mode,
     };
     if !csrf_ok {
-        return enrol_csrf_expired_response(&state, &headers);
+        return enrol_error_page(
+            &state,
+            &headers,
+            "Your session has expired. Please try again.",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        );
     }
 
     if let Some(refusal) = forced_enrolment_refusal(&state, &pending).await {
@@ -733,7 +732,7 @@ pub async fn mfa_enroll_required_submit(
         .verify_totp_enrollment(&realm_id, &user_id, &code)
         .await;
     if let Err(e) = verify_result {
-        return enrol_failure_response(&state, e);
+        return enrol_failure_response(&state, &headers, e);
     }
     crate::protocol::sign_in_change_mail::notify_sign_in_change(
         &state.identity,
@@ -746,9 +745,7 @@ pub async fn mfa_enroll_required_submit(
     .await;
 
     {
-        let exp_secs = u64::try_from(state.clock.now().as_secs())
-            .unwrap_or_default()
-            .saturating_add(super::auth::MFA_PENDING_TTL_SECS);
+        let exp_secs = super::auth::spent_mfa_nonce_until(state.clock.now());
         match state
             .identity
             .redeem_mfa_nonce(&pending.realm_id, &pending.nonce, exp_secs)
@@ -774,8 +771,14 @@ pub async fn mfa_enroll_required_submit(
     }
 }
 
-fn enrol_error_page(state: &WebState, message: &str, status: StatusCode) -> Response {
-    let tmpl = MfaEnrollRequiredTemplate::new(
+fn enrol_error_page(
+    state: &WebState,
+    headers: &HeaderMap,
+    message: &str,
+    status: StatusCode,
+) -> Response {
+    let token = super::auth::PageToken::of(state, headers);
+    let mut tmpl = MfaEnrollRequiredTemplate::new(
         Some(message.to_string()),
         String::new(),
         String::new(),
@@ -784,37 +787,22 @@ fn enrol_error_page(state: &WebState, message: &str, status: StatusCode) -> Resp
         state.product_name.clone(),
         state.logo_url.clone(),
     );
-    render_status(&tmpl, status)
+    tmpl.csrf = Some(token.value.clone());
+    token.keep(render_status(&tmpl, status))
 }
 
-fn enrol_csrf_expired_response(state: &WebState, headers: &HeaderMap) -> Response {
-    let secure = state.is_secure_request(headers);
-    let (csrf_value, csrf_cookie) = super::auth::fresh_csrf_cookie(secure);
-    let mut tmpl = MfaEnrollRequiredTemplate::new(
-        Some("Your session has expired. Please reload the page and try again.".to_string()),
-        String::new(),
-        String::new(),
-        String::new(),
-        Vec::new(),
-        state.product_name.clone(),
-        state.logo_url.clone(),
-    );
-    tmpl.csrf = Some(csrf_value);
-    let mut resp = render_status(&tmpl, StatusCode::UNPROCESSABLE_ENTITY);
-    append_cookie(&mut resp, &csrf_cookie);
-    resp
-}
-
-fn enrol_failure_response(state: &WebState, error: IdentityError) -> Response {
+fn enrol_failure_response(state: &WebState, headers: &HeaderMap, error: IdentityError) -> Response {
     match error {
         IdentityError::RateLimited => enrol_error_page(
             state,
+            headers,
             "Too many failed attempts. Please wait a few minutes and try again.",
             StatusCode::TOO_MANY_REQUESTS,
         ),
         IdentityError::InvalidMfaCode => enrol_error_page(
             state,
-            "Invalid code. Please re-scan the QR code and try again.",
+            headers,
+            "Invalid code. Please try again.",
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         IdentityError::MfaNotEnabled => Redirect::to("/ui/mfa-enroll-required").into_response(),
@@ -822,6 +810,7 @@ fn enrol_failure_response(state: &WebState, error: IdentityError) -> Response {
             tracing::warn!(error = %e, "forced verify_totp_enrollment failed");
             enrol_error_page(
                 state,
+                headers,
                 "Unable to activate MFA right now. Please try again.",
                 StatusCode::UNPROCESSABLE_ENTITY,
             )

@@ -94,6 +94,7 @@ impl EmbeddedIdentityEngine {
             stored_code.auth_time,
             stored_code.access_generation,
             stored_code.authorizing_session_id.as_ref(),
+            stored_code.browser_address.clone(),
         )?;
         if let Some(authorizing) = stored_code.authorizing_session_id.as_ref() {
             self.link_token_session(realm_id, session.id(), authorizing)?;

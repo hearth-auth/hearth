@@ -24,6 +24,7 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         access_generation: uuid::Uuid,
         approved_in: Option<&crate::identity::Session>,
+        client_ip: Option<&str>,
     ) -> Result<(), IdentityError> {
         use crate::identity::oidc::DeviceCodeStatus;
 
@@ -77,6 +78,7 @@ impl EmbeddedIdentityEngine {
                 user_id: user_id.clone(),
             };
             stored.access_generation = access_generation;
+            stored.browser_address = client_ip.map(str::to_string);
             if let Some(session) = approved_in {
                 stored.approved_in = Some(session.id().clone());
                 stored.mfa_proof = session.mfa_proof();
@@ -249,6 +251,7 @@ impl EmbeddedIdentityEngine {
             stored.signed_in_at,
             stored.access_generation,
             stored.approved_in.as_ref(),
+            stored.browser_address.clone(),
         )?;
         let ctx = super::TokenIssuanceContext {
             client_id: Some(client_id.clone()),
@@ -408,6 +411,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             amr_values: Vec::new(),
             resource,
             signed_in_at: None,
+            browser_address: None,
         };
         let stored_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -593,7 +597,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
         let access_generation = self.access_generation(realm_id, user_id)?;
-        self.approve_device_code(realm_id, user_code, user_id, access_generation, None)
+        self.approve_device_code(realm_id, user_code, user_id, access_generation, None, None)
     }
 
     fn approve_device_from_session(
@@ -601,6 +605,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_code: &str,
         session_id: &SessionId,
+        client_ip: Option<&str>,
     ) -> Result<(), IdentityError> {
         let session = self
             .get_session(realm_id, session_id)?
@@ -613,6 +618,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             user_id,
             access_generation,
             Some(&session),
+            client_ip,
         )
     }
 }

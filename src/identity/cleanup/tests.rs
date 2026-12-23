@@ -48,6 +48,7 @@ fn sweep_auth_codes_deletes_expired() {
         mfa_proof: crate::identity::MfaProof::None,
         scope_narrowed: false,
         auth_time: None,
+        browser_address: None,
     };
     let key = keys::encode_oauth_code("hash1");
     s.put(&realm, &key, &serde_json::to_vec(&code).expect("serialize"))
@@ -86,6 +87,7 @@ fn sweep_auth_codes_keeps_valid() {
         mfa_proof: crate::identity::MfaProof::None,
         scope_narrowed: false,
         auth_time: None,
+        browser_address: None,
     };
     let key = keys::encode_oauth_code("hash2");
     s.put(&realm, &key, &serde_json::to_vec(&code).expect("serialize"))
@@ -120,6 +122,7 @@ fn sweep_device_codes_deletes_expired() {
         amr_values: Vec::new(),
         resource: None,
         signed_in_at: None,
+        browser_address: None,
     };
 
     let dc_key = keys::encode_device_code("dch1");
@@ -162,6 +165,7 @@ fn sweep_device_codes_keeps_valid() {
         amr_values: Vec::new(),
         resource: None,
         signed_in_at: None,
+        browser_address: None,
     };
 
     let dc_key = keys::encode_device_code("dch2");
@@ -408,6 +412,7 @@ fn sweep_respects_max_per_type() {
             amr_values: Vec::new(),
             mfa_proof: crate::identity::MfaProof::None,
             scope_narrowed: false,
+            browser_address: None,
         };
         let key = keys::encode_oauth_code(&format!("expired_hash_{i}"));
         s.put(&realm, &key, &serde_json::to_vec(&code).expect("serialize"))

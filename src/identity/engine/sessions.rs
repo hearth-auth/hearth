@@ -13,6 +13,7 @@ use crate::identity::types::{Session, SessionContext, SessionLimitPolicy, UserSt
 use crate::storage::{Precondition, StorageError};
 
 use super::access_cut::RowChange;
+use super::failed_sign_ins::{Account, Step};
 use super::write_if::ATTEMPTS_ON_UNCHANGED_ROWS;
 use super::{advisory_lock, audit_metadata, EmbeddedIdentityEngine};
 
@@ -535,6 +536,7 @@ impl EmbeddedIdentityEngine {
         signed_in_at: Option<Timestamp>,
         access_generation: uuid::Uuid,
         approved_in: Option<&SessionId>,
+        ip_address: Option<String>,
     ) -> Result<Session, IdentityError> {
         let refused = |reason: &str| IdentityError::InvalidGrant {
             reason: reason.to_string(),
@@ -555,6 +557,7 @@ impl EmbeddedIdentityEngine {
             user_id,
             access_generation,
             &SessionContext {
+                ip_address,
                 mfa_proof,
                 ..SessionContext::default()
             },
@@ -582,9 +585,6 @@ impl EmbeddedIdentityEngine {
                 self.access_generation_rows(realm_id, user_id)?;
             self.require_active_realm(realm_id)?;
 
-            self.check_realm_network_policy(realm_id, context.ip_address.as_deref())
-                .inspect_err(|_| self.audit_network_refusal(realm_id, user_id, context))?;
-
             if let Ok(Some(realm)) = self.get_realm(realm_id) {
                 if let Some(quotas) = &realm.config().quotas {
                     if let Some(max) = quotas.max_sessions {
@@ -595,6 +595,17 @@ impl EmbeddedIdentityEngine {
             }
 
             if origin == SessionOrigin::SignIn {
+                if self.network_list_refuses(realm_id, context.ip_address.as_deref())? {
+                    let method = context.sign_in.label().unwrap_or("session");
+                    self.audit_network_refusal(
+                        realm_id,
+                        Account::Known(user_id),
+                        Step::First(method),
+                        None,
+                        context.ip_address.as_deref(),
+                    );
+                    return Err(IdentityError::Unauthorized);
+                }
                 self.check_session_mfa_policy(realm_id, user_id, context)?;
             }
 

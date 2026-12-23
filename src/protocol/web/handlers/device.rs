@@ -234,7 +234,12 @@ pub(in crate::protocol::web) async fn finish_device_approval(
     }
     match state
         .identity
-        .approve_device_from_session(realm, code, &session.session_id)
+        .approve_device_from_session(
+            realm,
+            code,
+            &session.session_id,
+            session.client_ip.as_deref(),
+        )
         .await
     {
         Ok(()) => {

@@ -420,6 +420,7 @@ identity_facade! {
             request: &AuthorizationRequest,
             mfa_proof: MfaProof,
             session_id: Option<&SessionId>,
+            client_ip: Option<&str>,
         ) -> Result<AuthorizationResponse, IdentityError>;
         fn authorize_non_interactive(
             realm_id: &RealmId,
@@ -471,6 +472,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_code: &str,
             session_id: &SessionId,
+            client_ip: Option<&str>,
         ) -> Result<(), IdentityError>;
         fn pending_device_authorization(
             realm_id: &RealmId,
@@ -560,6 +562,11 @@ identity_facade! {
         ) -> Result<(), IdentityError>;
         fn check_realm_network_policy(
             realm_id: &RealmId,
+            client_ip: Option<&str>,
+        ) -> Result<(), IdentityError>;
+        fn check_session_network(
+            realm_id: &RealmId,
+            session_id: &SessionId,
             client_ip: Option<&str>,
         ) -> Result<(), IdentityError>;
         fn burn_mfa_nonce(

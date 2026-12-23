@@ -238,6 +238,14 @@ impl TokenEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidToken);
         }
 
+        self.end_session_on_refused_network(realm_id, &session, session.ip_address())
+            .map_err(|e| match e {
+                IdentityError::Unauthorized => IdentityError::InvalidGrant {
+                    reason: "the session of this refresh token has ended".to_string(),
+                },
+                other => other,
+            })?;
+
         if let Some(ref fid) = claims.fid {
             self.rotate_grant_family(
                 realm_id,

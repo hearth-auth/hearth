@@ -22,6 +22,7 @@ pub trait DeviceFlowEngine: Send + Sync {
         realm_id: &RealmId,
         user_code: &str,
         session_id: &SessionId,
+        client_ip: Option<&str>,
     ) -> Result<(), IdentityError>;
 
     fn pending_device_authorization(
