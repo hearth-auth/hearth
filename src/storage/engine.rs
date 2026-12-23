@@ -246,6 +246,7 @@ impl EmbeddedStorageEngine {
         let torn = open::torn_restore(&marker_path, fs.as_ref(), finish)?;
 
         super::format::check_or_init(&config.data_dir, fs.as_ref())?;
+        open::remove_orphaned_staging_files(fs.as_ref(), &config.data_dir)?;
 
         let key_registry = Arc::new(KeyRegistry::load_with_fs(
             &config.data_dir,
@@ -269,7 +270,6 @@ impl EmbeddedStorageEngine {
         let entries = wal.read_all()?;
         let wal_read = open_started.elapsed();
 
-        open::remove_orphaned_staging_files(fs.as_ref(), &config.data_dir)?;
         let sst_paths = open::sst_paths(fs.as_ref(), &config.data_dir)?;
 
         let block_cache = Arc::new(crate::storage::block_cache::BlockCache::new(

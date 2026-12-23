@@ -57,14 +57,16 @@ impl SstWriter {
         ) -> Result<(), StorageError>,
     {
         let staging_path = staging_path_for(path);
-        let mut file = fs.create(&staging_path)?;
-
-        let mut body = V4BodyWriter::start(&mut *file, enc_header, sst_number, dek)?;
-        feed(&mut |key, value| body.push(key, value))?;
-        let metadata = body.finish()?;
-        file.sync_all()?;
-        drop(file);
-        fs.rename(&staging_path, path)?;
+        let metadata = removing_failed_output(fs, &staging_path, || {
+            let mut file = fs.create(&staging_path)?;
+            let mut body = V4BodyWriter::start(&mut *file, enc_header, sst_number, dek)?;
+            feed(&mut |key, value| body.push(key, value))?;
+            let metadata = body.finish()?;
+            file.sync_all()?;
+            drop(file);
+            fs.rename(&staging_path, path)?;
+            Ok(metadata)
+        })?;
         if let Some(parent) = path.parent() {
             fs.sync_dir(parent)?;
         }
@@ -113,23 +115,43 @@ impl SstWriter {
     where
         I: IntoIterator<Item = Result<(CompositeKey, MemtableValue), StorageError>>,
     {
-        let mut file = fs.create(path)?;
-        let mut body = V4BodyWriter::start(&mut *file, enc_header, sst_number, dek)?;
-        for item in entries {
-            let (key, value) = item?;
-            if drop_tombstones && matches!(value, MemtableValue::Tombstone) {
-                continue;
+        removing_failed_output(fs, path, || {
+            let mut file = fs.create(path)?;
+            let mut body = V4BodyWriter::start(&mut *file, enc_header, sst_number, dek)?;
+            for item in entries {
+                let (key, value) = item?;
+                if drop_tombstones && matches!(value, MemtableValue::Tombstone) {
+                    continue;
+                }
+                body.push(&key, &value)?;
             }
-            body.push(&key, &value)?;
-        }
-        let metadata = body.finish()?;
-        file.sync_all()?;
-        if let Some(parent) = path.parent() {
-            fs.sync_dir(parent)?;
-        }
-
-        Ok(metadata)
+            let metadata = body.finish()?;
+            file.sync_all()?;
+            if let Some(parent) = path.parent() {
+                fs.sync_dir(parent)?;
+            }
+            Ok(metadata)
+        })
     }
+}
+
+fn removing_failed_output<T>(
+    fs: &dyn Fs,
+    output: &Path,
+    write: impl FnOnce() -> Result<T, StorageError>,
+) -> Result<T, StorageError> {
+    let result = write();
+    if result.is_err() {
+        match fs.remove_file(output) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => tracing::warn!(
+                path = %output.display(),
+                error = %e,
+                "failed to remove the partial output of a failed SST write"
+            ),
+            _ => {}
+        }
+    }
+    result
 }
 
 struct V4BodyWriter<'a> {

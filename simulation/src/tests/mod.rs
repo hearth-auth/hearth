@@ -4,6 +4,7 @@ mod approval_cas;
 mod audit_crash;
 mod cluster_chaos;
 mod cluster_failover;
+mod failed_sst_write;
 mod migration_crash;
 mod put_if_absent_durability;
 mod rbac_concurrent_assignments;

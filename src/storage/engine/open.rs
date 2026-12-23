@@ -100,7 +100,7 @@ pub(super) fn remove_orphaned_staging_files(
 ) -> Result<(), StorageError> {
     for p in fs.read_dir(data_dir)? {
         if p.extension()
-            .is_some_and(|ext| ext == "tmp" || ext == "staging")
+            .is_some_and(|ext| ext == "tmp" || ext == "staging" || ext == "wal-recovering")
         {
             match fs.remove_file(&p) {
                 Ok(()) => tracing::warn!(
