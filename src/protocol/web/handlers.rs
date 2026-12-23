@@ -23,7 +23,7 @@ pub use magic_link::{
 };
 pub use mfa::{
     mfa_challenge_form, mfa_challenge_submit, mfa_enroll_required_form, mfa_enroll_required_submit,
-    MfaChallengeForm, MfaEnrollRequiredForm,
+    mfa_recovery_form, MfaChallengeForm, MfaEnrollRequiredForm,
 };
 pub use mfa_otp::{
     mfa_otp_challenge_form, mfa_otp_challenge_submit, MfaOtpChallengeForm, MfaOtpChallengeQuery,

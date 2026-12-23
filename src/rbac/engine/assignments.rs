@@ -72,11 +72,6 @@ impl AssignmentEngine for EmbeddedRbacEngine {
         };
         drop(guard);
 
-        match &assignment.subject {
-            Subject::User(uid) => self.bump_sv_for_user(realm_id, uid),
-            Subject::Group(gid) => self.bump_sv_for_group_members(realm_id, gid),
-        }
-
         Ok(assignment)
     }
 
@@ -100,11 +95,6 @@ impl AssignmentEngine for EmbeddedRbacEngine {
             realm_id,
             &keys::encode_assign_role(&a.role_id, assignment_id),
         )?;
-
-        match &a.subject {
-            Subject::User(uid) => self.bump_sv_for_user(realm_id, uid),
-            Subject::Group(gid) => self.bump_sv_for_group_members(realm_id, gid),
-        }
 
         Ok(())
     }

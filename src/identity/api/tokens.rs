@@ -33,6 +33,12 @@ pub trait TokenEngine: Send + Sync {
         token: &str,
     ) -> Result<std::sync::Arc<TokenClaims>, IdentityError>;
 
+    fn validate_resource_token(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<std::sync::Arc<TokenClaims>, IdentityError>;
+
     fn refresh_tokens(
         &self,
         realm_id: &RealmId,

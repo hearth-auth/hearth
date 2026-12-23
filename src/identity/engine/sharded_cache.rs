@@ -463,7 +463,6 @@ mod tests {
             custom: crate::core::CustomClaims::new(),
             act: None,
             amr: Vec::new(),
-            sv: None,
         })
     }
 

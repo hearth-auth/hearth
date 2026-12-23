@@ -10,7 +10,7 @@ use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
     EmbeddedIdentityEngine, IdentityConfig, SessionContext,
 };
-use hearth::rbac::{prelude::*, AssignRoleRequest, EmbeddedRbacEngine, Scope, Subject, SvBumper};
+use hearth::rbac::{prelude::*, AssignRoleRequest, EmbeddedRbacEngine, Scope, Subject};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use serde::{Deserialize, Serialize};
 
@@ -70,7 +70,6 @@ pub fn open(data_dir: &Path, now_micros: i64) -> Result<Engines, String> {
         )
         .map_err(|e| e.to_string())?,
     );
-    rbac.init_sv_bumper(&(Arc::clone(&identity) as Arc<dyn SvBumper>));
     Ok(Engines {
         storage,
         identity,
