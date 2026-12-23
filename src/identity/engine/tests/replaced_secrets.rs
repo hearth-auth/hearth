@@ -1,5 +1,6 @@
 use super::*;
 use crate::cluster::ReplicatedWriteObserver;
+use crate::identity::SamlKeyStep;
 
 fn node_over(storage: &Arc<dyn StorageEngine>) -> EmbeddedIdentityEngine {
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000))) as Arc<dyn Clock>;
@@ -60,4 +61,24 @@ fn a_node_forgets_a_secret_that_another_node_replaced() {
             );
         }
     }
+}
+
+#[test]
+fn a_node_signs_with_the_saml_key_that_another_node_replaced() {
+    let (_dir, here, _clock) = setup_engine();
+    let there = node_over(&here.storage);
+    let realm = create_test_realm(&here);
+    let signs_with = |node: &EmbeddedIdentityEngine| {
+        let key = node.get_or_create_saml_signing_key(&realm, "hearth");
+        key.unwrap().cert_der().to_vec()
+    };
+    let old = signs_with(&here);
+    assert_eq!(signs_with(&there), old);
+
+    let new = there
+        .replace_saml_signing_key(&realm, SamlKeyStep::Now)
+        .unwrap();
+
+    assert_ne!(new, old);
+    assert_eq!(signs_with(&here), new);
 }
