@@ -24,7 +24,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from hearth.client import HearthClient
-from hearth.middleware import RequirePermissionMiddleware, WsgiPermissionMiddleware
+from hearth.errors import ConfigurationError
+from hearth.middleware import (
+    RequirePermissionMiddleware,
+    WsgiPermissionMiddleware,
+    _Guard,
+    _Refused,
+)
 
 BASE_URL = "http://localhost:8420"
 JWKS_URL = f"{BASE_URL}/.well-known/jwks.json"
@@ -75,7 +81,9 @@ def _payload(permissions: list | None = None, **extra) -> dict:
 def _sign(private_key, payload: dict, kid: str) -> str:
     import jwt as pyjwt
 
-    return pyjwt.encode(payload, private_key, algorithm="EdDSA", headers={"kid": kid})
+    return pyjwt.encode(
+        payload, private_key, algorithm="EdDSA", headers={"typ": "at+jwt", "kid": kid}
+    )
 
 
 def _b64(obj: dict) -> str:
@@ -234,41 +242,36 @@ def test_wsgi_embedded_accepts_signed_token():
 
 
 # ---------------------------------------------------------------------------
-# Django middleware and @require_permission
+# The check behind every adapter
 # ---------------------------------------------------------------------------
 
 
 @respx.mock
-def test_django_sync_check_rejects_unsigned_token():
-    from hearth.django import _sync_check
-
+def test_guard_rejects_unsigned_token():
     _, x_b64, kid = _make_key()
     respx.get(JWKS_URL).mock(return_value=httpx.Response(200, json=_jwks(x_b64, kid)))
     client = HearthClient(BASE_URL, realm_id="r1")
 
-    from hearth.middleware import _Unauthenticated
-
-    with pytest.raises(_Unauthenticated):
-        _sync_check(client, unsigned_admin_token(), "admin.write", "embedded")
+    with pytest.raises(_Refused) as refusal:
+        _Guard(client, "admin.write", "embedded").check(unsigned_admin_token())
+    assert refusal.value.status == 401
 
 
 @respx.mock
-def test_django_sync_check_accepts_signed_token():
-    from hearth.django import _sync_check
-
+def test_guard_accepts_signed_token():
     signing_key, x_b64, kid = _make_key()
     respx.get(JWKS_URL).mock(return_value=httpx.Response(200, json=_jwks(x_b64, kid)))
     client = HearthClient(BASE_URL, realm_id="r1")
 
     token = _sign(signing_key, _payload(permissions=["admin.write"]), kid)
-    assert _sync_check(client, token, "admin.write", "embedded") is True
+    claims = _Guard(client, "admin.write", "embedded").check(token)
+    assert claims.subject() == "user-abc"
 
 
-def test_django_sync_check_without_a_client_is_fail_closed():
-    """Embedded mode cannot verify without a client, so it must deny."""
-    from hearth.django import _sync_check
-
-    assert _sync_check(None, unsigned_admin_token(), "admin.write", "embedded") is False
+def test_guard_without_a_client_is_a_configuration_error():
+    """No mode can check a token without a client."""
+    with pytest.raises(ConfigurationError, match="client"):
+        _Guard(None, "admin.write", "embedded")
 
 
 # ---------------------------------------------------------------------------
@@ -345,7 +348,7 @@ def test_introspection_answers_401_for_an_inactive_token():
         client_id="cid",
         client_secret="secret",
     )
-    status, headers = _wsgi_response(mw, "opaque-or-revoked")
+    status, headers = _wsgi_response(mw, unsigned_admin_token())
     assert status.startswith("401")
     assert headers["www-authenticate"] == 'Bearer realm="hearth", error="invalid_token"'
 

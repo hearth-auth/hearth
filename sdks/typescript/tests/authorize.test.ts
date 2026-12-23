@@ -142,6 +142,17 @@ describe("HearthClient.authorize()", () => {
     expect(body).not.toHaveProperty("organization_id");
     expect(body).not.toHaveProperty("resource");
   });
+
+  it("sends an empty organizationId and resource, so that Hearth refuses them", async () => {
+    mockFetch({ allowed: false });
+    const client = new HearthClient({
+      issuerUrl: "https://auth.example.com",
+      realmId: "realm_1",
+    });
+    await client.authorize("tok", "docs.read", { organizationId: "", resource: "" });
+    const body = JSON.parse(vi.mocked(fetch).mock.calls[0][1]?.body as string);
+    expect(body).toMatchObject({ organization_id: "", resource: "" });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -256,7 +267,7 @@ describe("requirePermission() — embedded mode", () => {
 
   async function signJwt(claims: Record<string, unknown>): Promise<string> {
     return new SignJWT({ sub: "user_1", aud: "hearth", ...claims })
-      .setProtectedHeader({ alg: "EdDSA", kid: KID })
+      .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
       .setIssuedAt()
       .setIssuer(ISSUER)
       .setExpirationTime("1h")

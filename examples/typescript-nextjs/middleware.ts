@@ -1,13 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { jwtVerify, createRemoteJWKSet } from "jose";
-
-const HEARTH_BASE_URL = process.env.HEARTH_BASE_URL!;
-const HEARTH_REALM_ID = process.env.HEARTH_REALM_ID!;
-
-// Edge-compatible JWKS (jose fetches and caches keys).
-const JWKS = createRemoteJWKSet(
-  new URL(`${HEARTH_BASE_URL}/.well-known/jwks.json`),
-);
+import { TokenVerificationError } from "@hearth-auth/sdk";
+import { hearth, SESSION_COOKIES } from "./lib/hearth";
 
 // Protect every route under /dashboard.
 export const config = { matcher: ["/dashboard/:path*"] };
@@ -20,13 +13,16 @@ export async function middleware(req: NextRequest) {
   }
 
   try {
-    await jwtVerify(token, JWKS, { issuer: HEARTH_BASE_URL });
+    // Signature, issuer, audience and expiry.
+    await hearth().verifyToken(token);
     return NextResponse.next();
-  } catch {
-    // Token missing, expired, or signature invalid — redirect to login.
+  } catch (err) {
+    // Hearth's signing keys cannot be fetched: the session may be good.
+    if (!(err instanceof TokenVerificationError)) {
+      return new NextResponse("Sign-in check unavailable", { status: 503 });
+    }
     const response = NextResponse.redirect(new URL("/", req.url));
-    response.cookies.delete("access_token");
-    response.cookies.delete("refresh_token");
+    SESSION_COOKIES.forEach((name) => response.cookies.delete(name));
     return response;
   }
 }
