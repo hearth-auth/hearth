@@ -341,7 +341,7 @@ async fn device_mfa_use_gate(
     }
     if let Err(e) = state
         .identity
-        .revoke_session(&session.realm_id, &session.session_id)
+        .require_new_sign_in(&session.realm_id, &session.session_id)
         .await
     {
         tracing::warn!(error = %e, "device_approve: revoking an unproved session failed");

@@ -316,7 +316,7 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 | OAuth/OIDC | `POST` | `/device_authorization` | RFC 8628 device code start |
 | OAuth/OIDC | `POST` | `/register` | RFC 7591 dynamic client registration |
 | OAuth/OIDC | `POST` | `/clients` | Static client registration (used by `hearth app create`) |
-| OAuth/OIDC | `GET`/`POST` | `/end_session` | OIDC RP-initiated logout; `POST` reads query or form parameters. Notifies the back-channel and front-channel URIs of every client signed in from the same browser session |
+| OAuth/OIDC | `GET`/`POST` | `/end_session` | OIDC RP-initiated logout; `POST` reads query or form parameters. Ends the browser session and the sessions of every client signed in from it, and notifies their back-channel and front-channel URIs |
 | Admin | `GET`/`POST` | `/admin/users` | List / create users |
 | Admin | `POST` | `/admin/users/bulk` | Bulk user creation (max 10,000 users per request) |
 | Admin | `POST` | `/admin/users/import` | Import users from JSON (max 10,000 users per request) |

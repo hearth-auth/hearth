@@ -491,54 +491,6 @@ impl EmbeddedIdentityEngine {
         parse_issued_client_id(raw)
     }
 
-    pub(super) fn link_token_session(
-        &self,
-        realm_id: &RealmId,
-        token_session: &SessionId,
-        authorizing: &SessionId,
-    ) -> Result<(), IdentityError> {
-        let root = self
-            .session_parent(realm_id, authorizing)?
-            .unwrap_or_else(|| authorizing.clone());
-        self.storage
-            .put_batch(
-                realm_id,
-                &[
-                    (
-                        keys::encode_session_parent(token_session),
-                        root.as_uuid().to_string().into_bytes(),
-                    ),
-                    (keys::encode_session_child(&root, token_session), Vec::new()),
-                ],
-            )
-            .map_err(Self::storage_err)
-    }
-
-    pub(super) fn live_token_sessions(
-        &self,
-        realm_id: &RealmId,
-        parent: &SessionId,
-    ) -> Result<Vec<(SessionId, UserId)>, IdentityError> {
-        let prefix = keys::encode_session_child_prefix(parent);
-        let rows = self
-            .storage
-            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
-            .map_err(Self::storage_err)?;
-        let now = self.clock.now();
-        let mut live = Vec::new();
-        for sid in rows
-            .iter()
-            .filter_map(|row| keys::decode_session_child_key(&row.key))
-        {
-            if let Some(session) = self.load_session_raw(realm_id, &sid)? {
-                if session.is_valid(now) {
-                    live.push((sid, session.user_id().clone()));
-                }
-            }
-        }
-        Ok(live)
-    }
-
     pub(super) fn session_parent(
         &self,
         realm_id: &RealmId,
@@ -586,77 +538,13 @@ impl EmbeddedIdentityEngine {
         Ok(subject)
     }
 
-    fn revoke_logout_sessions(
-        &self,
-        realm_id: &RealmId,
-        session_id: &SessionId,
-    ) -> Result<LogoutTargets, IdentityError> {
-        match self.revoke_session(realm_id, session_id) {
-            Ok(()) | Err(IdentityError::SessionNotFound) => {}
-            Err(e) => return Err(e),
-        }
-        let Some(parent) = self.session_parent(realm_id, session_id)? else {
-            return Ok(LogoutTargets::default());
-        };
-        let told = self.end_browser_session(realm_id, &parent)?;
-        self.storage
-            .delete(realm_id, &keys::encode_session_parent(session_id))
-            .map_err(Self::storage_err)?;
-        Ok(told)
-    }
-
-    pub(super) fn end_browser_session(
-        &self,
-        realm_id: &RealmId,
-        session_id: &SessionId,
-    ) -> Result<LogoutTargets, IdentityError> {
-        match self.revoke_session(realm_id, session_id) {
-            Ok(()) | Err(IdentityError::SessionNotFound) => {}
-            Err(e) => return Err(e),
-        }
-        let mut told = LogoutTargets::default();
-        for (token_session, user_id) in self.live_token_sessions(realm_id, session_id)? {
-            let targets = self.tell_clients_of_logout(realm_id, &token_session, &user_id);
-            told.frontchannel.extend(targets.frontchannel);
-            told.not_told.extend(targets.not_told);
-            self.storage
-                .delete(
-                    realm_id,
-                    &keys::encode_session_child(session_id, &token_session),
-                )
-                .map_err(Self::storage_err)?;
-        }
-        Ok(told)
-    }
-
-    fn clients_already_told(
-        &self,
-        realm_id: &RealmId,
-        token_session: &SessionId,
-    ) -> Result<bool, IdentityError> {
-        let Some(parent) = self.session_parent(realm_id, token_session)? else {
-            return Ok(false);
-        };
-        let link = keys::encode_session_child(&parent, token_session);
-        let linked = self
-            .storage
-            .get(realm_id, &link)
-            .map_err(Self::storage_err)?;
-        Ok(linked.is_none())
-    }
-
     pub(super) fn tell_clients_of_logout(
         &self,
         realm_id: &RealmId,
         session_id: &SessionId,
         user_id: &UserId,
     ) -> LogoutTargets {
-        let targets = match self.clients_already_told(realm_id, session_id) {
-            Ok(true) => return LogoutTargets::default(),
-            Ok(false) => self.logout_targets(realm_id, session_id, user_id),
-            Err(e) => Err(e),
-        };
-        match targets {
+        match self.logout_targets(realm_id, session_id, user_id) {
             Ok(mut targets) => {
                 self.config
                     .backchannel_logout
@@ -980,10 +868,10 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
     ) -> Result<RpLogoutResult, IdentityError> {
         let (session_id, user_id, hint_client) = self.logout_subject(realm_id, request)?;
 
-        let mut told = self.logout_targets(realm_id, &session_id, &user_id)?;
-        let others = self.revoke_logout_sessions(realm_id, &session_id)?;
-        told.frontchannel.extend(others.frontchannel);
-        told.not_told.extend(others.not_told);
+        let told = match self.end_session_and_its_browser(realm_id, &session_id) {
+            Err(IdentityError::SessionNotFound) => LogoutTargets::default(),
+            ended => ended?,
+        };
 
         let post_logout_redirect_uri =
             self.post_logout_redirect(realm_id, request, hint_client.as_ref());
