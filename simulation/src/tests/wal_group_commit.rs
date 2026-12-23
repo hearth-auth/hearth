@@ -550,7 +550,12 @@ fn a_panic_while_a_write_is_committed_refuses_writes_and_reports_the_fence() {
                 panic!("simulated panic while the log is locked")
             })
         }));
-        assert!(panicked.is_err(), "{sync_mode:?}: the panic must surface");
+        let payload = panicked.expect_err("the panic must surface");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"simulated panic while the log is locked"),
+            "{sync_mode:?}: another panic came first"
+        );
 
         assert!(
             wal.is_fenced(),
