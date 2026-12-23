@@ -90,6 +90,10 @@ impl Audience {
         Self::Multi(vec![base.into(), resource.as_str().to_string()])
     }
 
+    pub(crate) fn for_access(base: &str, resource: Option<&Uri>) -> Self {
+        Self::single(resource.map_or(base, Uri::as_str))
+    }
+
     pub fn contains(&self, candidate: &str) -> bool {
         match self {
             Self::Single(a) => a == candidate,
@@ -97,11 +101,18 @@ impl Audience {
         }
     }
 
-    pub(crate) fn resource(&self) -> Option<&str> {
+    pub(crate) fn members(&self) -> &[String] {
         match self {
-            Self::Single(_) => None,
-            Self::Multi(list) => list.get(1).map(String::as_str),
+            Self::Single(a) => std::slice::from_ref(a),
+            Self::Multi(list) => list,
         }
+    }
+
+    pub(crate) fn resource(&self, base: &str) -> Option<&str> {
+        self.members()
+            .iter()
+            .map(String::as_str)
+            .find(|aud| *aud != base)
     }
 
     pub(crate) fn base(&self) -> &str {
@@ -552,7 +563,7 @@ impl SigningKey {
         let access_claims = TokenClaims {
             sub: request.sub.to_string(),
             iss: iss.clone(),
-            aud: aud.clone(),
+            aud: Audience::for_access(&request.config.audience, request.resource),
             exp: iat + request.config.access_token_ttl_secs,
             iat,
             nbf: None,
