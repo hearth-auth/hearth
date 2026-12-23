@@ -1387,7 +1387,7 @@ realms:
 
 #### `realms.<name>.auth.registration`
 
-Controls who may self-register a user account via the public sign-up UI. When this block is absent, self-registration defaults to `disabled` — only admins may create users.
+Controls who may self-register a user account via the public sign-up UI. When this block is absent, self-registration defaults to `disabled` — only admins may create users. The same policy decides whether a magic link or a first sign-in through an external provider may create an account; a provider with `allow_new_users: true` (see [`federation.providers`](#realmsnamefederationprovidersidp)) is exempt.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1531,6 +1531,7 @@ Each entry under `providers` declares one external identity provider. The `type`
 | `client_id` | string | — | OAuth client ID registered at the upstream IdP. |
 | `client_secret` | string | — | OAuth client secret. Use `${ENV_VAR}` substitution — never commit plaintext. |
 | `issuer` | string | — | OIDC issuer URL. **Required** for `type: oidc`; optional for presets (use to pin to a specific Azure AD tenant). |
+| `allow_new_users` | bool | `false` | Whether somebody without an account here gets one at their first sign-in through this provider. With `true`, this provider admits every user it signs in, whatever `auth.registration` says. With `false`, `auth.registration` decides: `open` admits everybody, `domain_restricted` admits addresses in `allowed_domains`, and `invite_only` and `disabled` (the default) admit nobody. A user who already has an account linked to this provider signs in either way. |
 | `scopes` | list | preset default | OAuth scopes to request. Defaults to `["openid", "email", "profile"]` for OIDC types. |
 | `claim_mappings` | map | — | Per-claim renames for IdPs that use non-standard claim names. Maps a Hearth field name (e.g. `"email"`) to the upstream claim name the IdP sends (e.g. `"upn"`). Useful for Azure AD (`"email": "upn"`) and custom Okta apps. |
 | `leeway_seconds` | integer | `60` | Clock-skew allowance in seconds applied to OIDC ID-token `exp` and `nbf` checks. The default (60 s) follows standard OIDC RP tolerance. Raise only for enterprise IdPs with known clock drift; **maximum 300 s**. |
@@ -1661,7 +1662,7 @@ Declarative role, permission, group, and scope setup for the realm's RBAC model.
 | `permissions[].description` | string | — | Optional longer explanation. |
 | `permissions[].category` | string | — | Optional tag for admin UI grouping. |
 | `roles` | array of role | `[]` | Role definitions. |
-| `roles[].name` | string | *required* | Role identifier, unique per realm. |
+| `roles[].name` | string | *required* | Role identifier, unique per realm. If a role with this name was made by hand, the file takes it over only when both grant the same permissions, parents included, and have the same `scope_kind`. Otherwise the start or reload names the role as a failure: declare it as it is, or leave it out of the file until you have renamed or deleted it. Roles of the file that have it as a parent, and new seed users that get it, wait and are named too. |
 | `roles[].scope_kind` | `realm` \| `organization` \| `any` | `realm` | Controls where this role may be assigned. Realm-kind roles cannot be assigned at org scope and vice versa; `any` accepts either. |
 | `roles[].permissions` | array of strings | `[]` | Permission names granted by this role. All must be declared in the realm's `permissions` list. |
 | `roles[].parents` | array of strings | `[]` | Parent role names. Resolution unions parent permissions (composition depth capped at 10, cycle-detected). |

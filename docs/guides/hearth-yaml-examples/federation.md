@@ -22,6 +22,10 @@ Federation providers are configured per-realm under `realms.<name>.federation.pr
 provider entry is keyed by the operator-assigned name that appears in the login URL as
 `?idp=<name>`.
 
+A first sign-in creates an account only if the realm's `auth.registration` admits the person, or
+the provider sets `allow_new_users: true`. Registration is closed by default. See
+[Who may join through a provider](../federation.md#who-may-join-through-a-provider).
+
 ---
 
 ## Example 13 — Google Sign In
@@ -94,6 +98,7 @@ realms:
       providers:
         azure:
           type: microsoft
+          allow_new_users: true    # staff get an account at their first sign-in
           display_name: "Microsoft (Contoso)"
           # Pin to your tenant to prevent cross-tenant token acceptance.
           # Replace {tenant-id} with your Azure AD tenant GUID or domain.
@@ -152,6 +157,7 @@ realms:
       providers:
         okta:
           type: oidc
+          allow_new_users: true    # staff get an account at their first sign-in
           display_name: "Okta"
           # All four endpoint fields are required for type: oidc.
           issuer:                  "https://your-domain.okta.com"

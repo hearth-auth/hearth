@@ -93,7 +93,7 @@ pub(super) async fn render_permissions_tab(
     let role_inherited_groups = build_role_inherited_groups(&role_assignments);
     let effective_permissions: Vec<String> = state
         .rbac
-        .resolve_permissions(user_id, realm_id, None, None)
+        .resolve_uncapped(user_id, realm_id, None)
         .map(|r| {
             r.permissions
                 .into_iter()

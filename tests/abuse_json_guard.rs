@@ -84,6 +84,7 @@ async fn a21_json_at_exact_max_depth_passes_guard() {
             Request::builder()
                 .method("POST")
                 .uri("/admin/users")
+                .header("X-Realm-ID", "00000000-0000-0000-0000-000000000000")
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(body))
                 .expect("request"),
@@ -145,6 +146,7 @@ async fn a21_normal_json_passes_guard() {
             Request::builder()
                 .method("POST")
                 .uri("/admin/users")
+                .header("X-Realm-ID", "00000000-0000-0000-0000-000000000000")
                 .header(CONTENT_TYPE, "application/json")
                 .body(Body::from(body.to_vec()))
                 .expect("request"),

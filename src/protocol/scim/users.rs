@@ -13,9 +13,9 @@ use crate::abuse::{MAX_SCIM_OPERATIONS, SCIM_FILTER_SCAN_LIMIT};
 use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{RealmId, UserId};
 use crate::identity::{CreateUserRequest, UpdateUserRequest, User, UserStatus};
-use crate::protocol::admin_auth::check_user_admin_ceiling;
+use crate::protocol::admin_auth::{check_user_admin_ceiling, is_own_operator_account, OWN_ADMIN};
 use crate::protocol::http::AppState;
-use crate::protocol::scim::auth::{authenticate, ScimAuth, ScimResource};
+use crate::protocol::scim::auth::{ScimAuth, UsersCaller};
 use crate::protocol::scim::error::{from_ceiling_error, from_identity_error, ScimError};
 use crate::protocol::scim::etag::{check_if_match, resource_response};
 use crate::protocol::scim::filter::{self, FilterExpr};
@@ -138,6 +138,17 @@ fn audit(
     );
 }
 
+fn refuse_own_account(auth: &ScimAuth, user_id: &UserId) -> Result<(), Response> {
+    let own = auth
+        .actor
+        .parse()
+        .is_ok_and(|actor| is_own_operator_account(&auth.realm_id, &UserId::new(actor), user_id));
+    if own {
+        return Err(ScimError::new(StatusCode::CONFLICT, OWN_ADMIN).into_response());
+    }
+    Ok(())
+}
+
 async fn admin_principal_guard(
     state: &AppState,
     auth: &ScimAuth,
@@ -156,15 +167,11 @@ async fn admin_principal_guard(
 }
 
 pub async fn create_user(
+    UsersCaller(auth): UsersCaller,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     base: ScimBase,
     Json(body): Json<ScimUser>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Users).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
     match crate::identity::user_create_gate()
         .admitted(create_user_admitted(&state, &auth, &base, &body))
         .await
@@ -294,15 +301,11 @@ async fn create_user_admitted(
 }
 
 pub async fn get_user(
+    UsersCaller(auth): UsersCaller,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     base: ScimBase,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Users).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
     let span = tracing::info_span!(
         "hearth.scim.users.get",
         "hearth.realm_id" = %auth.realm_id,
@@ -345,16 +348,11 @@ pub struct ListQuery {
 }
 
 pub async fn list_users(
+    UsersCaller(auth): UsersCaller,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     base: ScimBase,
     Query(q): Query<ListQuery>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Users).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-
     let filter_expr: Option<FilterExpr> = match q.filter.as_deref() {
         Some(f) => match filter::parse(f) {
             Ok(e) => Some(e),
@@ -514,16 +512,13 @@ async fn filtered_users(
 }
 
 pub async fn replace_user(
+    UsersCaller(auth): UsersCaller,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     base: ScimBase,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
     Json(body): Json<ScimUser>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Users).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
     let Ok(uuid) = id.parse::<uuid::Uuid>() else {
         return ScimError::not_found("user not found").into_response();
     };
@@ -548,6 +543,12 @@ pub async fn replace_user(
     .await
     {
         return resp;
+    }
+
+    if !body.active {
+        if let Err(resp) = refuse_own_account(&auth, &user_id) {
+            return resp;
+        }
     }
 
     let (first_name, last_name) = name_parts(&body);
@@ -603,16 +604,13 @@ pub async fn replace_user(
 }
 
 pub async fn patch_user(
+    UsersCaller(auth): UsersCaller,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     base: ScimBase,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
     Json(body): Json<PatchRequest>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Users).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
     if body.operations.len() > MAX_SCIM_OPERATIONS {
         return ScimError::payload_too_large(format!(
             "PATCH Operations count exceeds maximum of {MAX_SCIM_OPERATIONS}"
@@ -657,6 +655,11 @@ pub async fn patch_user(
         return e.into_response();
     }
 
+    if !scim.active {
+        if let Err(resp) = refuse_own_account(&auth, &user_id) {
+            return resp;
+        }
+    }
     let req = patched_user_update(&scim, &existing);
 
     if let Err(e) = state
@@ -791,14 +794,11 @@ async fn refreshed_user_response(
 }
 
 pub async fn delete_user(
+    UsersCaller(auth): UsersCaller,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(ResourceIdPath { id }): Path<ResourceIdPath>,
 ) -> Response {
-    let auth = match authenticate(&headers, &state, ScimResource::Users).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
     let Ok(uuid) = id.parse::<uuid::Uuid>() else {
         return ScimError::not_found("user not found").into_response();
     };
@@ -827,6 +827,9 @@ pub async fn delete_user(
         return resp;
     }
 
+    if let Err(resp) = refuse_own_account(&auth, &user_id) {
+        return resp;
+    }
     match state.identity.delete_user(&auth.realm_id, &user_id).await {
         Ok(()) => {
             audit(

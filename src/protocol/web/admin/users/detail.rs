@@ -147,7 +147,7 @@ pub(super) fn effective_permission_names(
 ) -> Vec<String> {
     state
         .rbac
-        .resolve_permissions(uid, realm_id, None, None)
+        .resolve_uncapped(uid, realm_id, None)
         .map(|r| {
             r.permissions
                 .into_iter()
