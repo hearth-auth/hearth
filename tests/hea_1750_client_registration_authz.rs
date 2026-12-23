@@ -256,3 +256,72 @@ async fn only_a_full_admin_creates_or_changes_a_first_party_app() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_trust_level_is_read_by_either_name_and_anything_else_is_refused() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed rbac");
+    let token = issue_admin_token(&h, &realm, "realm.admin");
+    let app = build_app(&h);
+    let stored = |id: &str| {
+        let client_id = ClientId::new(id.parse().expect("uuid"));
+        let client = h.identity().get_client(&realm, &client_id);
+        client.expect("lookup").expect("stored").trust_level()
+    };
+    let known = [
+        ("first_party", ClientTrustLevel::FirstParty),
+        ("third_party", ClientTrustLevel::ThirdParty),
+        (FIRST_PARTY, ClientTrustLevel::FirstParty),
+        (THIRD_PARTY, ClientTrustLevel::ThirdParty),
+    ];
+    let unknown = [
+        serde_json::json!("firstparty"),
+        serde_json::json!("FIRST_PARTY"),
+        serde_json::json!("CLIENT_TRUST_LEVEL_UNSPECIFIED"),
+        serde_json::json!(""),
+        serde_json::json!(2),
+    ];
+
+    let mut id = String::new();
+    for uri in ["/clients", "/admin/applications"] {
+        for (name, level) in known {
+            let (status, created) = call(&app, &realm, &token, ("POST", uri, app_body(name))).await;
+            assert_eq!(status, StatusCode::CREATED, "POST {uri} {name}: {created}");
+            id = created["client_id"]
+                .as_str()
+                .expect("client_id")
+                .to_string();
+            assert_eq!(stored(&id), level, "POST {uri} {name}");
+        }
+        for value in &unknown {
+            let mut body = app_body("");
+            body["trust_level"] = value.clone();
+            let (status, answer) = call(&app, &realm, &token, ("POST", uri, body)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "POST {uri} {value}");
+            assert_eq!(answer["error"], "invalid_request", "POST {uri} {value}");
+        }
+    }
+
+    let uri = format!("/admin/applications/{id}");
+    for (name, level) in known {
+        let body = serde_json::json!({ "trust_level": name });
+        let (status, answer) = call(&app, &realm, &token, ("PATCH", &uri, body)).await;
+        assert_eq!(status, StatusCode::OK, "PATCH {name}: {answer}");
+        assert_eq!(stored(&id), level, "PATCH {name}");
+    }
+    for value in &unknown[..4] {
+        let body = serde_json::json!({"trust_level": value, "client_name": "Renamed"});
+        let (status, answer) = call(&app, &realm, &token, ("PATCH", &uri, body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "PATCH {value}");
+        assert_eq!(answer["error"], "invalid_request", "PATCH {value}");
+    }
+    let client_id = ClientId::new(id.parse().expect("uuid"));
+    let client = h.identity().get_client(&realm, &client_id);
+    let client = client.expect("lookup").expect("stored");
+    assert_eq!(
+        client.client_name(),
+        "App",
+        "a refused change stores nothing"
+    );
+}

@@ -264,16 +264,21 @@ pub(super) async fn admin_update_client(
         }
     };
 
-    use crate::identity::oidc::{AccessTokenAuthorization, ClientTrustLevel};
+    use crate::identity::oidc::AccessTokenAuthorization;
     let access_token_authorization = body.access_token_authorization.as_deref().map(|s| match s {
         "introspection" => AccessTokenAuthorization::Introspection,
         "decision" => AccessTokenAuthorization::Decision,
         _ => AccessTokenAuthorization::Embedded,
     });
-    let trust_level = body.trust_level.as_deref().map(|s| match s {
-        "first_party" => ClientTrustLevel::FirstParty,
-        _ => ClientTrustLevel::ThirdParty,
-    });
+    let trust_level = match body
+        .trust_level
+        .as_deref()
+        .map(super::oauth::parse_trust_level)
+        .transpose()
+    {
+        Ok(level) => level,
+        Err(e) => return e.into_response(),
+    };
     let client_id = ClientId::new(client_uuid);
     if let Err(e) = require_admin_of_app(&state, &auth, &client_id).await {
         return e;

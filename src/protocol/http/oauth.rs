@@ -47,7 +47,7 @@ use introspection::{
     token_introspection, token_revocation,
 };
 pub(super) use registration::{
-    admin_client_error, admin_created_client_json, admin_registration_request,
+    admin_client_error, admin_created_client_json, admin_registration_request, parse_trust_level,
 };
 use registration::{realm_register_client_dynamic, register_client, register_client_dynamic};
 use userinfo::{me_permissions, realm_userinfo, self_list_consents, self_revoke_consent, userinfo};
