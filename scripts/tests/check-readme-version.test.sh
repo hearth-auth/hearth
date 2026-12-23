@@ -54,6 +54,7 @@ CURRENT='![v1.6.6](https://img.shields.io/badge/status-v1.6.6-brightgreen)
 > **Stable 1.6.6:** APIs and on-disk formats are stable.
 Download pre-built v1.6.6 artifacts from the [Releases page](https://github.com/hearth-auth/hearth/releases/tag/v1.6.6).
 curl -LO https://github.com/hearth-auth/hearth/releases/download/v1.6.6/SHA256SUMS
+BASE=https://github.com/hearth-auth/hearth/releases/download/v1.6.6
 docker pull ghcr.io/hearth-auth/hearth:v1.6.6
   --version 1.6.6 \
   ghcr.io/hearth-auth/charts/hearth:1.6.6'
@@ -113,6 +114,10 @@ Released 1.4.2 on 2026-01-01; see CHANGELOG for 1.0.0 history.' \
 
 # ── --fix VERSION: rewrite every pin the guard checks ───────────────────────
 #
+# A download URL held in a variable ends at the version, with no slash after it.
+run_case "stale download URL at the end of a line fails" 1 \
+    'BASE=https://github.com/hearth-auth/hearth/releases/download/v1.0.0' "STALE"
+
 # The release PR (scripts/release-bump.sh) calls --fix, so the rewrite must use
 # the guard's own pattern list: a pin the guard checks but --fix misses would
 # leave the release PR red. Fix mode verifies against VERSION and never calls gh.
