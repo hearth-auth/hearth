@@ -73,6 +73,23 @@ async function signIn(auth: ReturnType<typeof createHearthAuth>, readState: () =
   await auth.handleCallback("code-1", readState() ?? "");
 }
 
+/** Where the page is sent; jsdom cannot navigate. */
+function navigations() {
+  const urls: string[] = [];
+  vi.stubGlobal("window", {
+    location: {
+      origin: "https://app.example.com",
+      set href(url: string) {
+        urls.push(url);
+      },
+      get href() {
+        return "https://app.example.com/callback";
+      },
+    },
+  });
+  return urls;
+}
+
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
@@ -157,6 +174,15 @@ describe("createHearthAuth — storage option", () => {
 
     const again = createHearthAuth(stubClient(), { ...CONFIG, storage: "localStorage" });
     expect(again.getRefreshToken()).toBe("refresh-1");
+  });
+
+  it("refuses a callback when no login is running", async () => {
+    const client = stubClient();
+    const auth = createHearthAuth(client, CONFIG);
+    for (const state of [null as unknown as string, ""]) {
+      await expect(auth.handleCallback("code", state)).rejects.toThrow(/State mismatch/);
+    }
+    expect(client.handleCallback).not.toHaveBeenCalled();
   });
 
   it("refuses a state mismatch", async () => {
@@ -245,7 +271,7 @@ describe("createHearthAuth — one refresh at a time", () => {
 
     // A call after the request completed sends a new one, with the rotated token.
     const third = auth.refreshAccessToken();
-    expect(client.refreshTokens).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(client.refreshTokens).toHaveBeenCalledTimes(2));
     expect(client.refreshTokens).toHaveBeenLastCalledWith("spa", "refresh-r1");
     answer();
     await third;
@@ -273,23 +299,6 @@ describe("createHearthAuth — one refresh at a time", () => {
 });
 
 describe("createHearthAuth — the realm's own endpoints", () => {
-  /** Where the page is sent; jsdom cannot navigate. */
-  function navigations() {
-    const urls: string[] = [];
-    vi.stubGlobal("window", {
-      location: {
-        origin: "https://app.example.com",
-        set href(url: string) {
-          urls.push(url);
-        },
-        get href() {
-          return "https://app.example.com/callback";
-        },
-      },
-    });
-    return urls;
-  }
-
   it.each([
     ["the server root", "https://hearth.example.com"],
     ["the server root with a slash", "https://hearth.example.com/"],
@@ -298,14 +307,23 @@ describe("createHearthAuth — the realm's own endpoints", () => {
     const urls = navigations();
     const auth = createHearthAuth(stubClient(), { ...CONFIG, hearthUrl });
     await auth.startLogin();
+    sessionStorage.setItem("hearth_id_token", "id-1");
     await auth.logout();
     expect(urls[0]).toMatch(`${REALM_URL}/authorize?`);
     expect(urls[1]).toMatch(`${REALM_URL}/end_session?`);
   });
 
+  it("logout without an ID token returns to the app", async () => {
+    const location = { origin: "https://app.example.com", href: "" };
+    vi.stubGlobal("window", { location });
+    await createHearthAuth(stubClient(), CONFIG).logout();
+    expect(location.href).toBe("https://app.example.com");
+  });
+
   it("logout reaches the realm when discovery fails", async () => {
     const urls = navigations();
     vi.mocked(fetch).mockRejectedValue(new TypeError("offline"));
+    sessionStorage.setItem("hearth_id_token", "id-1");
     await createHearthAuth(stubClient(), CONFIG).logout();
     expect(urls[0]).toMatch(`${REALM_URL}/end_session?`);
   });
@@ -316,8 +334,9 @@ describe("createHearthAuth — a refresh that fails", () => {
 
   async function signedIn(refreshTokens: HearthApiClient["refreshTokens"]) {
     const client = { ...stubClient(), refreshTokens } as unknown as HearthApiClient;
-    const auth = createHearthAuth(client, { ...CONFIG, storage: memoryStore() });
-    await auth.handleCallback("code", null as unknown as string);
+    const store = memoryStore();
+    const auth = createHearthAuth(client, { ...CONFIG, storage: store });
+    await signIn(auth, () => store.getItem("hearth_oauth_state"));
     return auth;
   }
 
@@ -374,11 +393,26 @@ describe("createHearthAuth — two tabs with one session", () => {
       const store = memoryStore();
       vi.stubGlobal("sessionStorage", store);
       const auth = createHearthAuth(client, CONFIG);
-      if (i === 0) await auth.handleCallback("code", null as unknown as string);
+      if (i === 0) await signIn(auth, () => store.getItem("hearth_oauth_state"));
       else store.setItem("hearth_refresh_token", "refresh-1");
       tabs.push(auth);
     }
     return tabs;
+  }
+  /** A tab whose store is a copy of `from`, opened now: it missed every message so far. */
+  function openCopy(client: HearthApiClient, from: Map<string, string>) {
+    const store = memoryStore();
+    from.forEach((value, name) => store.data.set(name, value));
+    vi.stubGlobal("sessionStorage", store);
+    return { store, auth: createHearthAuth(client, CONFIG) };
+  }
+  function rotatingClient() {
+    let n = 1;
+    const refreshTokens = vi.fn(async () => {
+      n += 1;
+      return { ...TOKENS, access_token: `access-${n}`, refresh_token: `refresh-${n}` };
+    });
+    return { client: { ...stubClient(), refreshTokens } as HearthApiClient, refreshTokens };
   }
   const settled = (check: () => void) => {
     vi.useRealTimers();
@@ -396,6 +430,28 @@ describe("createHearthAuth — two tabs with one session", () => {
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
+  it("a copy that missed a refresh never sends the old token", async () => {
+    vi.stubGlobal("window", { location: { origin: "https://app.example.com", href: "" } });
+    const { client, refreshTokens } = rotatingClient();
+    const first = openCopy(client, new Map());
+    await signIn(first.auth, () => first.store.getItem("hearth_oauth_state"));
+    const copied = new Map(first.store.data);
+    await first.auth.refreshAccessToken();
+
+    const copy = openCopy(client, copied);
+    await expect(copy.auth.refreshAccessToken()).rejects.toThrow(/sign in again/);
+    expect(refreshTokens).toHaveBeenCalledTimes(1);
+    expect(copy.auth.getRefreshToken()).toBeNull();
+    expect(first.auth.getRefreshToken()).toBe("refresh-2");
+
+    // The copy's new sign-in is a session of its own.
+    await signIn(copy.auth, () => copy.store.getItem("hearth_oauth_state"));
+    await copy.auth.refreshAccessToken();
+    await first.auth.refreshAccessToken();
+    expect(refreshTokens).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(localStorage)).not.toContain("refresh-");
+  });
+
   it("logout in one tab signs the other out", async () => {
     const [first, copy] = await copiedTab(vi.fn());
     vi.stubGlobal("window", { location: { origin: "https://app.example.com", href: "" } });
@@ -408,7 +464,8 @@ describe("createHearthAuth — two tabs with one session", () => {
   it("a memory store shares nothing", async () => {
     const posted = vi.spyOn(BroadcastChannel.prototype, "postMessage");
     const auth = createHearthAuth(stubClient(), { ...CONFIG, storage: "memory" });
-    await auth.handleCallback("code", null as unknown as string);
+    const login = navigations();
+    await signIn(auth, () => new URL(login[0]).searchParams.get("state"));
     await auth.refreshAccessToken();
     expect(posted).not.toHaveBeenCalled();
   });
