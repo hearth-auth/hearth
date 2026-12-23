@@ -1,9 +1,11 @@
 package hearth
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,14 +33,16 @@ type jwksDocument struct {
 
 // JwksCache is a spec §2 JWKS key cache for Ed25519/OKP signing keys.
 //
-// Keys are stored by kid. Old keys are never discarded (spec §2 rule 1 —
-// supports key rotation). The TTL is read from Cache-Control: max-age on each
-// fetch and capped at 24 h. On a kid cache miss, the endpoint is re-fetched
+// Keys are stored by kid. Each fetch replaces the whole key set, so a key that
+// the issuer withdraws stops verifying tokens at the next fetch. During a
+// planned rotation the issuer publishes the old and the new key. The TTL is
+// read from Cache-Control: max-age on each fetch and capped at 24 h. On a kid cache miss, the endpoint is re-fetched
 // once before returning an error (spec §2 rule 3).
 type JwksCache struct {
 	url           string
 	http          *http.Client
 	configuredTTL time.Duration
+	fetches       sharedCall
 
 	mu        sync.RWMutex
 	keys      map[string]ed25519.PublicKey
@@ -66,21 +70,28 @@ func NewJwksCache(url string, httpClient *http.Client, ttl time.Duration) *JwksC
 	}
 }
 
-// GetKey returns the Ed25519 public key for the given kid.
+// GetKey is GetKeyContext without a deadline of its own.
+func (j *JwksCache) GetKey(kid string) (ed25519.PublicKey, error) {
+	return j.GetKeyContext(context.Background(), kid)
+}
+
+// GetKeyContext returns the Ed25519 public key for the given kid.
 //
 // If the cache is stale it is refreshed first. Whether the staleness-triggered
 // refresh found the key or not, if the key is still absent a second fetch is
 // performed (spec §2 rule 3: re-fetch once on cache miss). If the key is still
 // not found after that single re-fetch, JWKSFetchError is returned.
 // Its Cause wraps errKidNotFound, which VerifyToken reports as TokenInvalidError.
-func (j *JwksCache) GetKey(kid string) (ed25519.PublicKey, error) {
+//
+// Concurrent callers share one fetch. A caller whose ctx ends stops waiting.
+func (j *JwksCache) GetKeyContext(ctx context.Context, kid string) (ed25519.PublicKey, error) {
 	j.mu.RLock()
 	stale := j.fetchedAt.IsZero() || time.Since(j.fetchedAt) > j.ttl
 	key, found := j.keys[kid]
 	j.mu.RUnlock()
 
 	if stale {
-		if err := j.fetch(); err != nil {
+		if err := j.refresh(ctx); err != nil {
 			return nil, err
 		}
 		j.mu.RLock()
@@ -91,7 +102,7 @@ func (j *JwksCache) GetKey(kid string) (ed25519.PublicKey, error) {
 	if !found {
 		// Spec §2 rule 3: re-fetch once on cache miss (covers both cold-start
 		// misses and rotation-induced misses on an otherwise fresh cache).
-		if err := j.fetch(); err != nil {
+		if err := j.refresh(ctx); err != nil {
 			return nil, err
 		}
 		j.mu.RLock()
@@ -105,8 +116,22 @@ func (j *JwksCache) GetKey(kid string) (ed25519.PublicKey, error) {
 	return key, nil
 }
 
-func (j *JwksCache) fetch() error {
-	resp, err := j.http.Get(j.url)
+// refresh fetches the key set, or waits for the fetch that is running.
+func (j *JwksCache) refresh(ctx context.Context) error {
+	err := j.fetches.do(ctx, j.fetch)
+	var fetchErr *JWKSFetchError
+	if err != nil && !errors.As(err, &fetchErr) {
+		return &JWKSFetchError{URL: j.url, Cause: err}
+	}
+	return err
+}
+
+func (j *JwksCache) fetch(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, j.url, nil)
+	if err != nil {
+		return &JWKSFetchError{URL: j.url, Cause: err}
+	}
+	resp, err := j.http.Do(req)
 	if err != nil {
 		return &JWKSFetchError{URL: j.url, Cause: err}
 	}
@@ -142,6 +167,10 @@ func (j *JwksCache) fetch() error {
 		return &JWKSFetchError{URL: j.url, Cause: fmt.Errorf("parse failed: %w", err)}
 	}
 
+	if doc.Keys == nil {
+		return &JWKSFetchError{URL: j.url, Cause: errors.New(`the document has no "keys" array`)}
+	}
+
 	newKeys := make(map[string]ed25519.PublicKey)
 	for _, rawKey := range doc.Keys {
 		var entry jwksKeyEntry
@@ -170,10 +199,7 @@ func (j *JwksCache) fetch() error {
 	}
 
 	j.mu.Lock()
-	// Merge: never discard previously cached keys (spec §2 rule 1).
-	for kid, key := range newKeys {
-		j.keys[kid] = key
-	}
+	j.keys = newKeys
 	j.ttl = ttl
 	j.fetchedAt = time.Now()
 	j.mu.Unlock()
