@@ -23,6 +23,7 @@ pub struct HookedStorage {
     hook: Mutex<Option<Hook>>,
     lose_answer: Mutex<Option<Vec<u8>>>,
     outage: Mutex<std::ops::Range<usize>>,
+    refuse_writes: Mutex<Vec<Vec<u8>>>,
 }
 
 impl HookedStorage {
@@ -33,6 +34,7 @@ impl HookedStorage {
             hook: Mutex::new(None),
             lose_answer: Mutex::new(None),
             outage: Mutex::new(0..0),
+            refuse_writes: Mutex::new(Vec::new()),
         }
     }
 
@@ -75,6 +77,33 @@ impl HookedStorage {
         Ok(())
     }
 
+    pub fn refuse_next_write(&self, prefix: &str) {
+        self.refuse_writes
+            .lock()
+            .expect("refuse_writes")
+            .push(prefix.as_bytes().to_vec());
+    }
+
+    fn before_write<'k>(
+        &self,
+        keys: &(impl Iterator<Item = &'k [u8]> + Clone),
+    ) -> Result<(), StorageError> {
+        for key in keys.clone() {
+            self.run_hook(Moment::BeforeWrite, key);
+        }
+        let mut refusals = self.refuse_writes.lock().expect("refuse_writes");
+        let refused = refusals
+            .iter()
+            .position(|prefix| keys.clone().any(|key| key.starts_with(prefix)));
+        let Some(refused) = refused else {
+            return Ok(());
+        };
+        refusals.remove(refused);
+        Err(StorageError::Io(std::io::Error::other(
+            "test: the write was refused",
+        )))
+    }
+
     fn arm(&self, moment: Moment, prefix: &str, act: impl FnOnce() + Send + 'static) {
         *self.hook.lock().expect("hook") = Some(Hook {
             moment,
@@ -96,7 +125,8 @@ impl HookedStorage {
 
     pub fn assert_hook_ran(&self) {
         assert!(
-            self.hook.lock().expect("hook").is_none(),
+            self.hook.lock().expect("hook").is_none()
+                && self.refuse_writes.lock().expect("refuse_writes").is_empty(),
             "the test never reached the read or write it waits for"
         );
     }
@@ -111,7 +141,7 @@ impl StorageEngine for HookedStorage {
 
     fn put(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
         self.write_or_refuse()?;
-        self.run_hook(Moment::BeforeWrite, key);
+        self.before_write(&std::iter::once(key))?;
         let done = self.inner.put(realm_id, key, value);
         if done.is_ok() {
             self.run_hook(Moment::AfterWrite, key);
@@ -121,7 +151,7 @@ impl StorageEngine for HookedStorage {
 
     fn delete(&self, realm_id: &RealmId, key: &[u8]) -> Result<(), StorageError> {
         self.write_or_refuse()?;
-        self.run_hook(Moment::BeforeWrite, key);
+        self.before_write(&std::iter::once(key))?;
         let done = self.inner.delete(realm_id, key);
         if done.is_ok() {
             self.run_hook(Moment::AfterWrite, key);
@@ -144,9 +174,7 @@ impl StorageEngine for HookedStorage {
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<(), StorageError> {
         self.write_or_refuse()?;
-        for (key, _) in entries {
-            self.run_hook(Moment::BeforeWrite, key);
-        }
+        self.before_write(&entries.iter().map(|(key, _)| key.as_slice()))?;
         let done = self.inner.put_batch(realm_id, entries);
         if done.is_ok() {
             for key in entries.iter().map(|(key, _)| key) {
@@ -162,9 +190,7 @@ impl StorageEngine for HookedStorage {
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<StorageDurabilityHandle, StorageError> {
         self.write_or_refuse()?;
-        for (key, _) in entries {
-            self.run_hook(Moment::BeforeWrite, key);
-        }
+        self.before_write(&entries.iter().map(|(key, _)| key.as_slice()))?;
         let done = self.inner.enqueue_batch(realm_id, entries);
         if done.is_ok() {
             for key in entries.iter().map(|(key, _)| key) {
@@ -185,9 +211,8 @@ impl StorageEngine for HookedStorage {
         deletes: &[Vec<u8>],
     ) -> Result<(), StorageError> {
         self.write_or_refuse()?;
-        for key in puts.iter().map(|(key, _)| key).chain(deletes) {
-            self.run_hook(Moment::BeforeWrite, key);
-        }
+        let keys = puts.iter().map(|(key, _)| key).chain(deletes);
+        self.before_write(&keys.map(Vec::as_slice))?;
         let done = self.inner.write_batch(realm_id, puts, deletes);
         if done.is_ok() {
             for key in puts.iter().map(|(key, _)| key).chain(deletes) {
@@ -205,9 +230,8 @@ impl StorageEngine for HookedStorage {
         deletes: &[Vec<u8>],
     ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
         self.write_or_refuse()?;
-        for key in puts.iter().map(|(key, _)| key).chain(deletes) {
-            self.run_hook(Moment::BeforeWrite, key);
-        }
+        let keys = puts.iter().map(|(key, _)| key).chain(deletes);
+        self.before_write(&keys.map(Vec::as_slice))?;
         let written = self
             .inner
             .enqueue_write_batch_if(realm_id, conditions, puts, deletes);
@@ -235,7 +259,7 @@ impl StorageEngine for HookedStorage {
         key: &[u8],
         value: &[u8],
     ) -> Result<bool, StorageError> {
-        self.run_hook(Moment::BeforeWrite, key);
+        self.before_write(&std::iter::once(key))?;
         let done = self.inner.put_if_absent(realm_id, key, value);
         if done.is_ok() {
             self.run_hook(Moment::AfterWrite, key);

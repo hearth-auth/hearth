@@ -180,6 +180,22 @@ pub(crate) fn user_id_scan_prefix() -> Vec<u8> {
     USER_ID_PREFIX.as_bytes().to_vec()
 }
 
+pub(crate) fn rows_of_user(user_id: &UserId) -> [Vec<u8>; 11] {
+    [
+        encode_credential_key(user_id),
+        encode_credential_history_key(user_id),
+        encode_password_reset_watermark(user_id),
+        encode_left_waiting(user_id),
+        encode_access_generation(user_id),
+        encode_link_mark(user_id),
+        encode_sign_in_removal(user_id),
+        encode_latest_session(user_id),
+        encode_client_metadata_reads(user_id),
+        encode_prompt_none_tracker(user_id),
+        encode_mfa_guesses(user_id),
+    ]
+}
+
 pub(crate) fn encode_credential_key(user_id: &UserId) -> Vec<u8> {
     format!("{CREDENTIAL_PREFIX}{}", user_id.as_uuid()).into_bytes()
 }
