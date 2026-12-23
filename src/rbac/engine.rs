@@ -11,6 +11,7 @@ use super::RbacEngine;
 mod assignments;
 mod conditional;
 mod groups;
+mod holders;
 mod lifecycle;
 mod lookups;
 mod records;

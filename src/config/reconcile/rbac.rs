@@ -1,11 +1,16 @@
+use std::collections::HashMap;
+
 use crate::config::RealmYamlConfig;
 use crate::core::{RealmId, Timestamp};
 use crate::identity::error::IdentityError;
 use crate::rbac::{
-    Group, GroupId, Permission, ProtectedResource, RbacEngine, RbacError, ScopeBundle,
+    Group, GroupId, Permission, ProtectedResource, RbacEngine, RbacError, RoleId, RoleStatus,
+    ScopeBundle,
 };
 
 use super::failures::Failures;
+
+const MAX_HOLDERS_CHECKED: usize = 100_000;
 
 pub(super) fn reconcile_rbac_for_realm(
     rbac: &dyn RbacEngine,
@@ -83,6 +88,7 @@ fn reconcile_yaml_roles(
         .map(|r| r.name.clone())
         .collect();
 
+    let before = role_definitions(rbac, realm_id);
     if let Some(roles) = yaml_cfg.roles.as_ref() {
         let specs: Vec<crate::rbac::RoleSpec> = roles
             .iter()
@@ -139,6 +145,54 @@ fn reconcile_yaml_roles(
                 "failed to archive removed roles"
             );
         }
+    }
+    warn_about_holders_without_tokens(rbac, realm_id, realm_name, &before);
+}
+
+type RoleDefinition = (Vec<Permission>, Vec<RoleId>, RoleStatus);
+
+fn role_definitions(rbac: &dyn RbacEngine, realm_id: &RealmId) -> HashMap<RoleId, RoleDefinition> {
+    let roles = rbac.list_roles(realm_id, None, usize::MAX);
+    roles
+        .map(|page| page.items)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| (r.id, (r.permissions, r.parent_roles, r.status)))
+        .collect()
+}
+
+fn warn_about_holders_without_tokens(
+    rbac: &dyn RbacEngine,
+    realm_id: &RealmId,
+    realm_name: &str,
+    before: &HashMap<RoleId, RoleDefinition>,
+) {
+    let changed: Vec<RoleId> = role_definitions(rbac, realm_id)
+        .into_iter()
+        .filter(|(id, now)| before.get(id).is_some_and(|old| old != now))
+        .map(|(id, _)| id)
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    match rbac.holders_over_a_token_limit(realm_id, &changed, MAX_HOLDERS_CHECKED) {
+        Ok(over) => {
+            for ((limit, limit_value), users) in over {
+                tracing::warn!(
+                    realm = realm_name,
+                    users,
+                    limit = %limit,
+                    limit_value,
+                    max_holders_checked = MAX_HOLDERS_CHECKED,
+                    "holders of a role this file changed are over a token limit and get no tokens"
+                );
+            }
+        }
+        Err(e) => tracing::warn!(
+            realm = realm_name,
+            error = %e,
+            "could not check the holders of the changed roles against the token limits"
+        ),
     }
 }
 
