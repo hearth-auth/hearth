@@ -15,8 +15,8 @@ use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     verify_operator_step_up, AuthenticationOptions, CleartextPassword, CreateRealmRequest,
     CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
-    IdentityError, KdfGateConfig, MfaProof, RegistrationOptions, SecondFactorProof, SessionContext,
-    StepUpError, UpdateUserRequest, UserStatus,
+    IdentityError, KdfGateConfig, MfaProof, OperatorTokenIssuer, RegistrationOptions,
+    SecondFactorProof, SessionContext, StepUpError, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Subject};
@@ -1040,4 +1040,30 @@ async fn an_operators_totp_activation_runs_on_the_admin_kdf_gate() {
     );
     drop(release);
     holder.await.expect("holder");
+}
+
+#[tokio::test]
+async fn an_operator_token_is_no_new_sign_in() {
+    let rig = build_rig();
+    let sys = system_realm();
+    let operator = create_system_user(&rig, "op@example.com", true);
+    let signed_in_at = |session: &SessionId| {
+        let session = rig.identity.get_session(&sys, session).expect("read");
+        session.expect("a live session").signed_in_at()
+    };
+    assert_eq!(
+        signed_in_at(&console_session(&rig, &operator)),
+        Some(rig.clock.now())
+    );
+
+    let token = rig
+        .identity
+        .issue_operator_token(
+            &operator,
+            std::time::Duration::from_secs(15 * 60),
+            &OperatorTokenIssuer::HostCli,
+        )
+        .expect("operator token");
+
+    assert_eq!(signed_in_at(token.session_id()), None);
 }
