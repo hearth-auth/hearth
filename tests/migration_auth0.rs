@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{Clock, SystemClock};
-use hearth::identity::migration::{Auth0ImportOptions, Auth0Importer};
+use hearth::identity::migration::Auth0Importer;
 use hearth::identity::{
     realm_requires_mfa, CleartextPassword, ClientTrustLevel, CredentialConfig,
     EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, OrganizationRole, RequiredAction,
@@ -62,7 +62,7 @@ async fn imports_minimal_bundle_and_reports_correct_counts() {
     let bundle = Auth0Importer::parse(&build_bundle_bytes()).expect("parse bundle");
 
     let report = importer
-        .import_bundle(&bundle, None, &Auth0ImportOptions::default())
+        .import_bundle(&bundle, None)
         .expect("import_bundle");
 
     let realm_id = report.realm_id.clone().expect("realm_id in report");
@@ -91,9 +91,7 @@ async fn bcrypt_custom_password_hash_verifies_natively_after_import() {
     let (identity, authz, _tmp) = build_engines();
     let importer = Auth0Importer::new(Arc::clone(&identity), Arc::clone(&authz));
     let bundle = Auth0Importer::parse(&build_bundle_bytes()).expect("parse bundle");
-    let report = importer
-        .import_bundle(&bundle, None, &Auth0ImportOptions::default())
-        .expect("import");
+    let report = importer.import_bundle(&bundle, None).expect("import");
     let realm_id = report.realm_id.expect("realm_id");
 
     let alice = identity
@@ -131,9 +129,7 @@ async fn bcrypt_2y_custom_password_hash_imports_and_verifies() {
         .replace("__BCRYPT_HUNTER2_HASH__", &hash)
         .into_bytes();
     let bundle = Auth0Importer::parse(&bytes).expect("parse bundle");
-    let report = importer
-        .import_bundle(&bundle, None, &Auth0ImportOptions::default())
-        .expect("import");
+    let report = importer.import_bundle(&bundle, None).expect("import");
     assert_eq!(report.users_imported, 3, "{:?}", report.warnings);
     let realm_id = report.realm_id.expect("realm_id");
 
@@ -167,9 +163,7 @@ async fn auth0_role_assignments_become_rbac_assignments() {
     let (identity, authz, _tmp) = build_engines();
     let importer = Auth0Importer::new(Arc::clone(&identity), Arc::clone(&authz));
     let bundle = Auth0Importer::parse(&build_bundle_bytes()).expect("parse bundle");
-    let report = importer
-        .import_bundle(&bundle, None, &Auth0ImportOptions::default())
-        .expect("import");
+    let report = importer.import_bundle(&bundle, None).expect("import");
     let realm_id = report.realm_id.expect("realm_id");
 
     let alice = identity
@@ -225,9 +219,7 @@ async fn blocked_user_imports_as_disabled() {
     let (identity, authz, _tmp) = build_engines();
     let importer = Auth0Importer::new(Arc::clone(&identity), Arc::clone(&authz));
     let bundle = Auth0Importer::parse(&build_bundle_bytes()).expect("parse bundle");
-    let report = importer
-        .import_bundle(&bundle, None, &Auth0ImportOptions::default())
-        .expect("import");
+    let report = importer.import_bundle(&bundle, None).expect("import");
     let realm_id = report.realm_id.clone().expect("realm_id");
 
     let bob = identity
@@ -273,7 +265,7 @@ async fn an_imported_application_is_third_party_unless_the_bundle_says_first_par
         }
         let bundle = Auth0Importer::parse(bundle.to_string().as_bytes()).expect("parse bundle");
         let report = importer
-            .import_bundle(&bundle, None, &Auth0ImportOptions::default())
+            .import_bundle(&bundle, None)
             .expect("import_bundle");
         let clients = identity
             .list_clients(
@@ -285,44 +277,18 @@ async fn an_imported_application_is_third_party_unless_the_bundle_says_first_par
         let third_party = trust_level == ClientTrustLevel::ThirdParty;
         assert_eq!(clients[0].trust_level(), trust_level, "{is_first_party:?}");
         assert_eq!(clients[0].has_consent_step(), third_party);
-        assert_eq!(
-            report
-                .warnings
-                .iter()
-                .any(|w| w.contains("Acme Web App") && w.contains("third party")),
-            third_party,
-            "{:?}",
-            report.warnings
-        );
+        for (level, named) in [("third party", third_party), ("first party", !third_party)] {
+            assert_eq!(
+                report
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("Acme Web App") && w.contains(&format!("as {level}"))),
+                named,
+                "{level}: {:?}",
+                report.warnings
+            );
+        }
     }
-}
-
-#[tokio::test]
-async fn dry_run_does_not_mutate_storage() {
-    let (identity, authz, _tmp) = build_engines();
-    let importer = Auth0Importer::new(Arc::clone(&identity), Arc::clone(&authz));
-    let bundle = Auth0Importer::parse(&build_bundle_bytes()).expect("parse bundle");
-
-    let report = importer
-        .import_bundle(&bundle, None, &Auth0ImportOptions { dry_run: true })
-        .expect("dry-run import");
-
-    let realm_id = report
-        .realm_id
-        .clone()
-        .expect("dry-run still reports hinted realm id");
-
-    let alice = identity
-        .get_user_by_email(&realm_id, "alice@acme.test")
-        .ok()
-        .flatten();
-    assert!(alice.is_none(), "dry-run must not write users");
-
-    assert_eq!(report.users_imported, 3);
-    assert!(
-        report.warnings.iter().any(|w| w.contains("dry-run")),
-        "dry-run must surface a warning"
-    );
 }
 
 #[tokio::test]
@@ -330,9 +296,7 @@ async fn unsupported_password_algorithm_imports_user_without_credential() {
     let (identity, authz, _tmp) = build_engines();
     let importer = Auth0Importer::new(Arc::clone(&identity), Arc::clone(&authz));
     let bundle = Auth0Importer::parse(&build_bundle_bytes()).expect("parse bundle");
-    let report = importer
-        .import_bundle(&bundle, None, &Auth0ImportOptions::default())
-        .expect("import");
+    let report = importer.import_bundle(&bundle, None).expect("import");
     let realm_id = report.realm_id.expect("realm_id");
 
     let bob = identity
@@ -356,9 +320,7 @@ async fn organization_members_assigned_correct_roles() {
     let (identity, authz, _tmp) = build_engines();
     let importer = Auth0Importer::new(Arc::clone(&identity), Arc::clone(&authz));
     let bundle = Auth0Importer::parse(&build_bundle_bytes()).expect("parse bundle");
-    let report = importer
-        .import_bundle(&bundle, None, &Auth0ImportOptions::default())
-        .expect("import");
+    let report = importer.import_bundle(&bundle, None).expect("import");
     let realm_id = report.realm_id.expect("realm_id");
 
     let org = identity
@@ -421,7 +383,7 @@ async fn a_confidential_application_without_its_secret_is_refused_not_made_publi
     ]);
     let bundle = Auth0Importer::parse(bundle.to_string().as_bytes()).expect("parse bundle");
     let report = importer
-        .import_bundle(&bundle, None, &Auth0ImportOptions::default())
+        .import_bundle(&bundle, None)
         .expect("import_bundle");
     let realm_id = report.realm_id.clone().expect("realm id");
 

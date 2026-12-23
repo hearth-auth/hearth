@@ -7,7 +7,7 @@ use crate::core::{ClientId, OrganizationId, RealmId, UserId};
 use crate::identity::migration::auth0_credentials::parse_auth0_credential;
 use crate::identity::migration::error::MigrationError;
 use crate::identity::migration::restrictions::{
-    imported_realm_config, realm_mfa_note, third_party_note,
+    first_party_note, imported_realm_config, realm_mfa_note, third_party_note,
 };
 use crate::identity::{
     ClientTrustLevel, CreateOrganizationRequest, CreateRealmRequest, IdentityEngine,
@@ -116,11 +116,6 @@ pub struct Auth0Role {
     pub assignments: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct Auth0ImportOptions {
-    pub dry_run: bool,
-}
-
 pub struct Auth0Importer {
     identity: Arc<dyn IdentityEngine>,
     rbac: Arc<dyn RbacEngine>,
@@ -139,7 +134,6 @@ impl Auth0Importer {
         &self,
         bundle: &Auth0Bundle,
         requested_realm: Option<RealmId>,
-        options: &Auth0ImportOptions,
     ) -> Result<MigrationReport, MigrationError> {
         let mut report = MigrationReport::default();
 
@@ -151,19 +145,6 @@ impl Auth0Importer {
                 .and_then(|s| uuid::Uuid::parse_str(s).ok())
                 .map(RealmId::new)
         });
-
-        if options.dry_run {
-            report.realm_id = realm_id_hint;
-            report.users_imported = bundle.users.len();
-            report.clients_imported = bundle.clients.len();
-            report.role_assignments_written =
-                bundle.roles.iter().map(|r| r.assignments.len()).sum();
-            report.warnings.push(format!(
-                "dry-run: no changes written to storage (tenant='{}')",
-                bundle.tenant.name
-            ));
-            return Ok(report);
-        }
 
         let realm_request = CreateRealmRequest {
             name: bundle.tenant.name.clone(),
@@ -198,14 +179,16 @@ impl Auth0Importer {
             }
         }
 
-        let mut third_party = Vec::new();
+        let (mut first_party, mut third_party) = (Vec::new(), Vec::new());
         for (idx, ac) in bundle.clients.iter().enumerate() {
             match self.import_single_client(&realm_id, ac) {
                 Ok(client) => {
                     report.clients_imported += 1;
-                    if client.trust_level() == ClientTrustLevel::ThirdParty {
-                        third_party.push(client.client_name().to_string());
-                    }
+                    let named = match client.trust_level() {
+                        ClientTrustLevel::FirstParty => &mut first_party,
+                        ClientTrustLevel::ThirdParty => &mut third_party,
+                    };
+                    named.push(client.client_name().to_string());
                 }
                 Err(e) => {
                     report.warnings.push(format!(
@@ -217,6 +200,7 @@ impl Auth0Importer {
         }
 
         report.warnings.extend(third_party_note(&third_party));
+        report.warnings.extend(first_party_note(&first_party));
 
         for (idx, ao) in bundle.organizations.iter().enumerate() {
             if let Err(e) = self.import_single_organization(&realm_id, ao, &user_map, &mut report) {

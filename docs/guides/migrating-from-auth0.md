@@ -87,7 +87,7 @@ The printed report shows:
 - Organizations and member assignments
 - Roles created and assigned
 
-No data directory is needed for a dry run.
+A dry run does the whole import in a temporary directory and deletes it, so the report has the same notes as the real import. It does not need or look at your data directory.
 
 ---
 
@@ -129,7 +129,7 @@ Three things to know before you switch traffic:
 
 - **The imported realm requires MFA**, like a realm in `hearth.yaml`. A user without a second factor sets one up at the first sign-in. Set `realms.<name>.auth.mfa_required: false` to opt out.
 - **A user with `email_verified: false` or no `email_verified`** must verify the address at the first sign-in. Set up [email delivery](configuration-reference.md) first.
-- **An application is first party only when the bundle says `"is_first_party": true`.** Every other application is imported as third party: users see a consent page, and its tokens carry only the permissions of the scopes that it requests. A bundle from an older version of the bundler script does not have the field; create the bundle again, or change the trust level in the admin console or the admin API.
+- **An application is first party only when the bundle says `"is_first_party": true`.** The report lists these applications: they show no consent page. Every other application is imported as third party: users see a consent page, and its tokens carry only the permissions of the scopes that it requests. A bundle from an older version of the bundler script does not have the field; create the bundle again, or change the trust level in the admin console or the admin API.
 
 ---
 

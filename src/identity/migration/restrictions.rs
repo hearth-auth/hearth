@@ -29,6 +29,26 @@ pub(super) fn third_party_note(client_names: &[String]) -> Option<String> {
     })
 }
 
+pub(super) fn no_consent_note(client_names: &[String]) -> Option<String> {
+    (!client_names.is_empty()).then(|| {
+        format!(
+            "imported with no consent page, as the export says (consentRequired: false): {}; users \
+             do not see which permissions these applications receive",
+            client_names.join(", ")
+        )
+    })
+}
+
+pub(super) fn first_party_note(client_names: &[String]) -> Option<String> {
+    (!client_names.is_empty()).then(|| {
+        format!(
+            "imported as first party applications, as the bundle says (is_first_party): {}; they \
+             show no consent page and their tokens carry every permission of the user",
+            client_names.join(", ")
+        )
+    })
+}
+
 #[derive(Default)]
 pub(super) struct KeptRestrictions {
     pub(super) required_actions: Vec<RequiredAction>,
@@ -60,7 +80,7 @@ impl KeptRestrictions {
                     continue;
                 }
             }
-            second_factor_left_out |= matches!(credential.kind.as_str(), "otp" | "webauthn");
+            second_factor_left_out |= credential.kind != "password-history";
             kept.left_out
                 .push(format!("credential '{}' was not imported", credential.kind));
         }

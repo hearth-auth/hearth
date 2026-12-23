@@ -7,7 +7,7 @@ use crate::core::{ClientId, RealmId, UserId};
 use crate::identity::migration::credentials::{parse_keycloak_credential, KeycloakCredential};
 use crate::identity::migration::error::MigrationError;
 use crate::identity::migration::restrictions::{
-    imported_realm_config, realm_mfa_note, third_party_note, KeptRestrictions,
+    imported_realm_config, no_consent_note, realm_mfa_note, third_party_note, KeptRestrictions,
 };
 use crate::identity::totp::StoredMfaState;
 use crate::identity::{
@@ -87,11 +87,6 @@ pub struct KeycloakRole {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct ImportOptions {
-    pub dry_run: bool,
-}
-
 pub struct KeycloakImporter {
     identity: Arc<dyn IdentityEngine>,
     rbac: Arc<dyn RbacEngine>,
@@ -110,7 +105,6 @@ impl KeycloakImporter {
         &self,
         export: &KeycloakRealmExport,
         requested_realm: Option<RealmId>,
-        options: &ImportOptions,
     ) -> Result<MigrationReport, MigrationError> {
         let mut report = MigrationReport::default();
 
@@ -121,19 +115,6 @@ impl KeycloakImporter {
                 .and_then(|s| uuid::Uuid::parse_str(s).ok())
                 .map(RealmId::new)
         });
-
-        if options.dry_run {
-            report.realm_id = realm_id_hint;
-            report.users_imported = export.users.len();
-            report.clients_imported = export.clients.iter().filter(|c| c.enabled).count();
-            report.role_assignments_written =
-                export.users.iter().map(|u| u.realm_roles.len()).sum();
-            report.warnings.push(format!(
-                "dry-run: no changes written to storage (realm='{}')",
-                export.realm
-            ));
-            return Ok(report);
-        }
 
         let realm_request = CreateRealmRequest {
             name: export.realm.clone(),
@@ -171,6 +152,7 @@ impl KeycloakImporter {
         }
 
         let mut third_party = Vec::new();
+        let mut without_consent = Vec::new();
         for (idx, kc) in export.clients.iter().enumerate() {
             if !kc.enabled {
                 report
@@ -181,6 +163,9 @@ impl KeycloakImporter {
             match self.import_single_client(&realm_id, kc) {
                 Ok(client_name) => {
                     report.clients_imported += 1;
+                    if kc.consent_required == Some(false) {
+                        without_consent.push(client_name.clone());
+                    }
                     third_party.push(client_name);
                 }
                 Err(e) => {
@@ -193,6 +178,7 @@ impl KeycloakImporter {
         }
 
         report.warnings.extend(third_party_note(&third_party));
+        report.warnings.extend(no_consent_note(&without_consent));
 
         self.emit_role_assignments(&realm_id, export, &user_ids_by_keycloak_key, &mut report)?;
         warn_undeclared_roles(export, &mut report);

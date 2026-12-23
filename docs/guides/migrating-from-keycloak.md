@@ -80,7 +80,7 @@ The report printed to stdout shows:
 - Realm roles found and created
 - Any credential algorithm mismatches (users that will be imported without a password credential)
 
-A dry run uses a temporary in-memory store and makes no changes to any data directory.
+A dry run does the whole import in a temporary directory and deletes it, so the report has the same notes as the real import. It does not look at your data directory: it cannot tell you that a realm with this name is already there. When the export has no `id`, the realm ID in the report is an example.
 
 ---
 
@@ -124,7 +124,7 @@ Three things to know before you switch traffic:
 
 - **The imported realm requires MFA**, like a realm in `hearth.yaml`. A user without a second factor sets one up at the first sign-in. Set `realms.<name>.auth.mfa_required: false` to opt out.
 - **A user whose e-mail address Keycloak does not mark as verified** (`emailVerified` is `false` or absent) must verify it at the first sign-in. Set up [email delivery](configuration-reference.md) first.
-- **Every client is imported as a third party application.** Its tokens carry only the permissions of the scopes that it requests, and users see a consent page unless the export says `"consentRequired": false`. After the import, set the trust level of your own applications to `first_party` in the admin console or the admin API.
+- **Every client is imported as a third party application.** Its tokens carry only the permissions of the scopes that it requests, and users see a consent page unless the export says `"consentRequired": false`. The report lists the applications that have no consent page. After the import, set the trust level of your own applications to `first_party` in the admin console or the admin API.
 
 The command prints each user's required actions and credentials that it cannot carry over.
 
@@ -238,7 +238,7 @@ Cross-check at least a representative sample of role assignments against Keycloa
 
 ### Plan MFA re-enrollment
 
-An authenticator app keeps working when the export contains its secret and it uses the settings that Hearth supports (TOTP, SHA-1, 6 digits, 30 seconds, 20-byte secret). Hearth does not import WebAuthn credentials, recovery codes or other authenticator settings. The import names each user who has one, and a user left without a second factor sets up a new one at the first sign-in. Tell these users before you switch traffic.
+An authenticator app keeps working when the export contains its secret and it uses the settings that Hearth supports (TOTP, SHA-1, 6 digits, 30 seconds, 20-byte secret). Hearth does not import WebAuthn credentials, passkeys, recovery codes or any other kind of second factor. The import names each user who has one, and a user left without a second factor sets up a new one at the first sign-in. Tell these users before you switch traffic.
 
 ---
 

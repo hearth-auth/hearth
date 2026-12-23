@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{Clock, RealmId, SystemClock};
-use hearth::identity::migration::{ImportOptions, KeycloakImporter};
+use hearth::identity::migration::KeycloakImporter;
 use hearth::identity::{
     realm_requires_mfa, CleartextPassword, ClientTrustLevel, CredentialConfig,
     EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, IdentityError, MigrationReport,
@@ -57,9 +57,7 @@ async fn imports_minimal_realm_and_reports_correct_counts() {
     let importer = KeycloakImporter::new(Arc::clone(&identity), Arc::clone(&authz));
     let export = KeycloakImporter::parse(REALM_FIXTURE.as_bytes()).expect("parse fixture");
 
-    let report = importer
-        .import_realm(&export, None, &ImportOptions::default())
-        .expect("import_realm");
+    let report = importer.import_realm(&export, None).expect("import_realm");
 
     let realm_id = report.realm_id.clone().expect("realm_id in report");
     assert_eq!(
@@ -87,9 +85,7 @@ async fn migrated_pbkdf2_password_verifies_natively() {
     let (identity, authz, _temp) = build_engines();
     let importer = KeycloakImporter::new(Arc::clone(&identity), Arc::clone(&authz));
     let export = KeycloakImporter::parse(REALM_FIXTURE.as_bytes()).expect("parse fixture");
-    let report = importer
-        .import_realm(&export, None, &ImportOptions::default())
-        .expect("import_realm");
+    let report = importer.import_realm(&export, None).expect("import_realm");
     let realm_id = report.realm_id.expect("realm_id");
 
     let alice = identity
@@ -121,9 +117,7 @@ async fn realm_roles_become_rbac_assignments() {
     let (identity, authz, _temp) = build_engines();
     let importer = KeycloakImporter::new(Arc::clone(&identity), Arc::clone(&authz));
     let export = KeycloakImporter::parse(REALM_FIXTURE.as_bytes()).expect("parse fixture");
-    let report = importer
-        .import_realm(&export, None, &ImportOptions::default())
-        .expect("import_realm");
+    let report = importer.import_realm(&export, None).expect("import_realm");
     let realm_id = report.realm_id.expect("realm_id");
 
     let alice = identity
@@ -174,9 +168,7 @@ async fn skipped_credential_user_is_still_imported_without_credential() {
     let (identity, authz, _temp) = build_engines();
     let importer = KeycloakImporter::new(Arc::clone(&identity), Arc::clone(&authz));
     let export = KeycloakImporter::parse(REALM_FIXTURE.as_bytes()).expect("parse fixture");
-    let report = importer
-        .import_realm(&export, None, &ImportOptions::default())
-        .expect("import_realm");
+    let report = importer.import_realm(&export, None).expect("import_realm");
     let realm_id = report.realm_id.expect("realm_id");
 
     let bob = identity
@@ -201,13 +193,11 @@ async fn re_running_import_is_safe_and_reports_duplicates() {
     let importer = KeycloakImporter::new(Arc::clone(&identity), Arc::clone(&authz));
     let export = KeycloakImporter::parse(REALM_FIXTURE.as_bytes()).expect("parse fixture");
 
-    let first = importer
-        .import_realm(&export, None, &ImportOptions::default())
-        .expect("first import");
+    let first = importer.import_realm(&export, None).expect("first import");
     assert_eq!(first.users_imported, 2);
     let realm_id = first.realm_id.clone().expect("realm_id");
 
-    let second = importer.import_realm(&export, Some(realm_id.clone()), &ImportOptions::default());
+    let second = importer.import_realm(&export, Some(realm_id.clone()));
 
     let _ = second;
 
@@ -226,31 +216,6 @@ async fn re_running_import_is_safe_and_reports_duplicates() {
 }
 
 #[tokio::test]
-async fn dry_run_makes_no_changes_to_storage() {
-    let (identity, authz, _temp) = build_engines();
-    let importer = KeycloakImporter::new(Arc::clone(&identity), Arc::clone(&authz));
-    let export = KeycloakImporter::parse(REALM_FIXTURE.as_bytes()).expect("parse fixture");
-
-    let report = importer
-        .import_realm(&export, None, &ImportOptions { dry_run: true })
-        .expect("dry-run import");
-
-    let realm_id = report
-        .realm_id
-        .clone()
-        .expect("dry-run still reports a hinted realm id");
-
-    let alice = identity
-        .get_user_by_email(&realm_id, "alice@acme.test")
-        .ok()
-        .flatten();
-    assert!(alice.is_none(), "dry-run must not create users");
-
-    assert_eq!(report.users_imported, 2);
-    assert!(report.warnings.iter().any(|w| w.contains("dry-run")));
-}
-
-#[tokio::test]
 async fn custom_realm_id_is_honoured() {
     let (identity, authz, _temp) = build_engines();
     let importer = KeycloakImporter::new(Arc::clone(&identity), Arc::clone(&authz));
@@ -262,7 +227,7 @@ async fn custom_realm_id_is_honoured() {
             .expect("uuid"),
     );
     let report = importer
-        .import_realm(&export, Some(custom.clone()), &ImportOptions::default())
+        .import_realm(&export, Some(custom.clone()))
         .expect("import with custom realm id");
     assert_eq!(report.realm_id.as_ref(), Some(&custom));
 
@@ -286,9 +251,7 @@ async fn imported_realm_is_resolvable_by_name() {
     let importer = KeycloakImporter::new(Arc::clone(&identity), Arc::clone(&authz));
     let export = KeycloakImporter::parse(REALM_FIXTURE.as_bytes()).expect("parse fixture");
 
-    let report = importer
-        .import_realm(&export, None, &ImportOptions::default())
-        .expect("import");
+    let report = importer.import_realm(&export, None).expect("import");
     let realm_id = report.realm_id.clone().expect("import reports a realm id");
 
     let found = identity
@@ -309,9 +272,7 @@ async fn imported_realm_name_is_reserved_against_create_realm() {
     let importer = KeycloakImporter::new(Arc::clone(&identity), Arc::clone(&authz));
     let export = KeycloakImporter::parse(REALM_FIXTURE.as_bytes()).expect("parse fixture");
 
-    importer
-        .import_realm(&export, None, &ImportOptions::default())
-        .expect("import");
+    importer.import_realm(&export, None).expect("import");
 
     let err = identity.create_realm(&hearth::identity::CreateRealmRequest {
         name: "acme".to_string(),
@@ -367,9 +328,7 @@ async fn a_confidential_client_without_a_usable_secret_is_refused_not_made_publi
         ),
     ]);
     let export = KeycloakImporter::parse(export.to_string().as_bytes()).expect("parse");
-    let report = importer
-        .import_realm(&export, None, &ImportOptions::default())
-        .expect("import_realm");
+    let report = importer.import_realm(&export, None).expect("import_realm");
     let realm_id = report.realm_id.clone().expect("realm id");
 
     let get = |uuid: &str| {
@@ -452,9 +411,7 @@ fn import_alice(
     export["users"][0]["emailVerified"] = serde_json::json!(true);
     change(&mut export["users"][0]);
     let export = KeycloakImporter::parse(export.to_string().as_bytes()).expect("parse");
-    let report = importer
-        .import_realm(&export, None, &ImportOptions::default())
-        .expect("import_realm");
+    let report = importer.import_realm(&export, None).expect("import_realm");
     let alice = identity
         .get_user_by_email(
             report.realm_id.as_ref().expect("realm id"),
@@ -553,6 +510,32 @@ async fn a_second_factor_hearth_cannot_carry_must_be_set_up_again() {
 }
 
 #[tokio::test]
+async fn every_second_factor_that_is_not_carried_must_be_set_up_again() {
+    for (kind, set_up_again) in [
+        ("totp", true),
+        ("hotp", true),
+        ("recovery-authn-codes", true),
+        ("webauthn-passwordless", true),
+        ("a-type-of-tomorrow", true),
+        ("password-history", false),
+    ] {
+        let (_identity, report, alice, _temp) = import_alice(|alice| {
+            alice["credentials"]
+                .as_array_mut()
+                .expect("credentials")
+                .push(serde_json::json!({"type": kind, "credentialData": "{}"}));
+        });
+        let expected: &[RequiredAction] = if set_up_again {
+            &[RequiredAction::EnrollMfa]
+        } else {
+            &[]
+        };
+        assert_eq!(alice.required_actions(), expected, "{kind}");
+        assert!(names_alice(&report, kind), "{:?}", report.warnings);
+    }
+}
+
+#[tokio::test]
 async fn an_imported_client_is_third_party_and_keeps_its_consent_setting() {
     for (consent_required, has_consent_step) in
         [(Some(true), true), (Some(false), false), (None, true)]
@@ -564,9 +547,7 @@ async fn an_imported_client_is_third_party_and_keeps_its_consent_setting() {
             export["clients"][0]["consentRequired"] = serde_json::json!(required);
         }
         let export = KeycloakImporter::parse(export.to_string().as_bytes()).expect("parse");
-        let report = importer
-            .import_realm(&export, None, &ImportOptions::default())
-            .expect("import_realm");
+        let report = importer.import_realm(&export, None).expect("import_realm");
         let id = "33333333-3333-4333-8333-333333333333";
         let client = identity
             .get_client(
@@ -585,5 +566,14 @@ async fn an_imported_client_is_third_party_and_keeps_its_consent_setting() {
             .warnings
             .iter()
             .any(|w| w.contains("Acme Web App") && w.contains("third party")));
+        assert_eq!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("Acme Web App") && w.contains("no consent page")),
+            !has_consent_step,
+            "{:?}",
+            report.warnings
+        );
     }
 }
