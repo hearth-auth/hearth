@@ -229,6 +229,7 @@ identity_facade! {
             mfa_proof: MfaProof,
             inbox_first_factor: bool,
             sign_in: SignInMethod,
+            old_factor_proved: bool,
             flow: Option<&str>,
             now: Timestamp,
         ) -> Result<String, IdentityError>;

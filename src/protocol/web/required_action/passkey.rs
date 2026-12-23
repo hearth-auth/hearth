@@ -65,7 +65,7 @@ pub(super) fn render_enroll_passkey_page(state: &Arc<WebState>, headers: &Header
     })
 }
 
-fn header_token_ok(state: &WebState, headers: &HeaderMap) -> bool {
+pub(super) fn header_token_ok(state: &WebState, headers: &HeaderMap) -> bool {
     let submitted = headers
         .get("x-csrf-token")
         .and_then(|v| v.to_str().ok())

@@ -41,6 +41,8 @@ pub struct OidcParams {
     pub browser_session_revoked: bool,
     #[serde(default)]
     pub proof_added: bool,
+    #[serde(default)]
+    pub old_factor_proved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -64,6 +66,8 @@ pub struct RaClaims {
     pub inbox_first_factor: bool,
     #[serde(default)]
     pub sign_in: SignInMethod,
+    #[serde(default)]
+    pub old_factor_proved: bool,
     #[serde(default)]
     pub flow: String,
     #[serde(default)]
@@ -128,6 +132,7 @@ pub fn generate(
         mfa_proof: MfaProof::None,
         inbox_first_factor: false,
         sign_in: SignInMethod::Unknown,
+        old_factor_proved: false,
         flow,
         generation,
         iat,
@@ -145,6 +150,7 @@ pub fn generate_browser(
     mfa_proof: MfaProof,
     inbox_first_factor: bool,
     sign_in: SignInMethod,
+    old_factor_proved: bool,
     flow: String,
     generation: u64,
     signing_key: &SigningKey,
@@ -162,6 +168,7 @@ pub fn generate_browser(
         mfa_proof,
         inbox_first_factor,
         sign_in,
+        old_factor_proved,
         flow,
         generation,
         iat,
@@ -196,6 +203,20 @@ impl RaClaims {
                 oidc.proof_added = true;
             }
             None => self.mfa_proof = proof,
+        }
+    }
+
+    #[must_use]
+    pub fn old_factor_proved(&self) -> bool {
+        self.oidc_params
+            .as_ref()
+            .map_or(self.old_factor_proved, |oidc| oidc.old_factor_proved)
+    }
+
+    pub fn record_old_factor(&mut self) {
+        match self.oidc_params.as_mut() {
+            Some(oidc) => oidc.old_factor_proved = true,
+            None => self.old_factor_proved = true,
         }
     }
 
@@ -329,6 +350,7 @@ mod tests {
             sign_in: SignInMethod::Unknown,
             browser_session_revoked: false,
             proof_added: false,
+            old_factor_proved: false,
             session_id: None,
             resource: None,
         }
@@ -505,6 +527,7 @@ mod tests {
             proof,
             false,
             SignInMethod::Password,
+            false,
             "flow-1".to_string(),
             0,
             &key,

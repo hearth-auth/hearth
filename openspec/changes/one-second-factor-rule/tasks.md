@@ -12,7 +12,8 @@
 ## 3. Withdrawn methods
 
 - [x] 3.1 Accept a withdrawn TOTP or recovery code only to set up an offered method
-- [x] 3.2 Skip a pending enrolment of a method that the realm does not offer
+- [x] 3.2 Ask for a withdrawn TOTP or passkey once before any set-up
+- [x] 3.3 Skip a pending enrolment of a method that the realm does not offer
 
 ## 4. Documents
 
