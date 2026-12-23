@@ -65,6 +65,14 @@ pub trait OrganizationEngine: Send + Sync {
         role: OrganizationRole,
     ) -> Result<OrganizationMembership, IdentityError>;
 
+    fn grant_organization_role(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+        role_name: &str,
+    ) -> Result<bool, IdentityError>;
+
     fn remove_member(
         &self,
         realm_id: &RealmId,
