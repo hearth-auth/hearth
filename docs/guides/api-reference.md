@@ -798,4 +798,6 @@ flow: the hosted sign-in page accepts passkeys.
 | `400` | `invalid_credential` | `clientDataJSON.origin` does not match the server-pinned origin (derived from `oidc.issuer`). |
 | `400` | `invalid_credential` | `authenticatorData.rpIdHash` does not match the server-pinned RP ID. |
 | `400` | `invalid_credential` | Signature verification failed. |
+| `401` | `invalid credential` | The user is not active. |
+| `403` | `forbidden` | The realm is suspended, or its `allowed_auth_methods` leaves out `passkey`. |
 | `404` | `not_found` | Credential ID is not registered in this realm. |

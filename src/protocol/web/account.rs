@@ -1030,10 +1030,7 @@ pub async fn passkey_register_begin(
                     "name": session.user_email,
                     "displayName": session.user_email,
                 },
-                "pubKeyCredParams": [
-                    { "type": "public-key", "alg": -7 },
-                    { "type": "public-key", "alg": -257 },
-                ],
+                "pubKeyCredParams": super::handlers_common::passkey_algorithms(),
                 "authenticatorSelection": {
                     "residentKey": resident_key,
                     "userVerification": user_verification,
