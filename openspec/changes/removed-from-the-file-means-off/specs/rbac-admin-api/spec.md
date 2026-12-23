@@ -37,3 +37,17 @@ Hearth SHALL refuse a `hearth.yaml` with a role that names an unknown parent, th
 #### Scenario: A role before its parent
 - **WHEN** a role stands before its parent in the file
 - **THEN** both roles are applied
+
+### Requirement: Only a list of realms switches realms off
+Hearth SHALL leave every stored realm as it is when `hearth.yaml` has no `realms` key, or a `realms:` key with nothing behind it. An empty list, `realms: {}`, SHALL switch every realm off.
+
+#### Scenario: A template leaves the key empty
+- **WHEN** a reload meets `realms:` with nothing behind it
+- **THEN** every realm stays active
+
+### Requirement: An application that is switched off is unknown
+The authorization endpoints SHALL answer a request for an application that is switched off as they answer a request for an unknown application.
+
+#### Scenario: An application left the file
+- **WHEN** a signed-in user follows a link of an application that is no longer in the file
+- **THEN** Hearth answers `400` with the page for an unknown application

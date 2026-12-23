@@ -19,7 +19,8 @@ use crate::identity::{
 
 use super::auth::{CookieSecret, UiSession};
 use super::authorize_gate::{
-    issue_code, parse_method, parse_response_mode, run_authorize_gates, AuthorizeParams, Gate,
+    active_client, issue_code, parse_method, parse_response_mode, run_authorize_gates,
+    AuthorizeParams, Gate,
 };
 use super::handlers::append_cookie;
 use super::handlers_common;
@@ -265,7 +266,7 @@ async fn authorize_params(
         return Err(handlers_common::bad_request("invalid client_id"));
     };
     let client_id = ClientId::new(client_uuid);
-    let client = match state.identity.get_client(realm, &client_id).await {
+    let client = match active_client(state, realm, &client_id).await {
         Ok(Some(c)) => c,
         Ok(None) => return Err(handlers_common::bad_request("unknown client")),
         Err(e) => {
@@ -493,11 +494,7 @@ pub async fn consent_page(
         return handlers_common::bad_request("consent ticket invalid");
     }
 
-    let client = match state
-        .identity
-        .get_client(&session.realm_id, &pending.client_id)
-        .await
-    {
+    let client = match active_client(&state, &session.realm_id, &pending.client_id).await {
         Ok(Some(c)) => c,
         Ok(None) => return handlers_common::bad_request("unknown client"),
         Err(_) => return handlers_common::server_error(),

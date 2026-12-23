@@ -697,6 +697,41 @@ async fn unknown_client_rejected() {
 }
 
 #[tokio::test]
+async fn an_app_that_is_switched_off_answers_like_an_unknown_app() {
+    let rig = build_rig();
+    let cookie = auth_cookie(&rig.realm_id, &rig.alice_session, "x");
+    let ask = async |extra: &[(&str, &str)]| {
+        let mut answers = Vec::new();
+        for client in [&rig.trusted_client, &rig.untrusted_client] {
+            let request = Request::builder()
+                .uri(authorize_url(client, "profile email", extra))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .expect("req");
+            let answer = rig.app.clone().oneshot(request).await.expect("oneshot");
+            let status = answer.status();
+            answers.push((status, body_utf8(answer).await.contains("unknown client")));
+        }
+        answers
+    };
+    assert!(ask(&[]).await.iter().all(|(_, unknown)| !unknown));
+
+    for client in [&rig.trusted_client, &rig.untrusted_client] {
+        let off = UpdateClientRequest {
+            status: Some(hearth::identity::oidc::ApplicationStatus::Archived),
+            ..Default::default()
+        };
+        rig.identity
+            .update_client(&rig.realm_id, client.client_id(), &off)
+            .expect("switch the app off");
+    }
+
+    let refused = [(StatusCode::BAD_REQUEST, true); 2];
+    assert_eq!(ask(&[]).await, refused);
+    assert_eq!(ask(&[("prompt", "none")]).await, refused);
+}
+
+#[tokio::test]
 async fn prompt_none_with_no_consent_returns_consent_required() {
     let rig = build_rig();
     let cookie = auth_cookie(&rig.realm_id, &rig.alice_session, "x");

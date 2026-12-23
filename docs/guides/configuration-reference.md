@@ -1223,7 +1223,8 @@ The `realms` key is a map of **slug → configuration**. When present, Hearth ma
 | YAML entry not in storage | **Created** as an Active realm |
 | YAML entry exists in storage | Config **updated** if changed |
 | Storage realm not in YAML | **Archived** (soft-deleted) |
-| `realms` key omitted entirely | No realms → auto-create `"default"`; existing realms left untouched |
+| `realms` key omitted entirely, or `realms:` with nothing behind it | No realms → auto-create `"default"`; existing realms left untouched |
+| `realms: {}` | **Every** realm of the storage is archived |
 
 Archived realms appear in the Admin UI with an "Archived" badge and can be permanently deleted from there.
 

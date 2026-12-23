@@ -5,8 +5,9 @@ use axum::response::{IntoResponse, Redirect, Response};
 use crate::core::{ClientId, RealmId, SessionId, Timestamp, UserId};
 use crate::identity::ra_token::OidcParams;
 use crate::identity::{
-    canonicalize_scopes, AuthorizationRequest, CodeChallengeMethod, ConsentState, MfaProof,
-    PendingAuthorizationRequest, ResponseMode, SignInMethod,
+    canonicalize_scopes, ApplicationStatus, AuthorizationRequest, CodeChallengeMethod,
+    ConsentState, IdentityError, MfaProof, OAuthClient, PendingAuthorizationRequest, ResponseMode,
+    SignInMethod,
 };
 
 use super::handlers::append_cookie;
@@ -120,6 +121,15 @@ pub(super) enum Gate {
     Consent,
 }
 
+pub(super) async fn active_client(
+    state: &WebState,
+    realm: &RealmId,
+    client_id: &ClientId,
+) -> Result<Option<OAuthClient>, IdentityError> {
+    let client = state.identity.get_client(realm, client_id).await?;
+    Ok(client.filter(|c| c.status() == ApplicationStatus::Active))
+}
+
 pub(super) async fn run_authorize_gates(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -183,7 +193,7 @@ pub(super) async fn send_app_back_to_sign_in(
     params: &AuthorizeParams,
     why: &str,
 ) -> Response {
-    match state.identity.get_client(realm, &params.client_id).await {
+    match active_client(state, realm, &params.client_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return handlers_common::bad_request("unknown client"),
         Err(e) => {
@@ -216,7 +226,7 @@ pub(super) async fn refuse_if_silent(
     if params.prompt != "none" {
         return None;
     }
-    match state.identity.get_client(realm, &params.client_id).await {
+    match active_client(state, realm, &params.client_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return Some(handlers_common::bad_request("unknown client")),
         Err(e) => {
@@ -258,7 +268,7 @@ async fn consent_gate(
     secure: bool,
     now: Timestamp,
 ) -> Response {
-    match state.identity.get_client(realm, &params.client_id).await {
+    match active_client(state, realm, &params.client_id).await {
         Ok(Some(_)) => {}
         Ok(None) => return handlers_common::bad_request("unknown client"),
         Err(e) => {

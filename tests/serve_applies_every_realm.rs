@@ -425,6 +425,26 @@ fn a_file_that_the_check_refuses_changes_nothing() {
 }
 
 #[test]
+fn a_realms_key_with_nothing_behind_it_leaves_every_realm_on() {
+    let site = Site::new();
+    let realms = "  aa: {}\n  zz: {}\n";
+    let running = site.start(realms);
+    site.rewrite(|yaml| {
+        yaml.replace(realms, "")
+            .replace("  default_realm: aa\n", "")
+    });
+
+    let reload = site.reload();
+
+    assert_eq!(reload.status.code(), Some(0), "{reload:?}");
+    drop(running);
+    let engine = site.open();
+    for name in ["aa", "zz"] {
+        assert_eq!(realm(engine.as_ref(), name).status(), RealmStatus::Active);
+    }
+}
+
+#[test]
 fn the_check_refuses_an_application_without_grant_types_before_a_write() {
     let site = Site::new();
     let realms = "  aa:

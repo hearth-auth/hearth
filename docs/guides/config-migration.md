@@ -91,7 +91,7 @@ hearth realm rotate-signing-key production --grace-period 7d \
 
 For a planned rotation, use the longest refresh-token lifetime of the realm (`7d` by default). A shorter time signs out every session with an older refresh token.
 
-For a **stolen** key, use `--grace-period 0s`: the old key stops working at once and everybody signs in again. See the [Disaster Recovery Guide](./disaster-recovery.md#post-incident-signing-key-rotation).
+For a **stolen** key, use `--grace-period 0s`: the old key stops working at once, and Hearth refuses every access and refresh token that it signed. Apps must send their users to Hearth again. The sign-in session in the browser stays, because the realm key does not sign it: whoever still has one gets new tokens without a password. See the [Disaster Recovery Guide](./disaster-recovery.md#post-incident-signing-key-rotation).
 
 Each run of the command rotates the key once.
 
