@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::abuse::device_approval::{DeviceApprovalDecision, DeviceApprovalGuard};
 use crate::core::{ClientId, RealmId};
 use crate::identity::{IdentityError, SessionContext};
-use crate::protocol::client_info::{build_session_context, PeerAddr};
+use crate::protocol::client_info::PeerAddr;
 
 use super::super::auth::UiSession;
 use super::super::templates::render;
@@ -205,7 +205,7 @@ pub async fn device_approve_submit(
         &SessionContext {
             mfa_proof: session.mfa_proof,
             sign_in: session.sign_in,
-            ..build_session_context(&headers, peer_addr, &state.trusted_proxies)
+            ..super::required_action::client_context(&state, &headers, peer_addr)
         },
         access_generation,
         super::auth::FirstFactor::of_sign_in(session.sign_in),

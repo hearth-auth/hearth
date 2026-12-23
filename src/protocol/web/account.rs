@@ -16,7 +16,7 @@ use crate::identity::{
     is_totp_code, AuthenticationOptions, CleartextPassword, FactorEnrolment, IdentityError,
     MfaProof, RegistrationOptions, RequiredAction, SessionContext, StepUpError,
 };
-use crate::protocol::client_info::{build_session_context, PeerAddr};
+use crate::protocol::client_info::PeerAddr;
 use crate::protocol::step_up::{step_up_error_response, StepUpProofBody};
 
 use super::auth::{verify_csrf_form_field, CsrfToken, FirstFactor, UiSession};
@@ -695,6 +695,14 @@ async fn replace_totp(
         Ok(generation) => generation,
         Err(response) => return response,
     };
+    if let Err(e) = state
+        .identity
+        .require_new_sign_in(realm, &session.session_id)
+        .await
+    {
+        tracing::warn!(error = %e, "totp replacement: ending the open session failed");
+        return render_disable_error(state, session, "Unable to replace the app right now.");
+    }
     let first = FirstFactor::of_sign_in(session.sign_in);
     let ctx = SessionContext {
         mfa_proof: match session.mfa_proof {
@@ -702,7 +710,7 @@ async fn replace_totp(
             other => other,
         },
         sign_in: session.sign_in,
-        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
+        ..super::required_action::client_context(state, headers, peer_addr)
     };
     super::required_action::start_browser_actions(
         state,

@@ -585,7 +585,7 @@ fn holds_a_live_app(
         .iter()
         .filter_map(|row| keys::decode_session_child_key(&row.key))
         .collect();
-    if !ids.contains(sign_in.id()) {
+    if sign_in.is_revoked() && !ids.contains(sign_in.id()) {
         return Ok(false);
     }
     for id in ids {

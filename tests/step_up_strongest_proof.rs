@@ -1499,3 +1499,59 @@ async fn a_device_keeps_its_resource_when_the_user_first_sets_up_a_factor() {
     }
     assert_eq!(claims(tokens.id_token())["auth_time"], signed_in_at);
 }
+
+#[tokio::test]
+async fn setting_up_a_factor_for_a_device_leaves_no_old_sign_in_behind() {
+    let rig = rig().await;
+    rig.set_password();
+    let id = rig.h.identity();
+    let app = rig.app_with_mfa(DEVICE_GRANT);
+    let request = DeviceAuthorizationRequest {
+        client_id: app.clone(),
+        scope: Some("openid".to_string()),
+        resource: None,
+    };
+    let held = |browser: &Browser| {
+        let cookie = browser.cookie("hearth_ui_session").expect("signed in");
+        web::auth::parse_session_cookie(&CookieSecret::from_bytes(COOKIE_SECRET), &cookie)
+            .expect("a session")
+            .0
+    };
+    let live = |session: &hearth::core::SessionId| {
+        id.get_session(&rig.realm, session).expect("read").is_some()
+    };
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let old = held(&browser);
+    let first = id.device_authorize(&rig.realm, &request).expect("start");
+    id.approve_device_from_session(&rig.realm, &first.user_code, &old, None)
+        .expect("an app opened from the sign-in");
+    let tokens = id
+        .poll_device_token(&rig.realm, &first.device_code, &app, None, None)
+        .expect("tokens");
+    let sid = claims(tokens.id_token())["sid"]
+        .as_str()
+        .expect("sid")
+        .to_owned();
+    let opened =
+        hearth::core::SessionId::new(sid.trim_start_matches("session_").parse().expect("UUID"));
+
+    let second = id.device_authorize(&rig.realm, &request).expect("start");
+    let fields = [
+        ("user_code", second.user_code.as_str()),
+        ("decision", "approve"),
+    ];
+    let to = submit(&mut browser, "/ui/device", "csrf_token", &fields).await;
+    assert_eq!(location(&to).as_deref(), Some(ENROL_MFA));
+    rig.set_up_totp(&mut browser).await;
+    let new = held(&browser);
+    assert_ne!(new, old);
+    assert!(
+        !live(&old),
+        "the new sign-in takes the place of the old one"
+    );
+    id.sign_out(&rig.realm, &new).expect("sign out");
+    assert!(
+        !live(&new) && !live(&opened),
+        "signing out ends the app too"
+    );
+}
