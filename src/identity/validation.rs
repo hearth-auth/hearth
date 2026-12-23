@@ -284,6 +284,22 @@ fn validate_agent_endpoint_url(url: &str) -> Result<(), IdentityError> {
     Ok(())
 }
 
+pub(crate) fn loopback_redirect(uri: &str) -> Option<(&'static str, &str)> {
+    let (scheme, rest) = uri.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let host = ["localhost", "127.0.0.1", "[::1]"]
+        .into_iter()
+        .find(|host| rest.starts_with(host))?;
+    let after_host = &rest[host.len()..];
+    let path = match after_host.strip_prefix(':') {
+        None => after_host,
+        Some(port) => port.trim_start_matches(|c: char| c.is_ascii_digit()),
+    };
+    (path.is_empty() || path.starts_with(['/', '?'])).then_some((host, path))
+}
+
 pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), IdentityError> {
     if uri.is_empty() {
         return Err(IdentityError::InvalidInput {
@@ -307,19 +323,29 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), IdentityError> {
             reason: "redirect URI must not contain wildcards".to_string(),
         });
     }
-    let scheme_end = uri.find("://").ok_or_else(|| IdentityError::InvalidInput {
+    let no_scheme = || IdentityError::InvalidInput {
         reason: "redirect URI must contain a scheme (e.g. https://)".to_string(),
-    })?;
-    let scheme = uri[..scheme_end].to_ascii_lowercase();
+    };
+    let (scheme, rest) = uri.split_once(':').ok_or_else(no_scheme)?;
+    let scheme = scheme.to_ascii_lowercase();
+    let has_address =
+        rest.starts_with("//") || (rest.starts_with('/') && is_reverse_dns_scheme(&scheme));
+    if !has_address {
+        return Err(no_scheme());
+    }
+    let authority = rest
+        .strip_prefix("//")
+        .and_then(|address| address.split(['/', '?']).next())
+        .unwrap_or_default();
+    if authority.contains('@') || uri.contains('\\') {
+        return Err(IdentityError::InvalidInput {
+            reason: "redirect URI must not contain a user name or a backslash".to_string(),
+        });
+    }
     match scheme.as_str() {
         "https" => {}
         "http" => {
-            let host_start = scheme_end + 3;
-            let host_end = uri[host_start..]
-                .find(['/', ':', '?', '#'])
-                .map_or(uri.len(), |i| host_start + i);
-            let host = &uri[host_start..host_end];
-            if host != "localhost" && host != "127.0.0.1" && host != "[::1]" {
+            if loopback_redirect(uri).is_none() {
                 return Err(IdentityError::InvalidInput {
                     reason: "http redirect URIs are only permitted for loopback addresses \
                              (localhost, 127.0.0.1, [::1])"

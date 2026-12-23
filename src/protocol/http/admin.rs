@@ -34,7 +34,7 @@ use cross_realm::{
     admin_list_cross_realm_policies,
 };
 #[cfg(feature = "dev-endpoints")]
-use dev::{dev_seed_system_admin, dev_session_context, dev_system_admin_token};
+use dev::{dev_seed_system_admin, dev_session, dev_system_admin_token};
 use groups::{
     admin_add_group_member, admin_create_group, admin_delete_group, admin_get_group,
     admin_list_group_members, admin_list_groups, admin_remove_group_member, admin_update_group,
@@ -365,7 +365,7 @@ async fn rebootstrap_existing_dev_realm(
     state: &AppState,
     headers: &HeaderMap,
 ) -> axum::response::Response {
-    let bearer = match super::auth::extract_bearer_token(headers) {
+    let bearer = match super::auth::extract_access_token(headers) {
         Ok(t) => t,
         Err(e) => return e.into_response(),
     };
@@ -432,11 +432,7 @@ async fn rebootstrap_response(
     totp_secret: String,
     proof: crate::identity::MfaProof,
 ) -> axum::response::Response {
-    let session = match state
-        .identity
-        .create_session(rid, uid, &dev_session_context(proof))
-        .await
-    {
+    let session = match dev_session(state, rid, uid, proof).await {
         Ok(s) => s,
         Err(e) => return identity_error_to_response(&e).into_response(),
     };
@@ -533,11 +529,7 @@ async fn bootstrap_new_dev_realm(
     };
     let proof = crate::identity::MfaProof::Proved;
 
-    let session = match state
-        .identity
-        .create_session(&realm_id, &user_id, &dev_session_context(proof))
-        .await
-    {
+    let session = match dev_session(state, &realm_id, &user_id, proof).await {
         Ok(s) => s,
         Err(e) => return identity_error_to_response(&e).into_response(),
     };

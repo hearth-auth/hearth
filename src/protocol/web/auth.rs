@@ -156,6 +156,7 @@ pub struct MfaPending {
     pub return_to: Option<String>,
     pub nonce: String,
     pub first_factor: FirstFactor,
+    pub access_generation: Uuid,
 }
 
 #[must_use]
@@ -164,6 +165,7 @@ pub fn issue_mfa_pending_cookie(
     realm_id: &RealmId,
     user_id: &UserId,
     return_to: Option<&str>,
+    access_generation: Uuid,
     secure: bool,
     now: Timestamp,
 ) -> String {
@@ -173,6 +175,7 @@ pub fn issue_mfa_pending_cookie(
         user_id,
         return_to,
         FirstFactor::Password,
+        access_generation,
         secure,
         now,
     )
@@ -185,6 +188,7 @@ pub fn issue_mfa_pending_cookie_after(
     user_id: &UserId,
     return_to: Option<&str>,
     first_factor: FirstFactor,
+    access_generation: Uuid,
     secure: bool,
     now: Timestamp,
 ) -> String {
@@ -198,6 +202,7 @@ pub fn issue_mfa_pending_cookie_after(
         return_to: return_to.map(str::to_string),
         nonce: BASE64URL_NOPAD.encode(&nonce_bytes),
         first_factor,
+        access_generation,
     };
     mfa_pending_cookie(secret, &pending, MFA_PENDING_TTL_SECS, secure, now)
 }
@@ -235,11 +240,13 @@ pub(super) fn mfa_pending_cookie(
         &return_to_b64,
         nonce,
         first,
+        pending.access_generation,
     );
     let value = format!(
-        "{}.{}.{expires}.{return_to_b64}.{nonce}.{first}.{mac}",
+        "{}.{}.{expires}.{return_to_b64}.{nonce}.{first}.{}.{mac}",
         pending.user_id.as_uuid(),
         pending.realm_id.as_uuid(),
+        pending.access_generation,
     );
 
     let secure_attr = if secure { "; Secure" } else { "" };
@@ -254,13 +261,14 @@ pub fn parse_mfa_pending_cookie(
     value: &str,
     now: Timestamp,
 ) -> Option<MfaPending> {
-    let mut parts = value.splitn(7, '.');
+    let mut parts = value.splitn(8, '.');
     let uid_str = parts.next()?;
     let tid_str = parts.next()?;
     let expires_str = parts.next()?;
     let return_to_b64 = parts.next()?;
     let nonce = parts.next()?;
     let first = parts.next()?;
+    let access_generation: Uuid = parts.next()?.parse().ok()?;
     let mac_str = parts.next()?;
     if parts.next().is_some() {
         return None;
@@ -281,6 +289,7 @@ pub fn parse_mfa_pending_cookie(
         return_to_b64,
         nonce,
         first,
+        access_generation,
     );
     let mac_match: bool = expected.as_bytes().ct_eq(mac_str.as_bytes()).into();
     if !mac_match {
@@ -306,7 +315,17 @@ pub fn parse_mfa_pending_cookie(
         return_to,
         nonce: nonce.to_string(),
         first_factor,
+        access_generation,
     })
+}
+
+pub(super) fn live_pending_sign_in(state: &WebState, value: &str) -> Option<MfaPending> {
+    let pending = parse_mfa_pending_cookie(&state.cookie_secret, value, state.clock.now())?;
+    state
+        .identity
+        .access_generation(&pending.realm_id, &pending.user_id)
+        .is_ok_and(|current| current == pending.access_generation)
+        .then_some(pending)
 }
 
 #[must_use]
@@ -394,6 +413,7 @@ fn compute_mfa_pending_mac(
     return_to_b64: &str,
     nonce: &str,
     first_factor: &str,
+    access_generation: Uuid,
 ) -> String {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes())
         .expect("HMAC-SHA256 accepts any 32-byte key");
@@ -408,6 +428,8 @@ fn compute_mfa_pending_mac(
     mac.update(nonce.as_bytes());
     mac.update(b"|");
     mac.update(first_factor.as_bytes());
+    mac.update(b"|");
+    mac.update(access_generation.as_bytes());
     let tag = mac.finalize().into_bytes();
     BASE64URL_NOPAD.encode(&tag)
 }
@@ -777,10 +799,7 @@ where
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, realm = %name, "TargetRealm: get_realm_by_name failed");
-                    Err(render_status(
-                        &super::handlers_common::ServerErrorTemplate::new(),
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                    ))
+                    Err(super::handlers_common::lookup_failed(&e))
                 }
             };
         }
@@ -836,10 +855,7 @@ async fn resolve_named_realm(
             }
             Err(e) => {
                 tracing::warn!(error = %e, "resolve_named_realm: system realm lookup failed");
-                Err(render_status(
-                    &super::handlers_common::ServerErrorTemplate::new(),
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                ))
+                Err(super::handlers_common::lookup_failed(&e))
             }
         };
     }
@@ -851,10 +867,7 @@ async fn resolve_named_realm(
         )),
         Err(e) => {
             tracing::warn!(error = %e, realm = %name, "TargetRealm: get_realm_by_name failed");
-            Err(render_status(
-                &super::handlers_common::ServerErrorTemplate::new(),
-                StatusCode::INTERNAL_SERVER_ERROR,
-            ))
+            Err(super::handlers_common::lookup_failed(&e))
         }
     }
 }
@@ -880,12 +893,11 @@ where
             ));
         }
 
-        let resolved = web_state
-            .rbac
-            .resolve_permissions(&session.user_id, &session.realm_id, None, None)
-            .ok();
-        let is_admin =
-            resolved.is_some_and(|r| r.permissions.iter().any(|p| p.as_str() == "hearth.admin"));
+        let is_admin = crate::protocol::admin_auth::holds_admin(
+            web_state.rbac.as_ref(),
+            &session.realm_id,
+            &session.user_id,
+        );
 
         if is_admin {
             Ok(RequireAdmin(session))
@@ -1087,6 +1099,7 @@ mod tests {
             return_to: None,
             nonce: nonce.to_string(),
             first_factor: FirstFactor::Password,
+            access_generation: Uuid::nil(),
         }
     }
 
@@ -1258,7 +1271,15 @@ mod tests {
         let uid = UserId::generate();
         let tid = RealmId::generate();
 
-        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false, SystemClock.now());
+        let full = issue_mfa_pending_cookie(
+            &secret,
+            &tid,
+            &uid,
+            None,
+            Uuid::nil(),
+            false,
+            SystemClock.now(),
+        );
         let value = full
             .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
             .expect("prefix")
@@ -1279,7 +1300,15 @@ mod tests {
         let other = UserId::generate();
         let tid = RealmId::generate();
 
-        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false, SystemClock.now());
+        let full = issue_mfa_pending_cookie(
+            &secret,
+            &tid,
+            &uid,
+            None,
+            Uuid::nil(),
+            false,
+            SystemClock.now(),
+        );
         let value = full
             .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
             .expect("prefix")
@@ -1301,7 +1330,15 @@ mod tests {
         let tid = RealmId::generate();
         let other_tid = RealmId::generate();
 
-        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false, SystemClock.now());
+        let full = issue_mfa_pending_cookie(
+            &secret,
+            &tid,
+            &uid,
+            None,
+            Uuid::nil(),
+            false,
+            SystemClock.now(),
+        );
         let value = full
             .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
             .expect("prefix")
@@ -1323,24 +1360,24 @@ mod tests {
     #[test]
     fn mfa_pending_cookie_rejects_expired() {
         let secret = CookieSecret::from_bytes([8u8; 32]);
-        let uid = UserId::generate();
-        let tid = RealmId::generate();
+        let (uid, tid) = (UserId::generate(), RealmId::generate());
+        let issued = SystemClock.now();
+        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, Uuid::nil(), false, issued);
+        let value = full
+            .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
+            .and_then(|rest| rest.split(';').next())
+            .expect("value");
+        let after = |secs: u64| {
+            let micros = i64::try_from(secs * 1_000_000).expect("small");
+            parse_mfa_pending_cookie(
+                &secret,
+                value,
+                Timestamp::from_micros(issued.as_micros() + micros),
+            )
+        };
 
-        let now = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
-        let expired = now.saturating_sub(10);
-        let return_to_b64 = "";
-        let nonce = "test-nonce";
-        let mac = compute_mfa_pending_mac(&secret, &uid, &tid, expired, return_to_b64, nonce, "c");
-        let value = format!(
-            "{}.{}.{expired}.{return_to_b64}.{nonce}.c.{mac}",
-            uid.as_uuid(),
-            tid.as_uuid(),
-        );
-
-        assert!(
-            parse_mfa_pending_cookie(&secret, &value, SystemClock.now()).is_none(),
-            "expired cookie should be rejected"
-        );
+        assert!(after(MFA_PENDING_TTL_SECS - 2).is_some(), "still valid");
+        assert!(after(MFA_PENDING_TTL_SECS + 2).is_none(), "expired");
     }
 
     fn pending_value(set_cookie: &str) -> &str {
@@ -1360,13 +1397,22 @@ mod tests {
             &uid,
             None,
             FirstFactor::Inbox,
+            Uuid::nil(),
             false,
             SystemClock.now(),
         );
         let parsed = parse_mfa_pending_cookie(&secret, pending_value(&full), SystemClock.now())
             .expect("valid");
         assert_eq!(parsed.first_factor, FirstFactor::Inbox);
-        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false, SystemClock.now());
+        let full = issue_mfa_pending_cookie(
+            &secret,
+            &tid,
+            &uid,
+            None,
+            Uuid::nil(),
+            false,
+            SystemClock.now(),
+        );
         let parsed = parse_mfa_pending_cookie(&secret, pending_value(&full), SystemClock.now())
             .expect("valid");
         assert_eq!(parsed.first_factor, FirstFactor::Password);
@@ -1382,6 +1428,7 @@ mod tests {
             &uid,
             None,
             FirstFactor::Inbox,
+            Uuid::nil(),
             false,
             SystemClock.now(),
         );
@@ -1406,6 +1453,7 @@ mod tests {
             &tid,
             &uid,
             Some("/ui/admin/users"),
+            Uuid::nil(),
             false,
             SystemClock.now(),
         );

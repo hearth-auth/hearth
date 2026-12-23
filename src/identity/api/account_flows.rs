@@ -1,7 +1,7 @@
 use crate::core::{RealmId, UserId};
 use crate::identity::{
-    CleartextPassword, IdentityError, MagicLinkResponse, PasswordEmail, PasswordEmailKind,
-    RegisterUserRequest, RegisterUserResponse, User, VerificationOrigin,
+    CleartextPassword, IdentityError, MagicLinkResponse, MagicLinkSignIn, PasswordEmail,
+    PasswordEmailKind, RegisterUserRequest, RegisterUserResponse, User, VerificationOrigin,
 };
 
 pub trait AccountFlowEngine: Send + Sync {
@@ -11,8 +11,20 @@ pub trait AccountFlowEngine: Send + Sync {
         email: &str,
     ) -> Result<MagicLinkResponse, IdentityError>;
 
-    fn validate_magic_link(&self, realm_id: &RealmId, token: &str)
-        -> Result<UserId, IdentityError>;
+    fn redeem_magic_link(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<MagicLinkSignIn, IdentityError>;
+
+    fn validate_magic_link(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<UserId, IdentityError> {
+        self.redeem_magic_link(realm_id, token)
+            .map(|sign_in| sign_in.user_id)
+    }
 
     fn register_user(
         &self,

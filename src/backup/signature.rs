@@ -165,6 +165,7 @@ mod tests {
                 slug: "acme".to_string(),
                 record_counts: RecordCounts::default(),
                 audit_chain_included: false,
+                direct_grants_included: false,
             }],
             SystemClock.now(),
         )

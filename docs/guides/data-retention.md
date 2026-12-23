@@ -185,8 +185,9 @@ User records have **no automatic expiry**. A user account persists indefinitely 
 
 ```bash
 # Permanent deletion — irreversible
-curl -X DELETE https://auth.example.com/admin/api/realms/{realm}/users/{user_id} \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
+curl -X DELETE https://auth.example.com/admin/users/{user_id} \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "X-Realm-ID: $REALM_ID"
 ```
 
 This cascades to every row keyed by the user: the credential record, credential
@@ -240,7 +241,7 @@ Operators subject to GDPR or CCPA must document this behavior in their privacy n
 Realm deletion permanently destroys the audit log for that realm. There is no recovery path.
 :::
 
-When `DELETE /admin/api/realms/{realm_id}` is called, Hearth performs a cascading delete that includes all audit log events for the realm. This is by design — the audit chain is realm-scoped and has no meaning independent of its realm.
+When `DELETE /admin/realms/{realm_id}` is called, Hearth performs a cascading delete that includes all audit log events for the realm. This is by design — the audit chain is realm-scoped and has no meaning independent of its realm.
 
 **If you must retain audit records after deleting a realm** (e.g., for a compliance hold), export the audit log before issuing the deletion:
 
@@ -253,9 +254,11 @@ curl -s "https://auth.example.com/admin/realms/{realm}/audit/export?format=ndjso
 # Verify export is non-empty
 wc -l "audit-{realm}-$(date +%F).ndjson"
 
-# Then delete the realm
-curl -X DELETE https://auth.example.com/admin/api/realms/{realm_id} \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
+# Then delete the realm, as an administrator of the system realm
+SYSTEM_REALM_ID=00000000-0000-0000-0000-000000000000
+curl -X DELETE https://auth.example.com/admin/realms/{realm_id} \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "X-Realm-ID: $SYSTEM_REALM_ID"
 ```
 
 For frameworks with multi-year retention requirements (HIPAA, PCI DSS), maintain archived NDJSON exports in durable cold storage even after realm deletion.
@@ -284,7 +287,7 @@ Use this checklist when preparing for an audit or completing a Data Protection I
 
 ### SOC 2 Type II
 
-- [ ] Audit log integrity verification scheduled periodically (`POST /admin/api/realms/{realm}/audit/verify`).
+- [ ] Audit log integrity verification scheduled periodically (`POST /admin/audit/verify` with `X-Realm-ID`).
 - [ ] Session TTL documented in access control policy.
 - [ ] Admin API access restricted to named admin accounts; access logged.
 
@@ -304,7 +307,7 @@ Use this checklist when preparing for an audit or completing a Data Protection I
 ### GDPR / CCPA
 
 - [ ] Privacy notice documents: email tombstone (90 days), session TTL.
-- [ ] Data erasure procedure in place: `DELETE /admin/api/realms/{realm}/users/{user_id}` for right-to-erasure requests.
+- [ ] Data erasure procedure in place: `DELETE /admin/users/{user_id}` with `X-Realm-ID` for right-to-erasure requests.
 - [ ] Audit log retention justified under Article 6 lawful basis (legitimate interest for security monitoring).
 - [ ] Downstream systems that receive Hearth JWT claims have independent deletion procedures.
 - [ ] Data Processing Agreement (DPA) references Hearth's sub-processor role if applicable.

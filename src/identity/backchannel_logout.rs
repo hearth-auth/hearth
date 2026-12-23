@@ -1,15 +1,30 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+
+use tokio::sync::Semaphore;
 
 use crate::identity::oidc::BackchannelTarget;
 
 const BCL_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const BCL_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+const MAX_CONCURRENT_NOTICES: usize = 64;
+
+static NOTICE_PERMITS: LazyLock<Semaphore> =
+    LazyLock::new(|| Semaphore::new(MAX_CONCURRENT_NOTICES));
+
 pub type BackchannelDelivery = dyn Fn(&str, &str) -> Result<(), String> + Send + Sync;
 
+#[derive(Clone)]
 pub struct BackchannelLogoutDispatcher {
     deliver: Arc<BackchannelDelivery>,
+}
+
+impl std::fmt::Debug for BackchannelLogoutDispatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackchannelLogoutDispatcher")
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for BackchannelLogoutDispatcher {
@@ -30,10 +45,18 @@ impl BackchannelLogoutDispatcher {
     }
 
     pub fn send(&self, targets: Vec<BackchannelTarget>) {
+        if targets.is_empty() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!("backchannel logout not sent: no async runtime");
+            return;
+        };
         for target in targets {
             let deliver = Arc::clone(&self.deliver);
-            tokio::spawn(async move {
+            runtime.spawn(async move {
                 let uri = target.uri.clone();
+                let _permit = NOTICE_PERMITS.acquire().await;
                 let outcome =
                     tokio::task::spawn_blocking(move || deliver(&target.uri, &target.logout_token))
                         .await;
@@ -76,7 +99,40 @@ fn deliver_backchannel_logout(uri: &str, logout_token: &str) -> Result<(), Strin
 
 #[cfg(test)]
 mod tests {
-    use super::deliver_backchannel_logout;
+    use super::{deliver_backchannel_logout, BackchannelLogoutDispatcher, MAX_CONCURRENT_NOTICES};
+    use crate::identity::oidc::BackchannelTarget;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn a_burst_of_notices_never_holds_more_than_its_share_of_threads() {
+        let (running, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (done, mut finished) = tokio::sync::mpsc::unbounded_channel();
+        let dispatcher = BackchannelLogoutDispatcher::with_delivery(Arc::new({
+            let (running, most) = (Arc::clone(&running), Arc::clone(&most));
+            move |_, _| {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(20));
+                running.fetch_sub(1, Ordering::SeqCst);
+                done.send(()).map_err(|e| e.to_string())
+            }
+        }));
+        let count = MAX_CONCURRENT_NOTICES * 3;
+        dispatcher.send(
+            (0..count)
+                .map(|n| BackchannelTarget {
+                    uri: format!("https://app{n}.example.com/logout"),
+                    logout_token: "token".to_string(),
+                })
+                .collect(),
+        );
+        for _ in 0..count {
+            finished.recv().await.expect("every notice is sent");
+        }
+        assert_eq!(most.load(Ordering::SeqCst), MAX_CONCURRENT_NOTICES);
+    }
 
     #[test]
     fn backchannel_delivery_refuses_the_metadata_address() {

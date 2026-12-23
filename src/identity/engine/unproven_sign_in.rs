@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use serde::{Deserialize, Serialize};
@@ -7,11 +8,14 @@ use crate::core::{IdpId, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
+use crate::identity::types::{User, UserStatus};
 use crate::identity::webauthn::StoredWebAuthnCredential;
 use crate::storage::Precondition;
 
-use super::user_write::LinkedRows;
+use super::access_cut::RowChange;
 use super::{audit_metadata, EmbeddedIdentityEngine};
+
+const SET_BEFORE_VERIFIED: &str = "status_set_before_email_verified";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ProviderSubject {
@@ -43,15 +47,13 @@ impl EmbeddedIdentityEngine {
         keep: Option<&ProviderSubject>,
         reason: &str,
         actor: Actor,
-    ) -> Result<LinkedRows, IdentityError> {
-        self.revoke_all_user_sessions(realm_id, user_id, None)?;
-        let mut found = SignInRows::default();
-        self.collect_credentials(realm_id, user_id, &mut found)?;
-        self.collect_provider_links(realm_id, user_id, keep, &mut found)?;
-        let mut rows = LinkedRows {
+    ) -> Result<RowChange, IdentityError> {
+        let found = self.collect_sign_in(realm_id, user_id, keep)?;
+        let mut rows = RowChange {
             conditions: found.conditions,
             deletes: found.keys,
-            ..LinkedRows::default()
+            ends_access: true,
+            ..RowChange::default()
         };
         if !found.kinds.is_empty() {
             let removal = SignInRemoval {
@@ -67,6 +69,64 @@ impl EmbeddedIdentityEngine {
                 .push((keys::encode_sign_in_removal(user_id), bytes));
         }
         Ok(rows)
+    }
+
+    pub(super) fn is_unproven(
+        &self,
+        realm_id: &RealmId,
+        user: &User,
+    ) -> Result<bool, IdentityError> {
+        if user.status() != UserStatus::PendingVerification || user.email_verified() {
+            return Ok(false);
+        }
+        let left = self
+            .storage
+            .get(realm_id, &keys::encode_left_waiting(user.id()));
+        Ok(left.map_err(Self::storage_err)?.is_none())
+    }
+
+    pub(super) fn waiting_change_rows(
+        &self,
+        realm_id: &RealmId,
+        before: &User,
+        after: &User,
+        actor: Actor,
+    ) -> Result<RowChange, IdentityError> {
+        let waited = before.status() == UserStatus::PendingVerification;
+        let waits = after.status() == UserStatus::PendingVerification;
+        if waited == waits {
+            return Ok(RowChange::default());
+        }
+        let mut rows = if self.is_unproven(realm_id, before)? {
+            self.sign_in_removal_rows(realm_id, after.id(), None, SET_BEFORE_VERIFIED, actor)?
+        } else {
+            RowChange::default()
+        };
+        rows.puts.extend([
+            (keys::encode_left_waiting(after.id()), Vec::new()),
+            Self::new_link_mark(after.id()),
+        ]);
+        Ok(rows)
+    }
+
+    pub(super) fn sign_in_kinds(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Vec<&'static str>, IdentityError> {
+        Ok(self.collect_sign_in(realm_id, user_id, None)?.kinds)
+    }
+
+    fn collect_sign_in(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        keep: Option<&ProviderSubject>,
+    ) -> Result<SignInRows, IdentityError> {
+        let mut found = SignInRows::default();
+        self.collect_credentials(realm_id, user_id, &mut found)?;
+        self.collect_provider_links(realm_id, user_id, keep, &mut found)?;
+        Ok(found)
     }
 
     fn collect_credentials(
@@ -118,11 +178,14 @@ impl EmbeddedIdentityEngine {
         keep: Option<&ProviderSubject>,
         found: &mut SignInRows,
     ) -> Result<(), IdentityError> {
-        for idp in self.list_idps(realm_id)? {
+        let known = self.list_idps(realm_id)?.into_iter().map(|idp| idp.id);
+        let linked = self.list_external_identities_for_user(realm_id, user_id)?;
+        let providers: HashSet<IdpId> = known.chain(linked.into_iter().map(|(id, _)| id)).collect();
+        for idp_id in providers {
             let kept = keep
-                .filter(|keep| keep.idp_id == idp.id)
+                .filter(|keep| keep.idp_id == idp_id)
                 .map(|keep| keep.external_sub.as_str());
-            let forward = keys::encode_federation_ext_fwd_key(user_id, &idp.id);
+            let forward = keys::encode_federation_ext_fwd_key(user_id, &idp_id);
             let row = self.row_as_seen(realm_id, forward.clone())?;
             let linked = row.expected.as_deref();
             let mut removed = linked.is_some() && linked != kept.map(str::as_bytes);
@@ -131,8 +194,8 @@ impl EmbeddedIdentityEngine {
             }
             found.conditions.push(row);
 
-            let kept_key = kept.map(|sub| keys::encode_federation_ext_key(&idp.id, sub));
-            let prefix = keys::encode_federation_ext_prefix_for_idp(&idp.id);
+            let kept_key = kept.map(|sub| keys::encode_federation_ext_key(&idp_id, sub));
+            let prefix = keys::encode_federation_ext_prefix_for_idp(&idp_id);
             self.storage
                 .visit_entries(
                     realm_id,
@@ -149,7 +212,7 @@ impl EmbeddedIdentityEngine {
                 )
                 .map_err(Self::storage_err)?;
             if removed {
-                found.providers.push(idp.id);
+                found.providers.push(idp_id);
             }
         }
         if !found.providers.is_empty() {
@@ -200,33 +263,34 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
+        let (key, mark) = Self::new_link_mark(user_id);
         self.storage
-            .put(
-                realm_id,
-                &keys::encode_links_ended(user_id),
-                &self.clock.now().as_micros().to_le_bytes(),
-            )
+            .put(realm_id, &key, &mark)
             .map_err(Self::storage_err)
     }
 
-    pub(super) fn link_ended(
+    pub(super) fn new_link_mark(user_id: &UserId) -> (Vec<u8>, Vec<u8>) {
+        let mark = uuid::Uuid::new_v4().as_bytes().to_vec();
+        (keys::encode_link_mark(user_id), mark)
+    }
+
+    pub(super) fn link_mark(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        issued_at_micros: i64,
-    ) -> Result<bool, IdentityError> {
-        let Some(row) = self
+    ) -> Result<Option<uuid::Uuid>, IdentityError> {
+        let row = self
             .storage
-            .get(realm_id, &keys::encode_links_ended(user_id))
-            .map_err(Self::storage_err)?
-        else {
-            return Ok(false);
-        };
-        let ended = <[u8; 8]>::try_from(row.as_slice())
-            .map(i64::from_le_bytes)
+            .get(realm_id, &keys::encode_link_mark(user_id))
+            .map_err(Self::storage_err)?;
+        Self::parse_link_mark(row.as_deref())
+    }
+
+    pub(super) fn parse_link_mark(row: Option<&[u8]>) -> Result<Option<uuid::Uuid>, IdentityError> {
+        row.map(uuid::Uuid::from_slice)
+            .transpose()
             .map_err(|e| IdentityError::Serialization {
-                reason: format!("time of the last ended link: {e}"),
-            })?;
-        Ok(issued_at_micros < ended)
+                reason: format!("link mark: {e}"),
+            })
     }
 }

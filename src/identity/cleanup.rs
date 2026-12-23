@@ -531,12 +531,33 @@ pub(crate) fn sweep_session_parent_links(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
 ) -> Result<u64, crate::storage::StorageError> {
-    sweep_prefix(
+    let by_token_session = sweep_session_links(
         realm_id,
         storage,
         &keys::session_parent_scan_prefix(),
+        keys::decode_session_parent_key,
+    )?;
+    let by_parent = sweep_session_links(
+        realm_id,
+        storage,
+        &keys::session_child_scan_prefix(),
+        keys::decode_session_child_key,
+    )?;
+    Ok(by_token_session + by_parent)
+}
+
+fn sweep_session_links(
+    realm_id: &RealmId,
+    storage: &dyn StorageEngine,
+    prefix: &[u8],
+    token_session: fn(&[u8]) -> Option<crate::core::SessionId>,
+) -> Result<u64, crate::storage::StorageError> {
+    sweep_prefix(
+        realm_id,
+        storage,
+        prefix,
         None,
-        |key, _| Ok(keys::decode_session_parent_key(key).map(|s| keys::encode_session_id(&s))),
+        |key, _| Ok(token_session(key).map(|s| keys::encode_session_id(&s))),
         |key, session_key, batch| {
             if storage.get_uncached(realm_id, &session_key)?.is_some() {
                 return Ok(false);

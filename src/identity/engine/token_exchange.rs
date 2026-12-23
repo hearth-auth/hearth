@@ -18,7 +18,11 @@ impl EmbeddedIdentityEngine {
 
         self.require_active_realm(realm_id)?;
 
-        self.require_token_exchange_client(realm_id, &request.client_id)?;
+        self.require_token_exchange_client(
+            realm_id,
+            &request.client_id,
+            request.dpop_jkt.as_deref(),
+        )?;
 
         let now_micros = self.clock.now().as_micros();
         let now_secs = now_micros / 1_000_000;
@@ -170,17 +174,15 @@ impl EmbeddedIdentityEngine {
                     reason: "actor_token signature verification failed".to_string(),
                     oauth_error: "invalid_grant",
                 })?;
+            self.check_token_alive(realm_id, &actor_claims)
+                .map_err(|_| IdentityError::TokenExchangeRejected {
+                    reason: "actor_token is no longer valid".to_string(),
+                    oauth_error: "invalid_grant",
+                })?;
 
             if actor_claims.token_type != "access" {
                 return Err(IdentityError::TokenExchangeRejected {
                     reason: "actor_token must be an access token".to_string(),
-                    oauth_error: "invalid_grant",
-                });
-            }
-
-            if actor_claims.exp <= now_secs {
-                return Err(IdentityError::TokenExchangeRejected {
-                    reason: "actor_token has expired".to_string(),
                     oauth_error: "invalid_grant",
                 });
             }

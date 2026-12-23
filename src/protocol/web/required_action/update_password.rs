@@ -20,7 +20,7 @@ pub(super) async fn change_required_password(
     claims: &RaClaims,
     form: &UpdatePasswordForm,
     csrf_echo: Option<String>,
-) -> Result<(), Response> {
+) -> Result<uuid::Uuid, Response> {
     let current = CleartextPassword::new(form.current_password.as_bytes().to_vec());
     let new_pw = CleartextPassword::new(form.new_password.as_bytes().to_vec());
     let identity = state.identity.clone();
@@ -34,6 +34,7 @@ pub(super) async fn change_required_password(
             &user_for_kdf,
             &ra_session_token,
             ra_expires_at,
+            claims.access_generation,
             current,
             new_pw,
         ))
@@ -58,7 +59,7 @@ pub(super) async fn change_required_password(
     };
 
     match change_result {
-        Ok(()) => Ok(()),
+        Ok(access_generation) => Ok(access_generation),
         Err(IdentityError::InvalidToken) => Err(handlers_common::bad_request(
             "This required-action session was already used. Sign in again.",
         )),
@@ -109,6 +110,15 @@ pub(super) async fn record_password_updated(
         );
     }
 
+    crate::protocol::sign_in_change_mail::notify_sign_in_change(
+        &state.identity,
+        state.email.as_ref(),
+        &state.audit,
+        realm,
+        user_id,
+        crate::identity::email::SignInChange::Password,
+    )
+    .await;
     if let Err(e) = state.audit.append(&CreateAuditEvent {
         realm_id: realm.clone(),
         actor: user_id.as_uuid().to_string(),

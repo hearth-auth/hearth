@@ -34,7 +34,7 @@ fn a_new_password_replaces_every_way_in_and_every_mailed_link() {
         &passkey("own"),
     );
     engine
-        .link_external_identity(realm, id, &w.idp, "stranger")
+        .link_external_identity(realm, id, &w.idp, "https://idp.example", "stranger")
         .expect("link");
     let token = mail(&w);
     let other_mail = mail(&w);
@@ -70,10 +70,7 @@ fn a_new_password_replaces_every_way_in_and_every_mailed_link() {
         w.open(&other_mail),
         Err(IdentityError::VerificationTokenInvalid)
     ));
-    assert_eq!(
-        w.removals_in_the_audit_log("registration_password_replaced"),
-        1
-    );
+    assert_eq!(w.removals("registration_password_replaced"), 1);
 }
 
 #[test]
@@ -82,7 +79,7 @@ fn the_password_of_the_registration_keeps_everything() {
     let id = w.user.id();
     let (engine, realm) = (&w.f.engine, &w.f.realm);
     engine
-        .link_external_identity(realm, id, &w.idp, "own")
+        .link_external_identity(realm, id, &w.idp, "https://idp.example", "own")
         .expect("link");
     let token = mail(&w);
 
@@ -204,14 +201,11 @@ fn a_link_for_an_address_that_is_verified_already_works_once_too() {
     let token = mail(&w);
     let link = engine.open_verification_link(realm, &token).expect("link");
     let first = token.clone();
-    w.f.after_reading(
-        keys::encode_links_ended(w.user.id()),
-        move |engine, realm| {
-            engine
-                .verify_email_token(realm, &first)
-                .expect("the first browser");
-        },
-    );
+    w.f.after_reading(keys::encode_link_mark(w.user.id()), move |engine, realm| {
+        engine
+            .verify_email_token(realm, &first)
+            .expect("the first browser");
+    });
 
     let opened = Proof::Opened(VerificationOrigin::SameBrowser);
     let second = engine.activate_through_link(realm, link, &opened);
@@ -286,7 +280,7 @@ fn a_link_sets_a_password_only_for_an_account_that_still_waits() {
         choose(&w, &after_activation, CHOSEN),
         Err(IdentityError::VerificationTokenInvalid)
     ));
-    assert!(w.password_works(STRANGERS));
+    assert!(!w.password_works(CHOSEN));
 }
 
 #[test]

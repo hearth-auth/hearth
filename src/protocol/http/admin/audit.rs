@@ -109,6 +109,9 @@ pub(super) async fn admin_list_user_consents(
     if let Err(resp) = require_user_in_realm(&state, &auth.realm_id, &user_id) {
         return resp;
     }
+    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &user_id).await {
+        return e.into_response();
+    }
     match state
         .identity
         .list_consents_by_user(&auth.realm_id, &user_id)
@@ -236,7 +239,7 @@ pub(super) async fn admin_get_user_effective_permissions(
     };
     let org_id = match state
         .identity
-        .active_org_context(&auth.realm_id, org_id)
+        .active_org_context(&auth.realm_id, &user_id, org_id)
         .await
     {
         Ok(org_id) => org_id,

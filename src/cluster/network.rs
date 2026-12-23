@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -32,6 +33,10 @@ use crate::cluster::rpc::{
 };
 use crate::cluster::types::{FollowerStamp, HearthNode, HearthRaftConfig};
 use crate::cluster::wire::{self, APPEND_BATCH_BYTES, MAX_PEER_MESSAGE_BYTES};
+
+const PEER_PING_INTERVAL: Duration = Duration::from_secs(5);
+
+const PEER_SILENCE_LIMIT: Duration = Duration::from_secs(10);
 
 const SNAPSHOT_CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -107,11 +112,7 @@ impl PeerFaults {
     }
 
     fn withhold(&self, peer: u64, entries: &mut Vec<openraft::Entry<HearthRaftConfig>>) -> bool {
-        let Ok(mut s) = self.state.lock() else {
-            let cut = !entries.is_empty();
-            entries.clear();
-            return cut;
-        };
+        let mut s = self.state.lock_unpoisoned();
         let Some(cut) = s.cuts.get_mut(&peer) else {
             return false;
         };
@@ -138,10 +139,8 @@ impl PeerFaults {
 
     #[must_use]
     pub fn forwards_sent(&self, peer: u64) -> u64 {
-        match self.state.lock() {
-            Ok(s) => s.forwards_sent.get(&peer).copied().unwrap_or(0),
-            Err(_) => 0,
-        }
+        let s = self.state.lock_unpoisoned();
+        s.forwards_sent.get(&peer).copied().unwrap_or(0)
     }
 
     pub fn delay(&self, peer: u64, delay: Duration) {
@@ -156,10 +155,8 @@ impl PeerFaults {
     }
 
     fn plan(&self, peer: u64) -> (bool, Option<Duration>) {
-        match self.state.lock() {
-            Ok(s) => (s.isolated.contains(&peer), s.delays.get(&peer).copied()),
-            Err(_) => (true, None),
-        }
+        let s = self.state.lock_unpoisoned();
+        (s.isolated.contains(&peer), s.delays.get(&peer).copied())
     }
 
     async fn gate(&self, peer: u64) -> Result<(), TransportError> {
@@ -175,19 +172,13 @@ impl PeerFaults {
     }
 
     fn on_forward_sent(&self, peer: u64) -> bool {
-        match self.state.lock() {
-            Ok(mut s) => {
-                *s.forwards_sent.entry(peer).or_insert(0) += 1;
-                s.lost_forward_replies.contains(&peer)
-            }
-            Err(_) => true,
-        }
+        let mut s = self.state.lock_unpoisoned();
+        *s.forwards_sent.entry(peer).or_insert(0) += 1;
+        s.lost_forward_replies.contains(&peer)
     }
 
     fn with_state(&self, f: impl FnOnce(&mut FaultState)) {
-        if let Ok(mut s) = self.state.lock() {
-            f(&mut s);
-        }
+        f(&mut self.state.lock_unpoisoned());
     }
 }
 
@@ -228,12 +219,10 @@ impl RefusalReporter {
         };
         if refusal == PeerRefusal::Removed {
             if let Some(removal) = &self.removal {
-                removal.told();
+                removal.told(target);
             }
         }
-        let Ok(mut last) = self.last.lock() else {
-            return;
-        };
+        let mut last = self.last.lock_unpoisoned();
         if *last != Some(refusal) {
             *last = Some(refusal);
             warn!(
@@ -254,9 +243,7 @@ pub(crate) struct PeerAcks {
 
 impl PeerAcks {
     pub(crate) fn record(&self, peer: u64, vote: Vote<u64>, sent: Instant) {
-        let Ok(mut acks) = self.acks.lock() else {
-            return;
-        };
+        let mut acks = self.acks.lock_unpoisoned();
         let newer = match acks.get(&peer) {
             None => true,
             Some((held, at)) if *held == vote => sent > *at,
@@ -268,9 +255,7 @@ impl PeerAcks {
     }
 
     pub(crate) fn acknowledged_since(&self, vote: &Vote<u64>, since: Instant) -> BTreeSet<u64> {
-        let Ok(acks) = self.acks.lock() else {
-            return BTreeSet::new();
-        };
+        let acks = self.acks.lock_unpoisoned();
         acks.iter()
             .filter(|(_, (held, at))| held == vote && *at >= since)
             .map(|(peer, _)| *peer)
@@ -278,9 +263,7 @@ impl PeerAcks {
     }
 
     pub(crate) fn latest(&self, vote: &Vote<u64>) -> BTreeMap<u64, Instant> {
-        let Ok(acks) = self.acks.lock() else {
-            return BTreeMap::new();
-        };
+        let acks = self.acks.lock_unpoisoned();
         acks.iter()
             .filter(|(_, (held, _))| held == vote)
             .map(|(peer, (_, at))| (*peer, *at))
@@ -413,11 +396,7 @@ pub struct HearthPeerNetwork {
 
 impl HearthPeerNetwork {
     async fn get_or_connect(&self) -> Result<Channel, TransportError> {
-        let cached = self
-            .channel
-            .lock()
-            .map_err(|e| TransportError::Internal(e.to_string()))?
-            .clone();
+        let cached = self.channel.lock_unpoisoned().clone();
 
         if let Some(ch) = cached {
             return Ok(ch);
@@ -425,9 +404,7 @@ impl HearthPeerNetwork {
 
         let ch = self.connect_mtls().await?;
 
-        if let Ok(mut guard) = self.channel.lock() {
-            *guard = Some(ch.clone());
-        }
+        *self.channel.lock_unpoisoned() = Some(ch.clone());
         Ok(ch)
     }
 
@@ -460,10 +437,8 @@ impl HearthPeerNetwork {
     }
 
     fn invalidate_channel(&self) {
-        if let Ok(mut guard) = self.channel.lock() {
-            *guard = None;
-            debug!(node_id = self.target, addr = %self.addr, "peer channel invalidated");
-        }
+        *self.channel.lock_unpoisoned() = None;
+        debug!(node_id = self.target, addr = %self.addr, "peer channel invalidated");
     }
 }
 
@@ -698,8 +673,7 @@ impl LeaderForwarder {
     async fn channel_to(&self, leader_id: u64, addr: &str) -> Result<Channel, TransportError> {
         let cached = self
             .channel
-            .lock()
-            .map_err(|e| TransportError::Internal(e.to_string()))?
+            .lock_unpoisoned()
             .as_ref()
             .filter(|(id, a, _)| *id == leader_id && a == addr)
             .map(|(_, _, ch)| ch.clone());
@@ -707,17 +681,14 @@ impl LeaderForwarder {
             return Ok(ch);
         }
         let ch = connect_mtls(&self.creds, leader_id, addr).await?;
-        if let Ok(mut guard) = self.channel.lock() {
-            *guard = Some((leader_id, addr.to_string(), ch.clone()));
-        }
+        *self.channel.lock_unpoisoned() = Some((leader_id, addr.to_string(), ch.clone()));
         Ok(ch)
     }
 
     fn invalidate(&self, leader_id: u64) {
-        if let Ok(mut guard) = self.channel.lock() {
-            if guard.as_ref().is_some_and(|(id, _, _)| *id == leader_id) {
-                *guard = None;
-            }
+        let mut guard = self.channel.lock_unpoisoned();
+        if guard.as_ref().is_some_and(|(id, _, _)| *id == leader_id) {
+            *guard = None;
         }
     }
 }
@@ -816,7 +787,7 @@ impl NodeInfoClient {
                 Ok(resp) => {
                     NodeInfo::from_response(resp.into_inner()).map_err(NodeInfoFailure::NoAnswer)
                 }
-                Err(status) => Err(self.failure(&status)),
+                Err(status) => Err(self.failure(target, &status)),
             }
         };
         tokio::time::timeout(timeout, call)
@@ -828,7 +799,7 @@ impl NodeInfoClient {
             })
     }
 
-    fn failure(&self, status: &tonic::Status) -> NodeInfoFailure {
+    fn failure(&self, target: u64, status: &tonic::Status) -> NodeInfoFailure {
         if status.code() == tonic::Code::Unimplemented {
             return NodeInfoFailure::Unsupported;
         }
@@ -837,7 +808,7 @@ impl NodeInfoClient {
         };
         if refusal == PeerRefusal::Removed {
             if let Some(removal) = &self.removal {
-                removal.told();
+                removal.told(target);
             }
         }
         NodeInfoFailure::Refused(refusal)
@@ -858,6 +829,10 @@ async fn connect_mtls(
 
     Channel::from_shared(endpoint.clone())
         .map_err(|e| TransportError::Connect(Box::new(e)))?
+        .connect_timeout(PEER_SILENCE_LIMIT)
+        .http2_keep_alive_interval(PEER_PING_INTERVAL)
+        .keep_alive_timeout(PEER_SILENCE_LIMIT)
+        .keep_alive_while_idle(true)
         .tls_config_with_verifier(tls, Arc::new(verifier))
         .map_err(|e| TransportError::Tls(e.to_string()))?
         .connect()

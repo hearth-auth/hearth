@@ -122,6 +122,7 @@ whose target state already holds is not refused: it answers success.
 | Code | Meaning |
 |------|---------|
 | `HEARTH_REALM_SUSPENDED` | Realm is suspended; all operations are denied. |
+| `HEARTH_REALM_RESTORE_RUNNING` | Suspend, unsuspend or permanent deletion was requested while a backup restore works on the realm. Wait until the restore ends, or two minutes after its node stopped. Returned as `409`. |
 | `HEARTH_REALM_ARCHIVED` | Suspend or unsuspend was requested for a realm that is archived or being deleted; those realms follow `hearth.yaml` only. Returned as `409`. |
 | `HEARTH_REALM_NOT_ARCHIVED` | Permanent deletion was requested for a realm that is not archived. Remove it from `hearth.yaml` and restart to archive it first. Returned as `409`. |
 
@@ -211,6 +212,7 @@ whose target state already holds is not refused: it answers success.
 | Code | Meaning |
 |------|---------|
 | `HEARTH_DUPLICATE_SCIM_EXTERNAL_ID` | SCIM `externalId` is already associated with a different resource. |
+| `HEARTH_VERSION_MISMATCH` | The resource changed after the version named in `If-Match`. Read it again and repeat the request. |
 
 ### Access Control
 

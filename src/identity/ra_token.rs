@@ -27,6 +27,8 @@ pub struct OidcParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nonce: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpop_jkt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     pub response_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -44,11 +46,11 @@ pub struct OidcParams {
     #[serde(default)]
     pub old_factor_proved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub organization: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<crate::core::SessionId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +74,8 @@ pub struct RaClaims {
     pub flow: String,
     #[serde(default)]
     pub generation: u64,
+    #[serde(default)]
+    pub access_generation: uuid::Uuid,
     pub iat: i64,
     pub exp: i64,
 }
@@ -117,6 +121,7 @@ pub fn generate(
     oidc_params: OidcParams,
     flow: String,
     generation: u64,
+    access_generation: uuid::Uuid,
     signing_key: &SigningKey,
     now: Timestamp,
 ) -> Result<String, IdentityError> {
@@ -135,6 +140,7 @@ pub fn generate(
         old_factor_proved: false,
         flow,
         generation,
+        access_generation,
         iat,
         exp,
     };
@@ -153,6 +159,7 @@ pub fn generate_browser(
     old_factor_proved: bool,
     flow: String,
     generation: u64,
+    access_generation: uuid::Uuid,
     signing_key: &SigningKey,
     now: Timestamp,
 ) -> Result<String, IdentityError> {
@@ -171,6 +178,7 @@ pub fn generate_browser(
         old_factor_proved,
         flow,
         generation,
+        access_generation,
         iat,
         exp,
     };
@@ -335,6 +343,8 @@ mod tests {
 
     fn test_oidc_params() -> OidcParams {
         OidcParams {
+            session_id: None,
+            dpop_jkt: None,
             organization: None,
             client_id: "test-client".to_string(),
             redirect_uri: "https://app.example.com/callback".to_string(),
@@ -351,7 +361,6 @@ mod tests {
             browser_session_revoked: false,
             proof_added: false,
             old_factor_proved: false,
-            session_id: None,
             resource: None,
         }
     }
@@ -372,6 +381,7 @@ mod tests {
             test_oidc_params(),
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &key,
             now,
         )
@@ -401,6 +411,7 @@ mod tests {
             test_oidc_params(),
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &key,
             issue_time,
         )
@@ -427,6 +438,7 @@ mod tests {
             test_oidc_params(),
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &signing_key,
             now,
         )
@@ -449,6 +461,7 @@ mod tests {
             test_oidc_params(),
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &key,
             now,
         )
@@ -471,6 +484,7 @@ mod tests {
             test_oidc_params(),
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &key,
             now,
         )
@@ -530,6 +544,7 @@ mod tests {
             false,
             "flow-1".to_string(),
             0,
+            uuid::Uuid::nil(),
             &key,
             now,
         )

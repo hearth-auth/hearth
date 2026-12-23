@@ -7,9 +7,9 @@ use crate::identity::prelude::*;
 use crate::identity::types::{User, UserStatus, VerificationOrigin};
 use crate::storage::Precondition;
 
+use super::access_cut::RowChange;
 use super::account_email::{StoredEmailVerification, EMAIL_VERIFY_EXPIRY_MICROS};
 use super::single_use::single_use_marker;
-use super::user_write::LinkedRows;
 use super::EmbeddedIdentityEngine;
 
 const VERIFIED_ELSEWHERE: &str = "email_verified_outside_federated_login_browser";
@@ -75,6 +75,10 @@ impl EmbeddedIdentityEngine {
             stored,
         };
         self.spending_rows(realm_id, &link)?;
+        let user = self
+            .get_user(realm_id, &link.user_id)?
+            .ok_or(IdentityError::VerificationTokenInvalid)?;
+        link.stored.check_address(&user)?;
         Ok(link)
     }
 
@@ -82,11 +86,11 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         link: &VerificationLink,
-    ) -> Result<LinkedRows, IdentityError> {
+    ) -> Result<RowChange, IdentityError> {
         let marker = self.row_as_seen(realm_id, link.consumed.clone())?;
-        let ended = self.row_as_seen(realm_id, keys::encode_links_ended(&link.user_id))?;
+        let mark = self.row_as_seen(realm_id, keys::encode_link_mark(&link.user_id))?;
         if marker.expected.is_some()
-            || self.link_ended(realm_id, &link.user_id, link.stored.created_at_micros)?
+            || Self::parse_link_mark(mark.expected.as_deref())? != link.stored.link_mark
         {
             return Err(IdentityError::VerificationTokenInvalid);
         }
@@ -95,10 +99,11 @@ impl EmbeddedIdentityEngine {
             .created_at_micros
             .saturating_add(EMAIL_VERIFY_EXPIRY_MICROS);
         let spent = single_use_marker(Timestamp::from_micros(expires_at)).to_vec();
-        Ok(LinkedRows {
+        Ok(RowChange {
             puts: vec![(marker.key.clone(), spent)],
-            conditions: vec![marker, ended],
+            conditions: vec![marker, mark],
             deletes: vec![link.row.clone()],
+            ..RowChange::default()
         })
     }
 
@@ -126,7 +131,7 @@ impl EmbeddedIdentityEngine {
         link: &VerificationLink,
         proof: &Proof,
         before: &User,
-    ) -> Result<LinkedRows, IdentityError> {
+    ) -> Result<RowChange, IdentityError> {
         let user_id = &link.user_id;
         let removed = |keep, reason| {
             self.sign_in_removal_rows(realm_id, user_id, keep, reason, Actor::System)
@@ -134,7 +139,7 @@ impl EmbeddedIdentityEngine {
         if !never_proved(before) || keys::is_system_realm(realm_id) {
             return match proof {
                 Proof::NewPassword(_) => Err(IdentityError::VerificationTokenInvalid),
-                _ => Ok(LinkedRows::default()),
+                _ => Ok(RowChange::default()),
             };
         }
         if let Some(provider) = &link.stored.provider {
@@ -147,7 +152,7 @@ impl EmbeddedIdentityEngine {
         }
         let password = self.row_as_seen(realm_id, keys::encode_credential_key(user_id))?;
         match proof {
-            Proof::Opened(VerificationOrigin::SameBrowser) => Ok(LinkedRows::default()),
+            Proof::Opened(VerificationOrigin::SameBrowser) => Ok(RowChange::default()),
             Proof::Opened(VerificationOrigin::Elsewhere) => {
                 if password.expected.is_some() {
                     return Err(IdentityError::RegistrationPasswordRequired);
@@ -160,19 +165,16 @@ impl EmbeddedIdentityEngine {
                 if password != *checked {
                     return Err(IdentityError::RegistrationPasswordRequired);
                 }
-                Ok(LinkedRows {
+                Ok(RowChange {
                     conditions: vec![password],
-                    ..LinkedRows::default()
+                    ..RowChange::default()
                 })
             }
             Proof::NewPassword(chosen) => {
                 let mut rows = removed(None, PASSWORD_REPLACED)?;
                 rows.deletes.retain(|key| *key != password.key);
                 rows.puts.push((password.key, chosen.clone()));
-                rows.puts.push((
-                    keys::encode_links_ended(user_id),
-                    self.clock.now().as_micros().to_le_bytes().to_vec(),
-                ));
+                rows.puts.push(Self::new_link_mark(user_id));
                 Ok(rows)
             }
         }
@@ -185,6 +187,7 @@ impl EmbeddedIdentityEngine {
         proof: &Proof,
     ) -> Result<UserId, IdentityError> {
         let activate = |user: &mut User| {
+            link.stored.check_address(user)?;
             let waits = user.status() == UserStatus::PendingVerification;
             if waits {
                 user.set_status(UserStatus::Active);
@@ -201,6 +204,7 @@ impl EmbeddedIdentityEngine {
             rows.conditions.extend(sign_in.conditions);
             rows.puts.extend(sign_in.puts);
             rows.deletes.extend(sign_in.deletes);
+            rows.ends_access = sign_in.ends_access;
             Ok(rows)
         })?
         .ok_or(IdentityError::VerificationTokenInvalid)?;

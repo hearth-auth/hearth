@@ -30,7 +30,7 @@ All example URLs use `auth.example.com`.
 | 42 | Removed in 3.0.0 (was risk-based step-up MFA) | [MFA](./mfa.md#example-42--removed) |
 | 13 | Google Sign In | [Federation](./federation.md#example-13--google-sign-in) |
 | 14 | Google + GitHub | [Federation](./federation.md#example-14--google--github-two-providers) |
-| 15 | Microsoft Azure AD (tenant) | [Federation](./federation.md#example-15--microsoft-azure-ad-tenant-specific) |
+| 15 | Microsoft Entra ID | [Federation](./federation.md#example-15--microsoft-entra-id) |
 | 16 | Apple Sign In | [Federation](./federation.md#example-16--apple-sign-in) |
 | 17 | Generic OIDC (Okta / PingFederate) | [Federation](./federation.md#example-17--generic-oidc-connector-okta--pingfederate) |
 | 18 | Auto account-linking | [Federation](./federation.md#example-18--auto-account-linking) |

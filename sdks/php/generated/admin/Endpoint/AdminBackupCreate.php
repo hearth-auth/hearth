@@ -20,6 +20,7 @@ class AdminBackupCreate extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpo
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupCreateServiceUnavailableException
      *
      * @return null
      */
@@ -29,6 +30,9 @@ class AdminBackupCreate extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpo
         $body = (string) $response->getBody();
         if (200 === $status) {
             return null;
+        }
+        if (503 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminBackupCreateServiceUnavailableException($response);
         }
     }
     public function getAuthenticationScopes(): array

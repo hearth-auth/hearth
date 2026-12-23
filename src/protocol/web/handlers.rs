@@ -6,8 +6,8 @@ pub(super) use dashboard::append_cookie;
 pub(crate) use dashboard::is_admin;
 pub use dashboard::{dashboard, logout_submit, LogoutForm};
 pub use device::{
-    device_approve_form, device_approve_submit, DeviceApproveForm, DeviceApproveParams,
-    DeviceApproveTemplate, DevicePendingView,
+    device_approve_form, device_approve_form_scoped, device_approve_submit, DeviceApproveForm,
+    DeviceApproveParams, DeviceApproveTemplate, DevicePendingView,
 };
 pub use invitation::{
     accept_invitation_page, accept_invitation_page_scoped, accept_invitation_submit,

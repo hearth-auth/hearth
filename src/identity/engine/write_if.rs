@@ -5,7 +5,7 @@ use crate::storage::{Precondition, StorageError};
 
 use super::EmbeddedIdentityEngine;
 
-const ATTEMPTS_ON_UNCHANGED_ROWS: usize = 3;
+pub(super) const ATTEMPTS_ON_UNCHANGED_ROWS: usize = 3;
 
 impl EmbeddedIdentityEngine {
     pub(super) fn write_if(
@@ -27,12 +27,16 @@ impl EmbeddedIdentityEngine {
                 return Ok(false);
             }
         }
-        Err(Self::storage_err(StorageError::Io(std::io::Error::other(
-            "the rows on this node differ from the leader's",
-        ))))
+        Err(Self::rows_differ_from_leader())
     }
 
-    fn still_hold(
+    pub(super) fn rows_differ_from_leader() -> IdentityError {
+        Self::storage_err(StorageError::Io(std::io::Error::other(
+            "the rows on this node differ from the leader's",
+        )))
+    }
+
+    pub(super) fn still_hold(
         &self,
         realm_id: &RealmId,
         conditions: &[Precondition],

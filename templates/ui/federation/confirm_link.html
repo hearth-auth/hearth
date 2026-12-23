@@ -15,10 +15,14 @@
   <p class="mt-2 text-sm text-ht-content-muted">
     The email <span class="font-mono text-ht-content-secondary">{{ external_email }}</span>
     is already registered with {{ product_name }}.
-    {% if asks_password %}Enter your password to link your {{ idp_display_name }} account.
-    On future sign-ins, you can use either.{% else %}Connect your {{ idp_display_name }} account
-    to sign in with it from now on.{% endif %}
+    {% if signed_in %}You are signed in to that account.
+    {% else if proven_by_mail %}Connect your {{ idp_display_name }} account to sign in with it from now on.
+    {% else if has_password %}Enter your password, or sign in another way, to link your {{ idp_display_name }} account.
+    {% else %}Sign in to that account to link your {{ idp_display_name }} account.
+    {% endif %}
+    On future sign-ins, you can use either.
   </p>
+  {% if signed_in || proven_by_mail || has_password %}
   <form method="post" action="{{ form_action }}" class="mt-6 space-y-4">
     <input type="hidden" name="ticket" value="{{ ticket }}">
     {% match csrf %}
@@ -26,18 +30,24 @@
         <input type="hidden" name="_csrf" value="{{ c }}">
       {% when None %}
     {% endmatch %}
-    {% if asks_password %}
+    {% if !signed_in && !proven_by_mail %}
     <div>
       <label for="password" class="block text-sm text-ht-content-secondary">Password</label>
       <input id="password" name="password" type="password" required
              class="mt-1 w-full rounded-sm bg-ht-surface-base px-3 py-2 text-ht-content-primary ring-1 ring-divider-subtle focus:ring-ember-500 focus:outline-none">
     </div>
     {% endif %}
-    <button type="submit" class="btn-ember w-full">{% if asks_password %}Link account{% else %}Connect account{% endif %}</button>
+    <button type="submit" class="btn-ember w-full">{% if proven_by_mail %}Connect account{% else %}Link account{% endif %}</button>
   </form>
   {% endif %}
+  {% endif %}
+  {% if !signed_in && !proven_by_mail %}
+  <p class="mt-6 text-sm">
+    <a href="{{ sign_in_url }}" data-testid="confirm-by-sign-in" class="font-medium text-ht-content-brand hover:text-ht-brand-deep">{% if has_password || awaits_mail %}Sign in another way{% else %}Sign in{% endif %}</a>
+  </p>
+  {% endif %}
   <p class="mt-4 text-xs text-ht-content-muted">
-    <a href="/ui/login" class="underline hover:text-ht-content-secondary">Cancel</a>
+    <a href="{{ login_url }}" class="underline hover:text-ht-content-secondary">Cancel</a>
   </p>
 </div>
 {% endblock %}

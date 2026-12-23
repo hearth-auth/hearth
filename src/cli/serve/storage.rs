@@ -10,6 +10,7 @@ use hearth::storage::{CompactionConfig, EmbeddedStorageEngine, StorageConfig, St
 use tokio::task::JoinHandle;
 
 use super::{shutdown_requested, ShutdownSignal};
+use crate::cli::restore_marker;
 use crate::report_startup_fatal;
 
 const PRODUCTION_DATA_DIR_MARKER: &str = ".hearth-production";
@@ -37,6 +38,7 @@ pub(super) async fn open_storage(
             resolve_dev_data_dir(env_override.as_deref(), &config.storage.data_dir)
         {
             refuse_production_data_dir_in_dev(&dir)?;
+            restore_marker::refuse_unfinished(&dir)?;
             dir
         } else {
             let temp_dir = tempfile::tempdir()?;
@@ -47,6 +49,7 @@ pub(super) async fn open_storage(
         let engine = Arc::new(open_node_storage(&storage_config, clustered)?);
         (engine, storage_config)
     } else {
+        restore_marker::refuse_unfinished(std::path::Path::new(&config.storage.data_dir))?;
         let storage_config = production_storage_config(&config.storage, &clock);
         let engine = Arc::new(open_node_storage(&storage_config, clustered)?);
         mark_production_data_dir(std::path::Path::new(&config.storage.data_dir))?;
@@ -76,11 +79,9 @@ pub(super) async fn open_storage(
                     node_id = cluster_cfg.node_id,
                     peer_address = %cluster_cfg.peer_address,
                     "EXPERIMENTAL: Raft cluster mode active. Multi-node clustering is NOT \
-                     production-supported — a node that loses contact with the leader can \
-                     still serve stale reads, and cluster membership cannot be changed \
-                     after bootstrap. The supported production topology is single-node: \
-                     omit the `cluster:` section. See docs/dev/CONSISTENCY.md and \
-                     docs/guides/clustering.md."
+                     production-supported: docs/dev/CONSISTENCY.md lists what does not hold \
+                     yet. The supported production topology is single-node: omit the \
+                     `cluster:` section. See docs/guides/clustering.md."
                 );
                 engine
             }

@@ -272,6 +272,7 @@ async fn token_exchange_accepts_an_assertion() {
             user.id(),
             session.id(),
             &TokenIssuanceContext {
+                amr: Vec::new(),
                 client_id: None,
                 granted_scopes: std::collections::BTreeSet::from(["openid".to_string()]),
                 oid: None,

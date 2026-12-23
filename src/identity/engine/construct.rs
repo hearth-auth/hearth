@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
 
 use crate::audit::AuditEngine;
-use crate::core::Clock;
+use crate::core::{Clock, LockUnpoisoned};
 use crate::identity::credentials;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
@@ -127,6 +127,8 @@ impl EmbeddedIdentityEngine {
             otp_redemption_locks: Mutex::new(HashMap::new()),
             // INVARIANT: guard held for entire sync realm lifecycle op; released when method returns.
             realm_ops_lock: Mutex::new(()),
+            running_realm_deletes: Arc::default(),
+            running_realm_restores: std::sync::Mutex::default(),
             // INVARIANT: guard held for entire sync org write op; released when method returns.
             org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
@@ -219,6 +221,8 @@ impl EmbeddedIdentityEngine {
             otp_redemption_locks: Mutex::new(HashMap::new()),
             // INVARIANT: guard held for entire sync realm lifecycle op; released when method returns.
             realm_ops_lock: Mutex::new(()),
+            running_realm_deletes: Arc::default(),
+            running_realm_restores: std::sync::Mutex::default(),
             // INVARIANT: guard held for entire sync org write op; released when method returns.
             org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
@@ -274,7 +278,7 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(super) fn seed_system_realm_if_absent(&self) -> Result<(), IdentityError> {
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
         let sys_realm = keys::system_realm_id();
         let realm_key = keys::encode_realm_id(&sys_realm);
 

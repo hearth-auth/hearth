@@ -266,19 +266,66 @@ async fn assigning_a_role_to_an_unknown_org_is_refused() {
                 },
             )
             .expect("create organization");
-    let (status, _) = send(
-        &c,
-        "POST",
-        &format!("/admin/users/{}/roles", c.subject_user.id()),
-        Some(json!({
-            "role_id": role.id.to_string(),
-            "org_id": org.id().as_uuid().to_string(),
-        })),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::CREATED,
-        "a real organisation must still be assignable"
+    let uri = format!("/admin/users/{}/roles", c.subject_user.id());
+    let in_org = json!({
+        "role_id": role.id.to_string(),
+        "org_id": org.id().as_uuid().to_string(),
+    });
+    let (status, answer) = send(&c, "POST", &uri, Some(in_org.clone())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["error"], "invalid_request");
+    assert!(
+        c.h.rbac()
+            .list_user_assignments(&c.realm, c.subject_user.id())
+            .expect("assignments")
+            .is_empty(),
+        "a role in an organization is for its members"
     );
+
+    c.h.identity()
+        .add_member(
+            &c.realm,
+            org.id(),
+            c.subject_user.id(),
+            hearth::identity::OrganizationRole::Member,
+        )
+        .expect("add member");
+    let (status, answer) = send(&c, "POST", &uri, Some(in_org)).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+}
+
+#[tokio::test]
+async fn a_permission_in_an_organization_is_only_for_its_members() {
+    let c = ctx().await;
+    let org =
+        c.h.identity()
+            .create_organization(
+                &c.realm,
+                &hearth::identity::CreateOrganizationRequest {
+                    name: "Members Only".to_string(),
+                    slug: "members-only".to_string(),
+                    ..Default::default()
+                },
+            )
+            .expect("create organization");
+    let uri = format!("/admin/users/{}/permissions", c.subject_user.id());
+    let in_org = json!({
+        "permission": "billing.read",
+        "org_id": org.id().as_uuid().to_string(),
+    });
+
+    let (status, answer) = send(&c, "POST", &uri, Some(in_org.clone())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["error"], "invalid_request");
+
+    c.h.identity()
+        .add_member(
+            &c.realm,
+            org.id(),
+            c.subject_user.id(),
+            hearth::identity::OrganizationRole::Member,
+        )
+        .expect("add member");
+    let (status, answer) = send(&c, "POST", &uri, Some(in_org)).await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
 }

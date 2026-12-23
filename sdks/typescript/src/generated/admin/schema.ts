@@ -181,7 +181,7 @@ export interface paths {
         put?: never;
         /**
          * Bootstrap the Raft cluster
-         * @description Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409.
+         * @description Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409. So does a node that holds data while a peer is not confirmed to hold the same data.
          */
         post: operations["adminClusterBootstrap"];
         delete?: never;
@@ -1893,6 +1893,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description HEARTH_BACKUP_PASSPHRASE is not set on the server */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     adminBackupRestore: {
@@ -1908,8 +1915,29 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Restore complete */
+            /** @description The restore ran. counts holds the created, skipped, overwritten and errored records of each realm, records_not_restored the number that was refused, returned the users and rights that the live realm did not have, and errors the reasons. A realm with refused records stays suspended when this restore created it. */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A realm of the archive cannot be restored now: it is live, being deleted, already restored by this archive (mode=overwrite), or another restore of it runs. When a part of the archive was restored, the body holds the same fields as the 200 answer */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description HEARTH_BACKUP_PASSPHRASE is not set on the server */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The server has too little free space for the uploaded archive, or for the records in its data directory. Nothing was restored */
+            507: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2347,7 +2375,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description This node is not the leader */
+            /** @description This node is not the leader, or it is already stepping down */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3142,7 +3170,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED) */
+            /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED), or a backup restore works on it (HEARTH_REALM_RESTORE_RUNNING) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3185,7 +3213,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED) */
+            /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED), or a backup restore works on it (HEARTH_REALM_RESTORE_RUNNING) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3722,6 +3750,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The user is not a member of the organization that `org_id` names */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description The caller does not hold the permission, or the user holds admin permissions the caller lacks */
             403: {
                 headers: {
@@ -3820,6 +3855,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AdminRoleAssignment"];
                 };
+            };
+            /** @description The user is not a member of the organization that `org_id` names */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks */
             403: {

@@ -89,7 +89,10 @@ where
             }
             if coop_coep_enabled {
                 insert(headers, "cross-origin-opener-policy", "same-origin");
-                insert(headers, "cross-origin-embedder-policy", "require-corp");
+                let embedder = HeaderName::from_static("cross-origin-embedder-policy");
+                headers
+                    .entry(embedder)
+                    .or_insert(HeaderValue::from_static("require-corp"));
                 insert(
                     headers,
                     "permissions-policy",

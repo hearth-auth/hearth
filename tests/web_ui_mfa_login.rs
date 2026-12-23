@@ -3,13 +3,14 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
-use hearth::core::{Clock, RealmId, SystemClock, UserId};
+use hearth::core::{Clock, RealmId, SystemClock, Timestamp, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
     EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, UpdateUserRequest, UserStatus,
 };
+use hearth::protocol::web::auth::issue_mfa_pending_cookie;
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -446,27 +447,20 @@ async fn mfa_challenge_post_expired_cookie_shows_expired() {
     let rig = build_rig();
     enroll_mfa(&rig);
 
-    let now = current_unix_secs();
-    let expired = now.saturating_sub(10);
-    let return_to_b64 = "";
-    let mac = {
-        use hmac::{Hmac, Mac};
-        use sha2::Sha256;
-        let mut m = <Hmac<Sha256>>::new_from_slice(&COOKIE_SECRET_BYTES).expect("hmac key");
-        m.update(rig.user_id.as_uuid().as_bytes());
-        m.update(b"|");
-        m.update(rig.realm_id.as_uuid().as_bytes());
-        m.update(b"|");
-        m.update(expired.to_string().as_bytes());
-        m.update(b"|");
-        m.update(return_to_b64.as_bytes());
-        data_encoding::BASE64URL_NOPAD.encode(&m.finalize().into_bytes())
-    };
-    let expired_cookie = format!(
-        "{}.{}.{expired}.{return_to_b64}.{mac}",
-        rig.user_id.as_uuid(),
-        rig.realm_id.as_uuid(),
+    let issued = Timestamp::from_micros(SystemClock.now().as_micros() - 600 * 1_000_000);
+    let full = issue_mfa_pending_cookie(
+        &CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
+        &rig.realm_id,
+        &rig.user_id,
+        None,
+        uuid::Uuid::nil(),
+        false,
+        issued,
     );
+    let expired_cookie = full
+        .strip_prefix("hearth_ui_mfa_pending=")
+        .and_then(|rest| rest.split(';').next())
+        .expect("cookie value");
 
     let response = rig
         .app

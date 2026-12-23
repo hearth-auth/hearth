@@ -93,7 +93,7 @@ pub(super) async fn render_permissions_tab(
     let role_inherited_groups = build_role_inherited_groups(&role_assignments);
     let effective_permissions: Vec<String> = state
         .rbac
-        .resolve_permissions(user_id, realm_id, None, None)
+        .resolve_uncapped(user_id, realm_id, None)
         .map(|r| {
             r.permissions
                 .into_iter()
@@ -177,7 +177,15 @@ pub async fn admin_user_assign_role(
         scope,
         assigned_by: Some(session.user_id.clone()),
     };
-    match crate::protocol::admin_auth::assign_role(state.rbac.as_ref(), target.id(), &req) {
+    match crate::protocol::admin_auth::assign_role_to_user(
+        &state.identity,
+        state.rbac.as_ref(),
+        target.id(),
+        &uid,
+        &req,
+    )
+    .await
+    {
         Ok(_) => {
             audit_role_event(
                 &state,
@@ -240,6 +248,7 @@ pub async fn admin_user_unassign_role(
                 .into_response()
             }
         }
+        Err(super::RoleNotRemoved::OwnRights) => own_admin_refusal(&headers),
         Err(super::RoleNotRemoved::NotHeld) => {
             super::handlers_common::not_found("Assignment not found")
         }
@@ -313,7 +322,14 @@ pub async fn admin_user_grant_permission(
         granted_at: Timestamp::from_micros(0),
         granted_by: Some(session.user_id.clone()),
     };
-    match state.rbac.grant_user_permission(target.id(), &grant) {
+    match crate::protocol::admin_auth::grant_permission_to_user(
+        &state.identity,
+        state.rbac.as_ref(),
+        target.id(),
+        &grant,
+    )
+    .await
+    {
         Ok(_) => {
             super::record_change(
                 &state,
@@ -390,6 +406,11 @@ pub async fn admin_user_revoke_permission(
             };
         }
     };
+    let removal =
+        crate::rbac::AccessRemoval::Permission(uid.clone(), permission.clone(), scope.clone());
+    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
+        return refusal;
+    }
     match state
         .rbac
         .revoke_user_permission(target.id(), &uid, &permission, &scope)

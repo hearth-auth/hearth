@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hearth::cluster::{serve, ClusterEngine, HearthNode, PeerFaults};
+use hearth::cluster::{serve, ClusterEngine, ClusterError, HearthNode, PeerFaults};
 use hearth::config::ClusterConfig;
 use hearth::core::RealmId;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
@@ -670,5 +670,111 @@ async fn a_certificate_that_names_another_node_is_refused_on_both_sides() {
         term_before,
         "a refused RPC moved the term"
     );
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_step_down_finishes_while_every_node_keeps_writing() {
+    let (cluster, old_leader, _) = cluster_with_committed_baseline(None, 2).await;
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writers: Vec<_> = cluster
+        .engines
+        .iter()
+        .enumerate()
+        .map(|(node, engine)| {
+            let (engine, stop) = (Arc::clone(engine), Arc::clone(&stop));
+            tokio::spawn(async move {
+                let realm = baseline_realm();
+                let mut acknowledged = Vec::new();
+                for i in 0_u64.. {
+                    if stop.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    let key = format!("w-{node}-{i}").into_bytes();
+                    if engine.put(&realm, &key, b"v").await.is_ok() {
+                        acknowledged.push(key);
+                    }
+                }
+                acknowledged
+            })
+        })
+        .collect();
+
+    let moved = cluster.engine_for(old_leader).transfer_leadership().await;
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    let mut acknowledged = Vec::new();
+    for writer in writers {
+        acknowledged.extend(writer.await.expect("writer"));
+    }
+
+    let new_leader = moved.expect("the step-down finishes under writes");
+    assert_ne!(new_leader, old_leader);
+    let reader = cluster.engine_for(new_leader);
+    poll::eventually(Duration::from_secs(10), async || {
+        reader.get(&baseline_realm(), b"any").await
+    })
+    .await;
+    for key in acknowledged {
+        let found = reader.get(&baseline_realm(), &key).await.expect("read");
+        assert_eq!(
+            found.as_deref(),
+            Some(&b"v"[..]),
+            "{key:?} was acknowledged"
+        );
+    }
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_second_step_down_is_refused_while_the_first_one_runs() {
+    let (cluster, leader, _) = cluster_with_committed_baseline(None, 2).await;
+    let engine = cluster.engine_for(leader);
+    let mut first = Box::pin(engine.transfer_leadership());
+    let started = tokio::time::timeout(Duration::from_millis(100), first.as_mut()).await;
+    assert!(
+        matches!(started, Err(tokio::time::error::Elapsed { .. })),
+        "the first step-down was still running"
+    );
+
+    let second = engine.transfer_leadership().await;
+    assert!(
+        matches!(second, Err(ClusterError::StepDownInProgress)),
+        "{second:?}"
+    );
+
+    let new_leader = first.as_mut().await.expect("the first step-down goes on");
+    assert_ne!(new_leader, leader);
+    drop(first);
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_cancelled_step_down_leaves_the_leader_in_place() {
+    let (cluster, leader, _) = cluster_with_committed_baseline(None, 2).await;
+    let term = |cluster: &TestCluster| {
+        let metrics = cluster.engine_for(leader).raft_metrics().expect("metrics");
+        (metrics.current_term, metrics.current_leader)
+    };
+    let before = term(&cluster);
+
+    let cancelled = tokio::time::timeout(
+        Duration::from_millis(300),
+        cluster.engine_for(leader).transfer_leadership(),
+    )
+    .await;
+    assert!(
+        matches!(cancelled, Err(tokio::time::error::Elapsed { .. })),
+        "the step-down was still running"
+    );
+
+    poll::throughout(Duration::from_secs(8), async || {
+        let now = term(&cluster);
+        if now == before {
+            Ok(())
+        } else {
+            Err(format!("(term, leader) went from {before:?} to {now:?}"))
+        }
+    })
+    .await;
     cluster.shutdown();
 }

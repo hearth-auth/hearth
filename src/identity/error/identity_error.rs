@@ -8,6 +8,16 @@ pub enum IdentityError {
     RealmNotFound,
     #[error("realm is suspended")]
     RealmSuspended,
+    #[error(
+        "a restore of this realm is running; wait until it ends, or two minutes after its node \
+         stopped"
+    )]
+    RealmRestoreRunning,
+    #[error(
+        "this restore no longer holds the realm: another one took it over, or the realm is being \
+         deleted"
+    )]
+    RealmRestoreLost,
     #[error("a realm with this name already exists")]
     DuplicateRealmName,
     #[error("user not found")]
@@ -102,6 +112,12 @@ pub enum IdentityError {
     NotAMember,
     #[error("cannot remove the last owner of an organization")]
     LastOwner,
+    #[error(
+        "member {} is an owner or administrator of this organization and cannot be removed \
+         through SCIM; change the role in Hearth first",
+        .user_id.as_uuid()
+    )]
+    OrganizationAdministrator { user_id: crate::core::UserId },
     #[error("organization member limit reached")]
     MemberLimitReached,
     #[error("invalid or expired invitation")]
@@ -174,6 +190,8 @@ pub enum IdentityError {
     FederationAlreadyLinked,
     #[error("SCIM externalId is already associated with another user")]
     DuplicateScimExternalId,
+    #[error("the resource changed since the version the request names")]
+    VersionMismatch,
     #[error("session limit exceeded: {active} active sessions, limit is {limit}")]
     SessionLimitExceeded { limit: u32, active: u32 },
     #[error("realm '{realm_name}' config is invalid ({} error(s)): {}", .errors.len(), display::join_registry_errors(.errors))]

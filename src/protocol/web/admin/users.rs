@@ -388,6 +388,15 @@ pub async fn admin_user_disable_mfa(
         .await
     {
         Ok(()) => {
+            crate::protocol::sign_in_change_mail::notify_sign_in_change(
+                &state.identity,
+                state.email.as_ref(),
+                &state.audit,
+                target.id(),
+                &uid,
+                crate::identity::email::SignInChange::TotpRemoved,
+            )
+            .await;
             tracing::info!(user_id = %uid, admin = %crate::identity::email::mask_email_address(&session.user_email), "admin disabled MFA");
         }
         Err(e) => {
@@ -542,6 +551,15 @@ pub async fn admin_user_revoke_webauthn(
         .await
     {
         Ok(()) => {
+            crate::protocol::sign_in_change_mail::notify_sign_in_change(
+                &state.identity,
+                state.email.as_ref(),
+                &state.audit,
+                target.id(),
+                &uid,
+                crate::identity::email::SignInChange::PasskeyRemoved,
+            )
+            .await;
             tracing::info!(user_id = %uid, admin = %crate::identity::email::mask_email_address(&session.user_email), "admin revoked WebAuthn credential");
         }
         Err(e) => {
@@ -772,6 +790,15 @@ pub async fn admin_users_bulk_action(
 
     match form.bulk_action.as_str() {
         "deactivate" => {
+            if user_ids.iter().any(|uid| {
+                crate::protocol::admin_auth::is_own_operator_account(
+                    target.id(),
+                    &session.user_id,
+                    uid,
+                )
+            }) {
+                return super::handlers_common::bad_request(crate::protocol::admin_auth::OWN_ADMIN);
+            }
             bulk::bulk_deactivate_users(&state, &session, target.id(), &realm_name, &user_ids).await
         }
         "send_invite" => {

@@ -232,3 +232,77 @@ fn every_registered_security_key_is_reachable_from_yaml() {
         "the registry lost entries — every security leaf key must stay registered"
     );
 }
+
+#[test]
+fn a_lifetime_that_cannot_be_applied_is_refused() {
+    for (field, tail) in [
+        ("auth.session_ttl", "auth:\n  session_ttl: \"VALUE\"\n"),
+        (
+            "realms.acme.session_ttl",
+            "realms:\n  acme:\n    session_ttl: \"VALUE\"\n",
+        ),
+        (
+            "realms.acme.auth.token.magic_link_ttl",
+            "realms:\n  acme:\n    auth:\n      token:\n        magic_link_ttl: \"VALUE\"\n",
+        ),
+        (
+            "realms.acme.auth.token.set_password_token_ttl",
+            "realms:\n  acme:\n    auth:\n      token:\n        set_password_token_ttl: \"VALUE\"\n",
+        ),
+        (
+            "realms.acme.auth.token.device_code_ttl",
+            "realms:\n  acme:\n    auth:\n      token:\n        device_code_ttl: \"VALUE\"\n",
+        ),
+    ] {
+        let issues_for = |value: &str| {
+            Config::from_yaml_str(&prod_yaml("", "", &tail.replace("VALUE", value)))
+                .map_or_else(|e| e.to_string(), |_| String::new())
+        };
+        for value in ["106751992d", "10 minutes", "0s"] {
+            let message = issues_for(value);
+            assert!(message.contains(field), "{field}: {value}: {message:?}");
+        }
+        let message = issues_for("10m");
+        assert!(!message.contains(field), "{field}: 10m: {message:?}");
+    }
+}
+
+#[test]
+fn a_timeout_that_no_timer_can_hold_is_refused() {
+    for key in [
+        "request_timeout_secs",
+        "shutdown_timeout_secs",
+        "header_read_timeout_secs",
+        "tls_handshake_timeout_secs",
+        "http2_keepalive_interval_secs",
+    ] {
+        let issues_for = |seconds: u64| {
+            let tail = format!("operational:\n  {key}: {seconds}\n");
+            Config::from_yaml_str(&prod_yaml("", "", &tail))
+                .map_or_else(|e| e.to_string(), |_| String::new())
+        };
+        let field = format!("operational.{key}");
+        let hundred_years = 36_500 * 86_400;
+        for seconds in [hundred_years + 1, 9_223_372_036_854_775_807] {
+            let message = issues_for(seconds);
+            assert!(message.contains(&field), "{field}: {seconds}: {message:?}");
+        }
+        let message = issues_for(hundred_years);
+        assert!(!message.contains(&field), "{field}: {message:?}");
+    }
+}
+
+#[test]
+fn a_password_age_above_100_years_is_refused() {
+    let message = |days: u32| {
+        let policy = format!("password_policy: {{ max_age_days: {days} }}");
+        let realms = format!("realms:\n  acme:\n    auth:\n      {policy}\n");
+        Config::from_yaml_str(&prod_yaml("", "", &realms))
+            .map_or_else(|e| e.to_string(), |_| String::new())
+    };
+    let field = "realms.acme.auth.password_policy.max_age_days";
+    for days in [36_501, 107_000_000, u32::MAX] {
+        assert!(message(days).contains(field), "{days}: {}", message(days));
+    }
+    assert!(!message(36_500).contains(field), "{}", message(36_500));
+}

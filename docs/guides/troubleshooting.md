@@ -41,7 +41,7 @@ This guide covers the most common errors operators encounter when running Hearth
 1. Go to `/ui/admin/realms/<realm-name>/users/<user-id>`.
 2. Click **Reset MFA codes**.
 3. Share the new recovery codes with the user over a separate channel.
-4. The user can then log in with a recovery code and re-enroll their TOTP device.
+4. The user signs in with a recovery code. On **Account → Authenticator app**, the user removes the lost app with another recovery code and sets up a new one. Where a second factor is required, the old app and the remaining codes work until the new app is confirmed.
 
 **Remediation — API:**
 ```bash
@@ -329,7 +329,7 @@ It covers `/token`, `/revoke`, `/introspect` and `/device_authorization`, at the
 
 **Symptom:** Authorization request fails with `redirect_uri_mismatch` or the login page shows "Invalid redirect URI".
 
-**Cause:** The `redirect_uri` parameter in the authorization request does not exactly match any URI registered on the OAuth application.
+**Cause:** The `redirect_uri` parameter in the authorization request does not exactly match any URI registered on the OAuth application. (The port is ignored only for a registered `http://127.0.0.1` or `http://[::1]` address.)
 
 **Remediation:**
 

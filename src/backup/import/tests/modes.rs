@@ -101,6 +101,9 @@ fn overwrite_mode_refuses_over_a_live_realm() {
     importer
         .import_realm(slug, &reader, &opts_with_passphrase())
         .expect("first import");
+    let other_dir = TempDir::new().expect("archive tmpdir");
+    let other = make_test_archive(&other_dir, slug, realm_uuid);
+    let reader = BackupArchive::open(&other).expect("open");
 
     let opts = ImportOptions {
         mode: RestoreMode::Overwrite,
@@ -146,6 +149,9 @@ fn dry_run_overwrite_over_a_live_realm_predicts_the_refusal() {
     importer
         .import_realm(slug, &reader, &opts_with_passphrase())
         .expect("first import");
+    let other_dir = TempDir::new().expect("archive tmpdir");
+    let other = make_test_archive(&other_dir, slug, realm_uuid);
+    let reader = BackupArchive::open(&other).expect("open");
 
     let opts = ImportOptions {
         mode: RestoreMode::Overwrite,

@@ -32,11 +32,15 @@ TOTP and passkeys SHALL count as held also when the realm no longer offers them.
 - **THEN** the change is refused, and a current TOTP code starts it
 
 ### Requirement: A set-up from an open session needs a fresh sign-in
-An app or a device approval can lead a signed-in user to a set-up page or to another required action that changes sign-in methods. Hearth SHALL start it only if the user signed in within the last 5 minutes and that sign-in proved the TOTP or passkey that the user holds and the realm offers. Otherwise the user SHALL sign in again first, and then come back to the app request or the device page. A pushed authorization request can be read only once, so for it Hearth SHALL end the session and answer the app with `login_required`. A TOTP or passkey that the realm no longer offers SHALL be proved inside the set-up, as at sign-in.
+An app or a device approval can lead a signed-in user to a set-up page or to another required action that changes sign-in methods. Hearth SHALL start it only if the user signed in within the last 5 minutes and that sign-in proved the TOTP or passkey that the user holds and the realm offers. Otherwise the user SHALL sign in again first, and then come back to the app request or the device page. A signed or a pushed request can be read only once, so it SHALL come back with the values that Hearth read from it, a DPoP key binding included. A TOTP or passkey that the realm no longer offers SHALL be proved inside the set-up, as at sign-in.
 
 #### Scenario: App that requires MFA, old session
 - **WHEN** a user who signed in with a password two hours ago opens an app that requires MFA, and has no second factor
 - **THEN** Hearth sends the user to sign in, and after it to the set-up page
+
+#### Scenario: Pushed request with a DPoP key, old session
+- **WHEN** that app pushed the request with `dpop_jkt`
+- **THEN** after the sign-in and the set-up the app gets a code that only this key can redeem
 
 #### Scenario: Device approval, old session
 - **WHEN** the same user approves a device for that app

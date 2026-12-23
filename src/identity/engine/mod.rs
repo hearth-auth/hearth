@@ -3,6 +3,7 @@ use crate::identity::keys;
 use crate::identity::validation;
 
 pub(super) mod aat;
+mod access_cut;
 mod account_email;
 mod address_proof;
 mod advisory_lock;
@@ -13,6 +14,7 @@ mod audit_metadata;
 mod audit_record;
 mod bulk_import;
 pub(crate) mod client_jwks;
+mod client_metadata;
 mod config;
 mod consent;
 mod construct;
@@ -41,6 +43,7 @@ mod oauth_device;
 mod oauth_endpoints;
 mod oauth_token;
 mod operator_token;
+mod org_write;
 mod organizations;
 mod orphan_audit;
 mod passkey_rows;
@@ -51,6 +54,7 @@ mod prompt_none;
 mod protected_resources;
 mod rate_limit;
 mod realm_cascade;
+mod realm_restore;
 mod realm_write;
 mod realms;
 mod record_export;
@@ -96,7 +100,7 @@ use prompt_none::{StoredPromptNoneTracker, PROMPT_NONE_MAX_PROBES, PROMPT_NONE_W
 use rate_limit::{
     failure_count_is_forgotten, forget_failure_counts, parse_blob, prune_rate_tracker,
     remaining_lockout, AttemptTracker, PasswordResetWatermark, RateTrackerBlob,
-    RateTrackerLastFailure,
+    RateTrackerLastFailure, RecentFailures,
 };
 use realms::StoredSlugReservation;
 use retired_keys::KeyFamily;
@@ -107,7 +111,7 @@ pub use state::EmbeddedIdentityEngine;
 pub(crate) use token_claims::validate_claim_payload;
 use token_validation::{
     audience_cutoff_hash_hex, AUDIENCE_CUTOFF_HASH_HEX_LEN, AUDIENCE_TOKEN_CUTOFF_PREFIX,
-    CLIENT_TOKEN_CUTOFF_PREFIX, CLOCK_SKEW_SECS,
+    CLIENT_CUTOFF_KEPT_SECS, CLIENT_TOKEN_CUTOFF_PREFIX, CLOCK_SKEW_SECS,
 };
 
 #[cfg(test)]

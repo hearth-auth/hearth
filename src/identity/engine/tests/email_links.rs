@@ -117,6 +117,46 @@ fn magic_link_still_provisions_under_an_open_policy() {
 }
 
 #[test]
+fn a_new_user_of_a_sign_in_link_signs_in_after_the_realm_was_suspended_once() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = realm_with_registration_policy(&engine, RegistrationPolicy::Open);
+    for status in [RealmStatus::Suspended, RealmStatus::Active] {
+        engine
+            .update_realm(
+                &realm,
+                &UpdateRealmRequest {
+                    status: Some(status),
+                    ..UpdateRealmRequest::default()
+                },
+            )
+            .expect("change the status");
+    }
+    let token = magic_link_for_unknown_address(&engine, &realm, "newcomer@example.com");
+
+    let sign_in = engine
+        .redeem_magic_link(&realm, &token)
+        .expect("open realm must provision");
+    engine
+        .update_user(
+            &realm,
+            &sign_in.user_id,
+            &UpdateUserRequest {
+                status: Some(UserStatus::Active),
+                ..UpdateUserRequest::default()
+            },
+        )
+        .expect("activate");
+    engine
+        .start_session(
+            &realm,
+            &sign_in.user_id,
+            sign_in.access_generation,
+            &SessionContext::default(),
+        )
+        .expect("the first sign-in opens a session");
+}
+
+#[test]
 fn magic_link_for_an_existing_user_ignores_the_registration_policy() {
     let (_dir, engine, _clock) = setup_engine();
     let realm = realm_with_registration_policy(&engine, RegistrationPolicy::Disabled);
@@ -490,4 +530,47 @@ fn email_verify_token_cannot_be_redeemed_twice() {
         matches!(result2, Err(IdentityError::VerificationTokenInvalid)),
         "second redemption must fail; got: {result2:?}"
     );
+}
+
+fn move_to_new_address(engine: &EmbeddedIdentityEngine, realm: &RealmId, user: &User) {
+    let request = UpdateUserRequest {
+        email: Some("moved@example.com".to_string()),
+        ..UpdateUserRequest::default()
+    };
+    engine
+        .update_user(realm, user.id(), &request)
+        .expect("change the address");
+}
+
+#[test]
+fn a_verification_link_proves_only_the_address_it_was_sent_to() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    let user = create_test_user(&engine, &realm);
+    let token = engine
+        .issue_email_verification_token(&realm, user.id())
+        .expect("issue token");
+    move_to_new_address(&engine, &realm, &user);
+
+    assert!(matches!(
+        engine.verify_email_token(&realm, &token),
+        Err(IdentityError::VerificationTokenInvalid)
+    ));
+    let user = engine.get_user(&realm, user.id()).expect("get user");
+    assert!(!user.expect("user").email_verified());
+}
+
+#[test]
+fn a_magic_link_signs_in_only_at_the_address_it_was_sent_to() {
+    let (_dir, engine, _clock) = setup_engine();
+    let (realm, user) = magic_link_realm_with_ttl(&engine, 30 * 60 * 1_000_000);
+    let link = engine
+        .request_magic_link(&realm, user.email())
+        .expect("request");
+    move_to_new_address(&engine, &realm, &user);
+
+    assert!(matches!(
+        engine.validate_magic_link(&realm, link.token()),
+        Err(IdentityError::MagicLinkTokenInvalid)
+    ));
 }
