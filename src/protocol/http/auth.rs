@@ -1172,11 +1172,7 @@ pub(crate) async fn resolve_realm_by_name(
             .into_response()),
         Err(e) => {
             tracing::warn!(error = %e, realm_name = %name, "realm lookup failed");
-            Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "internal_error"})),
-            )
-                .into_response())
+            Err(identity_error_to_response(&e).into_response())
         }
     }
 }

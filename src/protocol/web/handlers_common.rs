@@ -206,6 +206,15 @@ pub(crate) fn too_many_requests(state: &super::WebState, msg: &str) -> Response 
     )
 }
 
+pub(crate) fn lookup_failed(err: &crate::identity::IdentityError) -> Response {
+    let status = if crate::protocol::http::credential_unavailable_response(err).is_some() {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    render_status(&ServerErrorTemplate::new(), status)
+}
+
 pub(crate) fn server_error() -> Response {
     render_status(
         &ServerErrorTemplate::new(),
