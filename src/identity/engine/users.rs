@@ -295,7 +295,7 @@ impl EmbeddedIdentityEngine {
         linked: impl Fn() -> Result<RowChange, IdentityError>,
         audit_ctx: Option<&AuditContext>,
     ) -> Result<User, IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_active_or_importing_realm(realm_id)?;
 
         let actor = audit_ctx.map_or(Actor::System, |ctx| ctx.actor.clone());
         let (_, user) = self
@@ -759,7 +759,7 @@ impl UserEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         request: &UpdateUserRequest,
     ) -> Result<User, IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_active_or_importing_realm(realm_id)?;
         self.update_user_impl(realm_id, user_id, request, None)
     }
 

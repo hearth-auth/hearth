@@ -30,7 +30,7 @@ fn durable_engine() -> (
     (dir, engine, storage, audit)
 }
 
-fn import_request(email: &str) -> ImportUserRequest {
+pub(super) fn import_request(email: &str) -> ImportUserRequest {
     ImportUserRequest {
         id: None,
         email: email.to_string(),

@@ -28,7 +28,7 @@ impl EmbeddedIdentityEngine {
                 operation: "create_organization",
             });
         }
-        self.require_active_realm(realm_id)?;
+        self.require_active_or_importing_realm(realm_id)?;
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(quotas) = &realm.config().quotas {
                 if let Some(max) = quotas.max_orgs {

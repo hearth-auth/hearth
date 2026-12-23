@@ -201,7 +201,7 @@ async fn a_finished_import_is_not_replaced_by_a_second_one() {
     assert!(
         matches!(
             second,
-            Err(MigrationError::Identity(IdentityError::DuplicateRealmName))
+            Err(MigrationError::RealmExists { ref name }) if name == "acme"
         ),
         "{second:?}"
     );

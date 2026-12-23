@@ -11,7 +11,7 @@ use crate::identity::email::EmailBranding;
 use crate::identity::federation::LinkMode;
 use crate::rbac::{Group, PermissionDefinition, ProtectedResource, Role, ScopeBundle};
 
-use super::realm_restore::UnfinishedRestore;
+use super::realm_restore::{UnfinishedRestore, IMPORT_MARK};
 use super::user::RequiredAction;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -401,6 +401,11 @@ impl Realm {
 
     pub fn unfinished_restore(&self) -> Option<&UnfinishedRestore> {
         self.unfinished_restore.as_ref()
+    }
+
+    pub(crate) fn is_unfinished_import(&self) -> bool {
+        let unfinished = self.unfinished_restore.as_ref();
+        unfinished.and_then(|import| import.archive.as_deref()) == Some(IMPORT_MARK)
     }
 
     pub fn restored_from(&self) -> Option<&str> {

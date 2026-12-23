@@ -590,17 +590,17 @@ pub fn warn_about_unfinished_realms(engine: &dyn IdentityEngine) -> Result<(), I
                 warn!(
                     realm = realm.name(),
                     %realm_id,
-                    "a restore of this archived realm did not finish and part of its data can be \
-                     missing; run the restore again, or delete the realm with DELETE \
+                    "a restore or an import of this archived realm did not finish and part of \
+                     its data can be missing; run it again, or delete the realm with DELETE \
                      /admin/realms/{realm_id} as a system-realm admin"
                 );
             } else if realm.unfinished_restore().is_some() {
                 warn!(
                     realm = realm.name(),
                     %realm_id,
-                    "a restore of this realm did not finish, so the realm is closed and part of \
-                     its data can be missing; run the restore again, or unsuspend the realm to \
-                     open it as it is"
+                    "a restore or an import of this realm did not finish, so the realm is \
+                     closed and part of its data can be missing; run it again, or unsuspend \
+                     the realm to open it as it is"
                 );
             }
         }

@@ -118,6 +118,19 @@ impl EmbeddedIdentityEngine {
         self.require_active_realm(realm_id)
     }
 
+    pub(super) fn require_active_or_importing_realm(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(), IdentityError> {
+        let realm = self.get_realm(realm_id)?;
+        if realm.is_some_and(|realm| {
+            realm.status() == RealmStatus::Suspended && realm.is_unfinished_import()
+        }) {
+            return Ok(());
+        }
+        self.require_active_realm(realm_id)
+    }
+
     pub(super) fn require_realm_to_configure(
         &self,
         realm_id: &RealmId,
