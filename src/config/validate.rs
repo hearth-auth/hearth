@@ -249,6 +249,11 @@ impl Config {
         }
         validate_realm_auth_configs_all(self.realms.as_ref(), &mut issues);
         validate_mfa_is_satisfiable(&self.auth, self.realms.as_ref(), &mut issues);
+        realm_auth::check_duration(
+            "auth.session_ttl".to_string(),
+            self.auth.session_ttl.as_deref(),
+            &mut issues,
+        );
         validate_realm_applications_all(self.realms.as_ref(), &mut issues);
         validate_realm_organizations_all(self.realms.as_ref(), &mut issues);
         validate_realm_federation_keys_all(self.realms.as_ref(), &mut issues);

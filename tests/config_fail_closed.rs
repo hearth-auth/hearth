@@ -232,3 +232,37 @@ fn every_registered_security_key_is_reachable_from_yaml() {
         "the registry lost entries — every security leaf key must stay registered"
     );
 }
+
+#[test]
+fn a_lifetime_that_cannot_be_applied_is_refused() {
+    for (field, tail) in [
+        ("auth.session_ttl", "auth:\n  session_ttl: \"VALUE\"\n"),
+        (
+            "realms.acme.session_ttl",
+            "realms:\n  acme:\n    session_ttl: \"VALUE\"\n",
+        ),
+        (
+            "realms.acme.auth.token.magic_link_ttl",
+            "realms:\n  acme:\n    auth:\n      token:\n        magic_link_ttl: \"VALUE\"\n",
+        ),
+        (
+            "realms.acme.auth.token.set_password_token_ttl",
+            "realms:\n  acme:\n    auth:\n      token:\n        set_password_token_ttl: \"VALUE\"\n",
+        ),
+        (
+            "realms.acme.auth.token.device_code_ttl",
+            "realms:\n  acme:\n    auth:\n      token:\n        device_code_ttl: \"VALUE\"\n",
+        ),
+    ] {
+        let issues_for = |value: &str| {
+            Config::from_yaml_str(&prod_yaml("", "", &tail.replace("VALUE", value)))
+                .map_or_else(|e| e.to_string(), |_| String::new())
+        };
+        for value in ["106751992d", "10 minutes", "0s"] {
+            let message = issues_for(value);
+            assert!(message.contains(field), "{field}: {value}: {message:?}");
+        }
+        let message = issues_for("10m");
+        assert!(!message.contains(field), "{field}: 10m: {message:?}");
+    }
+}

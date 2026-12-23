@@ -192,9 +192,13 @@ fn reconcile_yaml_groups(
                 realm_id: realm_id.clone(),
                 name: g.name.clone(),
                 slug: g.slug.clone().unwrap_or_else(|| {
-                    let mut slug = g.name.to_lowercase().replace(' ', "-");
-                    slug.truncate(63);
-                    slug
+                    g.name
+                        .to_lowercase()
+                        .replace(' ', "-")
+                        .char_indices()
+                        .take_while(|(start, c)| start + c.len_utf8() <= 63)
+                        .map(|(_, c)| c)
+                        .collect()
                 }),
                 description: g.description.clone(),
                 created_at: Timestamp::from_micros(0),
