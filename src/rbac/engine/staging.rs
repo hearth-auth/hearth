@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::ops::ControlFlow;
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::Arc;
 
 use crate::core::{Clock, ImportOutcome, RealmId, UserId};
 use crate::storage::StorageEngine;
@@ -9,10 +9,8 @@ use crate::rbac::error::RbacError;
 use crate::rbac::keys;
 use crate::rbac::store::{RbacStore, StagedRows};
 use crate::rbac::types::{
-    AssignmentId, Group, GroupId, GroupMember, GroupMembershipEdge, Role, RoleAssignment, RoleId,
-    Subject,
+    AssignmentId, Group, GroupMembershipEdge, Role, RoleAssignment, RoleId, Subject,
 };
-use crate::rbac::SvBumper;
 
 use super::{EmbeddedRbacEngine, RoleReferences};
 
@@ -21,7 +19,6 @@ impl EmbeddedRbacEngine {
         Self {
             store: RbacStore::new(storage),
             clock,
-            sv_bumper: OnceLock::new(),
             assign_write_lock: std::sync::Mutex::new(()),
         }
     }
@@ -244,29 +241,6 @@ impl EmbeddedRbacEngine {
             return None;
         }
         uuid::Uuid::parse_str(user).ok().map(UserId::new)
-    }
-
-    pub fn init_sv_bumper(&self, bumper: &Arc<dyn SvBumper>) {
-        let _ = self.sv_bumper.set(Arc::downgrade(bumper));
-    }
-
-    pub(super) fn bump_sv_for_user(&self, realm_id: &RealmId, user_id: &UserId) {
-        if let Some(b) = self.sv_bumper.get().and_then(Weak::upgrade) {
-            b.bump_user_sessions(realm_id, user_id);
-        }
-    }
-
-    pub(super) fn bump_sv_for_group_members(&self, realm_id: &RealmId, group_id: &GroupId) {
-        let prefix = keys::gm_forward_scan_prefix(group_id);
-        let end = keys::prefix_end(&prefix);
-        let Ok(entries) = self.store.scan(realm_id, &prefix, &end) else {
-            return;
-        };
-        for entry in &entries {
-            if let Ok(GroupMember::User(uid)) = Self::de::<GroupMember>(&entry.value) {
-                self.bump_sv_for_user(realm_id, &uid);
-            }
-        }
     }
 
     pub(super) fn ser<T: serde::Serialize>(v: &T) -> Result<Vec<u8>, RbacError> {

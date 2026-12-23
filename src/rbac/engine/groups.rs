@@ -195,7 +195,7 @@ impl GroupEngine for EmbeddedRbacEngine {
         group_id: &GroupId,
         member: &GroupMember,
     ) -> Result<GroupMembership, RbacError> {
-        let guard = self.lock_writes();
+        let _guard = self.lock_writes();
         if self.load_group(realm_id, group_id)?.is_none() {
             return Err(RbacError::GroupNotFound);
         }
@@ -228,13 +228,6 @@ impl GroupEngine for EmbeddedRbacEngine {
             ],
         )?;
 
-        drop(guard);
-
-        match member {
-            GroupMember::User(uid) => self.bump_sv_for_user(realm_id, uid),
-            GroupMember::Group(gid) => self.bump_sv_for_group_members(realm_id, gid),
-        }
-
         Ok(membership)
     }
 
@@ -248,11 +241,6 @@ impl GroupEngine for EmbeddedRbacEngine {
             .delete(realm_id, &keys::encode_gm_forward(group_id, member))?;
         self.store
             .delete(realm_id, &keys::encode_gm_reverse(member, group_id))?;
-
-        match member {
-            GroupMember::User(uid) => self.bump_sv_for_user(realm_id, uid),
-            GroupMember::Group(gid) => self.bump_sv_for_group_members(realm_id, gid),
-        }
 
         Ok(())
     }

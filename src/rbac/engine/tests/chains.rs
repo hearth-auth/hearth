@@ -262,40 +262,6 @@ fn a_parent_that_is_named_twice_is_stored_once() {
     assert_eq!(created.parent_roles, [parent]);
 }
 
-struct LockProbe {
-    engine: std::sync::OnceLock<Arc<EmbeddedRbacEngine>>,
-    free: std::sync::Mutex<Vec<bool>>,
-}
-
-impl SvBumper for LockProbe {
-    fn bump_user_sessions(&self, _: &RealmId, _: &UserId) {
-        let engine = self.engine.get().expect("engine");
-        let free = engine.assign_write_lock.try_lock().is_ok();
-        self.free.lock().expect("free").push(free);
-    }
-}
-
-#[test]
-fn raising_the_versions_of_a_groups_members_leaves_other_writes_free() {
-    let (e, realm) = mk_engine();
-    let e = Arc::new(e);
-    let (outer, inner) = (mk_group(&e, &realm, "outer"), mk_group(&e, &realm, "inner"));
-    let user = GroupMember::User(UserId::generate());
-    e.add_group_member(&realm, &inner, &user).expect("member");
-
-    let probe = Arc::new(LockProbe {
-        engine: std::sync::OnceLock::new(),
-        free: std::sync::Mutex::new(Vec::new()),
-    });
-    assert!(probe.engine.set(Arc::clone(&e)).is_ok());
-    let bumper: Arc<dyn SvBumper> = probe.clone();
-    e.init_sv_bumper(&bumper);
-    e.add_group_member(&realm, &outer, &GroupMember::Group(inner))
-        .expect("nest");
-    e.add_group_member(&realm, &outer, &user).expect("member");
-    assert_eq!(*probe.free.lock().expect("free"), [true, true]);
-}
-
 #[test]
 fn a_role_that_lost_its_name_to_a_restored_one_still_counts_in_a_chain() {
     let (e, realm) = mk_engine();

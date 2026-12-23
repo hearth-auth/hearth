@@ -41,7 +41,7 @@ pub trait OidcEndpointEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         request: &TokenRevocationRequest,
-    ) -> Result<(), IdentityError>;
+    ) -> Result<bool, IdentityError>;
 
     fn introspect_token(
         &self,

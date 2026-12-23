@@ -166,7 +166,6 @@ impl RoleEngine for EmbeddedRbacEngine {
             puts.push((keys::encode_role(&child.id), Self::ser(&child)?));
         }
         let mut deletes = org_rows;
-        let mut subjects = Vec::new();
         for (role_idx, assignment, aid) in assignments {
             deletes.push(role_idx);
             deletes.push(keys::encode_assignment(&aid));
@@ -175,7 +174,6 @@ impl RoleEngine for EmbeddedRbacEngine {
                     Subject::User(u) => keys::encode_assign_user(u, &aid),
                     Subject::Group(g) => keys::encode_assign_group(g, &aid),
                 });
-                subjects.push(a.subject);
             }
         }
         deletes.push(keys::encode_role(role_id));
@@ -183,12 +181,6 @@ impl RoleEngine for EmbeddedRbacEngine {
         self.store.write_batch(realm_id, &puts, &deletes)?;
         drop(guard);
 
-        for subject in &subjects {
-            match subject {
-                Subject::User(uid) => self.bump_sv_for_user(realm_id, uid),
-                Subject::Group(gid) => self.bump_sv_for_group_members(realm_id, gid),
-            }
-        }
         Ok(())
     }
 

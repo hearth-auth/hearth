@@ -34,7 +34,7 @@ describe("TypeScript SDK: JWKS Validation", () => {
     // 2. The token's own header names the key that signed it.
     const header = jose.decodeProtectedHeader(bootstrap.access_token);
     expect(header.alg).toBe("EdDSA");
-    expect(header.typ).toBe("JWT");
+    expect(header.typ).toBe("at+jwt");
     expect(header.kid).toBeTruthy();
 
     // 3. That key is the *realm's*, not the global one. Each realm holds its
