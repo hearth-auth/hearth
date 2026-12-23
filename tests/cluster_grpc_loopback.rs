@@ -5,9 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hearth::cluster::{serve, ClusterEngine, ClusterError, HearthNode, PeerFaults};
+use hearth::cluster::membership_plan::MembershipRequest;
+use hearth::cluster::{
+    serve, ClusterEngine, ClusterError, FollowerStamp, HearthNode, HearthRaftConfig,
+    IncomingRpcDispatch, PeerFaults,
+};
 use hearth::config::ClusterConfig;
 use hearth::core::RealmId;
+use hearth::metrics::ForwardedWriteOutcomeLabel;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -670,6 +675,242 @@ async fn a_certificate_that_names_another_node_is_refused_on_both_sides() {
         term_before,
         "a refused RPC moved the term"
     );
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_forwarded_write_delivered_after_its_caller_gave_up_is_not_written() {
+    let (cluster, leader_id, _) = cluster_with_committed_baseline(Some(500), 1).await;
+    let follower = cluster.peers_of(leader_id)[0];
+    let faults = &cluster.faults[cluster.pos_of(follower)];
+    let realm = baseline_realm();
+    cluster
+        .engine_for(follower)
+        .put(&realm, b"row", b"first")
+        .await
+        .expect("a forwarded put on a healthy cluster");
+
+    faults.hold_forwards(leader_id);
+    let old = cluster
+        .engine_for(follower)
+        .put(&realm, b"row", b"old")
+        .await;
+    assert!(
+        matches!(old, Err(ClusterError::ForwardOutcomeUnknown { .. })),
+        "a forward held on the wire has an unknown outcome: {old:?}"
+    );
+    cluster
+        .engine_for(leader_id)
+        .put(&realm, b"row", b"new")
+        .await
+        .expect("a newer put on the leader");
+    assert_eq!(faults.deliver_held_forwards(leader_id).await, 1);
+
+    assert_eq!(
+        cluster
+            .engine_for(leader_id)
+            .get(&realm, b"row")
+            .await
+            .expect("get"),
+        Some(b"new".to_vec()),
+        "the write its caller gave up on replaced a newer confirmed write"
+    );
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_forwarded_write_that_spends_a_second_on_the_way_is_written() {
+    let (cluster, leader_id, _) = cluster_with_committed_baseline(None, 1).await;
+    let follower = cluster.peers_of(leader_id)[0];
+    let faults = &cluster.faults[cluster.pos_of(follower)];
+    let realm = baseline_realm();
+
+    faults.delay(leader_id, Duration::from_secs(1));
+    let sent_before = faults.forwards_sent(leader_id);
+    cluster
+        .engine_for(follower)
+        .put(&realm, b"row", b"slow")
+        .await
+        .expect("a second on the way is no reason to refuse a write");
+    assert_eq!(
+        faults.forwards_sent(leader_id) - sent_before,
+        1,
+        "the leader took the write the first time"
+    );
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_first_write_after_an_election_is_forwarded_to_the_new_leader() {
+    let (cluster, old_leader, _) = cluster_with_committed_baseline(None, 1).await;
+    let new_leader = cluster
+        .engine_for(old_leader)
+        .transfer_leadership()
+        .await
+        .expect("transfer");
+    for node in cluster.peers_of(new_leader) {
+        cluster
+            .engine_for(node)
+            .put(&baseline_realm(), format!("from{node}").as_bytes(), b"v")
+            .await
+            .unwrap_or_else(|e| panic!("the first write of node {node} failed: {e}"));
+    }
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_forwarded_membership_change_delivered_after_its_caller_gave_up_changes_nothing() {
+    let (cluster, leader_id, _) = cluster_with_committed_baseline(Some(500), 1).await;
+    let follower = cluster.peers_of(leader_id)[0];
+    let faults = &cluster.faults[cluster.pos_of(follower)];
+    let add = MembershipRequest::Add {
+        node_id: 4,
+        addr: "127.0.0.1:1".to_string(),
+    };
+
+    faults.hold_forwards(leader_id);
+    let old = cluster
+        .engine_for(follower)
+        .change_members(add, "an operator")
+        .await;
+    assert!(
+        matches!(old, Err(ClusterError::MembershipOutcomeUnknown { .. })),
+        "a change held on the wire has an unknown outcome: {old:?}"
+    );
+    assert_eq!(faults.deliver_held_forwards(leader_id).await, 1);
+
+    let members: Vec<u64> = cluster
+        .engine_for(leader_id)
+        .raft_metrics()
+        .expect("metrics")
+        .membership_config
+        .nodes()
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(members, [1, 2, 3], "the late change was made");
+    cluster.shutdown();
+}
+
+async fn plant_a_stale_stamp(cluster: &TestCluster, leader_id: u64, follower_id: u64) {
+    let follower = cluster.engine_for(follower_id);
+    let heartbeats = &cluster.faults[cluster.pos_of(leader_id)];
+    heartbeats.isolate(follower_id);
+    let heartbeat = openraft::raft::AppendEntriesRequest::<HearthRaftConfig> {
+        vote: follower.raft_metrics().expect("metrics").vote,
+        prev_log_id: None,
+        entries: vec![],
+        leader_commit: None,
+    };
+    let mut payload = Vec::new();
+    ciborium::into_writer(&heartbeat, &mut payload).expect("encode");
+    let of_an_earlier_process = FollowerStamp {
+        process_epoch: 0,
+        monotonic_ms: 0,
+    };
+    let plant = async || {
+        IncomingRpcDispatch::append_entries(
+            &**follower,
+            &payload,
+            None,
+            None,
+            Some(of_an_earlier_process),
+            Instant::now(),
+        )
+        .await
+        .map(drop)
+    };
+    poll::eventually(Duration::from_secs(10), async || {
+        plant().await?;
+        match heartbeats.dropped(follower_id) {
+            0 => Err("the leader may still have a heartbeat on the way".to_string()),
+            _ => Ok(()),
+        }
+    })
+    .await;
+    plant().await.expect("a heartbeat of the present leader");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
+    let (cluster, leader_id, _) = cluster_with_committed_baseline(None, 1).await;
+    let follower_id = cluster.peers_of(leader_id)[0];
+    let too_late =
+        || hearth::metrics::metrics().forwarded_writes(ForwardedWriteOutcomeLabel::TooLate);
+    let refused_before = too_late();
+    plant_a_stale_stamp(&cluster, leader_id, follower_id).await;
+
+    let writer = Arc::clone(cluster.engine_for(follower_id));
+    let write = tokio::spawn(async move { writer.put(&baseline_realm(), b"row", b"v").await });
+    poll::eventually(Duration::from_secs(10), async || {
+        match too_late() - refused_before {
+            0 => Err("the leader has not refused the write yet"),
+            _ => Ok(()),
+        }
+    })
+    .await;
+    cluster.faults[cluster.pos_of(leader_id)].heal(follower_id);
+    write
+        .await
+        .expect("join")
+        .expect("the write goes through with the next stamp");
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_membership_change_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
+    let (cluster, leader_id, _) = cluster_with_committed_baseline(None, 1).await;
+    let follower_id = cluster.peers_of(leader_id)[0];
+    let forwards = &cluster.faults[cluster.pos_of(follower_id)];
+    let sent_before = forwards.forwards_sent(leader_id);
+    plant_a_stale_stamp(&cluster, leader_id, follower_id).await;
+
+    let operator = Arc::clone(cluster.engine_for(follower_id));
+    let add = MembershipRequest::Add {
+        node_id: 4,
+        addr: "127.0.0.1:1".to_string(),
+    };
+    let change = tokio::spawn(async move { operator.change_members(add, "an operator").await });
+    poll::eventually(Duration::from_secs(20), async || {
+        match forwards.forwards_sent(leader_id) - sent_before {
+            0 => Err("the change is not sent yet"),
+            _ => Ok(()),
+        }
+    })
+    .await;
+    cluster.faults[cluster.pos_of(leader_id)].heal(follower_id);
+    change
+        .await
+        .expect("join")
+        .expect("the change goes through with the next stamp");
+    assert_eq!(
+        forwards.forwards_sent(leader_id) - sent_before,
+        2,
+        "the first one was refused"
+    );
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_leader_counts_a_late_forward_whose_caller_is_gone() {
+    let (cluster, leader_id, _) = cluster_with_committed_baseline(Some(500), 1).await;
+    let follower = cluster.peers_of(leader_id)[0];
+    let faults = &cluster.faults[cluster.pos_of(follower)];
+    let too_late =
+        || hearth::metrics::metrics().forwarded_writes(ForwardedWriteOutcomeLabel::TooLate);
+    let refused_before = too_late();
+
+    faults.hold_forwards(leader_id);
+    let old = cluster
+        .engine_for(follower)
+        .put(&baseline_realm(), b"row", b"old")
+        .await;
+    assert!(
+        matches!(old, Err(ClusterError::ForwardOutcomeUnknown { .. })),
+        "a forward held on the wire has an unknown outcome: {old:?}"
+    );
+    assert_eq!(faults.deliver_held_forwards(leader_id).await, 1);
+
+    assert_eq!(too_late() - refused_before, 1);
     cluster.shutdown();
 }
 

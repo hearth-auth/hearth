@@ -28,6 +28,8 @@ use super::{
     Webhook, WebhookId,
 };
 
+#[macro_use]
+mod calls;
 mod carried;
 mod define;
 use carried::Carried;

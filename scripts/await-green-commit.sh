@@ -57,8 +57,8 @@ echo "Deadline: ${TIMEOUT_SECONDS}s   Poll interval: ${POLL_SECONDS}s"
 while :; do
     attempts=$((attempts + 1))
 
-    if "$GH_BIN" api \
-        "repos/${REPO}/commits/${COMMIT_SHA}/check-runs?per_page=100" \
+    if "$GH_BIN" api -X GET -f "check_name=${CHECK_NAME}" -F per_page=100 \
+        "repos/${REPO}/commits/${COMMIT_SHA}/check-runs" \
         > "$response" 2>/dev/null
     then
         api_reached=1
@@ -101,7 +101,7 @@ while :; do
         if [[ "$api_reached" -eq 0 ]]; then
             die "The GitHub API was never reached in ${TIMEOUT_SECONDS}s. Refusing to publish."
         fi
-        die "No verdict from '${CHECK_NAME}' within ${TIMEOUT_SECONDS}s. Refusing to publish."
+        die "No verdict from '${CHECK_NAME}' within ${TIMEOUT_SECONDS}s. Refusing to publish. For the release validation: is there a server tag on this commit?"
     fi
 
     sleep "$POLL_SECONDS"
