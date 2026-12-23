@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::core::{ImportOutcome, OrganizationId, RealmId, UserId};
 use crate::storage::write_pipeline::WritePipeline;
-use crate::storage::{EntryVisitor, ScanEntry, StorageEngine, StorageError};
+use crate::storage::{EntryVisitor, Precondition, ScanEntry, StorageEngine, StorageError};
 
 use super::error::RbacError;
 use super::keys;
@@ -88,6 +88,19 @@ impl RbacStore {
         self.write_then_invalidate(realm_id, || self.storage.put_batch(realm_id, entries))
     }
 
+    pub(super) fn create_named(
+        &self,
+        realm_id: &RealmId,
+        (row_key, row): (Vec<u8>, Vec<u8>),
+        (name_key, id): (Vec<u8>, Vec<u8>),
+    ) -> Result<bool, StorageError> {
+        let unused = [Precondition::absent(name_key.clone())];
+        let rows = [(row_key, row), (name_key, id)];
+        self.write_then_invalidate(realm_id, || {
+            self.storage.write_batch_if(realm_id, &unused, &rows, &[])
+        })
+    }
+
     pub(super) fn write_batch(
         &self,
         realm_id: &RealmId,
@@ -96,6 +109,19 @@ impl RbacStore {
     ) -> Result<(), StorageError> {
         self.write_then_invalidate(realm_id, || {
             self.storage.write_batch(realm_id, puts, deletes)
+        })
+    }
+
+    pub(super) fn write_batch_if(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<bool, StorageError> {
+        self.write_then_invalidate(realm_id, || {
+            self.storage
+                .write_batch_if(realm_id, conditions, puts, deletes)
         })
     }
 

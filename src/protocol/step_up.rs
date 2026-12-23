@@ -3,7 +3,7 @@ use base64::Engine as _;
 use serde::Deserialize;
 
 use crate::core::FormSecret;
-use crate::identity::{CleartextPassword, StepUpAssertion, StepUpProof};
+use crate::identity::{CleartextPassword, StepUpAssertion, StepUpError, StepUpProof};
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +84,31 @@ pub(crate) fn set_retry_after(
         axum::http::header::RETRY_AFTER,
         axum::http::HeaderValue::from(secs),
     );
+}
+
+pub(crate) fn step_up_error_response(error: &StepUpError) -> axum::response::Response {
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse as _;
+    match error {
+        StepUpError::Overloaded { retry_after } => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, retry_after.as_secs().to_string())],
+            axum::Json(serde_json::json!({
+                "error": "temporarily_unavailable",
+                "error_description": "step-up verification is shedding load; retry shortly",
+            })),
+        )
+            .into_response(),
+        StepUpError::Locked { retry_after } => locked_json_response(*retry_after),
+        _ => (
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "error": "step_up_required",
+                "error_description": error.to_string(),
+            })),
+        )
+            .into_response(),
+    }
 }
 
 pub(crate) fn locked_json_response(retry_after: std::time::Duration) -> axum::response::Response {

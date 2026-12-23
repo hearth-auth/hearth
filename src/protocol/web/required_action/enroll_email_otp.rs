@@ -95,7 +95,14 @@ pub async fn enroll_email_otp_page(
     let Ok(Some(user)) = state.identity.get_user(&realm, &user_id) else {
         return handlers_common::server_error();
     };
-    if user.email_otp_enabled() {
+    let offered = match state.identity.second_factors(&realm, &user_id).await {
+        Ok(factors) => factors.email_otp_offered(),
+        Err(e) => {
+            tracing::warn!(error = %e, "enroll_email_otp_page: factor lookup failed");
+            return handlers_common::server_error();
+        }
+    };
+    if user.email_otp_enabled() || !offered {
         let secure = state.is_secure_request(&headers);
         return skip_satisfied_action(
             &state,
@@ -103,7 +110,11 @@ pub async fn enroll_email_otp_page(
             &user_id,
             claims,
             RequiredAction::EnrollEmailOtp,
-            "email_otp_already_enabled",
+            if offered {
+                "email_otp_already_enabled"
+            } else {
+                "method_not_offered"
+            },
             &client_context(&state, &headers, peer_addr),
             secure,
             now,
@@ -236,9 +247,7 @@ pub async fn enroll_email_otp_verify_submit(
         }
     }
 
-    if let Err(response) =
-        email_otp::record_email_otp_enrolled(&state, &realm, &user_id, &claims).await
-    {
+    if let Err(response) = email_otp::record_email_otp_enrolled(&state, &realm, &user_id).await {
         return response;
     }
 

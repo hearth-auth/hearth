@@ -6,6 +6,10 @@ pub(crate) const RBAC_KEY_PREFIX: &[u8] = b"rba:";
 
 pub(crate) const ROLE_PREFIX: &str = "rba:role:";
 pub(crate) const ROLE_NAME_PREFIX: &str = "rba:role:name:";
+pub(crate) const ROLE_LAST_USE_PREFIX: &str = "rba:role_use:";
+pub(crate) const GROUP_LAST_USE_PREFIX: &str = "rba:group_use:";
+pub(crate) const ROLE_HIERARCHY: &[u8] = b"rba:hierarchy:role";
+pub(crate) const GROUP_HIERARCHY: &[u8] = b"rba:hierarchy:group";
 pub(crate) const GROUP_PREFIX: &str = "rba:group:";
 pub(crate) const GROUP_SLUG_PREFIX: &str = "rba:group:slug:";
 pub(crate) const ASSIGN_USER_PREFIX: &str = "rba:assign:user:";
@@ -22,6 +26,22 @@ pub(crate) const ORG_ROLE_PREFIX: &str = "rba:org_role:";
 
 pub(crate) fn encode_role(role_id: &RoleId) -> Vec<u8> {
     format!("{ROLE_PREFIX}{}", role_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn encode_role_last_use(role_id: &RoleId) -> Vec<u8> {
+    format!("{ROLE_LAST_USE_PREFIX}{}", role_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn encode_group_last_use(group_id: &GroupId) -> Vec<u8> {
+    format!("{GROUP_LAST_USE_PREFIX}{}", group_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn role_scan_prefix() -> &'static [u8] {
+    ROLE_PREFIX.as_bytes()
+}
+
+pub(crate) fn is_role_name(key: &[u8]) -> bool {
+    key.starts_with(ROLE_NAME_PREFIX.as_bytes())
 }
 
 pub(crate) fn encode_role_name(realm_id: &RealmId, name: &str) -> Vec<u8> {

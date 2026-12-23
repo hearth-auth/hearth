@@ -415,6 +415,7 @@ pub struct CreateRealmRequest {
 pub struct UpdateRealmRequest {
     pub name: Option<String>,
     pub status: Option<RealmStatus>,
+    pub only_from_status: Option<RealmStatus>,
     pub config: Option<RealmConfig>,
 }
 

@@ -495,7 +495,7 @@ pub(super) async fn admin_send_password_email(
         (status, Json(serde_json::json!({ "error": error }))).into_response()
     };
     match send_password_email(
-        &state.identity,
+        &auth.identity(&state),
         state.email.as_deref(),
         &state.abuse_guards,
         state.audit.as_ref(),
@@ -794,27 +794,14 @@ pub(super) async fn admin_patch_user_required_actions(
         Err(e) => return e,
     };
 
-    let user = match state.identity.get_user(&realm_id, &uid) {
-        Ok(Some(u)) => u,
-        Ok(None) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({"error": "user not found"})),
-            )
-                .into_response()
-        }
-        Err(e) => return identity_error_to_response(&e).into_response(),
-    };
-
-    let actions = merged_required_actions(user.required_actions(), &add_actions, &remove_actions);
-
     let updated = match state
         .identity
         .update_user(
             &realm_id,
             &uid,
             &UpdateUserRequest {
-                required_actions: Some(actions),
+                add_required_actions: add_actions.clone(),
+                remove_required_actions: remove_actions.clone(),
                 ..Default::default()
             },
         )
@@ -847,21 +834,6 @@ pub(super) async fn admin_patch_user_required_actions(
         Json(proto_to_rest_json(&pb::User::from(&updated))),
     )
         .into_response()
-}
-
-fn merged_required_actions(
-    current: &[crate::identity::RequiredAction],
-    add_actions: &[crate::identity::RequiredAction],
-    remove_actions: &[crate::identity::RequiredAction],
-) -> Vec<crate::identity::RequiredAction> {
-    let mut actions = current.to_vec();
-    for a in add_actions {
-        if !actions.contains(a) {
-            actions.push(*a);
-        }
-    }
-    actions.retain(|a| !remove_actions.contains(a));
-    actions
 }
 
 fn parse_required_actions(

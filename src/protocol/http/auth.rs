@@ -605,6 +605,10 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::InvalidMfaCode => (StatusCode::UNAUTHORIZED, "invalid MFA code"),
         IdentityError::MfaNotEnabled => (StatusCode::BAD_REQUEST, "MFA not enabled"),
         IdentityError::MfaAlreadyEnabled => (StatusCode::CONFLICT, "MFA already enabled"),
+        IdentityError::LastSignInMethod => (
+            StatusCode::CONFLICT,
+            "this is the last way to sign in; add another one first",
+        ),
         IdentityError::WebAuthnRegistrationFailed { .. } => {
             (StatusCode::BAD_REQUEST, "webauthn registration failed")
         }
@@ -877,7 +881,9 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
         }
         RbacError::RoleArchived => (StatusCode::CONFLICT, "role_archived"),
         RbacError::RoleInUse { .. } => (StatusCode::CONFLICT, "role_in_use"),
-        RbacError::YamlManaged { .. } => (StatusCode::CONFLICT, "yaml_managed"),
+        RbacError::YamlManaged { .. } | RbacError::RoleMadeByHand { .. } => {
+            (StatusCode::CONFLICT, "yaml_managed")
+        }
         RbacError::ReservedNamespace { .. } => (StatusCode::FORBIDDEN, "reserved_namespace"),
         RbacError::InvalidScope { .. } => (StatusCode::BAD_REQUEST, "invalid_scope"),
         RbacError::Storage(_) | RbacError::Serialization { .. } => {
@@ -986,6 +992,47 @@ pub(crate) async fn extract_first_party_user_auth(
     htm: &str,
     htu: &str,
 ) -> Result<UserId, (StatusCode, Json<serde_json::Value>)> {
+    first_party_claims(headers, state, realm_id, htm, htu)
+        .await
+        .map(|(user_id, _)| user_id)
+}
+
+pub(crate) async fn extract_first_party_user_sign_in(
+    headers: &HeaderMap,
+    state: &AppState,
+    realm_id: &RealmId,
+    htm: &str,
+    htu: &str,
+) -> Result<(UserId, crate::identity::SignedIn), (StatusCode, Json<serde_json::Value>)> {
+    let (user_id, claims) = first_party_claims(headers, state, realm_id, htm, htu).await?;
+    let session = match claims.sid.parse::<crate::core::SessionId>() {
+        Ok(sid) => state
+            .identity
+            .get_session(realm_id, &sid)
+            .map_err(|e| identity_error_to_response(&e))?,
+        Err(_) => None,
+    };
+    let signed_in = session.as_ref().map_or(
+        crate::identity::SignedIn {
+            at: crate::core::Timestamp::from_micros(0),
+            proof: crate::identity::MfaProof::None,
+            sign_in: crate::identity::SignInMethod::Unknown,
+        },
+        crate::identity::SignedIn::from,
+    );
+    Ok((user_id, signed_in))
+}
+
+async fn first_party_claims(
+    headers: &HeaderMap,
+    state: &AppState,
+    realm_id: &RealmId,
+    htm: &str,
+    htu: &str,
+) -> Result<
+    (UserId, std::sync::Arc<crate::identity::TokenClaims>),
+    (StatusCode, Json<serde_json::Value>),
+> {
     let (user_id, claims) = user_auth_claims(headers, state, realm_id, htm, htu).await?;
     refuse_delegated_token(&claims)?;
     if !crate::protocol::admin_auth::token_client_may_administer(&state.identity, realm_id, &claims)
@@ -994,7 +1041,7 @@ pub(crate) async fn extract_first_party_user_auth(
     {
         return Err(third_party_token_forbidden());
     }
-    Ok(user_id)
+    Ok((user_id, claims))
 }
 
 pub(crate) fn refuse_delegated_token(
@@ -1363,121 +1410,4 @@ mod cluster_unavailable_tests {
 }
 
 #[cfg(test)]
-mod internal_error_logging_tests {
-    use super::identity_error_to_response;
-    use crate::identity::IdentityError;
-    use crate::storage::StorageError;
-    use axum::http::StatusCode;
-    use axum::Json;
-
-    #[derive(Clone, Default)]
-    struct CaptureWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for CaptureWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("capture mutex").extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl tracing_subscriber::fmt::MakeWriter<'_> for CaptureWriter {
-        type Writer = Self;
-
-        fn make_writer(&self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    fn map_capturing(err: &IdentityError) -> (StatusCode, serde_json::Value, String) {
-        let writer = CaptureWriter::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(writer.clone())
-            .with_max_level(tracing::Level::ERROR)
-            .with_ansi(false)
-            .finish();
-        let (status, Json(body)) =
-            tracing::subscriber::with_default(subscriber, || identity_error_to_response(err));
-        let bytes = writer.0.lock().expect("capture mutex").clone();
-        (status, body, String::from_utf8_lossy(&bytes).into_owned())
-    }
-
-    #[test]
-    fn a_storage_error_500_logs_its_cause_but_not_in_the_body() {
-        let err = IdentityError::Storage(Box::new(StorageError::Crypto {
-            reason: "SST 000007.sst DEK unwrapping failed".to_string(),
-        }));
-        let (status, body, logs) = map_capturing(&err);
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(
-            logs.contains("ERROR") && logs.contains("DEK unwrapping failed"),
-            "the cause of a 500 must be logged at ERROR: {logs:?}"
-        );
-        assert_eq!(
-            body["error"].as_str(),
-            Some("internal error"),
-            "the body stays vague"
-        );
-        assert!(
-            !body.to_string().contains("DEK"),
-            "the cause must not reach the client: {body}"
-        );
-    }
-
-    #[test]
-    fn an_audit_failure_500_logs_its_cause() {
-        let err = IdentityError::AuditFailure {
-            action: "user_deleted".to_string(),
-            reason: "audit chain append refused".to_string(),
-        };
-        let (status, _, logs) = map_capturing(&err);
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(
-            logs.contains("audit chain append refused"),
-            "the cause of a 500 must be logged: {logs:?}"
-        );
-    }
-
-    #[test]
-    fn an_email_transport_500_is_logged_without_the_address() {
-        let err = IdentityError::Internal {
-            reason: format!(
-                "email OTP delivery failed: {}",
-                crate::identity::EmailError::Transport {
-                    reason: "550 5.1.1 <alice.smith+otp@example.com>: Recipient address \
-                             rejected; auth token=tok_0123456789abcdefABCDEF0123456789"
-                        .to_string(),
-                }
-            ),
-        };
-        let (status, _, logs) = map_capturing(&err);
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(
-            logs.contains("ERROR") && logs.contains("Recipient address rejected"),
-            "the cause is still logged: {logs:?}"
-        );
-        assert!(
-            logs.contains("Internal"),
-            "the error kind is logged: {logs:?}"
-        );
-        for leaked in ["alice", "example.com", "tok_", "0123456789abcdef"] {
-            assert!(
-                !logs.contains(leaked),
-                "the log must not carry {leaked:?}: {logs:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_client_error_is_not_logged_as_an_error() {
-        let (status, _, logs) = map_capturing(&IdentityError::InvalidClient);
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert!(
-            logs.is_empty(),
-            "a 4xx is the client's problem, not an ERROR: {logs:?}"
-        );
-    }
-}
+mod internal_error_logging_tests;

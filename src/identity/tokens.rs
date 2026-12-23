@@ -21,7 +21,7 @@ pub const RSA_ID_TOKEN_MIN_MODULUS_BITS: usize = 2048;
 
 pub const RSA_ID_TOKEN_MODULUS_BITS: usize = 3072;
 
-const CLOCK_SKEW_SECS: i64 = 60;
+pub(crate) const CLOCK_SKEW_SECS: i64 = 60;
 
 const JWT_TYPE: &str = "JWT";
 

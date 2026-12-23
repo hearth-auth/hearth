@@ -41,6 +41,7 @@ impl NotFoundTemplate {
 #[derive(Template)]
 #[template(path = "ui/errors/forbidden.html")]
 pub(crate) struct ForbiddenTemplate {
+    pub(crate) message: &'static str,
     pub(crate) chrome: bool,
     pub(crate) active: &'static str,
     pub(crate) user_email: Option<String>,
@@ -57,6 +58,7 @@ pub(crate) struct ForbiddenTemplate {
 impl ForbiddenTemplate {
     pub(crate) fn new(user_email: Option<String>) -> Self {
         Self {
+            message: "You do not have permission to view this page.",
             chrome: true,
             active: "",
             user_email,
@@ -162,6 +164,17 @@ pub(crate) fn not_found_authed(
     )
 }
 
+pub(crate) fn forbidden(message: &'static str) -> Response {
+    render_status(
+        &ForbiddenTemplate {
+            message,
+            chrome: false,
+            ..ForbiddenTemplate::new(None)
+        },
+        StatusCode::FORBIDDEN,
+    )
+}
+
 pub(crate) fn bad_request(msg: &str) -> Response {
     render_status(
         &NotFoundTemplate::new(msg.to_string()),
@@ -211,6 +224,19 @@ pub(crate) fn server_error() -> Response {
         &ServerErrorTemplate::new(),
         StatusCode::INTERNAL_SERVER_ERROR,
     )
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct PasskeyAlgorithm {
+    r#type: &'static str,
+    alg: i64,
+}
+
+pub(super) fn passkey_algorithms() -> [PasskeyAlgorithm; 2] {
+    crate::identity::PASSKEY_ALGORITHMS.map(|alg| PasskeyAlgorithm {
+        r#type: "public-key",
+        alg,
+    })
 }
 
 pub(crate) async fn add_registration_extensions(

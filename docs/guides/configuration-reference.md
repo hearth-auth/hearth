@@ -652,10 +652,10 @@ agree on every endpoint. Enforcement is unconditional; advertisement is not:
 |---|---|
 | Passkey login challenge — `passkey_login_begin{,_scoped,_admin}` (`src/protocol/web/handlers/passkey_login.rs`) | Yes — reads the realm config |
 | `POST /ui/account/passkeys/register-begin` (`src/protocol/web/account.rs`) | Yes — reads the realm config |
-| `POST /ui/account/passkeys/step-up-begin` (`src/protocol/web/account.rs`) | **No — hard-codes `"preferred"`** |
+| `POST /ui/account/passkeys/step-up-begin` (`src/protocol/web/account.rs`) | `"required"`: a passkey that confirms a change of sign-in methods must verify the user. `"preferred"` in the first 5 minutes after a password sign-in, if `mfa_methods` no longer offers passkeys: the password and the key together are the proof |
 | `POST /webauthn/auth/begin` (`src/protocol/http/mfa.rs`) | **No — hard-codes `"preferred"`** |
 
-On the two hard-coded endpoints a realm set to `"required"` still refuses an unverified
+On the hard-coded endpoint a realm set to `"required"` still refuses an unverified
 assertion, so this is not an authentication bypass — but the browser is told UV is optional
 and the ceremony then fails at completion rather than prompting for the gesture up front.
 Tracked as a defect in [`reports/documentation-truth-sweep-2026-09-21.md`](https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/documentation-truth-sweep-2026-09-21.md); documented here
@@ -1326,8 +1326,8 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 | `email_code.ttl` | duration | `"10m"` | How long a sign-in code sent by e-mail is valid. From `"1s"` to `"1h"`. |
 | `email_code.max_attempts` | integer | `5` | Wrong tries before an e-mail code stops working. From 1 to 10. |
 | `passkey_requires_mfa` | bool | `false` | Whether passkey (WebAuthn) login still requires a TOTP challenge. Passkeys are inherently multi-factor, but regulated environments (healthcare, finance) may require an additional TOTP step. When `true` and the user has TOTP enrolled, passkey login redirects to the MFA challenge page. When `true` but the user has no TOTP enrolled, login proceeds normally. |
-| `mfa_methods` | list | inherits `auth.mfa_methods` | Allowed MFA methods: `"totp"`, `"webauthn"`, `"email_otp"`. When set, only the listed methods may be **enrolled or presented**; a request to enrol or verify a method not in the list is refused with `HEARTH_MFA_METHOD_NOT_ALLOWED` (HTTP 403). This applies to factors users already hold — dropping a method from the list stops it working for them, so check the list names every factor in use before narrowing it. Absent (here and globally) = all methods allowed. Unknown method names (including `"sms"`, removed in 3.0.0) are refused. When the realm requires MFA and the list is set (here or inherited), it must include `"totp"` or `"webauthn"`. A list with only `"email_otp"` is a validation error that stops startup. |
-| `allowed_auth_methods` | list | — | Allowed login methods: `"password"`, `"magic_link"`, `"passkey"`. |
+| `mfa_methods` | list | inherits `auth.mfa_methods` | Allowed MFA methods: `"totp"`, `"webauthn"`, `"email_otp"`. When set, only the listed methods may be **enrolled or presented**; a request to enrol or verify a method not in the list is refused with `HEARTH_MFA_METHOD_NOT_ALLOWED` (HTTP 403). This applies to factors users already hold: a dropped method no longer counts. A user who also holds an offered factor is asked for that one. If you drop `"totp"` and it was the user's only factor, one more authenticator or recovery code is accepted at sign-in, only to set up an offered method. When MFA is required, a passkey that you drop works the same way: Hearth asks for it once more before set-up. A user who cannot use the dropped factor any more needs an administrator to reset their second factors. Absent (here and globally) = all methods allowed. Unknown method names (including `"sms"`, removed in 3.0.0) are refused. When the realm requires MFA and the list is set (here or inherited), it must include `"totp"` or `"webauthn"`. A list with only `"email_otp"` is a validation error that stops startup. |
+| `allowed_auth_methods` | list | — | Allowed login methods: `"password"`, `"magic_link"`, `"passkey"`. This key, not `mfa_methods`, decides whether a passkey opens a sign-in, on the login page and at `POST /webauthn/auth/complete`. |
 | `webauthn_required` | bool | inherits `auth.webauthn_required` | Whether every user in this realm must hold a passkey **and** use it. When `true`, a user with no registered WebAuthn credential is intercepted by the `ENROLL_MFA` required action, which registers a user-verified passkey during login (the realm's `mfa_methods`, when set, must include `webauthn`), and `create_session` refuses any authentication whose second factor was not a user-verified WebAuthn assertion. A TOTP secret does **not** satisfy it, at enrolment or at use — the key names a passkey, and an operator setting it after a phishing incident is asking for a phishing-resistant factor specifically. |
 | `webauthn_resident_key` | string | inherits `auth.webauthn_resident_key` | `residentKey` preference sent in `authenticatorSelection` during registration: `"required"`, `"preferred"` or `"discouraged"`. An unrecognised value is refused at startup — the browser would silently ignore it and fall back to `"preferred"`. |
 | `webauthn_user_verification` | string | inherits `auth.webauthn_user_verification` | `userVerification` preference sent during registration and authentication: `"required"`, `"preferred"` or `"discouraged"`. Set `"required"` to make a passkey a genuine second factor; a ceremony that proves user *presence* only is possession alone. |
@@ -1387,7 +1387,7 @@ realms:
 
 #### `realms.<name>.auth.registration`
 
-Controls who may self-register a user account via the public sign-up UI. When this block is absent, self-registration defaults to `disabled` — only admins may create users.
+Controls who may self-register a user account via the public sign-up UI. When this block is absent, self-registration defaults to `disabled` — only admins may create users. The same policy decides whether a magic link or a first sign-in through an external provider may create an account; a provider with `allow_new_users: true` (see [`federation.providers`](#realmsnamefederationprovidersidp)) is exempt.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1531,6 +1531,7 @@ Each entry under `providers` declares one external identity provider. The `type`
 | `client_id` | string | — | OAuth client ID registered at the upstream IdP. |
 | `client_secret` | string | — | OAuth client secret. Use `${ENV_VAR}` substitution — never commit plaintext. |
 | `issuer` | string | — | OIDC issuer URL. **Required** for `type: oidc`; optional for presets (use to pin to a specific Azure AD tenant). |
+| `allow_new_users` | bool | `false` | Whether somebody without an account here gets one at their first sign-in through this provider. With `true`, this provider admits every user it signs in, whatever `auth.registration` says. With `false`, `auth.registration` decides: `open` admits everybody, `domain_restricted` admits addresses in `allowed_domains`, and `invite_only` and `disabled` (the default) admit nobody. A user who already has an account linked to this provider signs in either way. |
 | `scopes` | list | preset default | OAuth scopes to request. Defaults to `["openid", "email", "profile"]` for OIDC types. |
 | `claim_mappings` | map | — | Per-claim renames for IdPs that use non-standard claim names. Maps a Hearth field name (e.g. `"email"`) to the upstream claim name the IdP sends (e.g. `"upn"`). Useful for Azure AD (`"email": "upn"`) and custom Okta apps. |
 | `leeway_seconds` | integer | `60` | Clock-skew allowance in seconds applied to OIDC ID-token `exp` and `nbf` checks. The default (60 s) follows standard OIDC RP tolerance. Raise only for enterprise IdPs with known clock drift; **maximum 300 s**. |
@@ -1661,7 +1662,7 @@ Declarative role, permission, group, and scope setup for the realm's RBAC model.
 | `permissions[].description` | string | — | Optional longer explanation. |
 | `permissions[].category` | string | — | Optional tag for admin UI grouping. |
 | `roles` | array of role | `[]` | Role definitions. |
-| `roles[].name` | string | *required* | Role identifier, unique per realm. |
+| `roles[].name` | string | *required* | Role identifier, unique per realm. If a role with this name was made by hand, the file takes it over only when both grant the same permissions, parents included, and have the same `scope_kind`. Otherwise the start or reload names the role as a failure: declare it as it is, or leave it out of the file until you have renamed or deleted it. Roles of the file that have it as a parent, and new seed users that get it, wait and are named too. |
 | `roles[].scope_kind` | `realm` \| `organization` \| `any` | `realm` | Controls where this role may be assigned. Realm-kind roles cannot be assigned at org scope and vice versa; `any` accepts either. |
 | `roles[].permissions` | array of strings | `[]` | Permission names granted by this role. All must be declared in the realm's `permissions` list. |
 | `roles[].parents` | array of strings | `[]` | Parent role names. Resolution unions parent permissions (composition depth capped at 10, cycle-detected). |

@@ -7,12 +7,14 @@ use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
+use crate::identity::types::UserStatus;
 use crate::identity::webauthn::{
     self, AuthenticationOptions, CeremonyType, CompleteAuthenticationParams,
     PendingWebAuthnChallenge, RegistrationOptions, StoredWebAuthnCredential, WebAuthnAuthResult,
     WebAuthnCredentialInfo,
 };
 
+use super::failed_sign_ins::{Account, Step};
 use super::EmbeddedIdentityEngine;
 
 #[derive(Deserialize)]
@@ -107,22 +109,7 @@ impl EmbeddedIdentityEngine {
         };
         stored.discoverable = discoverable;
 
-        let cred_id_b64 = URL_SAFE_NO_PAD.encode(info.credential_id());
-        let key = keys::encode_webauthn_credential(user_id, &cred_id_b64);
-        let bytes = serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .put(realm_id, &key, &bytes)
-            .map_err(Self::storage_err)?;
-
-        if discoverable {
-            let disc_key = keys::encode_webauthn_discoverable(&cred_id_b64);
-            let user_uuid_bytes = user_id.as_uuid().to_string().into_bytes();
-            self.storage
-                .put(realm_id, &disc_key, &user_uuid_bytes)
-                .map_err(Self::storage_err)?;
-        }
+        self.insert_passkey(realm_id, user_id, &stored)?;
 
         self.record_audit(
             realm_id,
@@ -256,51 +243,54 @@ impl EmbeddedIdentityEngine {
             UserId::new(uuid)
         };
 
-        let cred_key = keys::encode_webauthn_credential(&owner_user_id, &cred_id_b64);
-        let stored_bytes = self
-            .storage
-            .get(realm_id, &cred_key)
-            .map_err(Self::storage_err)?
-            .ok_or(IdentityError::WebAuthnCredentialNotFound)?;
-        let stored: StoredWebAuthnCredential =
-            serde_json::from_slice(&stored_bytes).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
+        let require_uv = self.realm_requires_user_verification(realm_id);
+        self.modify_passkey(realm_id, &owner_user_id, &cred_id_b64, |stored| {
+            let result = webauthn::complete_authentication(
+                &pending,
+                stored,
+                client_data_json,
+                authenticator_data,
+                signature,
+                user_handle,
+                origin,
+            )?;
 
-        let result = webauthn::complete_authentication(
-            &pending,
-            &stored,
-            client_data_json,
-            authenticator_data,
-            signature,
-            user_handle,
-            origin,
-        )?;
+            if require_uv && !result.user_verified() {
+                return Err(IdentityError::InvalidAssertion {
+                    reason: "realm policy requires user verification; the authenticator proved \
+                             user presence only"
+                        .to_string(),
+                });
+            }
 
-        if self.realm_requires_user_verification(realm_id) && !result.user_verified() {
-            return Err(IdentityError::InvalidAssertion {
-                reason: "realm policy requires user verification; the authenticator proved user \
-                         presence only"
-                    .to_string(),
-            });
+            if pending.user_id.is_none() && result.user_id() != &owner_user_id {
+                return Err(IdentityError::InvalidAssertion {
+                    reason: "userHandle does not match credential owner".into(),
+                });
+            }
+
+            stored.sign_count = result.sign_count();
+            Ok(result)
+        })
+    }
+
+    pub(super) fn verify_passkey_sign_in(
+        &self,
+        realm_id: &RealmId,
+        params: CompleteAuthenticationParams<'_>,
+    ) -> Result<WebAuthnAuthResult, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.check_allowed_auth_method(realm_id, "passkey")?;
+        let result = self.complete_webauthn_authentication(realm_id, params)?;
+        let user = self.get_user(realm_id, result.user_id())?;
+        if user.is_none_or(|user| user.status() != UserStatus::Active) {
+            let refused = IdentityError::InvalidCredential {
+                reason: "verification failed".to_string(),
+            };
+            let account = Account::Known(result.user_id());
+            self.audit_if_refused(realm_id, account, Step::First("passkey"), &refused);
+            return Err(refused);
         }
-
-        if pending.user_id.is_none() && result.user_id() != &owner_user_id {
-            return Err(IdentityError::InvalidAssertion {
-                reason: "userHandle does not match credential owner".into(),
-            });
-        }
-
-        let mut updated = stored;
-        updated.sign_count = result.sign_count();
-        let updated_bytes =
-            serde_json::to_vec(&updated).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        self.storage
-            .put(realm_id, &cred_key, &updated_bytes)
-            .map_err(Self::storage_err)?;
-
         Ok(result)
     }
 
@@ -348,33 +338,43 @@ impl EmbeddedIdentityEngine {
         let cred_id_b64 = URL_SAFE_NO_PAD.encode(credential_id);
 
         let cred_key = keys::encode_webauthn_credential(user_id, &cred_id_b64);
-        let existing = self
+        if self
             .storage
             .get(realm_id, &cred_key)
-            .map_err(Self::storage_err)?;
-
-        if existing.is_none() {
+            .map_err(Self::storage_err)?
+            .is_none()
+        {
             return Err(IdentityError::WebAuthnCredentialNotFound);
         }
 
-        let stored: StoredWebAuthnCredential =
-            serde_json::from_slice(&existing.expect("checked above")).map_err(|e| {
-                IdentityError::Serialization {
-                    reason: e.to_string(),
-                }
-            })?;
+        self.delete_passkey_rows(realm_id, user_id, &cred_id_b64)?;
+        self.audit_passkey_removal(realm_id, user_id)
+    }
 
-        self.storage
-            .delete(realm_id, &cred_key)
-            .map_err(Self::storage_err)?;
+    pub(super) fn remove_passkey_but_not_the_last_way_in(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        credential_id: &[u8],
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let cred_id_b64 = URL_SAFE_NO_PAD.encode(credential_id);
+        let index = self.owned_passkey_index(realm_id, user_id, &cred_id_b64)?;
+        self.remove_sign_in_way(
+            realm_id,
+            user_id,
+            &keys::encode_webauthn_credential(user_id, &cred_id_b64),
+            index.as_slice(),
+            || IdentityError::WebAuthnCredentialNotFound,
+        )?;
+        self.audit_passkey_removal(realm_id, user_id)
+    }
 
-        if stored.discoverable {
-            let disc_key = keys::encode_webauthn_discoverable(&cred_id_b64);
-            self.storage
-                .delete(realm_id, &disc_key)
-                .map_err(Self::storage_err)?;
-        }
-
+    fn audit_passkey_removal(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
         self.record_audit(
             realm_id,
             Some(&AuditContext {
@@ -385,7 +385,6 @@ impl EmbeddedIdentityEngine {
             "credential",
             &user_id.as_uuid().to_string(),
         )?;
-
         Ok(())
     }
 
@@ -397,33 +396,10 @@ impl EmbeddedIdentityEngine {
         name: &str,
     ) -> Result<(), IdentityError> {
         let cred_id_b64 = URL_SAFE_NO_PAD.encode(credential_id);
-        let cred_key = keys::encode_webauthn_credential(user_id, &cred_id_b64);
-
-        let existing = self
-            .storage
-            .get(realm_id, &cred_key)
-            .map_err(Self::storage_err)?
-            .ok_or(IdentityError::WebAuthnCredentialNotFound)?;
-
-        let mut stored: StoredWebAuthnCredential =
-            serde_json::from_slice(&existing).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-
         let trimmed = name.trim();
-        stored.name = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        };
-
-        let bytes = serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .put(realm_id, &cred_key, &bytes)
-            .map_err(Self::storage_err)?;
-
-        Ok(())
+        self.modify_passkey(realm_id, user_id, &cred_id_b64, |stored| {
+            stored.name = (!trimmed.is_empty()).then(|| trimmed.to_string());
+            Ok(())
+        })
     }
 }

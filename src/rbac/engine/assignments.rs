@@ -1,5 +1,7 @@
 use crate::core::{OrganizationId, RealmId, UserId};
 
+use super::conditional::Change;
+use super::EmbeddedRbacEngine;
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
 use crate::rbac::prelude::*;
@@ -9,29 +11,52 @@ use crate::rbac::types::{
     RoleSubject, Subject,
 };
 
-use super::EmbeddedRbacEngine;
-
 impl AssignmentEngine for EmbeddedRbacEngine {
     fn assign_role(
         &self,
         realm_id: &RealmId,
         req: &AssignRoleRequest,
     ) -> Result<RoleAssignment, RbacError> {
-        let guard = self.lock_writes();
-        match self.load_role(realm_id, &req.role_id)? {
-            None => return Err(RbacError::RoleNotFound),
-            Some(role) if role.status != RoleStatus::Active => {
+        let mut assignment = RoleAssignment {
+            id: Self::assignment_id(realm_id, req)?,
+            realm_id: realm_id.clone(),
+            subject: req.subject.clone(),
+            role_id: req.role_id.clone(),
+            scope: req.scope.clone(),
+            assigned_at: self.clock.now(),
+            assigned_by: req.assigned_by.clone(),
+        };
+        loop {
+            let (role, role_unchanged) = self.load_role_row(realm_id, &req.role_id)?;
+            if role.status != RoleStatus::Active {
                 return Err(RbacError::RoleArchived);
             }
-            Some(_) => {}
-        }
-        if let Subject::Group(g) = &req.subject {
-            if self.load_group(realm_id, g)?.is_none() {
-                return Err(RbacError::GroupNotFound);
+            let [primary, subject_idx, role_idx] = Self::assignment_keys(&assignment);
+            let row = self.row_as_read(realm_id, primary.clone())?;
+            if let Some(bytes) = &row.expected {
+                let held: RoleAssignment = Self::de(bytes)?;
+                if (&held.subject, &held.role_id, &held.scope)
+                    != (&req.subject, &req.role_id, &req.scope)
+                {
+                    assignment.id = AssignmentId::generate();
+                    continue;
+                }
             }
-        }
-
-        let assignment = {
+            let id = Self::ser(&assignment.id)?;
+            let mut change = Change {
+                conditions: vec![role_unchanged, row],
+                puts: vec![
+                    (primary, Self::ser(&assignment)?),
+                    (subject_idx, id.clone()),
+                    (role_idx, id),
+                ],
+                ..Change::default()
+            };
+            change.mark_role_used(&req.role_id);
+            if let Subject::Group(g) = &req.subject {
+                change.conditions.push(self.load_group_row(realm_id, g)?.1);
+                change.mark_group_used(g);
+            }
             let existing = self
                 .subject_assignments(realm_id, &req.subject)?
                 .into_iter()
@@ -39,40 +64,10 @@ impl AssignmentEngine for EmbeddedRbacEngine {
             if let Some(existing) = existing {
                 return Ok(existing);
             }
-
-            let now = self.clock.now();
-            let id = AssignmentId::generate();
-            let assignment = RoleAssignment {
-                id: id.clone(),
-                realm_id: realm_id.clone(),
-                subject: req.subject.clone(),
-                role_id: req.role_id.clone(),
-                scope: req.scope.clone(),
-                assigned_at: now,
-                assigned_by: req.assigned_by.clone(),
-            };
-
-            let pri = keys::encode_assignment(&id);
-            let subject_idx = match &assignment.subject {
-                Subject::User(u) => keys::encode_assign_user(u, &id),
-                Subject::Group(g) => keys::encode_assign_group(g, &id),
-            };
-            let role_idx = keys::encode_assign_role(&assignment.role_id, &id);
-
-            self.store.put_batch(
-                realm_id,
-                &[
-                    (pri, Self::ser(&assignment)?),
-                    (subject_idx, Self::ser(&id)?),
-                    (role_idx, Self::ser(&id)?),
-                ],
-            )?;
-
-            assignment
-        };
-        drop(guard);
-
-        Ok(assignment)
+            if self.commit(realm_id, &change)? {
+                return Ok(assignment);
+            }
+        }
     }
 
     fn unassign_role(
@@ -84,17 +79,13 @@ impl AssignmentEngine for EmbeddedRbacEngine {
             return Err(RbacError::AssignmentNotFound);
         };
 
-        self.store
-            .delete(realm_id, &keys::encode_assignment(assignment_id))?;
-        let subject_idx = match &a.subject {
-            Subject::User(u) => keys::encode_assign_user(u, assignment_id),
-            Subject::Group(g) => keys::encode_assign_group(g, assignment_id),
-        };
-        self.store.delete(realm_id, &subject_idx)?;
-        self.store.delete(
-            realm_id,
-            &keys::encode_assign_role(&a.role_id, assignment_id),
-        )?;
+        let mut deletes = Self::assignment_keys(&a).to_vec();
+        for same in self.subject_assignments(realm_id, &a.subject)? {
+            if same.role_id == a.role_id && same.scope == a.scope {
+                deletes.extend(Self::assignment_keys(&same));
+            }
+        }
+        self.store.write_batch(realm_id, &[], &deletes)?;
 
         Ok(())
     }
@@ -143,32 +134,15 @@ impl AssignmentEngine for EmbeddedRbacEngine {
         limit: usize,
     ) -> Result<Page<RoleSubject>, RbacError> {
         let prefix = keys::assign_role_scan_prefix(role_id);
-        let end = keys::prefix_end(&prefix);
-        let start = match cursor {
-            Some(c) => {
-                let mut v = prefix.clone();
-                v.extend_from_slice(c.as_bytes());
-                v.push(0);
-                v
-            }
-            None => prefix.clone(),
-        };
-        let entries = self.store.scan(realm_id, &start, &end)?;
-        let mut items = Vec::new();
-        let mut next_cursor = None;
+        let (entries, next_cursor) = self.page_of(realm_id, &prefix, cursor, limit)?;
+        let mut items = Vec::with_capacity(entries.len());
         for entry in entries {
-            if items.len() >= limit {
-                let suffix = &entry.key[prefix.len()..];
-                next_cursor = Some(String::from_utf8_lossy(suffix).to_string());
-                break;
-            }
             let aid: AssignmentId = Self::de(&entry.value)?;
             if let Some(a) = self.load_assignment(realm_id, &aid)? {
-                let subject = match a.subject {
+                items.push(match a.subject {
                     Subject::User(u) => RoleSubject::User(u),
                     Subject::Group(g) => RoleSubject::Group(g),
-                };
-                items.push(subject);
+                });
             }
         }
         Ok(Page { items, next_cursor })

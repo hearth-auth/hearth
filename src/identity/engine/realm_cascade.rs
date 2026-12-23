@@ -38,7 +38,6 @@ impl EmbeddedIdentityEngine {
                 "delete_realm: backgrounding large cascade"
             );
 
-            let sys = keys::system_realm_id();
             if let Err(e) = Self::run_realm_cascade(
                 &storage,
                 &realm_id_bg,
@@ -55,15 +54,6 @@ impl EmbeddedIdentityEngine {
                 );
             }
 
-            let audit_event = crate::audit::CreateAuditEvent {
-                realm_id: sys.clone(),
-                actor: "system".to_string(),
-                action: crate::audit::AuditAction::RealmDeleted,
-                resource_type: "realm".to_string(),
-                resource_id: realm_id_bg.as_uuid().to_string(),
-                metadata: None,
-            };
-            let _ = audit.append(&audit_event);
             audit.forget_realm(&realm_id_bg);
 
             signing_keys.remove(&realm_id_bg);
@@ -84,6 +74,17 @@ impl EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
+    pub(super) fn record_realm_deleted(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+        self.record_audit(
+            &keys::system_realm_id(),
+            None,
+            crate::audit::AuditAction::RealmDeleted,
+            "realm",
+            &realm_id.as_uuid().to_string(),
+        )?;
+        Ok(())
+    }
+
     pub(super) fn estimate_cascade_count(&self, realm_id: &RealmId) -> usize {
         self.storage
             .scan(realm_id, &[], &[0xFF; 256])
@@ -122,7 +123,7 @@ impl EmbeddedIdentityEngine {
             storage
                 .delete(&sys_realm, &keys::encode_realm_id(realm_id))
                 .map_err(Self::storage_err)?;
-            let _ = storage.delete(&sys_realm, &keys::encode_realm_name(realm.name()));
+            let _ = Self::release_realm_name(storage.as_ref(), realm);
         }
 
         if Self::sweep_realm_key_space(storage.as_ref(), realm_id, chunk_size)

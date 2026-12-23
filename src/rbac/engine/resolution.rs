@@ -22,14 +22,13 @@ impl ResolutionEngine for EmbeddedRbacEngine {
         resolve::resolve_permissions(self, user_id, realm_id, org_id, requested_scope)
     }
 
-    fn realm_wide_permissions(
+    fn resolve_uncapped(
         &self,
-        realm_id: &RealmId,
         user_id: &UserId,
-    ) -> Result<Vec<Permission>, RbacError> {
-        Ok(self
-            .resolve_full_cached(user_id, realm_id, None)?
-            .permissions)
+        realm_id: &RealmId,
+        org_id: Option<&OrganizationId>,
+    ) -> Result<ResolvedPermissions, RbacError> {
+        self.resolve_full_cached(user_id, realm_id, org_id)
     }
 
     fn resolve_with_scopes(
@@ -54,7 +53,7 @@ impl ResolutionEngine for EmbeddedRbacEngine {
         realm_id: &RealmId,
         role_id: &RoleId,
     ) -> Result<Vec<Permission>, RbacError> {
-        Ok(resolve::expand_role_permissions(self, realm_id, role_id)?
+        Ok(resolve::permissions_on_record(self, realm_id, role_id)?
             .into_iter()
             .collect())
     }
@@ -72,7 +71,7 @@ impl ResolutionEngine for EmbeddedRbacEngine {
                 continue;
             }
             for assignment in self.group_assignments(realm_id, &gid)? {
-                conferred.extend(resolve::expand_role_permissions(
+                conferred.extend(resolve::permissions_on_record(
                     self,
                     realm_id,
                     &assignment.role_id,

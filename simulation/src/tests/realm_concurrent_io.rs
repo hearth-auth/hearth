@@ -153,6 +153,7 @@ fn run_mixed_ops(
                     let _ = identity.update_realm(
                         &tid,
                         &UpdateRealmRequest {
+                            only_from_status: None,
                             name: Some(format!("updated-{i}")),
                             status: None,
                             config: None,

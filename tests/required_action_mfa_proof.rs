@@ -134,7 +134,7 @@ fn create_user(rig: &Rig, email: &str, actions: Vec<RequiredAction>) -> UserId {
             user.id(),
             &UpdateUserRequest {
                 status: Some(UserStatus::Active),
-                required_actions: Some(actions),
+                add_required_actions: actions,
                 ..Default::default()
             },
         )
@@ -354,6 +354,49 @@ async fn a_uv_less_passkey_cannot_detour_a_login_through_a_required_action() {
     );
     assert!(!browser.has_cookie("hearth_ra_session"));
     assert!(!browser.has_cookie("hearth_ui_session"));
+
+    for user_verified in [false, true] {
+        browser.get(PASSKEY_CHALLENGE).await;
+        let csrf = browser.cookie("hearth_ui_csrf").expect("csrf cookie");
+        let headers = [("x-csrf-token", csrf.as_str())];
+        let begin = browser
+            .post_json(
+                &format!("{PASSKEY_CHALLENGE}/begin"),
+                &serde_json::json!({}),
+                &headers,
+            )
+            .await;
+        let options: serde_json::Value =
+            serde_json::from_str(&body_text(begin).await).expect("options JSON");
+        assert_eq!(options["userVerification"], "required");
+        let challenge = URL_SAFE_NO_PAD
+            .decode(options["challenge"].as_str().expect("challenge"))
+            .expect("b64 challenge");
+        let (cdj, auth_data, sig, _) = if user_verified {
+            authenticator.build_verified_authentication_response(&challenge, ORIGIN, 3, None)
+        } else {
+            authenticator.build_authentication_response(&challenge, ORIGIN, 2, None)
+        };
+        let resp = browser
+            .post_json(
+                &format!("{PASSKEY_CHALLENGE}/complete"),
+                &serde_json::json!({
+                    "credential_id": URL_SAFE_NO_PAD.encode(&authenticator.credential_id),
+                    "client_data_json": URL_SAFE_NO_PAD.encode(&cdj),
+                    "authenticator_data": URL_SAFE_NO_PAD.encode(&auth_data),
+                    "signature": URL_SAFE_NO_PAD.encode(&sig),
+                }),
+                &headers,
+            )
+            .await;
+        let want = if user_verified {
+            StatusCode::OK
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        assert_eq!(resp.status(), want, "user verified: {user_verified}");
+        assert_eq!(browser.has_cookie("hearth_ra_session"), user_verified);
+    }
 }
 
 #[tokio::test]
