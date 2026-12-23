@@ -237,7 +237,7 @@ Federation providers follow the same **config-as-code** model as RBAC roles and 
 - **The Admin UI's Identity Providers page is read-only.** It is an inspection surface, not a management surface.
 - To **add** a provider: add it to `hearth.yaml`, then reload.
 - To **change** a provider: update the YAML entry, then reload.
-- To **remove** a provider: delete the YAML entry, then reload. Existing users who authenticated via that provider keep their local identity.
+- To **remove** a provider: delete the YAML entry, then reload. Nobody can sign in with it any more. Existing users keep their account, and the link to the provider works again if the same key returns.
 
 This design keeps secrets (client IDs, client secrets, SAML certificates) in version-controlled config files with access controls, rather than in the database where any admin UI user could view or modify them.
 

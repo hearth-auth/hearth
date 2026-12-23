@@ -922,6 +922,7 @@ const ISSUER: &str = "https://idp.example";
 
 fn connector(f: &Fixture) -> IdpConfig {
     let config = IdpConfig {
+        disabled: false,
         id: IdpId::generate(),
         realm_id: f.realm.clone(),
         name: "corp".to_string(),
@@ -1004,7 +1005,7 @@ fn a_link_is_refused_when_the_connector_changes_under_it() {
         config.issuer = "https://other-issuer.example".to_string();
         before_the_next_write(&f, "fed:ext:", move |engine, realm, _| {
             if remove {
-                engine.delete_idp(realm, &config.id).unwrap();
+                engine.disable_idp(realm, &config.id).unwrap();
             } else {
                 engine.register_idp(&config).unwrap();
             }
@@ -1023,26 +1024,36 @@ fn a_link_is_refused_when_the_connector_changes_under_it() {
 
 #[test]
 fn a_connector_change_also_removes_the_link_that_came_in_between() {
-    for remove in [false, true] {
+    let f = Fixture::new();
+    let mut config = connector(&f);
+    let idp = config.id.clone();
+    let same = idp.clone();
+    before_the_next_write(&f, "fed:idp:", move |engine, realm, user| {
+        engine
+            .link_external_identity(realm, user, &same, ISSUER, "sub-a")
+            .unwrap();
+    });
+
+    config.issuer = "https://other-issuer.example".to_string();
+    f.engine.register_idp(&config).unwrap();
+
+    f.storage.assert_hook_ran();
+    assert_eq!(owner(&f, &idp, "sub-a"), None);
+}
+
+#[test]
+fn a_connector_that_was_switched_off_keeps_its_links_only_for_the_same_issuer() {
+    for (issuer, kept) in [(ISSUER, true), ("https://other-issuer.example", false)] {
         let f = Fixture::new();
         let mut config = connector(&f);
         let idp = config.id.clone();
-        let same = idp.clone();
-        before_the_next_write(&f, "fed:idp:", move |engine, realm, user| {
-            engine
-                .link_external_identity(realm, user, &same, ISSUER, "sub-a")
-                .unwrap();
-        });
+        link(&f, &idp, "sub-a").unwrap();
+        f.engine.disable_idp(&f.realm, &idp).unwrap();
 
-        if remove {
-            f.engine.delete_idp(&f.realm, &idp).unwrap();
-        } else {
-            config.issuer = "https://other-issuer.example".to_string();
-            f.engine.register_idp(&config).unwrap();
-        }
+        config.issuer = issuer.to_string();
+        f.engine.register_idp(&config).unwrap();
 
-        f.storage.assert_hook_ran();
-        assert_eq!(owner(&f, &idp, "sub-a"), None, "removed: {remove}");
+        assert_eq!(owner(&f, &idp, "sub-a").is_some(), kept, "{issuer}");
     }
 }
 
@@ -1093,8 +1104,10 @@ fn sessions_end_in_the_write_that_removes_their_link() {
         ("unlink", |engine, realm, user, idp| {
             engine.unlink_external_identity(realm, user, idp).unwrap();
         }),
-        ("connector removed", |engine, realm, _, idp| {
-            engine.delete_idp(realm, idp).unwrap();
+        ("connector moved", |engine, realm, _, idp| {
+            let mut config = engine.get_idp(realm, idp).unwrap().unwrap();
+            config.issuer = "https://other-issuer.example".to_string();
+            engine.register_idp(&config).unwrap();
         }),
     ];
     for (name, end) in ends {

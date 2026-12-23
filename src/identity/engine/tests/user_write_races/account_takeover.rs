@@ -55,6 +55,7 @@ impl Waiting {
             want_assertions_signed: false,
             trust_asserted_email: false,
             allow_new_users: false,
+            disabled: false,
             apple: None,
             created_at: f.clock.now(),
             updated_at: f.clock.now(),

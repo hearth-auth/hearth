@@ -193,6 +193,7 @@ impl EmbeddedIdentityEngine {
                 }
                 precondition(realm)?;
                 if let Some(ref config) = request.config {
+                    config.check_limits()?;
                     self.check_realm_argon2_floor(config)?;
                     realm.set_config(config.clone());
                 }
@@ -284,6 +285,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
         let realm_id = RealmId::generate();
         let config = request.config.clone().unwrap_or_default();
 
+        config.check_limits()?;
         self.check_realm_argon2_floor(&config)?;
 
         let realm_signing_key = SigningKey::generate()?;

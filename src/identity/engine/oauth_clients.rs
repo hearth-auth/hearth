@@ -863,6 +863,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         client_id: &crate::core::ClientId,
         declared: &DeclaredClient,
     ) -> Result<OAuthClient, IdentityError> {
+        self.require_realm_to_configure(realm_id)?;
         self.refuse_agent_login(realm_id, client_id)?;
         self.apply_client_update(realm_id, client_id, &declared.settings, Some(declared))
     }
@@ -872,6 +873,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
     ) -> Result<(), IdentityError> {
+        self.require_realm_to_configure(realm_id)?;
         let mut client = self
             .get_client(realm_id, client_id)?
             .ok_or(IdentityError::ClientNotFound)?;

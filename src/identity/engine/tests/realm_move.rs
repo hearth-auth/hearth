@@ -434,13 +434,7 @@ fn a_move_names_the_agents_and_provider_links_that_it_does_not_copy() {
         let idp = corporate_provider(source);
         engine.register_idp(&idp).expect("provider");
         engine
-            .link_external_identity(
-                source,
-                user,
-                &idp.id,
-                "https://idp.example.com",
-                "external-1",
-            )
+            .link_external_identity(source, user, &idp.id, &idp.issuer, "external-1")
             .expect("link");
         let agent = CreateAgentRequest {
             display_name: "Report bot".to_string(),
@@ -480,6 +474,7 @@ fn corporate_provider(realm: &RealmId) -> IdpConfig {
         kind: IdpKind::Oidc,
         display_name: "Corporate".to_string(),
         issuer: "https://idp.example.com".to_string(),
+        disabled: false,
         authorization_endpoint: "https://idp.example.com/authorize".to_string(),
         token_endpoint: "https://idp.example.com/token".to_string(),
         userinfo_endpoint: None,
@@ -843,7 +838,7 @@ fn the_note_on_a_provider_user_says_whether_an_email_link_works() {
                 &portal.source,
                 &portal.user,
                 &idp.id,
-                "https://idp.example.com",
+                &idp.issuer,
                 "external-1",
             )
             .expect("link");

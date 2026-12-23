@@ -71,6 +71,9 @@ email:
 realms:
   # ── Bulk — 1,000,000 users in a single realm ────────────────────────────────
   bulk:
+    auth:
+      password_policy:
+        breach_check: false   # the demo passwords are public; never do this in production
     applications:
       bulk-app:
         name: "Bulk Load App"

@@ -176,7 +176,6 @@ fn token_pair_refresh_has_extended_expiration() {
         audience: "hearth".to_string(),
         access_token_ttl_secs: 900,
         refresh_token_ttl_secs: 604_800,
-        signing_key_rotation_grace_period_secs: 86_400,
         claims_cache_max: 65_536,
     };
 

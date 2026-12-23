@@ -720,8 +720,11 @@ impl EmbeddedIdentityEngine {
         if provider.until().is_some_and(|until| until <= now) {
             return Err(IdentityError::FederationInvalidState);
         }
-        let row = keys::encode_federation_ext_fwd_key(user_id, &provider.connector());
-        if self.row_as_seen(realm_id, row)?.expected.is_none() {
+        let connector = provider.connector();
+        let row = keys::encode_federation_ext_fwd_key(user_id, &connector);
+        if self.get_idp(realm_id, &connector)?.is_none()
+            || self.row_as_seen(realm_id, row)?.expected.is_none()
+        {
             return Err(IdentityError::FederationNotLinked);
         }
         Ok(())

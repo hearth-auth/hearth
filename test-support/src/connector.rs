@@ -7,6 +7,7 @@ pub const ISSUER: &str = "https://idp.example";
 pub fn register_connector<E: FederationEngine + ?Sized>(engine: &E, realm_id: &RealmId) -> IdpId {
     let id = IdpId::generate();
     let config = IdpConfig {
+        disabled: false,
         id: id.clone(),
         realm_id: realm_id.clone(),
         name: "corp".to_string(),

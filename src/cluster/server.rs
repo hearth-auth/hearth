@@ -716,6 +716,7 @@ mod tests {
                 build_version: crate::cluster::BUILD_VERSION.to_string(),
                 signing_key: crate::cluster::SigningKeyCheck::Unwrapped,
                 store_digest: None,
+                settings: None,
             })
         }
 
@@ -1010,6 +1011,7 @@ mod tests {
                 build_version: crate::cluster::BUILD_VERSION.to_string(),
                 signing_key: crate::cluster::SigningKeyCheck::Unwrapped,
                 store_digest: None,
+                settings: None,
             })
         );
 

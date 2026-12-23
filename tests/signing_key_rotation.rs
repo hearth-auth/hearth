@@ -5,9 +5,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hearth::audit::EmbeddedAuditEngine;
-use hearth::config::reconcile::{apply_diff, save_snapshot};
-use hearth::config::{compute_diff, ConfigSnapshot, RealmYamlConfig};
-use hearth::core::SystemClock;
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
 use hearth::identity::prelude::*;
 use hearth::identity::{
@@ -168,89 +165,6 @@ fn second_rotation_adds_another_retiring_key() {
         jwks_after_second.keys.len(),
         3,
         "3 keys after second rotation (1 active + 2 retiring)"
-    );
-}
-
-#[tokio::test]
-async fn snapshot_rotate_flag_cleared_after_apply_diff() {
-    let harness = common::TestHarness::in_process().await.unwrap();
-
-    let realm = harness
-        .identity()
-        .create_realm(&CreateRealmRequest {
-            name: "tenant".to_string(),
-            config: Some(RealmConfig::default()),
-        })
-        .unwrap();
-
-    let realm_yaml = RealmYamlConfig {
-        rotate_signing_key: Some(true),
-        ..RealmYamlConfig::default()
-    };
-    let mut config = hearth::config::Config::default();
-    let mut realms = std::collections::HashMap::new();
-    realms.insert("tenant".to_string(), realm_yaml);
-    config.realms = Some(realms);
-
-    let old_snap = {
-        let mut snap = ConfigSnapshot::from_config(&config, SystemClock.now());
-        if let Some(realm_snaps) = snap.realms.as_mut() {
-            if let Some(rs) = realm_snaps.get_mut("tenant") {
-                rs.rotate_signing_key = false;
-            }
-        }
-        snap
-    };
-
-    let diffs = compute_diff(&old_snap, &config);
-    let rotation_requested = diffs.iter().any(|d| {
-        matches!(
-            d,
-            hearth::config::ConfigDiff::RealmSigningKeyRotationRequested { realm }
-            if realm == "tenant"
-        )
-    });
-    assert!(
-        rotation_requested,
-        "expected RealmSigningKeyRotationRequested diff; got: {diffs:?}"
-    );
-
-    let consumed = apply_diff(
-        &diffs,
-        &config,
-        harness.identity(),
-        harness.rbac(),
-        harness.audit(),
-    )
-    .unwrap();
-    assert!(
-        consumed.contains(&"tenant".to_string()),
-        "tenant should be in consumed_rotations"
-    );
-
-    let jwks = harness.identity().realm_jwks(realm.id()).unwrap();
-    assert_eq!(
-        jwks.keys.len(),
-        2,
-        "JWKS must have 2 keys after rotation (active + retiring)"
-    );
-
-    let snap = ConfigSnapshot::from_config(&config, SystemClock.now());
-    save_snapshot(harness.storage(), &snap).unwrap();
-
-    let saved_snap = hearth::config::reconcile::load_snapshot(harness.storage())
-        .unwrap()
-        .unwrap();
-    let diffs2 = compute_diff(&saved_snap, &config);
-    let rotation_again = diffs2.iter().any(|d| {
-        matches!(
-            d,
-            hearth::config::ConfigDiff::RealmSigningKeyRotationRequested { .. }
-        )
-    });
-    assert!(
-        !rotation_again,
-        "rotation diff must NOT fire on second startup when flag was cleared from snapshot"
     );
 }
 

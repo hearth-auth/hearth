@@ -564,26 +564,9 @@ fn encode_federation_ext_key_format() {
 }
 
 #[test]
-fn federation_ext_key_starts_with_idp_prefix() {
-    let idp_id = IdpId::generate();
-    let key = encode_federation_ext_key(&idp_id, "sub-abc");
-    let prefix = encode_federation_ext_prefix_for_idp(&idp_id);
-    assert!(key.starts_with(&prefix));
-}
-
-#[test]
 fn federation_ext_key_starts_with_realm_scan_prefix() {
     let key = encode_federation_ext_key(&IdpId::generate(), "sub");
     assert!(key.starts_with(&fed_ext_scan_prefix()));
-}
-
-#[test]
-fn different_idps_produce_disjoint_ext_prefixes() {
-    let p1 = encode_federation_ext_prefix_for_idp(&IdpId::generate());
-    let p2 = encode_federation_ext_prefix_for_idp(&IdpId::generate());
-    assert_ne!(p1, p2);
-    assert!(!p1.starts_with(&p2));
-    assert!(!p2.starts_with(&p1));
 }
 
 #[test]

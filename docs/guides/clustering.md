@@ -96,7 +96,12 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   whose leader died reports it within `cluster.read_lag_threshold_ms`, before its
   own election timeout (1.5–3 s) passes. It reports `"replication_lag"` while the
   node's applied entries lag beyond the threshold, and `"installing_snapshot"`
-  while it installs a snapshot. A learner reports `"learner"` until it is
+  while it installs a snapshot. A node whose `hearth.yaml` differs from the applied one
+  reports `"config_differs"` (see
+  [Changing `hearth.yaml` in a cluster](#changing-hearthyaml-in-a-cluster)). So does a node whose
+  issuer or password pepper does not fit the other nodes (see
+  [Settings that every node must share](#settings-that-every-node-must-share)). It reports
+  `"config_not_compared"` for the moment after its start in which it asks them. A learner reports `"learner"` until it is
   promoted, also once it has caught up: it replicates, but counts towards no
   quorum (see [Joining a running cluster](#joining-a-running-cluster-clusterjoin_existing)).
   A node removed from its cluster reports
@@ -598,6 +603,80 @@ checked.
 
 ---
 
+### Changing `hearth.yaml` in a cluster
+
+`realms` (without `web`), `auth` and `email.branding` go into the shared store, so they must be the
+same on every node. Only the leader applies them:
+
+1. **Put the new file on every node first.** When the leader has applied it, a node that does not have
+   it is not ready, and its load goes to the others.
+2. Run `hearth config reload` on every node. The leader applies the file. The other nodes take it over
+   within a few seconds. The command waits for the answer of its node and prints it. The leader answers `GET /admin/cluster/status` with `"role": "leader"`.
+
+A restart works too: a leader applies its file when it starts, or when it becomes the leader, if the
+cluster never applied that file. It does not apply a file again that a later file replaced, so a node
+with an old file cannot put old settings back. **To go back to an earlier file**, put it on every
+node and run `hearth config reload` on the leader. A restart alone does not go back: every node then
+stays not ready until that reload.
+
+A node whose file differs from the applied one logs it and answers `/readyz` with `503` and
+`"cluster": "config_differs"`, and with the way out. So does `config_differs` in
+`GET /admin/cluster/status`. It keeps serving requests, but a load balancer takes it out. When the
+applied file is on its disk, it becomes ready by itself. During a rolling restart the nodes with the
+new file are therefore not ready until the leader has it. Go on without waiting for them. **If your rollout waits for each node to be
+ready** (a Kubernetes StatefulSet does), it stops at the first node: change the file on every node and
+reload instead of restarting. Hearth compares the values after it has
+filled in the `${VAR}` references, so a different environment variable counts as a different file.
+
+If a part of the file cannot be applied, the rest of the file is applied and the file does not count as
+applied. The leader tries again, after 2 seconds and then with a growing pause of up to one minute,
+and a new leader goes on with it. Until then every node says so: see
+[When a part of the file cannot be applied](./configuration-reference.md#when-a-part-of-the-file-cannot-be-applied).
+`GET /admin/cluster/status` lists the realms and parts in `config_not_applied`.
+
+### Settings that every node must share
+
+The other settings of `hearth.yaml` take effect on each node on its own, after a restart. Each node
+compares them with the other nodes when it starts, when the leader changes, and every 10 seconds.
+Only keyed digests go to the other nodes, over the peer connection. No value does.
+
+| Setting | A node with another value |
+|---|---|
+| `oidc.issuer`, `token.issuer` | is **not ready**: `/readyz` answers `503` with `"cluster": "config_differs"` and the name of the setting |
+| `security.password.pepper` | is **not ready** in the same way, if it cannot check the passwords that another node stores, or the other way round |
+| `security.key_encryption_key` | does not start, because it cannot open the stored keys |
+| all others, for example token lifetimes, rate limits, `allowed_hosts` and `realms.<name>.web` | stays ready. Its log and `settings_differ` in `GET /admin/cluster/status` name the settings that differ from the leader's file |
+
+`cluster`, `storage`, `observability`, `metrics`, `operational`, and the addresses, certificates and
+`assets_dir` of `server` belong to the node and are not compared. The metric
+`hearth_cluster_settings_differ` counts the settings that differ.
+
+The value that the majority of the voters has is the right one. Without a majority it is the leader's.
+A voter that stops or restarts keeps its vote until it answers again, with the values that it had. A
+node of an earlier version sends no digests and is not compared. A node that hears neither the
+leader nor a majority keeps its last result, and is not ready if it has none yet; the leader itself
+needs a majority. If a node that starts hears that values differ, it waits up to 10 seconds for the
+voters that did not answer yet before it says which value is right. A node that is not ready still
+answers requests that reach it, so let your load balancer follow `/readyz`.
+
+**To change the issuer**, change it on every node, then restart one node after the other. Do not wait
+for a restarted node to become ready: it is not ready until the majority has the new value. A rollout
+that waits (a Kubernetes StatefulSet does) stops at the first node, so restart the others by hand.
+When all nodes have the new value, all are ready. Tokens with the old issuer are no longer accepted.
+
+**To change the password pepper** without a node that is not ready, use three steps, and restart every
+node, one after the other, in each step:
+
+1. Keep `version` and `key_hex`. Put the **new** pepper in `previous_version` and `previous_key_hex`.
+   Every node can now check passwords with the new pepper, and none stores one yet.
+2. Swap them: the new pepper in `version` and `key_hex`, the old one in `previous_version` and
+   `previous_key_hex`.
+3. When `hearth migrate rotate-pepper` reports no password with the old pepper, remove the two
+   `previous_*` keys.
+
+The first pepper of a cluster has no such first step: a node without a pepper cannot check a
+password that was stored with one. Restart the nodes shortly after each other.
+
 ### System-realm tokens
 
 `/admin/cluster/*` needs a token for the **system realm** (the nil UUID,
@@ -732,7 +811,7 @@ curl -s http://10.0.0.1:8420/admin/cluster/status \
   -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000"
 ```
 
-`role` is one of `"leader"`, `"follower"`, `"candidate"`, `"learner"`, or `"unknown"`. `is_healthy` reflects whether the peer appears in the leader's replication map. `peers_drift` is `true` when this node's `cluster.peers` names other voters than its Raft membership (see [`cluster.peers` after a membership change](#clusterpeers-after-a-membership-change)).
+`role` is one of `"leader"`, `"follower"`, `"candidate"`, `"learner"`, or `"unknown"`. `is_healthy` reflects whether the peer appears in the leader's replication map. `peers_drift` is `true` when this node's `cluster.peers` names other voters than its Raft membership (see [`cluster.peers` after a membership change](#clusterpeers-after-a-membership-change)). `settings_not_ready` and `settings_differ` name the settings that differ from the other nodes (see [Settings that every node must share](#settings-that-every-node-must-share)).
 
 **Alert on `hearth_control_epoch_bumps_owed` staying above 0.** A control — a token or session
 revocation, a DPoP key block, a realm status change, a user deletion — is applied on the node that

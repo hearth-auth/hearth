@@ -729,6 +729,7 @@ async fn saml_confirm_link_is_reachable_only_when_the_asserted_email_is_trusted(
 
         h.identity()
             .register_idp(&hearth::identity::federation::IdpConfig {
+                disabled: false,
                 id: identity.idp_id.clone(),
                 realm_id: realm.id().clone(),
                 name: format!("corp-{trust}"),

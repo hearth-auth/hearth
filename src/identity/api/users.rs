@@ -2,8 +2,9 @@ use crate::audit::AuditContext;
 use crate::core::{PageRequest, PagedResult, RealmId, UserId};
 use crate::identity::federation::{ExternalIdentity, FederatedAddress};
 use crate::identity::{
-    BulkResult, CleartextPassword, CreateScimUserRequest, CreateUserRequest, DemoSeedOutcome,
-    DemoSeedSpec, IdentityError, UpdateScimUserRequest, UpdateUserRequest, User, UserStatus,
+    BeforeUserWrite, BulkResult, CleartextPassword, CreateScimUserRequest, CreateUserRequest,
+    DeclaredUser, DemoSeedOutcome, DemoSeedSpec, IdentityError, UpdateScimUserRequest,
+    UpdateUserRequest, User, UserStatus,
 };
 use crate::rbac::OperatorTurn;
 
@@ -66,6 +67,13 @@ pub trait UserEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         request: &CreateScimUserRequest,
+    ) -> Result<User, IdentityError>;
+
+    fn create_declared_user(
+        &self,
+        realm_id: &RealmId,
+        declared: &DeclaredUser<'_>,
+        before_write: &BeforeUserWrite<'_>,
     ) -> Result<User, IdentityError>;
 
     fn update_scim_user(
