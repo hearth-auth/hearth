@@ -406,3 +406,48 @@ async fn a_yaml_managed_group_cannot_be_edited_or_deleted_at_runtime() {
     let stored = h.rbac().get_group(&realm, &group.id).expect("get");
     assert_eq!(stored.map(|g| g.name).as_deref(), Some("Ops"));
 }
+
+#[tokio::test]
+async fn every_write_of_a_realm_setting_is_refused_and_changes_nothing() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let (realm_id, token) = tenant_realm_with_config(&h);
+    let base = format!("/admin/realms/{}", realm_id.as_uuid());
+    let config = || {
+        let realm = h.identity().get_realm(&realm_id).expect("lookup");
+        serde_json::to_value(realm.expect("realm exists").config()).expect("serialize")
+    };
+    let before = config();
+    let template = json!({"default": {"subject": "s", "text_body": "{{verification_url}}"}});
+
+    for (method, path, body) in [
+        ("PATCH", "/config", Some(json!({"dcr_policy": "open"}))),
+        (
+            "PATCH",
+            "/config",
+            Some(json!({"mfa_methods": ["email_otp"]})),
+        ),
+        (
+            "PATCH",
+            "/config",
+            Some(json!({"default_required_actions": ["VERIFY_EMAIL"]})),
+        ),
+        (
+            "PATCH",
+            "/branding",
+            Some(json!({"primary_color": "#112233"})),
+        ),
+        ("PUT", "/email-templates/verification", Some(template)),
+        ("DELETE", "/email-templates/verification", None),
+    ] {
+        let uri = format!("{base}{path}");
+        let (status, answer) = rest(&h, method, &uri, &realm_id, &token, body.as_ref()).await;
+        assert_yaml_managed_refusal(status, &answer);
+        assert_eq!(config(), before, "{method} {path} changed the realm");
+    }
+
+    for path in ["/branding", "/email-templates"] {
+        let uri = format!("{base}{path}");
+        let (status, answer) = rest(&h, "GET", &uri, &realm_id, &token, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+    }
+}

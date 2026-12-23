@@ -7,6 +7,7 @@ use crate::telemetry::ObservabilityConfig;
 
 mod realm;
 mod realm_conversion;
+mod realm_settings;
 mod security;
 
 pub use realm::*;
@@ -354,6 +355,10 @@ pub struct RealmWebYaml {
     pub custom_css: Option<String>,
     #[serde(default)]
     pub product_name: Option<String>,
+    #[serde(default)]
+    pub logo_file: Option<String>,
+    #[serde(default)]
+    pub primary_color: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

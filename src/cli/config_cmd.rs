@@ -102,7 +102,6 @@ pub(crate) fn run_config_reconciliation(
                 apps_updated = app_updated,
                 apps_archived = app_archived,
                 apps_refused = app_refused,
-                orgs = report.organizations.len(),
                 "configuration reconciliation complete"
             );
         }
@@ -158,12 +157,24 @@ pub(crate) fn build_permission_registry(
 
 #[cfg(unix)]
 pub(crate) fn run_config_reload(
+    file: &std::path::Path,
+    dev: bool,
     pid_file: Option<&std::path::Path>,
-    config_path: Option<&std::path::Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let config = match config_validation_report(file, dev) {
+        Ok(config) => config,
+        Err(report) => {
+            let _ = write!(std::io::stderr(), "{report}");
+            return Err(format!(
+                "{} did not pass the check, so no signal was sent",
+                file.display()
+            )
+            .into());
+        }
+    };
     let pid_path = match pid_file {
         Some(path) => path.to_path_buf(),
-        None => reload_data_dir(config_path)?.join("hearth.pid"),
+        None => PathBuf::from(config.storage.data_dir).join("hearth.pid"),
     };
     let pid_str = std::fs::read_to_string(&pid_path).map_err(|e| {
         format!(
@@ -200,28 +211,11 @@ pub(crate) fn run_config_reload(
 
 #[cfg(not(unix))]
 pub(crate) fn run_config_reload(
+    _file: &std::path::Path,
+    _dev: bool,
     _pid_file: Option<&std::path::Path>,
-    _config_path: Option<&std::path::Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     Err("`hearth config reload` works on Unix only. Restart the server instead".into())
-}
-
-#[cfg(unix)]
-fn reload_data_dir(
-    config_path: Option<&std::path::Path>,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let Some(path) = effective_config_path(config_path) else {
-        return Ok(PathBuf::from(
-            hearth::config::StorageSection::DEFAULT_DATA_DIR,
-        ));
-    };
-    let config = Config::from_file_unchecked(&path).map_err(|e| {
-        format!(
-            "cannot read storage.data_dir from '{}': {e}",
-            path.display()
-        )
-    })?;
-    Ok(PathBuf::from(config.storage.data_dir))
 }
 
 #[cfg(unix)]
@@ -468,6 +462,25 @@ pub(crate) mod tests {
     use super::*;
 
     use hearth::config::Config;
+
+    #[test]
+    fn config_reload_checks_the_file_before_it_looks_for_the_server() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("hearth.yaml");
+        let no_pid = dir.path().join("hearth.pid");
+        for (yaml, dev, expected) in [
+            ("realms: { 'two words': {} }\n", true, "no signal was sent"),
+            ("server: { prot: 1 }\n", true, "no signal was sent"),
+            ("dev_mode: true\n", false, "no signal was sent"),
+            ("server: { port: 9000 }\n", true, "cannot read the PID file"),
+        ] {
+            std::fs::write(&file, yaml).expect("write");
+            let error = run_config_reload(&file, dev, Some(&no_pid))
+                .expect_err("there is no server")
+                .to_string();
+            assert!(error.contains(expected), "{yaml}: {error}");
+        }
+    }
 
     #[test]
     fn config_validate_reports_a_missing_storage_host_key() {

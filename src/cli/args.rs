@@ -379,19 +379,22 @@ pub(crate) enum RealmAction {
 pub(crate) enum ConfigAction {
     #[command(
         about = "Ask the running server to reload its configuration",
-        long_about = "Ask the running server on this machine to reload its configuration.\n\nSends SIGHUP to the process in `hearth.pid`, which Hearth keeps in its data directory. The server's log says whether the new configuration was applied."
+        long_about = "Ask the running server on this machine to reload its configuration.\n\nChecks the file like `hearth config validate`, then sends SIGHUP to the process in `hearth.pid`, which Hearth keeps in its data directory. A file that does not pass the check sends no signal and exits 1. The signal has no answer: the server's log says whether the new configuration was applied."
     )]
     Reload {
         #[arg(
             long,
             short,
-            help = "Path to `hearth.yaml`, read for `storage.data_dir`. Defaults to `hearth.yaml` in the current directory, else the data directory is `./data`"
+            default_value = "hearth.yaml",
+            help = "The file that the running server reads. It is checked before the signal, and its `storage.data_dir` says where the server keeps its PID file"
         )]
-        config: Option<PathBuf>,
+        config: PathBuf,
+
+        #[arg(long, help = "Check the file as `hearth serve --dev` does")]
+        dev: bool,
 
         #[arg(
             long,
-            conflicts_with = "config",
             help = "Path to the PID file, instead of `hearth.pid` in the data directory"
         )]
         pid_file: Option<PathBuf>,

@@ -1,5 +1,6 @@
 use sha2::{Digest, Sha256};
 
+use super::realm_settings::RealmFileSettings;
 use super::{
     parse_duration_to_micros, AttributeTypeYaml, AuthConfig, DcrPolicyYaml, LinkModeYaml,
     RealmAuthYaml, RealmYamlConfig, RegistrationPolicyYaml, WebAuthnAttestationYaml,
@@ -67,6 +68,7 @@ impl RealmYamlConfig {
         let managed_clients = self.managed_client_ids(realm_name, &mut errors);
         let claim_profile = self.claim_profile(&managed_clients, &mut errors);
         let groups = self.domain_groups();
+        let file = RealmFileSettings::of(self, &mut errors);
 
         if !errors.is_empty() {
             return Err(errors);
@@ -120,14 +122,18 @@ impl RealmYamlConfig {
             claim_profile,
             groups,
             scim_bearer_token_hash: settings.scim_bearer_token_hash,
-            logo_url: None,
-            primary_color: None,
-            email_templates: std::collections::HashMap::new(),
+            logo_url: file.logo_file,
+            primary_color: file.primary_color,
+            email_templates: file.email_templates,
             attribute_definitions: self.attribute_definitions_domain(),
-            default_required_actions: Vec::new(),
-            breach_check: crate::identity::BreachCheckConfig::default(),
-            email_otp_expiry_seconds: None,
-            email_otp_max_attempts: None,
+            default_required_actions: self
+                .auth
+                .as_ref()
+                .map(|a| a.default_required_actions.clone())
+                .unwrap_or_default(),
+            breach_check: file.breach_check,
+            email_otp_expiry_seconds: file.email_code_ttl_secs,
+            email_otp_max_attempts: file.email_code_max_attempts,
             session_version: crate::identity::SessionVersionConfig::default(),
             max_concurrent_sessions: settings.max_concurrent_sessions,
             session_over_limit_policy,
@@ -137,7 +143,8 @@ impl RealmYamlConfig {
             quotas: self.quota_config(),
             pre_token_webhook: None,
             approval_webhook: None,
-            mfa_required_roles: None,
+            mfa_required_roles: file.mfa_required_roles,
+            audit_retention_days: self.audit.as_ref().and_then(|a| a.retention_days),
             tool_groups: self
                 .tool_registry
                 .as_ref()
