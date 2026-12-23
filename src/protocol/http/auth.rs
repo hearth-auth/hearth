@@ -570,7 +570,7 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::MagicLinkTokenInvalid => {
             (StatusCode::UNAUTHORIZED, "invalid or expired link")
         }
-        IdentityError::VerificationTokenInvalid => {
+        IdentityError::VerificationTokenInvalid | IdentityError::RegistrationPasswordRequired => {
             (StatusCode::GONE, "invalid or expired verification link")
         }
         IdentityError::PasswordResetTokenInvalid => {

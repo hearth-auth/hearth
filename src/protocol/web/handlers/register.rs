@@ -526,7 +526,16 @@ async fn register_submit_impl(
         &action_prefix,
     );
 
-    Redirect::to(&sent_url).into_response()
+    let mut answer = Redirect::to(&sent_url).into_response();
+    append_cookie(
+        &mut answer,
+        &super::super::link_token::origin_cookie(
+            &state.cookie_secret,
+            &response.verification_token,
+            state.is_secure_request(&headers),
+        ),
+    );
+    answer
 }
 
 pub(in crate::protocol::web) fn send_verification_email_off_path(

@@ -2741,9 +2741,9 @@ fn token_in(mail: &EmailMessage) -> &str {
 fn the_owner_of_an_address_takes_over_the_account_that_a_stranger_registered_with_it() {
     use hearth::identity::VerificationOrigin;
     for (origin, link_mode) in [
-        (VerificationOrigin::FederatedLoginBrowser, LinkMode::Auto),
+        (VerificationOrigin::SameBrowser, LinkMode::Auto),
         (VerificationOrigin::Elsewhere, LinkMode::Auto),
-        (VerificationOrigin::FederatedLoginBrowser, LinkMode::Confirm),
+        (VerificationOrigin::SameBrowser, LinkMode::Confirm),
         (VerificationOrigin::Elsewhere, LinkMode::Confirm),
     ] {
         let (rig, stub, outbox) = rig_with_outbox();
@@ -2809,7 +2809,7 @@ fn the_owner_of_an_address_takes_over_the_account_that_a_stranger_registered_wit
                 .find_user_by_external_identity(&rig.realm_id, &rig.idp_id, "ext-owner")
                 .expect("look up link")
                 .is_some(),
-            origin == VerificationOrigin::FederatedLoginBrowser,
+            origin == VerificationOrigin::SameBrowser,
             "{origin:?}"
         );
         let resp = sign_in_upstream(&rig, &stub, "ext-owner", "owner@corp.example", true);
@@ -2862,7 +2862,7 @@ fn a_person_who_signs_in_again_before_verifying_gets_a_new_working_link() {
         .verify_email_token_from(
             &rig.realm_id,
             token,
-            hearth::identity::VerificationOrigin::FederatedLoginBrowser,
+            hearth::identity::VerificationOrigin::SameBrowser,
         )
         .expect("the link works");
     let resp = sign_in_upstream(&rig, &stub, "ext-1", "person@corp.example", false);

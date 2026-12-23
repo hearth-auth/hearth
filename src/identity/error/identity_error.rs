@@ -92,6 +92,8 @@ pub enum IdentityError {
     MagicLinkTokenInvalid,
     #[error("invalid or expired verification link")]
     VerificationTokenInvalid,
+    #[error("the verification link needs the password chosen at registration")]
+    RegistrationPasswordRequired,
     #[error("invalid or expired password reset link")]
     PasswordResetTokenInvalid,
     #[error("user email not verified")]

@@ -11,30 +11,7 @@ use super::access_cut::RowChange;
 use super::scim_ids::ScimSubject;
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
-pub(super) const VERIFIED_ELSEWHERE: &str = "email_verified_outside_federated_login_browser";
-
 impl EmbeddedIdentityEngine {
-    pub(super) fn drop_federated_links_on_verification(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<(), IdentityError> {
-        for (idp_id, external_sub) in self.list_external_identities_for_user(realm_id, user_id)? {
-            let reverse_key = keys::encode_federation_ext_key(&idp_id, &external_sub);
-            self.storage
-                .delete(realm_id, &reverse_key)
-                .map_err(Self::storage_err)?;
-            self.storage
-                .delete(
-                    realm_id,
-                    &keys::encode_federation_ext_fwd_key(user_id, &idp_id),
-                )
-                .map_err(Self::storage_err)?;
-            self.record_federated_unlink(realm_id, user_id, &idp_id, VERIFIED_ELSEWHERE)?;
-        }
-        Ok(())
-    }
-
     pub(super) fn record_federated_unlink(
         &self,
         realm_id: &RealmId,

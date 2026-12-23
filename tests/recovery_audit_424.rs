@@ -6,6 +6,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use hearth::core::{Clock, RealmId, SessionId, SystemClock, UserId};
 use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
+use hearth::identity::hibp::{HibpError, HibpTransport};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::prelude::*;
 use hearth::identity::{
@@ -688,6 +689,15 @@ async fn forgot_password_send_is_off_the_request_path() {
     );
 }
 
+struct CountedLookups(AtomicUsize);
+
+impl HibpTransport for CountedLookups {
+    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(String::new())
+    }
+}
+
 #[tokio::test]
 async fn register_duplicate_email_does_the_same_kdf_work() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -700,18 +710,21 @@ async fn register_duplicate_email_does_the_same_kdf_work() {
         Arc::clone(&storage),
         Arc::clone(&clock),
     )) as Arc<dyn hearth::audit::AuditEngine>;
+    let lookups = Arc::new(CountedLookups(AtomicUsize::new(0)));
     let identity = EmbeddedIdentityEngine::new(
         Arc::clone(&storage),
         Arc::clone(&clock),
         IdentityConfig::default(),
         audit,
     )
-    .expect("identity engine");
+    .expect("identity engine")
+    .with_hibp_transport(Arc::clone(&lookups) as Arc<dyn HibpTransport>);
     let realm = identity
         .create_realm(&CreateRealmRequest {
             name: "dup".to_string(),
             config: Some(RealmConfig {
                 registration_policy: Some(RegistrationPolicy::Open),
+                password_time_cost: Some(12),
                 ..RealmConfig::default()
             }),
         })
@@ -727,29 +740,51 @@ async fn register_duplicate_email_does_the_same_kdf_work() {
         invitation_token: None,
     };
 
-    let t0 = std::time::Instant::now();
-    identity
-        .register_user(realm.id(), &req("fresh@dup.test"))
-        .expect("first registration");
-    let fresh_cost = t0.elapsed();
-
-    let t1 = std::time::Instant::now();
-    identity
-        .register_user(realm.id(), &req("fresh@dup.test"))
-        .expect("duplicate registration must still look like success");
-    let duplicate_cost = t1.elapsed();
+    let registration = |email: &str| {
+        let lookups_before = lookups.0.load(Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        identity
+            .register_user(realm.id(), &req(email))
+            .expect("a duplicate registration must look like success too");
+        let took = started.elapsed();
+        (took, lookups.0.load(Ordering::SeqCst) - lookups_before)
+    };
+    let mut fresh_cost = std::time::Duration::MAX;
+    let mut duplicate_cost = std::time::Duration::MAX;
+    let mut deleted_cost = std::time::Duration::MAX;
+    for n in 0..5 {
+        let email = format!("fresh{n}@dup.test");
+        let (fresh, fresh_lookups) = registration(&email);
+        let (duplicate, duplicate_lookups) = registration(&email);
+        let user = identity.get_user_by_email(realm.id(), &email);
+        let user = user.expect("lookup").expect("registered");
+        identity
+            .delete_user(realm.id(), user.id())
+            .expect("delete the account");
+        let (deleted, deleted_lookups) = registration(&email);
+        assert_eq!(
+            (fresh_lookups, duplicate_lookups, deleted_lookups),
+            (1, 1, 1),
+            "each registration asks the breached-password service once"
+        );
+        fresh_cost = fresh_cost.min(fresh);
+        duplicate_cost = duplicate_cost.min(duplicate);
+        deleted_cost = deleted_cost.min(deleted);
+    }
 
     assert!(
         fresh_cost.as_millis() >= 5,
         "the fresh arm must actually pay for Argon2id for this comparison to mean \
          anything; measured {fresh_cost:?}"
     );
-    assert!(
-        duplicate_cost.as_micros() * 4 >= fresh_cost.as_micros(),
-        "the duplicate-email arm must do comparable work to the fresh arm — skipping \
-         Argon2id makes a registered address measurably faster (audit §4.24#4). \
-         fresh={fresh_cost:?} duplicate={duplicate_cost:?}"
-    );
+    for (arm, cost) in [("duplicate", duplicate_cost), ("deleted", deleted_cost)] {
+        assert!(
+            cost.as_micros() * 4 >= fresh_cost.as_micros(),
+            "the {arm} arm must do comparable work to the fresh arm — skipping Argon2id \
+             makes a known address measurably faster (audit §4.24#4). \
+             fresh={fresh_cost:?} {arm}={cost:?}"
+        );
+    }
 }
 
 #[tokio::test]

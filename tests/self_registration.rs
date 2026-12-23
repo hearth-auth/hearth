@@ -68,7 +68,11 @@ async fn full_signup_verify_login_flow() {
 
     let verified_user_id = harness
         .identity()
-        .verify_email_token(&realm, &resp.verification_token)
+        .verify_email_token_from(
+            &realm,
+            &resp.verification_token,
+            hearth::identity::VerificationOrigin::SameBrowser,
+        )
         .expect("verify token");
     assert_eq!(verified_user_id, resp.user_id);
 
@@ -161,16 +165,22 @@ async fn signup_duplicate_email_returns_generic_success() {
         .register_user(&realm, &default_request(&email))
         .expect("second register must not error");
     assert_ne!(second.verification_token, "");
-    let verify_fake = harness
-        .identity()
-        .verify_email_token(&realm, &second.verification_token);
+    let verify_fake = harness.identity().verify_email_token_from(
+        &realm,
+        &second.verification_token,
+        hearth::identity::VerificationOrigin::SameBrowser,
+    );
     assert!(
         matches!(verify_fake, Err(IdentityError::VerificationTokenInvalid)),
         "fake token from duplicate signup must not verify, got: {verify_fake:?}"
     );
     let verified = harness
         .identity()
-        .verify_email_token(&realm, &first.verification_token)
+        .verify_email_token_from(
+            &realm,
+            &first.verification_token,
+            hearth::identity::VerificationOrigin::SameBrowser,
+        )
         .expect("first token must verify");
     assert_eq!(verified, first.user_id);
 }
@@ -187,12 +197,18 @@ async fn verification_link_single_use() {
 
     harness
         .identity()
-        .verify_email_token(&realm, &resp.verification_token)
+        .verify_email_token_from(
+            &realm,
+            &resp.verification_token,
+            hearth::identity::VerificationOrigin::SameBrowser,
+        )
         .expect("first verify");
 
-    let second = harness
-        .identity()
-        .verify_email_token(&realm, &resp.verification_token);
+    let second = harness.identity().verify_email_token_from(
+        &realm,
+        &resp.verification_token,
+        hearth::identity::VerificationOrigin::SameBrowser,
+    );
     assert!(
         matches!(second, Err(IdentityError::VerificationTokenInvalid)),
         "second verify must fail, got: {second:?}"

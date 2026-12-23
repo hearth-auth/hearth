@@ -169,7 +169,7 @@ impl EmbeddedIdentityEngine {
         let _ = credentials::verify_hash(password, &dummy);
     }
 
-    pub(super) fn vet_new_password(
+    pub(super) fn check_password_rules(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -178,6 +178,16 @@ impl EmbeddedIdentityEngine {
         let history_depth = self.vet_password_policy(realm_id, user_id, password)?;
         let account = user_id.as_uuid().to_string();
         self.refuse_breached_password(realm_id, password, &account, &account)?;
+        Ok(history_depth)
+    }
+
+    pub(super) fn vet_new_password(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<usize, IdentityError> {
+        let history_depth = self.check_password_rules(realm_id, user_id, password)?;
         self.refuse_reused_password(realm_id, user_id, password, history_depth)?;
         Ok(history_depth)
     }
