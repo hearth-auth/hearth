@@ -30,7 +30,7 @@ The token, device-authorization, introspection, userinfo and JWKS URLs come from
 
 ### Audience
 
-`VerifyToken` and every RBAC helper always check the access token's `aud` (RFC 9068 §4); the check cannot be turned off. The expected audience defaults to `hearth.DefaultAudience` (`"hearth"`), the audience Hearth mints when a client names no resource. An API registered as a protected resource sets its resource URI:
+`VerifyToken` and every RBAC helper always check the access token's `aud` (RFC 9068 §4); the check cannot be turned off. The expected audience defaults to `hearth.DefaultAudience` (`"hearth"`), the audience Hearth mints when a client names no resource. When `token.audience` is set in `hearth.yaml`, use that value. An API registered as a protected resource sets its resource URI:
 
 ```go
 client := hearth.NewClient("https://hearth.example.com", "<your-realm-id>",
@@ -487,8 +487,7 @@ read the claims with `ClaimsFromContext`:
 - A valid token without the permission: `403`. In `ModeDecision` the server
   answers a bad token like a missing permission, so it gets `403` too.
 
-The gin and echo adapters give the same answers. To write an adapter for another
-framework, call `client.AuthenticateToken(ctx, token)` and answer its error with
+To write an adapter for another framework, call `client.AuthenticateToken(ctx, token)` and answer its error with
 `hearth.RefusalResponse(err)`.
 
 ```go
