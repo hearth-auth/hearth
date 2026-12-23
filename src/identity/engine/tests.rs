@@ -57,6 +57,7 @@ mod migration_user_walk;
 mod par_consume_race;
 mod password_email;
 mod refresh_durable_write;
+mod replaced_secrets;
 mod retiring_key_import_kid;
 mod revocation_reload_races;
 mod rotation_atomicity;

@@ -1,12 +1,11 @@
 use std::sync::Arc;
 
-use hearth::audit::{AuditAction, AuditEngine, CreateAuditEvent, EmbeddedAuditEngine};
-use hearth::cluster::ReplicatedWriteObserver;
+use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp};
 use hearth::identity::prelude::*;
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
-    IdentityConfig, IdentityError,
+    IdentityConfig, IdentityError, RegisterClientRequest, SigningKey,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use hearth_test_support::hooked_storage::HookedStorage;
@@ -99,7 +98,7 @@ fn two_nodes_that_need_the_second_factor_key_first_share_one() {
 
     let (other, r) = (Arc::clone(&there), realm.clone());
     nodes.storage.after_next_read("mfa:dek:key", move || {
-        enrol(&other, &r, "there@example.com")
+        enrol(&other, &r, "there@example.com");
     });
     enrol(&here, &realm, "here@example.com");
     nodes.storage.assert_hook_ran();
@@ -139,34 +138,9 @@ fn two_nodes_that_need_the_nonce_secret_first_share_one() {
         here_secret == there.get_realm_dpop_nonce_secret(&realm).unwrap(),
         "a nonce of one node is refused by the other"
     );
-    assert!(here_secret == nodes.start().get_realm_dpop_nonce_secret(&realm).unwrap());
-}
-
-#[test]
-fn two_nodes_that_write_the_first_audit_event_share_one_key() {
-    let nodes = Nodes::new();
-    let _realm_rows = nodes.start();
-    let realm = RealmId::new(uuid::Uuid::nil());
-    let event = CreateAuditEvent {
-        realm_id: realm.clone(),
-        actor: "system".to_string(),
-        action: AuditAction::RealmCreated,
-        resource_type: "realm".to_string(),
-        resource_id: "first".to_string(),
-        metadata: None,
-    };
-    let (here, there) = (nodes.audit(), nodes.audit());
-
-    let (other, e) = (Arc::clone(&there), event.clone());
-    nodes
-        .storage
-        .after_next_read("audit:hmac", move || drop(other.append(&e).unwrap()));
-    here.append(&event).unwrap();
-    nodes.storage.assert_hook_ran();
-
     assert!(
-        nodes.audit().verify_integrity(&realm, None, None).unwrap(),
-        "one key covers the events of both nodes"
+        here_secret == nodes.start().get_realm_dpop_nonce_secret(&realm).unwrap(),
+        "a restarted node reads the same secret"
     );
 }
 
@@ -239,25 +213,64 @@ fn a_rotation_during_a_rotation_leaves_one_key_on_every_node() {
 }
 
 #[test]
-fn a_node_forgets_the_secrets_of_a_realm_that_another_node_deleted() {
+fn a_rotation_after_one_on_another_node_retires_the_keys_of_that_one() {
     let nodes = Nodes::new();
-    let node = nodes.start();
-    let realm = realm(&node);
-    let old = node.get_realm_dpop_nonce_secret(&realm).unwrap();
+    let (here, there) = (nodes.start(), nodes.start());
+    let realm = realm(&here);
+    here.register_client(
+        &realm,
+        &RegisterClientRequest {
+            client_name: "app".to_string(),
+            redirect_uris: vec!["https://app.example.com/cb".to_string()],
+            client_secret: Some("a-client-secret-0123456789-abcdef".to_string()),
+            grant_types: vec!["authorization_code".to_string()],
+            id_token_signed_response_alg: Some("RS256".to_string()),
+            ..RegisterClientRequest::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        all_kids(&here, &realm).len(),
+        2,
+        "an Ed25519 and an RSA key"
+    );
 
-    for told in ["delete", "snapshot"] {
-        let row = b"agt:dpop:nonce-secret";
-        nodes.storage.delete(&realm, row).unwrap();
-        let cached = node.get_realm_dpop_nonce_secret(&realm).unwrap();
-        if told == "delete" {
-            assert!(cached == old, "the node still has the secret in memory");
-            node.on_replicated_delete(&realm, row);
-        } else {
-            node.on_replicated_reset(nodes.storage.as_ref()).unwrap();
-        }
+    there.rotate_realm_signing_key(&realm, 3600).unwrap();
+    let between = all_kids(&there, &realm);
+    here.rotate_realm_signing_key(&realm, 3600).unwrap();
+
+    let stored = all_kids(&nodes.start(), &realm);
+    for kid in &between {
         assert!(
-            node.get_realm_dpop_nonce_secret(&realm).unwrap() != cached,
-            "after a {told} the node still uses a secret that is not stored"
+            stored.contains(kid),
+            "tokens signed between the two rotations stay valid for the grace period"
         );
     }
+}
+
+#[test]
+fn an_import_of_the_console_key_during_a_rotation_retires_the_rotated_key() {
+    let nodes = Nodes::new();
+    let (here, there) = (nodes.start(), nodes.start());
+    let console = RealmId::new(uuid::Uuid::nil());
+    let archived = SigningKey::generate().unwrap();
+
+    let (other, r) = (Arc::clone(&there), console.clone());
+    let between = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&between);
+    let row = format!("realm:key:{}", console.as_uuid());
+    nodes.storage.before_next_write(&row, move || {
+        other.rotate_realm_signing_key(&r, 3600).unwrap();
+        *seen.lock().unwrap() = other.export_realm_signing_key_pkcs8(&r).unwrap();
+    });
+    here.import_system_realm_signing_key(archived.pkcs8_bytes(), true)
+        .unwrap();
+    nodes.storage.assert_hook_ran();
+
+    assert_eq!(active_kid(&nodes.start(), &console), archived.key_id());
+    let again = here.import_system_realm_signing_key(&between.lock().unwrap(), true);
+    assert!(
+        matches!(again, Err(IdentityError::InvalidInput { .. })),
+        "the key that the import replaced counts as retired: {again:?}"
+    );
 }

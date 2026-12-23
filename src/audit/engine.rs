@@ -4,11 +4,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ring::hmac;
+use ring::rand::SecureRandom as _;
 use zeroize::Zeroizing;
 
 use crate::codec;
 use crate::core::{AuditEventId, Clock, RealmId, Timestamp};
-use crate::storage::{kek, ScanEntry, StorageEngine};
+use crate::storage::{ScanEntry, StorageEngine};
 
 use super::error::AuditError;
 use super::keys;
@@ -179,12 +180,37 @@ impl EmbeddedAuditEngine {
             }
         }
 
-        let key_bytes = kek::existing_or_new_secret::<AuditError>(
-            self.storage.as_ref(),
-            realm_id,
-            &keys::audit_hmac_key(),
-            self.kek.as_ref(),
-        )?;
+        let storage_key = keys::audit_hmac_key();
+        let key_bytes: [u8; 32] = if let Some(raw) = self.storage.get(realm_id, &storage_key)? {
+            let plaintext = crate::storage::kek::unwrap_key_strict(&raw, self.kek.as_ref())
+                .map_err(|e| AuditError::Serialization {
+                    reason: format!("audit HMAC key unwrap failed: {e}"),
+                })?;
+            if plaintext.len() != 32 {
+                return Err(AuditError::Serialization {
+                    reason: format!(
+                        "audit HMAC key has wrong length: {} (expected 32)",
+                        plaintext.len()
+                    ),
+                });
+            }
+            let mut arr = [0u8; 32];
+            arr.copy_from_slice(&plaintext);
+            arr
+        } else {
+            let rng = ring::rand::SystemRandom::new();
+            let mut key = [0u8; 32];
+            rng.fill(&mut key).map_err(|_| AuditError::Serialization {
+                reason: "failed to generate audit HMAC key".into(),
+            })?;
+            let wrapped = crate::storage::kek::wrap_key(&key, self.kek.as_ref()).map_err(|e| {
+                AuditError::Serialization {
+                    reason: format!("audit HMAC key wrap failed: {e}"),
+                }
+            })?;
+            self.storage.put(realm_id, &storage_key, &wrapped)?;
+            key
+        };
 
         let mut cache = self.hmac_key_cache.lock().expect("hmac_key_cache poisoned");
         cache.insert(realm_id.clone(), key_bytes);
@@ -198,15 +224,22 @@ impl EmbeddedAuditEngine {
                 return Ok(Some(*k));
             }
         }
-        let Some(key_bytes) = kek::stored_secret::<AuditError>(
-            self.storage.as_ref(),
-            realm_id,
-            &keys::audit_hmac_key(),
-            self.kek.as_ref(),
-        )?
-        else {
+        let Some(raw) = self.storage.get(realm_id, &keys::audit_hmac_key())? else {
             return Ok(None);
         };
+        let plaintext =
+            crate::storage::kek::unwrap_key_strict(&raw, self.kek.as_ref()).map_err(|e| {
+                AuditError::Serialization {
+                    reason: format!("audit HMAC key unwrap failed: {e}"),
+                }
+            })?;
+        let key_bytes =
+            <[u8; 32]>::try_from(plaintext.as_slice()).map_err(|_| AuditError::Serialization {
+                reason: format!(
+                    "audit HMAC key has wrong length: {} (expected 32)",
+                    plaintext.len()
+                ),
+            })?;
         let mut cache = self.hmac_key_cache.lock().expect("hmac_key_cache poisoned");
         cache.insert(realm_id.clone(), key_bytes);
         Ok(Some(key_bytes))
@@ -498,12 +531,6 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn on_replicated_row(&self, realm_id: &RealmId, key: &[u8]) {
-        if key == keys::audit_hmac_key() {
-            if let Ok(mut cache) = self.hmac_key_cache.lock() {
-                cache.remove(realm_id);
-            }
-            return;
-        }
         if key != keys::chain_head_key() {
             return;
         }
@@ -521,9 +548,6 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn on_replicated_snapshot(&self) {
-        if let Ok(mut cache) = self.hmac_key_cache.lock() {
-            cache.clear();
-        }
         let Ok(map) = self.chain_locks.lock() else {
             return;
         };
