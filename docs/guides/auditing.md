@@ -178,11 +178,13 @@ realms:
 |---|---|
 | `90` | Default — keep events for 90 days |
 | `0` | Unlimited — never automatically prune |
-| `N` | Keep events for N days; prune older on next scheduled run |
+| `N` | Keep events for N days, at most `36500`; prune older on next scheduled run |
 
 ### Scheduled vs. manual pruning
 
 Automatic background pruning runs according to Hearth's internal maintenance schedule. To immediately delete all events older than the configured window, call the manual prune endpoint.
+
+Events are removed in the order they were recorded, so that the chain of the events left can still be checked. After a clock change this has two limits: an event dated too early stays until the events recorded before it are old enough, and an event dated in the future goes together with the next old enough event recorded after it.
 
 ---
 
@@ -229,6 +231,8 @@ Recomputes the HMAC-SHA256 hash chain for the realm's audit log and reports any 
 curl -X POST https://auth.example.com/admin/realms/production/audit/verify \
   -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
+
+The check follows the order in which the events were recorded, not their times, so a changed server clock does not make it fail. It does not hold up new events. One check per realm runs at a time.
 
 A clean result returns `200 OK` with a summary of the verified event count. A broken chain returns a non-2xx status with the position of the first inconsistency.
 

@@ -72,7 +72,7 @@ token:
   at `/.well-known/openid-configuration`. Must be reachable by clients.
 - `token.audience` is the `aud` claim. Set it to match your application's expected audience.
 - When TLS is enabled, Hearth spawns an HTTP→HTTPS redirect listener on `port - 1`
-  (or port 80 when `port: 443`). Send `SIGHUP` to hot-reload the certificate.
+  (or port 80 when `port: 443`). Renewed certificate files are used within a minute.
 
 ---
 
