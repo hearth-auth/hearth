@@ -22,14 +22,13 @@ impl ResolutionEngine for EmbeddedRbacEngine {
         resolve::resolve_permissions(self, user_id, realm_id, org_id, requested_scope)
     }
 
-    fn realm_wide_permissions(
+    fn resolve_uncapped(
         &self,
-        realm_id: &RealmId,
         user_id: &UserId,
-    ) -> Result<Vec<Permission>, RbacError> {
-        Ok(self
-            .resolve_full_cached(user_id, realm_id, None)?
-            .permissions)
+        realm_id: &RealmId,
+        org_id: Option<&OrganizationId>,
+    ) -> Result<ResolvedPermissions, RbacError> {
+        self.resolve_full_cached(user_id, realm_id, org_id)
     }
 
     fn resolve_with_scopes(
