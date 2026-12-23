@@ -79,8 +79,8 @@ if (!claims.hasPermission('docs.edit')) {
 <TabItem value="go" label="Go">
 
 ```go
-// Synchronous, no network call — reads from JWT claims
-if !client.HasPermission(accessToken, "docs.edit") {
+// Verifies the token locally, then reads its claims — no network call once the keys are cached
+if !client.HasPermission(ctx, accessToken, "docs.edit") {
     http.Error(w, "Forbidden", http.StatusForbidden)
     return
 }
@@ -202,9 +202,9 @@ app.get('/docs', hearthMiddleware({
 ```go
 import hearth "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
 
-result, err := client.CheckPermission(ctx, accessToken, "docs.edit",
-    hearth.AccessTokenAuthorizationDecision,
-)
+result, err := client.CheckPermission(ctx, accessToken, hearth.CheckPermissionRequest{
+    Permission: "docs.edit",
+})
 if err != nil || !result.Allowed {
     http.Error(w, "Forbidden", http.StatusForbidden)
     return
@@ -215,7 +215,7 @@ if err != nil || !result.Allowed {
 <TabItem value="python" label="Python">
 
 ```python
-result = client.check_permission(access_token, "docs.edit", mode="decision")
+result = client.check_permission(access_token, "docs.edit")
 if not result.allowed:
     raise HTTPException(status_code=403, detail="Forbidden")
 ```

@@ -827,21 +827,39 @@ The guard resolves to `undefined` when the request may proceed, or to a 401, 403
 
 Hearth supports AI agent identity and authorization via a set of REST endpoints and OAuth extensions. Enable with `agent_auth.capabilities.identity = true` (plus `advanced = true` for AATs and transaction tokens) in your `hearth.yaml`.
 
+The SDK has no methods for these routes yet. The samples below call them with this helper:
+
+```typescript
+/** Send `body` as JSON with an admin bearer token, and return the decoded answer. */
+async function post(path: string, body: unknown) {
+  const resp = await fetch(`${baseUrl}${path}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${adminToken}`,
+      "X-Realm-ID": realmId,
+    },
+    body: JSON.stringify(body),
+  });
+  if (!resp.ok) throw new Error(`${path}: HTTP ${resp.status}`);
+  return resp.json();
+}
+```
+
 ### Agent CRUD + API keys
 
 ```typescript
-const client = new HearthClient({ baseUrl, realmId });
-
 // Create an agent
-const agent = await client.post("/v1/agents", {
-  realm_id: realmId,
+const agent = await post("/v1/agents", {
   display_name: "my-agent",
+  owner_type: "user",
+  owner_id: ownerUserId,
   capabilities: ["urn:hearth:capability:docs:read"],
 });
 
 // Issue an API key (long-lived bearer token for the agent)
-const { api_key } = await client.post(`/v1/agents/${agent.agent_id}/credentials/keys`, {
-  description: "production key",
+const { key } = await post(`/v1/agents/${agent.id}/credentials/keys`, {
+  label: "production key",
 });
 ```
 
@@ -903,22 +921,25 @@ const { access_token } = await resp.json();
 ### Attenuating Authorization Tokens — AATs (Phase D)
 
 ```typescript
+// These routes take the bare UUID of an agent.
+const agentUuid = agent.id.replace(/^agt_/, "");
+
 // Issue a root AAT for an agent
-const rootAat = await client.post("/v1/aats", {
-  realm_id: realmId,
-  agent_id: agentId,
+const rootAat = await post("/v1/aats", {
+  agent_id: agentUuid,
   tools: [
-    { tool_name: "read_docs", constraints: null },
-    { tool_name: "search_files", constraints: null },
+    { tool: "read_docs", actions: ["read"] },
+    { tool: "search_files", actions: ["read"] },
   ],
+  scope: [],
   expires_in_secs: 3600,
 });
 
 // Derive a child AAT with narrowed scope (child tools ⊆ parent tools)
-const childAat = await client.post("/v1/aats/derive", {
-  realm_id: realmId,
-  parent_token: rootAat.token,
-  tools: [{ tool_name: "read_docs", constraints: null }],
+const childAat = await post("/v1/aats/derive", {
+  parent_aat: rootAat.aat,
+  tools: [{ tool: "read_docs", actions: ["read"] }],
+  scope: [],
   expires_in_secs: 300,
 });
 ```
@@ -927,16 +948,14 @@ const childAat = await client.post("/v1/aats/derive", {
 
 ```typescript
 // Issue a single-use transaction token binding agent-a → agent-b
-const txn = await client.post("/v1/transaction-tokens", {
-  realm_id: realmId,
-  requesting_agent_id: agentAId,
-  target_agent_id: agentBId,
+const txn = await post("/v1/transaction-tokens", {
+  requesting_agent_id: agentUuid,
+  target_agent_id: targetAgentUuid,
   txn_id: `txn-${crypto.randomUUID()}`,
 });
 
 // Consume (single-use — second call returns 409)
-await client.post("/v1/transaction-tokens/consume", {
-  realm_id: realmId,
+await post("/v1/transaction-tokens/consume", {
   token: txn.token,
 });
 ```

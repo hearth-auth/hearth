@@ -747,8 +747,10 @@ See the [Echo adapter guide](/docs/sdks/go-echo) for group middleware and error 
 
 ```python
 import os
+from fastapi import HTTPException
 from hearth import HearthClient
 
+# HEARTH_BASE_URL is the realm's address: https://<host>/realms/<realm>
 client = HearthClient(base_url=os.environ["HEARTH_BASE_URL"], realm_id=os.environ["HEARTH_REALM_ID"])
 
 def require_permission(permission: str):
@@ -765,10 +767,13 @@ def require_permission(permission: str):
 <TabItem value="flask" label="Flask">
 
 ```python
+import os
 from functools import wraps
-from flask import request, abort, g
+from flask import Flask, request, abort, g
 from hearth import HearthClient
 
+app = Flask(__name__)
+# HEARTH_BASE_URL is the realm's address: https://<host>/realms/<realm>
 client = HearthClient(base_url=os.environ['HEARTH_BASE_URL'], realm_id=os.environ['HEARTH_REALM_ID'])
 
 def require_permission(permission: str):
@@ -794,10 +799,13 @@ def admin_data():
 <TabItem value="fastapi" label="FastAPI">
 
 ```python
+import os
+from fastapi import FastAPI
 from hearth import HearthClient
 from hearth.fastapi import HearthFastAPIDep, require_permission
-from fastapi import FastAPI
 
+app = FastAPI()
+# HEARTH_BASE_URL is the realm's address: https://<host>/realms/<realm>
 client    = HearthClient(base_url=os.environ['HEARTH_BASE_URL'], realm_id=os.environ['HEARTH_REALM_ID'])
 auth      = HearthFastAPIDep(client=client)
 AdminOnly = require_permission('hearth.admin', dep=auth)
@@ -814,8 +822,10 @@ See the [FastAPI adapter guide](/docs/sdks/python-fastapi) for `VerifiedClaims`,
 
 ```python
 # settings.py — install the middleware once
+import os
 from hearth import HearthClient
 
+# HEARTH_BASE_URL is the realm's address: https://<host>/realms/<realm>
 HEARTH_CLIENT = HearthClient(
     base_url=os.environ['HEARTH_BASE_URL'],
     realm_id=os.environ['HEARTH_REALM_ID'],

@@ -610,17 +610,21 @@ func post(ctx context.Context, path string, body any) (map[string]any, error) {
 ```go
 // Create an agent
 agentBody := map[string]interface{}{
-    "realm_id":     realmID,
     "display_name": "my-agent",
+    "owner_type":   "user",
+    "owner_id":     ownerUserID,
     "capabilities": []string{"urn:hearth:capability:docs:read"},
 }
 // POST /v1/agents with admin bearer token
 agent, err := post(ctx, "/v1/agents", agentBody)
+if err != nil {
+    return err
+}
 
 // Issue an API key
-key, err := post(ctx, fmt.Sprintf("/v1/agents/%s/credentials/keys", agentID),
-    map[string]string{"description": "prod key"})
-// key["api_key"] is the long-lived bearer credential
+key, err := post(ctx, fmt.Sprintf("/v1/agents/%s/credentials/keys", agent["id"]),
+    map[string]string{"label": "prod key"})
+// key["key"] is the long-lived bearer credential
 ```
 
 ### DPoP-bound tokens (RFC 9449)
@@ -677,34 +681,35 @@ resp, _ := http.PostForm(baseURL+"/token", vals)
 ### AATs and Transaction Tokens (Phase D)
 
 ```go
+// These routes take the bare UUID of an agent.
+agentUUID := strings.TrimPrefix(agent["id"].(string), "agt_")
+
 // Issue root AAT
 rootAat, _ := post(ctx, "/v1/aats", map[string]interface{}{
-    "realm_id": realmID,
-    "agent_id": agentID,
-    "tools":    []map[string]interface{}{{"tool_name": "read_docs", "constraints": nil}},
+    "agent_id": agentUUID,
+    "tools":    []map[string]interface{}{{"tool": "read_docs", "actions": []string{"read"}}},
+    "scope":    []string{},
     "expires_in_secs": 3600,
 })
 
 // Derive child AAT (narrowed scope)
 childAat, _ := post(ctx, "/v1/aats/derive", map[string]interface{}{
-    "realm_id":      realmID,
-    "parent_token":  rootAat["token"],
-    "tools":         []map[string]interface{}{{"tool_name": "read_docs", "constraints": nil}},
+    "parent_aat": rootAat["aat"],
+    "tools":      []map[string]interface{}{{"tool": "read_docs", "actions": []string{"read"}}},
+    "scope":      []string{},
     "expires_in_secs": 300,
 })
 
 // Issue transaction token (agent-a → agent-b, single-use, 60s TTL)
 txn, _ := post(ctx, "/v1/transaction-tokens", map[string]interface{}{
-    "realm_id":             realmID,
-    "requesting_agent_id":  agentAID,
-    "target_agent_id":      agentBID,
-    "txn_id":               "txn-" + uuid.New().String(),
+    "requesting_agent_id": agentUUID,
+    "target_agent_id":     targetAgentUUID,
+    "txn_id":              "txn-" + uuid.New().String(),
 })
 
 // Consume (second call returns 409 — replay prevention)
 _, _ = post(ctx, "/v1/transaction-tokens/consume", map[string]interface{}{
-    "realm_id": realmID,
-    "token":    txn["token"],
+    "token": txn["token"],
 })
 ```
 
