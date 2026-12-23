@@ -22,7 +22,6 @@ type Client struct {
 	baseURL string
 	realmID string
 	http    *http.Client
-	svCache *SessionVersionCache
 
 	// optional client credentials for client_credentials and device_flow grants.
 	clientID     string
@@ -96,7 +95,7 @@ func WithAudience(audience string) ClientOption {
 }
 
 // WithHTTPTimeout sets the time limit for each outbound HTTP call, including
-// discovery, JWKS and session-version fetches. A zero or negative value keeps
+// discovery and JWKS fetches. A zero or negative value keeps
 // DefaultHTTPTimeout: the limit cannot be turned off.
 func WithHTTPTimeout(timeout time.Duration) ClientOption {
 	return func(c *Client) {
@@ -110,23 +109,6 @@ func WithHTTPTimeout(timeout time.Duration) ClientOption {
 func WithJWKSTTL(ttl time.Duration) ClientOption {
 	return func(c *Client) {
 		c.jwksTTL = ttl
-	}
-}
-
-// WithSessionVersions attaches a session-version cache to the client.
-//
-// The cache immediately starts a background goroutine that fetches a
-// snapshot and polls the delta feed at cfg.PollIntervalMs intervals.
-// Call client.Stop() when the client is no longer needed to release the
-// goroutine.
-//
-// If cfg.StaleThresholdMs <= cfg.PollIntervalMs a warning is printed to
-// stderr.
-func WithSessionVersions(cfg SessionVersionConfig) ClientOption {
-	return func(c *Client) {
-		cache := newSessionVersionCache(c.baseURL, c.realmID, cfg, c.http)
-		cache.Start()
-		c.svCache = cache
 	}
 }
 
@@ -147,9 +129,7 @@ func (c *Client) setRealmHeader(req *http.Request) {
 // NewClient creates a new Hearth client.
 //
 // Every outbound HTTP call is bounded by DefaultHTTPTimeout; WithHTTPTimeout
-// sets another bound. Optional ClientOption values (e.g. WithSessionVersions)
-// may be provided and are applied in order after the client struct is
-// initialised.
+// sets another bound. The options are applied in order.
 func NewClient(baseURL, realmID string, opts ...ClientOption) *Client {
 	c := &Client{
 		baseURL:  baseURL,
@@ -163,37 +143,16 @@ func NewClient(baseURL, realmID string, opts ...ClientOption) *Client {
 	return c
 }
 
-// Stop releases background resources held by the client (e.g. the
-// session-version poll goroutine). It is safe to call even when no
-// options were configured.
-func (c *Client) Stop() {
-	if c.svCache != nil {
-		c.svCache.Stop()
-	}
-}
-
-// SessionVersionCacheAge returns the time elapsed since the session-version
-// cache was last successfully refreshed.
-//
-// Returns a very large duration (10 years) when session-version tracking is
-// not configured or the cache has never been seeded. Use this in health-check
-// handlers to confirm the cache is fresh.
-func (c *Client) SessionVersionCacheAge() time.Duration {
-	if c.svCache == nil {
-		return 24 * time.Hour * 365 * 10
-	}
-	return c.svCache.Age()
-}
-
 // Bootstrap calls POST /admin/bootstrap in dev mode.
-// It creates a realm, admin user, session, and admin role assignment.
+// It creates a realm, admin user, session, and admin role assignment. It gives
+// up after DefaultHTTPTimeout.
 func Bootstrap(ctx context.Context, baseURL string) (*BootstrapResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, "POST", baseURL+"/admin/bootstrap", nil)
 	if err != nil {
 		return nil, err
 	}
 	var result BootstrapResponse
-	if err := doRequest(&http.Client{}, req, &result); err != nil {
+	if err := doRequest(&http.Client{Timeout: DefaultHTTPTimeout}, req, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -291,17 +250,14 @@ func (r TokenRequest) form() url.Values {
 }
 
 // rbacClaims mirrors the RBAC-relevant subset of Hearth TokenClaims.
-// Only fields required by HasPermission/HasRole/InGroup/InOrg, the
-// session-version check, and the required-action guard are decoded;
+// Only fields required by HasPermission/HasRole/InGroup/InOrg and the
+// required-action guard are decoded;
 // everything else is ignored.
 type rbacClaims struct {
-	Permissions []string `json:"permissions"`
-	Roles       []string `json:"roles"`
-	Groups      []string `json:"groups"`
-	OID         string   `json:"oid"`
-	// SV is the session version claim (u64). Pointer so absence is detectable.
-	SV              *uint64  `json:"sv"`
-	Sid             string   `json:"sid"`
+	Permissions     []string `json:"permissions"`
+	Roles           []string `json:"roles"`
+	Groups          []string `json:"groups"`
+	OID             string   `json:"oid"`
 	TokenType       string   `json:"token_type"`
 	RequiredActions []string `json:"required_actions"`
 }

@@ -586,7 +586,11 @@ class HearthClient:
         origin: str,
         user_handle: str | None = None,
     ) -> dict:
-        """Complete a WebAuthn authentication ceremony."""
+        """Complete a WebAuthn authentication ceremony.
+
+        The answer holds ``credential_id``, ``user_id`` and ``sign_count``. It carries
+        no token and starts no session.
+        """
         body = {
             "credential_id": credential_id,
             "client_data_json": client_data_json,

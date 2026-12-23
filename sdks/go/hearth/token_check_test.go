@@ -254,3 +254,30 @@ func TestMiddlewareRefusesDPoPBoundToken(t *testing.T) {
 		}
 	}
 }
+
+func TestMiddlewareCallsCustomHandlersOnRefusal(t *testing.T) {
+	ti := newTestIssuer(t)
+	answer := func(code int) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+	}
+	h := RequirePermission(ti.client(), "docs.edit", MiddlewareConfig{
+		ExpectedMode:   ModeEmbedded,
+		OnUnauthorized: answer(http.StatusTeapot),
+		OnDenied:       answer(http.StatusGone),
+	})(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("the handler ran") }))
+	for token, want := range map[string]struct {
+		status    int
+		challenge string
+	}{
+		"junk":          {http.StatusTeapot, `Bearer realm="hearth", error="invalid_token"`},
+		ti.sign(t, nil): {http.StatusGone, ""},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if got := rec.Header().Get("WWW-Authenticate"); rec.Code != want.status || got != want.challenge {
+			t.Errorf("status %d, challenge %q; want %d, %q", rec.Code, got, want.status, want.challenge)
+		}
+	}
+}

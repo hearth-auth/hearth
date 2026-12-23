@@ -38,6 +38,10 @@ All notable changes to `hearth-go` are documented here.
 ### Changed
 - **BREAKING: the module path is `github.com/hearth-auth/hearth/sdks/go/v5`** — change `/v4`
   to `/v5` in `go.mod` and in every import. Go needs the major version in the path.
+- **BREAKING: `FinishWebAuthnAuthentication` returns `*WebAuthnAuthenticationCompleteResponse`**
+  with `CredentialID`, `UserID` and `SignCount`, as the server answers. It never returned
+  tokens: the old `TokenResponse` was always empty.
+- **`Bootstrap` gives up after `DefaultHTTPTimeout`** — it had no time limit of its own.
 - **`503`, not `401` or `403`, when Hearth's keys cannot be fetched** — the `net/http` (in
   `ModeEmbedded`), gin and echo middleware answer `503 Service Unavailable` without `WWW-Authenticate`, because
   the token was not checked.
@@ -52,6 +56,11 @@ All notable changes to `hearth-go` are documented here.
   `StepUpWithPassword`, `StepUpWithTOTPCode`, or `StepUpWithAssertion`.
 
 ### Removed
+- **BREAKING: session-version tracking**, together with the server feature —
+  `WithSessionVersions`, `SessionVersionConfig`, `SessionVersionCache`, `SvCheckResult` and
+  its values, `Client.SessionVersionCacheAge`, `Client.Stop`, `SessionVersionRevokedError` and
+  `SessionVersionCacheStaleError`. To see a revoked session at once, use introspection or
+  decision mode.
 - **`AdminClient.CreateRealm` and `CreateRealmRequest`** — realms are provisioned
   via `hearth.yaml` and reconciled at startup, not through the admin API. The
   server returns `405 Method Not Allowed` for `POST /admin/realms`, so this method

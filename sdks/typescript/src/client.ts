@@ -15,6 +15,7 @@ import type {
   WebAuthnRegistrationCompleteResponse,
   WebAuthnAuthenticationBeginResponse,
   WebAuthnAuthenticationCompleteRequest,
+  WebAuthnAuthenticationCompleteResponse,
 } from "./types.js";
 
 /** Parameters for the PKCE authorization-code callback handler (spec §7). */
@@ -289,12 +290,12 @@ export class HearthApiClient {
 
   /**
    * Complete a WebAuthn passkey authentication ceremony. Send the assertion
-   * produced by `navigator.credentials.get()`. Returns a full token response on
-   * success.
+   * produced by `navigator.credentials.get()`. The answer names
+   * the user; it carries no token and starts no session.
    */
   async finishWebAuthnAuthentication(
     request: WebAuthnAuthenticationCompleteRequest,
-  ): Promise<TokenResponse> {
+  ): Promise<WebAuthnAuthenticationCompleteResponse> {
     return this.post("/webauthn/auth/complete", request);
   }
 

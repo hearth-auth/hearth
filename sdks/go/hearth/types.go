@@ -143,6 +143,14 @@ type WebAuthnAuthenticationBeginResponse struct {
 	Timeout          uint64                    `json:"timeout"`
 }
 
+// WebAuthnAuthenticationCompleteResponse names the user whose passkey signed.
+// It carries no token and starts no session.
+type WebAuthnAuthenticationCompleteResponse struct {
+	CredentialID string `json:"credential_id"`
+	UserID       string `json:"user_id"`
+	SignCount    int64  `json:"sign_count"`
+}
+
 // WebAuthnAuthenticationCompleteRequest carries the browser-signed assertion to the server.
 type WebAuthnAuthenticationCompleteRequest struct {
 	CredentialID      string `json:"credential_id"`

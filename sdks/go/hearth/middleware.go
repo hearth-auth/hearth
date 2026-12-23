@@ -32,9 +32,8 @@ type MiddlewareConfig struct {
 	OnDenied func(w http.ResponseWriter, r *http.Request)
 
 	// OnUnauthorized is called when the middleware rejects a request for its
-	// token (401 Unauthorized): no token, a token that does not verify, a token
-	// that introspection reports inactive, or a session version that is revoked
-	// or stale. Defaults to writing HTTP 401.
+	// token (401 Unauthorized): no token, a token that does not verify,
+	// or one that introspection reports inactive. Defaults to writing HTTP 401.
 	//
 	// Before calling it, the middleware sets the WWW-Authenticate challenge
 	// (RFC 6750 §3): `Bearer realm="hearth"` for a request without a token,
@@ -42,10 +41,6 @@ type MiddlewareConfig struct {
 	//
 	// It is not called when the keys cannot be fetched: the middleware then
 	// answers 503 itself, because the token was never checked.
-	//
-	// Note: when cfg.ExpectedMode is ModeEmbedded and WithSessionVersions was
-	// configured on the client, sv-related rejections call OnUnauthorized, not
-	// OnDenied, to match the 401 semantics prescribed by RFC HEA-930 § 8.
 	OnUnauthorized func(w http.ResponseWriter, r *http.Request)
 
 	// OnRequiredAction is called when the token has token_type == "required_action"
@@ -107,9 +102,7 @@ func unauthorizedHandler(w http.ResponseWriter, _ *http.Request) {
 //   - ModeEmbedded:      verifies the token locally (AuthenticateToken: EdDSA
 //     signature against the realm's cached JWKS, exp, nbf, iss and aud), then
 //     reads its permissions claim. A token that does not verify →
-//     OnUnauthorized (401). Keys that cannot be fetched → 503. When the client
-//     has a SessionVersionCache configured, the sv claim is validated first
-//     (RFC HEA-930 § 8). Revoked or stale → OnUnauthorized (401).
+//     OnUnauthorized (401). Keys that cannot be fetched → 503.
 //   - ModeIntrospection: the live permissions of the introspection answer. An
 //     inactive token → OnUnauthorized (401). An answer whose mode is missing or
 //     is not "introspection" is denied.
@@ -170,30 +163,6 @@ func RequirePermission(c *Client, permission string, cfg MiddlewareConfig) func(
 
 			switch cfg.ExpectedMode {
 			case ModeEmbedded:
-				raw := decodeClaims(token)
-				if raw == nil {
-					challenge(w, r, invalidTokenChallenge)
-					return
-				}
-				// Session-version check when cache is configured (RFC HEA-930 § 8).
-				if c.svCache != nil {
-					svPresent := raw.SV != nil
-					var sv uint64
-					if svPresent {
-						sv = *raw.SV
-					}
-					result := c.svCache.Check(svPresent, sv, raw.Sid)
-					switch result {
-					case SvRevoked:
-						challenge(w, r, invalidTokenChallenge)
-						return
-					case SvStale:
-						challenge(w, r, invalidTokenChallenge)
-						return
-					case SvOK, SvSkip:
-						// continue to permission check
-					}
-				}
 				allowed = claims.HasPermission(permission)
 
 			case ModeIntrospection:
