@@ -33,6 +33,7 @@ pub mod prelude;
 pub mod ra_token;
 pub mod search;
 pub(crate) mod search_index;
+pub mod second_factors;
 pub mod sessions;
 pub mod signing_key_probe;
 pub mod step_up;
@@ -94,6 +95,9 @@ pub use operator_token::{
     OPERATOR_TOKEN_MIN_TTL,
 };
 pub use paging::{cap_page_size, credential_scan_prefix_for_migration, MAX_PAGE_SIZE};
+pub use second_factors::{
+    FactorEnrolment, OfferedMethods, SecondFactor, SecondFactors, SignInStep,
+};
 pub use step_up::{
     has_step_up_credential, password_retry_after, totp_retry_after, verify_operator_step_up,
     verify_step_up, SecondFactorProof, StepUpAssertion, StepUpError, StepUpProof,
@@ -104,7 +108,7 @@ pub use tokens::{
     JwksDocument, JwtAssertionClaims, RsaIdTokenSigningKey, SigningKey, TokenClaims, TokenConfig,
     TokenPair, RSA_ID_TOKEN_MIN_MODULUS_BITS, RSA_ID_TOKEN_MODULUS_BITS,
 };
-pub use totp::{RecoveryCodes, TotpEnrollment};
+pub use totp::{is_totp_code, RecoveryCodes, TotpEnrollment};
 pub use types::{
     canonicalize_scopes, ApprovalWebhookConfig, AttributeDefinition, AttributeDefinitions,
     AttributeType, AuthorizationScopes, BreachCheckConfig, BulkResult, CidrPolicy, ConsentDecision,

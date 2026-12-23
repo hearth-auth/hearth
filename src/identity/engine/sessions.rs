@@ -590,29 +590,11 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         context: &SessionContext,
     ) -> Result<(), IdentityError> {
-        match context.mfa_proof {
-            crate::identity::MfaProof::Proved | crate::identity::MfaProof::ProvedWebAuthn => {}
-            crate::identity::MfaProof::None => {
-                if self.held_second_factors(realm_id, user_id)?.any() {
-                    return Err(IdentityError::MfaRequired);
-                }
-            }
-            crate::identity::MfaProof::EmailOtp => {
-                if self
-                    .held_second_factors(realm_id, user_id)?
-                    .any_besides_email_otp()
-                {
-                    return Err(IdentityError::MfaRequired);
-                }
-            }
-            crate::identity::MfaProof::PasskeyPossession => {
-                if self
-                    .held_second_factors(realm_id, user_id)?
-                    .any_besides_webauthn()
-                {
-                    return Err(IdentityError::MfaRequired);
-                }
-            }
+        let owed =
+            self.second_factors(realm_id, user_id)?
+                .owed(context.sign_in, context.mfa_proof, false);
+        if owed.is_some() {
+            return Err(IdentityError::MfaRequired);
         }
         Ok(())
     }
