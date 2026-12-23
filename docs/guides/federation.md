@@ -525,9 +525,10 @@ to be connected, a new sign-in in the same browser replaces the earlier one, so 
 wait for the hour to pass.
 
 **Whoever proves an address takes over a waiting account.** If somebody registered an address and
-never verified it, and its owner then signs in through a provider and opens the mailed link, the
-account becomes the owner's: the password, passkeys, second factor and provider links set before
-are removed.
+never verified it, and its owner then signs in through a provider that verified the address, Hearth
+mails a link to the address, with `confirm` as with `auto`, and asks for no password. Links mailed to
+that account before stop working. When the owner opens the new link, the account becomes theirs: the
+password, passkeys, second factor, sessions and provider links set before are removed.
 
 **An unverified address never opens or connects an account that exists.** When the provider does
 not say that the address is verified, and an account already has that address, or had it until it

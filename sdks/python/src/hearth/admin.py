@@ -122,7 +122,17 @@ class AdminClient:
     def _send(
         self, endpoint: ModuleType, ok: tuple[int, ...], **kwargs: Any
     ) -> httpx.Response:
-        """Send the request the generated ``endpoint`` describes; raise on error."""
+        """Send the request the generated ``endpoint`` describes; raise on error.
+
+        Raises:
+            ValueError: An id is empty, ``.`` or ``..``. The HTTP client would
+                resolve it as a path step and call another route.
+        """
+        for name in kwargs.keys() - {"body", "cursor", "limit"}:
+            if kwargs[name] in ("", ".", ".."):
+                raise ValueError(
+                    f"{name} {kwargs[name]!r} cannot be used in a URL path"
+                )
         # INVARIANT: `_get_kwargs` is the generated request builder (method,
         # URL, query, JSON body). It is internal to generated code we pin.
         resp = self._http.request(**endpoint._get_kwargs(**kwargs))
@@ -235,10 +245,17 @@ class AdminClient:
 
     def update_client(self, client_id: str, req: UpdateClientRequest) -> OAuthClient:
         """Update an existing OAuth client."""
-        # by_alias: the route reads `client_name` and silently ignores `name`.
-        body = _gen.V1UpdateClientRequest.from_dict(
-            req.model_dump(exclude_none=True, by_alias=True)
-        )
+        # by_alias: the route reads `client_name`, not `name`.
+        fields = req.model_dump(exclude_none=True, by_alias=True)
+        # The generated model knows these two only by their proto names, which
+        # the route takes for the default value.
+        words = {
+            key: fields.pop(key)
+            for key in ("trust_level", "access_token_authorization")
+            if key in fields
+        }
+        body = _gen.V1UpdateClientRequest.from_dict(fields)
+        body.additional_properties.update(words)
         resp = self._send(update_application, _OK, client_id=client_id, body=body)
         return OAuthClient(**self._decode(_gen.V1OAuthClient, resp))
 

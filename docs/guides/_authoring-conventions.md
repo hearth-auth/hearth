@@ -57,9 +57,8 @@ When offering SDK or language tabs, always use this order (omit languages the gu
 1. **TypeScript** — label: `TypeScript`
 2. **Go** — label: `Go`
 3. **Python** — label: `Python`
-4. **PHP** — label: `PHP`
-5. **Rust** — label: `Rust`
-6. **curl** — label: `curl` (lowercase; for raw HTTP examples)
+4. **Rust** — label: `Rust`
+5. **curl** — label: `curl` (lowercase; for raw HTTP examples)
 
 ### Import
 

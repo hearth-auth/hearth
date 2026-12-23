@@ -65,6 +65,8 @@ const EMAIL_CHANGE_TOKEN_PREFIX: &str = "email:change:";
 const PASSWORD_RESET_PREFIX: &str = "rst:token:";
 
 const PASSWORD_RESET_WATERMARK_PREFIX: &str = "rst:wm:";
+const LINKS_ENDED_PREFIX: &str = "usr:links_ended:";
+const SIGN_IN_REMOVAL_PREFIX: &str = "usr:sign_in_removal:";
 
 const ORG_ID_PREFIX: &str = "org:id:";
 
@@ -131,6 +133,8 @@ const SESSION_ID_PREFIX: &str = "ses:id:";
 const CONFIG_SNAPSHOT_KEY: &str = "config:snapshot:v1";
 
 const SESSION_USER_PREFIX: &str = "ses:user:";
+
+const SESSION_LATEST_PREFIX: &str = "ses:latest:";
 
 const SESSION_LIVE_PREFIX: &str = "ses:live:";
 
@@ -199,6 +203,10 @@ pub(crate) fn encode_user_session(user_id: &UserId, session_id: &SessionId) -> V
         session_id.as_uuid()
     )
     .into_bytes()
+}
+
+pub(crate) fn encode_latest_session(user_id: &UserId) -> Vec<u8> {
+    format!("{SESSION_LATEST_PREFIX}{}", user_id.as_uuid()).into_bytes()
 }
 
 pub(crate) fn encode_user_sessions_prefix(user_id: &UserId) -> Vec<u8> {
@@ -563,6 +571,14 @@ pub(crate) fn encode_password_reset_watermark(user_id: &UserId) -> Vec<u8> {
         user_id.as_uuid().as_hyphenated()
     )
     .into_bytes()
+}
+
+pub(crate) fn encode_links_ended(user_id: &UserId) -> Vec<u8> {
+    format!("{LINKS_ENDED_PREFIX}{}", user_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn encode_sign_in_removal(user_id: &UserId) -> Vec<u8> {
+    format!("{SIGN_IN_REMOVAL_PREFIX}{}", user_id.as_uuid()).into_bytes()
 }
 
 pub(crate) fn encode_revoked_jti(jti: &str) -> Vec<u8> {
@@ -1183,6 +1199,10 @@ pub(crate) fn encode_consumed_ra_flow(flow_hash: &str) -> Vec<u8> {
 
 pub(crate) fn encode_ra_generation(user_id: &UserId) -> Vec<u8> {
     format!("ra:gen:{}", user_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn encode_address_change_sessions(user_id: &UserId) -> Vec<u8> {
+    format!("ses:end_for_address:{}", user_id.as_uuid()).into_bytes()
 }
 
 pub(crate) const RA_CONSUMED_KINDS: [&str; 2] = ["ra-flow", "ra-password"];

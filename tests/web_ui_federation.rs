@@ -203,6 +203,7 @@ fn set_link_mode(rig: &Rig, mode: LinkMode) {
         .update_realm(
             &rig.realm_id,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: None,
                 config: Some(RealmConfig {
@@ -507,6 +508,35 @@ fn callback_auto_links_existing_user_on_verified_email() {
 }
 
 #[test]
+fn callback_reads_the_state_cookie_from_any_cookie_field() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    seed_state(&rig, "state-h2", "nonce-h2");
+    stub_successful_oidc_callback(
+        &stub,
+        "code-h2",
+        "nonce-h2",
+        "ext-h2",
+        "h2@example.com",
+        true,
+    );
+
+    let resp = send(
+        &rig.app,
+        Request::builder()
+            .header("cookie", "hearth_ui_csrf=from-the-login-page")
+            .header("cookie", fed_bind_cookie("state-h2"))
+            .uri("/ui/realms/demo/federation/callback/upstream?state=state-h2&code=code-h2")
+            .body(Body::empty())
+            .unwrap(),
+    );
+    assert_eq!(
+        resp.headers().get("location").unwrap().to_str().unwrap(),
+        "/ui/account"
+    );
+}
+
+#[test]
 fn callback_revokes_the_prior_session_and_issues_a_new_one() {
     use hearth::protocol::web::auth::{issue_auth_cookies, SESSION_COOKIE};
 
@@ -602,6 +632,7 @@ fn callback_demands_mfa_when_the_realm_requires_it() {
         .update_realm(
             &rig.realm_id,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: None,
                 config: Some(RealmConfig {
@@ -1476,6 +1507,7 @@ fn set_registration_policy(rig: &Rig, policy: Option<RegistrationPolicy>) {
             &rig.realm_id,
             &UpdateRealmRequest {
                 name: None,
+                only_from_status: None,
                 status: None,
                 config: Some(RealmConfig {
                     registration_policy: policy,
@@ -1756,6 +1788,7 @@ fn open_registration(rig: &Rig, link_mode: LinkMode) {
             &rig.realm_id,
             &UpdateRealmRequest {
                 name: None,
+                only_from_status: None,
                 status: None,
                 config: Some(RealmConfig {
                     registration_policy: Some(RegistrationPolicy::Open),
@@ -1777,12 +1810,14 @@ fn token_in(mail: &EmailMessage) -> &str {
 #[test]
 fn the_owner_of_an_address_takes_over_the_account_that_a_stranger_registered_with_it() {
     use hearth::identity::VerificationOrigin;
-    for origin in [
-        VerificationOrigin::FederatedLoginBrowser,
-        VerificationOrigin::Elsewhere,
+    for (origin, link_mode) in [
+        (VerificationOrigin::FederatedLoginBrowser, LinkMode::Auto),
+        (VerificationOrigin::Elsewhere, LinkMode::Auto),
+        (VerificationOrigin::FederatedLoginBrowser, LinkMode::Confirm),
+        (VerificationOrigin::Elsewhere, LinkMode::Confirm),
     ] {
         let (rig, stub, outbox) = rig_with_outbox();
-        open_registration(&rig, LinkMode::Auto);
+        open_registration(&rig, link_mode);
         second_connector(&rig);
         let strangers_provider = rig
             .identity
@@ -1794,9 +1829,19 @@ fn the_owner_of_an_address_takes_over_the_account_that_a_stranger_registered_wit
         rig.identity
             .link_external_identity(&rig.realm_id, &user, &strangers_provider, "stranger")
             .expect("the stranger's provider");
+        rig.identity
+            .link_external_identity(&rig.realm_id, &user, &rig.idp_id, "ext-stranger")
+            .expect("the stranger in the owner's provider");
 
         let resp = sign_in_upstream(&rig, &stub, "ext-owner", "owner@corp.example", true);
         assert!(!has_session(&resp), "{origin:?}");
+        assert_eq!(
+            rig.identity
+                .find_user_by_external_identity(&rig.realm_id, &rig.idp_id, "ext-stranger")
+                .expect("look up link"),
+            None,
+            "{origin:?}"
+        );
         rig.identity
             .verify_email_token_from(&rig.realm_id, token_in(&outbox.mails()[0]), origin)
             .expect("the owner opens the link");
@@ -1826,6 +1871,10 @@ fn the_owner_of_an_address_takes_over_the_account_that_a_stranger_registered_wit
             "{origin:?}"
         );
         let resp = sign_in_upstream(&rig, &stub, "ext-owner", "owner@corp.example", true);
+        if link_mode == LinkMode::Confirm && origin == VerificationOrigin::Elsewhere {
+            confirm_cookie_from(&resp);
+            continue;
+        }
         assert!(has_session(&resp), "{origin:?}: {:?}", resp.headers());
         assert_eq!(
             rig.identity
@@ -1838,16 +1887,16 @@ fn the_owner_of_an_address_takes_over_the_account_that_a_stranger_registered_wit
 }
 
 #[test]
-fn registrations_by_strangers_do_not_use_up_the_mails_of_a_vouched_sign_in() {
+fn registrations_by_strangers_do_not_use_up_the_mails_of_a_verified_sign_in() {
     let (rig, stub, outbox) = rig_with_outbox();
-    open_registration(&rig, LinkMode::Confirm);
-    add_local_user(&rig, "person@corp.example");
+    open_registration(&rig, LinkMode::Auto);
     for _ in 0..3 {
         stranger_registers(&rig, "person@corp.example");
     }
-    let resp = sign_in_upstream(&rig, &stub, "ext-1", "person@corp.example", true);
-    confirm_cookie_from(&resp);
-    assert_eq!(outbox.mails().len(), 1);
+    for mails in 1..=3 {
+        sign_in_upstream(&rig, &stub, "ext-1", "person@corp.example", true);
+        assert_eq!(outbox.mails().len(), mails);
+    }
 }
 
 fn rig_with_outbox() -> (Rig, Arc<StubFederationTransport>, Arc<Outbox>) {
@@ -1940,6 +1989,7 @@ fn an_account_with_a_passkey_is_not_connected_by_mail_whatever_the_realm_offers_
             &rig.realm_id,
             &UpdateRealmRequest {
                 name: None,
+                only_from_status: None,
                 status: None,
                 config: Some(RealmConfig {
                     mfa_methods: Some(vec!["totp".to_string()]),

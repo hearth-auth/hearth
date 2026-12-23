@@ -1,21 +1,19 @@
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use super::ReconcileReport;
+use super::failures::Failures;
 use crate::config::{FederationProviderYaml, FederationYamlConfig};
-use crate::core::RealmId;
+use crate::core::{IdpId, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::{IdentityEngine, RegistrationPolicy};
 
-pub(crate) fn reconcile_federation_for_realm(
+pub(super) fn reconcile_federation_for_realm(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
     realm_name: &str,
     fed: &FederationYamlConfig,
-    _report: &mut ReconcileReport,
-) -> Result<(), IdentityError> {
-    use crate::core::IdpId;
-
+    failures: &mut Failures,
+) {
     let ns = Uuid::new_v5(&Uuid::NAMESPACE_OID, b"hearth.federation.connector.id");
     let mut yaml_ids: std::collections::HashSet<IdpId> = std::collections::HashSet::new();
 
@@ -24,11 +22,27 @@ pub(crate) fn reconcile_federation_for_realm(
         let idp_id = IdpId::new(Uuid::new_v5(&ns, seed.as_bytes()));
         yaml_ids.insert(idp_id.clone());
 
-        let cfg = build_idp_config(realm_id, &idp_id, idp_name, provider)?;
-        engine.register_idp(&cfg)?;
-        info!(realm = %realm_name, idp = %idp_name, "reconciled federation connector");
+        let applied = build_idp_config(realm_id, &idp_id, idp_name, provider)
+            .and_then(|cfg| engine.register_idp(&cfg));
+        let what = format!("federation.providers.{idp_name}");
+        if failures.keep(realm_name, &what, applied).is_some() {
+            info!(realm = %realm_name, idp = %idp_name, "reconciled federation connector");
+        }
     }
 
+    let told = warn_of_closed_providers(engine, realm_id, realm_name, fed);
+    failures.keep(realm_name, "federation", told);
+
+    let removed = remove_undeclared_idps(engine, realm_id, realm_name, &yaml_ids);
+    failures.keep(realm_name, "federation", removed);
+}
+
+fn warn_of_closed_providers(
+    engine: &dyn IdentityEngine,
+    realm_id: &RealmId,
+    realm_name: &str,
+    fed: &FederationYamlConfig,
+) -> Result<(), IdentityError> {
     let policy = engine
         .get_realm(realm_id)?
         .and_then(|realm| realm.config().registration_policy.clone());
@@ -41,15 +55,21 @@ pub(crate) fn reconcile_federation_for_realm(
              users in, set `allow_new_users: true` on the provider or change `auth.registration`"
         );
     }
+    Ok(())
+}
 
-    let storage_idps = engine.list_idps(realm_id)?;
-    for cfg in &storage_idps {
+fn remove_undeclared_idps(
+    engine: &dyn IdentityEngine,
+    realm_id: &RealmId,
+    realm_name: &str,
+    yaml_ids: &std::collections::HashSet<IdpId>,
+) -> Result<(), IdentityError> {
+    for cfg in engine.list_idps(realm_id)? {
         if !yaml_ids.contains(&cfg.id) {
             engine.delete_idp(realm_id, &cfg.id)?;
             info!(realm = %realm_name, idp = %cfg.name, "removed federation connector no longer in YAML");
         }
     }
-
     Ok(())
 }
 
@@ -81,7 +101,7 @@ pub(super) fn check_provider(
 ) -> Result<(), IdentityError> {
     build_idp_config(
         &RealmId::new(Uuid::nil()),
-        &crate::core::IdpId::new(Uuid::nil()),
+        &IdpId::new(Uuid::nil()),
         idp_name,
         provider,
     )
@@ -90,7 +110,7 @@ pub(super) fn check_provider(
 
 fn build_idp_config(
     realm_id: &RealmId,
-    idp_id: &crate::core::IdpId,
+    idp_id: &IdpId,
     idp_name: &str,
     provider: &FederationProviderYaml,
 ) -> Result<crate::identity::federation::IdpConfig, IdentityError> {
@@ -171,8 +191,6 @@ fn build_idp_config(
         None
     };
 
-    let now = Timestamp::from_micros(0);
-
     Ok(IdpConfig {
         id: idp_id.clone(),
         realm_id: realm_id.clone(),
@@ -186,7 +204,12 @@ fn build_idp_config(
         jwks_uri,
         scopes,
         client_id: provider.client_id.clone().unwrap_or_default(),
-        client_secret: FederationSecret::new(provider.client_secret.clone().unwrap_or_default()),
+        client_secret: FederationSecret::new(
+            provider
+                .client_secret
+                .as_ref()
+                .map_or_else(String::new, |s| s.expose().to_string()),
+        ),
         claim_mappings: provider.claim_mappings.clone().unwrap_or_default(),
         leeway_seconds: cap_federation_leeway(provider.leeway_seconds),
         sign_authn_requests: false,
@@ -195,8 +218,8 @@ fn build_idp_config(
         trust_asserted_email: false,
         allow_new_users: provider.allow_new_users,
         apple: apple_cfg,
-        created_at: now,
-        updated_at: now,
+        created_at: Timestamp::from_micros(0),
+        updated_at: Timestamp::from_micros(0),
     })
 }
 
@@ -245,7 +268,7 @@ fn build_apple_config(
 
 fn build_saml_idp_config(
     realm_id: &RealmId,
-    idp_id: &crate::core::IdpId,
+    idp_id: &IdpId,
     idp_name: &str,
     provider: &FederationProviderYaml,
 ) -> Result<crate::identity::federation::IdpConfig, IdentityError> {

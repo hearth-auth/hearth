@@ -168,6 +168,11 @@ impl ExternalIdentity {
     pub fn is_linkable_by_email(&self) -> bool {
         self.email_verified && !self.email.is_empty()
     }
+
+    #[must_use]
+    pub fn vouches_for(&self, email: &str) -> bool {
+        self.is_linkable_by_email() && self.email.eq_ignore_ascii_case(email)
+    }
 }
 
 #[cfg(test)]

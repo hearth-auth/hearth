@@ -637,8 +637,8 @@ identity_facade! {
         ) -> Result<String, IdentityError>;
         fn issue_provider_verification_token(
             realm_id: &RealmId,
-            user_id: &UserId,
-            idp_id: &crate::core::IdpId,
+            user: &User,
+            identity: &crate::identity::federation::ExternalIdentity,
         ) -> Result<String, IdentityError>;
         fn admit_provider_mail(
             realm_id: &RealmId,
@@ -726,10 +726,14 @@ identity_facade! {
             client_id: &crate::core::ClientId,
             request: &UpdateClientRequest,
         ) -> Result<OAuthClient, IdentityError>;
+        fn mark_client_declared(
+            realm_id: &RealmId,
+            client_id: &ClientId,
+        ) -> Result<(), IdentityError>;
         fn update_client_from_config(
             realm_id: &RealmId,
             client_id: &crate::core::ClientId,
-            request: &UpdateClientRequest,
+            declared: &crate::identity::DeclaredClient,
         ) -> Result<OAuthClient, IdentityError>;
         fn regenerate_client_secret(
             realm_id: &RealmId,

@@ -38,7 +38,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         idp_id: &crate::core::IdpId,
-        reason: &'static str,
+        reason: &str,
     ) -> Result<(), IdentityError> {
         let ctx = AuditContext {
             actor: Actor::System,
@@ -152,7 +152,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_realm_to_configure(realm_id)?;
         let ext_prefix = keys::encode_federation_ext_prefix_for_idp(idp_id);
         let ext_end = keys::prefix_end(&ext_prefix);
         let ext_entries = self
@@ -275,25 +275,35 @@ impl FederationEngine for EmbeddedIdentityEngine {
         idp_id: &crate::core::IdpId,
         external_sub: &str,
     ) -> Result<(), IdentityError> {
-        let reverse_key = keys::encode_federation_ext_key(idp_id, external_sub);
-        if let Some(bytes) = self
-            .storage
-            .get(realm_id, &reverse_key)
-            .map_err(Self::storage_err)?
+        let reverse = self.row_as_seen(
+            realm_id,
+            keys::encode_federation_ext_key(idp_id, external_sub),
+        )?;
+        if reverse
+            .expected
+            .as_deref()
+            .is_some_and(|owner| owner.len() == 16 && owner != user_id.as_uuid().as_bytes())
         {
-            if bytes.len() == 16 {
-                let mut b = [0u8; 16];
-                b.copy_from_slice(&bytes);
-                let existing = UserId::new(uuid::Uuid::from_bytes(b));
-                if &existing != user_id {
-                    return Err(IdentityError::FederationAlreadyLinked);
-                }
-            }
+            return Err(IdentityError::FederationAlreadyLinked);
         }
-        let forward_key = keys::encode_federation_ext_fwd_key(user_id, idp_id);
-        self.storage
-            .put(realm_id, &reverse_key, user_id.as_uuid().as_bytes())
-            .map_err(Self::storage_err)?;
+        let forward = self.row_as_seen(
+            realm_id,
+            keys::encode_federation_ext_fwd_key(user_id, idp_id),
+        )?;
+        let earlier = forward
+            .expected
+            .as_deref()
+            .and_then(|sub| std::str::from_utf8(sub).ok())
+            .filter(|sub| *sub != external_sub)
+            .map(|sub| keys::encode_federation_ext_key(idp_id, sub));
+        let puts = [
+            (reverse.key.clone(), user_id.as_uuid().as_bytes().to_vec()),
+            (forward.key.clone(), external_sub.as_bytes().to_vec()),
+        ];
+        let deletes: Vec<Vec<u8>> = earlier.into_iter().collect();
+        if !self.write_if(realm_id, &[reverse, forward], &puts, &deletes)? {
+            return self.link_external_identity(realm_id, user_id, idp_id, external_sub);
+        }
         self.record_audit(
             realm_id,
             None,
@@ -301,9 +311,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
             "federation",
             &idp_id.as_uuid().to_string(),
         )?;
-        self.storage
-            .put(realm_id, &forward_key, external_sub.as_bytes())
-            .map_err(Self::storage_err)
+        Ok(())
     }
 
     fn unlink_external_identity(

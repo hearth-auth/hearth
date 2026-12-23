@@ -45,7 +45,9 @@ def _make_jwks(x_b64: str, kid: str) -> dict:
 def _sign_jwt(private_key, payload: dict, kid: str) -> str:
     import jwt as pyjwt
 
-    return pyjwt.encode(payload, private_key, algorithm="EdDSA", headers={"kid": kid})
+    return pyjwt.encode(
+        payload, private_key, algorithm="EdDSA", headers={"typ": "at+jwt", "kid": kid}
+    )
 
 
 def _valid_payload(

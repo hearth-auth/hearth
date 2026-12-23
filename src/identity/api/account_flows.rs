@@ -1,4 +1,4 @@
-use crate::core::{IdpId, RealmId, UserId};
+use crate::core::{RealmId, UserId};
 use crate::identity::{
     CleartextPassword, IdentityError, MagicLinkResponse, PasswordEmail, PasswordEmailKind,
     RegisterUserRequest, RegisterUserResponse, User, VerificationOrigin,
@@ -54,8 +54,8 @@ pub trait AccountFlowEngine: Send + Sync {
     fn issue_provider_verification_token(
         &self,
         realm_id: &RealmId,
-        user_id: &UserId,
-        idp_id: &IdpId,
+        user: &User,
+        identity: &crate::identity::federation::ExternalIdentity,
     ) -> Result<String, IdentityError>;
 
     fn admit_provider_mail(

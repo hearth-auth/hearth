@@ -19,8 +19,8 @@ export interface IntrospectionResult {
   /** OAuth client that requested the token (when active and present). */
   client_id?: string;
   /**
-   * Access-token authorization mode echoed from the issuing client config.
-   * Present only when the Hearth server is HEA-922+.
+   * Access-token authorization mode of the client that asks (this one), from
+   * its registration.
    * Values: `"embedded"` | `"introspection"` | `"decision"`.
    */
   mode?: string;
@@ -76,7 +76,10 @@ export class IntrospectionClient {
     token: string,
     tokenTypeHint?: "access_token" | "refresh_token",
   ): Promise<IntrospectionResult> {
-    const credentials = btoa(`${this.clientId}:${this.clientSecret}`);
+    // RFC 6749 §2.3.1: both parts are form-encoded before Base64.
+    const credentials = btoa(
+      `${encodeURIComponent(this.clientId)}:${encodeURIComponent(this.clientSecret)}`,
+    );
     const body = new URLSearchParams({ token });
     if (tokenTypeHint) body.set("token_type_hint", tokenTypeHint);
 

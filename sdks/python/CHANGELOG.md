@@ -4,7 +4,66 @@ All notable changes to `hearth-python` are documented here.
 
 ## [Unreleased]
 
+### Changed
+- **Breaking: the package needs Python 3.11 or later.** It never worked on 3.10: `import hearth`
+  failed there. pip on 3.10 now refuses the package.
+- **Breaking: `HearthDjangoMiddleware` checks every Bearer token**, also without
+  `HEARTH_PERMISSION`. A bad token gets `401` and the view does not run; before,
+  `request.hearth_token` held it unchecked. In decision mode without `HEARTH_PERMISSION`,
+  `request.hearth_token` stays `None` until `@require_permission` has checked the token.
+  Without a client or with an unknown `HEARTH_MODE`, the middleware raises
+  `ConfigurationError` at startup.
+- **Breaking: the audience is checked in every mode.** When `token.audience` in `hearth.yaml`
+  is not `hearth`, or your clients name a `resource`, set the client's `audience` to that
+  value; without it, introspection and decision mode now answer `401`.
+- **Breaking: an empty permission is refused at setup** — `None` or `""` for the ASGI and WSGI
+  middleware or `require_permission()`, and an empty `HEARTH_PERMISSION` in the Django
+  settings, raise `ConfigurationError`. Before, they turned the permission check off. For no
+  global check in Django, leave `HEARTH_PERMISSION` out or set it to `None`.
+- **Breaking: Django's `@require_permission` without a client raises `ConfigurationError`** on
+  the first request. Before, it answered `403`.
+- **Breaking: an unknown `mode` raises `ConfigurationError`** in every adapter.
+- **Breaking: a decision-mode `HearthFastAPIDep` needs a permission**, its own or one from
+  `require_permission()`.
+- **`503` instead of `401` or `403`** when embedded mode cannot fetch the keys to verify a
+  token.
+
+### Removed
+- **Breaking: the session-version feed**, together with the server feature —
+  `HearthClient.sv_snapshot()` and `sv_delta()`, `SvSnapshotResponse`, `SvDeltaResponse` and
+  `SvDeltaEntry`. To see a revoked session at once, use introspection or decision mode.
+
+### Added
+- **Handlers get the checked claims**: `request.hearth_claims` (Django),
+  `scope["state"]["hearth_claims"]` (ASGI) and `environ["hearth.claims"]` (WSGI).
+- `client_id` and `client_secret` for introspection default to the `HearthClient`'s own.
+
 ### Fixed
+- **`complete_login` refuses an empty code verifier** with `ConfigurationError`, before any request.
+- **The `Authorization` scheme may be written `bearer`** — its case does not count (RFC 9110 §11.1).
+- **A public client can sign in** — `complete_login`, `exchange_code` and `refresh_tokens` work
+  without a client secret and then send none.
+- **Junk tokens no longer cause a key download each** — for tokens that name an unknown
+  signing key, the client downloads the realm's keys at most once per 10 seconds.
+- **Passkey registration works** — `webauthn_register_begin` and
+  `webauthn_register_complete` send the user's access token: the new `access_token` argument,
+  or the client's own. Without one they raise `ConfigurationError`.
+- **Device sign-in works for a client with a secret** — `start_device_flow` sends
+  `client_secret` when it is set.
+- **`poll_device_token(client_id=...)` for another client no longer sends the client's own
+  `client_secret`.** It goes out only with the client ID that it belongs to.
+- **`update_client` stores the trust level and authorization mode it is given** — the SDK
+  sends the words that the route reads. The proto names were stored as `third_party` and
+  `embedded`. `UpdateClientRequest` gains
+  `access_token_authorization` and refuses an unknown value.
+- **`@require_permission` for Django uses the `HEARTH_*` settings**: `HEARTH_MODE`, the
+  client credentials, `HEARTH_ORGANIZATION_ID`, `HEARTH_RESOURCE`, and a client built from
+  `HEARTH_BASE_URL` and `HEARTH_REALM_ID`. It read only `HEARTH_CLIENT`.
+- **The ASGI middleware no longer fetches keys on the event loop.** Its checks run in threads of
+  their own, so a slow Hearth does not hold up the `def` routes of the application. A process
+  runs at most 40 checks at one time; more requests wait for a free thread.
+- **The JWKS cache is thread-safe**, threads share one fetch, and the client's `timeout`
+  applies to it. A JWKS document without a key list raises `JWKSFetchError`.
 - **The device flow works** (#634): `start_device_flow()` posted to
   `/realms/{realm}/device/authorize`, which the server does not serve (`404`). It now
   posts to the `device_authorization_endpoint` of the realm's discovery document, fetched
@@ -19,6 +78,31 @@ All notable changes to `hearth-python` are documented here.
   `403`.
 
 ### Security
+- **Breaking: `verify_token` accepts only access tokens.** A token whose header `typ` is not
+  `at+jwt` (RFC 9068) is refused with `TokenInvalidError`, so a refresh token or an ID token never
+  works as an access token. Hearth sends this header from v5.0.0; upgrade the server first.
+- **Admin calls refuse an id that would change the route** — an empty id, `.` or `..` now
+  fails with `ValueError` before a request is sent. The HTTP library resolved it as a
+  path step, so the call could reach another object.
+- **A token without an `exp` claim is refused** with `TokenInvalidError`.
+- **Roles, permissions and groups count only as lists.** A string matched by a part of its
+  text, an object by a key.
+- **A slow key download ends with the client's `timeout`**, and one malformed entry in the key
+  set no longer stops the others.
+- **A DPoP-bound access token is refused** with `401` in every mode, and
+  `verify_token` raises `TokenInvalidError`. The SDK does not check DPoP proofs yet, so it accepted such
+  a token from anyone who held it.
+- **`HearthFastAPIDep` follows its `mode`**: introspection and decision mode ask Hearth on
+  every request. The dependency verified the token locally in every mode, so a revoked
+  token or a removed permission counted until the token expired.
+- **The audience counts in introspection and decision mode too.** A token for another API
+  gets `401`.
+- **`organization_id` and `resource` apply in every mode.** Embedded and introspection mode
+  ignored them.
+- **A key that Hearth withdraws stops verifying** once the cache lifetime has passed. The
+  cache kept every key it had seen until the process restarted.
+- **A token without a `kid` is refused**, and so is an introspection answer without a
+  `mode`.
 - **Access-token audience is always checked** — `verify_token` requires `aud` to contain
   the expected audience (RFC 9068 §4): the new `HearthClient(..., audience=...)` keyword,
   default `"hearth"` (`hearth.client.DEFAULT_AUDIENCE`), the audience Hearth mints when a

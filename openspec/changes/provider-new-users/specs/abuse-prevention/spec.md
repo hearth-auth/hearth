@@ -9,7 +9,10 @@ A first sign-in through an external provider (OIDC, GitHub, Apple or SAML) SHALL
 - For an address that the provider did not mark as verified, the answer SHALL be the same whether an account has that address, had it until a recent deletion, or never had it, and SHALL create no second account for an address that is taken. That SHALL also hold when the same person signs in again.
 - A linked account that still waits for verification SHALL get a new verification mail and no session.
 - Each server SHALL send at most three mails an hour to one address for provider sign-ins. Addresses that the provider did not verify SHALL be counted together with registration, addresses that it verified on their own. The page SHALL be the same when no mail is sent.
-- When a waiting account is activated through the mail of a provider sign-in, every password, passkey, second factor and provider link set before SHALL be removed in the same write. Only the link to that provider SHALL stay, and only when the mail was opened in the browser of the sign-in. The audit log SHALL name what was removed.
+- When the mail of a provider sign-in activates an account whose address was never verified, every password, passkey, second factor, session and provider link set before SHALL be removed in the same write. Only the external identity of that sign-in SHALL stay linked, and only when the mail was opened in the browser of the sign-in. A credential or link stored during the activation SHALL go too, and an account that is disabled meanwhile SHALL stay disabled. The audit log SHALL name what was removed.
+- When a provider that verified the address sends a waiting account a mail, every verification, magic and password link mailed to that account before SHALL stop working.
+- `link_existing_accounts: confirm` SHALL treat an account whose address was never verified like `auto`: Hearth asks for no password and sends a mail to the address.
+- An account SHALL be linked to at most one external identity of a provider. A new link to the same provider SHALL remove the earlier one in the same write.
 - A user whose account is already linked to the provider SHALL sign in whatever the policy and `allow_new_users` say.
 - `allow_new_users` SHALL NOT lift the realm's user quota, network policy or MFA rules.
 
@@ -24,8 +27,8 @@ A first sign-in through an external provider (OIDC, GitHub, Apple or SAML) SHALL
 - **THEN** the answer is the "check your email" page that a free address gets, and the realm has no new user
 
 #### Scenario: Somebody else registered the address first
-- **WHEN** a stranger registered an address with a password and never verified it, and the owner then signs in through a provider that verified the address, with `link_existing_accounts: auto`, and opens the mailed link
-- **THEN** the account belongs to the owner, and the stranger's password no longer works
+- **WHEN** a stranger registered an address with a password and never verified it, and the owner then signs in through a provider that verified the address, with `link_existing_accounts` at `confirm` or `auto`, and opens the mailed link
+- **THEN** the account belongs to the owner, and the stranger's password, sessions and provider links no longer work
 
 #### Scenario: A company provider brings in its staff
 - **WHEN** somebody without an account signs in through a provider with `allow_new_users: true`, while registration is closed

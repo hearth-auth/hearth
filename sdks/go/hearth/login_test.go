@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -164,5 +165,13 @@ func TestCompleteLogin_CallsTokenEndpointWithVerifier(t *testing.T) {
 	}
 	if !strings.Contains(capturedBody["code"], "auth-code-xyz") {
 		t.Errorf("code missing from request body; got body: %v", capturedBody)
+	}
+}
+
+func TestCompleteLoginRefusesAnEmptyVerifier(t *testing.T) {
+	c := NewClient("http://127.0.0.1:1", "r1", WithClientCredentials("app", ""))
+	var config *ConfigurationError
+	if _, err := c.CompleteLogin(context.Background(), "code", "", "https://app.example.com/callback"); !errors.As(err, &config) {
+		t.Fatalf("got %v, want *ConfigurationError", err)
 	}
 }

@@ -176,8 +176,4 @@ export const keycloak = {
     const b = json(res);
     return { imported: b.added, failed: b.skipped + b.overwritten };
   },
-
-  // The api client's secret is set when the realm is made (realm.py).
-  regenerateSecret: null,
-  newSecret: null,
 };
