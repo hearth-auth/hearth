@@ -37,8 +37,8 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   **BREAKING:** the hook takes Fastify's `done` callback as its third argument and returns
   nothing. Pass it to `addHook`; code of your own must not `await` it.
 - **BREAKING: a guard that would not hold is refused at setup** — an empty `requiredScope`,
-  `requiredRole` or `requiredPermission`, and `required: false` together with a guard, throw
-  `ConfigurationError`.
+  `requiredRole` or `requiredPermission`, also one that is `undefined` because an environment
+  variable is not set, and `required: false` together with a guard, throw `ConfigurationError`.
 - **BREAKING: roles follow the mode** — `requiredRole` reads the live roles in introspection
   mode. Decision mode needs `requiredPermission` and refuses `requiredRole` at setup.
 - **BREAKING: a token that is sent must be valid**, also with `required: false`.
