@@ -181,7 +181,7 @@ fn create_user_with_required_actions(
             user.id(),
             &UpdateUserRequest {
                 status: Some(UserStatus::Active),
-                required_actions: Some(actions),
+                add_required_actions: actions,
                 ..Default::default()
             },
         )
@@ -445,7 +445,7 @@ async fn admin_assigned_action_intercepted_on_next_oidc_authorize() {
             &rig.realm_id,
             &user_id,
             &UpdateUserRequest {
-                required_actions: Some(vec![RequiredAction::VerifyEmail]),
+                add_required_actions: vec![RequiredAction::VerifyEmail],
                 ..Default::default()
             },
         )

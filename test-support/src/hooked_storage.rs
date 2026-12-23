@@ -96,6 +96,9 @@ impl StorageEngine for HookedStorage {
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<(), StorageError> {
+        for (key, _) in entries {
+            self.run_hook(Moment::BeforeWrite, key);
+        }
         self.inner.put_batch(realm_id, entries)
     }
 
@@ -104,6 +107,9 @@ impl StorageEngine for HookedStorage {
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<StorageDurabilityHandle, StorageError> {
+        for (key, _) in entries {
+            self.run_hook(Moment::BeforeWrite, key);
+        }
         self.inner.enqueue_batch(realm_id, entries)
     }
 

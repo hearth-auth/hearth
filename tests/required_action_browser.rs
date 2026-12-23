@@ -206,7 +206,7 @@ fn signed_in_browser_with(
             user.id(),
             &UpdateUserRequest {
                 status: Some(UserStatus::Active),
-                required_actions: Some(actions),
+                add_required_actions: actions,
                 ..Default::default()
             },
         )
@@ -758,7 +758,7 @@ async fn a_verified_email_with_a_pending_verification_continues_the_login() {
             &rig.realm_id,
             &user,
             &UpdateUserRequest {
-                required_actions: Some(vec![RequiredAction::VerifyEmail]),
+                add_required_actions: vec![RequiredAction::VerifyEmail],
                 ..Default::default()
             },
         )

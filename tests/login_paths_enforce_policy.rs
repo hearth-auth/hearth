@@ -89,7 +89,7 @@ fn require_password_change(h: &common::TestHarness, realm: &RealmId, user: &User
             realm,
             user.id(),
             &UpdateUserRequest {
-                required_actions: Some(vec![RequiredAction::UpdatePassword]),
+                add_required_actions: vec![RequiredAction::UpdatePassword],
                 ..Default::default()
             },
         )

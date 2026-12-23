@@ -286,7 +286,7 @@ async fn a_pending_action_page_checks_the_address() {
             &rig.realm,
             &rig.user,
             &UpdateUserRequest {
-                required_actions: Some(vec![RequiredAction::UpdatePassword]),
+                add_required_actions: vec![RequiredAction::UpdatePassword],
                 ..Default::default()
             },
         )

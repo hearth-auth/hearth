@@ -607,7 +607,7 @@ async fn a_pending_email_code_action_ends_where_the_realm_does_not_offer_it() {
     let rig = rig(&["totp"], false).await;
     rig.set_password();
     rig.update_user(&UpdateUserRequest {
-        required_actions: Some(vec![RequiredAction::EnrollEmailOtp]),
+        add_required_actions: vec![RequiredAction::EnrollEmailOtp],
         ..Default::default()
     });
     let (mut browser, resp) = rig.password_step().await;
@@ -749,7 +749,7 @@ async fn an_administrator_asking_for_set_up_does_not_skip_a_withdrawn_factor() {
     rig.enrol_passkey(true);
     rig.set_realm(&["totp"], false);
     rig.update_user(&UpdateUserRequest {
-        required_actions: Some(vec![RequiredAction::EnrollMfa]),
+        add_required_actions: vec![RequiredAction::EnrollMfa],
         ..Default::default()
     });
     let (mut browser, resp) = rig.password_step().await;
