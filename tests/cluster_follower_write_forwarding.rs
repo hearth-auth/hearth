@@ -22,9 +22,74 @@ use hearth::identity::{
 };
 use hearth::metrics::ForwardedWriteOutcomeLabel;
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
+use hearth::storage::Precondition;
 
 fn forwarded(outcome: ForwardedWriteOutcomeLabel) -> u64 {
     hearth::metrics::metrics().forwarded_writes(outcome)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn conditional_batches_from_every_node_lose_no_update() {
+    const PER_NODE: u64 = 20;
+    let cluster = ThreeNodes::start().await;
+    let realm = realm();
+    let writers: Vec<_> = cluster
+        .nodes
+        .iter()
+        .map(|node| {
+            let (storage, realm) = (Arc::clone(&node.storage), realm.clone());
+            tokio::task::spawn_blocking(move || {
+                let mut written = 0;
+                while written < PER_NODE {
+                    let seen = storage.get(&realm, b"row").expect("get");
+                    let next = seen.as_ref().map_or(0, |v| counter(Some(v.clone()))) + 1;
+                    let won = storage
+                        .write_batch_if(
+                            &realm,
+                            &[Precondition {
+                                key: b"row".to_vec(),
+                                expected: seen,
+                            }],
+                            &[
+                                (b"row".to_vec(), next.to_le_bytes().to_vec()),
+                                (format!("won:{next:04}").into_bytes(), Vec::new()),
+                            ],
+                            &[format!("won:{:04}", next - 1).into_bytes()],
+                        )
+                        .expect("write_batch_if");
+                    written += u64::from(won);
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.await.expect("writer");
+    }
+
+    let engines: Vec<_> = cluster
+        .nodes
+        .iter()
+        .map(|node| Arc::clone(&node.cluster))
+        .collect();
+    wait_converged(&engines, Duration::from_secs(30)).await;
+    let total = PER_NODE * cluster.nodes.len() as u64;
+    for node in &cluster.nodes {
+        let (storage, r) = (Arc::clone(&node.storage), realm.clone());
+        let (row, marks) = blocking(move || {
+            (
+                storage.get(&r, b"row").expect("get"),
+                storage.scan_keys(&r, b"won:", b"won;").expect("scan"),
+            )
+        })
+        .await;
+        assert_eq!(counter(row), total, "node {} lost an update", node.id);
+        assert_eq!(
+            marks,
+            vec![format!("won:{total:04}").into_bytes()],
+            "node {}: the puts and deletes of one batch apply together",
+            node.id
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -216,6 +281,7 @@ fn push_par_on(identity: &EmbeddedIdentityEngine, realm_id: &RealmId, node_id: u
                 request: None,
                 response_mode: None,
                 prompt: None,
+                max_age: None,
             },
         )
         .unwrap_or_else(|e| panic!("node {node_id} refused a PAR push: {e:?}"));

@@ -1,15 +1,16 @@
-# Hearth + Next.js 14 Example
+# Hearth + Next.js Example
 
-A minimal Next.js 14 (App Router) application demonstrating:
+A minimal Next.js (App Router) application demonstrating:
 
 - Standard OIDC authorization code flow with PKCE via Hearth
 - HTTP-only cookie session storage (tokens never exposed to JavaScript)
-- Edge middleware route protection using Hearth's JWKS
-- Client-side RBAC with `useHasPermission` / `useHasRole` hooks from `@hearth-auth/sdk`
+- Route protection in `middleware.ts` with the SDK's `verifyToken`
+- Role and permission checks in a server component
+- Logout that ends the Hearth session, not only the app's cookies
 
 ## Prerequisites
 
-- Node.js 18+
+- Node.js 20.9+
 - A running Hearth instance (`make dev` from the repo root, or `docker compose up`)
 - An OAuth client registered in your Hearth realm
 
@@ -38,8 +39,9 @@ Save `realm_id` and `access_token` from the response.
 export ACCESS_TOKEN=<access_token from bootstrap>
 export REALM_ID=<realm_id from bootstrap>
 
-curl -X POST http://127.0.0.1:8420/admin/realms/$REALM_ID/clients \
+curl -X POST http://127.0.0.1:8420/admin/applications \
   -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "X-Realm-ID: $REALM_ID" \
   -H "Content-Type: application/json" \
   -d '{
     "client_name": "nextjs-example",
@@ -48,7 +50,15 @@ curl -X POST http://127.0.0.1:8420/admin/realms/$REALM_ID/clients \
 # → { "client_id": "…", … }
 ```
 
-Save `client_id`.
+Save `client_id`, and register where Hearth may send the browser after logout:
+
+```bash
+curl -X PATCH http://127.0.0.1:8420/admin/applications/<client_id> \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "X-Realm-ID: $REALM_ID" \
+  -H "Content-Type: application/json" \
+  -d '{ "post_logout_redirect_uris": ["http://localhost:3000/"] }'
+```
 
 ### 3. Configure the app
 
@@ -60,15 +70,9 @@ cp .env.example .env.local
 Edit `.env.local`:
 
 ```
-HEARTH_BASE_URL=http://127.0.0.1:8420
-HEARTH_REALM_ID=<realm_id>
+HEARTH_ISSUER=http://127.0.0.1:8420/realms/dev-realm
 HEARTH_CLIENT_ID=<client_id>
 HEARTH_REDIRECT_URI=http://localhost:3000/api/auth/callback
-SESSION_SECRET=<openssl rand -base64 32>
-
-# Public env vars — safe to expose to the browser
-NEXT_PUBLIC_HEARTH_BASE_URL=http://127.0.0.1:8420
-NEXT_PUBLIC_HEARTH_REALM_ID=<realm_id>
 ```
 
 ### 4. Install and run
@@ -94,22 +98,27 @@ Browser → GET /api/auth/login
           redirect → /dashboard (tokens in httpOnly cookies)
 ```
 
-The `middleware.ts` file runs on Next.js Edge Runtime and verifies the
-`access_token` cookie on every `/dashboard/*` request by fetching Hearth's
-JWKS and validating the JWT signature.
+`middleware.ts` verifies the `access_token` cookie on every `/dashboard/*`
+request: signature, issuer, audience and expiry. The SDK fetches the realm's
+signing keys and caches them.
 
-## RBAC on the client
+The logout route deletes the cookies and sends the browser to the realm's
+`end_session` endpoint. Hearth ends the session, so its tokens stop working, and
+sends the browser back to a registered `post_logout_redirect_uris` entry.
 
-The dashboard page uses `HearthProvider` and React hooks to show/hide UI
-elements based on the JWT claims baked in at token issuance:
+## Roles and permissions
+
+The dashboard is a server component. It reads the HttpOnly cookie and checks the
+claims of the verified token:
 
 ```tsx
-const canPublish = useHasPermission("docs.publish"); // local JWT decode
-const isAdmin    = useHasRole("admin");              // local JWT decode
+const claims = await hearth().verifyToken(token);
+claims.hasPermission("docs.publish");
+claims.hasRole("admin");
 ```
 
-For post-issuance accuracy (e.g., after an admin grants a new role), call
-`hearth.client.permissions()` which hits `GET /v1/me/permissions` on the server.
+The claims are those of the moment the token was issued. An app that keeps its
+tokens in the browser can use the hooks of `@hearth-auth/sdk/react` instead.
 
 ## Project structure
 
@@ -118,12 +127,12 @@ For post-issuance accuracy (e.g., after an admin grants a new role), call
 │   ├── api/auth/
 │   │   ├── login/route.ts      # initiates PKCE OAuth redirect
 │   │   ├── callback/route.ts   # exchanges code, sets cookies
-│   │   └── logout/route.ts     # clears cookies
-│   ├── dashboard/page.tsx      # protected page with RBAC hooks
+│   │   └── logout/route.ts     # clears cookies, ends the Hearth session
+│   ├── dashboard/page.tsx      # protected page with role and permission checks
 │   ├── layout.tsx
 │   └── page.tsx                # home / login prompt
 ├── lib/
-│   └── hearth.ts               # HearthClient + JWKS setup
-├── middleware.ts                # Edge JWT guard for /dashboard/*
+│   └── hearth.ts               # HearthClient and cookie settings
+├── middleware.ts                # token check for /dashboard/*
 └── .env.example
 ```

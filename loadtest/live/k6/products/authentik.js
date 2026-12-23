@@ -248,8 +248,4 @@ export const authentik = {
     throw new Error('Authentik is seeded with loadtest/compare/authentik/authentik.sh seed, not prepare.js');
   },
   imported: () => null,
-
-  // The api provider's secret is generated when the realm is made (realm.py).
-  regenerateSecret: null,
-  newSecret: null,
 };

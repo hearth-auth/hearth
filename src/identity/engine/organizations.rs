@@ -8,6 +8,7 @@ use crate::identity::types::{
     UpdateOrganizationRequest,
 };
 use crate::identity::{keys, validation};
+use crate::storage::Precondition;
 
 use super::{audit_metadata, EmbeddedIdentityEngine, StoredSlugReservation};
 
@@ -32,38 +33,11 @@ impl EmbeddedIdentityEngine {
                 }
             }
         }
-        let slug = validation::validate_slug(&request.slug)?;
-        let name = validation::validate_display_name(&request.name)?;
+        let (slug, name) = validation::validate_organization(&request.slug, &request.name)?;
 
         let slug_lower = slug.to_ascii_lowercase();
         if self.config.reserved_slugs.iter().any(|r| r == &slug_lower) {
             return Err(IdentityError::ReservedSlug { slug: slug.clone() });
-        }
-
-        let _slug_guard = self.org_write_lock.lock().expect("org write lock");
-        let slug_key = keys::encode_org_slug(&slug);
-        if self
-            .storage
-            .get(realm_id, &slug_key)
-            .map_err(Self::storage_err)?
-            .is_some()
-        {
-            return Err(IdentityError::DuplicateOrgSlug);
-        }
-
-        let reservation_key = keys::encode_org_slug_reservation(realm_id, &slug);
-        if let Some(bytes) = self
-            .storage
-            .get(realm_id, &reservation_key)
-            .map_err(Self::storage_err)?
-        {
-            if let Ok(reservation) = serde_json::from_slice::<StoredSlugReservation>(&bytes) {
-                let now_micros = self.clock.now().as_micros();
-                if now_micros < reservation.expires_at_micros {
-                    return Err(IdentityError::SlugInCooldown { slug: slug.clone() });
-                }
-                let _ = self.storage.delete(realm_id, &reservation_key);
-            }
         }
 
         let realm = self
@@ -100,15 +74,40 @@ impl EmbeddedIdentityEngine {
         let org_bytes = serde_json::to_vec(&org).map_err(|e| IdentityError::Serialization {
             reason: e.to_string(),
         })?;
-        self.storage
-            .put_batch(
-                realm_id,
-                &[
-                    (id_key, org_bytes),
-                    (slug_key, org_id.as_uuid().as_bytes().to_vec()),
-                ],
-            )
-            .map_err(Self::storage_err)?;
+        let slug_key = keys::encode_org_slug(&slug);
+        let reservation_key = keys::encode_org_slug_reservation(realm_id, &slug);
+        let rows = [
+            (id_key, org_bytes),
+            (slug_key.clone(), org_id.as_uuid().as_bytes().to_vec()),
+        ];
+        loop {
+            if self
+                .storage
+                .get(realm_id, &slug_key)
+                .map_err(Self::storage_err)?
+                .is_some()
+            {
+                return Err(IdentityError::DuplicateOrgSlug);
+            }
+            let reserved = self
+                .storage
+                .get(realm_id, &reservation_key)
+                .map_err(Self::storage_err)?;
+            if self.slug_in_cooldown(reserved.as_deref()) {
+                return Err(IdentityError::SlugInCooldown { slug });
+            }
+            let expired: Vec<_> = reserved.iter().map(|_| reservation_key.clone()).collect();
+            let conditions = [
+                Precondition::absent(slug_key.clone()),
+                Precondition {
+                    key: reservation_key.clone(),
+                    expected: reserved,
+                },
+            ];
+            if self.write_if(realm_id, &conditions, &rows, &expired)? {
+                break;
+            }
+        }
 
         self.record_audit(
             realm_id,
@@ -180,47 +179,60 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                 operation: "update_organization",
             });
         }
-        let mut org = self
-            .get_organization(realm_id, org_id)?
-            .ok_or(IdentityError::OrganizationNotFound)?;
-
-        if let Some(ref name) = request.name {
-            let validated = validation::validate_display_name(name)?;
-            org.set_name(validated);
-        }
-        if let Some(ref description) = request.description {
-            org.set_description(description.clone());
-        }
-        if let Some(status) = request.status {
-            org.set_status(status);
-        }
-        let previous_mfa = org.config().mfa_required;
-        if let Some(ref config) = request.config {
-            org.set_config(config.clone());
-        }
-        if let Some(ref attrs) = request.attributes {
-            let realm = self
-                .get_realm(realm_id)?
-                .ok_or(IdentityError::RealmNotFound)?;
-            let org_attr_defs = realm
-                .config()
-                .attribute_definitions
-                .as_ref()
-                .map(|d| d.organizations.as_slice());
-            validation::validate_attributes(attrs, org_attr_defs)?;
-            org.set_attributes(attrs.clone());
-        }
-
-        let now = self.clock.now();
-        org.set_updated_at(now);
-
         let id_key = keys::encode_org_id(org_id);
-        let org_bytes = serde_json::to_vec(&org).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .put(realm_id, &id_key, &org_bytes)
-            .map_err(Self::storage_err)?;
+        let (org, previous_mfa) = loop {
+            let seen = self
+                .storage
+                .get(realm_id, &id_key)
+                .map_err(Self::storage_err)?
+                .ok_or(IdentityError::OrganizationNotFound)?;
+            let mut org: Organization =
+                serde_json::from_slice(&seen).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+
+            if let Some(ref name) = request.name {
+                let validated = validation::validate_display_name(name)?;
+                org.set_name(validated);
+            }
+            if let Some(ref description) = request.description {
+                org.set_description(description.clone());
+            }
+            if let Some(status) = request.status {
+                org.set_status(status);
+            }
+            let previous_mfa = org.config().mfa_required;
+            if let Some(ref config) = request.config {
+                org.set_config(config.clone());
+            }
+            if let Some(ref attrs) = request.attributes {
+                let realm = self
+                    .get_realm(realm_id)?
+                    .ok_or(IdentityError::RealmNotFound)?;
+                let org_attr_defs = realm
+                    .config()
+                    .attribute_definitions
+                    .as_ref()
+                    .map(|d| d.organizations.as_slice());
+                validation::validate_attributes(attrs, org_attr_defs)?;
+                org.set_attributes(attrs.clone());
+            }
+
+            let now = self.clock.now();
+            org.set_updated_at(now);
+
+            let org_bytes = serde_json::to_vec(&org).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+            if self.write_if(
+                realm_id,
+                &[Precondition::unchanged(id_key.clone(), seen)],
+                &[(id_key.clone(), org_bytes)],
+                &[],
+            )? {
+                break (org, previous_mfa);
+            }
+        };
 
         self.record_audit(
             realm_id,
@@ -510,10 +522,6 @@ impl EmbeddedIdentityEngine {
         org: &Organization,
     ) -> Result<(), IdentityError> {
         let slug_key = keys::encode_org_slug(org.slug());
-        self.storage
-            .delete(realm_id, &slug_key)
-            .map_err(Self::storage_err)?;
-
         let now_micros = self.clock.now().as_micros();
         let cooldown_micros = i64::try_from(self.config.slug_cooldown_secs)
             .unwrap_or(i64::MAX)
@@ -522,10 +530,17 @@ impl EmbeddedIdentityEngine {
             slug: org.slug().to_string(),
             expires_at_micros: now_micros.saturating_add(cooldown_micros),
         };
-        if let Ok(bytes) = serde_json::to_vec(&reservation) {
-            let reservation_key = keys::encode_org_slug_reservation(realm_id, org.slug());
-            let _ = self.storage.put(realm_id, &reservation_key, &bytes);
-        }
+        let bytes = serde_json::to_vec(&reservation).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
+        let owner = org.id().as_uuid().as_bytes().to_vec();
+        let reservation_key = keys::encode_org_slug_reservation(realm_id, org.slug());
+        self.write_if(
+            realm_id,
+            &[Precondition::unchanged(slug_key.clone(), owner)],
+            &[(reservation_key, bytes)],
+            &[slug_key],
+        )?;
         Ok(())
     }
 

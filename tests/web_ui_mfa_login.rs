@@ -549,6 +549,122 @@ async fn mfa_challenge_post_recovery_code_creates_session() {
     );
 }
 
+async fn get_with_cookies(app: axum::Router, uri: &str, cookies: &str) -> (StatusCode, String) {
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header(header::COOKIE, cookies)
+                .body(Body::empty())
+                .expect("build request"),
+        )
+        .await
+        .expect("oneshot");
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body");
+    (status, String::from_utf8(body.to_vec()).expect("utf-8"))
+}
+
+fn code_input(html: &str) -> &str {
+    let at = html.find(r#"name="code""#).expect("a code field");
+    let start = html[..at].rfind("<input").expect("input tag");
+    let end = at + html[at..].find('>').expect("end of input tag");
+    &html[start..end]
+}
+
+#[tokio::test]
+async fn the_recovery_code_link_opens_a_page_that_takes_a_recovery_code() {
+    let rig = build_rig();
+    enroll_mfa(&rig);
+
+    let login_resp = post_login(rig.app.clone(), "alice@acme.test", &password(), None).await;
+    let cookies = set_cookies(&login_resp);
+    let pending = find_cookie_value(&cookies, "hearth_ui_mfa_pending").expect("pending cookie");
+    let cookie_header = format!("hearth_ui_mfa_pending={pending}; hearth_ui_csrf=real_token");
+
+    let (status, html) =
+        get_with_cookies(rig.app.clone(), "/ui/mfa-challenge", &cookie_header).await;
+    assert_eq!(status, StatusCode::OK);
+    let before_label = &html[..html
+        .find("Use a recovery code instead")
+        .expect("recovery link")];
+    let href = &before_label[before_label.rfind("href=\"").expect("href") + 6..];
+    let href = &href[..href.find('"').expect("end of href")];
+
+    let (status, html) = get_with_cookies(rig.app.clone(), href, &cookie_header).await;
+    assert_eq!(status, StatusCode::OK, "the recovery link leads to {href}");
+    let input = code_input(&html);
+    assert!(
+        !input.contains("pattern=") && !input.contains("maxlength="),
+        "the browser must let a 16-character recovery code through: {input}"
+    );
+    assert!(html.contains(r#"action="/ui/mfa-challenge""#));
+    assert!(html.contains(r#"name="_csrf" value="real_token""#));
+}
+
+#[tokio::test]
+async fn a_wrong_recovery_code_shows_the_recovery_page_again_ready_for_another_try() {
+    let rig = build_rig();
+    enroll_mfa(&rig);
+
+    let login_resp = post_login(rig.app.clone(), "alice@acme.test", &password(), None).await;
+    let cookies = set_cookies(&login_resp);
+    let pending = find_cookie_value(&cookies, "hearth_ui_mfa_pending").expect("pending cookie");
+
+    let response = rig
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ui/mfa-challenge")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(
+                    header::COOKIE,
+                    format!("hearth_ui_mfa_pending={pending}; hearth_ui_csrf=real_token"),
+                )
+                .body(Body::from("code=WRONGWRONGWRONGW&_csrf=real_token"))
+                .expect("build request"),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body = to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body");
+    let html = std::str::from_utf8(&body).expect("utf-8");
+    assert!(html.contains("Invalid code. Please try again."));
+    assert!(!code_input(html).contains("maxlength="));
+    assert!(html.contains(r#"name="_csrf" value="real_token""#));
+}
+
+#[tokio::test]
+async fn the_recovery_page_needs_a_pending_sign_in() {
+    let rig = build_rig();
+    let response = rig
+        .app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/ui/mfa-recovery")
+                .body(Body::empty())
+                .expect("build request"),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/ui/login")
+    );
+}
+
 #[tokio::test]
 async fn mfa_challenge_preserves_return_to() {
     let rig = build_rig();
@@ -721,7 +837,7 @@ async fn mfa_challenge_post_with_pending_required_action_blocks_session() {
             &rig.realm_id,
             &rig.user_id,
             &UpdateUserRequest {
-                required_actions: Some(vec![RequiredAction::UpdatePassword]),
+                add_required_actions: vec![RequiredAction::UpdatePassword],
                 ..Default::default()
             },
         )

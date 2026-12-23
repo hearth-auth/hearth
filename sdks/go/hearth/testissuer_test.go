@@ -24,7 +24,7 @@ type testIssuer struct {
 }
 
 // handle mounts an extra route on the issuer's server, so a test can serve its
-// own API (e.g. the session-version snapshot feed) from the same origin the
+// own API from the same origin the
 // JWKS lives on. Call it before the first request is made.
 func (ti *testIssuer) handle(pattern string, h http.Handler) {
 	ti.mux.Handle(pattern, h)
@@ -55,8 +55,9 @@ func newTestIssuer(t *testing.T) *testIssuer {
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer":   ti.server.URL,
-			"jwks_uri": ti.server.URL + "/.well-known/jwks.json",
+			"issuer":                 ti.server.URL,
+			"jwks_uri":               ti.server.URL + "/.well-known/jwks.json",
+			"introspection_endpoint": ti.server.URL + "/introspect",
 		})
 	})
 	ti.mux = mux
@@ -83,8 +84,11 @@ func (ti *testIssuer) sign(t *testing.T, claims map[string]any) string {
 	if _, ok := body["iss"]; !ok {
 		body["iss"] = ti.server.URL
 	}
-	if _, ok := body["exp"]; !ok {
+	// A nil value drops exp.
+	if exp, ok := body["exp"]; !ok {
 		body["exp"] = time.Now().Add(time.Hour).Unix()
+	} else if exp == nil {
+		delete(body, "exp")
 	}
 	// The SDK checks aud against DefaultAudience; a nil value drops the claim.
 	if aud, ok := body["aud"]; !ok {
@@ -93,7 +97,7 @@ func (ti *testIssuer) sign(t *testing.T, claims map[string]any) string {
 		delete(body, "aud")
 	}
 
-	hb, err := json.Marshal(map[string]string{"alg": "EdDSA", "typ": "JWT", "kid": ti.kid})
+	hb, err := json.Marshal(map[string]string{"alg": "EdDSA", "typ": "at+jwt", "kid": ti.kid})
 	if err != nil {
 		t.Fatalf("marshal header: %v", err)
 	}

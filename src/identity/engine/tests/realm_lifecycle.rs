@@ -180,6 +180,7 @@ fn update_realm_config_applies_only_to_target() {
         .update_realm(
             realm.id(),
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: Some("updated-name".to_string()),
                 status: None,
                 config: Some(new_config.clone()),
@@ -212,142 +213,6 @@ fn update_nonexistent_realm_returns_not_found() {
         )
         .expect_err("should fail");
     assert!(matches!(err, IdentityError::RealmNotFound));
-}
-
-#[test]
-fn update_realm_rejects_webhook_config_without_hmac_secret() {
-    use crate::identity::types::{PreTokenWebhookConfig, PreTokenWebhookErrorPolicy};
-
-    let (_dir, engine, _clock) = setup_engine();
-    let realm = engine
-        .create_realm(&CreateRealmRequest {
-            name: "webhook-realm".to_string(),
-            config: None,
-        })
-        .expect("create realm");
-
-    let err = engine
-        .update_realm(
-            realm.id(),
-            &UpdateRealmRequest {
-                config: Some(RealmConfig {
-                    pre_token_webhook: Some(PreTokenWebhookConfig {
-                        url: "https://localhost:9999/enrich".to_string(),
-                        timeout_ms: 1000,
-                        on_error: PreTokenWebhookErrorPolicy::FailOpen,
-                        hmac_secret: None,
-                    }),
-                    ..RealmConfig::default()
-                }),
-                ..UpdateRealmRequest::default()
-            },
-        )
-        .expect_err("must reject webhook without hmac_secret");
-
-    assert!(
-        matches!(err, IdentityError::InvalidInput { .. }),
-        "expected InvalidInput, got {err:?}"
-    );
-    if let IdentityError::InvalidInput { reason } = err {
-        assert!(
-            reason.contains("hmac_secret"),
-            "error reason must mention hmac_secret, got: {reason}"
-        );
-    }
-}
-
-#[test]
-fn update_realm_rejects_webhook_config_with_empty_hmac_secret() {
-    use crate::identity::types::{PreTokenWebhookConfig, PreTokenWebhookErrorPolicy};
-
-    let (_dir, engine, _clock) = setup_engine();
-    let realm = engine
-        .create_realm(&CreateRealmRequest {
-            name: "webhook-realm-empty".to_string(),
-            config: None,
-        })
-        .expect("create realm");
-
-    let err = engine
-        .update_realm(
-            realm.id(),
-            &UpdateRealmRequest {
-                config: Some(RealmConfig {
-                    pre_token_webhook: Some(PreTokenWebhookConfig {
-                        url: "https://localhost:9999/enrich".to_string(),
-                        timeout_ms: 1000,
-                        on_error: PreTokenWebhookErrorPolicy::FailOpen,
-                        hmac_secret: Some(String::new()),
-                    }),
-                    ..RealmConfig::default()
-                }),
-                ..UpdateRealmRequest::default()
-            },
-        )
-        .expect_err("must reject webhook with empty hmac_secret");
-
-    assert!(
-        matches!(err, IdentityError::InvalidInput { .. }),
-        "expected InvalidInput, got {err:?}"
-    );
-}
-
-#[test]
-fn update_realm_accepts_webhook_config_with_hmac_secret() {
-    use crate::identity::types::{PreTokenWebhookConfig, PreTokenWebhookErrorPolicy};
-
-    let (_dir, engine, _clock) = setup_engine();
-    let realm = engine
-        .create_realm(&CreateRealmRequest {
-            name: "webhook-realm-ok".to_string(),
-            config: None,
-        })
-        .expect("create realm");
-
-    engine
-        .update_realm(
-            realm.id(),
-            &UpdateRealmRequest {
-                config: Some(RealmConfig {
-                    pre_token_webhook: Some(PreTokenWebhookConfig {
-                        url: "https://localhost:9999/enrich".to_string(),
-                        timeout_ms: 1000,
-                        on_error: PreTokenWebhookErrorPolicy::FailOpen,
-                        hmac_secret: Some("my-strong-secret".to_string()),
-                    }),
-                    ..RealmConfig::default()
-                }),
-                ..UpdateRealmRequest::default()
-            },
-        )
-        .expect("webhook config with hmac_secret must be accepted");
-}
-
-#[test]
-fn create_realm_rejects_webhook_config_without_hmac_secret() {
-    use crate::identity::types::{PreTokenWebhookConfig, PreTokenWebhookErrorPolicy};
-
-    let (_dir, engine, _clock) = setup_engine();
-
-    let err = engine
-        .create_realm(&CreateRealmRequest {
-            name: "webhook-realm-create".to_string(),
-            config: Some(RealmConfig {
-                pre_token_webhook: Some(PreTokenWebhookConfig {
-                    url: "https://localhost:9999/enrich".to_string(),
-                    timeout_ms: 1000,
-                    on_error: PreTokenWebhookErrorPolicy::FailOpen,
-                    hmac_secret: None,
-                }),
-                ..RealmConfig::default()
-            }),
-        })
-        .expect_err("must reject webhook without hmac_secret on create");
-
-    assert!(
-        matches!(err, IdentityError::InvalidInput { .. }),
-        "expected InvalidInput, got {err:?}"
-    );
 }
 
 #[test]
@@ -508,6 +373,7 @@ fn archived_realm_refuses_mutations() {
         .update_realm(
             &realm,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: Some(RealmStatus::Archived),
                 config: None,
@@ -553,6 +419,7 @@ fn archived_realm_refuses_mutations() {
             .update_realm(
                 &realm,
                 &UpdateRealmRequest {
+                    only_from_status: None,
                     name: None,
                     status: Some(RealmStatus::Active),
                     config: None,
@@ -566,6 +433,7 @@ fn archived_realm_refuses_mutations() {
             .update_realm(
                 &realm,
                 &UpdateRealmRequest {
+                    only_from_status: None,
                     name: None,
                     status: Some(RealmStatus::Archived),
                     config: None,
@@ -699,6 +567,7 @@ fn validate_token_reflects_suspend_via_cache() {
         .update_realm(
             &realm_id,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: Some(RealmStatus::Suspended),
                 config: None,
@@ -786,6 +655,7 @@ fn realm_status_cache_populated_on_restart() {
             .update_realm(
                 &suspended_id,
                 &UpdateRealmRequest {
+                    only_from_status: None,
                     status: Some(RealmStatus::Suspended),
                     name: None,
                     config: None,

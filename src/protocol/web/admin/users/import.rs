@@ -186,7 +186,8 @@ async fn import_csv_row(
                 attributes: None,
                 status: None,
                 email: None,
-                required_actions: None,
+                add_required_actions: Vec::new(),
+                remove_required_actions: Vec::new(),
                 email_otp_enabled: None,
             };
             if let Err(e) = state.identity.update_user(realm_id, user.id(), &req).await {
@@ -243,7 +244,7 @@ fn assign_role_by_slug(
     if role_slug.is_empty() {
         return;
     }
-    let Ok(page) = state.rbac.list_roles(realm_id, None, 500) else {
+    let Ok(page) = state.rbac.list_roles(realm_id, None, usize::MAX) else {
         return;
     };
     let roles = page.items;
@@ -259,7 +260,7 @@ fn assign_role_by_slug(
         scope: crate::rbac::Scope::Realm,
         assigned_by: None,
     };
-    if let Err(e) = state.rbac.assign_role(realm_id, &req) {
+    if let Err(e) = crate::protocol::admin_auth::assign_role(state.rbac.as_ref(), realm_id, &req) {
         tracing::warn!(error = %e, role_slug = %role_slug, "import assign_role failed");
     }
 }

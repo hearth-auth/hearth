@@ -81,7 +81,8 @@ impl From<pb::UpdateUserRequest> for domain::UpdateUserRequest {
             last_name: r.last_name,
             status: r.status.and_then(proto_user_status_to_domain),
             attributes,
-            required_actions: None,
+            add_required_actions: Vec::new(),
+            remove_required_actions: Vec::new(),
             email_otp_enabled: None,
         }
     }

@@ -7,6 +7,7 @@ use crate::telemetry::ObservabilityConfig;
 
 mod realm;
 mod realm_conversion;
+mod realm_settings;
 mod security;
 
 pub use realm::*;
@@ -354,6 +355,10 @@ pub struct RealmWebYaml {
     pub custom_css: Option<String>,
     #[serde(default)]
     pub product_name: Option<String>,
+    #[serde(default)]
+    pub logo_file: Option<String>,
+    #[serde(default)]
+    pub primary_color: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -413,6 +418,8 @@ pub struct TokenYamlConfig {
     pub claims_cache_max: Option<usize>,
 }
 
+const MAX_DURATION_MICROS: i64 = 36_500 * 86_400_000_000;
+
 pub fn parse_duration_to_micros(s: &str) -> Result<i64, String> {
     let s = s.trim();
     if s.is_empty() {
@@ -438,7 +445,36 @@ pub fn parse_duration_to_micros(s: &str) -> Result<i64, String> {
         .parse()
         .map_err(|e| format!("invalid duration number '{num_str}': {e}"))?;
 
-    Ok(value * multiplier)
+    value
+        .checked_mul(multiplier)
+        .filter(|micros| (-MAX_DURATION_MICROS..=MAX_DURATION_MICROS).contains(micros))
+        .ok_or_else(|| format!("duration '{s}' is longer than 100 years"))
+}
+
+impl Config {
+    #[must_use]
+    pub fn public_base_url(&self) -> String {
+        [&self.onboarding.base_url, &self.oidc.issuer]
+            .into_iter()
+            .flatten()
+            .map(|url| url.trim().trim_end_matches('/'))
+            .find(|url| !url.is_empty())
+            .map_or_else(|| self.listener_url(), str::to_string)
+    }
+
+    fn listener_url(&self) -> String {
+        let host = match self.server.bind_address.as_str() {
+            "0.0.0.0" | "::" | "[::]" => "localhost".to_string(),
+            h if h.contains(':') && !h.starts_with('[') => format!("[{h}]"),
+            h => h.to_string(),
+        };
+        let scheme = if self.server.tls_cert_path.is_some() {
+            "https"
+        } else {
+            "http"
+        };
+        format!("{scheme}://{host}:{}", self.server.port)
+    }
 }
 
 #[cfg(test)]

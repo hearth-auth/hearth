@@ -38,9 +38,11 @@ impl EmbeddedIdentityEngine {
         if let Some(jti) = claims.jti.as_deref().filter(|j| !j.is_empty()) {
             return format!("jti:{jti}");
         }
-        use sha2::{Digest, Sha256};
-        let digest = hex::encode(Sha256::digest(token.as_bytes()));
-        format!("sha256:{}", digest.get(..16).unwrap_or(digest.as_str()))
+        Self::audit_code_reference(&Self::sha256_hex(token.as_bytes()))
+    }
+
+    pub(super) fn audit_code_reference(sha256_hex: &str) -> String {
+        format!("sha256:{}", sha256_hex.get(..16).unwrap_or(sha256_hex))
     }
 
     fn token_issued_to_client(
@@ -81,13 +83,13 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         request: &crate::identity::oidc::TokenRevocationRequest,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<bool, IdentityError> {
         let Ok(claims) = self.verify_realm_issued_id_token(realm_id, &request.token) else {
-            return Ok(());
+            return Ok(false);
         };
 
         if claims.tid.parse::<RealmId>().ok().as_ref() != Some(realm_id) {
-            return Ok(());
+            return Ok(false);
         }
 
         if let Some(revoking) = request.revoking_client_id.as_ref() {
@@ -96,21 +98,15 @@ impl EmbeddedIdentityEngine {
                     realm_id = %realm_id,
                     "revocation ignored: token was not issued to the revoking client"
                 );
-                return Ok(());
+                return Ok(false);
             }
         }
 
+        let mut session_ended = false;
         match claims.token_type.as_str() {
             "access" | "id_token" => {
                 if claims.sid != "none" && claims.act.is_none() {
-                    let sid_str = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
-                    if let Ok(uuid) = uuid::Uuid::parse_str(sid_str) {
-                        let session_id = SessionId::new(uuid);
-                        match self.revoke_session(realm_id, &session_id) {
-                            Ok(()) | Err(IdentityError::SessionNotFound) => {}
-                            Err(e) => return Err(e),
-                        }
-                    }
+                    session_ended = self.end_session_of(realm_id, &claims)?;
                 } else if let Some(ref jti) = claims.jti {
                     let jti_key = keys::encode_revoked_jti(jti);
                     self.storage
@@ -151,14 +147,7 @@ impl EmbeddedIdentityEngine {
                     }
                 }
                 if claims.sid != "none" {
-                    let sid_str = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
-                    if let Ok(uuid) = uuid::Uuid::parse_str(sid_str) {
-                        let session_id = SessionId::new(uuid);
-                        match self.revoke_session(realm_id, &session_id) {
-                            Ok(()) | Err(IdentityError::SessionNotFound) => {}
-                            Err(e) => return Err(e),
-                        }
-                    }
+                    session_ended = self.end_session_of(realm_id, &claims)?;
                 }
             }
             _ => {}
@@ -173,7 +162,25 @@ impl EmbeddedIdentityEngine {
             &token_ref,
         )?;
 
-        Ok(())
+        Ok(session_ended)
+    }
+
+    fn end_session_of(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+    ) -> Result<bool, IdentityError> {
+        let sid = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
+        let Ok(uuid) = uuid::Uuid::parse_str(sid) else {
+            return Ok(false);
+        };
+        let session_id = SessionId::new(uuid);
+        let was_live = matches!(self.get_session_arc(realm_id, &session_id), Ok(Some(_)));
+        match self.revoke_session(realm_id, &session_id) {
+            Ok(()) => Ok(was_live),
+            Err(IdentityError::SessionNotFound) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     pub(super) fn introspect_presented_token(
@@ -257,7 +264,7 @@ impl EmbeddedIdentityEngine {
             None => false,
         };
 
-        if !claims.aud.contains(&self.config.token.audience) && !caller_is_resource_server {
+        if !caller_is_resource_server && !self.is_for_hearth_or_a_resource(realm_id, &claims.aud)? {
             return Ok(false);
         }
 
@@ -332,44 +339,17 @@ impl EmbeddedIdentityEngine {
         caller: &ClientId,
         claims: &TokenClaims,
     ) -> Result<bool, IdentityError> {
-        let named: &[String] = match &claims.aud {
-            Audience::Single(a) => std::slice::from_ref(a),
-            Audience::Multi(list) => list,
-        };
-        for aud in named {
+        for aud in claims.aud.members() {
             if *aud == self.config.token.audience {
                 continue;
             }
             let Ok(canonical) = Uri::try_from(aud.clone()) else {
                 continue;
             };
-            let Some(id_bytes) = self
-                .storage
-                .get(
-                    realm_id,
-                    &keys::encode_resource_server_uri_index(canonical.as_str()),
-                )
-                .map_err(Self::storage_err)?
+            let Some(resource) = self.protected_resource_by_uri(realm_id, canonical.as_str())?
             else {
                 continue;
             };
-            let Ok(id) = uuid::Uuid::from_slice(&id_bytes) else {
-                continue;
-            };
-            let Some(bytes) = self
-                .storage
-                .get(
-                    realm_id,
-                    &keys::encode_resource_server_id(&crate::core::ResourceServerId::new(id)),
-                )
-                .map_err(Self::storage_err)?
-            else {
-                continue;
-            };
-            let resource: crate::identity::ProtectedResource = serde_json::from_slice(&bytes)
-                .map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
             if resource.introspection_client_id.as_ref() == Some(caller) {
                 return Ok(self
                     .get_client(realm_id, caller)?
@@ -392,7 +372,9 @@ impl EmbeddedIdentityEngine {
         if Self::refuse_inactive_client(&client).is_err() {
             return Ok(false);
         }
-        if client.access_token_authorization() != AccessTokenAuthorization::Embedded {
+        if client.access_token_authorization() != AccessTokenAuthorization::Embedded
+            && claims.aud.contains(&self.config.token.audience)
+        {
             return Ok(true);
         }
         if let Some(act) = claims.act.as_ref() {
@@ -425,7 +407,7 @@ impl EmbeddedIdentityEngine {
         use crate::identity::oidc::DecidePermissionResponse;
         const DENY: DecidePermissionResponse = DecidePermissionResponse { allowed: false };
 
-        let Ok(claims) = self.validate_token(realm_id, &request.token) else {
+        let Ok(claims) = self.validate_resource_token(realm_id, &request.token) else {
             return DENY;
         };
 
@@ -528,7 +510,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    fn session_parent(
+    pub(super) fn session_parent(
         &self,
         realm_id: &RealmId,
         token_session: &SessionId,
@@ -551,6 +533,9 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(SessionId, crate::core::UserId, Option<ClientId>), IdentityError> {
         let subject = if let Some(hint) = &request.id_token_hint {
             let claims = self.verify_realm_issued_id_token(realm_id, hint)?;
+            if claims.token_type != crate::identity::tokens::ID_TOKEN_TYPE {
+                return Err(IdentityError::InvalidToken);
+            }
             if let Some(ref client_id) = request.client_id {
                 if !claims.aud.contains(issued_client_id(client_id).as_str()) {
                     return Err(IdentityError::ClientMismatch);
@@ -742,24 +727,9 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
             },
         };
 
-        let Ok(user_id) = Self::parse_user_id_claim(claims) else {
+        let Some((user, issued_to, mut resolved)) = self.token_grant(realm_id, claims, org_id)?
+        else {
             return Ok(LiveTokenAuthority::default());
-        };
-        let Some(user) = self.get_user(realm_id, &user_id)? else {
-            return Ok(LiveTokenAuthority::default());
-        };
-
-        let issued_to = match claims.client_id() {
-            None => None,
-            Some(raw) => {
-                let Some(client_id) = parse_issued_client_id(raw) else {
-                    return Ok(LiveTokenAuthority::default());
-                };
-                match self.get_client(realm_id, &client_id)? {
-                    Some(client) => Some(client),
-                    None => return Ok(LiveTokenAuthority::default()),
-                }
-            }
         };
         let sentinel = OAuthClient::new(
             ClientId::generate(),
@@ -768,33 +738,10 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
             self.clock.now(),
         );
         let client = issued_to.as_ref().unwrap_or(&sentinel);
-
-        let token_scopes = super::scope_grant::scope_list(claims.scope.as_deref());
-        let token_resource = claims
-            .aud
-            .resource()
-            .and_then(|r| Uri::try_from(r.to_string()).ok());
-        let mut resolved = match self.grant_scopes(
-            realm_id,
-            &super::scope_grant::ScopeGrant {
-                user_id: Some(&user_id),
-                client: issued_to.as_ref(),
-                requested: &token_scopes,
-                resource: token_resource.as_ref(),
-                org_id,
-                mode: crate::rbac::ScopeMode::Reissue,
-                narrowed: self.grant_family_narrowed(realm_id, claims.fid.as_deref()),
-                issuing: true,
-            },
-        ) {
-            Ok(resolved) => resolved,
-            Err(IdentityError::InvalidGrant { .. }) => return Ok(LiveTokenAuthority::default()),
-            Err(e) => return Err(e),
-        };
         if let Some(narrow) = narrow_scope {
             let admitted: BTreeSet<crate::rbac::Permission> = self
                 .rbac
-                .resolve_permissions(&user_id, realm_id, org_id, Some(narrow))
+                .resolve_permissions(user.id(), realm_id, org_id, Some(narrow))
                 .map_err(rbac_err)?
                 .permissions
                 .into_iter()
@@ -980,7 +927,7 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         request: &crate::identity::oidc::TokenRevocationRequest,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<bool, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.revoke_presented_token(realm_id, request)
     }

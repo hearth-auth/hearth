@@ -1,8 +1,11 @@
 mod abuse;
 mod custom_css;
 pub mod diff;
+mod durations;
+mod editor;
 mod env;
 pub mod error;
+mod logo;
 pub mod reconcile;
 pub mod removed;
 mod security_keys;
@@ -19,8 +22,10 @@ pub use crate::telemetry::{ObservabilityConfig, OtlpConfig, OtlpProtocol};
 pub use abuse::{build_abuse_guards, build_device_approval_guard};
 pub use custom_css::{load_custom_css, CustomCssError, MAX_CUSTOM_CSS_BYTES};
 pub use diff::{compute_diff, ConfigDiff, ConfigSnapshot};
+pub use editor::{check_edited, declared_realm_names, hide_secrets};
 pub use env::{EnvVarWarning, EnvVarWarningKind};
 pub use error::ConfigError;
+pub use logo::{load_logo_file, MAX_LOGO_BYTES};
 pub use security_keys::{registered_security_key_paths, security_key_liveness_issues};
 pub use types::parse_duration_to_micros;
 pub use types::BackupSecurityYaml;
@@ -29,12 +34,12 @@ pub use types::{
     CaptchaYaml, ClaimMappingYaml, ClaimsYamlConfig, CompactionSection, DemoConfig,
     FederationProviderYaml, FederationYamlConfig, GlobalRateLimitYaml, GroupYamlConfig,
     IpRateLimitYaml, LinkModeYaml, MetricsConfig, OidcYamlConfig, OnboardingConfig,
-    OperationalConfig, OrgConfigYaml, OrganizationYamlConfig, PasswordPolicyYaml,
-    PasswordSecurityYaml, PepperYaml, PermissionYamlConfig, ProtectedResourceYamlConfig,
-    RateLimitYaml, RealmAuthYaml, RealmEmailYaml, RealmMigrateYaml, RealmScimYaml,
-    RealmSecurityYaml, RealmTokenYaml, RealmWebYaml, RealmYamlConfig, RoleYamlConfig,
-    ScopeBundleYamlConfig, SecurityYaml, SeedUserYamlConfig, SeedingYamlConfig, ServerConfig,
-    StorageSection, TlsMinVersionYaml, TokenYamlConfig, TurnstileYaml, UserCreateAdmissionConfig,
+    OperationalConfig, PasswordPolicyYaml, PasswordSecurityYaml, PepperYaml, PermissionYamlConfig,
+    ProtectedResourceYamlConfig, RateLimitYaml, RealmAuthYaml, RealmEmailYaml, RealmMigrateYaml,
+    RealmScimYaml, RealmSecurityYaml, RealmTokenYaml, RealmWebYaml, RealmYamlConfig,
+    RoleYamlConfig, ScopeBundleYamlConfig, SecurityYaml, SeedUserYamlConfig, SeedingYamlConfig,
+    ServerConfig, StorageSection, TlsMinVersionYaml, TokenYamlConfig, TurnstileYaml,
+    UserCreateAdmissionConfig,
 };
 pub use types::{
     AdaptiveBackoffYaml, CidrPolicyYaml, CrossRealmAggCapYaml, DistributedAttackDetectorYaml,

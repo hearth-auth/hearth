@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -9,8 +10,11 @@ use crate::identity::keys;
 use crate::identity::oidc::StoredGrantFamily;
 use crate::identity::prelude::*;
 use crate::identity::types::{Session, SessionContext, SessionLimitPolicy, UserStatus};
+use crate::storage::{Precondition, StorageError};
 
 use super::{advisory_lock, audit_metadata, EmbeddedIdentityEngine};
+
+pub(super) type SessionRows = Vec<(Vec<u8>, Vec<u8>)>;
 
 pub(super) const SESSION_PAGE_WALK_MAX: usize = 2_000;
 
@@ -41,14 +45,43 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<Option<Session>, IdentityError> {
+        Ok(self
+            .load_session_row(realm_id, session_id)?
+            .map(|(session, _)| session))
+    }
+
+    pub(super) fn load_session_row(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Option<(Session, Precondition)>, IdentityError> {
         let key = keys::encode_session_id(session_id);
-        let bytes = self
+        let Some(data) = self
             .storage
             .get(realm_id, &key)
-            .map_err(Self::storage_err)?;
-        match bytes {
-            Some(data) => Ok(Some(Self::deserialize_session(&data)?)),
-            None => Ok(None),
+            .map_err(Self::storage_err)?
+        else {
+            return Ok(None);
+        };
+        let session = Self::deserialize_session(&data)?;
+        Ok(Some((session, Precondition::unchanged(key, data))))
+    }
+
+    pub(super) fn slid_session_rows(session: &Session) -> Result<SessionRows, IdentityError> {
+        Ok(vec![
+            (
+                keys::encode_session_id(session.id()),
+                Self::serialize_session(session)?,
+            ),
+            (keys::encode_live_session(session.id()), Vec::new()),
+        ])
+    }
+
+    pub(super) fn recache_session(&self, realm_id: &RealmId, session: &Session) {
+        if session.is_valid(self.clock.now()) {
+            self.session_cache_insert(realm_id, session);
+        } else {
+            self.session_cache_invalidate(realm_id, session.id());
         }
     }
 
@@ -89,11 +122,7 @@ impl EmbeddedIdentityEngine {
                 .put_batch(realm_id, &batch)
                 .map_err(Self::storage_err)?;
         }
-        if session.is_valid(self.clock.now()) {
-            self.session_cache_insert(realm_id, session);
-        } else {
-            self.session_cache_invalidate(realm_id, session.id());
-        }
+        self.recache_session(realm_id, session);
         Ok(())
     }
 
@@ -207,12 +236,6 @@ impl EmbeddedIdentityEngine {
         evicted.revoke();
         self.persist_session(realm_id, &evicted)?;
         self.session_cache_invalidate(realm_id, evicted.id());
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            if realm.config().session_version.enabled {
-                let retention = realm.config().session_version.delta_retention_seconds;
-                let _ = self.sv_store.bump(realm_id, evicted.id(), retention);
-            }
-        }
         let ctx = crate::audit::context::AuditContext {
             actor: crate::audit::context::Actor::System,
             metadata: Some(AuditMetadata::of(&audit_metadata::SessionPolicyEviction {
@@ -501,7 +524,8 @@ impl EmbeddedIdentityEngine {
     ) -> Result<Session, IdentityError> {
         self.require_active_realm(realm_id)?;
 
-        self.check_realm_network_policy(realm_id, context.ip_address.as_deref())?;
+        self.check_realm_network_policy(realm_id, context.ip_address.as_deref())
+            .inspect_err(|_| self.audit_network_refusal(realm_id, user_id, context))?;
 
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(quotas) = &realm.config().quotas {
@@ -529,13 +553,13 @@ impl EmbeddedIdentityEngine {
             self.check_held_second_factors(realm_id, user_id, context)?;
         }
 
-        self.enforce_session_limit(realm_id, user_id)?;
-
-        let session = self.new_session(realm_id, user_id, context);
-
-        self.persist_new_session(realm_id, user_id, context, &session)?;
-
-        Ok(session)
+        loop {
+            let admission = self.enforce_session_limit(realm_id, user_id)?;
+            let session = self.new_session(realm_id, user_id, context);
+            if self.persist_new_session(realm_id, user_id, context, &session, admission.as_ref())? {
+                return Ok(session);
+            }
+        }
     }
 
     fn check_session_mfa_policy(
@@ -597,7 +621,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<Option<Precondition>, IdentityError> {
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(limit) = realm.config().max_concurrent_sessions {
                 let policy = realm.config().session_over_limit_policy.clone();
@@ -609,6 +633,11 @@ impl EmbeddedIdentityEngine {
                     .lock()
                     .expect("session_limit_locks user lock poisoned");
 
+                let latest_key = keys::encode_latest_session(user_id);
+                let latest = self
+                    .storage
+                    .get(realm_id, &latest_key)
+                    .map_err(Self::storage_err)?;
                 let now = self.clock.now();
                 let page = self.list_sessions_by_user(
                     realm_id,
@@ -683,9 +712,13 @@ impl EmbeddedIdentityEngine {
                         return Err(IdentityError::SessionLimitExceeded { limit, active });
                     }
                 }
+                return Ok(Some(Precondition {
+                    key: latest_key,
+                    expected: latest,
+                }));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     fn new_session(
@@ -728,23 +761,30 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         context: &SessionContext,
         session: &Session,
-    ) -> Result<(), IdentityError> {
+        admission: Option<&Precondition>,
+    ) -> Result<bool, IdentityError> {
         let session_id = session.id();
         let session_bytes = Self::serialize_session(session)?;
-        let id_key = keys::encode_session_id(session.id());
-        let user_session_key = keys::encode_user_session(user_id, session_id);
         let mut session_kvs: Vec<(Vec<u8>, Vec<u8>)> = vec![
-            (id_key, session_bytes),
+            (keys::encode_session_id(session_id), session_bytes),
             (keys::encode_live_session(session_id), Vec::new()),
-            (user_session_key, Vec::new()),
+            (keys::encode_user_session(user_id, session_id), Vec::new()),
         ];
         session_kvs.extend(Self::session_created_index_puts(session));
+        if let Some(admission) = admission {
+            session_kvs.push((
+                admission.key.clone(),
+                session_id.as_uuid().as_bytes().to_vec(),
+            ));
+        }
 
         let session_audit_ctx = AuditContext {
             actor: Actor::User(user_id.clone()),
-            metadata: Some(AuditMetadata::of(&audit_metadata::ClientOrigin {
+            metadata: Some(AuditMetadata::of(&audit_metadata::NewSession {
                 ip: context.ip_address.as_deref(),
                 ua: context.user_agent_raw.as_deref(),
+                method: context.sign_in.label(),
+                second_factor: context.second_factor_label(),
             })),
         };
         let audit_request = CreateAuditEvent {
@@ -756,59 +796,76 @@ impl EmbeddedIdentityEngine {
             metadata: session_audit_ctx.metadata.clone(),
         };
 
-        let storage_for_enqueue = Arc::clone(&self.storage);
-        let realm_id_for_enqueue = realm_id.clone();
+        let enqueue = |rows: &[(Vec<u8>, Vec<u8>)]| match admission {
+            Some(admission) => self.storage.enqueue_write_batch_if(
+                realm_id,
+                std::slice::from_ref(admission),
+                rows,
+                &[],
+            ),
+            None => self.storage.enqueue_batch(realm_id, rows).map(Some),
+        };
+        let admitted = Cell::new(true);
         let merged = self.audit.with_pending_append(
             &audit_request,
-            Box::new(move |audit_kvs| {
-                let mut combined = session_kvs;
+            Box::new(|audit_kvs| {
+                let mut combined = session_kvs.clone();
                 combined.extend_from_slice(audit_kvs);
-                storage_for_enqueue.enqueue_batch(&realm_id_for_enqueue, &combined)
+                enqueue(&combined)?.ok_or_else(|| {
+                    admitted.set(false);
+                    StorageError::Io(std::io::Error::other(
+                        "another session of this user was stored first",
+                    ))
+                })
             }),
         );
 
         match merged {
             Ok(pending) => {
-                let dur = self.storage.await_batch_durable(pending.handle);
-                if dur.is_err() {
+                let durable = self.storage.await_batch_durable(pending.handle);
+                if durable.is_err() {
                     (pending.on_failure)();
                 } else {
                     (pending.on_success)();
-                    if session.is_valid(self.clock.now()) {
-                        self.session_cache_insert(realm_id, session);
-                    } else {
-                        self.session_cache_invalidate(realm_id, session.id());
-                    }
                 }
-                dur.map_err(Self::storage_err)?;
+                durable.map_err(Self::storage_err)?;
             }
-            Err(crate::audit::AuditError::MergedAppendNotSupported) => {
-                let user_session_key = keys::encode_user_session(user_id, session_id);
-                let mut index = vec![(user_session_key, Vec::new())];
-                index.extend(Self::session_created_index_puts(session));
-                self.persist_session_with(realm_id, session, index)?;
-                self.record_audit(
-                    realm_id,
-                    Some(&session_audit_ctx),
-                    AuditAction::SessionCreated,
-                    "session",
-                    &session_id.as_uuid().to_string(),
-                )?;
-            }
+            Err(_) if !admitted.get() => return Ok(false),
             Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "audit pre-enqueue failed for SessionCreated (LogOnly); \
-                     falling back to session-only write"
-                );
-                let user_session_key = keys::encode_user_session(user_id, session_id);
-                let mut index = vec![(user_session_key, Vec::new())];
-                index.extend(Self::session_created_index_puts(session));
-                self.persist_session_with(realm_id, session, index)?;
-                let _ = self.audit.append(&audit_request);
+                let supported = !matches!(e, crate::audit::AuditError::MergedAppendNotSupported);
+                if supported {
+                    tracing::warn!(
+                        error = %e,
+                        "audit pre-enqueue failed for SessionCreated (LogOnly); \
+                         falling back to session-only write"
+                    );
+                }
+                let Some(handle) = enqueue(&session_kvs).map_err(Self::storage_err)? else {
+                    let stored = self.row_as_seen(realm_id, keys::encode_session_id(session_id))?;
+                    return Ok(stored.expected.is_some());
+                };
+                self.storage
+                    .await_batch_durable(handle)
+                    .map_err(Self::storage_err)?;
+                if supported {
+                    let _ = self.audit.append(&audit_request);
+                } else {
+                    self.record_audit(
+                        realm_id,
+                        Some(&session_audit_ctx),
+                        AuditAction::SessionCreated,
+                        "session",
+                        &session_id.as_uuid().to_string(),
+                    )?;
+                }
             }
         }
-        Ok(())
+        if session.is_valid(self.clock.now()) {
+            self.session_cache_insert(realm_id, session);
+        } else {
+            self.session_cache_invalidate(realm_id, session.id());
+        }
+        Ok(true)
     }
 }
 
@@ -887,19 +944,6 @@ impl SessionEngine for EmbeddedIdentityEngine {
             }
         }
 
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            if realm.config().session_version.enabled {
-                let retention = realm.config().session_version.delta_retention_seconds;
-                if let Err(e) = self.sv_store.bump(realm_id, session_id, retention) {
-                    tracing::warn!(
-                        session = %session_id.as_uuid(),
-                        error = %e,
-                        "sv bump failed on session revoke"
-                    );
-                }
-            }
-        }
-
         let audit_ctx = AuditContext {
             actor: Actor::User(session.user_id().clone()),
             metadata: None,
@@ -924,16 +968,18 @@ impl SessionEngine for EmbeddedIdentityEngine {
     ) -> Result<Session, IdentityError> {
         let row_lock = self.session_row_lock(realm_id, session_id);
         // INVARIANT: guard held only across the sync load + check + persist; no .await in scope.
-        let row = row_lock
+        let _row = row_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut session = self.refreshable_session_locked(realm_id, session_id)?;
-
-        session.refresh(self.clock.now(), self.config.session.ttl_micros);
-        self.persist_session(realm_id, &session)?;
-        drop(row);
-
-        Ok(session)
+        loop {
+            let (mut session, unchanged) = self.refreshable_session_locked(realm_id, session_id)?;
+            session.refresh(self.clock.now(), self.config.session.ttl_micros);
+            let rows = Self::slid_session_rows(&session)?;
+            if self.write_if(realm_id, std::slice::from_ref(&unchanged), &rows, &[])? {
+                self.recache_session(realm_id, &session);
+                return Ok(session);
+            }
+        }
     }
 
     fn list_sessions_by_user(
@@ -1088,33 +1134,5 @@ impl SessionEngine for EmbeddedIdentityEngine {
         }
 
         Ok(revoked)
-    }
-
-    fn sv_list_deltas(
-        &self,
-        realm_id: &RealmId,
-        since: u64,
-        limit: usize,
-    ) -> Result<Option<crate::identity::session_version::SvDeltaResponse>, IdentityError> {
-        self.list_sv_deltas(realm_id, since, limit)
-    }
-
-    fn sv_snapshot(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<crate::identity::session_version::SvSnapshotResponse, IdentityError> {
-        self.sv_store.snapshot(realm_id)
-    }
-
-    fn sv_bump_session(
-        &self,
-        realm_id: &RealmId,
-        session_id: &SessionId,
-    ) -> Result<u64, IdentityError> {
-        self.bump_session_sv(realm_id, session_id)
-    }
-
-    fn sv_bump_all(&self, realm_id: &RealmId) -> Result<usize, IdentityError> {
-        self.bump_realm_sv(realm_id)
     }
 }

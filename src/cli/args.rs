@@ -378,19 +378,27 @@ pub(crate) enum RealmAction {
 #[derive(Subcommand)]
 pub(crate) enum ConfigAction {
     #[command(
-        about = "Trigger a hot-reload of configuration",
-        long_about = "Trigger a hot-reload of configuration.\n\nSends SIGHUP to the running Hearth process, or hits the admin reload endpoint if `--url` is provided."
+        about = "Ask the running server to reload its configuration",
+        long_about = "Ask the running server on this machine to reload its configuration.\n\nChecks the file like `hearth config validate`, then sends SIGHUP to the process in `hearth.pid`, which Hearth keeps in its data directory. A file that does not pass the check sends no signal and exits 1. The signal has no answer: the server's log says whether the new configuration was applied."
     )]
     Reload {
         #[arg(
             long,
-            help = "URL of the running Hearth server (e.g. `https://127.0.0.1:8443`). When provided, triggers reload via POST /admin/api/config/reload. When omitted, sends SIGHUP to the running process via PID file"
+            short,
+            default_value = "hearth.yaml",
+            help = "The file that the running server reads. It is checked before the signal, and its `storage.data_dir` says where the server keeps its PID file"
         )]
-        url: Option<String>,
+        config: PathBuf,
 
         #[arg(
             long,
-            help = "Path to the PID file (default: `data_dir/hearth.pid`). Only used when `--url` is not provided"
+            help = "The server runs with `--dev`: check the file and look for the server as `hearth serve --dev` does"
+        )]
+        dev: bool,
+
+        #[arg(
+            long,
+            help = "Path to the PID file, instead of `hearth.pid` in the data directory"
         )]
         pid_file: Option<PathBuf>,
     },

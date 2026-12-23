@@ -16,7 +16,8 @@ pub(super) async fn bulk_deactivate_users(
         last_name: None,
         attributes: None,
         status: Some(UserStatus::Disabled),
-        required_actions: None,
+        add_required_actions: Vec::new(),
+        remove_required_actions: Vec::new(),
         email_otp_enabled: None,
     };
     for uid in user_ids {
@@ -87,7 +88,9 @@ pub(super) fn bulk_assign_role(
             scope: crate::rbac::Scope::Realm,
             assigned_by: Some(session.user_id.clone()),
         };
-        if let Err(e) = state.rbac.assign_role(realm_id, &req) {
+        if let Err(e) =
+            crate::protocol::admin_auth::assign_role(state.rbac.as_ref(), realm_id, &req)
+        {
             tracing::warn!(error = %e, user_id = %uid.as_uuid(), "bulk assign_role failed");
         }
     }

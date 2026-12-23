@@ -130,7 +130,7 @@ async fn update_user_can_clear_required_actions() {
             &realm,
             user.id(),
             &UpdateUserRequest {
-                required_actions: Some(vec![]),
+                remove_required_actions: user.required_actions().to_vec(),
                 ..Default::default()
             },
         )

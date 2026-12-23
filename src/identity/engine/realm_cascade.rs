@@ -147,7 +147,7 @@ impl EmbeddedIdentityEngine {
             storage
                 .delete(&sys_realm, &keys::encode_realm_id(realm_id))
                 .map_err(Self::storage_err)?;
-            let _ = storage.delete(&sys_realm, &keys::encode_realm_name(realm.name()));
+            let _ = Self::release_realm_name(storage.as_ref(), realm);
         }
 
         if Self::sweep_realm_key_space(storage.as_ref(), realm_id, chunk_size)

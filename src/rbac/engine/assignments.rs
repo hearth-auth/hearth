@@ -17,6 +17,7 @@ impl AssignmentEngine for EmbeddedRbacEngine {
         realm_id: &RealmId,
         req: &AssignRoleRequest,
     ) -> Result<RoleAssignment, RbacError> {
+        let guard = self.lock_writes();
         match self.load_role(realm_id, &req.role_id)? {
             None => return Err(RbacError::RoleNotFound),
             Some(role) if role.status != RoleStatus::Active => {
@@ -31,11 +32,6 @@ impl AssignmentEngine for EmbeddedRbacEngine {
         }
 
         let assignment = {
-            let _guard = self
-                .assign_write_lock
-                .lock()
-                .expect("assign write lock poisoned");
-
             let existing = self
                 .subject_assignments(realm_id, &req.subject)?
                 .into_iter()
@@ -74,11 +70,7 @@ impl AssignmentEngine for EmbeddedRbacEngine {
 
             assignment
         };
-
-        match &assignment.subject {
-            Subject::User(uid) => self.bump_sv_for_user(realm_id, uid),
-            Subject::Group(gid) => self.bump_sv_for_group_members(realm_id, gid),
-        }
+        drop(guard);
 
         Ok(assignment)
     }
@@ -103,11 +95,6 @@ impl AssignmentEngine for EmbeddedRbacEngine {
             realm_id,
             &keys::encode_assign_role(&a.role_id, assignment_id),
         )?;
-
-        match &a.subject {
-            Subject::User(uid) => self.bump_sv_for_user(realm_id, uid),
-            Subject::Group(gid) => self.bump_sv_for_group_members(realm_id, gid),
-        }
 
         Ok(())
     }
@@ -156,32 +143,15 @@ impl AssignmentEngine for EmbeddedRbacEngine {
         limit: usize,
     ) -> Result<Page<RoleSubject>, RbacError> {
         let prefix = keys::assign_role_scan_prefix(role_id);
-        let end = keys::prefix_end(&prefix);
-        let start = match cursor {
-            Some(c) => {
-                let mut v = prefix.clone();
-                v.extend_from_slice(c.as_bytes());
-                v.push(0);
-                v
-            }
-            None => prefix.clone(),
-        };
-        let entries = self.store.scan(realm_id, &start, &end)?;
-        let mut items = Vec::new();
-        let mut next_cursor = None;
+        let (entries, next_cursor) = self.page_of(realm_id, &prefix, cursor, limit)?;
+        let mut items = Vec::with_capacity(entries.len());
         for entry in entries {
-            if items.len() >= limit {
-                let suffix = &entry.key[prefix.len()..];
-                next_cursor = Some(String::from_utf8_lossy(suffix).to_string());
-                break;
-            }
             let aid: AssignmentId = Self::de(&entry.value)?;
             if let Some(a) = self.load_assignment(realm_id, &aid)? {
-                let subject = match a.subject {
+                items.push(match a.subject {
                     Subject::User(u) => RoleSubject::User(u),
                     Subject::Group(g) => RoleSubject::Group(g),
-                };
-                items.push(subject);
+                });
             }
         }
         Ok(Page { items, next_cursor })

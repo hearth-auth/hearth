@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use hearth::audit::{AuditAction, AuditQuery};
 use hearth::core::RealmId;
-use hearth::identity::{CreateUserRequest, DcrPolicy, SessionContext};
+use hearth::identity::{CreateUserRequest, SessionContext};
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
@@ -285,108 +285,6 @@ async fn unknown_action_type_returns_400() {
 }
 
 #[tokio::test]
-async fn patch_realm_config_sets_default_required_actions() {
-    let h = common::TestHarness::in_process().await.expect("harness");
-    let realm = h.create_realm();
-    h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm);
-    let realm_uuid = realm.as_uuid().to_string();
-
-    let app = build_app(&h);
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("PATCH")
-                .uri(format!("/admin/realms/{realm_uuid}/config"))
-                .header("Authorization", format!("Bearer {token}"))
-                .header("X-Realm-ID", realm_uuid.clone())
-                .header("Content-Type", "application/json")
-                .body(Body::from(
-                    r#"{"default_required_actions":["VERIFY_EMAIL","UPDATE_PASSWORD"]}"#,
-                ))
-                .expect("build"),
-        )
-        .await
-        .expect("oneshot");
-
-    assert_eq!(resp.status(), StatusCode::OK);
-
-    let updated_realm = h
-        .identity()
-        .get_realm(&realm)
-        .expect("get")
-        .expect("exists");
-    let defaults = updated_realm.config().default_required_actions.clone();
-    assert_eq!(
-        defaults.len(),
-        2,
-        "realm config must have 2 default_required_actions; got {defaults:?}"
-    );
-}
-
-#[tokio::test]
-async fn patch_realm_config_keeps_an_email_otp_attempt_count_past_u32_at_the_maximum() {
-    let h = common::TestHarness::in_process().await.expect("harness");
-    let realm = h.create_realm();
-    h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm);
-    let realm_uuid = realm.as_uuid().to_string();
-
-    let app = build_app(&h);
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("PATCH")
-                .uri(format!("/admin/realms/{realm_uuid}/config"))
-                .header("Authorization", format!("Bearer {token}"))
-                .header("X-Realm-ID", realm_uuid.clone())
-                .header("Content-Type", "application/json")
-                .body(Body::from(r#"{"email_otp_max_attempts":4294967297}"#))
-                .expect("build"),
-        )
-        .await
-        .expect("oneshot");
-
-    assert_eq!(resp.status(), StatusCode::OK);
-    let updated_realm = h
-        .identity()
-        .get_realm(&realm)
-        .expect("get")
-        .expect("exists");
-    assert_eq!(
-        updated_realm.config().email_otp_max_attempts,
-        Some(u32::MAX),
-        "a count past u32 must not wrap to a small number"
-    );
-}
-
-#[tokio::test]
-async fn patch_realm_config_unknown_action_returns_400() {
-    let h = common::TestHarness::in_process().await.expect("harness");
-    let realm = h.create_realm();
-    h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm);
-    let realm_uuid = realm.as_uuid().to_string();
-
-    let app = build_app(&h);
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("PATCH")
-                .uri(format!("/admin/realms/{realm_uuid}/config"))
-                .header("Authorization", format!("Bearer {token}"))
-                .header("X-Realm-ID", realm_uuid.clone())
-                .header("Content-Type", "application/json")
-                .body(Body::from(r#"{"default_required_actions":["BOGUS"]}"#))
-                .expect("build"),
-        )
-        .await
-        .expect("oneshot");
-
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
 async fn assign_action_emits_required_action_assigned_audit_event() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
@@ -517,138 +415,25 @@ async fn cross_realm_patch_realm_config_is_forbidden() {
 }
 
 #[tokio::test]
-async fn patch_realm_config_sets_dcr_policy() {
+async fn a_registered_client_gets_a_client_credentials_token() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
     let token = admin_token(&h, &realm);
     let realm_uuid = realm.as_uuid().to_string();
     let app = build_app(&h);
-
-    assert!(
-        h.identity()
-            .get_realm(&realm)
-            .expect("get")
-            .expect("exists")
-            .config()
-            .dcr_policy
-            .is_none(),
-        "precondition: dcr_policy starts unset"
-    );
-
-    let resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PATCH")
-                .uri(format!("/admin/realms/{realm_uuid}/config"))
-                .header("Authorization", format!("Bearer {token}"))
-                .header("X-Realm-ID", realm_uuid.clone())
-                .header("Content-Type", "application/json")
-                .body(Body::from(r#"{"dcr_policy":"authenticated"}"#))
-                .expect("build"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(
-        h.identity()
-            .get_realm(&realm)
-            .expect("get")
-            .expect("exists")
-            .config()
-            .dcr_policy,
-        Some(DcrPolicy::Authenticated),
-        "dcr_policy must persist as Authenticated after PATCH"
-    );
-
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("PATCH")
-                .uri(format!("/admin/realms/{realm_uuid}/config"))
-                .header("Authorization", format!("Bearer {token}"))
-                .header("X-Realm-ID", realm_uuid.clone())
-                .header("Content-Type", "application/json")
-                .body(Body::from(r#"{"dcr_policy":"disabled"}"#))
-                .expect("build"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(
-        h.identity()
-            .get_realm(&realm)
-            .expect("get")
-            .expect("exists")
-            .config()
-            .dcr_policy,
-        Some(DcrPolicy::Disabled),
-        "dcr_policy must persist as Disabled after restore"
-    );
-}
-
-#[tokio::test]
-async fn patch_realm_config_unknown_dcr_policy_returns_400() {
-    let h = common::TestHarness::in_process().await.expect("harness");
-    let realm = h.create_realm();
-    h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm);
-    let realm_uuid = realm.as_uuid().to_string();
-    let app = build_app(&h);
-
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("PATCH")
-                .uri(format!("/admin/realms/{realm_uuid}/config"))
-                .header("Authorization", format!("Bearer {token}"))
-                .header("X-Realm-ID", realm_uuid.clone())
-                .header("Content-Type", "application/json")
-                .body(Body::from(r#"{"dcr_policy":"wide_open"}"#))
-                .expect("build"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn dcr_client_credentials_issuance_path_works_end_to_end() {
-    let h = common::TestHarness::in_process().await.expect("harness");
-    let realm = h.create_realm();
-    h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm);
-    let realm_uuid = realm.as_uuid().to_string();
-    let app = build_app(&h);
-
-    let resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PATCH")
-                .uri(format!("/admin/realms/{realm_uuid}/config"))
-                .header("Authorization", format!("Bearer {token}"))
-                .header("X-Realm-ID", realm_uuid.clone())
-                .header("Content-Type", "application/json")
-                .body(Body::from(r#"{"dcr_policy":"authenticated"}"#))
-                .expect("build"),
-        )
-        .await
-        .expect("oneshot");
-    assert_eq!(resp.status(), StatusCode::OK);
 
     let resp = app
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/register")
+                .uri("/clients")
                 .header("Authorization", format!("Bearer {token}"))
                 .header("X-Realm-ID", realm_uuid.clone())
                 .header("Content-Type", "application/json")
                 .body(Body::from(
-                    r#"{"client_name":"hearth-loadtest-cc","grant_types":["client_credentials"]}"#,
+                    r#"{"client_name":"hearth-loadtest-cc","grant_types":["client_credentials"],"token_endpoint_auth_method":"client_secret_basic"}"#,
                 ))
                 .expect("build"),
         )
@@ -659,7 +444,7 @@ async fn dcr_client_credentials_issuance_path_works_end_to_end() {
     let cc_client_id = reg["client_id"].as_str().expect("client_id").to_string();
     let cc_secret = reg["client_secret"]
         .as_str()
-        .expect("DCR must return a generated client_secret")
+        .expect("a generated client_secret")
         .to_string();
     assert_ne!(cc_secret, "");
 

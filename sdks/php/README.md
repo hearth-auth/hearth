@@ -1,5 +1,7 @@
 # Hearth PHP SDK
 
+> **Not supported.** This code gets no releases and no fixes, security fixes included. Do not use it.
+
 Official PHP SDK for [Hearth](https://github.com/hearth-auth/hearth) — a single-binary OIDC identity provider with claims-based RBAC.
 
 **PHP ≥ 8.1 · Laravel 10/11/12 · PSR-7/15/18**

@@ -1015,20 +1015,11 @@ type IdentityAdminServiceListRealmsParams struct {
 	Limit  *int64  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
-// AdminPatchRealmBrandingJSONBody defines parameters for AdminPatchRealmBranding.
-type AdminPatchRealmBrandingJSONBody = map[string]interface{}
-
-// AdminPutRealmEmailTemplateJSONBody defines parameters for AdminPutRealmEmailTemplate.
-type AdminPutRealmEmailTemplateJSONBody = map[string]interface{}
-
 // AdminRotateRealmSigningKeyParams defines parameters for AdminRotateRealmSigningKey.
 type AdminRotateRealmSigningKeyParams struct {
 	// GracePeriodSecs Seconds the retired key stays valid. Omit, or pass 0, to revoke it immediately. A value that is not a non-negative integer is rejected with 400.
 	GracePeriodSecs *int64 `form:"grace_period_secs,omitempty" json:"grace_period_secs,omitempty"`
 }
-
-// AdminPatchRealmConfigJSONBody defines parameters for AdminPatchRealmConfig.
-type AdminPatchRealmConfigJSONBody = map[string]interface{}
 
 // AdminPatchUserRequiredActionsJSONBody defines parameters for AdminPatchUserRequiredActions.
 type AdminPatchUserRequiredActionsJSONBody = map[string]interface{}
@@ -1121,15 +1112,6 @@ type AdminUpdateOrganizationJSONRequestBody = AdminUpdateOrganizationRequest
 
 // AdminAddAdditionalRoleJSONRequestBody defines body for AdminAddAdditionalRole for application/json ContentType.
 type AdminAddAdditionalRoleJSONRequestBody = AdminAddAdditionalRoleRequest
-
-// AdminPatchRealmBrandingJSONRequestBody defines body for AdminPatchRealmBranding for application/json ContentType.
-type AdminPatchRealmBrandingJSONRequestBody = AdminPatchRealmBrandingJSONBody
-
-// AdminPutRealmEmailTemplateJSONRequestBody defines body for AdminPutRealmEmailTemplate for application/json ContentType.
-type AdminPutRealmEmailTemplateJSONRequestBody = AdminPutRealmEmailTemplateJSONBody
-
-// AdminPatchRealmConfigJSONRequestBody defines body for AdminPatchRealmConfig for application/json ContentType.
-type AdminPatchRealmConfigJSONRequestBody = AdminPatchRealmConfigJSONBody
 
 // AdminPatchUserRequiredActionsJSONRequestBody defines body for AdminPatchUserRequiredActions for application/json ContentType.
 type AdminPatchUserRequiredActionsJSONRequestBody = AdminPatchUserRequiredActionsJSONBody
@@ -1641,48 +1623,15 @@ type ClientInterface interface {
 	// Corresponds with GET /admin/realms/{id}/branding (the `AdminGetRealmBranding` operationId).
 	AdminGetRealmBranding(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// AdminPatchRealmBrandingWithBody Patch realm branding config
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /admin/realms/{id}/branding (the `AdminPatchRealmBranding` operationId).
-	AdminPatchRealmBrandingWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AdminPatchRealmBranding Patch realm branding config
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PATCH /admin/realms/{id}/branding (the `AdminPatchRealmBranding` operationId).
-	AdminPatchRealmBranding(ctx context.Context, id string, body AdminPatchRealmBrandingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
 	// AdminListRealmEmailTemplates List email templates for a realm
 	//
 	// Corresponds with GET /admin/realms/{id}/email-templates (the `AdminListRealmEmailTemplates` operationId).
 	AdminListRealmEmailTemplates(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// AdminDeleteRealmEmailTemplate Delete an email template (revert to default)
-	//
-	// Corresponds with DELETE /admin/realms/{id}/email-templates/{kind} (the `AdminDeleteRealmEmailTemplate` operationId).
-	AdminDeleteRealmEmailTemplate(ctx context.Context, id string, kind string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
 	// AdminGetRealmEmailTemplate Get an email template
 	//
 	// Corresponds with GET /admin/realms/{id}/email-templates/{kind} (the `AdminGetRealmEmailTemplate` operationId).
 	AdminGetRealmEmailTemplate(ctx context.Context, id string, kind string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AdminPutRealmEmailTemplateWithBody Replace an email template
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PUT /admin/realms/{id}/email-templates/{kind} (the `AdminPutRealmEmailTemplate` operationId).
-	AdminPutRealmEmailTemplateWithBody(ctx context.Context, id string, kind string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AdminPutRealmEmailTemplate Replace an email template
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PUT /admin/realms/{id}/email-templates/{kind} (the `AdminPutRealmEmailTemplate` operationId).
-	AdminPutRealmEmailTemplate(ctx context.Context, id string, kind string, body AdminPutRealmEmailTemplateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminRotateRealmSigningKey Rotate the realm's Ed25519 signing key
 	//
@@ -1704,25 +1653,6 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /admin/realms/{id}/unsuspend (the `IdentityAdminServiceUnsuspendRealm` operationId).
 	IdentityAdminServiceUnsuspendRealm(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AdminPatchRealmConfigWithBody Patch realm config
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with PATCH /admin/realms/{realm_id}/config (the `AdminPatchRealmConfig` operationId).
-	AdminPatchRealmConfigWithBody(ctx context.Context, realmId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AdminPatchRealmConfig Patch realm config
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with PATCH /admin/realms/{realm_id}/config (the `AdminPatchRealmConfig` operationId).
-	AdminPatchRealmConfig(ctx context.Context, realmId string, body AdminPatchRealmConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AdminSvBumpAll Bump all session versions in a realm
-	//
-	// Corresponds with POST /admin/realms/{realm_id}/sv-bump-all (the `AdminSvBumpAll` operationId).
-	AdminSvBumpAll(ctx context.Context, realmId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminPatchUserRequiredActionsWithBody Patch required actions for a user
 	//
@@ -1791,11 +1721,6 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /admin/roles/{id}/members (the `AdminListRoleMembers` operationId).
 	AdminListRoleMembers(ctx context.Context, id string, params *AdminListRoleMembersParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AdminSvBumpSession Bump session version (invalidates existing tokens)
-	//
-	// Corresponds with POST /admin/sessions/{session_id}/sv-bump (the `AdminSvBumpSession` operationId).
-	AdminSvBumpSession(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// IdentityAdminServiceListUsers Users
 	//
@@ -2830,40 +2755,6 @@ func (c *Client) AdminGetRealmBranding(ctx context.Context, id string, reqEditor
 	return c.Client.Do(req)
 }
 
-// AdminPatchRealmBrandingWithBody Patch realm branding config
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /admin/realms/{id}/branding (the `AdminPatchRealmBranding` operationId).
-func (c *Client) AdminPatchRealmBrandingWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminPatchRealmBrandingRequestWithBody(c.Server, id, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AdminPatchRealmBranding Patch realm branding config
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PATCH /admin/realms/{id}/branding (the `AdminPatchRealmBranding` operationId).
-func (c *Client) AdminPatchRealmBranding(ctx context.Context, id string, body AdminPatchRealmBrandingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminPatchRealmBrandingRequest(c.Server, id, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
 // AdminListRealmEmailTemplates List email templates for a realm
 //
 // Corresponds with GET /admin/realms/{id}/email-templates (the `AdminListRealmEmailTemplates` operationId).
@@ -2879,60 +2770,11 @@ func (c *Client) AdminListRealmEmailTemplates(ctx context.Context, id string, re
 	return c.Client.Do(req)
 }
 
-// AdminDeleteRealmEmailTemplate Delete an email template (revert to default)
-//
-// Corresponds with DELETE /admin/realms/{id}/email-templates/{kind} (the `AdminDeleteRealmEmailTemplate` operationId).
-func (c *Client) AdminDeleteRealmEmailTemplate(ctx context.Context, id string, kind string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminDeleteRealmEmailTemplateRequest(c.Server, id, kind)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
 // AdminGetRealmEmailTemplate Get an email template
 //
 // Corresponds with GET /admin/realms/{id}/email-templates/{kind} (the `AdminGetRealmEmailTemplate` operationId).
 func (c *Client) AdminGetRealmEmailTemplate(ctx context.Context, id string, kind string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAdminGetRealmEmailTemplateRequest(c.Server, id, kind)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AdminPutRealmEmailTemplateWithBody Replace an email template
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PUT /admin/realms/{id}/email-templates/{kind} (the `AdminPutRealmEmailTemplate` operationId).
-func (c *Client) AdminPutRealmEmailTemplateWithBody(ctx context.Context, id string, kind string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminPutRealmEmailTemplateRequestWithBody(c.Server, id, kind, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AdminPutRealmEmailTemplate Replace an email template
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PUT /admin/realms/{id}/email-templates/{kind} (the `AdminPutRealmEmailTemplate` operationId).
-func (c *Client) AdminPutRealmEmailTemplate(ctx context.Context, id string, kind string, body AdminPutRealmEmailTemplateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminPutRealmEmailTemplateRequest(c.Server, id, kind, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2984,55 +2826,6 @@ func (c *Client) IdentityAdminServiceSuspendRealm(ctx context.Context, id string
 // Corresponds with POST /admin/realms/{id}/unsuspend (the `IdentityAdminServiceUnsuspendRealm` operationId).
 func (c *Client) IdentityAdminServiceUnsuspendRealm(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewIdentityAdminServiceUnsuspendRealmRequest(c.Server, id)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AdminPatchRealmConfigWithBody Patch realm config
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with PATCH /admin/realms/{realm_id}/config (the `AdminPatchRealmConfig` operationId).
-func (c *Client) AdminPatchRealmConfigWithBody(ctx context.Context, realmId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminPatchRealmConfigRequestWithBody(c.Server, realmId, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AdminPatchRealmConfig Patch realm config
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with PATCH /admin/realms/{realm_id}/config (the `AdminPatchRealmConfig` operationId).
-func (c *Client) AdminPatchRealmConfig(ctx context.Context, realmId string, body AdminPatchRealmConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminPatchRealmConfigRequest(c.Server, realmId, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AdminSvBumpAll Bump all session versions in a realm
-//
-// Corresponds with POST /admin/realms/{realm_id}/sv-bump-all (the `AdminSvBumpAll` operationId).
-func (c *Client) AdminSvBumpAll(ctx context.Context, realmId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminSvBumpAllRequest(c.Server, realmId)
 	if err != nil {
 		return nil, err
 	}
@@ -3201,21 +2994,6 @@ func (c *Client) AdminUpdateRole(ctx context.Context, id string, body AdminUpdat
 // Corresponds with GET /admin/roles/{id}/members (the `AdminListRoleMembers` operationId).
 func (c *Client) AdminListRoleMembers(ctx context.Context, id string, params *AdminListRoleMembersParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAdminListRoleMembersRequest(c.Server, id, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AdminSvBumpSession Bump session version (invalidates existing tokens)
-//
-// Corresponds with POST /admin/sessions/{session_id}/sv-bump (the `AdminSvBumpSession` operationId).
-func (c *Client) AdminSvBumpSession(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminSvBumpSessionRequest(c.Server, sessionId)
 	if err != nil {
 		return nil, err
 	}
@@ -5466,53 +5244,6 @@ func NewAdminGetRealmBrandingRequest(server string, id string) (*http.Request, e
 	return req, nil
 }
 
-// NewAdminPatchRealmBrandingRequest calls the generic AdminPatchRealmBranding builder with application/json body
-func NewAdminPatchRealmBrandingRequest(server string, id string, body AdminPatchRealmBrandingJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewAdminPatchRealmBrandingRequestWithBody(server, id, "application/json", bodyReader)
-}
-
-// NewAdminPatchRealmBrandingRequestWithBody constructs an http.Request for the AdminPatchRealmBranding method, with any body, and a specified content type
-func NewAdminPatchRealmBrandingRequestWithBody(server string, id string, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/admin/realms/%s/branding", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
-
-	return req, nil
-}
-
 // NewAdminListRealmEmailTemplatesRequest constructs an http.Request for the AdminListRealmEmailTemplates method
 func NewAdminListRealmEmailTemplatesRequest(server string, id string) (*http.Request, error) {
 	var err error
@@ -5540,47 +5271,6 @@ func NewAdminListRealmEmailTemplatesRequest(server string, id string) (*http.Req
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewAdminDeleteRealmEmailTemplateRequest constructs an http.Request for the AdminDeleteRealmEmailTemplate method
-func NewAdminDeleteRealmEmailTemplateRequest(server string, id string, kind string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "kind", kind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/admin/realms/%s/email-templates/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -5625,60 +5315,6 @@ func NewAdminGetRealmEmailTemplateRequest(server string, id string, kind string)
 	if err != nil {
 		return nil, err
 	}
-
-	return req, nil
-}
-
-// NewAdminPutRealmEmailTemplateRequest calls the generic AdminPutRealmEmailTemplate builder with application/json body
-func NewAdminPutRealmEmailTemplateRequest(server string, id string, kind string, body AdminPutRealmEmailTemplateJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewAdminPutRealmEmailTemplateRequestWithBody(server, id, kind, "application/json", bodyReader)
-}
-
-// NewAdminPutRealmEmailTemplateRequestWithBody constructs an http.Request for the AdminPutRealmEmailTemplate method, with any body, and a specified content type
-func NewAdminPutRealmEmailTemplateRequestWithBody(server string, id string, kind string, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	var pathParam1 string
-
-	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "kind", kind, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/admin/realms/%s/email-templates/%s", pathParam0, pathParam1)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -5795,87 +5431,6 @@ func NewIdentityAdminServiceUnsuspendRealmRequest(server string, id string) (*ht
 	}
 
 	operationPath := fmt.Sprintf("/admin/realms/%s/unsuspend", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewAdminPatchRealmConfigRequest calls the generic AdminPatchRealmConfig builder with application/json body
-func NewAdminPatchRealmConfigRequest(server string, realmId string, body AdminPatchRealmConfigJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewAdminPatchRealmConfigRequestWithBody(server, realmId, "application/json", bodyReader)
-}
-
-// NewAdminPatchRealmConfigRequestWithBody constructs an http.Request for the AdminPatchRealmConfig method, with any body, and a specified content type
-func NewAdminPatchRealmConfigRequestWithBody(server string, realmId string, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "realm_id", realmId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/admin/realms/%s/config", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
-
-	return req, nil
-}
-
-// NewAdminSvBumpAllRequest constructs an http.Request for the AdminSvBumpAll method
-func NewAdminSvBumpAllRequest(server string, realmId string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "realm_id", realmId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/admin/realms/%s/sv-bump-all", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -6261,40 +5816,6 @@ func NewAdminListRoleMembersRequest(server string, id string, params *AdminListR
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewAdminSvBumpSessionRequest constructs an http.Request for the AdminSvBumpSession method
-func NewAdminSvBumpSessionRequest(server string, sessionId string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "session_id", sessionId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/admin/sessions/%s/sv-bump", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -7759,20 +7280,6 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /admin/realms/{id}/branding (the `AdminGetRealmBranding` operationId).
 	AdminGetRealmBrandingWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*AdminGetRealmBrandingResponse, error)
 
-	// AdminPatchRealmBrandingWithBodyWithResponse Patch realm branding config
-	//
-	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PATCH /admin/realms/{id}/branding (the `AdminPatchRealmBranding` operationId).
-	AdminPatchRealmBrandingWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminPatchRealmBrandingResponse, error)
-
-	// AdminPatchRealmBrandingWithResponse Patch realm branding config
-	//
-	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PATCH /admin/realms/{id}/branding (the `AdminPatchRealmBranding` operationId).
-	AdminPatchRealmBrandingWithResponse(ctx context.Context, id string, body AdminPatchRealmBrandingJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminPatchRealmBrandingResponse, error)
-
 	// AdminListRealmEmailTemplatesWithResponse List email templates for a realm
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -7780,33 +7287,12 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /admin/realms/{id}/email-templates (the `AdminListRealmEmailTemplates` operationId).
 	AdminListRealmEmailTemplatesWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*AdminListRealmEmailTemplatesResponse, error)
 
-	// AdminDeleteRealmEmailTemplateWithResponse Delete an email template (revert to default)
-	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with DELETE /admin/realms/{id}/email-templates/{kind} (the `AdminDeleteRealmEmailTemplate` operationId).
-	AdminDeleteRealmEmailTemplateWithResponse(ctx context.Context, id string, kind string, reqEditors ...RequestEditorFn) (*AdminDeleteRealmEmailTemplateResponse, error)
-
 	// AdminGetRealmEmailTemplateWithResponse Get an email template
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /admin/realms/{id}/email-templates/{kind} (the `AdminGetRealmEmailTemplate` operationId).
 	AdminGetRealmEmailTemplateWithResponse(ctx context.Context, id string, kind string, reqEditors ...RequestEditorFn) (*AdminGetRealmEmailTemplateResponse, error)
-
-	// AdminPutRealmEmailTemplateWithBodyWithResponse Replace an email template
-	//
-	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PUT /admin/realms/{id}/email-templates/{kind} (the `AdminPutRealmEmailTemplate` operationId).
-	AdminPutRealmEmailTemplateWithBodyWithResponse(ctx context.Context, id string, kind string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminPutRealmEmailTemplateResponse, error)
-
-	// AdminPutRealmEmailTemplateWithResponse Replace an email template
-	//
-	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PUT /admin/realms/{id}/email-templates/{kind} (the `AdminPutRealmEmailTemplate` operationId).
-	AdminPutRealmEmailTemplateWithResponse(ctx context.Context, id string, kind string, body AdminPutRealmEmailTemplateJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminPutRealmEmailTemplateResponse, error)
 
 	// AdminRotateRealmSigningKeyWithResponse Rotate the realm's Ed25519 signing key
 	//
@@ -7834,27 +7320,6 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /admin/realms/{id}/unsuspend (the `IdentityAdminServiceUnsuspendRealm` operationId).
 	IdentityAdminServiceUnsuspendRealmWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*IdentityAdminServiceUnsuspendRealmResponse, error)
-
-	// AdminPatchRealmConfigWithBodyWithResponse Patch realm config
-	//
-	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PATCH /admin/realms/{realm_id}/config (the `AdminPatchRealmConfig` operationId).
-	AdminPatchRealmConfigWithBodyWithResponse(ctx context.Context, realmId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminPatchRealmConfigResponse, error)
-
-	// AdminPatchRealmConfigWithResponse Patch realm config
-	//
-	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with PATCH /admin/realms/{realm_id}/config (the `AdminPatchRealmConfig` operationId).
-	AdminPatchRealmConfigWithResponse(ctx context.Context, realmId string, body AdminPatchRealmConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminPatchRealmConfigResponse, error)
-
-	// AdminSvBumpAllWithResponse Bump all session versions in a realm
-	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with POST /admin/realms/{realm_id}/sv-bump-all (the `AdminSvBumpAll` operationId).
-	AdminSvBumpAllWithResponse(ctx context.Context, realmId string, reqEditors ...RequestEditorFn) (*AdminSvBumpAllResponse, error)
 
 	// AdminPatchUserRequiredActionsWithBodyWithResponse Patch required actions for a user
 	//
@@ -7931,13 +7396,6 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /admin/roles/{id}/members (the `AdminListRoleMembers` operationId).
 	AdminListRoleMembersWithResponse(ctx context.Context, id string, params *AdminListRoleMembersParams, reqEditors ...RequestEditorFn) (*AdminListRoleMembersResponse, error)
-
-	// AdminSvBumpSessionWithResponse Bump session version (invalidates existing tokens)
-	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with POST /admin/sessions/{session_id}/sv-bump (the `AdminSvBumpSession` operationId).
-	AdminSvBumpSessionWithResponse(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*AdminSvBumpSessionResponse, error)
 
 	// IdentityAdminServiceListUsersWithResponse Users
 	//
@@ -10072,40 +9530,6 @@ func (r AdminGetRealmBrandingResponse) ContentType() string {
 	return ""
 }
 
-type AdminPatchRealmBrandingResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-}
-
-// GetBody returns the raw response body bytes
-func (r AdminPatchRealmBrandingResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r AdminPatchRealmBrandingResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r AdminPatchRealmBrandingResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r AdminPatchRealmBrandingResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
 type AdminListRealmEmailTemplatesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -10140,40 +9564,6 @@ func (r AdminListRealmEmailTemplatesResponse) ContentType() string {
 	return ""
 }
 
-type AdminDeleteRealmEmailTemplateResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-}
-
-// GetBody returns the raw response body bytes
-func (r AdminDeleteRealmEmailTemplateResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r AdminDeleteRealmEmailTemplateResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r AdminDeleteRealmEmailTemplateResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r AdminDeleteRealmEmailTemplateResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
 type AdminGetRealmEmailTemplateResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -10202,40 +9592,6 @@ func (r AdminGetRealmEmailTemplateResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r AdminGetRealmEmailTemplateResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type AdminPutRealmEmailTemplateResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-}
-
-// GetBody returns the raw response body bytes
-func (r AdminPutRealmEmailTemplateResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r AdminPutRealmEmailTemplateResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r AdminPutRealmEmailTemplateResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r AdminPutRealmEmailTemplateResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -10352,74 +9708,6 @@ func (r IdentityAdminServiceUnsuspendRealmResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r IdentityAdminServiceUnsuspendRealmResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type AdminPatchRealmConfigResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-}
-
-// GetBody returns the raw response body bytes
-func (r AdminPatchRealmConfigResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r AdminPatchRealmConfigResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r AdminPatchRealmConfigResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r AdminPatchRealmConfigResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type AdminSvBumpAllResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-}
-
-// GetBody returns the raw response body bytes
-func (r AdminSvBumpAllResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r AdminSvBumpAllResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r AdminSvBumpAllResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r AdminSvBumpAllResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -10686,40 +9974,6 @@ func (r AdminListRoleMembersResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r AdminListRoleMembersResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type AdminSvBumpSessionResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-}
-
-// GetBody returns the raw response body bytes
-func (r AdminSvBumpSessionResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r AdminSvBumpSessionResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r AdminSvBumpSessionResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r AdminSvBumpSessionResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -12357,32 +11611,6 @@ func (c *ClientWithResponses) AdminGetRealmBrandingWithResponse(ctx context.Cont
 	return ParseAdminGetRealmBrandingResponse(rsp)
 }
 
-// AdminPatchRealmBrandingWithBodyWithResponse Patch realm branding config
-//
-// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PATCH /admin/realms/{id}/branding (the `AdminPatchRealmBranding` operationId).
-func (c *ClientWithResponses) AdminPatchRealmBrandingWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminPatchRealmBrandingResponse, error) {
-	rsp, err := c.AdminPatchRealmBrandingWithBody(ctx, id, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseAdminPatchRealmBrandingResponse(rsp)
-}
-
-// AdminPatchRealmBrandingWithResponse Patch realm branding config
-//
-// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PATCH /admin/realms/{id}/branding (the `AdminPatchRealmBranding` operationId).
-func (c *ClientWithResponses) AdminPatchRealmBrandingWithResponse(ctx context.Context, id string, body AdminPatchRealmBrandingJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminPatchRealmBrandingResponse, error) {
-	rsp, err := c.AdminPatchRealmBranding(ctx, id, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseAdminPatchRealmBrandingResponse(rsp)
-}
-
 // AdminListRealmEmailTemplatesWithResponse List email templates for a realm
 //
 // Returns a wrapper object for the known response body format(s).
@@ -12396,19 +11624,6 @@ func (c *ClientWithResponses) AdminListRealmEmailTemplatesWithResponse(ctx conte
 	return ParseAdminListRealmEmailTemplatesResponse(rsp)
 }
 
-// AdminDeleteRealmEmailTemplateWithResponse Delete an email template (revert to default)
-//
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with DELETE /admin/realms/{id}/email-templates/{kind} (the `AdminDeleteRealmEmailTemplate` operationId).
-func (c *ClientWithResponses) AdminDeleteRealmEmailTemplateWithResponse(ctx context.Context, id string, kind string, reqEditors ...RequestEditorFn) (*AdminDeleteRealmEmailTemplateResponse, error) {
-	rsp, err := c.AdminDeleteRealmEmailTemplate(ctx, id, kind, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseAdminDeleteRealmEmailTemplateResponse(rsp)
-}
-
 // AdminGetRealmEmailTemplateWithResponse Get an email template
 //
 // Returns a wrapper object for the known response body format(s).
@@ -12420,32 +11635,6 @@ func (c *ClientWithResponses) AdminGetRealmEmailTemplateWithResponse(ctx context
 		return nil, err
 	}
 	return ParseAdminGetRealmEmailTemplateResponse(rsp)
-}
-
-// AdminPutRealmEmailTemplateWithBodyWithResponse Replace an email template
-//
-// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PUT /admin/realms/{id}/email-templates/{kind} (the `AdminPutRealmEmailTemplate` operationId).
-func (c *ClientWithResponses) AdminPutRealmEmailTemplateWithBodyWithResponse(ctx context.Context, id string, kind string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminPutRealmEmailTemplateResponse, error) {
-	rsp, err := c.AdminPutRealmEmailTemplateWithBody(ctx, id, kind, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseAdminPutRealmEmailTemplateResponse(rsp)
-}
-
-// AdminPutRealmEmailTemplateWithResponse Replace an email template
-//
-// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PUT /admin/realms/{id}/email-templates/{kind} (the `AdminPutRealmEmailTemplate` operationId).
-func (c *ClientWithResponses) AdminPutRealmEmailTemplateWithResponse(ctx context.Context, id string, kind string, body AdminPutRealmEmailTemplateJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminPutRealmEmailTemplateResponse, error) {
-	rsp, err := c.AdminPutRealmEmailTemplate(ctx, id, kind, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseAdminPutRealmEmailTemplateResponse(rsp)
 }
 
 // AdminRotateRealmSigningKeyWithResponse Rotate the realm's Ed25519 signing key
@@ -12491,45 +11680,6 @@ func (c *ClientWithResponses) IdentityAdminServiceUnsuspendRealmWithResponse(ctx
 		return nil, err
 	}
 	return ParseIdentityAdminServiceUnsuspendRealmResponse(rsp)
-}
-
-// AdminPatchRealmConfigWithBodyWithResponse Patch realm config
-//
-// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PATCH /admin/realms/{realm_id}/config (the `AdminPatchRealmConfig` operationId).
-func (c *ClientWithResponses) AdminPatchRealmConfigWithBodyWithResponse(ctx context.Context, realmId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminPatchRealmConfigResponse, error) {
-	rsp, err := c.AdminPatchRealmConfigWithBody(ctx, realmId, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseAdminPatchRealmConfigResponse(rsp)
-}
-
-// AdminPatchRealmConfigWithResponse Patch realm config
-//
-// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with PATCH /admin/realms/{realm_id}/config (the `AdminPatchRealmConfig` operationId).
-func (c *ClientWithResponses) AdminPatchRealmConfigWithResponse(ctx context.Context, realmId string, body AdminPatchRealmConfigJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminPatchRealmConfigResponse, error) {
-	rsp, err := c.AdminPatchRealmConfig(ctx, realmId, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseAdminPatchRealmConfigResponse(rsp)
-}
-
-// AdminSvBumpAllWithResponse Bump all session versions in a realm
-//
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with POST /admin/realms/{realm_id}/sv-bump-all (the `AdminSvBumpAll` operationId).
-func (c *ClientWithResponses) AdminSvBumpAllWithResponse(ctx context.Context, realmId string, reqEditors ...RequestEditorFn) (*AdminSvBumpAllResponse, error) {
-	rsp, err := c.AdminSvBumpAll(ctx, realmId, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseAdminSvBumpAllResponse(rsp)
 }
 
 // AdminPatchUserRequiredActionsWithBodyWithResponse Patch required actions for a user
@@ -12666,19 +11816,6 @@ func (c *ClientWithResponses) AdminListRoleMembersWithResponse(ctx context.Conte
 		return nil, err
 	}
 	return ParseAdminListRoleMembersResponse(rsp)
-}
-
-// AdminSvBumpSessionWithResponse Bump session version (invalidates existing tokens)
-//
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with POST /admin/sessions/{session_id}/sv-bump (the `AdminSvBumpSession` operationId).
-func (c *ClientWithResponses) AdminSvBumpSessionWithResponse(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*AdminSvBumpSessionResponse, error) {
-	rsp, err := c.AdminSvBumpSession(ctx, sessionId, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseAdminSvBumpSessionResponse(rsp)
 }
 
 // IdentityAdminServiceListUsersWithResponse Users
@@ -13989,7 +13126,13 @@ func ParseAdminAddGroupMemberResponse(rsp *http.Response) (*AdminAddGroupMemberR
 	case rsp.StatusCode == 400:
 		break // No content-type
 
+	case rsp.StatusCode == 403:
+		break // No content-type
+
 	case rsp.StatusCode == 404:
+		break // No content-type
+
+	case rsp.StatusCode == 413:
 		break // No content-type
 
 	}
@@ -14350,22 +13493,6 @@ func ParseAdminGetRealmBrandingResponse(rsp *http.Response) (*AdminGetRealmBrand
 	return response, nil
 }
 
-// ParseAdminPatchRealmBrandingResponse parses an HTTP response from a AdminPatchRealmBrandingWithResponse call
-func ParseAdminPatchRealmBrandingResponse(rsp *http.Response) (*AdminPatchRealmBrandingResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &AdminPatchRealmBrandingResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	return response, nil
-}
-
 // ParseAdminListRealmEmailTemplatesResponse parses an HTTP response from a AdminListRealmEmailTemplatesWithResponse call
 func ParseAdminListRealmEmailTemplatesResponse(rsp *http.Response) (*AdminListRealmEmailTemplatesResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -14382,22 +13509,6 @@ func ParseAdminListRealmEmailTemplatesResponse(rsp *http.Response) (*AdminListRe
 	return response, nil
 }
 
-// ParseAdminDeleteRealmEmailTemplateResponse parses an HTTP response from a AdminDeleteRealmEmailTemplateWithResponse call
-func ParseAdminDeleteRealmEmailTemplateResponse(rsp *http.Response) (*AdminDeleteRealmEmailTemplateResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &AdminDeleteRealmEmailTemplateResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	return response, nil
-}
-
 // ParseAdminGetRealmEmailTemplateResponse parses an HTTP response from a AdminGetRealmEmailTemplateWithResponse call
 func ParseAdminGetRealmEmailTemplateResponse(rsp *http.Response) (*AdminGetRealmEmailTemplateResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -14407,22 +13518,6 @@ func ParseAdminGetRealmEmailTemplateResponse(rsp *http.Response) (*AdminGetRealm
 	}
 
 	response := &AdminGetRealmEmailTemplateResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	return response, nil
-}
-
-// ParseAdminPutRealmEmailTemplateResponse parses an HTTP response from a AdminPutRealmEmailTemplateWithResponse call
-func ParseAdminPutRealmEmailTemplateResponse(rsp *http.Response) (*AdminPutRealmEmailTemplateResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &AdminPutRealmEmailTemplateResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -14516,38 +13611,6 @@ func ParseIdentityAdminServiceUnsuspendRealmResponse(rsp *http.Response) (*Ident
 	return response, nil
 }
 
-// ParseAdminPatchRealmConfigResponse parses an HTTP response from a AdminPatchRealmConfigWithResponse call
-func ParseAdminPatchRealmConfigResponse(rsp *http.Response) (*AdminPatchRealmConfigResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &AdminPatchRealmConfigResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	return response, nil
-}
-
-// ParseAdminSvBumpAllResponse parses an HTTP response from a AdminSvBumpAllWithResponse call
-func ParseAdminSvBumpAllResponse(rsp *http.Response) (*AdminSvBumpAllResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &AdminSvBumpAllResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	return response, nil
-}
-
 // ParseAdminPatchUserRequiredActionsResponse parses an HTTP response from a AdminPatchUserRequiredActionsWithResponse call
 func ParseAdminPatchUserRequiredActionsResponse(rsp *http.Response) (*AdminPatchUserRequiredActionsResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -14615,6 +13678,9 @@ func ParseAdminCreateRoleResponse(rsp *http.Response) (*AdminCreateRoleResponse,
 		break // No content-type
 
 	case rsp.StatusCode == 409:
+		break // No content-type
+
+	case rsp.StatusCode == 413:
 		break // No content-type
 
 	}
@@ -14688,7 +13754,13 @@ func ParseAdminUpdateRoleResponse(rsp *http.Response) (*AdminUpdateRoleResponse,
 		}
 		response.JSON200 = &dest
 
+	case rsp.StatusCode == 400:
+		break // No content-type
+
 	case rsp.StatusCode == 404:
+		break // No content-type
+
+	case rsp.StatusCode == 413:
 		break // No content-type
 
 	}
@@ -14705,22 +13777,6 @@ func ParseAdminListRoleMembersResponse(rsp *http.Response) (*AdminListRoleMember
 	}
 
 	response := &AdminListRoleMembersResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	return response, nil
-}
-
-// ParseAdminSvBumpSessionResponse parses an HTTP response from a AdminSvBumpSessionWithResponse call
-func ParseAdminSvBumpSessionResponse(rsp *http.Response) (*AdminSvBumpSessionResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &AdminSvBumpSessionResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

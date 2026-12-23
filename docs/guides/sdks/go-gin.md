@@ -17,7 +17,7 @@ This page covers the `hearthgin` adapter (`hearth/gin`), which works with Gin's 
 ## Install
 
 ```bash
-go get github.com/hearth-auth/hearth/sdks/go/v4
+go get github.com/hearth-auth/hearth/sdks/go/v5
 ```
 
 The Gin adapter lives inside the SDK module at `hearth/gin` — no separate `go get` is needed.
@@ -28,8 +28,8 @@ Import both the base SDK and the `hearthgin` adapter:
 
 ```go
 import (
-    hearth    "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
-    hearthgin "github.com/hearth-auth/hearth/sdks/go/v4/hearth/gin"
+    hearth    "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
+    hearthgin "github.com/hearth-auth/hearth/sdks/go/v5/hearth/gin"
     "github.com/gin-gonic/gin"
 )
 
@@ -49,14 +49,15 @@ Token verification always checks `aud`. Leave out `WithAudience` to accept
 registered as a protected resource sets its resource URI. The client ID is not
 the audience.
 
-`HearthMiddleware` reads `Authorization: Bearer <token>` and stores two values in the Gin context for downstream handlers and middleware to use:
+`HearthMiddleware` reads `Authorization: Bearer <token>` and verifies the token, and stores three values in the Gin context for downstream handlers and middleware to use:
 
 | Context key | Constant | Value |
 |-------------|----------|-------|
 | `"hearth_token"` | `hearthgin.TokenContextKey` | Raw JWT string |
+| `"hearth_claims"` | `hearthgin.ClaimsContextKey` | `*hearth.Claims`, read with `hearthgin.GetClaims` |
 | `"hearth_client"` | `hearthgin.ClientContextKey` | `*hearth.Client` |
 
-Requests with no `Authorization` header receive `HTTP 401 Unauthorized` by default. Requests that carry a token continue to the next handler; the token is not verified at this stage — verification is a JWKS-backed signature check that happens when you call `GetToken` + `HasPermission(ctx, ...)` or invoke `RequirePermission`.
+A request without a token, or with a token that does not verify, receives `HTTP 401 Unauthorized` with a `WWW-Authenticate` header. When Hearth's keys cannot be fetched, the answer is `HTTP 503 Service Unavailable`. In both cases the next handler does not run.
 
 ## Read the token in a handler
 
@@ -78,14 +79,14 @@ r.GET("/profile", func(c *gin.Context) {
 
 ## Per-group permission gate with RequirePermission
 
-Use `hearthgin.RequirePermission` as group middleware to gate a set of routes on a single permission. Claims are decoded locally from the stored JWT — no network call on the request path.
+Use `hearthgin.RequirePermission` as group middleware to gate a set of routes on a single permission. Permissions come from the claims that `HearthMiddleware` verified — no network call on the request path.
 
 ```go
 import (
     "net/http"
 
-    hearth    "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
-    hearthgin "github.com/hearth-auth/hearth/sdks/go/v4/hearth/gin"
+    hearth    "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
+    hearthgin "github.com/hearth-auth/hearth/sdks/go/v5/hearth/gin"
     "github.com/gin-gonic/gin"
 )
 
@@ -125,7 +126,7 @@ func main() {
 
 ## Functional options
 
-Both `HearthMiddleware` accepts optional `MiddlewareOption` arguments to replace default behaviour.
+`HearthMiddleware` accepts optional `MiddlewareOption` arguments to replace default behaviour.
 
 ### Custom token extractor
 
@@ -146,12 +147,12 @@ r.Use(hearthgin.HearthMiddleware(client,
 
 ### Custom unauthorized handler
 
-Replace the default `HTTP 401` abort when no token is found:
+Replace the default `HTTP 401` answer when no token is found or the token does not verify. The middleware stops the handler chain after your function, so you only write the response:
 
 ```go
 r.Use(hearthgin.HearthMiddleware(client,
     hearthgin.WithOnUnauthorized(func(c *gin.Context) {
-        c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+        c.JSON(http.StatusUnauthorized, gin.H{
             "error":     "unauthorized",
             "login_url": "https://hearth.example.com/authorize",
         })
@@ -167,8 +168,8 @@ package main
 import (
     "net/http"
 
-    hearth    "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
-    hearthgin "github.com/hearth-auth/hearth/sdks/go/v4/hearth/gin"
+    hearth    "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
+    hearthgin "github.com/hearth-auth/hearth/sdks/go/v5/hearth/gin"
     "github.com/gin-gonic/gin"
 )
 

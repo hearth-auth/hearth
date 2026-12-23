@@ -781,22 +781,6 @@ pub struct CreateCrossRealmPolicyRequest {
     pub expires_in_secs: Option<i64>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SpiffeIdentityMapping {
-    pub spiffe_id: String,
-    pub agent_id: AgentId,
-    pub trust_domain: String,
-    pub created_at: Timestamp,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RegisterSpiffeIdRequest {
-    pub agent_id: AgentId,
-    pub spiffe_id: String,
-    pub trust_bundle_pem: Option<String>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::{AatConstraints, AatToolPermission, TransactionTokenClaims};

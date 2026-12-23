@@ -1,4 +1,4 @@
-[![CI](https://github.com/hearth-auth/hearth/actions/workflows/ci.yml/badge.svg)](https://github.com/hearth-auth/hearth/actions/workflows/ci.yml) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/hearth-auth/hearth/badge)](https://scorecard.dev/viewer/?uri=github.com/hearth-auth/hearth) [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0) [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange)](https://www.rust-lang.org/) ![v4.18.6](https://img.shields.io/badge/status-v4.18.6-brightgreen)
+[![CI](https://github.com/hearth-auth/hearth/actions/workflows/ci.yml/badge.svg)](https://github.com/hearth-auth/hearth/actions/workflows/ci.yml) [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/hearth-auth/hearth/badge)](https://scorecard.dev/viewer/?uri=github.com/hearth-auth/hearth) [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0) [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange)](https://www.rust-lang.org/) ![v4.18.7](https://img.shields.io/badge/status-v4.18.7-brightgreen)
 
 # Hearth — a purpose-built identity database
 
@@ -12,7 +12,7 @@ Every other identity provider is an application sitting on top of a generic data
 
 Token validation, session lookup, and permission checks run in-process against lock-free in-memory structures (epoch-reclaimed `HashMap` snapshots) — no network hop, no cache round-trip, no database query on the hot path. Deploy as a single binary with one config file and a data directory. No Postgres to provision, no Redis to invalidate, no policy service to operate.
 
-> **Stable 4.18.6:** APIs and on-disk formats are stable. See [CHANGELOG](CHANGELOG.md) for the full release history.
+> **Stable 4.18.7:** APIs and on-disk formats are stable. See [CHANGELOG](CHANGELOG.md) for the full release history.
 >
 > **Upgrade from 1.x:** 2.0.x carries the GA audit fixes merged in PRs #358 through #380. It
 > changes several defaults and token claim values; read the [upgrading guide](docs/guides/upgrading.md)
@@ -29,7 +29,7 @@ Token validation, session lookup, and permission checks run in-process against l
 
 ## Install
 
-Download pre-built v4.18.6 artifacts from the [Releases page](https://github.com/hearth-auth/hearth/releases/tag/v4.18.6), or use Docker or Helm.
+Download pre-built v4.18.7 artifacts from the [Releases page](https://github.com/hearth-auth/hearth/releases/tag/v4.18.7), or use Docker or Helm.
 
 ### Released binary — Linux / macOS
 
@@ -39,7 +39,7 @@ Download pre-built v4.18.6 artifacts from the [Releases page](https://github.com
 #   hearth-darwin-amd64 | hearth-darwin-arm64
 ARTIFACT=hearth-linux-amd64
 
-BASE=https://github.com/hearth-auth/hearth/releases/download/v3.5.13
+BASE=https://github.com/hearth-auth/hearth/releases/download/v4.18.7
 
 curl -LO "${BASE}/${ARTIFACT}"
 curl -LO "${BASE}/SHA256SUMS"
@@ -74,11 +74,11 @@ chmod +x "${ARTIFACT}"
 
 ```powershell
 Invoke-WebRequest `
-  -Uri "https://github.com/hearth-auth/hearth/releases/download/v4.18.6/hearth-windows-amd64.exe" `
+  -Uri "https://github.com/hearth-auth/hearth/releases/download/v4.18.7/hearth-windows-amd64.exe" `
   -OutFile hearth-windows-amd64.exe
 foreach ($f in 'SHA256SUMS','SHA256SUMS.sigstore.json') {
   Invoke-WebRequest `
-    -Uri "https://github.com/hearth-auth/hearth/releases/download/v4.18.6/$f" `
+    -Uri "https://github.com/hearth-auth/hearth/releases/download/v4.18.7/$f" `
     -OutFile $f
 }
 
@@ -102,10 +102,10 @@ if ($expected -eq $actual) { "OK" } else { throw "CHECKSUM MISMATCH" }
 ### Docker — multi-arch (linux/amd64 + linux/arm64)
 
 ```bash
-docker pull ghcr.io/hearth-auth/hearth:v4.18.6
+docker pull ghcr.io/hearth-auth/hearth:v4.18.7
 
 # Dev mode — in-memory store, no data persistence (Linux only; --dev requires loopback bind)
-docker run --rm --network=host ghcr.io/hearth-auth/hearth:v4.18.6 serve --dev
+docker run --rm --network=host ghcr.io/hearth-auth/hearth:v4.18.7 serve --dev
 curl -fsS http://127.0.0.1:8420/health   # → {"status":"ok"}
 ```
 
@@ -115,7 +115,7 @@ curl -fsS http://127.0.0.1:8420/health   # → {"status":"ok"}
 
 ```bash
 helm install hearth oci://ghcr.io/hearth-auth/charts/hearth \
-  --version 4.18.6 \
+  --version 4.18.7 \
   --namespace auth \
   --create-namespace
 ```
@@ -127,7 +127,7 @@ cosign verify \
   --certificate-identity-regexp \
     '^https://github\.com/hearth-auth/hearth/\.github/workflows/helm\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/hearth-auth/charts/hearth:4.18.6
+  ghcr.io/hearth-auth/charts/hearth:4.18.7
 ```
 
 For signature and SLSA provenance verification of binaries, see [docs/guides/verify-release.md](docs/guides/verify-release.md). For production deployment (systemd, Docker Compose, Kubernetes), see [`deploy/README.md`](deploy/README.md).
@@ -221,7 +221,7 @@ Apache 2.0, self-hosted, no per-seat pricing, no vendor lock-in, no phone-home t
 **Protocols**
 - OIDC Core 1.0 + Discovery 1.0 + Dynamic Client Registration (RFC 7591; RFC 7592 management endpoints are roadmap)
 - Token Introspection (RFC 7662), Revocation (RFC 7009), RP-initiated logout
-- SAML 2.0 as a Service Provider (inbound federation from your corporate IdP — SP-initiated and IdP-initiated SSO). Hearth is not a SAML IdP; applications connect over OIDC. Encrypted assertions and Single Logout are not supported — see [openspec/specs/saml-sp-profile/spec.md](openspec/specs/saml-sp-profile/spec.md)
+- SAML 2.0 as a Service Provider (inbound federation from your corporate IdP — started from Hearth, or from the IdP's portal with `portal_sign_in: true`). Hearth is not a SAML IdP; applications connect over OIDC. Encrypted assertions and Single Logout are not supported — see [openspec/specs/saml-sp-profile/spec.md](openspec/specs/saml-sp-profile/spec.md)
 - SCIM 2.0 provisioning (Users, Groups, Service Provider Config)
 - Signed webhook subscriptions for auth and admin events
 - REST/JSON over HTTP/1.1 and HTTP/2
@@ -393,7 +393,7 @@ hearth migrate auth0 --file <bundle.json> [--data-dir <path>] [--realm <uuid>] [
 hearth migrate rotate-pepper --data-dir <path> [--summary-only]
 hearth config validate [<path>]            # defaults to ./hearth.yaml
 hearth config example [-o <path>]          # print an annotated hearth.yaml
-hearth config reload [--url <url>] [--pid-file <path>]   # hot reload: POST, or SIGHUP via PID file
+hearth config reload [--config <path>] [--pid-file <path>]   # hot reload: SIGHUP via the PID file
 hearth backup create  [-o <archive>] [--realm <name|uuid>] [--include-audit] [--encrypt] [--sign-key <key.pem>]
                       [--data-dir <path>] [--config <hearth.yaml>]
 hearth backup restore -i <archive> [--realm <slug>] [--mode skip|overwrite|merge] [--dry-run]
@@ -459,16 +459,17 @@ and a Swagger UI at `/docs`.
 
 ## Client SDKs
 
-Four first-party SDKs live under [`sdks/`](sdks): TypeScript (browser and Node.js, including
-Express, Fastify and Next.js helpers), Go, Python and PHP. The published versions can lag the
+Three first-party SDKs live under [`sdks/`](sdks): TypeScript (browser and Node.js, including
+Express, Fastify and Next.js helpers), Go and Python. The published versions can lag the
 source tree; check the registry for the current version.
 
 | SDK | Package | Registry |
 |---|---|---|
 | TypeScript | `@hearth-auth/sdk` | npm |
-| Go | `github.com/hearth-auth/hearth/sdks/go/v4` | Go module proxy, from v4.0.0 (`.../sdks/go/v3` holds the 3.x releases; the old path `.../sdks/go` stops at v1.6.11) |
+| Go | `github.com/hearth-auth/hearth/sdks/go/v5` | Go module proxy, from v5.0.0 (`.../sdks/go/v4` holds the 4.x releases and `.../sdks/go/v3` the 3.x releases; the old path `.../sdks/go` stops at v1.6.11) |
 | Python | `hearth-sdk` | PyPI |
-| PHP | `hearth-auth/php-sdk` | Packagist, **`dev-main` only** (no tagged release) |
+
+There is no supported PHP SDK: the code in `sdks/php` gets no releases.
 
 See [docs/guides/sdks/overview.md](docs/guides/sdks/overview.md) for per-SDK install notes.
 Two examples:
@@ -477,13 +478,13 @@ Two examples:
 
 ```ts
 import { HearthClient } from "@hearth-auth/sdk";
-const hearth = new HearthClient({ baseUrl: "https://auth.example.com", realmId });
+const hearth = new HearthClient({ issuerUrl: "https://auth.example.com/realms/<realm>" });
 ```
 
-**Go** — [`sdks/go/`](sdks/go) (module `github.com/hearth-auth/hearth/sdks/go/v4`)
+**Go** — [`sdks/go/`](sdks/go) (module `github.com/hearth-auth/hearth/sdks/go/v5`)
 
 ```go
-import "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+import "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 client := hearth.NewClient("https://auth.example.com", realmID)
 ```
 

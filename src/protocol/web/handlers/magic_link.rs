@@ -151,10 +151,15 @@ async fn magic_link_redeem_impl(
         return expired(&state);
     };
 
-    let user_id = match state.identity.validate_magic_link(realm.id(), &token).await {
+    let session_ctx = SessionContext {
+        sign_in: crate::identity::SignInMethod::Inbox,
+        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
+    };
+    let identity = state.identity_for(&session_ctx);
+    let user_id = match identity.validate_magic_link(realm.id(), &token).await {
         Ok(id) => id,
         Err(e) => {
-            tracing::info!(error = %e, "magic_link: redemption rejected");
+            tracing::debug!(error = %e, "magic_link: redemption rejected");
             return expired(&state);
         }
     };
@@ -195,10 +200,7 @@ async fn magic_link_redeem_impl(
         realm.id(),
         &user_id,
         None,
-        &SessionContext {
-            sign_in: crate::identity::SignInMethod::Inbox,
-            ..build_session_context(headers, peer_addr, &state.trusted_proxies)
-        },
+        &session_ctx,
         super::auth::FirstFactor::Inbox,
         headers,
         now,
@@ -211,10 +213,6 @@ async fn magic_link_redeem_impl(
 
     revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
 
-    let session_ctx = SessionContext {
-        sign_in: crate::identity::SignInMethod::Inbox,
-        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
-    };
     let session = match state
         .identity
         .create_session(realm.id(), &user_id, &session_ctx)

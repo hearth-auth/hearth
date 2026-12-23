@@ -1,9 +1,9 @@
 use hearth_test_support::common;
 
 use hearth::audit::{AuditAction, AuditEngine, AuditRetentionConfig, CreateAuditEvent};
-use hearth::core::RealmId;
 use hearth::core::{Clock, SystemClock};
-use hearth::identity::audit_prune::prune_realm_audit;
+use hearth::core::{RealmId, Timestamp};
+use hearth::identity::audit_prune::{prune_all_realms, prune_realm_audit, realm_retention};
 use hearth::identity::{CreateRealmRequest, Realm, RealmConfig, RealmQuotaConfig};
 use hearth::storage::{ScanEntry, StorageEngine, StorageError};
 
@@ -53,6 +53,57 @@ async fn a24_the_daily_prune_enforces_max_audit_rows() {
     assert_eq!(report.row_limit, Some(1000));
     assert_eq!(report.deleted_by_rows, 500, "the oldest 500 events go");
     assert_eq!(h.audit().count_events(realm.id()).expect("count"), 1000);
+}
+
+#[tokio::test]
+async fn the_retention_in_the_realm_settings_decides_what_the_prune_deletes() {
+    let h = common::TestHarness::in_process().await.expect("setup");
+    let in_100_days = Timestamp::from_micros(SystemClock.now().as_micros() + 100 * 86_400_000_000);
+    for (retention_days, deleted) in [(None, 5), (Some(365), 0), (Some(0), 0), (Some(30), 5)] {
+        let realm = h
+            .identity()
+            .create_realm(&CreateRealmRequest {
+                name: format!("retention-{}", uuid::Uuid::new_v4()),
+                config: Some(RealmConfig {
+                    audit_retention_days: retention_days,
+                    ..RealmConfig::default()
+                }),
+            })
+            .expect("create realm");
+        let before = h.audit().count_events(realm.id()).expect("count");
+        fill_to(h.audit(), realm.id(), 5);
+        assert!(before <= 5, "realm creation wrote {before} events");
+
+        let report = prune_realm_audit(h.audit(), h.storage(), &realm, in_100_days);
+
+        assert_eq!(report.deleted_by_age, deleted, "{retention_days:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_retention_of_the_file_wins_over_a_stored_one() {
+    let h = common::TestHarness::in_process().await.expect("setup");
+    for (in_file, expected) in [(None, 7), (Some(365), 365), (Some(0), 0)] {
+        let config = RealmConfig {
+            audit_retention_days: in_file,
+            ..RealmConfig::default()
+        };
+        let request = CreateRealmRequest {
+            name: format!("retention-{}", uuid::Uuid::new_v4()),
+            config: Some(config),
+        };
+        let realm = h.identity().create_realm(&request).expect("create realm");
+        let stored = AuditRetentionConfig {
+            retention_days: 7,
+            max_rows: Some(1_000),
+        };
+        h.audit()
+            .set_retention_config(realm.id(), &stored)
+            .expect("set retention");
+        let used = realm_retention(h.audit(), &realm).expect("retention");
+        assert_eq!(used.retention_days, expected, "{in_file:?}");
+        assert_eq!(used.max_rows, Some(1_000));
+    }
 }
 
 #[tokio::test]
@@ -174,4 +225,43 @@ async fn a24_the_disk_sample_streams_the_realm() {
         .usage_bytes
         .expect("the sample must measure the realm without a whole-realm value scan");
     assert!(usage > 0, "a realm with 5 events uses some bytes");
+}
+
+#[tokio::test]
+async fn a_realm_whose_prune_fails_does_not_stop_the_prune_of_the_others() {
+    let h = common::TestHarness::in_process().await.expect("setup");
+    let old_only = RealmConfig {
+        audit_retention_days: Some(1),
+        ..RealmConfig::default()
+    };
+    let realms: Vec<Realm> = (0..3)
+        .map(|i| {
+            let request = CreateRealmRequest {
+                name: format!("prune-{i}-{}", uuid::Uuid::new_v4()),
+                config: Some(old_only.clone()),
+            };
+            let realm = h.identity().create_realm(&request).expect("realm");
+            fill_to(h.audit(), realm.id(), 5);
+            realm
+        })
+        .collect();
+    let in_two_days = SystemClock.now().add_micros(2 * 86_400 * 1_000_000);
+
+    for broken in &realms {
+        for realm in &realms {
+            fill_to(h.audit(), realm.id(), 5);
+        }
+        h.storage()
+            .put(broken.id(), b"audit:evt:?", b"")
+            .expect("an unreadable row");
+        prune_all_realms(h.audit(), h.identity(), h.storage(), in_two_days);
+        for realm in &realms {
+            let left = h.audit().count_events(realm.id()).expect("count");
+            let expected = if realm.id() == broken.id() { 6 } else { 0 };
+            assert_eq!(left, expected, "{}", realm.name());
+        }
+        h.storage()
+            .delete(broken.id(), b"audit:evt:?")
+            .expect("repair");
+    }
 }

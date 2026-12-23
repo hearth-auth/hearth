@@ -143,6 +143,13 @@ pub trait MfaEngine: Send + Sync {
         params: CompleteAuthenticationParams<'_>,
     ) -> Result<WebAuthnAuthResult, IdentityError>;
 
+    fn complete_webauthn_second_factor(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        params: CompleteAuthenticationParams<'_>,
+    ) -> Result<WebAuthnAuthResult, IdentityError>;
+
     fn list_webauthn_credentials(
         &self,
         realm_id: &RealmId,

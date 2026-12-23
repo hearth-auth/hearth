@@ -3,20 +3,20 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::core::{Clock, EpochCell, RealmId, SystemClock};
-use crate::storage::encryption;
 use crate::storage::error::StorageError;
 use crate::storage::fs::{Fs, RealFs};
 use crate::storage::key_count;
 use crate::storage::key_merge::{self, KeyCursor};
 use crate::storage::key_registry::KeyRegistry;
+use crate::storage::manifest::Manifest;
 use crate::storage::memtable::{Memtable, MemtableConfig, MemtableKeyCursor, MemtableValue};
-use crate::storage::sst::{self, SstReader, SstWriter};
+use crate::storage::sst::SstReader;
 use crate::storage::tiered::{HotTier, TieredConfig, PRODUCTION_PROMOTE_SAMPLE_RATE};
 use crate::storage::wal::{
     BatchEntry, Wal, WalConfig, WalDurabilityHandle, WalEntry, WalOperation,
 };
 use crate::storage::{
-    ScanEntry, StorageDurabilityHandle, StorageDurabilityHandleKind, StorageEngine,
+    Precondition, ScanEntry, StorageDurabilityHandle, StorageDurabilityHandleKind, StorageEngine,
 };
 
 fn record_sst_readers(readers: &[Arc<SstReader>]) {
@@ -43,7 +43,10 @@ const SNAPSHOT_RESTORE_MARKER_TMP: &str = "SNAPSHOT_RESTORE_IN_PROGRESS.tmp";
 pub type RestoreFinisher<'a> = &'a dyn Fn(&EmbeddedStorageEngine, &str) -> Result<(), String>;
 
 mod compaction;
+mod files;
 mod open;
+
+use files::SstFiles;
 
 static OPEN_DIRS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
@@ -192,19 +195,16 @@ pub struct EmbeddedStorageEngine {
     sst_readers: Arc<EpochCell<Vec<Arc<SstReader>>>>,
     hot_tier: HotTier,
     data_dir: PathBuf,
-    flush_lock: Arc<Mutex<()>>,
+    files: Arc<SstFiles>,
     compaction_lock: Mutex<()>,
     put_if_absent_lock: Mutex<()>,
     counter_lock: Mutex<()>,
-    sst_counter: Arc<std::sync::atomic::AtomicU64>,
     fs: Arc<dyn Fs>,
     key_registry: Arc<KeyRegistry>,
     system_realm: RealmId,
     compaction: CompactionConfig,
     compaction_notify: Arc<tokio::sync::Notify>,
     compaction_records_written: Arc<std::sync::atomic::AtomicU64>,
-    block_cache: Arc<crate::storage::block_cache::BlockCache>,
-    allow_missing_keks: bool,
     clock: Arc<dyn Clock>,
     #[cfg(feature = "test-hooks")]
     post_ack_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -240,12 +240,22 @@ impl EmbeddedStorageEngine {
         fs: Arc<dyn Fs>,
         finish: Option<RestoreFinisher<'_>>,
     ) -> Result<Self, StorageError> {
+        let data_dir = config.data_dir.clone();
+        Self::open_store(config, fs, finish).map_err(|e| e.at_start(&data_dir))
+    }
+
+    fn open_store(
+        config: StorageConfig,
+        fs: Arc<dyn Fs>,
+        finish: Option<RestoreFinisher<'_>>,
+    ) -> Result<Self, StorageError> {
         let (dir_lock_guard, lock_file) = open::lock_data_dir(&config.data_dir, fs.as_ref())?;
 
         let marker_path = config.data_dir.join(SNAPSHOT_RESTORE_MARKER);
         let torn = open::torn_restore(&marker_path, fs.as_ref(), finish)?;
 
-        super::format::check_or_init(&config.data_dir, fs.as_ref())?;
+        let store_format = super::format::check_or_init(&config.data_dir, fs.as_ref())?;
+        open::remove_orphaned_staging_files(fs.as_ref(), &config.data_dir)?;
 
         let key_registry = Arc::new(KeyRegistry::load_with_fs(
             &config.data_dir,
@@ -255,81 +265,57 @@ impl EmbeddedStorageEngine {
 
         let (system_realm, system_kek, system_kek_id) = open::system_kek(&key_registry)?;
 
+        let manifest = Arc::new(Mutex::new(open::manifest(
+            store_format,
+            &config.data_dir,
+            &fs,
+        )?));
+
         let open_started = std::time::Instant::now();
-        let wal_path = config.data_dir.join("hearth.wal");
-        let mut wal = Wal::open_with_fs(
-            &wal_path,
-            config.wal_config,
+        let mut wal = Wal::open_listed(
+            &config.data_dir.join("hearth.wal"),
+            config.wal_config.clone(),
             &*fs,
             &system_kek,
             system_kek_id,
+            Some(Arc::clone(&manifest)),
         )?;
-        let memtable = Memtable::new(config.memtable_config);
-
-        let entries = wal.read_all()?;
         let wal_read = open_started.elapsed();
 
-        open::remove_orphaned_staging_files(fs.as_ref(), &config.data_dir)?;
-        let sst_paths = open::sst_paths(fs.as_ref(), &config.data_dir)?;
-
-        let block_cache = Arc::new(crate::storage::block_cache::BlockCache::new(
-            config.block_cache_bytes,
-        ));
-
-        let (sst_readers, max_sst_num) = open::open_sst_readers(
-            &sst_paths,
-            fs.as_ref(),
-            &key_registry,
-            &block_cache,
-            config.allow_missing_keks,
-        )?;
-
+        let files = Arc::new(SstFiles::open(
+            manifest,
+            &config,
+            Arc::clone(&fs),
+            Arc::clone(&key_registry),
+            system_realm.clone(),
+        )?);
         let ssts_opened = open_started.elapsed();
-        open::replay_wal(&memtable, &sst_readers, &entries)?;
-        open::log_opened(&entries, &sst_readers, open_started, wal_read, ssts_opened);
-        drop(entries);
+        let wal_records = open::replay_wal(&wal, &files)?;
+        let sst_files = files.readers.load().len();
+        open::log_opened(wal_records, sst_files, open_started, wal_read, ssts_opened);
 
-        let hot_tier = HotTier::new(config.tiered_config);
-
-        let active_memtable = Arc::new(memtable);
-        record_sst_readers(&sst_readers);
-        let sst_readers = Arc::new(EpochCell::from_pointee(sst_readers));
-        let flush_lock = Arc::new(Mutex::new(()));
-        let sst_counter = Arc::new(std::sync::atomic::AtomicU64::new(max_sst_num + 1));
-
-        let rotation = open::RotationFlush {
-            memtable: Arc::clone(&active_memtable),
-            sst_readers: Arc::clone(&sst_readers),
-            flush_lock: Arc::clone(&flush_lock),
-            sst_counter: Arc::clone(&sst_counter),
-            data_dir: config.data_dir.clone(),
-            key_registry: Arc::clone(&key_registry),
-            system_realm: system_realm.clone(),
-            fs: Arc::clone(&fs),
-            block_cache: Arc::clone(&block_cache),
-            allow_missing_keks: config.allow_missing_keks,
-        };
-        wal.set_pre_rotate_fn(move || rotation.run());
+        let rotation = Arc::clone(&files);
+        wal.set_pre_rotate_fn(move |wal| {
+            let mut manifest = rotation.lock()?;
+            rotation.flush(&mut manifest, |memtable| wal.covered_by(|| memtable.park()))
+        });
 
         let engine = Self {
             wal,
-            active_memtable,
-            sst_readers,
-            hot_tier,
+            active_memtable: Arc::clone(&files.memtable),
+            sst_readers: Arc::clone(&files.readers),
+            files,
+            hot_tier: HotTier::new(config.tiered_config),
             data_dir: config.data_dir,
-            flush_lock,
             compaction_lock: Mutex::new(()),
             put_if_absent_lock: Mutex::new(()),
             counter_lock: Mutex::new(()),
-            sst_counter,
             fs,
             key_registry,
             system_realm,
             compaction: config.compaction,
             compaction_notify: Arc::new(tokio::sync::Notify::new()),
             compaction_records_written: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            block_cache,
-            allow_missing_keks: config.allow_missing_keks,
             clock: config.clock,
             #[cfg(feature = "test-hooks")]
             post_ack_hook: Mutex::new(None),
@@ -458,82 +444,22 @@ impl EmbeddedStorageEngine {
     }
 
     fn flush_active(&self, only_if_full: bool) -> Result<(), StorageError> {
-        let Ok(_guard) = self.flush_lock.lock() else {
-            return Err(StorageError::Io(std::io::Error::other(
-                "flush mutex poisoned",
-            )));
-        };
+        let mut manifest = self.files.lock()?;
         if only_if_full && !self.active_memtable.should_flush() {
             return Ok(());
         }
-        self.flush_holding_lock()
+        self.flush_holding_lock(&mut manifest)
     }
 
-    fn flush_holding_lock(&self) -> Result<(), StorageError> {
-        let flushed = self.active_memtable.flush_streaming(|map| {
-            let sst_num = self
-                .sst_counter
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let sst_path = self.data_dir.join(format!("{sst_num:06}.sst"));
-
-            let system_kek = self
-                .key_registry
-                .get_kek_for_realm(&self.system_realm)
-                .ok_or_else(|| StorageError::Crypto {
-                    reason: "system KEK not found".to_string(),
-                })?;
-            let system_kek_id = KeyRegistry::kek_id_for_realm(&self.system_realm);
-            let dek = encryption::generate_dek()?;
-            let enc_header = encryption::wrap_dek(&dek, &system_kek, system_kek_id)?;
-
-            SstWriter::write_sst_with_fs(
-                &sst_path,
-                |sink| {
-                    for e in map {
-                        sink(e.key(), e.value())?;
-                    }
-                    Ok(())
-                },
-                &*self.fs,
-                sst_num,
-                &dek,
-                &enc_header,
-            )?;
-
-            let open = self.sst_readers.load_full();
-            let rebuilt_readers = self.reload_sst_readers(&open)?;
-            drop(open);
-            let live_count = rebuilt_readers.len();
-            record_sst_readers(&rebuilt_readers);
-            self.sst_readers.store(Arc::new(rebuilt_readers));
-
-            if self.compaction.max_sst_count > 0 && live_count >= self.compaction.max_sst_count {
-                self.compaction_notify.notify_one();
-            }
-
-            Ok(())
-        })?;
-
-        self.sst_readers.reclaim();
-        if flushed {
-            super::heap::release_free_heap();
+    fn flush_holding_lock(&self, manifest: &mut Manifest) -> Result<(), StorageError> {
+        self.wal.refuse_if_fenced()?;
+        self.files
+            .flush(manifest, |memtable| self.wal.covered_by(|| memtable.park()))?;
+        let max = self.compaction.max_sst_count;
+        if max > 0 && self.sst_readers.load().len() >= max {
+            self.compaction_notify.notify_one();
         }
-
         Ok(())
-    }
-
-    fn reload_sst_readers(
-        &self,
-        unchanged: &[Arc<SstReader>],
-    ) -> Result<Vec<Arc<SstReader>>, StorageError> {
-        load_sst_readers(
-            &*self.fs,
-            &self.data_dir,
-            &self.key_registry,
-            &self.block_cache,
-            self.allow_missing_keks,
-            unchanged,
-        )
     }
 
     pub fn compaction_notify(&self) -> Arc<tokio::sync::Notify> {
@@ -569,6 +495,99 @@ impl EmbeddedStorageEngine {
         self.wal.engage_fence("test_fault");
     }
 
+    fn enqueue_applying(
+        &self,
+        realm_id: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+        check: impl FnOnce() -> Result<(), StorageError>,
+    ) -> Result<StorageDurabilityHandle, StorageError> {
+        if let Some((puts, deletes)) = key_count::without_counter_keys(puts, deletes) {
+            return self.enqueue_applying(realm_id, &puts, &deletes, check);
+        }
+
+        let wal_entry = self.batch_entry(realm_id, puts, deletes)?;
+        let wal_handle = self.wal.enqueue_entry(
+            &wal_entry,
+            || {
+                check()?;
+                self.apply_to_memtable(realm_id, puts, deletes)?;
+                for key in puts.iter().map(|(key, _)| key).chain(deletes) {
+                    self.hot_tier.invalidate(realm_id, key);
+                }
+                Ok(())
+            },
+            || self.trigger_flush(),
+        )?;
+
+        #[cfg(feature = "test-hooks")]
+        Self::run_hook(&self.post_enqueue_hook);
+
+        match wal_handle {
+            WalDurabilityHandle::Immediate => {
+                self.flush_after_write()?;
+                Ok(StorageDurabilityHandle(
+                    StorageDurabilityHandleKind::Immediate,
+                ))
+            }
+            WalDurabilityHandle::Pending { am_leader, ticket } => Ok(StorageDurabilityHandle(
+                StorageDurabilityHandleKind::Pending(PendingBatchHandle { am_leader, ticket }),
+            )),
+        }
+    }
+
+    fn enqueue_checked(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        let mut unmet = false;
+        let enqueued = self.enqueue_applying(realm_id, puts, deletes, || {
+            for condition in conditions {
+                let stored = self.get_uncached(realm_id, &condition.key)?;
+                if !condition.holds(stored.as_deref()) {
+                    unmet = true;
+                    return Err(StorageError::Io(std::io::Error::other(
+                        "a precondition of the batch does not hold",
+                    )));
+                }
+            }
+            Ok(())
+        });
+        if unmet {
+            return Ok(None);
+        }
+        enqueued.map(Some)
+    }
+
+    fn batch_entry(
+        &self,
+        realm_id: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<WalEntry, StorageError> {
+        let puts = puts.iter().map(|(key, value)| BatchEntry {
+            operation: WalOperation::Put,
+            key: key.clone(),
+            value: value.clone(),
+        });
+        let deletes = deletes.iter().map(|key| BatchEntry {
+            operation: WalOperation::Delete,
+            key: key.clone(),
+            value: Vec::new(),
+        });
+        let sub_entries: Vec<BatchEntry> = puts.chain(deletes).collect();
+        Ok(WalEntry {
+            timestamp: self.clock.now(),
+            realm_id: realm_id.clone(),
+            operation: WalOperation::Batch,
+            key: Vec::new(),
+            value: crate::storage::wal::encode_batch_payload(&sub_entries)?,
+        })
+    }
+
     fn apply_to_memtable(
         &self,
         realm_id: &RealmId,
@@ -594,7 +613,7 @@ impl EmbeddedStorageEngine {
 
     #[cfg(test)]
     pub(crate) fn cache_footprint(&self) -> (usize, usize) {
-        (self.hot_tier.len(), self.block_cache.resident_bytes())
+        (self.hot_tier.len(), self.files.block_cache.resident_bytes())
     }
 
     pub fn wal_sync_count(&self) -> u64 {
@@ -604,77 +623,6 @@ impl EmbeddedStorageEngine {
     pub fn wal_commit_profile(&self) -> crate::storage::wal::CommitProfileSnapshot {
         self.wal.commit_profile()
     }
-}
-
-fn load_sst_readers(
-    fs: &dyn Fs,
-    data_dir: &std::path::Path,
-    key_registry: &KeyRegistry,
-    block_cache: &Arc<crate::storage::block_cache::BlockCache>,
-    allow_missing_keks: bool,
-    unchanged: &[Arc<SstReader>],
-) -> Result<Vec<Arc<SstReader>>, StorageError> {
-    let mut all_sst_paths: Vec<(PathBuf, u64)> = fs
-        .read_dir(data_dir)?
-        .into_iter()
-        .filter(|p| p.extension().is_some_and(|ext| ext == "sst"))
-        .filter_map(|p| {
-            let num = p.file_stem()?.to_str()?.parse::<u64>().ok()?;
-            Some((p, num))
-        })
-        .collect();
-    all_sst_paths.sort_by_key(|(_, num)| std::cmp::Reverse(*num));
-
-    let mut readers = Vec::with_capacity(all_sst_paths.len());
-    for (path, sst_num) in &all_sst_paths {
-        if let Some(open) = unchanged.iter().find(|r| r.sst_number() == *sst_num) {
-            readers.push(Arc::clone(open));
-            continue;
-        }
-        let (kek_id, enc_header) = sst::read_encryption_header(path, fs)?;
-        let realm_for_kek = RealmId::new(uuid::Uuid::from_bytes(kek_id));
-        let Some(kek) = key_registry.get_kek_for_realm(&realm_for_kek) else {
-            if allow_missing_keks {
-                tracing::warn!(
-                    path = %path.display(),
-                    realm = %realm_for_kek,
-                    "SST file skipped: KEK not found in registry"
-                );
-                continue;
-            }
-            return Err(StorageError::Crypto {
-                reason: format!(
-                    "SST {} references KEK for realm {} but no KEK is registered; refusing \
-                     to rebuild the reader set without it — a dropped SST makes the next \
-                     partial compaction discard tombstones it must keep",
-                    path.display(),
-                    realm_for_kek
-                ),
-            });
-        };
-        let dek = match encryption::unwrap_dek(&enc_header, &kek) {
-            Ok(d) => d,
-            Err(e) => {
-                if allow_missing_keks {
-                    tracing::warn!(
-                        path = %path.display(),
-                        error = %e,
-                        "SST file skipped: DEK unwrapping failed"
-                    );
-                    continue;
-                }
-                return Err(StorageError::Crypto {
-                    reason: format!("SST {} DEK unwrapping failed: {}", path.display(), e),
-                });
-            }
-        };
-        let reader = SstReader::open_with_fs(path, fs, *sst_num, &dek, Arc::clone(block_cache))
-            .map_err(|e| StorageError::Crypto {
-                reason: format!("SST {} failed to open reader: {}", path.display(), e),
-            })?;
-        readers.push(Arc::new(reader));
-    }
-    Ok(readers)
 }
 
 impl StorageEngine for EmbeddedStorageEngine {
@@ -873,22 +821,7 @@ impl StorageEngine for EmbeddedStorageEngine {
             .with_label_values(&["put_batch"])
             .start_timer();
 
-        let sub_entries: Vec<BatchEntry> = entries
-            .iter()
-            .map(|(k, v)| BatchEntry {
-                operation: WalOperation::Put,
-                key: k.clone(),
-                value: v.clone(),
-            })
-            .collect();
-        let payload = crate::storage::wal::encode_batch_payload(&sub_entries)?;
-        let wal_entry = WalEntry {
-            timestamp: self.clock.now(),
-            realm_id: realm_id.clone(),
-            operation: WalOperation::Batch,
-            key: Vec::new(),
-            value: payload,
-        };
+        let wal_entry = self.batch_entry(realm_id, entries, &[])?;
         #[cfg(any(test, feature = "test-hooks"))]
         Self::run_hook(&self.pre_wal_hook);
 
@@ -917,58 +850,21 @@ impl StorageEngine for EmbeddedStorageEngine {
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<StorageDurabilityHandle, StorageError> {
-        if entries.is_empty() {
+        self.enqueue_write_batch(realm_id, entries, &[])
+    }
+
+    fn enqueue_write_batch(
+        &self,
+        realm_id: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<StorageDurabilityHandle, StorageError> {
+        if puts.is_empty() && deletes.is_empty() {
             return Ok(StorageDurabilityHandle(
                 StorageDurabilityHandleKind::Immediate,
             ));
         }
-        if let Some((entries, _)) = key_count::without_counter_keys(entries, &[]) {
-            return self.enqueue_batch(realm_id, &entries);
-        }
-
-        let sub_entries: Vec<BatchEntry> = entries
-            .iter()
-            .map(|(k, v)| BatchEntry {
-                operation: WalOperation::Put,
-                key: k.clone(),
-                value: v.clone(),
-            })
-            .collect();
-        let payload = crate::storage::wal::encode_batch_payload(&sub_entries)?;
-        let wal_entry = WalEntry {
-            timestamp: self.clock.now(),
-            realm_id: realm_id.clone(),
-            operation: WalOperation::Batch,
-            key: Vec::new(),
-            value: payload,
-        };
-
-        let wal_handle = self.wal.enqueue_entry(
-            &wal_entry,
-            || {
-                self.apply_to_memtable(realm_id, entries, &[])?;
-                for (key, _) in entries {
-                    self.hot_tier.invalidate(realm_id, key);
-                }
-                Ok(())
-            },
-            || self.trigger_flush(),
-        )?;
-
-        #[cfg(feature = "test-hooks")]
-        Self::run_hook(&self.post_enqueue_hook);
-
-        match wal_handle {
-            WalDurabilityHandle::Immediate => {
-                self.flush_after_write()?;
-                Ok(StorageDurabilityHandle(
-                    StorageDurabilityHandleKind::Immediate,
-                ))
-            }
-            WalDurabilityHandle::Pending { am_leader, ticket } => Ok(StorageDurabilityHandle(
-                StorageDurabilityHandleKind::Pending(PendingBatchHandle { am_leader, ticket }),
-            )),
-        }
+        self.enqueue_applying(realm_id, puts, deletes, || Ok(()))
     }
 
     fn await_batch_durable(&self, handle: StorageDurabilityHandle) -> Result<(), StorageError> {
@@ -1026,16 +922,45 @@ impl StorageEngine for EmbeddedStorageEngine {
         self.enqueue_batch(realm_id, &batch).map(Some)
     }
 
+    fn enqueue_write_batch_if(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        let Ok(_guard) = self.put_if_absent_lock.lock() else {
+            return Err(StorageError::Io(std::io::Error::other(
+                "put_if_absent mutex poisoned",
+            )));
+        };
+        #[cfg(any(test, feature = "test-hooks"))]
+        Self::run_hook(&self.pre_wal_hook);
+
+        self.enqueue_checked(realm_id, conditions, puts, deletes)
+    }
+
     fn increment_u64(&self, realm_id: &RealmId, key: &[u8]) -> Result<u64, StorageError> {
         let Ok(_guard) = self.counter_lock.lock() else {
             return Err(StorageError::Io(std::io::Error::other(
                 "increment_u64 mutex poisoned",
             )));
         };
-        let next =
-            super::decode_u64_counter(self.get(realm_id, key)?.as_deref())?.saturating_add(1);
-        self.put(realm_id, key, &next.to_le_bytes())?;
-        Ok(next)
+        loop {
+            let expected = self.get_uncached(realm_id, key)?;
+            let next = super::decode_u64_counter(expected.as_deref())?.saturating_add(1);
+            #[cfg(any(test, feature = "test-hooks"))]
+            Self::run_hook(&self.pre_wal_hook);
+            let condition = Precondition {
+                key: key.to_vec(),
+                expected,
+            };
+            let row = (key.to_vec(), next.to_le_bytes().to_vec());
+            if let Some(handle) = self.enqueue_checked(realm_id, &[condition], &[row], &[])? {
+                self.await_batch_durable(handle)?;
+                return Ok(next);
+            }
+        }
     }
 
     fn write_batch(
@@ -1056,30 +981,7 @@ impl StorageEngine for EmbeddedStorageEngine {
             .with_label_values(&["write_batch"])
             .start_timer();
 
-        let mut sub_entries: Vec<BatchEntry> = Vec::with_capacity(puts.len() + deletes.len());
-        for (k, v) in puts {
-            sub_entries.push(BatchEntry {
-                operation: WalOperation::Put,
-                key: k.clone(),
-                value: v.clone(),
-            });
-        }
-        for k in deletes {
-            sub_entries.push(BatchEntry {
-                operation: WalOperation::Delete,
-                key: k.clone(),
-                value: Vec::new(),
-            });
-        }
-
-        let payload = crate::storage::wal::encode_batch_payload(&sub_entries)?;
-        let wal_entry = WalEntry {
-            timestamp: self.clock.now(),
-            realm_id: realm_id.clone(),
-            operation: WalOperation::Batch,
-            key: Vec::new(),
-            value: payload,
-        };
+        let wal_entry = self.batch_entry(realm_id, puts, deletes)?;
         #[cfg(any(test, feature = "test-hooks"))]
         Self::run_hook(&self.pre_wal_hook);
 
@@ -1295,12 +1197,8 @@ impl StorageEngine for EmbeddedStorageEngine {
 
     fn read_snapshot(&self) -> Result<Option<Arc<dyn StorageEngine>>, StorageError> {
         let readers = {
-            let Ok(_guard) = self.flush_lock.lock() else {
-                return Err(StorageError::Io(std::io::Error::other(
-                    "flush mutex poisoned",
-                )));
-            };
-            self.flush_holding_lock()?;
+            let mut manifest = self.files.lock()?;
+            self.flush_holding_lock(&mut manifest)?;
             self.sst_readers.load_full()
         };
         self.wal.await_applied_durable(|| self.trigger_flush())?;

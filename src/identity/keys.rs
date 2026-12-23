@@ -4,12 +4,6 @@ use crate::core::{
     ResourceServerId, SessionId, UserId, WebhookId,
 };
 
-const SSV_SESSION_PREFIX: &str = "ssv:sid:";
-
-const SSV_SEQ_KEY: &str = "ssv:seq";
-
-const SSV_DELTA_PREFIX: &str = "ssv:delta:";
-
 const USER_ID_PREFIX: &str = "usr:id:";
 
 const USER_EMAIL_PREFIX: &str = "usr:email:";
@@ -138,6 +132,8 @@ const CONFIG_SNAPSHOT_KEY: &str = "config:snapshot:v1";
 
 const SESSION_USER_PREFIX: &str = "ses:user:";
 
+const SESSION_LATEST_PREFIX: &str = "ses:latest:";
+
 const SESSION_LIVE_PREFIX: &str = "ses:live:";
 
 const SESSION_CREATED_PREFIX: &str = "ses:ct:";
@@ -205,6 +201,10 @@ pub(crate) fn encode_user_session(user_id: &UserId, session_id: &SessionId) -> V
         session_id.as_uuid()
     )
     .into_bytes()
+}
+
+pub(crate) fn encode_latest_session(user_id: &UserId) -> Vec<u8> {
+    format!("{SESSION_LATEST_PREFIX}{}", user_id.as_uuid()).into_bytes()
 }
 
 pub(crate) fn encode_user_sessions_prefix(user_id: &UserId) -> Vec<u8> {
@@ -1191,6 +1191,10 @@ pub(crate) fn encode_ra_generation(user_id: &UserId) -> Vec<u8> {
     format!("ra:gen:{}", user_id.as_uuid()).into_bytes()
 }
 
+pub(crate) fn encode_address_change_sessions(user_id: &UserId) -> Vec<u8> {
+    format!("ses:end_for_address:{}", user_id.as_uuid()).into_bytes()
+}
+
 pub(crate) const RA_CONSUMED_KINDS: [&str; 2] = ["ra-flow", "ra-password"];
 
 pub(crate) fn consumed_ra_scan_prefix(kind: &str) -> Vec<u8> {
@@ -1207,26 +1211,6 @@ pub(crate) fn ra_generation_scan_prefix() -> Vec<u8> {
 
 pub(crate) fn consumed_marker_scan_prefix() -> Vec<u8> {
     CONSUMED_PREFIX.as_bytes().to_vec()
-}
-
-pub(crate) fn encode_ssv_session(session_id: &SessionId) -> Vec<u8> {
-    format!("{SSV_SESSION_PREFIX}{}", session_id.as_uuid()).into_bytes()
-}
-
-pub(crate) fn ssv_seq_key() -> Vec<u8> {
-    SSV_SEQ_KEY.as_bytes().to_vec()
-}
-
-pub(crate) fn encode_ssv_delta(seq: u64) -> Vec<u8> {
-    format!("{SSV_DELTA_PREFIX}{seq:020}").into_bytes()
-}
-
-pub(crate) fn encode_ssv_session_prefix() -> Vec<u8> {
-    SSV_SESSION_PREFIX.as_bytes().to_vec()
-}
-
-pub(crate) fn ssv_delta_scan_prefix() -> Vec<u8> {
-    SSV_DELTA_PREFIX.as_bytes().to_vec()
 }
 
 pub(crate) fn encode_realm_slug_reservation(slug: &str) -> Vec<u8> {
@@ -1394,21 +1378,6 @@ pub(crate) fn cross_realm_from_scan_prefix(source_realm_id: &crate::core::RealmI
 
 pub(crate) fn cross_realm_policy_scan_prefix() -> Vec<u8> {
     CROSS_REALM_POLICY_PREFIX.as_bytes().to_vec()
-}
-
-const SPIFFE_MAPPING_PREFIX: &str = "spiffe:map:";
-
-const SPIFFE_AGENT_INDEX_PREFIX: &str = "spiffe:agt:";
-
-pub(crate) fn encode_spiffe_mapping(spiffe_id: &str) -> Vec<u8> {
-    use sha2::{Digest, Sha256};
-    let hash = Sha256::digest(spiffe_id.as_bytes());
-    let hex = hex::encode(hash);
-    format!("{SPIFFE_MAPPING_PREFIX}{hex}").into_bytes()
-}
-
-pub(crate) fn encode_spiffe_agent_index(agent_id: &crate::core::AgentId) -> Vec<u8> {
-    format!("{SPIFFE_AGENT_INDEX_PREFIX}{}", agent_id.as_uuid()).into_bytes()
 }
 
 #[cfg(test)]

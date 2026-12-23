@@ -1,6 +1,7 @@
 pub mod auto_size;
 pub(crate) mod block_cache;
 mod compaction_worker;
+mod conditional;
 mod counter;
 mod durability;
 pub mod encryption;
@@ -15,6 +16,7 @@ pub mod kek;
 mod key_count;
 mod key_merge;
 pub(crate) mod key_registry;
+mod manifest;
 pub(crate) mod memtable;
 pub mod migrations;
 mod paging;
@@ -27,6 +29,8 @@ pub mod wal;
 pub(crate) mod write_pipeline;
 
 pub use compaction_worker::CompactionWorker;
+pub(crate) use conditional::existing_or_created;
+pub use conditional::Precondition;
 pub use counter::decode_u64_counter;
 pub use durability::StorageDurabilityHandle;
 pub(crate) use durability::StorageDurabilityHandleKind;
@@ -104,6 +108,18 @@ pub trait StorageEngine: Send + Sync {
         ))
     }
 
+    fn enqueue_write_batch(
+        &self,
+        realm_id: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<StorageDurabilityHandle, StorageError> {
+        self.write_batch(realm_id, puts, deletes)?;
+        Ok(StorageDurabilityHandle(
+            StorageDurabilityHandleKind::Immediate,
+        ))
+    }
+
     fn enqueue_audit_batch(
         &self,
         realm_id: &RealmId,
@@ -140,6 +156,38 @@ pub trait StorageEngine: Send + Sync {
             return Ok(None);
         }
         self.enqueue_batch(realm_id, entries).map(Some)
+    }
+
+    fn enqueue_write_batch_if(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        for condition in conditions {
+            if !condition.holds(self.get(realm_id, &condition.key)?.as_deref()) {
+                return Ok(None);
+            }
+        }
+        self.write_batch(realm_id, puts, deletes)?;
+        Ok(Some(StorageDurabilityHandle(
+            StorageDurabilityHandleKind::Immediate,
+        )))
+    }
+
+    fn write_batch_if(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<bool, StorageError> {
+        let Some(handle) = self.enqueue_write_batch_if(realm_id, conditions, puts, deletes)? else {
+            return Ok(false);
+        };
+        self.await_batch_durable(handle)?;
+        Ok(true)
     }
 
     fn increment_u64(&self, realm_id: &RealmId, key: &[u8]) -> Result<u64, StorageError> {

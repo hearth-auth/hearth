@@ -687,3 +687,15 @@ fn the_cli_rejects_an_unknown_restore_mode() {
     ]);
     assert!(parsed.is_ok(), "a valid --mode must still parse");
 }
+
+#[cfg(unix)]
+#[test]
+fn restore_names_files_that_the_service_user_does_not_own() {
+    let data_dir = std::path::Path::new("/var/lib/hearth/data");
+    assert_eq!(owner_warning(data_dir, &[999, 999], 999), None);
+    let warning = owner_warning(data_dir, &[999, 0], 999).expect("a file of another user");
+    assert!(
+        warning.contains("chown -R 999 '/var/lib/hearth/data'"),
+        "{warning}"
+    );
+}

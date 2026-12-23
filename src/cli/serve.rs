@@ -39,6 +39,9 @@ mod router;
 mod setup;
 mod storage;
 
+#[cfg(unix)]
+pub(crate) use setup::server_data_dir;
+
 pub(super) type ShutdownSignal = tokio::sync::watch::Receiver<Option<tokio::time::Instant>>;
 
 fn split_bind_override(bind: &str) -> (String, Option<u16>) {
@@ -98,7 +101,7 @@ pub(crate) async fn run_serve(
         .as_ref()
         .filter(|c| c.join_existing)
         .map(join_add_command);
-    let mut engines =
+    let (mut engines, events) =
         identity::load_identity(&config, &node, &joined, add_command.as_deref()).await?;
 
     let onboarding = setup::prepare_onboarding(&mut config, &node, &engines)?;
@@ -106,7 +109,7 @@ pub(crate) async fn run_serve(
     let reconciled = reconcile::reconcile_config(&config, &node, &mut engines, verbose).await?;
 
     let audit_chain =
-        background::start_background_tasks(&config, &node, &engines, &shutdown_signal_rx);
+        background::start_background_tasks(&config, &node, &engines, events, &shutdown_signal_rx);
 
     let guards = guards::build_guards(&config)?;
 
@@ -184,8 +187,9 @@ fn spawn_shutdown_listener(
     shutdown_signal_tx: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
     drain_secs: u64,
 ) {
+    let shutdown_signal = install_shutdown_signal();
     tokio::spawn(async move {
-        wait_for_shutdown_signal().await;
+        shutdown_signal.await;
         info!(
             drain_deadline_secs = drain_secs,
             "shutdown signal received, draining in-flight requests on every listener"
@@ -478,13 +482,20 @@ fn spawn_sighup_reloader(engines: &identity::Engines<'_>, protocol: &router::Pro
                     info!("programmatic reload triggered");
                 }
             }
-            run_config_reconciliation(
-                engine.as_ref(),
-                rbac.as_ref(),
-                cfg_path.as_deref(),
-                is_dev,
-                &registry,
-            );
+            let (engine, rbac) = (Arc::clone(&engine), Arc::clone(&rbac));
+            let (cfg_path, registry) = (cfg_path.clone(), Arc::clone(&registry));
+            let reload = tokio::task::spawn_blocking(move || {
+                run_config_reconciliation(
+                    engine.as_ref(),
+                    rbac.as_ref(),
+                    cfg_path.as_deref(),
+                    is_dev,
+                    &registry,
+                );
+            });
+            if let Err(e) = reload.await {
+                error!(error = %e, "configuration reload stopped");
+            }
         }
     });
 }
@@ -502,19 +513,20 @@ fn flush_memtable_on_shutdown(storage: &dyn hearth::storage::StorageEngine) {
 }
 
 #[cfg(unix)]
-async fn wait_for_shutdown_signal() {
+fn install_shutdown_signal() -> impl std::future::Future<Output = ()> {
     use tokio::signal::unix::{signal, SignalKind};
     let mut sigterm = signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => {
-            result.expect("failed to install SIGINT handler");
+    let mut sigint = signal(SignalKind::interrupt()).expect("failed to install SIGINT handler");
+    async move {
+        tokio::select! {
+            _ = sigint.recv() => {}
+            _ = sigterm.recv() => {}
         }
-        _ = sigterm.recv() => {}
     }
 }
 
 #[cfg(not(unix))]
-async fn wait_for_shutdown_signal() {
+async fn install_shutdown_signal() {
     tokio::signal::ctrl_c()
         .await
         .expect("failed to install SIGINT handler");
@@ -636,5 +648,21 @@ mod tests {
             DEV_MODE_BANNER.contains("full"),
             "the banner must say the setup URL is logged with the full token: {DEV_MODE_BANNER}"
         );
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_signal_before_the_listener_task_runs_is_not_lost() {
+        let (tx, mut rx) = tokio::sync::watch::channel(None);
+        spawn_shutdown_listener(tx, 0);
+        let sent = std::process::Command::new("kill")
+            .args(["-TERM", &std::process::id().to_string()])
+            .status()
+            .expect("send SIGTERM");
+        assert!(sent.success());
+        let limit = std::time::Duration::from_secs(10);
+        tokio::time::timeout(limit, rx.wait_for(Option::is_some))
+            .await
+            .expect("the signal arrives")
+            .expect("the listener is alive");
     }
 }

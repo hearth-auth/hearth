@@ -1097,7 +1097,7 @@ jobs:
         run: make dev-reset
 
       - name: Start Hearth dev server
-        run: HEARTH_DEV_DATA_DIR=./data/dev ./target/debug/hearth serve --dev &
+        run: HEARTH_DEV_DATA_DIR=./data/dev ./target/debug/hearth serve --dev --config tests/ui/hearth.yaml &
 
       - name: Wait for server to be ready
         run: cd tests/ui && npx wait-on http://127.0.0.1:8420/health --timeout 60000
@@ -1254,10 +1254,11 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      # The lowest version in requires-python; the conformance job runs a newer one.
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.12"
+          python-version: "3.11"
       - name: Install with dev extras
         working-directory: sdks/python
         run: pip install -e '.[dev]'
@@ -1388,6 +1389,16 @@ jobs:
       - name: Test
         working-directory: sdks/typescript
         run: npm test
+      # Fastify before 5.12.10 goes on with a request in cases where newer
+      # releases stop, so the refusal tests run there too. Not in the lockfile:
+      # apps choose their Fastify, and 4.x has open advisories.
+      - name: Test the Fastify hook on older releases (Fastify is pinned, its dependencies are not)
+        working-directory: sdks/typescript
+        run: |
+          for version in 4.29.1 5.12.8; do
+            npm install --no-save --ignore-scripts "fastify@$version"
+            npx vitest run tests/fastify-hook.test.ts
+          done
 
   # ── §3.41 adversarial test-quality gate (HEA-1214) ─────────────────────────
   #

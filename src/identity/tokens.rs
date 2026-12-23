@@ -25,6 +25,21 @@ const CLOCK_SKEW_SECS: i64 = 60;
 
 const JWT_TYPE: &str = "JWT";
 
+pub const ACCESS_TOKEN_HEADER_TYPE: &str = "at+jwt";
+
+const REFRESH_TOKEN_HEADER_TYPE: &str = "rt+jwt";
+
+const CAPABILITY_TOKEN_HEADER_TYPE: &str = "cap+jwt";
+
+fn header_type_for(token_type: &str) -> &'static str {
+    match token_type {
+        "access" => ACCESS_TOKEN_HEADER_TYPE,
+        "refresh" => REFRESH_TOKEN_HEADER_TYPE,
+        "capability" => CAPABILITY_TOKEN_HEADER_TYPE,
+        _ => JWT_TYPE,
+    }
+}
+
 const MICROS_PER_SEC: i64 = 1_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +93,10 @@ impl Audience {
         Self::Multi(vec![base.into(), resource.as_str().to_string()])
     }
 
+    pub(crate) fn for_access(base: &str, resource: Option<&Uri>) -> Self {
+        Self::single(resource.map_or(base, Uri::as_str))
+    }
+
     pub fn contains(&self, candidate: &str) -> bool {
         match self {
             Self::Single(a) => a == candidate,
@@ -85,11 +104,18 @@ impl Audience {
         }
     }
 
-    pub(crate) fn resource(&self) -> Option<&str> {
+    pub(crate) fn members(&self) -> &[String] {
         match self {
-            Self::Single(_) => None,
-            Self::Multi(list) => list.get(1).map(String::as_str),
+            Self::Single(a) => std::slice::from_ref(a),
+            Self::Multi(list) => list,
         }
+    }
+
+    pub(crate) fn resource(&self, base: &str) -> Option<&str> {
+        self.members()
+            .iter()
+            .map(String::as_str)
+            .find(|aud| *aud != base)
     }
 
     pub(crate) fn base(&self) -> &str {
@@ -206,8 +232,6 @@ pub struct TokenClaims {
     pub permissions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub amr: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sv: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub act: Option<ActClaim>,
     #[serde(default, flatten)]
@@ -410,7 +434,7 @@ impl SigningKey {
     pub fn issue_token(&self, claims: &TokenClaims) -> Result<String, IdentityError> {
         let header = JwtHeader {
             alg: JWT_ALGORITHM.to_string(),
-            typ: JWT_TYPE.to_string(),
+            typ: header_type_for(&claims.token_type).to_string(),
             kid: self.key_id.clone(),
         };
 
@@ -540,7 +564,7 @@ impl SigningKey {
         let access_claims = TokenClaims {
             sub: request.sub.to_string(),
             iss: iss.clone(),
-            aud: aud.clone(),
+            aud: Audience::for_access(&request.config.audience, request.resource),
             exp: iat + request.config.access_token_ttl_secs,
             iat,
             nbf: None,
@@ -562,7 +586,6 @@ impl SigningKey {
             permissions: request.permissions.to_vec(),
             act: None,
             amr: Vec::new(),
-            sv: request.sv,
             custom: request.custom.clone(),
         };
 
@@ -591,7 +614,6 @@ impl SigningKey {
             permissions: Vec::new(),
             act: None,
             amr: Vec::new(),
-            sv: None,
             custom: CustomClaims::new(),
         };
 
@@ -621,7 +643,6 @@ pub struct IssueTokenRequest<'a> {
     pub custom: CustomClaims,
     pub resource: Option<&'a Uri>,
     pub dpop_jkt: Option<String>,
-    pub sv: Option<u64>,
     pub scope: Option<String>,
     pub fid: Option<String>,
 }
@@ -644,10 +665,6 @@ pub fn verify_token_signature(
     if header.alg != JWT_ALGORITHM {
         return Err(IdentityError::InvalidToken);
     }
-    if header.typ != JWT_TYPE {
-        return Err(IdentityError::InvalidToken);
-    }
-
     let signing_input = format!("{}.{}", parts[0], parts[1]);
     let sig_bytes = URL_SAFE_NO_PAD
         .decode(parts[2])
@@ -663,6 +680,10 @@ pub fn verify_token_signature(
         .map_err(|_| IdentityError::InvalidToken)?;
     let claims: TokenClaims =
         serde_json::from_slice(&claims_bytes).map_err(|_| IdentityError::InvalidToken)?;
+
+    if header.typ != header_type_for(&claims.token_type) {
+        return Err(IdentityError::InvalidToken);
+    }
 
     Ok(claims)
 }

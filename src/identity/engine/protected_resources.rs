@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::RealmId;
@@ -9,6 +9,7 @@ use crate::identity::types::{
     ProtectedResource, ProtectedResourceReconcileReport, RegisterProtectedResourceRequest,
     UpdateProtectedResourceRequest,
 };
+use crate::storage::{existing_or_created, Precondition};
 
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
@@ -18,7 +19,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &RegisterProtectedResourceRequest,
     ) -> Result<ProtectedResource, IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_realm_to_configure(realm_id)?;
         let canonical = Self::validate_protected_resource_request(request)?;
         let uri_key = keys::encode_resource_server_uri_index(canonical.as_str());
         if self
@@ -46,15 +47,14 @@ impl EmbeddedIdentityEngine {
         let bytes = serde_json::to_vec(&resource).map_err(|e| IdentityError::Serialization {
             reason: e.to_string(),
         })?;
-        self.storage
-            .put_batch(
-                realm_id,
-                &[
-                    (primary_key, bytes),
-                    (uri_key, id.as_uuid().as_bytes().to_vec()),
-                ],
-            )
-            .map_err(Self::storage_err)?;
+        let unused = [Precondition::absent(uri_key.clone())];
+        let rows = [
+            (primary_key, bytes),
+            (uri_key, id.as_uuid().as_bytes().to_vec()),
+        ];
+        if !self.write_if(realm_id, &unused, &rows, &[])? {
+            return Err(IdentityError::DuplicateResourceUri);
+        }
         let ctx = AuditContext {
             actor: Actor::System,
             metadata: Some(AuditMetadata::of(
@@ -95,6 +95,22 @@ impl EmbeddedIdentityEngine {
         Ok(Some(resource))
     }
 
+    pub(super) fn protected_resource_by_uri(
+        &self,
+        realm_id: &RealmId,
+        canonical_uri: &str,
+    ) -> Result<Option<ProtectedResource>, IdentityError> {
+        let uri_key = keys::encode_resource_server_uri_index(canonical_uri);
+        let stored = self
+            .storage
+            .get(realm_id, &uri_key)
+            .map_err(Self::storage_err)?;
+        let Some(id) = stored.and_then(|bytes| uuid::Uuid::from_slice(&bytes).ok()) else {
+            return Ok(None);
+        };
+        self.load_protected_resource(realm_id, &crate::core::ResourceServerId::new(id))
+    }
+
     pub(super) fn load_protected_resources(
         &self,
         realm_id: &RealmId,
@@ -122,7 +138,7 @@ impl EmbeddedIdentityEngine {
         resource_id: &crate::core::ResourceServerId,
         request: &UpdateProtectedResourceRequest,
     ) -> Result<ProtectedResource, IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_realm_to_configure(realm_id)?;
         let key = keys::encode_resource_server_id(resource_id);
         let bytes = self
             .storage
@@ -174,7 +190,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         resource_id: &crate::core::ResourceServerId,
     ) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_realm_to_configure(realm_id)?;
         let key = keys::encode_resource_server_id(resource_id);
         let bytes = self
             .storage
@@ -213,11 +229,9 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn reconcile_declared_protected_resources(
-        &self,
-        realm_id: &RealmId,
+    pub(crate) fn declared_resource_uris(
         declared: &[RegisterProtectedResourceRequest],
-    ) -> Result<ProtectedResourceReconcileReport, IdentityError> {
+    ) -> Result<Vec<String>, IdentityError> {
         let mut canonical: Vec<String> = Vec::with_capacity(declared.len());
         let mut declared_uris: HashSet<String> = HashSet::with_capacity(declared.len());
         for request in declared {
@@ -232,43 +246,55 @@ impl EmbeddedIdentityEngine {
             }
             canonical.push(uri.as_str().to_string());
         }
+        Ok(canonical)
+    }
+
+    pub(super) fn reconcile_declared_protected_resources(
+        &self,
+        realm_id: &RealmId,
+        declared: &[RegisterProtectedResourceRequest],
+    ) -> Result<ProtectedResourceReconcileReport, IdentityError> {
+        let canonical = Self::declared_resource_uris(declared)?;
+        let declared_uris: HashSet<&str> = canonical.iter().map(String::as_str).collect();
 
         let existing = self.list_protected_resources(realm_id)?;
         let mut report = ProtectedResourceReconcileReport::default();
 
         for resource in &existing {
             if !declared_uris.contains(resource.resource_uri.as_str()) {
-                self.delete_protected_resource(realm_id, &resource.id)?;
-                report.removed.push(resource.resource_uri.clone());
+                match self.delete_protected_resource(realm_id, &resource.id) {
+                    Ok(()) => report.removed.push(resource.resource_uri.clone()),
+                    Err(IdentityError::ProtectedResourceNotFound) => {}
+                    Err(refused) => return Err(refused),
+                }
             }
         }
 
-        let by_uri: HashMap<&str, &ProtectedResource> = existing
-            .iter()
-            .map(|r| (r.resource_uri.as_str(), r))
-            .collect();
         for (request, uri) in declared.iter().zip(&canonical) {
-            if let Some(current) = by_uri.get(uri.as_str()) {
-                let drifted = current.display_name != request.display_name
-                    || current.scopes != request.scopes
-                    || current.required_claims != request.required_claims
-                    || current.introspection_client_id != request.introspection_client_id;
-                if drifted {
-                    self.update_protected_resource(
-                        realm_id,
-                        &current.id,
-                        &UpdateProtectedResourceRequest {
-                            display_name: Some(request.display_name.clone()),
-                            scopes: Some(request.scopes.clone()),
-                            required_claims: Some(request.required_claims.clone()),
-                            introspection_client_id: Some(request.introspection_client_id.clone()),
-                        },
-                    )?;
-                    report.updated.push(uri.clone());
-                }
-            } else {
-                self.register_protected_resource(realm_id, request)?;
+            let (current, created) = existing_or_created(
+                || self.protected_resource_by_uri(realm_id, uri),
+                || self.register_protected_resource(realm_id, request),
+            )?;
+            if created {
                 report.registered.push(uri.clone());
+                continue;
+            }
+            let drifted = current.display_name != request.display_name
+                || current.scopes != request.scopes
+                || current.required_claims != request.required_claims
+                || current.introspection_client_id != request.introspection_client_id;
+            if drifted {
+                self.update_protected_resource(
+                    realm_id,
+                    &current.id,
+                    &UpdateProtectedResourceRequest {
+                        display_name: Some(request.display_name.clone()),
+                        scopes: Some(request.scopes.clone()),
+                        required_claims: Some(request.required_claims.clone()),
+                        introspection_client_id: Some(request.introspection_client_id.clone()),
+                    },
+                )?;
+                report.updated.push(uri.clone());
             }
         }
         Ok(report)

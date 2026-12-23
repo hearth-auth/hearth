@@ -16,7 +16,7 @@ name: Semantic Release
 #   sdk-ts-v*      → sdk-publish-typescript.yml
 #   sdks/go/v*     → sdk-publish-go.yml
 #   sdk-python-v*  → sdk-publish-python.yml
-#   sdk-php-v*     → sdk-publish-php.yml
+#   (the PHP SDK is not supported: no sdk-php-v* tag is cut)
 #
 # Prerequisites (repository secrets that must be configured before enabling):
 #   SEMANTIC_RELEASE_PAT — a Personal Access Token or GitHub App token with
@@ -89,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pkg: [typescript, go, python, php]
+        pkg: [typescript, go, python]
     steps:
       # Fetch full history so semantic-release can walk all commits.
       # Use the PAT so tags pushed back trigger the downstream publish workflows.

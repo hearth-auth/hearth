@@ -102,8 +102,6 @@ pub async fn run(fx: &Fx, case: Case, v: Option<Violation>) -> bool {
         "ra-enroll-mfa-page" => ra_enroll_mfa_page(fx, v).await,
         "ra-enroll-mfa" => ra_enroll_mfa(fx, v).await,
         "ra-enroll-passkey" => ra_enroll_passkey(fx, v).await,
-        "social-callback" => social_callback(fx, "/ui/federation/callback", false, v).await,
-        "social-callback-post" => social_callback(fx, "/ui/federation/callback", true, v).await,
         "social-callback-realm" => {
             social_callback(fx, &format!("{realm_ui}/federation/callback"), false, v).await
         }
@@ -525,7 +523,7 @@ fn set_actions(fx: &Fx, actions: Vec<RequiredAction>) {
             &fx.realm,
             fx.uid(),
             &UpdateUserRequest {
-                required_actions: Some(actions),
+                add_required_actions: actions,
                 ..Default::default()
             },
         )
@@ -763,6 +761,8 @@ fn register_upstream(fx: &Fx, kind: IdpKind, trust_asserted_email: bool) -> IdpI
             }),
             claim_mappings,
             leeway_seconds: IdpConfig::default_leeway_seconds(),
+            sign_authn_requests: false,
+            portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email,
             apple: None,
@@ -840,12 +840,18 @@ fn upstream_login(fx: &Fx, idp: &IdpId) -> Browser {
     b
 }
 
+fn idp_name(fx: &Fx, idp: &IdpId) -> String {
+    let config = fx.h.identity().get_idp(&fx.realm, idp).expect("read IdP");
+    config.expect("the IdP is registered").name
+}
+
 async fn social_callback(fx: &Fx, path: &str, post: bool, v: Option<Violation>) -> bool {
     let idp = register_upstream(fx, IdpKind::Oidc, false);
     fx.h.identity()
         .link_external_identity(&fx.realm, fx.uid(), &idp, EXTERNAL_SUB)
         .expect("link external identity");
     let mut b = upstream_login(fx, &idp);
+    let path = &format!("{path}/{}", idp_name(fx, &idp));
     fx.violate(v, None, fx.uid());
     if post {
         let fields = [
@@ -865,8 +871,9 @@ async fn social_confirm_link(fx: &Fx, path: &str, v: Option<Violation>) -> bool 
     let mut b = upstream_login(fx, &idp);
     let resp = b
         .get(&format!(
-            "/ui/realms/{}/federation/callback?state={FED_STATE}&code=inv-code",
-            fx.realm_name
+            "/ui/realms/{}/federation/callback/{}?state={FED_STATE}&code=inv-code",
+            fx.realm_name,
+            idp_name(fx, &idp)
         ))
         .await;
     let target = location(&resp).expect("the callback redirects");
@@ -930,6 +937,8 @@ async fn saml_acs(fx: &Fx, v: Option<Violation>) -> bool {
         ("RelayState".to_string(), "inv-relay".to_string()),
     ];
     let mut b = fx.browser(None);
+    let bind = compute_federation_state_mac(&COOKIE_SECRET, "inv-relay");
+    b.accept_set_cookie(&format!("hearth_fed_bind={bind}; Path=/"), "/");
     fx.violate(v, None, fx.uid());
     b.post_form(
         &format!("/ui/realms/{}/federation/saml/acs", fx.realm_name),
@@ -1118,6 +1127,7 @@ async fn device_approval(fx: &Fx, v: Option<Violation>) -> bool {
                 &DeviceAuthorizationRequest {
                     client_id: fx.app_id().clone(),
                     scope: Some("openid".to_string()),
+                    resource: None,
                 },
             )
             .expect("device authorize");
@@ -1190,6 +1200,7 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                     &DeviceAuthorizationRequest {
                         client_id: fx.app_id().clone(),
                         scope: Some("openid".to_string()),
+                        resource: None,
                     },
                 )
                 .expect("device authorize");

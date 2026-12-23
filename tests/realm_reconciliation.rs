@@ -4,7 +4,9 @@ use std::collections::HashMap;
 
 use hearth::config::reconcile::reconcile_realms;
 use hearth::config::{AuthConfig, Config, RealmYamlConfig};
-use hearth::identity::{CreateRealmRequest, RealmConfig, RealmStatus};
+use hearth::identity::{
+    CreateOrganizationRequest, CreateRealmRequest, OrganizationStatus, RealmConfig, RealmStatus,
+};
 
 fn config_with_realms(realms: Option<HashMap<String, RealmYamlConfig>>) -> Config {
     let mut config = Config::dev();
@@ -250,7 +252,7 @@ async fn reconcile_federation_wires_claim_mappings_to_idp() {
                 "https://login.microsoftonline.com/tenant-id/discovery/v2.0/keys".to_string(),
             ),
             client_id: Some("app-id".to_string()),
-            client_secret: Some("app-secret".to_string()),
+            client_secret: Some(hearth::core::FormSecret::new("app-secret".to_string())),
             scopes: None,
             claim_mappings: Some(claim_mappings.clone()),
             leeway_seconds: None,
@@ -258,6 +260,7 @@ async fn reconcile_federation_wires_claim_mappings_to_idp() {
             sso_url: None,
             slo_url: None,
             idp_certificate_pem: None,
+            portal_sign_in: None,
             sign_authn_requests: None,
             want_assertions_signed: None,
             trust_asserted_email: None,
@@ -298,7 +301,7 @@ async fn reconcile_federation_wires_claim_mappings_to_idp() {
 }
 
 #[tokio::test]
-async fn reconcile_saml_federation_wires_want_assertions_signed_to_idp() {
+async fn reconcile_saml_federation_wires_the_connector_switches_to_idp() {
     use hearth::config::{FederationProviderYaml, FederationYamlConfig};
 
     let harness = common::TestHarness::in_process().await.expect("harness");
@@ -316,6 +319,8 @@ async fn reconcile_saml_federation_wires_want_assertions_signed_to_idp() {
                 "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----".to_string(),
             ),
             want_assertions_signed: Some(true),
+            sign_authn_requests: Some(true),
+            portal_sign_in: Some(true),
             ..FederationProviderYaml::default_oidc()
         },
     );
@@ -363,12 +368,15 @@ async fn reconcile_saml_federation_wires_want_assertions_signed_to_idp() {
         strict.want_assertions_signed,
         "want_assertions_signed: true must survive reconcile"
     );
+    assert!(strict.sign_authn_requests, "sign_authn_requests is applied");
+    assert!(strict.portal_sign_in, "portal_sign_in is applied");
 
     let lax = idps.iter().find(|c| c.name == "lax").expect("lax idp");
     assert!(
         !lax.want_assertions_signed,
         "omitted want_assertions_signed must default to false"
     );
+    assert!(!lax.sign_authn_requests && !lax.portal_sign_in);
 }
 
 #[tokio::test]
@@ -685,4 +693,91 @@ realms:
         !stored(),
         "a reconcile applies require_pkce: false to an existing client"
     );
+}
+
+#[tokio::test]
+async fn a_reload_moves_a_role_to_the_other_end_of_the_longest_chain() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let config = |names: &[String]| {
+        let mut roles: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| hearth::config::RoleYamlConfig {
+                name: name.clone(),
+                description: None,
+                permissions: vec![],
+                parents: i
+                    .checked_sub(1)
+                    .map(|p| names[p].clone())
+                    .into_iter()
+                    .collect(),
+                scope_kind: None,
+            })
+            .collect();
+        if names[0] != "r00" {
+            roles.reverse();
+        }
+        let realm = RealmYamlConfig {
+            roles: Some(roles),
+            ..RealmYamlConfig::default()
+        };
+        config_with_realms(Some(HashMap::from([("portal".to_string(), realm)])))
+    };
+    let mut names: Vec<String> = (0..10).map(|i| format!("r{i:02}")).collect();
+    reconcile_realms(harness.identity(), harness.authz(), &config(&names)).expect("first");
+    names.rotate_right(1);
+    reconcile_realms(harness.identity(), harness.authz(), &config(&names)).expect("reload");
+
+    let realm = harness
+        .identity()
+        .get_realm_by_name("portal")
+        .expect("get")
+        .expect("portal");
+    let role = |name: &str| {
+        harness
+            .rbac()
+            .get_role_by_name(realm.id(), name)
+            .expect("lookup")
+            .expect("role")
+    };
+    assert_eq!(role("r09").parent_roles, []);
+    assert_eq!(role("r00").parent_roles, [role("r09").id]);
+}
+
+#[tokio::test]
+async fn no_file_can_archive_an_organization_that_was_created_at_runtime() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let identity = harness.identity();
+    let realm = identity
+        .create_realm(&CreateRealmRequest {
+            name: "acme".to_string(),
+            config: None,
+        })
+        .expect("create realm");
+    let org = identity
+        .create_organization(
+            realm.id(),
+            &CreateOrganizationRequest {
+                name: "Customer".to_string(),
+                slug: "customer".to_string(),
+                ..Default::default()
+            },
+        )
+        .expect("create organization");
+
+    for file in [
+        "realms: { acme: { organizations: { corp: { name: Corp } } } }",
+        "realms: { acme: { organizations: {} } }",
+        "realms: { acme: {} }",
+    ] {
+        if let Ok(mut config) = Config::from_yaml_str_unchecked(file) {
+            config.dev_mode = true;
+            reconcile_realms(identity, harness.authz(), &config).expect("reconcile");
+        }
+        let stored = identity
+            .get_organization(realm.id(), org.id())
+            .expect("read organization")
+            .expect("the organization is still there");
+        assert_eq!(stored.status(), OrganizationStatus::Active, "{file}");
+    }
 }

@@ -142,14 +142,6 @@ k6_env() {
   "$@"
 }
 
-log "regenerating the api client's secret (prepare.js)"
-(k6_env env PREPARE_CLIENTS=1 PREPARE_OUT="$work/prepare.json" "$K6" run -q prepare.js) \
-  > "$out/prepare.txt" 2>&1 || die "prepare.js failed (see prepare.txt)"
-secret=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["api_secret"])' \
-  "$work/prepare.json")
-sed -i '/^STRESS_API_SECRET=/d' "$work/generator.env"
-printf 'STRESS_API_SECRET=%s\n' "$secret" >> "$work/generator.env"
-
 bash "$here/metrics-scrape.sh" "$out/metrics.txt" &
 pids+=("$!")
 

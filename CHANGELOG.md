@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+## [4.18.7] — 2026-12-23
+
 ### Security
 - **SAML sign-in reads the user's identity only from the signed part of the response.** What the
   signature check verifies and what Hearth reads as the user are now the same bytes, and a

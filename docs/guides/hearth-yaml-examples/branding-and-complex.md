@@ -22,8 +22,7 @@ realms:
     web:
       theme: cloud             # light theme for the customer-facing login page
       product_name: "Acme Customer Portal"
-      custom_css: |
-        :root { --ht-accent: #c04000; }   /* brand-specific accent override */
+      # custom_css: "/etc/hearth/customer-portal.css"   # e.g. :root { --ht-accent: #c04000; }
 
   internal-tools:
     web:
@@ -35,7 +34,7 @@ realms:
   `/opt/hearth/branding/logo.svg`). The file must be readable by the Hearth process.
 - `branding.theme` sets the global default; per-realm `web.theme` overrides it for that
   realm's login and account pages only.
-- `custom_css` is injected after Hearth's compiled stylesheet. Use CSS custom properties
+- `custom_css` is the path to a CSS file. The file must exist when Hearth starts; it is loaded after Hearth's compiled stylesheet. Use CSS custom properties
   (`--ht-*`) from `ui/tailwind.config.js` to override tokens without breaking the layout.
 - Available themes: `ember` (dark, default), `ocean` (dark), `midnight` (dark),
   `forest` (dark), `cloud` (light), `slate` (light).
@@ -79,20 +78,24 @@ auth:
   mfa_required: true
   mfa_methods:
     - totp
-  password_policy:
-    min_length: 16
-    require_uppercase: true
-    require_number: true
-    require_special: true
-    not_username: true
-    not_email: true
-    history_depth: 24              # reject last 24 passwords
-    max_age_days: 90               # force reset every 90 days
-  registration:
-    mode: invite_only              # no self-registration; accounts created by admins only
-  rate_limit:
-    max_failed_logins: 5
-    lockout_duration: "30m"
+
+realms:
+  default:
+    auth:
+      password_policy:
+        min_length: 16
+        require_uppercase: true
+        require_number: true
+        require_special: true
+        not_username: true
+        not_email: true
+        history_depth: 24          # reject last 24 passwords
+        max_age_days: 90           # force reset every 90 days
+      registration:
+        mode: invite_only          # no self-registration; accounts created by admins only
+      rate_limit:
+        max_failed_logins: 5
+        lockout_duration: "30m"
 
 observability:
   log_level: warn
@@ -296,7 +299,7 @@ realms:
           - doc.write
           - admin.users
     scopes:
-      - name: docs
+      - name: docs:use
         display_name: "Documents"
         permissions:
           - doc.read
@@ -304,16 +307,9 @@ realms:
     claims:
       mappings:
         - claim: roles
-          source: roles_from_assignments
+          source: { source: roles_from_assignments }
         - claim: org_id
-          source: org_context
-    organizations:
-      acme-corp:
-        name: "Acme Corporation"
-        config:
-          max_members: 500
-      beta-customer:
-        name: "Beta Customer Inc"
+          source: { source: org_context }
     applications:
       enterprise-portal:
         name: "Enterprise Portal"
@@ -327,7 +323,7 @@ realms:
           - openid
           - profile
           - email
-          - docs
+          - docs:use
       m2m-service:
         name: "Internal Automation Service"
         confidential: true
@@ -335,7 +331,7 @@ realms:
         grant_types:
           - client_credentials
         declared_scopes:
-          - docs
+          - docs:use
 ```
 
 - Each realm is an isolated identity namespace with its own signing key, user store, and
@@ -346,11 +342,11 @@ realms:
 - `federation.providers.microsoft.issuer` pins to a single Azure AD tenant. Omitting the
   tenant-specific issuer allows tokens from _any_ Microsoft tenant — a security risk for
   B2B deployments.
-- `claims.mappings` with `source: org_context` injects the user's active organization ID
+- `claims.mappings` with the source `org_context` injects the user's active organization ID
   (`oid` claim) so downstream services can make org-scoped authorization decisions without
   querying Hearth.
-- YAML-declared organizations (`organizations:`) are reconciled at startup; membership and
-  invitations remain runtime-only and are managed via the Admin API or Admin UI.
+- Organizations, their members and invitations are data: manage them with the Admin API or in the
+  Admin console.
 
 ---
 

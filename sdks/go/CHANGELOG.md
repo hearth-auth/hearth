@@ -5,6 +5,28 @@ All notable changes to `hearth-go` are documented here.
 ## [Unreleased]
 
 ### Security
+- **Breaking: `VerifyToken` accepts only access tokens.** A token whose header `typ` is not
+  `at+jwt` (RFC 9068) is refused with `*TokenInvalidError`, so a refresh token or an ID token never
+  works as an access token. Hearth sends this header from v5.0.0; upgrade the server first.
+- **Claim names are read exactly** — a signed custom claim such as `Permissions` no longer
+  replaces `permissions`.
+- **Admin calls refuse an id that would change the route** — an empty id, `.` or `..` now
+  fails with `*ConfigurationError` before a request is sent. The HTTP library resolved it as a
+  path step, so the call could reach another object.
+- **A token without an `exp` claim is refused** with `*TokenInvalidError`.
+- **A DPoP-bound access token is refused** with `401` in every mode, and
+  `VerifyToken` returns `*TokenInvalidError`. The SDK does not check DPoP proofs yet, so it accepted such
+  a token from anyone who held it.
+- **A signing key that Hearth withdraws stops working** — each JWKS fetch replaces
+  the whole key set, so no restart is needed after a key rotation. A token whose header
+  names no `kid` is refused.
+- **`RequirePermission` checks the audience in every mode** — `ModeIntrospection` and
+  `ModeDecision` now also refuse a token whose `aud` does not contain the client's audience
+  (`WithAudience`, default `hearth`). **Breaking:** when `token.audience` in `hearth.yaml` is
+  not `hearth`, or your clients name a `resource`, set `WithAudience` to that value. An
+  introspection answer without a `mode` is denied.
+- **gin: a custom `WithOnUnauthorized` handler no longer has to call `Abort`** — the
+  middleware stops the handler chain itself.
 - **Access-token audience is always checked** — `VerifyToken`, and the `HasPermission`,
   `HasRole`, `InGroup` and `InOrg` helpers that call it, require `aud` to contain the
   expected audience (RFC 9068 §4). New option `WithAudience("https://api.example.com")`
@@ -13,7 +35,26 @@ All notable changes to `hearth-go` are documented here.
   client's. The client ID is not used as the audience; an empty `WithAudience` value
   keeps the default.
 
+### Added
+- `Client.AuthenticateToken`, `RefusalResponse` and `ErrNoToken`: the token check that the
+  `net/http`, gin and echo middleware share. `JwksCache.GetKeyContext` takes a context.
+- `ClaimsFromContext` works in every mode. In `ModeIntrospection` the claims hold the live
+  roles, permissions and groups.
+
 ### Changed
+- **BREAKING: the module path is `github.com/hearth-auth/hearth/sdks/go/v5`** — change `/v4`
+  to `/v5` in `go.mod` and in every import. Go needs the major version in the path.
+- **BREAKING: `FinishWebAuthnAuthentication` returns `*WebAuthnAuthenticationCompleteResponse`**
+  with `CredentialID`, `UserID` and `SignCount`, as the server answers. It never returned
+  tokens: the old `TokenResponse` was always empty.
+- **`Bootstrap` gives up after `DefaultHTTPTimeout`** — it had no time limit of its own.
+- **`503`, not `401` or `403`, when Hearth's keys cannot be fetched** — the `net/http` (in
+  `ModeEmbedded`), gin and echo middleware answer `503 Service Unavailable` without `WWW-Authenticate`, because
+  the token was not checked.
+- **gin and echo answer `401` with a `WWW-Authenticate` header**, and refuse a
+  `required_action` token, as the `net/http` middleware does.
+- **In `ModeEmbedded`, `OnRequiredAction` runs only for a token that verifies.** A forged
+  one goes to `OnUnauthorized`.
 - **`StartWebAuthnRegistration` now requires a step-up proof (audit 2026-08-28 §4.18#2)** —
   the server refuses passkey enrolment carried by an access token alone with
   `403 step_up_required`, because a stolen token would otherwise mint a permanent
@@ -21,6 +62,11 @@ All notable changes to `hearth-go` are documented here.
   `StepUpWithPassword`, `StepUpWithTOTPCode`, or `StepUpWithAssertion`.
 
 ### Removed
+- **BREAKING: session-version tracking**, together with the server feature —
+  `WithSessionVersions`, `SessionVersionConfig`, `SessionVersionCache`, `SvCheckResult` and
+  its values, `Client.SessionVersionCacheAge`, `Client.Stop`, `SessionVersionRevokedError` and
+  `SessionVersionCacheStaleError`. To see a revoked session at once, use introspection or
+  decision mode.
 - **`AdminClient.CreateRealm` and `CreateRealmRequest`** — realms are provisioned
   via `hearth.yaml` and reconciled at startup, not through the admin API. The
   server returns `405 Method Not Allowed` for `POST /admin/realms`, so this method
@@ -28,6 +74,16 @@ All notable changes to `hearth-go` are documented here.
   Hearth to apply changes; read them with `GetRealm`/`ListRealms` (HEA-2171).
 
 ### Fixed
+- **`CompleteLogin` refuses an empty code verifier** with `*ConfigurationError`, before any request.
+- **The `Authorization` scheme may be written `bearer`** — its case does not count (RFC 9110 §11.1).
+- **Junk tokens no longer cause a key download each** — for tokens that name an unknown
+  signing key, the client downloads the realm's keys at most once per 10 seconds.
+- **A confidential client can log in, refresh and use the device flow** — `CompleteLogin`,
+  `ExchangeCode`, `RefreshTokens`, `StartDeviceFlow` and `PollDeviceToken` send the secret from
+  `WithClientCredentials`. A request for another client ID does not carry it.
+  `PollDeviceToken` without a client ID returns `*ConfigurationError`.
+- **Calls no longer queue behind one slow fetch** — concurrent callers share one discovery
+  or JWKS fetch, and a caller whose context ends returns at once.
 - **Every HTTP call times out** (#633): `NewClient` built an `http.Client` with no
   timeout, so a server that never answered hung the caller. Every call, including
   discovery, JWKS and session-version fetches, now times out after `DefaultHTTPTimeout`

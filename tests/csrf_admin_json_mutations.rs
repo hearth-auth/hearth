@@ -23,6 +23,8 @@ struct Rig {
     app: axum::Router,
     admin_session_id: SessionId,
     system_realm_id: RealmId,
+    audit: Arc<dyn AuditEngine>,
+    tenant_realm_id: RealmId,
     tenant_realm_name: String,
     tenant_user_id: UserId,
 }
@@ -170,6 +172,8 @@ fn build_rig() -> Rig {
         app: web::router(state),
         admin_session_id: admin_session.id().clone(),
         system_realm_id,
+        audit,
+        tenant_realm_id: tenant.id().clone(),
         tenant_realm_name: "jsoncsrf".to_string(),
         tenant_user_id: tenant_user.id().clone(),
     }
@@ -195,12 +199,6 @@ fn json_routes(rig: &Rig) -> Vec<Route> {
     let realm = &rig.tenant_realm_name;
     let uid = rig.tenant_user_id.as_uuid();
     vec![
-        Route {
-            method: "PUT",
-            uri: format!("/ui/admin/api/realms/{realm}/audit/config"),
-            body: r#"{"retention_days":30}"#,
-            handler_may_422: false,
-        },
         Route {
             method: "PATCH",
             uri: format!("/ui/admin/realms/{realm}/config"),
@@ -234,12 +232,6 @@ fn json_routes(rig: &Rig) -> Vec<Route> {
         Route {
             method: "POST",
             uri: "/ui/admin/settings/editor/visual/export".to_string(),
-            body: "{}",
-            handler_may_422: false,
-        },
-        Route {
-            method: "POST",
-            uri: "/ui/admin/settings/editor/visual/apply".to_string(),
             body: "{}",
             handler_may_422: false,
         },
@@ -316,4 +308,109 @@ async fn json_mutations_with_matching_csrf_header_pass_the_guard() {
             );
         }
     }
+}
+
+async fn admin_request(rig: &Rig, method: &str, uri: &str, body: &str) -> (StatusCode, String) {
+    let resp = rig
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::COOKIE, admin_cookie(rig))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-csrf-token", CSRF)
+                .body(Body::from(body.to_string()))
+                .expect("test invariant"),
+        )
+        .await
+        .expect("test invariant");
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .expect("test invariant");
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test]
+async fn audit_retention_is_read_for_the_realm_in_the_path() {
+    let rig = build_rig();
+    let tenant = format!(
+        "/ui/admin/api/realms/{}/audit/config",
+        rig.tenant_realm_name
+    );
+
+    let (status, _) = admin_request(&rig, "PUT", &tenant, r#"{"retention_days":30}"#).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    rig.audit
+        .set_retention_config(
+            &rig.tenant_realm_id,
+            &hearth::audit::AuditRetentionConfig {
+                retention_days: 365,
+                max_rows: None,
+            },
+        )
+        .expect("test invariant");
+
+    let query_changes_nothing = format!("{tenant}?admin_target=system");
+    for uri in [&tenant, &query_changes_nothing] {
+        let got = admin_request(&rig, "GET", uri, "").await;
+        assert_eq!(
+            got,
+            (StatusCode::OK, r#"{"retention_days":365}"#.to_string()),
+            "GET {uri}"
+        );
+    }
+
+    let system = admin_request(&rig, "GET", "/ui/admin/api/realms/system/audit/config", "").await;
+    assert_eq!(
+        system,
+        (StatusCode::OK, r#"{"retention_days":90}"#.to_string()),
+        "the system realm keeps its own setting"
+    );
+}
+
+#[tokio::test]
+async fn audit_events_and_prune_act_on_the_realm_in_the_path() {
+    let rig = build_rig();
+    let base = format!("/ui/admin/api/realms/{}/audit", rig.tenant_realm_name);
+
+    let (status, body) = admin_request(&rig, "GET", &format!("{base}/events"), "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.contains(&rig.tenant_user_id.as_uuid().to_string()),
+        "the tenant's own events are listed: {body}"
+    );
+
+    let (status, body) = admin_request(&rig, "POST", &format!("{base}/prune"), "").await;
+    assert_eq!(
+        (status, body.as_str()),
+        (StatusCode::OK, r#"{"deleted":0}"#),
+        "nothing is older than the retention window"
+    );
+}
+
+#[tokio::test]
+async fn an_admin_can_ask_for_a_test_email() {
+    let rig = build_rig();
+    let resp = rig
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ui/admin/test-email")
+                .header(header::COOKIE, admin_cookie(&rig))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("csrf={CSRF}&email=ops%40test.example")))
+                .expect("test invariant"),
+        )
+        .await
+        .expect("test invariant");
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        resp.headers().get(header::LOCATION).expect("location"),
+        "/ui/admin/settings?flash=test_email_no_transport"
+    );
 }

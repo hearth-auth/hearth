@@ -118,7 +118,7 @@ go run .               # http://localhost:8421
 
 | Feature | Where |
 |---------|-------|
-| JWKS auto-discovery on startup + key-rotation re-fetch | `middleware/auth.go` |
+| Token check with the Go SDK (cached keys, key rotation) | `middleware/auth.go` |
 | Revocation-aware validation via RFC 7662 introspection + short-TTL cache | `middleware/revocation.go` |
 | `RequirePermission` middleware (`content.write`) | `middleware/rbac.go` |
 | `RequireRole` middleware (`admin`) | `middleware/rbac.go` |

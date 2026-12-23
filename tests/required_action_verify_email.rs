@@ -6,7 +6,10 @@ use axum::http::{header, Request, StatusCode};
 use data_encoding::BASE64URL_NOPAD;
 use hearth::audit::EmbeddedAuditEngine;
 use hearth::core::{Clock, RealmId, SessionId, SystemClock, UserId};
-use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
+use hearth::identity::email::{
+    EmailBranding, EmailError, EmailMessage, EmailSender, EmailService, EmailTemplateBody,
+    LocalizedEmailTemplate, LoggingEmailSender,
+};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
@@ -38,9 +41,13 @@ fn pkce_challenge(verifier: &str) -> String {
 }
 
 fn null_email() -> Arc<EmailService> {
+    email_service(Arc::new(LoggingEmailSender::new()))
+}
+
+fn email_service(sender: Arc<dyn EmailSender>) -> Arc<EmailService> {
     Arc::new(
         EmailService::new(
-            Arc::new(LoggingEmailSender::new()),
+            sender,
             "Hearth".to_string(),
             None,
             EmailBranding::default(),
@@ -59,6 +66,20 @@ struct Rig {
 }
 
 fn build_rig() -> Rig {
+    build_rig_with(RealmConfig::default(), null_email())
+}
+
+#[derive(Default)]
+struct Recorded(std::sync::Mutex<Vec<EmailMessage>>);
+
+impl EmailSender for Recorded {
+    fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
+        self.0.lock().expect("lock").push(message.clone());
+        Ok(())
+    }
+}
+
+fn build_rig_with(config: RealmConfig, email: Arc<EmailService>) -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
     let _ = temp.keep();
@@ -93,7 +114,7 @@ fn build_rig() -> Rig {
             name: format!("ve-test-{}", uuid::Uuid::new_v4()),
             config: Some(RealmConfig {
                 default_required_actions: vec![RequiredAction::VerifyEmail],
-                ..Default::default()
+                ..config
             }),
         })
         .expect("create realm");
@@ -125,7 +146,7 @@ fn build_rig() -> Rig {
         Arc::clone(&audit) as _,
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
-        Some(null_email()),
+        Some(email),
         Arc::clone(&clock),
     )
     .with_dev_mode(true);
@@ -166,7 +187,7 @@ fn create_user_needing_email_verify(rig: &Rig, email: &str) -> (UserId, String) 
             user.id(),
             &UpdateUserRequest {
                 status: Some(UserStatus::Active),
-                required_actions: Some(vec![RequiredAction::VerifyEmail]),
+                add_required_actions: vec![RequiredAction::VerifyEmail],
                 ..Default::default()
             },
         )
@@ -575,4 +596,49 @@ async fn verify_email_confirm_without_ra_cookie_returns_400() {
         .expect("oneshot");
 
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn the_verify_email_mail_uses_the_template_and_the_branding_of_the_realm() {
+    let template = LocalizedEmailTemplate {
+        default: EmailTemplateBody {
+            subject: Some("Acme: {{support_email}}".to_string()),
+            text_body: Some("Our own text: {{verification_url}}".to_string()),
+            ..EmailTemplateBody::default()
+        },
+    };
+    let config = RealmConfig {
+        email_templates: [("verification".to_string(), template)].into(),
+        email_branding: Some(EmailBranding {
+            support_email: Some("help@acme.example".to_string()),
+            ..EmailBranding::default()
+        }),
+        ..RealmConfig::default()
+    };
+    let sent = Arc::new(Recorded::default());
+    let rig = build_rig_with(config, email_service(Arc::clone(&sent) as _));
+    let (_, ui_cookie) = create_user_needing_email_verify(&rig, "user@example.com");
+    let get = |uri: String, cookie: String| {
+        let request = Request::builder().uri(uri).header(header::COOKIE, cookie);
+        let request = request.body(Body::empty()).expect("request");
+        rig.app.clone().oneshot(request)
+    };
+    let resp = get(authorize_uri(&rig.client), ui_cookie)
+        .await
+        .expect("authorize");
+    let ra_token = ra_cookie_value(&resp).expect("RA cookie must be set");
+    let page = get(
+        "/required-action/VERIFY_EMAIL".to_string(),
+        format!("hearth_ra_session={ra_token}"),
+    );
+    assert_eq!(page.await.expect("page").status(), StatusCode::OK);
+
+    let mails = sent.0.lock().expect("lock");
+    let mail = mails.last().expect("one mail");
+    assert_eq!(mail.subject, "Acme: help@acme.example");
+    assert!(
+        mail.text_body.starts_with("Our own text: http"),
+        "{}",
+        mail.text_body
+    );
 }

@@ -1,6 +1,9 @@
+mod chains;
+
 use super::*;
 use crate::core::{FakeClock, OrganizationId, RealmId, Timestamp, UserId};
 use crate::rbac::error::RbacError;
+use crate::rbac::keys;
 use crate::rbac::prelude::*;
 use crate::rbac::resolve::{Resolver, ScopeLookup};
 use crate::rbac::types::{
@@ -1091,41 +1094,258 @@ fn list_permission_grantees_spans_scopes_and_filters_permissions() {
     );
 }
 
-struct HoldsTheRbacEngine {
-    _engine: Arc<EmbeddedRbacEngine>,
+fn rename_role(engine: &EmbeddedRbacEngine, realm: &RealmId, role: &RoleId, name: &str) {
+    engine
+        .update_role(
+            realm,
+            role,
+            &UpdateRoleRequest {
+                name: Some(name.to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("rename");
 }
-impl SvBumper for HoldsTheRbacEngine {
-    fn bump_user_sessions(&self, _realm_id: &RealmId, _user_id: &UserId) {}
+
+fn org_permissions(
+    engine: &EmbeddedRbacEngine,
+    realm: &RealmId,
+    org: &OrganizationId,
+    user: &UserId,
+) -> Vec<Permission> {
+    engine
+        .resolve_permissions(user, realm, Some(org), None)
+        .expect("resolve")
+        .permissions
 }
 
 #[test]
-fn the_sv_bumper_does_not_keep_the_engines_alive() {
-    let (engine, _realm) = mk_engine();
-    let engine = Arc::new(engine);
-    let bumper = Arc::new(HoldsTheRbacEngine {
-        _engine: Arc::clone(&engine),
-    });
-    engine.init_sv_bumper(&(Arc::clone(&bumper) as Arc<dyn SvBumper>));
-    let rbac = Arc::downgrade(&engine);
-    drop(engine);
-    drop(bumper);
-    assert!(
-        rbac.upgrade().is_none(),
-        "the bumper and the RBAC engine hold each other, so neither is ever freed"
+fn a_renamed_role_stays_with_its_extra_role_holders_and_its_old_name_gives_nothing() {
+    let (e, realm) = mk_engine();
+    let weak = mk_role(&e, &realm, "billing", "docs.read");
+    let strong = mk_role(&e, &realm, "owner", "docs.delete");
+    let org = OrganizationId::new(uuid::Uuid::new_v4());
+    let users = [UserId::generate(), UserId::generate()];
+    for user in &users {
+        e.add_additional_role(&realm, &org, user, "billing", None)
+            .expect("extra role");
+    }
+
+    let stale = keys::encode_org_extra_role(&realm, &org, &users[0], "finance");
+    let value = EmbeddedRbacEngine::ser(&"finance").expect("ser");
+    e.store.put(&realm, &stale, &value).expect("old row");
+
+    rename_role(&e, &realm, &weak, "finance");
+    rename_role(&e, &realm, &strong, "billing");
+
+    for user in &users {
+        assert_eq!(
+            org_permissions(&e, &realm, &org, user),
+            [perm("docs.read")],
+            "the holder keeps the renamed role and gets no other"
+        );
+        assert_eq!(
+            e.list_additional_roles(&realm, &org, user).expect("list"),
+            ["finance"]
+        );
+    }
+}
+
+type TakeName = fn(&EmbeddedRbacEngine, &RealmId);
+
+#[test]
+fn a_role_that_takes_a_free_name_reaches_nobody_through_old_rows() {
+    let take_name: [(&str, TakeName); 4] = [
+        ("a restored role", |e, realm| {
+            let (source, from) = mk_engine();
+            let id = mk_role(&source, &from, "ghost", "docs.delete");
+            let mut role = RoleEngine::get_role(&source, &from, &id)
+                .expect("get")
+                .expect("role");
+            role.realm_id = realm.clone();
+            e.import_role(realm, &role, false).expect("import");
+        }),
+        ("a new role", |e, realm| {
+            mk_role(e, realm, "ghost", "docs.delete");
+        }),
+        ("a renamed role", |e, realm| {
+            let role = mk_role(e, realm, "owner", "docs.delete");
+            rename_role(e, realm, &role, "ghost");
+        }),
+        ("a role from hearth.yaml", |e, realm| {
+            e.reconcile_roles(
+                realm,
+                &[crate::rbac::RoleSpec {
+                    name: "ghost".to_string(),
+                    description: None,
+                    permissions: vec!["docs.delete".to_string()],
+                    parent_names: vec![],
+                    scope_kind: crate::rbac::RoleScopeKind::Realm,
+                }],
+            )
+            .expect("reconcile");
+        }),
+    ];
+    for (how, take) in take_name {
+        let (e, realm) = mk_engine();
+        let org = OrganizationId::new(uuid::Uuid::new_v4());
+        let user = UserId::generate();
+        let row = keys::encode_org_extra_role(&realm, &org, &user, "ghost");
+        let value = EmbeddedRbacEngine::ser(&"ghost").expect("ser");
+        e.store.put(&realm, &row, &value).expect("old row");
+
+        take(&e, &realm);
+
+        assert!(e.get_role_by_name(&realm, "ghost").expect("get").is_some());
+        assert_eq!(org_permissions(&e, &realm, &org, &user), [], "{how}");
+    }
+}
+
+#[test]
+fn a_restored_role_keeps_its_own_holders_and_takes_none_from_the_role_it_replaces() {
+    let (e, realm) = mk_engine();
+    let org = OrganizationId::new(uuid::Uuid::new_v4());
+    let user = UserId::generate();
+    let id = mk_role(&e, &realm, "billing", "docs.read");
+    e.add_additional_role(&realm, &org, &user, "billing", None)
+        .expect("extra role");
+
+    let role = RoleEngine::get_role(&e, &realm, &id)
+        .expect("get")
+        .expect("role");
+    e.import_role(&realm, &role, true).expect("import");
+    assert_eq!(
+        org_permissions(&e, &realm, &org, &user),
+        [perm("docs.read")],
+        "the same role, restored over itself"
+    );
+
+    let (source, from) = mk_engine();
+    let other = mk_role(&source, &from, "billing", "docs.delete");
+    let mut role = RoleEngine::get_role(&source, &from, &other)
+        .expect("get")
+        .expect("role");
+    role.realm_id = realm.clone();
+    e.import_role(&realm, &role, false).expect("import");
+    assert_eq!(
+        org_permissions(&e, &realm, &org, &user),
+        [],
+        "another role that takes over the name"
     );
 }
 
 #[test]
-fn a_bump_reaches_the_bumper_while_it_lives() {
-    struct Counts(std::sync::atomic::AtomicUsize);
-    impl SvBumper for Counts {
-        fn bump_user_sessions(&self, _realm_id: &RealmId, _user_id: &UserId) {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+fn a_restore_that_renames_a_role_takes_its_holders_along_and_frees_the_old_name() {
+    let (e, realm) = mk_engine();
+    let org = OrganizationId::new(uuid::Uuid::new_v4());
+    let user = UserId::generate();
+    let id = mk_role(&e, &realm, "billing", "docs.read");
+    let backup = RoleEngine::get_role(&e, &realm, &id)
+        .expect("get")
+        .expect("role");
+    rename_role(&e, &realm, &id, "finance");
+    e.add_additional_role(&realm, &org, &user, "finance", None)
+        .expect("extra role");
+
+    e.import_role(&realm, &backup, true).expect("import");
+    assert_eq!(
+        e.list_additional_roles(&realm, &org, &user).expect("list"),
+        ["billing"]
+    );
+    assert_eq!(
+        org_permissions(&e, &realm, &org, &user),
+        [perm("docs.read")]
+    );
+
+    mk_role(&e, &realm, "finance", "docs.delete");
+    assert_eq!(
+        org_permissions(&e, &realm, &org, &user),
+        [perm("docs.read")],
+        "the old name is free and reaches nobody"
+    );
+}
+
+#[test]
+fn a_role_that_lost_its_name_leaves_the_new_owner_alone() {
+    let (e, realm) = mk_engine();
+    let org = OrganizationId::new(uuid::Uuid::new_v4());
+    let user = UserId::generate();
+    let first = mk_role(&e, &realm, "billing", "docs.delete");
+    let (source, from) = mk_engine();
+    let second = mk_role(&source, &from, "billing", "docs.read");
+    let mut role = RoleEngine::get_role(&source, &from, &second)
+        .expect("get")
+        .expect("role");
+    role.realm_id = realm.clone();
+    e.import_role(&realm, &role, false).expect("import");
+    e.add_additional_role(&realm, &org, &user, "billing", None)
+        .expect("extra role");
+
+    rename_role(&e, &realm, &first, "owner");
+
+    let owner = e.get_role_by_name(&realm, "billing").expect("get");
+    assert_eq!(owner.expect("still there").id, second);
+    assert_eq!(
+        org_permissions(&e, &realm, &org, &user),
+        [perm("docs.read")]
+    );
+}
+
+fn at_the_same_time<A: Send, B: Send>(
+    a: impl FnOnce() -> A + Send,
+    b: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|threads| {
+        let a = threads.spawn(|| {
+            start.wait();
+            a()
+        });
+        start.wait();
+        let b = b();
+        (a.join().expect("thread"), b)
+    })
+}
+
+#[test]
+fn a_rename_beside_a_creation_or_a_deletion_leaves_one_role_per_name() {
+    let (e, realm) = mk_engine();
+    let rename = |id: &RoleId, name: &str| {
+        e.update_role(
+            &realm,
+            id,
+            &UpdateRoleRequest {
+                name: Some(name.to_string()),
+                ..Default::default()
+            },
+        )
+    };
+    let create = |name: &str| {
+        e.create_role(
+            &realm,
+            &CreateRoleRequest {
+                name: name.to_string(),
+                ..Default::default()
+            },
+        )
+    };
+    for round in 0..300 {
+        let (old, new) = (format!("old-{round}"), format!("new-{round}"));
+        let id = mk_role(&e, &realm, &old, "docs.read");
+        let (renamed, created) = at_the_same_time(|| rename(&id, &new), || create(&new));
+        assert_ne!(
+            renamed.is_ok(),
+            created.is_ok(),
+            "round {round}: one of the two gets the name"
+        );
+        if renamed.is_err() {
+            rename(&id, &format!("{new}-late")).expect("rename");
         }
+
+        let gone = format!("gone-{round}");
+        let (_, deleted) =
+            at_the_same_time(|| rename(&id, &gone), || e.delete_role(&realm, &id, true));
+        deleted.expect("delete");
+        create(&gone).expect("the name of a deleted role is free");
     }
-    let (engine, realm) = mk_engine();
-    let counts = Arc::new(Counts(std::sync::atomic::AtomicUsize::new(0)));
-    engine.init_sv_bumper(&(Arc::clone(&counts) as Arc<dyn SvBumper>));
-    engine.bump_sv_for_user(&realm, &UserId::generate());
-    assert_eq!(counts.0.load(std::sync::atomic::Ordering::Relaxed), 1);
 }

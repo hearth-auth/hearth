@@ -38,7 +38,9 @@ class AdminAddGroupMember extends \Hearth\Generated\Admin\Runtime\Client\BaseEnd
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberRequestEntityTooLargeException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminGroupMembership
      */
@@ -52,8 +54,14 @@ class AdminAddGroupMember extends \Hearth\Generated\Admin\Runtime\Client\BaseEnd
         if (400 === $status) {
             throw new \Hearth\Generated\Admin\Exception\AdminAddGroupMemberBadRequestException($response);
         }
+        if (403 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminAddGroupMemberForbiddenException($response);
+        }
         if (404 === $status) {
             throw new \Hearth\Generated\Admin\Exception\AdminAddGroupMemberNotFoundException($response);
+        }
+        if (413 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminAddGroupMemberRequestEntityTooLargeException($response);
         }
     }
     public function getAuthenticationScopes(): array
