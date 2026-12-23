@@ -12,6 +12,7 @@ use crate::identity::{CreateRealmRequest, EmbeddedIdentityEngine, IdentityConfig
 use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const NOT_ON_FACADE: &[&str] = &[
+    "create_declared_user",
     "export_all_consents",
     "export_all_credentials",
     "export_all_federation_links",
