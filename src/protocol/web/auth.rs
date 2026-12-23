@@ -525,6 +525,17 @@ pub struct UiSession {
     pub authenticated_at: crate::core::Timestamp,
 }
 
+impl UiSession {
+    pub(crate) fn as_admin(&self) -> crate::audit::AuditContext {
+        crate::audit::AuditContext {
+            actor: crate::audit::Actor::User(self.user_id.clone()),
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({ "via": "ui" }),
+            )),
+        }
+    }
+}
+
 #[must_use]
 pub fn parse_session_cookie(secret: &CookieSecret, value: &str) -> Option<(SessionId, RealmId)> {
     let mut parts = value.splitn(3, '.');

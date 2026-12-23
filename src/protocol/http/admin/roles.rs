@@ -6,10 +6,10 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
-use crate::audit::CreateAuditEvent;
+use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::UserId;
 use crate::rbac::{
-    AssignRoleRequest, CreateRoleRequest, Permission, RbacError, RoleId, Scope, Subject,
+    AssignRoleRequest, CreateRoleRequest, Permission, RbacError, Role, RoleId, Scope, Subject,
     UpdateRoleRequest,
 };
 
@@ -109,6 +109,11 @@ fn permissions_from_strings(raw: Vec<String>) -> Result<Vec<Permission>, RbacErr
         .collect()
 }
 
+fn record_role(state: &AppState, auth: &AdminAuth, action: AuditAction, role: &Role) {
+    let fields = serde_json::json!({ "name": role.name, "permissions": role.permissions });
+    auth.record_change(state, action, ("role", role.id.as_uuid()), &fields);
+}
+
 pub(super) async fn admin_list_roles(
     Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
@@ -166,7 +171,10 @@ pub(super) async fn admin_create_role(
             scope_kind: crate::rbac::RoleScopeKind::Realm,
         },
     ) {
-        Ok(role) => (StatusCode::CREATED, Json(role)).into_response(),
+        Ok(role) => {
+            record_role(&state, &auth, AuditAction::RoleCreated, &role);
+            (StatusCode::CREATED, Json(role)).into_response()
+        }
         Err(e) => rbac_error_to_response(&e).into_response(),
     }
 }
@@ -247,7 +255,10 @@ pub(super) async fn admin_update_role(
         return ceiling_refusal(e).into_response();
     }
     match state.rbac.update_role(&auth.realm_id, &role_id, &update) {
-        Ok(role) => (StatusCode::OK, Json(role)).into_response(),
+        Ok(role) => {
+            record_role(&state, &auth, AuditAction::RoleUpdated, &role);
+            (StatusCode::OK, Json(role)).into_response()
+        }
         Err(e) => rbac_error_to_response(&e).into_response(),
     }
 }
@@ -284,7 +295,11 @@ pub(super) async fn admin_delete_role(
         .rbac
         .delete_role(&auth.realm_id, &role_id, params.cascade)
     {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            let role = ("role", role_id.as_uuid());
+            auth.record_change(&state, AuditAction::RoleDeleted, role, &());
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => rbac_error_to_response(&e).into_response(),
     }
 }
@@ -367,9 +382,9 @@ pub(super) fn audit_role_change(
     scope: &Scope,
 ) {
     let action = if assigned {
-        crate::audit::AuditAction::RoleAssigned
+        AuditAction::RoleAssigned
     } else {
-        crate::audit::AuditAction::RoleRevoked
+        AuditAction::RoleRevoked
     };
     let (resource_type, resource_id) = match subject {
         Subject::User(id) => ("user", id.as_uuid().to_string()),

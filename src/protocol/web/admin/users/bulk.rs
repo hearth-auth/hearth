@@ -5,6 +5,7 @@ use super::{
 
 pub(super) async fn bulk_deactivate_users(
     state: &Arc<WebState>,
+    session: &crate::protocol::web::auth::UiSession,
     realm_id: &RealmId,
     realm_name: &str,
     user_ids: &[crate::core::UserId],
@@ -20,7 +21,11 @@ pub(super) async fn bulk_deactivate_users(
         email_otp_enabled: None,
     };
     for uid in user_ids {
-        if let Err(e) = state.identity.update_user(realm_id, uid, &req).await {
+        if let Err(e) = state
+            .identity_as(session)
+            .update_user(realm_id, uid, &req)
+            .await
+        {
             tracing::warn!(error = %e, user_id = %uid.as_uuid(), "bulk deactivate failed");
         }
     }
@@ -32,6 +37,7 @@ pub(super) async fn bulk_deactivate_users(
 
 pub(super) async fn bulk_send_invites(
     state: &Arc<WebState>,
+    session: &crate::protocol::web::auth::UiSession,
     realm_id: &RealmId,
     realm_name: &str,
     user_ids: &[crate::core::UserId],
@@ -40,7 +46,9 @@ pub(super) async fn bulk_send_invites(
     for uid in user_ids {
         match state.identity.get_user(realm_id, uid) {
             Ok(Some(user)) => {
-                if let Err(reason) = deliver_password_email(state, realm_id, user.id()).await {
+                if let Err(reason) =
+                    deliver_password_email(state, session, realm_id, user.id()).await
+                {
                     failed += 1;
                     tracing::warn!(reason = %reason, user_id = %uid.as_uuid(), "bulk send_invite failed");
                 }
@@ -87,10 +95,20 @@ pub(super) fn bulk_assign_role(
             scope: crate::rbac::Scope::Realm,
             assigned_by: Some(session.user_id.clone()),
         };
-        if let Err(e) =
-            crate::protocol::admin_auth::assign_role(state.rbac.as_ref(), realm_id, &req)
-        {
-            tracing::warn!(error = %e, user_id = %uid.as_uuid(), "bulk assign_role failed");
+        match crate::protocol::admin_auth::assign_role(state.rbac.as_ref(), realm_id, &req) {
+            Ok(_) => super::audit_role_event(
+                state,
+                session,
+                realm_id,
+                uid,
+                true,
+                "realm",
+                &realm_id.as_uuid().to_string(),
+                &role_id.as_uuid().to_string(),
+            ),
+            Err(e) => {
+                tracing::warn!(error = %e, user_id = %uid.as_uuid(), "bulk assign_role failed");
+            }
         }
     }
     Redirect::to(&format!(
