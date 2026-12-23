@@ -13,6 +13,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { test, expect } from '@playwright/test';
+import { createApp } from '../helpers/actions';
 import { newInstrumentedPage, assertPageClean } from '../helpers/assertions';
 import { loadSeed } from '../fixtures/seed';
 
@@ -124,9 +125,10 @@ test.describe('Device auth — full flow', () => {
     );
 
     const seed = loadSeed();
+    const clientId = await createApp('device-app');
 
     // Step 1: initiate device grant via API
-    const deviceAuth = await startDeviceAuth(seed.appClientId, seed.realmName);
+    const deviceAuth = await startDeviceAuth(clientId, seed.realmName);
 
     expect(deviceAuth.device_code, 'Expected device_code').toBeTruthy();
     expect(deviceAuth.user_code, 'Expected user_code').toBeTruthy();
@@ -147,7 +149,7 @@ test.describe('Device auth — full flow', () => {
 
     // The code alone approves nothing (GA audit B3): the confirmation step
     // names the requesting application before the user decides.
-    await expect(page.locator('[data-testid="device-client-name"]')).toContainText('test-app', {
+    await expect(page.locator('[data-testid="device-client-name"]')).toContainText('device-app', {
       timeout: 10_000,
     });
     await Promise.all([
@@ -167,7 +169,7 @@ test.describe('Device auth — full flow', () => {
 
     // Step 3: poll for the token — should succeed now that the user approved
     const accessToken = await pollDeviceToken(
-      seed.appClientId,
+      clientId,
       deviceAuth.device_code,
       seed.realmName,
       (deviceAuth.interval ?? 1) * 1_000,

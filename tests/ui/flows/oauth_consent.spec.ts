@@ -16,7 +16,7 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { test, expect } from '@playwright/test';
 import { loadSeed } from '../fixtures/seed';
-import { loadCredentials } from '../helpers/actions';
+import { createApp, loadCredentials } from '../helpers/actions';
 import { newInstrumentedPage, assertPageClean } from '../helpers/assertions';
 
 const BASE_URL = process.env.HEARTH_URL ?? 'http://127.0.0.1:8420';
@@ -245,23 +245,8 @@ test.describe('OAuth consent — unauthenticated', () => {
 // ---------------------------------------------------------------------------
 
 test('the longest application name pushes nothing off the approval pages', async ({ browser }) => {
-  const creds = loadCredentials();
   const name = 'W'.repeat(256);
-  const created = await fetch(`${BASE_URL}/admin/applications`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${creds.access_token}`,
-      'X-Realm-ID': creds.realm_id,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      client_name: name,
-      redirect_uris: [REDIRECT_URI],
-      grant_types: ['authorization_code', 'urn:ietf:params:oauth:grant-type:device_code'],
-    }),
-  });
-  expect(created.status, await created.clone().text()).toBe(201);
-  const { client_id: clientId } = (await created.json()) as { client_id: string };
+  const clientId = await createApp(name);
 
   const ctx = await browser.newContext({
     storageState: path.join(AUTH_DIR, 'realm-user.json'),
