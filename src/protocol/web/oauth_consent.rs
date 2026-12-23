@@ -24,6 +24,7 @@ use super::auth::{CookieSecret, UiSession};
 use super::authorize_gate::{
     issue_code, parse_method, parse_response_mode, run_authorize_gates, AuthorizeParams, Gate,
 };
+use super::consent_view::ConsentView;
 use super::handlers::append_cookie;
 use super::handlers_common;
 use super::templates::render;
@@ -71,11 +72,6 @@ pub struct AuthorizeQuery {
     pub resource: Option<String>,
 }
 
-struct ConsentScopeRow {
-    name: String,
-    already_granted: bool,
-}
-
 #[derive(Template)]
 #[template(path = "ui/oauth/consent.html")]
 struct ConsentTemplate {
@@ -83,7 +79,7 @@ struct ConsentTemplate {
     client_logo_url: Option<String>,
     client_host: Option<String>,
     return_host: String,
-    scopes: Vec<ConsentScopeRow>,
+    consent: ConsentView,
     ticket: String,
     csrf: Option<String>,
     chrome: bool,
@@ -659,23 +655,11 @@ pub async fn consent_page(
     let Some(key) = pending_consent_key(&pending) else {
         return handlers_common::bad_request("consent ticket invalid");
     };
-    let existing = state
-        .identity
-        .get_consent(&session.realm_id, &key)
-        .await
-        .ok()
-        .flatten();
-
-    let scopes: Vec<ConsentScopeRow> = pending
-        .requested_scopes
-        .iter()
-        .map(|s| ConsentScopeRow {
-            name: s.clone(),
-            already_granted: existing
-                .as_ref()
-                .is_some_and(|r| r.granted_scopes.iter().any(|g| g == s)),
-        })
-        .collect();
+    let scopes = &pending.requested_scopes;
+    let consent = match ConsentView::load(&state, &session.realm_id, &key, scopes).await {
+        Ok(consent) => consent,
+        Err(response) => return response,
+    };
 
     let admin = super::handlers::is_admin(state.as_ref(), &session);
     let tmpl = ConsentTemplate {
@@ -683,7 +667,7 @@ pub async fn consent_page(
         client_logo_url: client.client_logo_url().map(str::to_string),
         client_host: client.metadata_url().and_then(url_host).map(str::to_string),
         return_host: address_host(&pending.redirect_uri),
-        scopes,
+        consent,
         ticket,
         csrf: session.csrf.clone(),
         chrome: true,

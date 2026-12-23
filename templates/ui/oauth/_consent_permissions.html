@@ -1,0 +1,5 @@
+{% if !s.permissions.is_empty() %}
+<ul class="mt-2 space-y-1" aria-label="What {{ s.name }} allows">
+  {% for item in s.permissions %}{% include "ui/oauth/_consent_item.html" %}{% endfor %}
+</ul>
+{% endif %}

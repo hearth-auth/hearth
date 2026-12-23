@@ -1,0 +1,6 @@
+{% match consent.organization %}{% when Some with (name) %}
+<p class="text-sm text-ht-content-secondary">For the organization <strong class="text-ht-content-primary">{{ name }}</strong>.</p>
+{% when None %}{% endmatch %}
+{% match consent.resource %}{% when Some with (r) %}
+<p class="text-sm text-ht-content-secondary">To use <strong class="text-ht-content-primary">{{ r.display_name }}</strong> <code class="font-mono text-[13px]">{{ r.uri }}</code>.</p>
+{% when None %}{% endmatch %}

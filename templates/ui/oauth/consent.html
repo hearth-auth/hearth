@@ -32,7 +32,8 @@
       {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
       <input type="hidden" name="ticket" value="{{ ticket }}">
 
-      {% if scopes.is_empty() %}
+      {% include "ui/oauth/_consent_target.html" %}
+      {% if consent.scopes.is_empty() %}
       <div class="rounded-md bg-ht-surface-base p-4 text-sm text-ht-content-muted ring-1 ring-divider-subtle">
         This application is requesting no additional permissions beyond basic sign-in.
       </div>
@@ -40,25 +41,26 @@
       <div>
         <p class="mb-2 font-mono text-[11px] uppercase tracking-[0.12em] text-ht-content-muted">Permissions requested</p>
         <ul class="space-y-2">
-          {% for s in scopes %}
-          <li class="flex items-start gap-3 rounded-md bg-ht-surface-base p-3 ring-1 ring-divider-subtle">
+          {% for s in consent.scopes %}
+          <li class="flex items-start gap-3 rounded-md bg-ht-surface-base p-3 ring-1 ring-divider-subtle" data-scope="{{ s.name }}">
             <input type="checkbox"
                    id="scope-{{ s.name }}"
                    name="scope"
                    value="{{ s.name }}"
-                   {% if s.already_granted %}checked{% else %}checked{% endif %}
+                   checked
                    class="mt-0.5 h-4 w-4 rounded border-divider bg-ht-surface-raised text-ember-500 focus:ring-ember-500/50">
-            <label for="scope-{{ s.name }}" class="flex-1 text-sm text-ht-content-secondary">
-              <code class="font-mono text-[13px] text-ht-content-primary">{{ s.name }}</code>
-              {% if s.already_granted %}
-              <span class="ml-2 text-[11px] font-medium uppercase tracking-wider text-ht-content-muted">Previously granted</span>
-              {% endif %}
-            </label>
+            <div class="flex-1 text-sm text-ht-content-secondary">
+              <label for="scope-{{ s.name }}" class="block">
+                {% include "ui/oauth/_consent_scope.html" %}
+              </label>
+              {% include "ui/oauth/_consent_permissions.html" %}
+            </div>
           </li>
           {% endfor %}
         </ul>
       </div>
       {% endif %}
+      {% include "ui/oauth/_consent_claims.html" %}
 
       <div class="flex items-center justify-between gap-3 pt-2">
         <button type="submit" name="decision" value="deny"

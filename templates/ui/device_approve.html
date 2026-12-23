@@ -2,7 +2,7 @@
 {% block title %}{{ product_name }} · Authorize Device{% endblock %}
 {% block body %}
 {% match pending %}
-{% when Some with (p) %}
+{% when Some with ((p, consent)) %}
 <div class="mx-auto max-w-lg">
   <div class="rounded-lg bg-ht-surface-elevated p-8 ring-1 ring-divider-subtle">
     <div class="mb-6 flex items-center gap-4">
@@ -38,7 +38,8 @@
       {% endmatch %}
       <input type="hidden" name="user_code" value="{{ p.user_code }}">
 
-      {% if p.scopes.is_empty() %}
+      {% include "ui/oauth/_consent_target.html" %}
+      {% if consent.scopes.is_empty() %}
       <div class="rounded-md bg-ht-surface-base p-4 text-sm text-ht-content-muted ring-1 ring-divider-subtle">
         This application is requesting no additional permissions beyond basic sign-in.
       </div>
@@ -46,14 +47,16 @@
       <div>
         <p class="mb-2 font-mono text-[11px] uppercase tracking-[0.12em] text-ht-content-muted">Permissions requested</p>
         <ul class="space-y-2" data-testid="device-scopes">
-          {% for s in p.scopes %}
-          <li class="flex items-start gap-3 rounded-md bg-ht-surface-base p-3 ring-1 ring-divider-subtle">
-            <code class="font-mono text-[13px] text-ht-content-primary">{{ s }}</code>
+          {% for s in consent.scopes %}
+          <li class="rounded-md bg-ht-surface-base p-3 text-sm ring-1 ring-divider-subtle" data-scope="{{ s.name }}">
+            {% include "ui/oauth/_consent_scope.html" %}
+            {% include "ui/oauth/_consent_permissions.html" %}
           </li>
           {% endfor %}
         </ul>
       </div>
       {% endif %}
+      {% include "ui/oauth/_consent_claims.html" %}
 
       <div class="flex items-center justify-between gap-3 pt-2">
         <button type="submit" name="decision" value="deny"

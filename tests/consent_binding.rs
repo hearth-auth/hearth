@@ -12,6 +12,8 @@ use hearth::identity::{
     ConsentSurface, CreateOrganizationRequest, CreateUserRequest, IdentityError, OrganizationRole,
     TokenExchangeRequest,
 };
+use hearth::protocol::web::auth::{issue_auth_cookies, CSRF_COOKIE};
+use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, Scope, Subject};
 
 const REALM: &str = "consentbind";
@@ -37,7 +39,7 @@ fn realm_yaml(r: Registry) -> String {
             "[docs.read]"
         };
         format!(
-            "\x20     - name: \"read:docs\"\n        display_name: Read\n        permissions: {perms}\n"
+            "\x20     - name: \"read:docs\"\n        display_name: Read your documents\n        description: Everything in your folders\n        permissions: {perms}\n"
         )
     };
     let salary = if r.salary_mapper {
@@ -51,17 +53,17 @@ fn realm_yaml(r: Registry) -> String {
         "auth:\n  mfa_required: false\nrealms:\n  {REALM}:\n    session_ttl: \"12h\"\n\
          \x20   permissions:\n\
          \x20     - name: docs.read\n        display_name: Read\n\
-         \x20     - name: docs.list\n        display_name: List\n\
+         \x20     - name: docs.list\n        display_name: List documents\n\
          \x20   scopes:\n\
          \x20     - name: \"view:docs\"\n        display_name: View\n        permissions: [docs.read]\n\
          {bundle}\
          \x20   protected_resources:\n\
-         \x20     - resource_uri: \"{MCP}\"\n        display_name: MCP\n        scopes:\n\
+         \x20     - resource_uri: \"{MCP}\"\n        display_name: Tool server\n        scopes:\n\
          \x20         - name: \"mcp:tools:invoke\"\n            display_name: Invoke\n            permissions: [docs.read]\n\
          {salary}\
          \x20   oauth_clients:\n\
          \x20     tp:\n        name: Third\n        redirect_uris: [\"{REDIRECT_URI}\"]\n\
-         \x20       grant_types: [authorization_code, refresh_token]\n        trust_level: third_party\n\
+         \x20       grant_types: [authorization_code, refresh_token, \"urn:ietf:params:oauth:grant-type:device_code\"]\n        trust_level: third_party\n\
          \x20       declared_scopes: [openid, profile, \"read:docs\", \"view:docs\", \"mcp:tools:invoke\"]\n\
          \x20     tpx:\n        name: Spanning\n        redirect_uris: [\"{REDIRECT_URI}\"]\n\
          \x20       grant_types: [authorization_code, refresh_token]\n        trust_level: third_party\n\
@@ -494,4 +496,208 @@ async fn a_deleted_bundle_ends_the_consent() {
             .is_none(),
         "the whole consent row is deleted"
     );
+}
+
+const CSRF: &str = "csrf-of-the-consent-page";
+
+struct Browser {
+    app: axum::Router,
+    cookies: String,
+}
+
+impl Browser {
+    async fn send(
+        &self,
+        request: axum::http::request::Builder,
+        cookies: &str,
+        body: String,
+    ) -> axum::response::Response {
+        let request = request
+            .header("Cookie", cookies)
+            .body(axum::body::Body::from(body))
+            .expect("request");
+        let answer = tower::ServiceExt::oneshot(self.app.clone(), request);
+        answer.await.expect("answer")
+    }
+
+    async fn consent_page(&self, scope: &str, extra: &[(&str, &str)]) -> String {
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("client_id", &client("tp").as_uuid().to_string())
+            .append_pair("redirect_uri", REDIRECT_URI)
+            .append_pair("response_type", "code")
+            .append_pair("scope", scope)
+            .append_pair("state", "s")
+            .append_pair("code_challenge", PKCE_CHALLENGE)
+            .append_pair("code_challenge_method", "S256")
+            .extend_pairs(extra)
+            .finish();
+        let start = axum::http::Request::get(format!("/ui/oauth/authorize?{query}"));
+        let answer = self.send(start, &self.cookies, String::new()).await;
+        assert_eq!(answer.headers()["location"], "/ui/oauth/consent");
+        let ticket = answer.headers()["set-cookie"].to_str().expect("cookie");
+        let ticket = ticket.split(';').next().expect("cookie pair");
+        let page = axum::http::Request::get("/ui/oauth/consent");
+        let cookies = format!("{}; {ticket}", self.cookies);
+        text(self.send(page, &cookies, String::new()).await).await
+    }
+}
+
+async fn text(answer: axum::response::Response) -> String {
+    assert_eq!(answer.status(), 200);
+    let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20)
+        .await
+        .expect("body");
+    let html = String::from_utf8(bytes.to_vec()).expect("UTF-8");
+    html.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+impl Fixture {
+    fn browser(&self) -> Browser {
+        let session = self
+            .h
+            .identity()
+            .create_session(
+                &self.realm,
+                &self.user,
+                &hearth::identity::SessionContext::default(),
+            )
+            .expect("session");
+        let email = hearth::identity::email::EmailService::new(
+            std::sync::Arc::new(hearth::identity::email::LoggingEmailSender::new()),
+            "Hearth".to_string(),
+            None,
+            hearth::identity::email::EmailBranding::default(),
+            String::new(),
+            None,
+        )
+        .expect("email");
+        let onboarding = hearth::identity::onboarding::OnboardingService::new(
+            self.h.identity_arc(),
+            self.h.rbac_arc(),
+            std::sync::Arc::new(email),
+            std::env::temp_dir(),
+        );
+        let secret = CookieSecret::random();
+        let cookies = issue_auth_cookies(&secret, &self.realm, session.id(), false);
+        let pair = cookies.session_cookie.split(';').next().expect("pair");
+        let state = WebState::new(
+            self.h.identity_arc(),
+            self.h.rbac_arc(),
+            self.h.audit_arc(),
+            std::sync::Arc::new(onboarding),
+            secret,
+            None,
+            self.h.clock_arc(),
+        )
+        .with_dev_mode(true);
+        Browser {
+            app: web::router(state),
+            cookies: format!("{pair}; {CSRF_COOKIE}={CSRF}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_consent_page_says_what_a_scope_allows() {
+    let f = setup(Registry {
+        broadened: true,
+        salary_mapper: true,
+        ..Registry::default()
+    })
+    .await;
+    let organization = [("organization", "org-a")];
+    let html = f
+        .browser()
+        .consent_page("openid read:docs", &organization)
+        .await;
+    for shown in [
+        "Read your documents",
+        "Everything in your folders",
+        "read:docs",
+        "List documents",
+        "docs.list",
+        "salary",
+        "org-a",
+    ] {
+        assert!(html.contains(shown), "{shown} is missing: {html}");
+    }
+    assert!(!html.contains("Previously granted"), "{html}");
+    assert!(!html.contains(">New<"), "nothing was granted before");
+
+    let html = f
+        .browser()
+        .consent_page("openid mcp:tools:invoke", &[("resource", MCP)])
+        .await;
+    for shown in ["Tool server", MCP, "Invoke", "docs.read"] {
+        assert!(html.contains(shown), "{shown} is missing: {html}");
+    }
+}
+
+#[tokio::test]
+async fn the_consent_page_marks_what_was_not_agreed_to_before() {
+    let f = setup(Registry::default()).await;
+    f.consent("tp", None, None, "openid view:docs read:docs");
+    reconcile(
+        &f.h,
+        Registry {
+            broadened: true,
+            salary_mapper: true,
+            ..Registry::default()
+        },
+    );
+    let html = f
+        .browser()
+        .consent_page("openid view:docs read:docs", &[])
+        .await;
+    let item = |name: &str| {
+        let from = html.find(&format!("data-item=\"{name}\"")).expect(name);
+        let rest = &html[from..];
+        rest[..rest.find("</li>").expect("end of the item")].to_owned()
+    };
+    for new in ["docs.list", "salary"] {
+        assert!(item(new).contains(">New<"), "{new}: {html}");
+    }
+    assert!(!item("docs.read").contains(">New<"), "{html}");
+    let scope = |name: &str| {
+        let from = html.find(&format!("data-scope=\"{name}\"")).expect(name);
+        let rest = &html[from + 1..];
+        rest[..rest.find("data-scope=").unwrap_or(rest.len())].to_owned()
+    };
+    assert!(scope("view:docs").contains("Previously granted"), "{html}");
+    assert!(!scope("read:docs").contains("Previously granted"), "{html}");
+}
+
+#[tokio::test]
+async fn the_device_page_says_what_a_scope_allows() {
+    let f = setup(Registry {
+        broadened: true,
+        salary_mapper: true,
+        ..Registry::default()
+    })
+    .await;
+    let started =
+        f.h.identity()
+            .device_authorize(
+                &f.realm,
+                &hearth::identity::DeviceAuthorizationRequest {
+                    client_id: client("tp"),
+                    scope: Some("openid read:docs".into()),
+                    resource: None,
+                },
+            )
+            .expect("device code");
+    let browser = f.browser();
+    let request = axum::http::Request::post("/ui/device")
+        .header("Content-Type", "application/x-www-form-urlencoded");
+    let form = format!("user_code={}&csrf_token={CSRF}", started.user_code);
+    let html = text(browser.send(request, &browser.cookies, form).await).await;
+    for shown in [
+        "Read your documents",
+        "Everything in your folders",
+        "List documents",
+        "docs.list",
+        "salary",
+    ] {
+        assert!(html.contains(shown), "{shown} is missing: {html}");
+    }
 }

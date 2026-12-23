@@ -10,7 +10,7 @@ use crate::identity::oidc::OAuthClient;
 use crate::identity::prelude::*;
 use crate::identity::types::{
     canonicalize_scopes, ConsentDisclosure, ConsentGrant, ConsentKey, ConsentListEntry,
-    ConsentRecord, ConsentState,
+    ConsentPreview, ConsentRecord, ConsentState,
 };
 
 use super::EmbeddedIdentityEngine;
@@ -252,6 +252,30 @@ impl ConsentEngine for EmbeddedIdentityEngine {
                 })
             })
             .transpose()
+    }
+
+    fn consent_preview(
+        &self,
+        realm_id: &RealmId,
+        key: &ConsentKey,
+        scopes: &[String],
+    ) -> Result<ConsentPreview, IdentityError> {
+        let client = self
+            .get_client(realm_id, &key.client_id)?
+            .ok_or(IdentityError::ClientNotFound)?;
+        let resource = key.resource.as_ref();
+        let of = |scopes: &[String]| self.consent_disclosure(realm_id, &client, scopes, resource);
+        Ok(ConsentPreview {
+            scopes: scopes
+                .iter()
+                .map(|scope| {
+                    let alone = of(std::slice::from_ref(scope))?;
+                    Ok((scope.clone(), alone.permissions))
+                })
+                .collect::<Result<_, IdentityError>>()?,
+            claims: of(scopes)?.claims,
+            held: self.find_consent(realm_id, &client, key)?,
+        })
     }
 
     fn grant_consent(
