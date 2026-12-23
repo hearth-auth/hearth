@@ -1,9 +1,12 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::audit::CreateAuditEvent;
@@ -275,7 +278,7 @@ pub(super) async fn register_client(
 }
 
 #[derive(Deserialize)]
-struct DynamicRegistration {
+pub(super) struct DynamicRegistration {
     client_name: Option<String>,
     #[serde(default)]
     redirect_uris: Vec<String>,
@@ -286,6 +289,8 @@ struct DynamicRegistration {
     jwks: Option<serde_json::Value>,
     jwks_uri: Option<String>,
     dpop_bound_access_tokens: Option<bool>,
+    #[serde(flatten)]
+    other: HashMap<String, Option<IgnoredAny>>,
 }
 
 fn dcr_jwks(jwks: Option<serde_json::Value>) -> Result<Option<String>, Response> {
@@ -495,7 +500,7 @@ pub(super) async fn register_client_dynamic(
     method: axum::http::Method,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Result<Json<DynamicRegistration>, JsonRejection>,
 ) -> impl IntoResponse {
     let realm_id = match extract_realm_id(&headers) {
         Ok(t) => t,
@@ -508,16 +513,22 @@ pub(super) async fn register_client_dynamic(
         return resp;
     }
 
+    let metadata = match body {
+        Ok(Json(metadata)) => metadata,
+        Err(JsonRejection::JsonDataError(e)) => {
+            return dcr_invalid_metadata(&format!(
+                "invalid registration metadata: {}",
+                std::error::Error::source(&e).map_or_else(|| e.body_text(), ToString::to_string)
+            ));
+        }
+        Err(rejection) => return rejection.into_response(),
+    };
     if let Some(field) = ADMIN_ONLY_METADATA
         .iter()
-        .find(|field| body.get(field).is_some())
+        .find(|field| metadata.other.contains_key(**field))
     {
         return dcr_invalid_metadata(&format!("{field} is set by an administrator"));
     }
-    let metadata: DynamicRegistration = match serde_json::from_value(body) {
-        Ok(metadata) => metadata,
-        Err(e) => return dcr_invalid_metadata(&format!("invalid registration metadata: {e}")),
-    };
     let (auth_method, request) = match dcr_client_request(&state, &realm_id, metadata).await {
         Ok(request) => request,
         Err(resp) => return resp,
