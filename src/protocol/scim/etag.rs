@@ -3,6 +3,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
 
+use crate::core::Timestamp;
 use crate::protocol::scim::error::ScimError;
 
 fn normalize(tag: &str) -> &str {
@@ -12,19 +13,29 @@ fn normalize(tag: &str) -> &str {
     t.strip_suffix('"').unwrap_or(t)
 }
 
-pub fn check_if_match(headers: &HeaderMap, current_version: &str) -> Result<(), ScimError> {
+pub fn version_of(updated_at: Timestamp) -> String {
+    format!("W/\"{}\"", updated_at.as_micros())
+}
+
+pub fn check_if_match(
+    headers: &HeaderMap,
+    current: Timestamp,
+) -> Result<Option<Timestamp>, ScimError> {
     let Some(raw) = headers.get(header::IF_MATCH) else {
-        return Ok(());
+        return Ok(None);
     };
     let value = raw
         .to_str()
         .map_err(|_| ScimError::invalid_value("If-Match header is not valid text"))?;
 
-    let current = normalize(current_version);
+    let version = version_of(current);
     for candidate in value.split(',') {
         let candidate = candidate.trim();
-        if candidate == "*" || normalize(candidate) == current {
-            return Ok(());
+        if candidate == "*" {
+            return Ok(None);
+        }
+        if normalize(candidate) == normalize(&version) {
+            return Ok(Some(current));
         }
     }
     Err(ScimError::precondition_failed(
@@ -60,34 +71,40 @@ mod tests {
     }
 
     #[test]
-    fn absent_if_match_passes() {
-        assert!(check_if_match(&hdrs(None), "W/\"42\"").is_ok());
+    fn an_absent_if_match_pins_no_version() {
+        let pinned = check_if_match(&hdrs(None), Timestamp::from_micros(42)).expect("passes");
+        assert_eq!(pinned, None);
     }
 
     #[test]
-    fn matching_weak_etag_passes() {
-        assert!(check_if_match(&hdrs(Some("W/\"42\"")), "W/\"42\"").is_ok());
+    fn a_matching_weak_etag_pins_the_version() {
+        let current = Timestamp::from_micros(42);
+        let pinned = check_if_match(&hdrs(Some("W/\"42\"")), current).expect("passes");
+        assert_eq!(pinned, Some(current));
     }
 
     #[test]
     fn strong_form_of_weak_etag_passes() {
-        assert!(check_if_match(&hdrs(Some("\"42\"")), "W/\"42\"").is_ok());
+        assert!(check_if_match(&hdrs(Some("\"42\"")), Timestamp::from_micros(42)).is_ok());
     }
 
     #[test]
-    fn wildcard_passes() {
-        assert!(check_if_match(&hdrs(Some("*")), "W/\"42\"").is_ok());
+    fn a_wildcard_pins_no_version() {
+        let pinned = check_if_match(&hdrs(Some("*")), Timestamp::from_micros(42)).expect("passes");
+        assert_eq!(pinned, None);
     }
 
     #[test]
     fn stale_etag_is_precondition_failed() {
-        let err = check_if_match(&hdrs(Some("W/\"41\"")), "W/\"42\"")
+        let err = check_if_match(&hdrs(Some("W/\"41\"")), Timestamp::from_micros(42))
             .expect_err("stale validator must fail");
         assert_eq!(err.status, axum::http::StatusCode::PRECONDITION_FAILED);
     }
 
     #[test]
     fn one_matching_validator_in_a_list_passes() {
-        assert!(check_if_match(&hdrs(Some("W/\"1\", W/\"42\"")), "W/\"42\"").is_ok());
+        assert!(
+            check_if_match(&hdrs(Some("W/\"1\", W/\"42\"")), Timestamp::from_micros(42)).is_ok()
+        );
     }
 }
