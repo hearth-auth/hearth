@@ -73,6 +73,10 @@ async fn invoke_tool(
         }
     }
 
+    if let Err(e) = state.identity.serve_token_agent(&realm_id, &claims).await {
+        return identity_error_to_response(&e).into_response();
+    }
+
     let tool_groups = match state.identity.get_realm(&realm_id).await {
         Ok(Some(realm)) => realm.config().tool_groups.clone(),
         Ok(None) => {

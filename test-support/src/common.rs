@@ -307,8 +307,24 @@ impl TestHarness {
     }
 
     pub async fn server_with_agent_auth() -> Result<Self, TestHarnessError> {
+        Self::agent_server(true, Arc::new(SystemClock)).await
+    }
+
+    pub async fn server_with_agent_auth_and_clock(
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, TestHarnessError> {
+        Self::agent_server(true, clock).await
+    }
+
+    pub async fn server_with_agents_switched_off() -> Result<Self, TestHarnessError> {
+        Self::agent_server(false, Arc::new(SystemClock)).await
+    }
+
+    async fn agent_server(
+        agents_enabled: bool,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, TestHarnessError> {
         let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
-        let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
         let mut config = StorageConfig::dev(temp_dir.path().to_path_buf());
         config.clock = Arc::clone(&clock);
         let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
@@ -318,6 +334,7 @@ impl TestHarness {
         ));
         let identity_config = IdentityConfig {
             credential: CredentialConfig::fast_for_testing(),
+            agents_enabled,
             ..IdentityConfig::default()
         };
         let audit_engine = Arc::new(EmbeddedAuditEngine::new(
@@ -346,7 +363,8 @@ impl TestHarness {
                 Arc::clone(&engine) as Arc<dyn StorageEngine>,
                 Arc::clone(&clock),
             )))
-            .with_agent_identity(true),
+            .with_agent_identity(agents_enabled)
+            .with_agent_approval(agents_enabled),
         );
         let router = hearth::protocol::http::router(app_state);
 

@@ -1940,7 +1940,7 @@ fn restore_into(
 }
 
 #[tokio::test]
-async fn restore_carries_agents_whose_api_keys_still_authenticate() {
+async fn restore_carries_agents_whose_logins_still_work() {
     let src = common::TestHarness::in_process()
         .await
         .expect("src harness");
@@ -1951,9 +1951,9 @@ async fn restore_carries_agents_whose_api_keys_still_authenticate() {
         .expect("lookup")
         .expect("exists");
 
-    let agent = src
+    let created = src
         .identity()
-        .create_agent(
+        .create_agent_with_login(
             &realm,
             &hearth::identity::CreateAgentRequest {
                 display_name: "Nightly Reconciler".to_string(),
@@ -1963,27 +1963,20 @@ async fn restore_carries_agents_whose_api_keys_still_authenticate() {
                 max_delegation_depth: 2,
                 endpoint_url: None,
             },
+            &hearth::identity::AgentLoginRequest::default(),
             Some(owner.id()),
         )
         .expect("create agent");
-    let issued = src
-        .identity()
-        .create_agent_api_key(
-            &realm,
-            agent.id(),
-            &hearth::identity::CreateAgentApiKeyRequest {
-                label: "ci".to_string(),
-            },
-            Some(owner.id()),
+    let agent = created.agent;
+    let secret = created.client_secret.expect("generated secret");
+    let sign_in = |h: &common::TestHarness, realm: &hearth::core::RealmId| {
+        h.identity().authenticate_confidential_client(
+            realm,
+            created.login.client_id(),
+            Some(secret.expose()),
         )
-        .expect("create agent api key");
-    let plaintext = issued.plaintext_key.expose_once().to_string();
-    assert!(
-        src.identity()
-            .verify_agent_api_key(&realm, agent.id(), &plaintext)
-            .expect("verify at source"),
-        "precondition: the key must authenticate before the backup"
-    );
+    };
+    sign_in(&src, &realm).expect("precondition: the login works before the backup");
 
     let tmp = export_realm_to_file(&src, &realm, &ExportOptions::default());
     let slug = realm_slug(&src, &realm);
@@ -2000,13 +1993,13 @@ async fn restore_carries_agents_whose_api_keys_still_authenticate() {
     assert_eq!(restored_agent.display_name(), agent.display_name());
     assert_eq!(restored_agent.capabilities(), agent.capabilities());
 
-    assert!(
-        dst.identity()
-            .verify_agent_api_key(&restored_realm, agent.id(), &plaintext)
-            .expect("verify at destination"),
-        "the restored agent's API key must still authenticate — a credential \
-         record that came back but no longer verifies is the same outage"
-    );
+    sign_in(&dst, &restored_realm).expect("the restored login must still work");
+    let restored_login = dst
+        .identity()
+        .get_client(&restored_realm, created.login.client_id())
+        .expect("get login")
+        .expect("the login must survive the restore");
+    assert_eq!(restored_login, created.login);
 
     let listed = dst
         .identity()
@@ -2022,6 +2015,60 @@ async fn restore_carries_agents_whose_api_keys_still_authenticate() {
         "the restored agent must appear in the owner-indexed listing"
     );
     assert_eq!(report.agents.created, 1);
+}
+
+#[tokio::test]
+async fn a_skip_restore_gives_a_suspended_agent_no_active_login() {
+    let src = common::TestHarness::in_process()
+        .await
+        .expect("src harness");
+    let (realm, email, _password) = seeded_realm(&src);
+    let owner = src
+        .identity()
+        .get_user_by_email(&realm, &email)
+        .expect("lookup")
+        .expect("exists");
+    let created = src
+        .identity()
+        .create_agent_with_login(
+            &realm,
+            &hearth::identity::CreateAgentRequest {
+                display_name: "Suspended".to_string(),
+                description: None,
+                owner: hearth::identity::AgentOwner::User(owner.id().clone()),
+                capabilities: vec![],
+                max_delegation_depth: 1,
+                endpoint_url: None,
+            },
+            &hearth::identity::AgentLoginRequest::default(),
+            None,
+        )
+        .expect("create agent");
+    let active = export_realm_to_file(&src, &realm, &ExportOptions::default());
+    src.identity()
+        .suspend_agent(&realm, created.agent.id(), None)
+        .expect("suspend");
+    let login_key = format!("oauth:client:{}", created.login.client_id().as_uuid());
+    src.storage()
+        .delete(&realm, login_key.as_bytes())
+        .expect("an archive of a version without logins");
+    let suspended = export_realm_to_file(&src, &realm, &ExportOptions::default());
+
+    let slug = realm_slug(&src, &realm);
+    let dst = common::TestHarness::in_process()
+        .await
+        .expect("dst harness");
+    let (restored, _) = restore_into(&dst, &suspended, &slug);
+    restore_into(&dst, &active, &slug);
+    let login = dst
+        .identity()
+        .get_client(&restored, created.login.client_id())
+        .expect("get login")
+        .expect("the second archive carries the login");
+    assert_eq!(
+        login.status(),
+        hearth::identity::ApplicationStatus::Archived
+    );
 }
 
 #[tokio::test]

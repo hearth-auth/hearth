@@ -602,19 +602,14 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        if self.is_audience_cut_off(realm_id, &claims) {
+        if self.token_is_revoked(realm_id, &claims) {
             return Err(IdentityError::InvalidToken);
         }
 
         let session_id = Self::parse_session_id_claim(&claims)?;
         let Some(sid) = session_id else {
-            self.verify_client_credentials_token(realm_id, &claims)?;
             return Ok(claims);
         };
-
-        if self.is_token_jti_revoked(realm_id, &claims) {
-            return Err(IdentityError::InvalidToken);
-        }
 
         let session = self
             .get_session_arc(realm_id, &sid)?

@@ -372,7 +372,7 @@ fn token_exchange_rejects_revoked_agent_in_act_chain() {
         matches!(
             after,
             Err(IdentityError::TokenExchangeRejected { ref reason, .. })
-                if reason.contains("not active")
+                if reason == "invalid or expired subject_token"
         ),
         "a revoked agent in the act chain must reject the exchange, got: {after:?}"
     );

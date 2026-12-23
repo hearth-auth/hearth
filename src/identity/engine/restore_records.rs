@@ -338,12 +338,7 @@ impl EmbeddedIdentityEngine {
             &agent.owner().uuid_str(),
             agent.id(),
         );
-        let mut rows = vec![(id_key, agent_bytes), (owner_index_key, Vec::new())];
-        for cred in &export.credentials {
-            let cred_key = keys::encode_agent_credential(agent.id(), cred.id());
-            let cred_bytes = serde_json::to_vec(cred).map_err(|e| serialization(&e))?;
-            rows.push((cred_key, cred_bytes));
-        }
+        let rows = vec![(id_key, agent_bytes), (owner_index_key, Vec::new())];
         Ok(Staged::rows(rows, exists))
     }
 

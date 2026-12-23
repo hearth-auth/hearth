@@ -8,12 +8,13 @@ use std::time::{Duration, Instant};
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::cluster::{serve, ClusterEngine, ClusterStorageAdapter, HearthNode, PeerFaults};
 use hearth::config::{ClusterConfig, PeerConfig};
-use hearth::core::{Clock, FakeClock, RealmId, SessionId, Timestamp, UserId};
+use hearth::core::{AgentId, Clock, FakeClock, RealmId, SessionId, Timestamp, UserId};
 use hearth::identity::prelude::*;
 use hearth::identity::{
-    CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, RealmConfig, RealmStatus, SessionContext,
-    UpdateRealmRequest,
+    AgentLoginRequest, AgentOwner, ApplicationStatus, CleartextPassword, ClientCredentialsRequest,
+    CreateAgentRequest, CreateRealmRequest, CreateUserRequest, CredentialConfig,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityError, RealmConfig, RealmStatus,
+    SessionContext, UpdateAgentLoginRequest, UpdateAgentRequest, UpdateRealmRequest,
 };
 use hearth::rbac::{
     prelude::*, AssignRoleRequest, CreateRoleRequest, EmbeddedRbacEngine, Permission, RoleId,
@@ -2486,5 +2487,112 @@ async fn every_node_reaches_the_same_mfa_decision() {
     cluster.converge().await;
     assert_eq!(decisions(&cluster), vec![false; 3], "the org dropped it");
 
+    cluster.shutdown();
+}
+
+fn change_agent(engine: &dyn IdentityEngine, realm: &RealmId, agent: &AgentId, round: u64) {
+    let done = match round % 3 {
+        0 => {
+            let scopes = UpdateAgentLoginRequest {
+                scopes: Some(vec!["openid".into()]),
+                jwks: None,
+            };
+            engine
+                .update_agent_login(realm, agent, &scopes, None)
+                .map(drop)
+        }
+        1 => engine.issue_agent_secret(realm, agent, None).map(drop),
+        _ => {
+            let rename = UpdateAgentRequest {
+                display_name: Some("Renamed".into()),
+                ..UpdateAgentRequest::default()
+            };
+            engine.update_agent(realm, agent, &rename, None).map(drop)
+        }
+    };
+    assert!(
+        matches!(
+            done,
+            Ok(()) | Err(IdentityError::AgentNotFound | IdentityError::ClientNotFound)
+        ),
+        "{done:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_on_one_node_never_undoes_a_cut_off_on_another() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
+        1_700_000_000_000_000,
+    )));
+    let cluster = ThreeNodeCluster::build(&clock).await;
+    let seeded = seed_on_leader(cluster.leader(), &clock, "agent-writes");
+    let realm = seeded.realm_id.clone();
+    let leader = Arc::clone(&cluster.leader().identity);
+    let follower = Arc::clone(&cluster.followers()[0].identity);
+    for round in 0..120_u64 {
+        let made = leader
+            .create_agent_with_login(
+                &realm,
+                &CreateAgentRequest {
+                    display_name: format!("agent {round}"),
+                    description: None,
+                    owner: AgentOwner::User(seeded.user_id.clone()),
+                    capabilities: vec![],
+                    max_delegation_depth: 1,
+                    endpoint_url: None,
+                },
+                &AgentLoginRequest::default(),
+                None,
+            )
+            .unwrap();
+        cluster.converge().await;
+        let agent = made.agent.id().clone();
+        let deletes = round % 2 == 0;
+
+        let (node, on, id) = (Arc::clone(&follower), realm.clone(), agent.clone());
+        let change = tokio::task::spawn_blocking(move || change_agent(&*node, &on, &id, round));
+        let (node, on, id) = (Arc::clone(&leader), realm.clone(), agent.clone());
+        let cut = tokio::task::spawn_blocking(move || {
+            if deletes {
+                node.delete_agent(&on, &id, None)
+            } else {
+                node.suspend_agent(&on, &id, None).map(drop)
+            }
+        });
+        change.await.unwrap();
+        cut.await.unwrap().unwrap();
+        cluster.converge().await;
+
+        let login = leader.get_client(&realm, made.login.client_id()).unwrap();
+        if deletes {
+            assert!(leader.get_agent(&realm, &agent).unwrap().is_none());
+            assert!(login.is_none(), "round {round}: the login came back");
+        } else {
+            let status = login.map(|login| login.status());
+            assert_eq!(status, Some(ApplicationStatus::Archived), "round {round}");
+        }
+        clock.advance(2_000_000);
+        let secret = made.client_secret.as_ref().unwrap().expose().to_string();
+        let answer = leader.client_credentials_token(
+            &realm,
+            &ClientCredentialsRequest {
+                client_id: made.login.client_id().clone(),
+                client_secret: Some(secret),
+                scope: None,
+                resource: None,
+                dpop_jkt: None,
+                client_assertion: None,
+                client_assertion_type: None,
+            },
+        );
+        assert!(
+            matches!(
+                answer,
+                Err(IdentityError::InvalidClientSecret | IdentityError::InvalidClient)
+            ),
+            "round {round}"
+        );
+    }
     cluster.shutdown();
 }

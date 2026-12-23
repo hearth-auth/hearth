@@ -829,23 +829,43 @@ The guard resolves to `undefined` when the request may proceed, or to a 401, 403
 
 Hearth supports AI agent identity and authorization via a set of REST endpoints and OAuth extensions. Enable with `agent_auth.capabilities.identity = true` (plus `advanced = true` for AATs and transaction tokens) in your `hearth.yaml`.
 
-### Agent CRUD + API keys
+### Agent CRUD + sign-in
+
+Create the agent with an admin bearer token. The answer carries the agent's login once; the agent
+then signs in at the token endpoint as any confidential client does.
 
 ```typescript
-const client = new HearthClient({ baseUrl, realmId });
-
-// Create an agent
-const agent = await client.post("/v1/agents", {
-  realm_id: realmId,
-  display_name: "my-agent",
-  capabilities: ["urn:hearth:capability:docs:read"],
+const created = await fetch(`${baseUrl}/v1/agents`, {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${adminToken}`,
+    "X-Realm-ID": realmId,
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({
+    display_name: "my-agent",
+    owner_type: "user",
+    owner_id: ownerId,
+    scopes: ["docs:read"],
+  }),
 });
+const { login } = await created.json();
 
-// Issue an API key (long-lived bearer token for the agent)
-const { api_key } = await client.post(`/v1/agents/${agent.agent_id}/credentials/keys`, {
-  description: "production key",
+const signedIn = await fetch(`${baseUrl}/realms/${realmName}/token`, {
+  method: "POST",
+  body: new URLSearchParams({
+    grant_type: "client_credentials",
+    scope: "docs:read",
+    client_id: login.client_id,
+    client_secret: login.client_secret,
+  }),
 });
+const { access_token } = await signedIn.json();
 ```
+
+The realm must declare each scope (`docs:read` here, under `scopes` in `hearth.yaml`); an unknown
+scope is refused. On its own, an agent gets only the scopes that its login lists. `POST /v1/agents/{id}/login/secret`
+issues a new secret and ends the old one.
 
 ### DPoP-bound tokens (RFC 9449)
 

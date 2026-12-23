@@ -139,7 +139,7 @@ impl IdentityError {
             Self::AgentNotFound => Some("agent_not_found"),
             Self::AgentRevoked => Some("agent_revoked"),
             Self::AgentRateLimitExceeded => Some("agent_rate_limit_exceeded"),
-            Self::AgentCredentialNotFound => Some("agent_credential_not_found"),
+            Self::AgentNotReady { .. } => Some("agent_not_ready"),
 
             Self::Saml(e) => e.wire_error_code(),
 

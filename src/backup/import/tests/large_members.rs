@@ -391,7 +391,17 @@ fn every_large_member_round_trips_through_a_restore() {
 
     for member in LARGE_MEMBERS {
         let mut archived: Vec<String> = (0..n)
-            .map(|i| large_member_record(member, i).to_string())
+            .map(|i| {
+                let mut record = large_member_record(member, i);
+                if *member == "agents.ndjson" {
+                    let old_keys = record
+                        .as_object_mut()
+                        .expect("object")
+                        .remove("credentials");
+                    assert!(old_keys.is_some(), "the archive carries retired agent keys");
+                }
+                record.to_string()
+            })
             .collect();
         archived.sort();
         let mut restored = exported.remove(*member).unwrap_or_default();

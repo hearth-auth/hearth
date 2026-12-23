@@ -191,7 +191,7 @@ scanners or unauthorized callers ([HEA-1138](/HEA/issues/HEA-1138)).
 
 | Capability flag | Routes registered | Phase |
 |-----------------|-------------------|-------|
-| `capabilities.identity: true` | `GET/POST /v1/agents` • `GET/PATCH/DELETE /v1/agents/{id}` • `POST /v1/agents/{id}/credentials/keys` • `GET /v1/agents/{id}/credentials` • `DELETE /v1/agents/{id}/credentials/{cred_id}` • `GET /.well-known/agent.json` | Phase A |
+| `capabilities.identity: true` | `GET/POST /v1/agents` • `GET/PATCH/DELETE /v1/agents/{id}` • `GET/PATCH /v1/agents/{id}/login` • `POST /v1/agents/{id}/login/secret` • `GET /.well-known/agent.json` | Phase A |
 | `capabilities.approval: true` | `GET/POST /v1/approval-requests` • `GET /v1/approval-requests/{id}` • `POST /v1/approval-requests/{id}/approve` • `POST /v1/approval-requests/{id}/deny` • `POST /v1/tools/invoke` | Phase B+C |
 | `capabilities.advanced: true` | `POST /v1/aats` • `POST /v1/aats/derive` • `POST /v1/aats/validate` • `DELETE /v1/aats/{jti}` • `POST /v1/transaction-tokens` • `POST /v1/transaction-tokens/consume` • `GET/POST /v1/cross-realm-policies` • `GET/DELETE /v1/cross-realm-policies/{id}` | Phase D |
 
@@ -509,6 +509,14 @@ The `client_credentials` grant, RFC 8693 token exchange, `POST /revoke`, and
 and `client_secret`) before processing the request. A missing, wrong, or unrecognized
 secret on any of these paths returns `401 invalid_client` — the same RFC 6749-registered
 code returned by the `authorization_code` and `refresh_token` arms.
+
+**A suspended agent that is active again.** Suspending an agent ends every token that it got
+before, for good. Because the clocks of two nodes can differ, Hearth also refuses tokens that were
+issued up to 60 seconds after the suspension. An agent that is reactivated earlier than that
+cannot get a token yet: a sign-in or a token exchange with a valid login answers
+`503 temporarily_unavailable` with `error_code: agent_not_ready` and a `Retry-After` header. Wait
+that many seconds and send the request again. Creating an AAT or a transaction token for the agent
+answers in the same way.
 
 `POST /introspect` (and `POST /realms/<realm-name>/introspect`) serves **confidential
 clients only** (RFC 7662 §2.1). Authenticate with `client_secret_basic`,

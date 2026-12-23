@@ -282,6 +282,8 @@ struct BackupClient {
     created_at: Option<crate::core::Timestamp>,
     #[serde(default = "default_true")]
     require_pkce: bool,
+    #[serde(default)]
+    agent: bool,
 }
 
 fn default_true() -> bool {
@@ -366,6 +368,7 @@ impl BackupClient {
             mfa_required: self.mfa_required,
             created_at: self.created_at,
             require_pkce: Some(self.require_pkce),
+            agent: self.agent,
         }
     }
 }
@@ -972,7 +975,7 @@ impl BackupImporter {
         report: &mut ImportReport,
     ) {
         if let Some(ref cid) = req.id {
-            if let Ok(()) = self.identity.delete_client(realm_id, cid) {
+            if let Ok(()) = self.identity.remove_client_for_import(realm_id, cid) {
                 match self.identity.import_client(realm_id, req) {
                     Ok(_) => report.clients.overwritten += 1,
                     Err(e) => {

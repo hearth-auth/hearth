@@ -703,6 +703,8 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidClientSecret);
         }
 
+        self.admit_agent_login(realm_id, &client)?;
+
         if !client
             .grant_types()
             .contains(&"client_credentials".to_string())
@@ -717,19 +719,24 @@ impl EmbeddedIdentityEngine {
             .map(|r| self.resolve_authorization_resource(realm_id, r))
             .transpose()?;
         let requested_scopes = super::scope_grant::scope_list(request.scope.as_deref());
-        let granted = self.grant_scopes(
-            realm_id,
-            &super::scope_grant::ScopeGrant {
-                user_id: None,
-                client: Some(&client),
-                requested: &requested_scopes,
-                resource: cc_resource.as_ref(),
-                org_id: None,
-                mode: crate::rbac::ScopeMode::Request,
-                narrowed: false,
-                issuing: true,
-            },
-        )?;
+        let granted_scopes = if client.is_agent() && requested_scopes.is_empty() {
+            Vec::new()
+        } else {
+            self.grant_scopes(
+                realm_id,
+                &super::scope_grant::ScopeGrant {
+                    user_id: None,
+                    client: Some(&client),
+                    requested: &requested_scopes,
+                    resource: cc_resource.as_ref(),
+                    org_id: None,
+                    mode: crate::rbac::ScopeMode::Request,
+                    narrowed: false,
+                    issuing: true,
+                },
+            )?
+            .granted_scopes
+        };
 
         Self::require_dpop_for_bound_client(Some(&client), request.dpop_jkt.as_deref())?;
 
@@ -737,10 +744,7 @@ impl EmbeddedIdentityEngine {
         let iat = now.as_micros() / 1_000_000;
         let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
 
-        let scope = request
-            .scope
-            .as_ref()
-            .map(|_| granted.granted_scopes.join(" "));
+        let scope = request.scope.as_ref().map(|_| granted_scopes.join(" "));
         let access_claims = self.client_access_claims(
             realm_id,
             &request.client_id,

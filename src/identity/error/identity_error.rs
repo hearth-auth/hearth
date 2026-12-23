@@ -247,8 +247,8 @@ pub enum IdentityError {
     AgentRevoked,
     #[error("agent request rate limit exceeded; agent has been suspended")]
     AgentRateLimitExceeded,
-    #[error("agent credential not found")]
-    AgentCredentialNotFound,
+    #[error("the agent was reactivated a moment ago; retry in {} seconds", retry_after.as_secs())]
+    AgentNotReady { retry_after: std::time::Duration },
     #[error(transparent)]
     Saml(SamlError),
     #[error("protected resource not found")]

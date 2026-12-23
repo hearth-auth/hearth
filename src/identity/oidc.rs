@@ -238,6 +238,8 @@ pub struct OAuthClient {
     grant_types_enforced: bool,
     #[serde(default = "default_require_pkce")]
     require_pkce: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    agent: bool,
 }
 
 fn is_unset<T: Default + PartialEq>(value: &T) -> bool {
@@ -297,6 +299,7 @@ impl OAuthClient {
             mfa_required: MfaSetting::default(),
             grant_types_enforced: true,
             require_pkce: true,
+            agent: false,
         }
     }
 
@@ -335,6 +338,7 @@ impl OAuthClient {
             mfa_required: MfaSetting::default(),
             grant_types_enforced: true,
             require_pkce: true,
+            agent: false,
         }
     }
 
@@ -565,6 +569,18 @@ impl OAuthClient {
 
     pub(crate) fn set_require_pkce(&mut self, value: bool) {
         self.require_pkce = value;
+    }
+
+    pub fn is_agent(&self) -> bool {
+        self.agent
+    }
+
+    pub(crate) fn set_agent(&mut self, agent: bool) {
+        self.agent = agent;
+    }
+
+    pub(crate) fn clear_client_secret(&mut self) {
+        self.client_secret_hash = None;
     }
 
     pub fn is_yaml_managed(&self) -> bool {

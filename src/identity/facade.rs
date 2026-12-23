@@ -1020,11 +1020,12 @@ identity_facade! {
             req: &UpdateWebhookRequest,
         ) -> Result<Webhook, IdentityError>;
         fn delete_webhook(realm_id: &RealmId, webhook_id: &WebhookId) -> Result<(), IdentityError>;
-        fn create_agent(
+        fn create_agent_with_login(
             realm_id: &RealmId,
             request: &types::CreateAgentRequest,
+            login: &types::AgentLoginRequest,
             caller: Option<&crate::core::UserId>,
-        ) -> Result<types::Agent, IdentityError>;
+        ) -> Result<types::CreatedAgent, IdentityError>;
         fn get_agent(
             realm_id: &RealmId,
             agent_id: &AgentId,
@@ -1061,27 +1062,21 @@ identity_facade! {
             agent_id: &AgentId,
             caller: Option<&crate::core::UserId>,
         ) -> Result<types::Agent, IdentityError>;
-        fn create_agent_api_key(
+        fn serve_token_agent(
             realm_id: &RealmId,
-            agent_id: &AgentId,
-            request: &types::CreateAgentApiKeyRequest,
-            caller: Option<&crate::core::UserId>,
-        ) -> Result<types::CreateAgentApiKeyResponse, IdentityError>;
-        fn list_agent_credentials(
-            realm_id: &RealmId,
-            agent_id: &AgentId,
-        ) -> Result<Vec<types::AgentCredential>, IdentityError>;
-        fn revoke_agent_credential(
-            realm_id: &RealmId,
-            agent_id: &AgentId,
-            cred_id: &crate::core::AgentCredentialId,
-            caller: Option<&crate::core::UserId>,
+            claims: &TokenClaims,
         ) -> Result<(), IdentityError>;
-        fn verify_agent_api_key(
+        fn update_agent_login(
             realm_id: &RealmId,
             agent_id: &AgentId,
-            plaintext_key_hex: &str,
-        ) -> Result<bool, IdentityError>;
+            request: &types::UpdateAgentLoginRequest,
+            caller: Option<&UserId>,
+        ) -> Result<oidc::OAuthClient, IdentityError>;
+        fn issue_agent_secret(
+            realm_id: &RealmId,
+            agent_id: &AgentId,
+            caller: Option<&UserId>,
+        ) -> Result<(oidc::OAuthClient, oidc::GeneratedClientSecret), IdentityError>;
         fn sweep_expired(
             realm_id: &RealmId,
         ) -> Result<crate::identity::cleanup::CleanupStats, IdentityError>;

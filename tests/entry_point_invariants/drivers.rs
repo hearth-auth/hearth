@@ -116,7 +116,8 @@ pub async fn run(fx: &Fx, case: Case, v: Option<Violation>) -> bool {
         "aat-issue" => aat_issue(fx, v).await,
         "aat-derive" => aat_derive(fx, v).await,
         "transaction-token" => transaction_token(fx, v).await,
-        "agent-api-key" => agent_api_key(fx, v).await,
+        "agent-create" => agent_create(fx, v).await,
+        "agent-secret" => agent_secret(fx, v).await,
         "authorize-browser" => authorize_browser(fx, "/ui/oauth/authorize", case.org(), v).await,
         "authorize-browser-realm" => {
             authorize_browser(fx, &format!("{realm_ui}/oauth/authorize"), case.org(), v).await
@@ -1049,13 +1050,22 @@ async fn transaction_token(fx: &Fx, v: Option<Violation>) -> bool {
     status == 201 && body["token"].is_string()
 }
 
-async fn agent_api_key(fx: &Fx, v: Option<Violation>) -> bool {
+async fn agent_create(fx: &Fx, v: Option<Violation>) -> bool {
     let admin = agents_admin(fx);
-    let agent = agent(fx);
-    let uri = format!("/v1/agents/{}/credentials/keys", agent.as_uuid());
+    let body = serde_json::json!({
+        "display_name": "inv", "owner_type": "user", "owner_id": fx.uid().as_uuid().to_string(),
+    });
+    fx.violate(v, None, fx.uid());
+    let (status, _) = fx.rest_json("/v1/agents", Some(&admin), &body).await;
+    (200..300).contains(&status)
+}
+
+async fn agent_secret(fx: &Fx, v: Option<Violation>) -> bool {
+    let admin = agents_admin(fx);
+    let uri = format!("/v1/agents/{}/login/secret", agent(fx).as_uuid());
     fx.violate(v, None, fx.uid());
     let (status, _) = fx
-        .rest_json(&uri, Some(&admin), &serde_json::json!({ "label": "inv" }))
+        .rest_json(&uri, Some(&admin), &serde_json::json!({}))
         .await;
     (200..300).contains(&status)
 }

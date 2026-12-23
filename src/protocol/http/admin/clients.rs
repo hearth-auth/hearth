@@ -236,7 +236,9 @@ pub(super) struct AdminUpdateClientBody {
     require_pkce: Option<bool>,
 }
 
-fn deserialize_nullable_jwks<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
+pub(in crate::protocol::http) fn deserialize_nullable_jwks<'de, D>(
+    d: D,
+) -> Result<Option<Option<String>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {

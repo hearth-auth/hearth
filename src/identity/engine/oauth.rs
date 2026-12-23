@@ -133,7 +133,7 @@ impl EmbeddedIdentityEngine {
                 oauth_error: "unauthorized_client",
             });
         }
-        Ok(())
+        self.admit_agent_login(realm_id, &client)
     }
 
     pub(super) fn validate_protected_resource_request(

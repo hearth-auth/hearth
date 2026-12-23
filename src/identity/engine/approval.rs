@@ -28,7 +28,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &CreateApprovalRequestInput,
     ) -> Result<ApprovalRequest, IdentityError> {
-        self.require_active_agent(realm_id, &request.agent_id)?;
+        self.serve_agent(realm_id, &request.agent_id)?;
 
         let now = self.clock.now();
         let now_secs = now.as_micros() / 1_000_000;
@@ -88,21 +88,6 @@ impl EmbeddedIdentityEngine {
         )?;
 
         Ok(record)
-    }
-
-    fn require_active_agent(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-    ) -> Result<(), IdentityError> {
-        let agent = self
-            .get_agent(realm_id, agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-        if agent.status() == crate::identity::AgentStatus::Active {
-            Ok(())
-        } else {
-            Err(IdentityError::AgentRevoked)
-        }
     }
 
     fn mint_capability_token(
@@ -558,6 +543,9 @@ impl DelegationEngine for EmbeddedIdentityEngine {
 
         self.require_active_agent(realm_id, &agent_id)
             .map_err(|_| deny())?;
+        if self.agent_token_is_cut_off(realm_id, &agent_id, claims.iat) {
+            return Err(deny());
+        }
 
         let recorded = self
             .storage

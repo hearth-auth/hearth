@@ -457,6 +457,19 @@ fn a36_agent_auth_capabilities_advanced_passes_with_identity() {
 }
 
 #[test]
+fn agent_capabilities_without_identity_are_refused() {
+    for name in ["approval", "advanced"] {
+        let yaml = format!("agent_auth:\n  capabilities:\n    {name}: true\n");
+        let cfg = Config::from_yaml_str_unchecked(&yaml).expect("parse");
+        let fields: Vec<_> = cfg.validate_all().into_iter().map(|i| i.field).collect();
+        assert!(
+            fields.contains(&format!("agent_auth.capabilities.{name}")),
+            "{name} without identity: {fields:?}"
+        );
+    }
+}
+
+#[test]
 fn sec10_dev_mode_with_public_bind_fails_validate() {
     let yaml = "server:\n  bind_address: \"0.0.0.0\"\n";
     let mut config = Config::from_yaml_str_unchecked(yaml).expect("parse");

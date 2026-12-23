@@ -13,7 +13,7 @@ use crate::identity::{
 
 use super::{
     auth::{extract_admin_auth, require_admin_permission},
-    identity_error_to_response, AppState,
+    identity_error_response, identity_error_to_response, AppState,
 };
 
 const PERM: &str = "hearth.agents.admin";
@@ -56,7 +56,7 @@ async fn issue_aat(
     let identity = state.identity.clone();
     match identity.issue_aat(&realm_id, &body).await {
         Ok(resp) => (StatusCode::CREATED, Json(resp)).into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => identity_error_response(&e),
     }
 }
 
@@ -170,7 +170,7 @@ async fn issue_transaction_token(
             Json(serde_json::json!({"error": "transaction_token_replayed"})),
         )
             .into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => identity_error_response(&e),
     }
 }
 

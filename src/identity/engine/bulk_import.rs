@@ -346,6 +346,7 @@ impl EmbeddedIdentityEngine {
         client: &mut OAuthClient,
         request: &ImportClientRequest,
     ) -> Result<(), IdentityError> {
+        client.set_agent(request.agent);
         client.set_slug(
             request
                 .slug
@@ -456,7 +457,14 @@ impl EmbeddedIdentityEngine {
                 });
             }
         }
-        let client = self.build_imported_client(request)?;
+        let mut client = self.build_imported_client(request)?;
+        if client.is_agent() {
+            let agent_id = crate::core::AgentId::new(*client.client_id().as_uuid());
+            if let Some(agent) = crate::identity::AgentEngine::get_agent(self, realm_id, &agent_id)?
+            {
+                client.set_status(super::agent_login::login_status(agent.status()));
+            }
+        }
         if client.id_token_signed_response_alg() == crate::identity::oidc::IdTokenSigningAlg::Rs256
         {
             self.ensure_realm_id_token_rsa_key(realm_id)?;

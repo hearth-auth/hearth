@@ -143,7 +143,18 @@ impl EmbeddedIdentityEngine {
             .split_whitespace()
             .filter(|scope| !scope.is_empty())
             .collect();
-        if client.trust_level() == crate::identity::ClientTrustLevel::ThirdParty
+        if client.is_agent() {
+            if let Some(scope) = requested.iter().find(|scope| {
+                !client
+                    .declared_scopes()
+                    .iter()
+                    .any(|listed| listed == *scope)
+            }) {
+                return Err(IdentityError::InvalidScope {
+                    reason: format!("scope '{scope}' is not listed for this agent"),
+                });
+            }
+        } else if client.trust_level() == crate::identity::ClientTrustLevel::ThirdParty
             && requested.is_empty()
         {
             return Err(IdentityError::InvalidScope {

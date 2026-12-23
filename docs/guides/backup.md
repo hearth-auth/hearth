@@ -58,7 +58,7 @@ A `.hearth-backup` file is a zstd-compressed archive. Inside, each realm is stor
 | `realms/<slug>/organizations.ndjson` | Organization records |
 | `realms/<slug>/organization_memberships.ndjson` | Organization membership records, with each member's role |
 | `realms/<slug>/consents.ndjson` | OAuth consent records |
-| `realms/<slug>/agents.ndjson` | Agent records, each with all of its credentials (API-key hashes, public keys, cert fingerprints) |
+| `realms/<slug>/agents.ndjson` | Agent records. An agent's login is a client record in `clients.ndjson`; the API keys of an older archive are not restored |
 | `realms/<slug>/identity_providers.ndjson` | External IdP connector configurations, under their original `IdpId` |
 | `realms/<slug>/federation_links.ndjson` | User-to-IdP account links (both index directions rebuilt on import) |
 | `realms/<slug>/webhook_subscriptions.ndjson` | Webhook subscriptions (made under `/admin/webhooks` or in the admin console), HMAC signing secret included |
@@ -119,9 +119,9 @@ therefore *unsealed* into the archive member (which is itself encrypted with the
 archive DEK) and re-sealed under the **destination's** KEK on import. A restore
 that copied the sealed bytes verbatim would write ciphertext the destination
 cannot open, and the failure would not surface until the first SAML login or the
-first validation of a pre-rotation token. Agent credentials need none of this:
-API keys are stored as SHA-256 hashes, so the restored hash verifies the same
-key the operator issued.
+first validation of a pre-rotation token. An agent's login needs none of this:
+its client secret is stored as a hash, so the restored hash verifies the same
+secret.
 
 **Retiring signing keys resume their grace window, they do not restart it.**
 The deadline carried in the archive is an absolute instant. A key whose grace

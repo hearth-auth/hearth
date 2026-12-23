@@ -124,7 +124,8 @@ const ENTRY_POINTS: &[EntryPoint] = &[
     ep("aat-issue", ADVANCED, ("POST", "/v1/aats", "issue_aat"), "/v1/aats", Token, Always),
     ep("aat-derive", ADVANCED, ("POST", "/v1/aats/derive", "derive_aat"), "/v1/aats/derive", Token, Always),
     ep("transaction-token", ADVANCED, ("POST", "/v1/transaction-tokens", "issue_transaction_token"), "/v1/transaction-tokens", Token, Always),
-    ep("agent-api-key", AGENTS, ("POST", "/v1/agents/{id}/credentials/keys", "create_api_key"), "/v1/agents/{id}/credentials/keys", Credential, Always),
+    ep("agent-create", AGENTS, ("POST", "/v1/agents", "create_agent"), "/v1/agents", Credential, Always),
+    ep("agent-secret", AGENTS, ("POST", "/v1/agents/{id}/login/secret", "issue_secret"), "/v1/agents/{id}/login/secret", Credential, Always),
     ep("admin-api-token", WEB, ("POST", "/admin/api-tokens", "admin_api_token_issue"), "/ui/admin/api-tokens", Credential, Always),
     ep("dev-console-sign-in", DEV_CONSOLE, ("POST", "/dev/sign-in/{account}", "sign_in"), "/ui/dev/sign-in/{account}", Session, DevEndpoints),
     ep("dev-bootstrap", HTTP, ("POST", "/admin/bootstrap", "admin_bootstrap"), "/admin/bootstrap", Token, DevEndpoints),
@@ -330,15 +331,14 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
         &[
             "GET /.well-known/agent.json agent_card",
             "GET /v1/agents list_agents",
-            "POST /v1/agents create_agent",
             "GET /v1/agents/{id} get_agent",
             "PATCH /v1/agents/{id} update_agent",
             "DELETE /v1/agents/{id} delete_agent",
             "POST /v1/agents/{id}/suspend suspend_agent",
             "POST /v1/agents/{id}/reactivate reactivate_agent",
             "POST /v1/agents/{id}/revoke revoke_agent",
-            "GET /v1/agents/{id}/credentials list_credentials",
-            "DELETE /v1/agents/{id}/credentials/{cred_id} revoke_credential",
+            "GET /v1/agents/{id}/login get_login",
+            "PATCH /v1/agents/{id}/login update_login",
         ],
     ),
     (
@@ -1255,7 +1255,8 @@ const AGENT_TOKENS: &[&str] = &[
     "aat-issue",
     "aat-derive",
     "transaction-token",
-    "agent-api-key",
+    "agent-create",
+    "agent-secret",
 ];
 
 const BROKEN: &[(&str, &str)] = &[];
@@ -1326,7 +1327,8 @@ const TRACKED: &[(&str, Invariant, &str)] = &[
     ("aat-issue", Invariant::UserStatus, "#770"),
     ("aat-derive", Invariant::UserStatus, "#770"),
     ("transaction-token", Invariant::UserStatus, "#770"),
-    ("agent-api-key", Invariant::UserStatus, "#770"),
+    ("agent-create", Invariant::UserStatus, "#770"),
+    ("agent-secret", Invariant::UserStatus, "#770"),
     ("token[authorization_code]", Invariant::MfaPolicy, "#767"),
     (
         "token[authorization_code, org]",

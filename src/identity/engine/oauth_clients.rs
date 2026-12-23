@@ -78,7 +78,10 @@ impl EmbeddedIdentityEngine {
         Ok(client)
     }
 
-    fn check_client_registration_allowed(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+    pub(super) fn check_client_registration_allowed(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(), IdentityError> {
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "register_client",
@@ -590,7 +593,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
             });
         }
 
-        Ok(())
+        self.refuse_unserved_agent_login(realm_id, &client)
     }
 
     fn list_clients(
@@ -677,7 +680,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         if stored_hash.is_none() || !matched || archived {
             return Err(IdentityError::InvalidClientSecret);
         }
-        Ok(())
+        client.map_or(Ok(()), |c| self.refuse_unserved_agent_login(realm_id, &c))
     }
 
     fn regenerate_client_secret(
@@ -685,6 +688,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
     ) -> Result<String, IdentityError> {
+        self.refuse_agent_login(realm_id, client_id)?;
         let key = keys::encode_oauth_client(client_id);
         let bytes = self
             .storage
@@ -740,6 +744,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         request: &crate::identity::oidc::UpdateClientRequest,
     ) -> Result<OAuthClient, IdentityError> {
         self.require_active_realm(realm_id)?;
+        self.refuse_agent_login(realm_id, client_id)?;
         let touches_credentials = request.jwks.is_some()
             || request.assertion_public_key.is_some()
             || request.dpop_bound_access_tokens.is_some()
@@ -770,6 +775,15 @@ impl ClientEngine for EmbeddedIdentityEngine {
     }
 
     fn delete_client(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+    ) -> Result<(), IdentityError> {
+        self.refuse_agent_login(realm_id, client_id)?;
+        self.remove_client_for_import(realm_id, client_id)
+    }
+
+    fn remove_client_for_import(
         &self,
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
