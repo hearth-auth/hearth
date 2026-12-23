@@ -4,12 +4,13 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use hearth::audit::AuditEngine;
-use hearth::core::{RealmId, SessionId, UserId};
+use hearth::core::{Clock, RealmId, SessionId, Timestamp, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, UpdateUserRequest, UserStatus,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, UpdateRealmRequest,
+    UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Subject};
@@ -24,6 +25,8 @@ struct Rig {
     admin_session_id: SessionId,
     system_realm_id: RealmId,
     audit: Arc<dyn AuditEngine>,
+    storage: Arc<dyn StorageEngine>,
+    identity: Arc<dyn IdentityEngine>,
     tenant_realm_id: RealmId,
     tenant_realm_name: String,
     tenant_user_id: UserId,
@@ -173,6 +176,8 @@ fn build_rig() -> Rig {
         admin_session_id: admin_session.id().clone(),
         system_realm_id,
         audit,
+        storage,
+        identity,
         tenant_realm_id: tenant.id().clone(),
         tenant_realm_name: "jsoncsrf".to_string(),
         tenant_user_id: tenant_user.id().clone(),
@@ -389,6 +394,43 @@ async fn audit_events_and_prune_act_on_the_realm_in_the_path() {
         (StatusCode::OK, r#"{"deleted":0}"#),
         "nothing is older than the retention window"
     );
+}
+
+#[tokio::test]
+async fn a_manual_prune_keeps_what_the_retention_of_the_realm_keeps() {
+    let rig = build_rig();
+    let hundred_days_ago =
+        hearth::core::SystemClock.now().as_micros() - 100 * 24 * 60 * 60 * 1_000_000;
+    let past = hearth::core::FakeClock::new(Timestamp::from_micros(hundred_days_ago));
+    hearth::audit::EmbeddedAuditEngine::new(Arc::clone(&rig.storage), Arc::new(past))
+        .append(&hearth::audit::CreateAuditEvent {
+            realm_id: rig.tenant_realm_id.clone(),
+            actor: "test".to_string(),
+            action: hearth::audit::AuditAction::UserUpdated,
+            resource_type: "user".to_string(),
+            resource_id: rig.tenant_user_id.as_uuid().to_string(),
+            metadata: None,
+        })
+        .expect("an old event");
+    let uri = format!("/ui/admin/api/realms/{}/audit/prune", rig.tenant_realm_name);
+    for (days, deleted) in [(Some(365), 0), (None, 1)] {
+        let config = RealmConfig {
+            audit_retention_days: days,
+            ..RealmConfig::default()
+        };
+        rig.identity
+            .update_realm(
+                &rig.tenant_realm_id,
+                &UpdateRealmRequest {
+                    config: Some(config),
+                    ..UpdateRealmRequest::default()
+                },
+            )
+            .expect("retention");
+        let answer = admin_request(&rig, "POST", &uri, "").await;
+        let expected = format!(r#"{{"deleted":{deleted}}}"#);
+        assert_eq!(answer, (StatusCode::OK, expected), "{days:?}");
+    }
 }
 
 #[tokio::test]
