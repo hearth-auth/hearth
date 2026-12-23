@@ -37,6 +37,9 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   keeping the previous subject's answer. Public hook signatures are unchanged.
 
 ### Security
+- The OIDC discovery and JWKS responses are read as a size-capped stream (1 MiB), cancelling the
+  body instead of trusting `Content-Length`, so a malfunctioning or hostile metadata endpoint
+  cannot exhaust memory (`DiscoveryError` / `JWKSFetchError` when exceeded).
 - `clientSecret` is no longer an enumerable property on `HearthClient` or `IntrospectionClient`,
   so it is left out of `JSON.stringify` and `console.log` output while staying readable for the
   token calls that need it.

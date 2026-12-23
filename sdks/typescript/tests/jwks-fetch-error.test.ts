@@ -114,4 +114,15 @@ describe("JWKS fetch failures surface as JWKSFetchError (#635)", () => {
 
     expect(err).toBeInstanceOf(JWKSFetchError);
   });
+
+  it("the JWKS response exceeds the 1 MiB size cap", async () => {
+    const client = clientAnswering(() =>
+      Promise.resolve(new Response("a".repeat((1 << 20) + 16), { status: 200 })),
+    );
+
+    const err = await rejection(client.verify(await token()));
+
+    expect(err).toBeInstanceOf(JWKSFetchError);
+    expect(String((err as Error).message)).toContain("too large");
+  });
 });

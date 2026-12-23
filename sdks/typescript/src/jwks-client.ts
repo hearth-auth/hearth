@@ -12,6 +12,7 @@ import {
   TokenNotYetValidError,
   TokenVerificationError,
 } from "./errors.js";
+import { readJsonCapped, ResponseTooLargeError } from "./read-capped.js";
 
 /** Options for {@link JwksClient.verify}. */
 export interface VerifyOptions {
@@ -309,8 +310,11 @@ export class JwksClient {
     }
     let doc: unknown;
     try {
-      doc = await resp.json();
+      doc = await readJsonCapped(resp);
     } catch (err) {
+      if (err instanceof ResponseTooLargeError) {
+        throw new JWKSFetchError(`JWKS response too large: ${err.message}`, err);
+      }
       throw new JWKSFetchError("JWKS response is not valid JSON", err);
     }
     const keys = (doc as { keys?: unknown } | null)?.keys;

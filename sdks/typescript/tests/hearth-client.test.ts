@@ -96,6 +96,20 @@ describe("HearthClient — OIDC discovery", () => {
     await expect(client.discover()).rejects.toThrow(DiscoveryError);
   });
 
+  it("throws DiscoveryError when the discovery document exceeds the size cap", async () => {
+    // Over 1 MiB of body; the stream must be cancelled rather than buffered whole.
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response("a".repeat((1 << 20) + 16), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const client = new HearthClient({ issuerUrl: "https://auth.example.com" });
+    const err = await client.discover().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DiscoveryError);
+    expect(String((err as Error).message)).toContain("too large");
+  });
+
   it("throws DiscoveryError when discovery document is missing jwks_uri", async () => {
     mockFetch({ issuer: "https://auth.example.com" });
     const client = new HearthClient({ issuerUrl: "https://auth.example.com" });

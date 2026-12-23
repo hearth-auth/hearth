@@ -6,6 +6,7 @@ import {
   TokenExpiredError,
 } from "./errors.js";
 import { DEFAULT_AUDIENCE, JwksClient } from "./jwks-client.js";
+import { readJsonCapped, ResponseTooLargeError } from "./read-capped.js";
 import { IntrospectionClient, type IntrospectionResult } from "./introspection-client.js";
 import type {
   AccessTokenAuthorizationMode,
@@ -205,8 +206,11 @@ export class HearthClient {
 
     let doc: OidcConfiguration;
     try {
-      doc = (await resp.json()) as OidcConfiguration;
+      doc = (await readJsonCapped(resp)) as OidcConfiguration;
     } catch (err) {
+      if (err instanceof ResponseTooLargeError) {
+        throw new DiscoveryError(`OIDC discovery document too large: ${err.message}`, { cause: err });
+      }
       throw new DiscoveryError(`OIDC discovery returned invalid JSON`, {
         cause: err,
       });
