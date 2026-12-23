@@ -744,6 +744,10 @@ pub async fn admin_group_delete(
         Err(_) => return super::handlers_common::not_found("Group not found"),
     };
     let realm_name = target.0.name().to_string();
+    let removal = crate::rbac::AccessRemoval::Group(group_id.clone());
+    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
+        return refusal;
+    }
     match state.rbac.delete_group(target.id(), &group_id) {
         Ok(()) => {
             audit_group_event(&state, &session, &target.0, &group_id, "delete", None);
@@ -956,6 +960,10 @@ pub async fn admin_group_member_remove(
         "member_type": kind,
         "member_id": mid,
     });
+    let removal = crate::rbac::AccessRemoval::Member(group_id.clone(), member.clone());
+    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
+        return refusal;
+    }
     match state
         .rbac
         .remove_group_member(target.id(), &group_id, &member)
@@ -1119,6 +1127,7 @@ pub async fn admin_group_role_unassign(
         Ok(()) => {
             super::templates::redirect_with_flash(&detail_url, "Role removed.", "success", secure)
         }
+        Err(super::RoleNotRemoved::OwnRights) => own_admin_refusal(&headers),
         Err(super::RoleNotRemoved::NotHeld) => {
             super::handlers_common::not_found("Assignment not found")
         }

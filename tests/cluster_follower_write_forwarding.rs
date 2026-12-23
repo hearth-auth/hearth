@@ -12,8 +12,8 @@ use cluster_fixture::{
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, CreateAuditEvent, EmbeddedAuditEngine};
 use hearth::cluster::peer_identity::PeerStanding;
 use hearth::cluster::{
-    ClusterEngine, ClusterId, FollowerStamp, IncomingRpcDispatch, LeaderRpcAnswer, NodeInfo,
-    StoreDigest,
+    ClusterEngine, ClusterId, FollowerStamp, ForwardDeadline, IncomingRpcDispatch, LeaderRpcAnswer,
+    NodeInfo, StoreDigest,
 };
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
 use hearth::identity::prelude::*;
@@ -796,6 +796,7 @@ impl IncomingRpcDispatch for HeldAdoption {
         payload: &[u8],
         leader_quorum_ack_age_ms: Option<u64>,
         follower_stamp_echo: Option<FollowerStamp>,
+        leader_stamp: Option<FollowerStamp>,
         arrived: std::time::Instant,
     ) -> Result<LeaderRpcAnswer, String> {
         IncomingRpcDispatch::append_entries(
@@ -803,6 +804,7 @@ impl IncomingRpcDispatch for HeldAdoption {
             payload,
             leader_quorum_ack_age_ms,
             follower_stamp_echo,
+            leader_stamp,
             arrived,
         )
         .await
@@ -816,16 +818,24 @@ impl IncomingRpcDispatch for HeldAdoption {
         IncomingRpcDispatch::install_snapshot(&*self.engine, payload).await
     }
 
-    async fn forward_write(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
-        IncomingRpcDispatch::forward_write(&*self.engine, payload).await
+    async fn forward_write(
+        &self,
+        payload: &[u8],
+        deadline: Option<ForwardDeadline>,
+    ) -> Result<Vec<u8>, String> {
+        IncomingRpcDispatch::forward_write(&*self.engine, payload, deadline).await
     }
 
     async fn node_info(&self) -> Result<NodeInfo, String> {
         IncomingRpcDispatch::node_info(&*self.engine).await
     }
 
-    async fn forward_membership_change(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
-        IncomingRpcDispatch::forward_membership_change(&*self.engine, payload).await
+    async fn forward_membership_change(
+        &self,
+        payload: &[u8],
+        deadline: Option<ForwardDeadline>,
+    ) -> Result<Vec<u8>, String> {
+        IncomingRpcDispatch::forward_membership_change(&*self.engine, payload, deadline).await
     }
 }
 

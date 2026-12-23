@@ -396,7 +396,7 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | `hearth_storage_writes_in_flight` | gauge | — | Single-node storage writes in progress: running, or waiting for an `fsync`. Each one holds a thread (#596) |
 | `hearth_storage_write_permits` | gauge | — | Configured maximum single-node storage writes in progress (`storage.max_writes_in_flight`) |
 | `hearth_storage_writes_shed_total` | counter | — | Single-node storage writes refused (`503`/`Retry-After`) because `storage.max_writes_in_flight` writes were already in progress |
-| `hearth_cluster_forwarded_writes_total` | counter | `outcome` | Cluster mode: writes this node forwarded to the Raft leader, by outcome — a fixed set: `committed`, `not_applied_locally`, `not_leader`, `unreachable`, `busy`, `rejected`, `outcome_unknown` (all present at 0). See the clustering guide (H-3) |
+| `hearth_cluster_forwarded_writes_total` | counter | `outcome` | Cluster mode: writes this node forwarded to the Raft leader, by outcome (`too_late` is counted by the leader that refused the write) — a fixed set: `committed`, `not_applied_locally`, `not_leader`, `too_late`, `unreachable`, `busy`, `rejected`, `outcome_unknown` (all present at 0). See the clustering guide (H-3) |
 
 ### `observability`
 
@@ -419,7 +419,7 @@ Operational limits and timeouts.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `request_timeout_secs` | integer | `30` | Maximum time in seconds for a single HTTP request. |
+| `request_timeout_secs` | integer | `30` | Maximum time in seconds for a single HTTP request. After it the client gets `504`; the outcome of a write is then unknown. With a `cluster:` section it must be more than 3 s longer than `cluster.write_timeout_ms` (at least `14` with the default write bound), else the server refuses the file. |
 | `shutdown_timeout_secs` | integer | `10` | Drain deadline in seconds after a shutdown signal (SIGINT or SIGTERM). Every listener — HTTP(S), the HTTP→HTTPS redirect and the Raft peer server — stops accepting and starts draining at the signal, and all of them share this one deadline, so the whole drain takes at most this long. **Must be less than `terminationGracePeriodSeconds`** in Kubernetes; the Helm chart default is 60 s, leaving a 30 s buffer above the recommended production value of 30 s. |
 | `max_connections` | integer | `1024` | Maximum concurrent connections served per listener (the HTTP(S) listener and the redirect listener each have their own allowance). |
 | `queue_depth` | integer | `4096` | Connections allowed to wait for one of the `max_connections` slots; past that, new connections are closed immediately. |
@@ -1262,8 +1262,40 @@ Per-realm security policy.
 
 #### `realms.<name>.security.cidr_policy` (A-9)
 
-Tenant-managed network allow/deny lists, consulted on the login form before any
-password hashing. Evaluation is deny first, then allow: a `deny` match refuses
+Tenant-managed network allow/deny lists. These answer `403` to a refused address before
+they change anything:
+
+- every sign-in, sign-up and recovery page, and every pending second-factor or
+  required-action page
+- sign-in through an outside provider (OIDC and SAML), before an account is created or linked
+- the passkey and magic-link sign-in API
+- every page that needs a web session, the account and device pages, the authorization
+  endpoint and the admin console included. The session ends, and the user signs in again
+  from an allowed address. This also happens after a single request from a refused or
+  unreadable address, and when somebody else uses a copied cookie from one. A silent
+  authorization request (`prompt=none`) answers `login_required` to the app instead,
+  except a request that is signed or pushed: Hearth answers that with the `403` page.
+
+The list checks the address of the browser, never of an app's server: the code exchange,
+`client_credentials`, token exchange, SCIM and the admin API with a token are not checked by
+the caller's address. An app or device session keeps the address of the browser that approved
+it. Each refresh checks that address against the current list, so a stricter list ends the
+session at its next refresh (`invalid_grant`). An access token that is already issued works
+until a refused refresh ends its session, or until it expires. A session that holds no address
+ends too when the realm has a list.
+
+Behind a reverse proxy, list the proxy in `server.trusted_proxies` and let it send
+`X-Forwarded-For`. Without the first, every user has the proxy's address. A request from a
+trusted proxy with no client address, or with one that cannot be read, is refused in a realm
+with a list.
+
+A refusal writes a `login_failed` audit event with `metadata.reason` `network_policy` and the
+address in `metadata.ip`.
+
+**If you locked yourself out:** the list lives in `hearth.yaml`, so no sign-in is needed to
+change it. Edit `cidr_policy` on the server and restart Hearth or send `SIGHUP`.
+
+Evaluation is deny first, then allow: a `deny` match refuses
 outright; otherwise a non-empty `allow` list refuses every address it does not
 contain. Both lists empty means no network restriction. (Both lists are empty by
 default.) A `deny` entry inside an allowed range therefore carves an exception
@@ -1299,8 +1331,8 @@ realms:
           - "198.51.100.0/24"
 ```
 
-> A refused login renders the same generic page as any other failure, so the
-> policy is not an account-enumeration oracle.
+> The check runs before any account is looked up, and the `403` is the same with or
+> without an account, so the policy is not an account-enumeration oracle.
 
 ### `realms.<name>.web`
 

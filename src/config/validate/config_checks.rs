@@ -194,7 +194,11 @@ impl Config {
         }
 
         validate_trusted_proxies(&self.server, issues);
-        validate_cluster_all(self.cluster.as_ref(), issues);
+        validate_cluster_all(
+            self.cluster.as_ref(),
+            self.operational.request_timeout_secs,
+            issues,
+        );
         validate_cidr_policies(self.realms.as_ref(), issues);
         validate_argon2_costs_all(&self.auth, self.realms.as_ref(), self.dev_mode, issues);
 

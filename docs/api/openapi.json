@@ -4632,7 +4632,7 @@
             "description": "Accepted. The same answer whether or not the address has an account; a link is mailed only to an address that can sign in.\n"
           },
           "403": {
-            "description": "The caller is challenged: resend with a solved `captcha_token`. `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`.\n"
+            "description": "The caller is challenged: resend with a solved `captcha_token`. `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`. Or the realm's network list refuses the caller's address: the body has no such code, and a `captcha_token` does not help.\n"
           },
           "429": {
             "description": "Rate limited (`HEARTH_RATE_LIMITED`); retry after `Retry-After` seconds.\n"
@@ -4650,6 +4650,9 @@
         "responses": {
           "200": {
             "description": "PublicKeyCredentialRequestOptions JSON"
+          },
+          "403": {
+            "description": "The realm's network list refuses the caller's address"
           }
         }
       }
@@ -4736,7 +4739,7 @@
             "description": "The user is not active."
           },
           "403": {
-            "description": "The realm is suspended or does not allow sign-in with a passkey, or the caller is challenged: then `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`, and the caller resends with a solved `captcha_token`.\n"
+            "description": "The realm is suspended or does not allow sign-in with a passkey, or the caller is challenged: then `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`, and the caller resends with a solved `captcha_token`. Or the realm's network list refuses the caller's address: the body has no such code, and a `captcha_token` does not help.\n"
           },
           "429": {
             "description": "Rate limited (`HEARTH_RATE_LIMITED`); retry after `Retry-After` seconds.\n"
@@ -5755,15 +5758,30 @@
           "process_epoch": {
             "type": "integer",
             "format": "int64",
-            "description": "Random per follower process. A follower ignores an echo from another\nprocess: its monotonic clock restarted with it."
+            "description": "Random per node process. A node ignores an echo from another process:\nits monotonic clock restarted with it."
           },
           "monotonic_ms": {
             "type": "integer",
             "format": "int64",
-            "description": "Milliseconds on the follower's monotonic read-gate clock."
+            "description": "Milliseconds on the node's monotonic read-gate clock."
           }
         },
-        "description": "A reading of a follower's monotonic clock."
+        "description": "A reading of a node's monotonic clock: a follower's in an AppendEntries\nanswer, the leader's in an AppendEntries request."
+      },
+      "v1ForwardDeadline": {
+        "type": "object",
+        "properties": {
+          "leader_stamp": {
+            "$ref": "#/components/schemas/v1FollowerStamp",
+            "description": "The newest leader_stamp the follower received from the leader it calls."
+          },
+          "good_for_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long the follower waits for the answer, in milliseconds."
+          }
+        },
+        "description": "Until when the leader may propose a forwarded call, on the leader's own\nclock: good_for_ms after leader_stamp. The follower received the stamp\nbefore it sent the call and waits good_for_ms from the sending, so the\nleader's limit passes before the follower gives up. No clock is compared\nacross nodes."
       },
       "v1ForwardMembershipChangeResponse": {
         "type": "object",
