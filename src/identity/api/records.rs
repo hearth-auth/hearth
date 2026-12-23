@@ -72,6 +72,12 @@ pub trait RecordEngine: Send + Sync {
 
     fn remove_moved_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
 
+    fn remove_unfinished_copy(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError>;
+
     fn import_mfa_factor(
         &self,
         realm_id: &RealmId,

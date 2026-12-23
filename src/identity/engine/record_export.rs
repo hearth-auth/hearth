@@ -642,6 +642,31 @@ impl RecordEngine for EmbeddedIdentityEngine {
         self.delete_user_impl(realm_id, user_id, None)
     }
 
+    fn remove_unfinished_copy(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
+        let reservation = match self.get_user(realm_id, user_id)? {
+            Some(user) => {
+                let key = keys::encode_email_reserved(user.email());
+                let before = self.storage.get(realm_id, &key);
+                Some((key, before.map_err(Self::storage_err)?))
+            }
+            None => None,
+        };
+        match self.delete_user_impl(realm_id, user_id, None) {
+            Ok(()) | Err(IdentityError::UserNotFound) => {}
+            Err(e) => return Err(e),
+        }
+        match reservation {
+            Some((key, Some(before))) => self.storage.put(realm_id, &key, &before),
+            Some((key, None)) => self.storage.delete(realm_id, &key),
+            None => Ok(()),
+        }
+        .map_err(Self::storage_err)
+    }
+
     fn import_mfa_factor(
         &self,
         realm_id: &RealmId,

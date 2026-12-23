@@ -434,10 +434,9 @@ fn try_migrate_user(
     };
     let remove_copy = || -> Result<(), String> {
         mark(COPYING_MARKER)?;
-        match engine.remove_moved_user(dst_realm_id, user_id) {
-            Ok(()) | Err(IdentityError::UserNotFound) => {}
-            Err(e) => return Err(format!("the unfinished copy was not removed: {e}")),
-        }
+        engine
+            .remove_unfinished_copy(dst_realm_id, user_id)
+            .map_err(|e| format!("the unfinished copy was not removed: {e}"))?;
         storage
             .delete(&keys::system_realm_id(), &progress_key)
             .map_err(|e| format!("the progress was not stored: {e}"))

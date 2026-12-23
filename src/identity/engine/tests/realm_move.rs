@@ -270,7 +270,13 @@ impl Portal {
             let key = String::from_utf8_lossy(&row.key).into_owned();
             (key, row.value)
         });
-        let of_the_realm = ["audit:", "email:reserved:", "mfa:dek:", "usr:srch:ob:"];
+        let of_the_realm = [
+            "audit:",
+            "mfa:dek:",
+            "usr:srch:ob:",
+            "rba:role_use:",
+            "rba:group_use:",
+        ];
         rows.filter(|(key, _)| !of_the_realm.iter().any(|prefix| key.starts_with(prefix)))
             .collect()
     }
@@ -1079,4 +1085,40 @@ fn a_half_copy_goes_even_when_the_user_was_deleted_in_the_source() {
         assert!(!portal.arrived(), "{when}");
     }
     assert!(half > 5, "only {half} half copies");
+}
+
+#[test]
+fn an_address_that_was_reserved_before_a_failed_move_stays_reserved() {
+    let mut removed = 0;
+    for write in 0..40 {
+        let portal = Portal::new();
+        let request = CreateUserRequest {
+            email: "alice@example.com".to_string(),
+            display_name: "Earlier Alice".to_string(),
+            ..Default::default()
+        };
+        let earlier = portal.engine.create_user(&portal.destination, &request);
+        portal
+            .engine
+            .delete_user(&portal.destination, earlier.expect("user").id())
+            .expect("delete");
+        let before = portal.destination_rows();
+        assert!(before
+            .iter()
+            .any(|(key, _)| key.starts_with("email:reserved:")));
+        portal.storage.arm(write, true);
+        let first = portal.move_to(&portal.destination);
+        portal.storage.arm(NEVER, true);
+        if portal.arrived() {
+            continue;
+        }
+
+        assert_eq!(
+            portal.destination_rows(),
+            before,
+            "write {write}: {first:?}"
+        );
+        removed += 1;
+    }
+    assert!(removed > 3, "only {removed} runs failed");
 }

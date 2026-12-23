@@ -26,6 +26,7 @@ const NOT_ON_FACADE: &[&str] = &[
     "read_snapshot",
     "read_view",
     "remove_moved_user",
+    "remove_unfinished_copy",
 ];
 
 fn trait_methods() -> BTreeSet<String> {
