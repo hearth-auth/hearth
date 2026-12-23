@@ -162,3 +162,30 @@ fn an_audit_retention_of_more_than_a_hundred_years_is_refused() {
         assert_eq!(check(days), vec![reason]);
     }
 }
+
+#[test]
+fn a_source_realm_feeds_one_destination() {
+    for (second, reported) in [
+        ("copy_from: production", true),
+        ("migrate_from: production", true),
+        ("copy_from: archive", false),
+    ] {
+        let config = Config::from_yaml_str_unchecked(&format!(
+            "realms:\n  staging:\n    copy_from: production\n  testing:\n    {second}\n"
+        ))
+        .expect("parse");
+        let issues = config.validate_all();
+        let found: Vec<&str> = issues
+            .iter()
+            .filter(|issue| issue.reason.contains("'production'"))
+            .map(|issue| issue.reason.as_str())
+            .collect();
+        assert_eq!(found.len(), usize::from(reported), "{second}: {issues:?}");
+        assert!(
+            found
+                .iter()
+                .all(|r| r.contains("staging") && r.contains("testing")),
+            "{found:?}"
+        );
+    }
+}

@@ -6,9 +6,14 @@ use serde::Deserialize;
 use crate::core::{ClientId, RealmId, UserId};
 use crate::identity::migration::credentials::{parse_keycloak_credential, KeycloakCredential};
 use crate::identity::migration::error::MigrationError;
+use crate::identity::migration::restrictions::{
+    imported_realm_config, no_consent_note, realm_mfa_note, third_party_note, KeptRestrictions,
+};
+use crate::identity::totp::StoredMfaState;
 use crate::identity::{
-    CreateRealmRequest, IdentityEngine, ImportClientRequest, ImportUserRequest, MigrationReport,
-    RawCredential, UserStatus,
+    CreateRealmRequest, IdentityEngine, IdentityError, ImportClientRequest, ImportUserRequest,
+    MfaFactorExport, MigrationReport, RawCredential, RequiredAction, RestoredUserState,
+    UpdateUserRequest, UserStatus,
 };
 use crate::rbac::{AssignRoleRequest, CreateRoleRequest, RbacEngine, RoleId, Scope, Subject};
 
@@ -40,6 +45,10 @@ pub struct KeycloakUser {
     pub credentials: Vec<KeycloakCredential>,
     #[serde(default, rename = "realmRoles")]
     pub realm_roles: Vec<String>,
+    #[serde(default, rename = "emailVerified")]
+    pub email_verified: bool,
+    #[serde(default, rename = "requiredActions")]
+    pub required_actions: Vec<String>,
 }
 
 fn default_enabled() -> bool {
@@ -61,6 +70,8 @@ pub struct KeycloakClient {
     pub public_client: bool,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    #[serde(default, rename = "consentRequired")]
+    pub consent_required: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -74,11 +85,6 @@ pub struct KeycloakRole {
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct ImportOptions {
-    pub dry_run: bool,
 }
 
 pub struct KeycloakImporter {
@@ -99,7 +105,6 @@ impl KeycloakImporter {
         &self,
         export: &KeycloakRealmExport,
         requested_realm: Option<RealmId>,
-        options: &ImportOptions,
     ) -> Result<MigrationReport, MigrationError> {
         let mut report = MigrationReport::default();
 
@@ -111,28 +116,16 @@ impl KeycloakImporter {
                 .map(RealmId::new)
         });
 
-        if options.dry_run {
-            report.realm_id = realm_id_hint;
-            report.users_imported = export.users.len();
-            report.clients_imported = export.clients.iter().filter(|c| c.enabled).count();
-            report.role_assignments_written =
-                export.users.iter().map(|u| u.realm_roles.len()).sum();
-            report.warnings.push(format!(
-                "dry-run: no changes written to storage (realm='{}')",
-                export.realm
-            ));
-            return Ok(report);
-        }
-
         let realm_request = CreateRealmRequest {
             name: export.realm.clone(),
-            config: None,
+            config: Some(imported_realm_config()),
         };
         let realm = self
             .identity
             .import_realm(&realm_request, realm_id_hint, None)?;
         let realm_id = realm.id().clone();
         report.realm_id = Some(realm_id.clone());
+        report.warnings.push(realm_mfa_note(&export.realm));
 
         let mut user_ids_by_keycloak_key: std::collections::HashMap<String, UserId> =
             std::collections::HashMap::new();
@@ -158,6 +151,8 @@ impl KeycloakImporter {
             }
         }
 
+        let mut third_party = Vec::new();
+        let mut without_consent = Vec::new();
         for (idx, kc) in export.clients.iter().enumerate() {
             if !kc.enabled {
                 report
@@ -166,7 +161,13 @@ impl KeycloakImporter {
                 continue;
             }
             match self.import_single_client(&realm_id, kc) {
-                Ok(()) => report.clients_imported += 1,
+                Ok(client_name) => {
+                    report.clients_imported += 1;
+                    if kc.consent_required == Some(false) {
+                        without_consent.push(client_name.clone());
+                    }
+                    third_party.push(client_name);
+                }
                 Err(e) => {
                     report.warnings.push(format!(
                         "failed to import client #{idx} ('{}'): {e}",
@@ -175,6 +176,9 @@ impl KeycloakImporter {
                 }
             }
         }
+
+        report.warnings.extend(third_party_note(&third_party));
+        report.warnings.extend(no_consent_note(&without_consent));
 
         self.emit_role_assignments(&realm_id, export, &user_ids_by_keycloak_key, &mut report)?;
         warn_undeclared_roles(export, &mut report);
@@ -316,6 +320,16 @@ impl KeycloakImporter {
             None => None,
         };
 
+        let kept = KeptRestrictions::read(ku);
+        for what in &kept.left_out {
+            warnings.push(format!("user {email}: {what}"));
+        }
+        let mut required_actions = kept.required_actions;
+        let enroll_again = required_actions.contains(&RequiredAction::EnrollMfa);
+        if kept.totp.is_some() && !enroll_again {
+            required_actions.push(RequiredAction::EnrollMfa);
+        }
+
         let first_name = ku.first_name.clone().unwrap_or_default();
         let last_name = ku.last_name.clone().unwrap_or_default();
 
@@ -328,10 +342,24 @@ impl KeycloakImporter {
             status,
             credential,
             attributes: BTreeMap::new(),
-            restored: None,
+            restored: Some(RestoredUserState {
+                required_actions,
+                email_verified: ku.email_verified,
+                email_otp_enabled: false,
+                created_at: None,
+                updated_at: None,
+            }),
         };
 
         let user = self.identity.import_user(realm_id, &request)?;
+        if let Some(state) = kept.totp {
+            if let Err(e) = self.import_totp(realm_id, user.id(), state, enroll_again) {
+                warnings.push(format!(
+                    "user {}: the authenticator app was not imported and must be set up again: {e}",
+                    request.email
+                ));
+            }
+        }
         Ok(UserOutcome {
             user_id: user.id().clone(),
             credential_skipped,
@@ -339,11 +367,33 @@ impl KeycloakImporter {
         })
     }
 
+    fn import_totp(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        state: StoredMfaState,
+        enroll_again: bool,
+    ) -> Result<(), IdentityError> {
+        let factor = MfaFactorExport::Totp {
+            user_id: user_id.clone(),
+            state,
+        };
+        self.identity.import_mfa_factor(realm_id, &factor, false)?;
+        if !enroll_again {
+            let done = UpdateUserRequest {
+                remove_required_actions: vec![RequiredAction::EnrollMfa],
+                ..UpdateUserRequest::default()
+            };
+            self.identity.update_user(realm_id, user_id, &done)?;
+        }
+        Ok(())
+    }
+
     fn import_single_client(
         &self,
         realm_id: &RealmId,
         kc: &KeycloakClient,
-    ) -> Result<(), MigrationError> {
+    ) -> Result<String, MigrationError> {
         let id = kc
             .id
             .as_deref()
@@ -381,15 +431,16 @@ impl KeycloakImporter {
             client_secret,
             grant_types,
             slug: None,
-            trust_level: crate::identity::ClientTrustLevel::FirstParty,
+            trust_level: crate::identity::ClientTrustLevel::ThirdParty,
+            require_consent: kc.consent_required,
             declared_scopes: Vec::new(),
             consent_spans_orgs: false,
             id_token_signed_response_alg: None,
             ..Default::default()
         };
 
-        self.identity.import_client(realm_id, &request)?;
-        Ok(())
+        let client = self.identity.import_client(realm_id, &request)?;
+        Ok(client.client_name().to_string())
     }
 }
 

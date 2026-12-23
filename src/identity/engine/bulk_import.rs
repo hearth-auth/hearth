@@ -118,8 +118,8 @@ impl EmbeddedIdentityEngine {
             last_name,
             request.status,
             restored.map_or_else(Vec::new, |r| r.required_actions.clone()),
-            restored.map_or(now, |r| r.created_at),
-            restored.map_or(now, |r| r.updated_at),
+            restored.and_then(|r| r.created_at).unwrap_or(now),
+            restored.and_then(|r| r.updated_at).unwrap_or(now),
         );
         if let Some(r) = restored {
             user.set_email_verified(r.email_verified);

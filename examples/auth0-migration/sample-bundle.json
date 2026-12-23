@@ -44,6 +44,7 @@
       "client_id": "acme-spa-clientid-auth0",
       "name": "Acme Corp Web App",
       "app_type": "spa",
+      "is_first_party": true,
       "callbacks": [
         "https://app.acme-corp.test/callback",
         "http://localhost:3000/callback"
@@ -54,6 +55,7 @@
       "client_id": "acme-backend-clientid-auth0",
       "name": "Acme Corp Backend API",
       "app_type": "non_interactive",
+      "is_first_party": true,
       "client_secret": "acme-backend-super-secret-placeholder",
       "callbacks": [],
       "grant_types": ["client_credentials"]

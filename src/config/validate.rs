@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use super::editor::hidden_secret_issue;
@@ -248,6 +249,7 @@ impl Config {
                 });
             }
         }
+        validate_migration_sources(self.realms.as_ref(), &mut issues);
         validate_realm_web_configs_all(self.realms.as_ref(), &mut issues);
         if let Some(methods) = &self.auth.mfa_methods {
             if let Err(reason) = check_mfa_methods(methods) {
@@ -526,7 +528,7 @@ fn validate_auth_password_costs(auth: &AuthConfig, issues: &mut Vec<ValidationIs
 
 fn validate_argon2_ceilings(
     auth: &AuthConfig,
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let mut check = |field: String, memory: Option<u32>, time: Option<u32>| {
@@ -595,7 +597,7 @@ pub fn cluster_join_existing_warning(cluster: &ClusterConfig) -> Option<String> 
 
 fn validate_argon2_costs_all(
     auth: &crate::config::AuthConfig,
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     dev_mode: bool,
     issues: &mut Vec<ValidationIssue>,
 ) {
@@ -632,7 +634,7 @@ fn validate_argon2_costs_all(
 }
 
 fn validate_cidr_policies(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let Some(realms) = realms else { return };
@@ -788,7 +790,7 @@ fn email_transport_log_reason(realm_name: &str, why: &str) -> String {
 }
 
 fn validate_email_transport_log_prod_all(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let Some(realms) = realms else { return };
@@ -803,7 +805,7 @@ fn validate_email_transport_log_prod_all(
 }
 
 fn validate_realm_protected_resources_all(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     dev_mode: bool,
     issues: &mut Vec<ValidationIssue>,
 ) {
@@ -879,7 +881,7 @@ fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue
 }
 
 fn validate_realm_introspection_clients_all(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let Some(realms) = realms else { return };
@@ -914,7 +916,7 @@ fn validate_realm_introspection_clients_all(
 }
 
 fn validate_realm_federation_keys_all(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let Some(realms) = realms else { return };
@@ -1103,7 +1105,7 @@ fn validate_branding_all(branding: &BrandingConfig, issues: &mut Vec<ValidationI
 }
 
 fn validate_realm_web_configs_all(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let Some(realms) = realms else { return };
@@ -1141,9 +1143,34 @@ fn validate_realm_web_configs_all(
     }
 }
 
+fn validate_migration_sources(
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let mut destinations: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (name, realm) in realms.into_iter().flatten() {
+        if let Some(source) = realm.migrate_from.as_ref().or(realm.copy_from.as_ref()) {
+            destinations.entry(source).or_default().push(name);
+        }
+    }
+    for (source, mut names) in destinations {
+        names.sort_unstable();
+        if let [first, second, ..] = names[..] {
+            issues.push(ValidationIssue {
+                field: format!("realms.{second}"),
+                reason: format!(
+                    "the realms '{first}' and '{second}' both take their users from the realm \
+                     '{source}'; a source realm is migrated once, so the second one would get \
+                     no users. Remove `migrate_from` or `copy_from` from one of them"
+                ),
+            });
+        }
+    }
+}
+
 fn validate_mfa_is_satisfiable(
     global: &AuthConfig,
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let Some(realms) = realms else { return };
@@ -1280,7 +1307,7 @@ fn validate_app_jwks(
 }
 
 fn validate_realm_applications_all(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let Some(realms) = realms else { return };

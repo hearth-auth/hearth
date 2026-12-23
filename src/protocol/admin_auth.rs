@@ -293,20 +293,7 @@ pub(crate) fn realms_are_yaml_managed() -> axum::response::Response {
         .into_response()
 }
 
-pub const SUPERUSER_PERMISSION: &str = "hearth.admin";
-
-pub const ADMIN_PERMISSIONS: &[&str] = &[
-    SUPERUSER_PERMISSION,
-    "hearth.users.admin",
-    "hearth.clients.admin",
-    "hearth.realm.admin",
-    "hearth.agents.admin",
-];
-
-#[must_use]
-pub fn is_admin_permission(permission: &str) -> bool {
-    ADMIN_PERMISSIONS.contains(&permission)
-}
+pub use crate::rbac::{is_admin_permission, ADMIN_PERMISSIONS, SUPERUSER_PERMISSION};
 
 #[must_use]
 pub fn grants_admin_permission(permissions: &[String], required: &str) -> bool {
