@@ -70,5 +70,6 @@ pub trait KeyEngine: Send + Sync {
         id_token_rsa_pkcs8: Option<&[u8]>,
     ) -> Result<(), IdentityError>;
 
-    fn check_realm_settings(&self, config: &RealmConfig) -> Result<(), IdentityError>;
+    fn restorable_realm_settings(&self, config: &RealmConfig)
+        -> Result<RealmConfig, IdentityError>;
 }

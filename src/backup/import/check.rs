@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::Path;
 
 use super::{
     archive_fingerprint, debug, drain, open_member, read_small, warn, AgentExport, ArchiveReader,
@@ -24,6 +26,26 @@ pub(super) struct CheckedRealm {
     pub(super) realm: Realm,
     pub(super) members: CheckedMembers,
     pub(super) shortfalls: Vec<Conflict>,
+}
+
+impl CheckedArchive {
+    pub fn check_room(&self, data_dir: &Path) -> std::io::Result<()> {
+        let records = self.realms.iter().map(|realm| realm.members.bytes).sum();
+        crate::backup::room::check_data_room(data_dir, records)
+    }
+}
+
+struct CountingReader<'r> {
+    inner: &'r mut dyn Read,
+    count: &'r mut u64,
+}
+
+impl Read for CountingReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        *self.count += read as u64;
+        Ok(read)
+    }
 }
 
 impl BackupImporter {
@@ -187,6 +209,7 @@ impl BackupImporter {
         let mut progress = RestoreProgress::new("check", progress_interval);
         let mut chain: Option<crate::audit::AuditChainMaterial> = None;
         let mut recheck_audit = false;
+        let mut bytes = 0;
         reader.visit_realm_members(realm_slug, &mut |path, raw| {
             let name = path.strip_prefix(&prefix).unwrap_or(path);
             let Some(name) = RECOGNIZED_MEMBERS.iter().copied().find(|m| *m == name) else {
@@ -201,7 +224,11 @@ impl BackupImporter {
                 });
             }
             let mut records = 0;
-            let mut member = open_member(path, raw, dek)?;
+            let mut raw = CountingReader {
+                inner: raw,
+                count: &mut bytes,
+            };
+            let mut member = open_member(path, &mut raw, dek)?;
             match name {
                 "realm.json" => checked.realm_json = Some(read_small(&mut *member, path)?),
                 "signing_key.json" => {
@@ -239,6 +266,7 @@ impl BackupImporter {
             checked.present.insert(name, records);
             Ok(())
         })?;
+        checked.bytes = bytes;
 
         if let Some(audit) = checked.audit.as_mut() {
             match &chain {
@@ -282,6 +310,7 @@ impl BackupImporter {
 
 #[derive(Default)]
 pub(super) struct CheckedMembers {
+    pub(super) bytes: u64,
     pub(super) present: BTreeMap<&'static str, u64>,
     pub(super) realm_json: Option<Zeroizing<Vec<u8>>>,
     pub(super) signing_key: Option<Zeroizing<Vec<u8>>>,

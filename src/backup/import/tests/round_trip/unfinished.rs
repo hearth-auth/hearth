@@ -642,8 +642,9 @@ fn a_restored_user_holds_everything_it_held_before() {
     assert_eq!(missing(&after, &before), Vec::<String>::new());
 }
 
-#[test]
-fn a_realm_with_a_setting_that_create_refuses_is_refused_before_any_write() {
+const LOW_COST_PASSWORD: &str = "seven grey herons on a tin roof";
+
+fn archive_with_password_costs(memory: u32, time: u32) -> (TempDir, RealmId, UserId) {
     let source = make_rig_with(
         crate::storage::wal::SyncMode::None,
         IdentityConfig {
@@ -651,8 +652,15 @@ fn a_realm_with_a_setting_that_create_refuses_is_refused_before_any_write() {
             ..IdentityConfig::default()
         },
     );
-    let target = make_rig();
-    let (realm, _) = realm_with_user(&source);
+    let (realm, user) = realm_with_user(&source);
+    source
+        .identity
+        .set_password(
+            &realm,
+            &user,
+            &CleartextPassword::from_string(LOW_COST_PASSWORD.to_string()),
+        )
+        .expect("password");
     let stored = source
         .identity
         .get_realm(&realm)
@@ -664,7 +672,8 @@ fn a_realm_with_a_setting_that_create_refuses_is_refused_before_any_write() {
             &realm,
             &UpdateRealmRequest {
                 config: Some(RealmConfig {
-                    password_memory_cost: Some(8),
+                    password_memory_cost: Some(memory),
+                    password_time_cost: Some(time),
                     ..stored.config().clone()
                 }),
                 ..UpdateRealmRequest::default()
@@ -672,19 +681,59 @@ fn a_realm_with_a_setting_that_create_refuses_is_refused_before_any_write() {
         )
         .expect("a test engine accepts it");
     let dir = TempDir::new().expect("tmpdir");
-    let path = dir.path().join("a.bak");
-    write_archive(&source, &realm, &path);
-    let reader = BackupArchive::open(&path).expect("open");
+    write_archive(&source, &realm, &dir.path().join("a.bak"));
+    (dir, realm, user)
+}
+
+fn restore_archive_in(dir: &TempDir, target: &TestRig) -> Result<ImportReport, BackupError> {
+    let reader = BackupArchive::open(&dir.path().join("a.bak")).expect("open");
     let slug = reader.realms()[0].slug.clone();
+    importer(target).import_realm(&slug, &reader, &opts_with_passphrase())
+}
 
-    let err = importer(&target)
-        .import_realm(&slug, &reader, &opts_with_passphrase())
-        .expect_err("the setting is refused");
+#[test]
+fn password_costs_above_the_limit_are_refused_before_any_write() {
+    for (memory, time, named) in [
+        (1_048_577, 2, "password_memory_cost 1048577"),
+        (19_456, u32::MAX, "password_time_cost 4294967295"),
+    ] {
+        let (dir, realm, _) = archive_with_password_costs(memory, time);
+        let target = make_rig();
 
-    let text = err.to_string();
-    assert!(
-        text.contains(stored.name()) && text.contains("memory_cost 8 KiB"),
-        "{text}"
+        let err = restore_archive_in(&dir, &target).expect_err("the setting is refused");
+
+        let text = err.to_string();
+        assert!(text.contains(SLUG) && text.contains(named), "{text}");
+        assert!(target.identity.get_realm(&realm).expect("get").is_none());
+    }
+}
+
+#[test]
+fn password_costs_below_the_floor_are_raised_and_the_users_still_sign_in() {
+    let (dir, realm, user) = archive_with_password_costs(8, 1);
+    let target = make_rig();
+
+    let report = restore_archive_in(&dir, &target).expect("restore");
+
+    let config = target
+        .identity
+        .get_realm(&realm)
+        .expect("get")
+        .expect("realm")
+        .config()
+        .clone();
+    assert_eq!(
+        (config.password_memory_cost, config.password_time_cost),
+        (Some(19_456), Some(2))
     );
-    assert!(target.identity.get_realm(&realm).expect("get").is_none());
+    let said: Vec<&str> = report.conflicts.iter().map(|c| c.reason.as_str()).collect();
+    assert!(
+        matches!(said[..], [line] if line.contains("19456 KiB with time cost 2")),
+        "{said:?}"
+    );
+    let password = CleartextPassword::from_string(LOW_COST_PASSWORD.to_string());
+    assert!(target
+        .identity
+        .verify_password(&realm, &user, &password)
+        .expect("verify"));
 }

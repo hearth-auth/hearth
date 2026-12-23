@@ -152,6 +152,7 @@ fn restore_refusal_status(kind: crate::backup::RestoreRefusalKind) -> StatusCode
         RestoreRefusalKind::Forbidden => StatusCode::FORBIDDEN,
         RestoreRefusalKind::Conflict => StatusCode::CONFLICT,
         RestoreRefusalKind::NotFound => StatusCode::NOT_FOUND,
+        RestoreRefusalKind::InsufficientStorage => StatusCode::INSUFFICIENT_STORAGE,
         RestoreRefusalKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         RestoreRefusalKind::BadRequest => StatusCode::BAD_REQUEST,
     }
@@ -211,10 +212,12 @@ pub(super) async fn admin_backup_restore(
         return no_room(&e);
     }
 
-    let file_found = match spool_restore_upload(&mut multipart, &mut async_tmp).await {
-        Ok(found) => found,
-        Err(response) => return response,
-    };
+    let file_found =
+        match spool_restore_upload(&mut multipart, &mut async_tmp, crate::backup::check_room).await
+        {
+            Ok(found) => found,
+            Err(response) => return response,
+        };
 
     if !file_found {
         return (
@@ -248,6 +251,7 @@ pub(super) async fn admin_backup_restore(
                 metadata: None,
             },
             requested_in: auth.realm_id.clone(),
+            data_dir: state.backup_marker_dir.clone(),
         })
         .await;
 
@@ -265,6 +269,7 @@ fn no_room(e: &std::io::Error) -> axum::response::Response {
 async fn spool_restore_upload(
     multipart: &mut axum::extract::Multipart,
     async_tmp: &mut tokio::fs::File,
+    check_room: impl Fn(u64) -> std::io::Result<()>,
 ) -> Result<bool, axum::response::Response> {
     let mut file_found = false;
     'fields: while let Ok(Some(field)) = multipart.next_field().await {
@@ -279,7 +284,7 @@ async fn spool_restore_upload(
         loop {
             match field.chunk().await {
                 Ok(Some(chunk)) => {
-                    if let Err(e) = crate::backup::check_room(chunk.len() as u64) {
+                    if let Err(e) = check_room(chunk.len() as u64) {
                         return Err(no_room(&e));
                     }
                     if let Err(e) = async_tmp.write_all(&chunk).await {
@@ -388,4 +393,39 @@ fn restore_report(
         "errors": errors,
         "dry_run": dry_run,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt as _;
+
+    #[tokio::test]
+    async fn an_upload_stops_with_507_when_the_volume_fills_up_meanwhile() {
+        async fn upload(mut multipart: axum::extract::Multipart) -> axum::response::Response {
+            let file = tempfile::tempfile().expect("tempfile");
+            let mut file = tokio::fs::File::from_std(file);
+            let full = |_| Err(std::io::Error::from(std::io::ErrorKind::StorageFull));
+            match spool_restore_upload(&mut multipart, &mut file, full).await {
+                Ok(_) => StatusCode::OK.into_response(),
+                Err(refused) => refused,
+            }
+        }
+        let body =
+            "--x\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\nrecords\r\n--x--\r\n";
+        let request = Request::post("/")
+            .header("content-type", "multipart/form-data; boundary=x")
+            .body(Body::from(body))
+            .expect("request");
+
+        let response = axum::Router::new()
+            .route("/", axum::routing::post(upload))
+            .oneshot(request)
+            .await
+            .expect("response");
+
+        assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
+    }
 }

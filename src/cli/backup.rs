@@ -509,6 +509,7 @@ pub(crate) fn run_backup_restore(
     };
 
     let checked = BackupImporter::check_archive(&slugs, &reader, &opts)?;
+    checked.check_room(data_dir)?;
 
     std::fs::create_dir_all(data_dir)?;
     if !dry_run && !data_dir.join("hearth.wal").exists() {
@@ -536,7 +537,7 @@ pub(crate) fn run_backup_restore(
     let mut reports = Vec::new();
     for slug in &slugs {
         let report = importer.import_checked(slug, &reader, &checked, &opts)?;
-        print_import_report(slug, &report);
+        print_import_report(slug, &report)?;
         if report.errored() > 0 {
             had_errors = true;
         }
@@ -830,7 +831,9 @@ pub(crate) fn run_backup_inspect(
     Ok(())
 }
 
-fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) {
+fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) -> std::io::Result<()> {
+    use std::io::Write as _;
+
     let buckets: [(&str, &hearth::backup::EntityCounts); 25] = [
         ("realms", &report.realms),
         ("users", &report.users),
@@ -868,26 +871,38 @@ fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) {
             counts.errored
         );
     }
+    tracing::info!(
+        returned = report.returned.as_ref().map_or(0, Vec::len),
+        conflicts = report.conflicts.len(),
+        "Realm '{slug}': the lists are in the output of the command"
+    );
+    let mut stdout = std::io::stdout().lock();
     if let Some(returned) = report.returned.as_ref().filter(|list| !list.is_empty()) {
-        tracing::info!(
-            "  users and rights that the live realm did not have ({}):",
+        writeln!(
+            stdout,
+            "Realm '{slug}': users and rights that the live realm did not have ({}). They were \
+             deleted since the backup or never there, and these users can sign in again:",
             returned.len()
-        );
+        )?;
         for record in returned {
-            tracing::info!("    [{}] {:?}", record.entity_type, record.identifier);
+            writeln!(stdout, "  [{}] {:?}", record.entity_type, record.identifier)?;
         }
     }
     if !report.conflicts.is_empty() {
-        tracing::info!("  conflicts ({}):", report.conflicts.len());
+        writeln!(
+            stdout,
+            "Realm '{slug}': conflicts ({}):",
+            report.conflicts.len()
+        )?;
         for c in &report.conflicts {
-            tracing::info!(
-                "    [{:?}] {:?} — {}",
-                c.entity_type,
-                c.identifier,
-                c.reason
-            );
+            writeln!(
+                stdout,
+                "  [{}] {:?} — {}",
+                c.entity_type, c.identifier, c.reason
+            )?;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

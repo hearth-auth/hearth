@@ -2234,6 +2234,7 @@ async fn a_restore_whose_caller_disconnects_is_recorded_with_the_admin() {
             metadata: None,
         },
         requested_in: realm.clone(),
+        data_dir: None,
     }));
     let first = std::future::poll_fn(|cx| std::task::Poll::Ready(restore.as_mut().poll(cx))).await;
     assert!(first.is_pending(), "the restore must still be running");
@@ -2270,4 +2271,59 @@ async fn a_restore_whose_caller_disconnects_is_recorded_with_the_admin() {
         !of_user.is_empty(),
         "what the restore changed must name the admin who ran it"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_restore_without_room_for_the_upload_or_the_records_answers_507() {
+    set_master_key();
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = make_admin_token(&h, &realm);
+    let archive = export_archive(&h, &realm, &token).await;
+    let restore = |data_dir: Option<std::path::PathBuf>, announced: Option<u64>| {
+        let app = router(Arc::new(
+            AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+                .with_webhook(h.webhooks_arc())
+                .with_backup_verify_key(Some(test_verify_key()))
+                .with_backup_marker_dir(data_dir),
+        ));
+        let (content_type, body) = multipart_body(&archive);
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/admin/backup/restore")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-Realm-ID", realm.as_uuid().to_string())
+            .header("content-type", content_type);
+        if let Some(announced) = announced {
+            request = request.header("content-length", announced);
+        }
+        let request = request.body(Body::from(body)).expect("req");
+        async move {
+            let response = app.oneshot(request).await.expect("response");
+            (
+                response.status(),
+                resp_json(response).await["error"].to_string(),
+            )
+        }
+    };
+
+    let volume_without_room = Some(std::path::PathBuf::from("/proc"));
+    let (status, error) = restore(volume_without_room, None).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{error}");
+    assert!(
+        error.contains("the volume of the data directory"),
+        "{error}"
+    );
+
+    let (status, error) = restore(None, Some(u64::MAX)).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{error}");
+    assert!(
+        error.contains("the volume of the temporary directory"),
+        "{error}"
+    );
+
+    let (status, error) = restore(Some(std::env::temp_dir()), None).await;
+    assert_eq!(status, StatusCode::OK, "{error}");
 }

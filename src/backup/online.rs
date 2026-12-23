@@ -61,6 +61,7 @@ pub struct RestoreJob {
     pub allowed_realm: Option<RealmId>,
     pub requested_by: AuditContext,
     pub requested_in: RealmId,
+    pub data_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +70,7 @@ pub enum RestoreRefusalKind {
     Forbidden,
     NotFound,
     Conflict,
+    InsufficientStorage,
     Internal,
 }
 
@@ -332,6 +334,11 @@ fn restore_archive(
     let checked = BackupImporter::check_archive(&slugs, &reader, &opts)
         .and_then(|checked| importer.check_target(&checked, &opts).map(|()| checked))
         .map_err(|e| failed(&e, e.to_string(), HashMap::new()))?;
+    if let Some(data_dir) = &job.data_dir {
+        checked
+            .check_room(data_dir)
+            .map_err(|e| refused(RestoreRefusalKind::InsufficientStorage, e.to_string()))?;
+    }
 
     let mut reports: HashMap<String, ImportReport> = HashMap::new();
     for slug in &slugs {

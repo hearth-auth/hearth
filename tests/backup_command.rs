@@ -465,3 +465,22 @@ fn an_archive_with_a_broken_audit_chain_says_so_and_needs_a_flag() {
         "the restored log has a chain of its own"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_restore_to_a_volume_without_room_is_refused_before_it_writes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = store_with(dir.path(), &["acme"]);
+    let archive = dir.path().join("a.bak");
+    let (code, out) = create(OPEN, &source, &archive);
+    assert_eq!(code, 0, "{out}");
+
+    let (code, out) = restore(Path::new("/proc/hearth-restore"), &archive);
+
+    assert_ne!(code, 0);
+    assert!(
+        out.contains("the volume of the data directory has too little free space")
+            && out.contains("0 MiB free"),
+        "{out}"
+    );
+}

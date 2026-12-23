@@ -14,8 +14,9 @@ use crate::identity::{
     AccessTokenAuthorization, AgentExport, ApplicationStatus, ClientTrustLevel, ConsentExport,
     CreateRealmRequest, FederationLinkExport, IdentityEngine, IdentityError, ImportClientRequest,
     ImportUserRequest, MfaFactorExport, Organization, OrganizationInvitation,
-    OrganizationMembership, RawCredential, Realm, RealmRestoreStart, RealmStatus, RestoreRunId,
-    RestoredUserState, RetiringSigningKeyExport, RevocationExport, ScimMappingExport, User,
+    OrganizationMembership, RawCredential, Realm, RealmConfig, RealmRestoreStart, RealmStatus,
+    RestoreRunId, RestoredUserState, RetiringSigningKeyExport, RevocationExport, ScimMappingExport,
+    User,
 };
 use crate::rbac::{
     Group, GroupMembershipEdge, OrganizationRoleGrant, PermissionRecord, RbacEngine, Role,
@@ -274,6 +275,22 @@ impl ImportReport {
             identifier: name.to_string(),
             reason: "this archive already restored the realm completely; it is left as it is"
                 .to_string(),
+        });
+    }
+
+    fn changed_password_costs(&mut self, name: &str, archived: &RealmConfig, now: &RealmConfig) {
+        if archived == now {
+            return;
+        }
+        self.conflicts.push(Conflict {
+            entity_type: "realm".to_string(),
+            identifier: name.to_string(),
+            reason: format!(
+                "the cost of new password hashes was below the limit of this Hearth and is now {} \
+                 KiB with time cost {}; stored passwords keep working",
+                now.password_memory_cost.unwrap_or_default(),
+                now.password_time_cost.unwrap_or_default()
+            ),
         });
     }
 
@@ -586,6 +603,30 @@ impl BackupImporter {
         Ok(())
     }
 
+    fn settings_to_restore(&self, realm: &Realm) -> Result<RealmConfig, BackupError> {
+        self.identity
+            .restorable_realm_settings(realm.config())
+            .map_err(|e| BackupError::RealmSettings {
+                name: realm.name().to_string(),
+                reason: e.to_string(),
+            })
+    }
+
+    fn new_realm_settings(
+        &self,
+        realm: &Realm,
+        target: Target,
+        name: &str,
+        report: &mut ImportReport,
+    ) -> Result<RealmConfig, BackupError> {
+        if !matches!(target, Target::New | Target::StartOver) {
+            return Ok(realm.config().clone());
+        }
+        let config = self.settings_to_restore(realm)?;
+        report.changed_password_costs(name, realm.config(), &config);
+        Ok(config)
+    }
+
     fn target_of(
         &self,
         archived: &CheckedRealm,
@@ -596,12 +637,7 @@ impl BackupImporter {
         let name = opts.realm_target.as_deref().unwrap_or_else(|| realm.name());
         let target = self.check_target_realm(realm.id(), name, archive, opts)?;
         if matches!(target, Target::New | Target::Unfinished | Target::StartOver) {
-            self.identity
-                .check_realm_settings(realm.config())
-                .map_err(|e| BackupError::RealmSettings {
-                    name: realm.name().to_string(),
-                    reason: e.to_string(),
-                })?;
+            self.settings_to_restore(realm)?;
         }
         if target == Target::New {
             self.identity
@@ -683,7 +719,7 @@ impl BackupImporter {
             realm,
             create_req: CreateRealmRequest {
                 name: target_name.to_string(),
-                config: Some(realm.config().clone()),
+                config: Some(self.new_realm_settings(realm, target, target_name, &mut report)?),
             },
             signing_key_pkcs8: signing_key_pkcs8.map(|z| z.as_slice()),
             id_token_rsa_pkcs8: id_token_rsa_pkcs8.map(|z| z.as_slice()),

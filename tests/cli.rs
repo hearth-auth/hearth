@@ -1123,8 +1123,9 @@ fn peppered_store(data_dir: &Path, key: [u8; 32]) {
     use hearth::core::{Clock, SystemClock};
     use hearth::identity::prelude::*;
     use hearth::identity::{
-        CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-        EmbeddedIdentityEngine, IdentityConfig, PepperConfig, PepperKey,
+        BreachCheckConfig, CleartextPassword, CreateRealmRequest, CreateUserRequest,
+        CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, PepperConfig, PepperKey,
+        RealmConfig,
     };
     use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
@@ -1160,7 +1161,13 @@ fn peppered_store(data_dir: &Path, key: [u8; 32]) {
     let realm = identity
         .create_realm(&CreateRealmRequest {
             name: "peppered".to_string(),
-            config: None,
+            config: Some(RealmConfig {
+                breach_check: BreachCheckConfig {
+                    enabled: false,
+                    ..BreachCheckConfig::default()
+                },
+                ..RealmConfig::default()
+            }),
         })
         .expect("realm");
     let user = identity

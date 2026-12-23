@@ -1006,7 +1006,7 @@ identity_facade! {
             signing_key_pkcs8: Option<&[u8]>,
             id_token_rsa_pkcs8: Option<&[u8]>,
         ) -> Result<(), IdentityError>;
-        fn check_realm_settings(config: &RealmConfig) -> Result<(), IdentityError>;
+        fn restorable_realm_settings(config: &RealmConfig) -> Result<RealmConfig, IdentityError>;
         fn import_client(
             realm_id: &RealmId,
             request: &ImportClientRequest,
