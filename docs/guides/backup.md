@@ -586,7 +586,8 @@ hearth backup restore \
 > realm. Restore now **refuses** when the target realm is already present, with nothing deleted.
 > Restoring into a data directory where the realm is absent — the disaster-recovery case — is
 > unaffected and needs no `--mode` flag at all. To genuinely replace a live realm, delete it
-> explicitly, wait for the deletion to complete, then restore.
+> explicitly, wait until `GET /admin/realms/{id}` answers `404`, then restore. A realm that is still
+> being deleted is refused as a restore target.
 >
 > **Fail-closed on unrecognized archive members (HEA-2160).** If the archive contains a member not recognized by the importer (for example, an archive produced by a newer or forked version of Hearth), restore aborts with exit `2` rather than silently skipping the unknown data. This prevents a partial restore from appearing successful while quietly discarding state. To recover, ensure the Hearth binary version matches or exceeds the version that produced the archive.
 
@@ -602,17 +603,20 @@ hearth backup restore \
 > `POST /admin/backup/restore` verifies too, and has **no** `--skip-verify`
 > equivalent.
 >
-> **A restore is not transactional.** `import_realm_record` writes the realm and
-> its signing key before any user, so a fatal error partway through used to
-> leave the target holding a realm with the archive's signing key and no users,
-> and the archive's realm config could never be re-applied afterwards because
-> the partial realm already occupied the id. Verifying first moves the whole
-> demonstrated class of fatal failures — flipped bytes, tampered checksums,
-> elided members — in front of the *first* write, so an integrity failure now
-> leaves the target untouched. What remains non-atomic is an engine failure
-> mid-import. **Always restore into a fresh, empty data directory**, so that if
-> a restore aborts you can delete the directory and start again rather than
-> reasoning about what was already applied.
+> **A restore is not transactional.** Verifying first puts flipped bytes, tampered checksums
+> and missing members in front of the *first* write, so an integrity failure leaves the target
+> untouched. A crash, a full disk or a refused record can still stop a restore halfway.
+>
+> **A restored realm stays suspended until its restore is complete.** Restore writes the realm as
+> suspended and gives it the status from the archive as its last step. When a restore stops
+> halfway, or when second factors or token revocations could not be restored, the realm stays
+> suspended, nobody can sign in to it, and `hearth serve` logs a warning for it at start-up. Run
+> the same restore again to continue it. To open the realm without the missing records, unsuspend
+> it. This covers realms that the restore creates: a `skip` or `merge` restore into a live realm
+> does not suspend it, and writes the second factors before the users they belong to.
+>
+> **Suspended and archived realms come back as they were.** A realm that was being deleted when the
+> archive was made comes back archived.
 
 ---
 

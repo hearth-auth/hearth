@@ -294,7 +294,9 @@ fn restore_archive(
 fn error_kind(e: &BackupError) -> RestoreRefusalKind {
     match e {
         BackupError::RealmNotPermitted { .. } => RestoreRefusalKind::Forbidden,
-        BackupError::RealmExists { .. } => RestoreRefusalKind::Conflict,
+        BackupError::RealmExists { .. }
+        | BackupError::RealmNameTaken { .. }
+        | BackupError::RealmBeingDeleted { .. } => RestoreRefusalKind::Conflict,
         _ => RestoreRefusalKind::BadRequest,
     }
 }

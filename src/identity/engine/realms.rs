@@ -12,6 +12,7 @@ use crate::identity::prelude::*;
 use crate::identity::tokens::SigningKey;
 use crate::identity::types::{CreateRealmRequest, Realm, RealmStatus, UpdateRealmRequest};
 
+use super::realm_cascade::RunningDelete;
 use super::retired_keys::KeyFamily;
 use super::{audit_metadata, control, EmbeddedIdentityEngine};
 
@@ -105,6 +106,19 @@ impl EmbeddedIdentityEngine {
             _ => return Err(IdentityError::RealmSuspended),
         }
         Ok(())
+    }
+
+    pub(super) fn require_active_or_restoring_realm(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(), IdentityError> {
+        let restoring = self
+            .get_realm(realm_id)?
+            .is_some_and(|realm| realm.restore_unfinished());
+        if restoring {
+            return Ok(());
+        }
+        self.require_active_realm(realm_id)
     }
 
     pub(super) fn check_resource_quota(
@@ -490,6 +504,9 @@ impl RealmEngine for EmbeddedIdentityEngine {
         }
 
         let ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let Some(running) = RunningDelete::start(&self.running_realm_deletes, realm_id) else {
+            return Ok(());
+        };
 
         let existing_realm = self.get_realm(realm_id)?;
         let realm_exists = existing_realm.is_some();
@@ -545,6 +562,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
                     existing_realm.as_ref(),
                     cascade_count,
                     now_micros,
+                    running,
                 );
 
                 return Ok(());
@@ -570,6 +588,9 @@ impl RealmEngine for EmbeddedIdentityEngine {
         }
         self.purge_realm_caches(realm_id);
         self.audit.forget_realm(realm_id);
+        if let Some(realm) = &existing_realm {
+            Self::remove_realm_record(self.storage.as_ref(), realm)?;
+        }
 
         if !realm_exists && !cascade_work_done {
             return Err(IdentityError::RealmNotFound);
@@ -723,6 +744,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
         request: &CreateRealmRequest,
         requested_id: Option<RealmId>,
         signing_key_pkcs8: Option<&[u8]>,
+        status_after_restore: Option<RealmStatus>,
     ) -> Result<Realm, IdentityError> {
         if request.name == keys::SYSTEM_REALM_NAME {
             return Err(IdentityError::SystemRealmProtected {
@@ -766,14 +788,17 @@ impl RealmEngine for EmbeddedIdentityEngine {
             realm_signing_key.key_id(),
         )?;
 
-        let realm = Realm::new(
+        let mut realm = Realm::new(
             realm_id.clone(),
             request.name.clone(),
-            RealmStatus::Active,
+            status_after_restore.unwrap_or(RealmStatus::Active),
             config,
             now,
             now,
         );
+        if status_after_restore.is_some() {
+            realm = realm.restoring();
+        }
         let realm_bytes = Self::serialize_realm(&realm)?;
         let key_storage_key = keys::encode_realm_signing_key(&realm_id);
         let key_plaintext = Zeroizing::new(realm_signing_key.pkcs8_bytes().to_vec());
@@ -802,10 +827,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             let id = realm_id.clone();
             self.realm_signing_keys
                 .insert(&id, Arc::new(realm_signing_key));
-            self.publish_control(Some(control::ControlOp::SetRealmStatus(
-                id,
-                RealmStatus::Active,
-            )));
+            self.publish_control(Some(control::ControlOp::SetRealmStatus(id, realm.status())));
         }
 
         self.record_audit(
@@ -817,6 +839,31 @@ impl RealmEngine for EmbeddedIdentityEngine {
         )?;
 
         Ok(realm)
+    }
+
+    fn finish_realm_restore(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let mut realm = self
+            .get_realm(realm_id)?
+            .ok_or(IdentityError::RealmNotFound)?;
+        if realm.status() == RealmStatus::DeletingInProgress {
+            return Err(IdentityError::RealmSuspended);
+        }
+        let Some(status) = realm.finish_restore() else {
+            return Ok(());
+        };
+        self.storage
+            .put(
+                &keys::system_realm_id(),
+                &keys::encode_realm_id(realm_id),
+                &Self::serialize_realm(&realm)?,
+            )
+            .map_err(Self::storage_err)?;
+        self.publish_control(Some(control::ControlOp::SetRealmStatus(
+            realm_id.clone(),
+            status,
+        )));
+        Ok(())
     }
 
     fn update_realm(

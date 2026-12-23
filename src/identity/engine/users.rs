@@ -802,7 +802,7 @@ impl UserEngine for EmbeddedIdentityEngine {
     }
 
     fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_active_or_restoring_realm(realm_id)?;
         self.delete_user_impl(realm_id, user_id, None)
     }
 

@@ -408,6 +408,8 @@ pub struct Realm {
     config: RealmConfig,
     created_at: Timestamp,
     updated_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    status_after_restore: Option<RealmStatus>,
 }
 
 impl Realm {
@@ -426,7 +428,24 @@ impl Realm {
             config,
             created_at,
             updated_at,
+            status_after_restore: None,
         }
+    }
+
+    pub(crate) fn restoring(mut self) -> Self {
+        self.status_after_restore = Some(self.status);
+        self.status = RealmStatus::Suspended;
+        self
+    }
+
+    pub(crate) fn finish_restore(&mut self) -> Option<RealmStatus> {
+        let status = self.status_after_restore.take()?;
+        self.status = status;
+        Some(status)
+    }
+
+    pub fn restore_unfinished(&self) -> bool {
+        self.status_after_restore.is_some()
     }
 
     pub fn id(&self) -> &RealmId {
@@ -458,6 +477,9 @@ impl Realm {
     }
 
     pub(crate) fn set_status(&mut self, status: RealmStatus) {
+        if matches!(status, RealmStatus::Active | RealmStatus::Suspended) {
+            self.status_after_restore = None;
+        }
         self.status = status;
     }
 

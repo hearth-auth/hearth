@@ -29,6 +29,7 @@ use super::types::{ORGANIZATION_ROLES_MEMBER, USER_PERMISSIONS_MEMBER};
 use super::{decrypt_member, unwrap_dek, ArchiveReader, BackupError, DecryptReader};
 
 mod members;
+mod realm_restore;
 
 pub(crate) const RECOGNIZED_MEMBERS: &[&str] = &[
     "realm.json",
@@ -63,10 +64,13 @@ pub(crate) const RECOGNIZED_MEMBERS: &[&str] = &[
     "audit_chain.json",
 ];
 
+const SECOND_FACTORS_MEMBER: &str = "mfa_factors.ndjson";
+
 const RESTORE_ORDER: &[&str] = &[
     "audit.ndjson",
+    "revocations.ndjson",
     "users.ndjson",
-    "mfa_factors.ndjson",
+    SECOND_FACTORS_MEMBER,
     "clients.ndjson",
     "permissions.ndjson",
     "roles.ndjson",
@@ -86,11 +90,19 @@ const RESTORE_ORDER: &[&str] = &[
     "saml_signing_key.json",
     "scim_mappings.ndjson",
     "invitations.ndjson",
-    "revocations.ndjson",
     "retiring_signing_keys.json",
     "retiring_id_token_signing_keys.json",
     "scopes.ndjson",
 ];
+
+fn restore_order(mode: &RestoreMode) -> Vec<&'static str> {
+    let mut order = RESTORE_ORDER.to_vec();
+    if *mode != RestoreMode::Overwrite {
+        order.retain(|member| *member != SECOND_FACTORS_MEMBER);
+        order.insert(0, SECOND_FACTORS_MEMBER);
+    }
+    order
+}
 
 #[cfg(test)]
 const CHECKED_MEMBERS: &[&str] = &[
@@ -513,6 +525,7 @@ impl BackupImporter {
         }
 
         let target_name = opts.realm_target.as_deref().unwrap_or_else(|| realm.name());
+        self.check_target_realm(realm.id(), target_name, opts)?;
         let mut restore = RealmRestore {
             importer: self,
             opts,
@@ -532,7 +545,7 @@ impl BackupImporter {
         };
         self.warn_about_an_older_archive(realm_slug, reader, &checked);
         let prefix = format!("realms/{realm_slug}/");
-        let paths: Vec<String> = RESTORE_ORDER
+        let paths: Vec<String> = restore_order(&opts.mode)
             .iter()
             .filter(|member| checked.present.contains(*member))
             .filter(|member| !(opts.dry_run && **member == "audit.ndjson"))
@@ -542,7 +555,7 @@ impl BackupImporter {
             let name = path.strip_prefix(&prefix).unwrap_or(path);
             restore.member(name, path, raw)
         })?;
-        restore.restored_realm()?;
+        restore.open_the_realm()?;
         restore.progress.finish();
         Ok(restore.report)
     }
@@ -815,43 +828,6 @@ impl BackupImporter {
         }
     }
 
-    fn import_realm_record(
-        &self,
-        req: &CreateRealmRequest,
-        realm_id: RealmId,
-        signing_key_pkcs8: Option<&[u8]>,
-        opts: &ImportOptions,
-        report: &mut ImportReport,
-    ) -> Result<RealmId, BackupError> {
-        match self
-            .identity
-            .import_realm(req, Some(realm_id.clone()), signing_key_pkcs8)
-        {
-            Ok(r) => {
-                report.realms.created += 1;
-                Ok(r.id().clone())
-            }
-            Err(IdentityError::DuplicateRealmName) => match opts.mode {
-                RestoreMode::Skip | RestoreMode::Merge => {
-                    report.realms.skipped += 1;
-                    report.conflicts.push(Conflict {
-                        entity_type: "realm".to_string(),
-                        identifier: req.name.clone(),
-                        reason: "realm with this id already exists".to_string(),
-                    });
-                    Ok(realm_id)
-                }
-                RestoreMode::Overwrite => Err(BackupError::RealmExists {
-                    slug: req.name.clone(),
-                }),
-            },
-            Err(e) => {
-                report.realms.errored += 1;
-                Err(identity_to_backup_err(&e))
-            }
-        }
-    }
-
     fn import_user_batch(
         &self,
         requests: &[ImportUserRequest],
@@ -1112,126 +1088,6 @@ struct RealmRestore<'a> {
     restored_realm_id: Option<RealmId>,
     report: ImportReport,
     progress: RestoreProgress,
-}
-
-impl RealmRestore<'_> {
-    fn restored_realm(&mut self) -> Result<RealmId, BackupError> {
-        if let Some(id) = &self.restored_realm_id {
-            return Ok(id.clone());
-        }
-        let importer = self.importer;
-        let opts = self.opts;
-        let realm_id = self.realm.id().clone();
-        let restored_realm_id = if realm_id.as_uuid().is_nil() {
-            realm_id
-        } else if opts.dry_run {
-            if matches!(opts.mode, RestoreMode::Overwrite)
-                && importer
-                    .identity
-                    .get_realm(&realm_id)
-                    .map_err(|e| identity_to_backup_err(&e))?
-                    .is_some()
-            {
-                return Err(BackupError::RealmExists {
-                    slug: self.create_req.name.clone(),
-                });
-            }
-            self.report.realms.created += 1;
-            realm_id
-        } else {
-            importer.import_realm_record(
-                &self.create_req,
-                realm_id,
-                self.signing_key_pkcs8,
-                opts,
-                &mut self.report,
-            )?
-        };
-
-        if let Some(pkcs8) = self.id_token_rsa_pkcs8 {
-            if opts.dry_run {
-                self.report.id_token_signing_key.created += 1;
-            } else {
-                match importer.identity.import_realm_id_token_rsa_key(
-                    &restored_realm_id,
-                    pkcs8,
-                    opts.mode == RestoreMode::Overwrite,
-                ) {
-                    Ok(outcome) => tally(&mut self.report.id_token_signing_key, outcome),
-                    Err(e @ IdentityError::SystemRealmProtected { .. }) => {
-                        warn!(realm = %self.realm_slug, err = %e, "RS256 ID-token key refused");
-                        self.report.id_token_signing_key.errored += 1;
-                        self.report.conflicts.push(Conflict {
-                            entity_type: "id_token_signing_key".to_string(),
-                            identifier: self.realm_slug.to_string(),
-                            reason: e.to_string(),
-                        });
-                    }
-                    Err(e) => return Err(BackupError::Engine(e.to_string())),
-                }
-            }
-        }
-        self.restored_realm_id = Some(restored_realm_id.clone());
-        Ok(restored_realm_id)
-    }
-
-    fn member(&mut self, name: &str, path: &str, raw: &mut dyn Read) -> Result<(), BackupError> {
-        self.progress.member(name);
-        let mut member = open_member(path, raw, self.dek)?;
-        let member = &mut *member;
-        if name == "audit.ndjson" {
-            return self.audit_events(member);
-        }
-        let realm_id = self.restored_realm()?;
-        let handled = self.restore_principal_member(name, path, member, &realm_id)?
-            || self.restore_rbac_model_member(name, path, member, &realm_id)?
-            || self.restore_rbac_grant_member(name, path, member, &realm_id)?
-            || self.restore_organization_member(name, path, member, &realm_id)?
-            || self.restore_federation_member(name, path, member, &realm_id)?
-            || self.restore_webhook_and_key_member(name, path, member, &realm_id)?;
-        if !handled {
-            return Err(BackupError::UnrecognizedMember {
-                path: format!("realms/{}/{name}", self.realm_slug),
-            });
-        }
-        Ok(())
-    }
-
-    fn audit_events(&mut self, member: &mut dyn BufRead) -> Result<(), BackupError> {
-        let Some(audit) = self.audit else {
-            return Ok(());
-        };
-        let mut failure = None;
-        let progress = &mut self.progress;
-        let mut events = NdjsonRecords::<AuditEvent>::new(member).map_while(|event| match event {
-            Ok(event) => {
-                progress.add(1);
-                Some(event)
-            }
-            Err(e) => {
-                failure = Some(e);
-                None
-            }
-        });
-        let outcome =
-            self.importer
-                .audit
-                .import_event_stream(self.realm.id(), &audit.plan, &mut events);
-        drop(events);
-        match (outcome, failure) {
-            (Ok(outcome), None) => {
-                self.report.audit_events.created += outcome.imported;
-                self.report.audit_events.skipped += outcome.duplicates;
-                Ok(())
-            }
-            (_, Some(e)) => Err(e),
-            (Err(e), None) => {
-                warn!(err = %e, "import audit events failed");
-                self.report.audit_events.errored += audit.events;
-                Ok(())
-            }
-        }
-    }
 }
 
 fn check_records(

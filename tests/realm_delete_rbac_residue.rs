@@ -168,6 +168,7 @@ async fn a_reimported_user_inherits_no_grant_from_the_deleted_realm() {
             },
             Some(fixture.realm_id.clone()),
             None,
+            None,
         )
         .expect("re-import realm under its old ID");
 

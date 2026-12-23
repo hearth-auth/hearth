@@ -56,7 +56,10 @@ pub trait RealmEngine: Send + Sync {
         request: &CreateRealmRequest,
         requested_id: Option<RealmId>,
         signing_key_pkcs8: Option<&[u8]>,
+        status_after_restore: Option<RealmStatus>,
     ) -> Result<Realm, IdentityError>;
+
+    fn finish_realm_restore(&self, realm_id: &RealmId) -> Result<(), IdentityError>;
 
     fn create_cross_realm_policy(
         &self,

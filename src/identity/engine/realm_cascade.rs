@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use tokio::runtime::Handle;
 
@@ -18,6 +19,7 @@ impl EmbeddedIdentityEngine {
         existing_realm: Option<&Realm>,
         cascade_count: usize,
         now_micros: i64,
+        running: RunningDelete,
     ) {
         let chunk_size = self.config.cascade_chunk_size;
         let slug_cooldown_secs = self.config.slug_cooldown_secs;
@@ -32,6 +34,7 @@ impl EmbeddedIdentityEngine {
         let existing_realm_bg = existing_realm.cloned();
 
         handle.spawn(async move {
+            let _running = running;
             tracing::info!(
                 realm_id = %realm_id_bg.as_uuid(),
                 cascade_count,
@@ -51,19 +54,11 @@ impl EmbeddedIdentityEngine {
                     realm_id = %realm_id_bg.as_uuid(),
                     error = %e,
                     "delete_realm background: cascade failed; \
-                     retry delete_realm to converge"
+                     the realm stays marked as being deleted, retry delete_realm to converge"
                 );
+                return;
             }
 
-            let audit_event = crate::audit::CreateAuditEvent {
-                realm_id: sys.clone(),
-                actor: "system".to_string(),
-                action: crate::audit::AuditAction::RealmDeleted,
-                resource_type: "realm".to_string(),
-                resource_id: realm_id_bg.as_uuid().to_string(),
-                metadata: None,
-            };
-            let _ = audit.append(&audit_event);
             audit.forget_realm(&realm_id_bg);
 
             signing_keys.remove(&realm_id_bg);
@@ -74,6 +69,27 @@ impl EmbeddedIdentityEngine {
                 Some(control::ControlOp::ForgetRealmStatus(realm_id_bg.clone())),
                 None,
             );
+
+            if let Some(realm) = &existing_realm_bg {
+                if let Err(e) = Self::remove_realm_record(storage.as_ref(), realm) {
+                    tracing::warn!(
+                        realm_id = %realm_id_bg.as_uuid(),
+                        error = %e,
+                        "delete_realm background: the realm record was not removed; \
+                         retry delete_realm to converge"
+                    );
+                    return;
+                }
+            }
+            let audit_event = crate::audit::CreateAuditEvent {
+                realm_id: sys.clone(),
+                actor: "system".to_string(),
+                action: crate::audit::AuditAction::RealmDeleted,
+                resource_type: "realm".to_string(),
+                resource_id: realm_id_bg.as_uuid().to_string(),
+                metadata: None,
+            };
+            let _ = audit.append(&audit_event);
 
             tracing::info!(
                 realm_id = %realm_id_bg.as_uuid(),
@@ -115,15 +131,7 @@ impl EmbeddedIdentityEngine {
         slug_cooldown_secs: u64,
     ) -> Result<bool, IdentityError> {
         let sys_realm = keys::system_realm_id();
-        let mut cascade_work_done = false;
-
-        if let Some(realm) = existing_realm {
-            cascade_work_done = true;
-            storage
-                .delete(&sys_realm, &keys::encode_realm_id(realm_id))
-                .map_err(Self::storage_err)?;
-            let _ = storage.delete(&sys_realm, &keys::encode_realm_name(realm.name()));
-        }
+        let mut cascade_work_done = existing_realm.is_some();
 
         if Self::sweep_realm_key_space(storage.as_ref(), realm_id, chunk_size)
             .map_err(Self::storage_err)?
@@ -214,5 +222,52 @@ impl EmbeddedIdentityEngine {
         }
 
         Ok(cascade_work_done)
+    }
+
+    pub(super) fn remove_realm_record(
+        storage: &dyn StorageEngine,
+        realm: &Realm,
+    ) -> Result<(), IdentityError> {
+        let sys_realm = keys::system_realm_id();
+        storage
+            .write_batch(
+                &sys_realm,
+                &[],
+                &[
+                    keys::encode_realm_id(realm.id()),
+                    keys::encode_realm_name(realm.name()),
+                ],
+            )
+            .map_err(Self::storage_err)
+    }
+}
+
+pub(super) struct RunningDelete {
+    realm_id: RealmId,
+    running: Arc<Mutex<HashSet<RealmId>>>,
+}
+
+impl RunningDelete {
+    pub(super) fn start(
+        running: &Arc<Mutex<HashSet<RealmId>>>,
+        realm_id: &RealmId,
+    ) -> Option<Self> {
+        running
+            .lock()
+            .expect("running deletes")
+            .insert(realm_id.clone())
+            .then(|| Self {
+                realm_id: realm_id.clone(),
+                running: Arc::clone(running),
+            })
+    }
+}
+
+impl Drop for RunningDelete {
+    fn drop(&mut self) {
+        self.running
+            .lock()
+            .expect("running deletes")
+            .remove(&self.realm_id);
     }
 }

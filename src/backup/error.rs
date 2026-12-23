@@ -82,6 +82,19 @@ pub enum BackupError {
     RealmExists { slug: String },
 
     #[error(
+        "the target already has a realm named '{name}' with another id ({realm_id}), so the \
+         archived realm cannot be restored next to it. Restore into an empty data directory \
+         before the server first starts, or delete the existing realm first."
+    )]
+    RealmNameTaken { name: String, realm_id: String },
+
+    #[error(
+        "realm '{name}' is being deleted; finish the delete with DELETE /admin/realms/{{id}}, \
+         wait until the realm is gone, then restore"
+    )]
+    RealmBeingDeleted { name: String },
+
+    #[error(
         "refusing to restore: no backup verify key is configured, so the archive's origin \
          cannot be authenticated. Set `security.backup.verify_key` to the base64url Ed25519 \
          public key your archives are signed with (`hearth backup keygen` creates a pair; \

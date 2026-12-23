@@ -281,7 +281,7 @@ fn signing_key_round_trips_when_present() {
     };
     source
         .identity
-        .import_realm(&create_req, Some(realm_id.clone()), None)
+        .import_realm(&create_req, Some(realm_id.clone()), None, None)
         .expect("source realm");
     let original_pkcs8 = source
         .identity

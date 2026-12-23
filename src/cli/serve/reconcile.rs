@@ -40,6 +40,12 @@ pub(super) async fn reconcile_config(
         Err(e) => warn!(error = %e, "could not list realms for the MFA policy check"),
     }
 
+    if let Err(e) =
+        hearth::config::reconcile::warn_about_unfinished_realms(engines.identity.as_ref())
+    {
+        warn!(error = %e, "could not list realms for unfinished restores and deletes");
+    }
+
     hearth::config::reconcile::reconcile_rbac_seeds(
         engines.identity.as_ref(),
         engines.rbac.as_ref(),
