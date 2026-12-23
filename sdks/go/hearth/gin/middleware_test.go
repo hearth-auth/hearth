@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	hearth "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+	hearth "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 )
 
 func init() {

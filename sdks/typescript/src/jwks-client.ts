@@ -49,8 +49,7 @@ export interface JwksClientConfig {
   audience?: string | string[];
   /**
    * Override cache TTL in milliseconds.
-   * When absent, the client respects `Cache-Control: max-age` from the JWKS
-   * response and falls back to 5 minutes (300 000 ms).
+   * Default: 5 minutes. `Cache-Control` is not read.
    */
   ttl?: number;
   /** Timeout for outbound HTTP calls in milliseconds. Default: 10 000. */

@@ -158,6 +158,16 @@ export interface WebAuthnAuthenticationBeginResponse {
   timeout: number;
 }
 
+/**
+ * Answer of `/webauthn/auth/complete`: whose passkey signed. It carries no token
+ * and starts no session.
+ */
+export interface WebAuthnAuthenticationCompleteResponse {
+  credential_id: string;
+  user_id: string;
+  sign_count: number;
+}
+
 /** Browser-signed assertion posted to `/webauthn/auth/complete`. */
 export interface WebAuthnAuthenticationCompleteRequest {
   credential_id: string;

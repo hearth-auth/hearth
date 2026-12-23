@@ -2,7 +2,6 @@ package hearth
 
 import (
 	"fmt"
-	"time"
 )
 
 // Spec §5 — Hearth SDK error types.
@@ -137,37 +136,6 @@ type AuthorizationDeniedError struct {
 
 func (e *AuthorizationDeniedError) Error() string {
 	return fmt.Sprintf("authorization denied: permission %q not granted", e.Permission)
-}
-
-// SessionVersionRevokedError is returned when a token's sv claim is below
-// the minimum accepted session version (RFC HEA-930 § 8).
-//
-// Resource servers should translate this into an HTTP 401 response.
-type SessionVersionRevokedError struct {
-	SessionID string
-	TokenSV   uint64
-	MinSV     uint64
-}
-
-func (e *SessionVersionRevokedError) Error() string {
-	return fmt.Sprintf(
-		"session version revoked: sid=%s, sv=%d < min=%d",
-		e.SessionID, e.TokenSV, e.MinSV,
-	)
-}
-
-// SessionVersionCacheStaleError is returned when the session-version cache
-// has not been refreshed within StaleThresholdMs (RFC HEA-930 § 8.1).
-//
-// When OnStale is "reject", resource servers should return HTTP 401.
-// When OnStale is "introspect", fall back to per-request introspection.
-type SessionVersionCacheStaleError struct {
-	Age     time.Duration
-	OnStale string
-}
-
-func (e *SessionVersionCacheStaleError) Error() string {
-	return fmt.Sprintf("session version cache stale: age=%s, onStale=%s", e.Age, e.OnStale)
 }
 
 // RequiredActionError is returned when a token has token_type == "required_action"

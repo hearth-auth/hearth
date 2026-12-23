@@ -125,3 +125,7 @@ class TestCompleteLogin:
             client.complete_login(
                 "code", "verifier", "https://app.example.com/callback"
             )
+
+    def test_an_empty_verifier_is_refused(self):
+        with pytest.raises(ConfigurationError, match="code_verifier"):
+            make_client().complete_login("code", "", "https://app.example.com/callback")

@@ -20,7 +20,6 @@ interface RawPayload {
   iat?: number;
   jti?: string;
   scope?: string;
-  scopes?: string[];
   roles?: string[];
   permissions?: string[];
   groups?: string[];
@@ -116,9 +115,8 @@ export class Claims {
     return this.payload.jti ?? null;
   }
 
-  /** The `scope` claim split into individual scopes (or `scopes` array if present). */
+  /** The `scope` claim split into individual scopes. */
   scopes(): string[] {
-    if (this.payload.scopes) return this.payload.scopes;
     const scope = this.payload.scope;
     if (!scope) return [];
     return scope.split(/\s+/).filter(Boolean);

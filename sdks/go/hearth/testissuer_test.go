@@ -24,7 +24,7 @@ type testIssuer struct {
 }
 
 // handle mounts an extra route on the issuer's server, so a test can serve its
-// own API (e.g. the session-version snapshot feed) from the same origin the
+// own API from the same origin the
 // JWKS lives on. Call it before the first request is made.
 func (ti *testIssuer) handle(pattern string, h http.Handler) {
 	ti.mux.Handle(pattern, h)

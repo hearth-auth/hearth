@@ -143,6 +143,14 @@ type WebAuthnAuthenticationBeginResponse struct {
 	Timeout          uint64                    `json:"timeout"`
 }
 
+// WebAuthnAuthenticationCompleteResponse names the user whose passkey signed.
+// It carries no token and starts no session.
+type WebAuthnAuthenticationCompleteResponse struct {
+	CredentialID string `json:"credential_id"`
+	UserID       string `json:"user_id"`
+	SignCount    int64  `json:"sign_count"`
+}
+
 // WebAuthnAuthenticationCompleteRequest carries the browser-signed assertion to the server.
 type WebAuthnAuthenticationCompleteRequest struct {
 	CredentialID      string `json:"credential_id"`
@@ -349,7 +357,8 @@ type IntrospectResponse struct {
 type CheckPermissionRequest struct {
 	// Permission is the permission string to check. Required.
 	Permission string `json:"permission"`
-	// OrganizationID scopes the check to a specific organization.
+	// OrganizationID scopes the check to a specific organization. Empty means no
+	// scope: an app that needs one must check that it has the ID.
 	OrganizationID string `json:"organization_id,omitempty"`
 	// Resource is an optional RFC 8707 resource indicator.
 	Resource string `json:"resource,omitempty"`

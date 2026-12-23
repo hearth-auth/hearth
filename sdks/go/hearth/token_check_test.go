@@ -255,10 +255,47 @@ func TestMiddlewareRefusesDPoPBoundToken(t *testing.T) {
 	}
 }
 
+func TestMiddlewareCallsCustomHandlersOnRefusal(t *testing.T) {
+	ti := newTestIssuer(t)
+	answer := func(code int) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+	}
+	h := RequirePermission(ti.client(), "docs.edit", MiddlewareConfig{
+		ExpectedMode:   ModeEmbedded,
+		OnUnauthorized: answer(http.StatusTeapot),
+		OnDenied:       answer(http.StatusGone),
+	})(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("the handler ran") }))
+	for token, want := range map[string]struct {
+		status    int
+		challenge string
+	}{
+		"junk":          {http.StatusTeapot, `Bearer realm="hearth", error="invalid_token"`},
+		ti.sign(t, nil): {http.StatusGone, ""},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if got := rec.Header().Get("WWW-Authenticate"); rec.Code != want.status || got != want.challenge {
+			t.Errorf("status %d, challenge %q; want %d, %q", rec.Code, got, want.status, want.challenge)
+		}
+	}
+}
+
 func TestVerifyTokenRefusesTokenWithoutExp(t *testing.T) {
 	ti := newTestIssuer(t)
 	var invalid *TokenInvalidError
 	if _, err := ti.client().VerifyToken(context.Background(), ti.sign(t, map[string]any{"exp": nil})); !errors.As(err, &invalid) {
 		t.Fatalf("got %v, want *TokenInvalidError", err)
+	}
+}
+
+func TestBearerSchemeIgnoresCase(t *testing.T) {
+	for header, want := range map[string]string{"bearer tok": "tok", "BEARER tok": "tok", "Bearer tok": "tok", "Basic tok1": "", "bearer": ""} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("Authorization", header)
+		if got := bearerToken(r); got != want {
+			t.Errorf("%q: got %q, want %q", header, got, want)
+		}
 	}
 }

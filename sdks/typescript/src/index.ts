@@ -118,6 +118,7 @@ export type {
   WebAuthnRegistrationCompleteResponse,
   WebAuthnAuthenticationBeginResponse,
   WebAuthnAuthenticationCompleteRequest,
+  WebAuthnAuthenticationCompleteResponse,
 } from "./types.js";
 
 // Browser auth: PKCE login facade for SPAs; token getters live on the returned object.

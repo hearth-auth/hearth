@@ -1018,17 +1018,16 @@ func TestStartWebAuthnAuthentication_ReturnsOptions(t *testing.T) {
 	}
 }
 
-func TestFinishWebAuthnAuthentication_ReturnsTokens(t *testing.T) {
+func TestFinishWebAuthnAuthentication_NamesTheUser(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/webauthn/auth/complete" {
 			t.Errorf("unexpected path: %q", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		writeJSON(t, w, map[string]any{
-			"access_token":  "eyJ...",
-			"token_type":    "Bearer",
-			"expires_in":    3600,
-			"refresh_token": "ref...",
+			"credential_id": "cred-abc",
+			"user_id":       "user-1",
+			"sign_count":    7,
 		})
 	}))
 	defer srv.Close()
@@ -1046,7 +1045,7 @@ func TestFinishWebAuthnAuthentication_ReturnsTokens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FinishWebAuthnAuthentication: %v", err)
 	}
-	if resp.AccessToken != "eyJ..." {
-		t.Fatalf("access_token: %q", resp.AccessToken)
+	if resp.UserID != "user-1" || resp.CredentialID != "cred-abc" || resp.SignCount != 7 {
+		t.Fatalf("got %+v", resp)
 	}
 }

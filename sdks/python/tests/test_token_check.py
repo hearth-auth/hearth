@@ -50,6 +50,9 @@ def token(**claims) -> str:
     return sign_jwt({"sub": "u1", **claims}, issuer=ISSUER)
 
 
+SCHEME = "Bearer"
+
+
 # ── One driver per adapter: (status, WWW-Authenticate, claims the handler saw) ──
 
 
@@ -65,7 +68,7 @@ def run_asgi(client, tok, *, permission="docs.edit", **opts):
             start.update(message)
 
     mw = RequirePermissionMiddleware(app, client=client, permission=permission, **opts)
-    headers = [(b"authorization", f"Bearer {tok}".encode())] if tok else []
+    headers = [(b"authorization", f"{SCHEME} {tok}".encode())] if tok else []
     asyncio.run(mw({"type": "http", "headers": headers}, None, send))
     answer = dict(start["headers"]).get(b"www-authenticate", b"").decode()
     return start["status"], answer, seen
@@ -80,7 +83,7 @@ def run_wsgi(client, tok, *, permission="docs.edit", **opts):
         return [b""]
 
     mw = WsgiPermissionMiddleware(app, client=client, permission=permission, **opts)
-    environ = {"HTTP_AUTHORIZATION": f"Bearer {tok}"} if tok else {}
+    environ = {"HTTP_AUTHORIZATION": f"{SCHEME} {tok}"} if tok else {}
     mw(environ, lambda status, headers: start.append((int(status[:3]), dict(headers))))
     return start[0][0], start[0][1].get("WWW-Authenticate", ""), seen
 
@@ -88,7 +91,7 @@ def run_wsgi(client, tok, *, permission="docs.edit", **opts):
 def django_request(tok):
     request = HttpRequest()
     if tok:
-        request.META["HTTP_AUTHORIZATION"] = f"Bearer {tok}"
+        request.META["HTTP_AUTHORIZATION"] = f"{SCHEME} {tok}"
     return request
 
 
@@ -138,7 +141,7 @@ def run_fastapi(client, tok, *, permission="docs.edit", **opts):
             SimpleNamespace(subject=lambda: claims.sub, get=claims.model_dump().get)
         )
 
-    headers = {"Authorization": f"Bearer {tok}"} if tok else {}
+    headers = {"Authorization": f"{SCHEME} {tok}"} if tok else {}
     response = TestClient(app).get("/", headers=headers)
     return response.status_code, response.headers.get("WWW-Authenticate", ""), seen
 
@@ -489,6 +492,14 @@ def test_a_token_without_exp_is_refused(hearth):
     )
     with pytest.raises(TokenInvalidError, match="exp"):
         HearthClient(ISSUER, "acme").verify_token(signed)
+
+
+@every_adapter
+def test_the_bearer_scheme_ignores_case(run, hearth, monkeypatch):
+    monkeypatch.setitem(globals(), "SCHEME", "bearer")
+    client = HearthClient(ISSUER, "acme")
+    status, _, seen = run(client, token(permissions=["docs.edit"]), mode="embedded")
+    assert (status, len(seen)) == (200, 1)
 
 
 @pytest.mark.parametrize("held", ["no-docs.edit-here", {"docs.edit": False}])

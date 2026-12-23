@@ -39,6 +39,8 @@ All notable changes to `hearth-python` are documented here.
 - `client_id` and `client_secret` for introspection default to the `HearthClient`'s own.
 
 ### Fixed
+- **`complete_login` refuses an empty code verifier** with `ConfigurationError`, before any request.
+- **The `Authorization` scheme may be written `bearer`** — its case does not count (RFC 9110 §11.1).
 - **A public client can sign in** — `complete_login`, `exchange_code` and `refresh_tokens` work
   without a client secret and then send none.
 - **Junk tokens no longer cause a key download each** — for tokens that name an unknown

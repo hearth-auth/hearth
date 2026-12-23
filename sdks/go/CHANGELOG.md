@@ -5,6 +5,8 @@ All notable changes to `hearth-go` are documented here.
 ## [Unreleased]
 
 ### Security
+- **Claim names are read exactly** — a signed custom claim such as `Permissions` no longer
+  replaces `permissions`.
 - **Admin calls refuse an id that would change the route** — an empty id, `.` or `..` now
   fails with `*ConfigurationError` before a request is sent. The HTTP library resolved it as a
   path step, so the call could reach another object.
@@ -37,6 +39,12 @@ All notable changes to `hearth-go` are documented here.
   roles, permissions and groups.
 
 ### Changed
+- **BREAKING: the module path is `github.com/hearth-auth/hearth/sdks/go/v5`** — change `/v4`
+  to `/v5` in `go.mod` and in every import. Go needs the major version in the path.
+- **BREAKING: `FinishWebAuthnAuthentication` returns `*WebAuthnAuthenticationCompleteResponse`**
+  with `CredentialID`, `UserID` and `SignCount`, as the server answers. It never returned
+  tokens: the old `TokenResponse` was always empty.
+- **`Bootstrap` gives up after `DefaultHTTPTimeout`** — it had no time limit of its own.
 - **`503`, not `401` or `403`, when Hearth's keys cannot be fetched** — the `net/http` (in
   `ModeEmbedded`), gin and echo middleware answer `503 Service Unavailable` without `WWW-Authenticate`, because
   the token was not checked.
@@ -51,6 +59,11 @@ All notable changes to `hearth-go` are documented here.
   `StepUpWithPassword`, `StepUpWithTOTPCode`, or `StepUpWithAssertion`.
 
 ### Removed
+- **BREAKING: session-version tracking**, together with the server feature —
+  `WithSessionVersions`, `SessionVersionConfig`, `SessionVersionCache`, `SvCheckResult` and
+  its values, `Client.SessionVersionCacheAge`, `Client.Stop`, `SessionVersionRevokedError` and
+  `SessionVersionCacheStaleError`. To see a revoked session at once, use introspection or
+  decision mode.
 - **`AdminClient.CreateRealm` and `CreateRealmRequest`** — realms are provisioned
   via `hearth.yaml` and reconciled at startup, not through the admin API. The
   server returns `405 Method Not Allowed` for `POST /admin/realms`, so this method
@@ -58,6 +71,8 @@ All notable changes to `hearth-go` are documented here.
   Hearth to apply changes; read them with `GetRealm`/`ListRealms` (HEA-2171).
 
 ### Fixed
+- **`CompleteLogin` refuses an empty code verifier** with `*ConfigurationError`, before any request.
+- **The `Authorization` scheme may be written `bearer`** — its case does not count (RFC 9110 §11.1).
 - **Junk tokens no longer cause a key download each** — for tokens that name an unknown
   signing key, the client downloads the realm's keys at most once per 10 seconds.
 - **A confidential client can log in, refresh and use the device flow** — `CompleteLogin`,
