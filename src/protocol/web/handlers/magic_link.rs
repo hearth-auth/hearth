@@ -182,6 +182,8 @@ async fn magic_link_redeem_impl(
             return internal_error_response();
         }
     };
+    let waiting =
+        super::super::confirm_link::link_waiting_for(&state, headers, realm.name(), &user_id).await;
     let first = super::auth::FirstFactor::Inbox;
     match super::second_factor::second_factor_step(&state, &realm, &user, first).await {
         Ok(Some(step)) => {
@@ -191,7 +193,7 @@ async fn magic_link_redeem_impl(
                 &user_id,
                 step,
                 first,
-                None,
+                waiting.as_deref(),
                 secure,
             );
         }
@@ -207,9 +209,9 @@ async fn magic_link_redeem_impl(
         &state,
         realm.id(),
         &user_id,
-        None,
+        waiting.as_deref(),
         &session_ctx,
-        super::auth::FirstFactor::Inbox,
+        first,
         headers,
         now,
     )
@@ -239,7 +241,7 @@ async fn magic_link_redeem_impl(
     } = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
     state.set_current_realm(realm.id().clone());
 
-    let mut response = Redirect::to("/ui").into_response();
+    let mut response = Redirect::to(waiting.as_deref().unwrap_or("/ui")).into_response();
     append_cookie(&mut response, &session_cookie);
     append_cookie(&mut response, &csrf_cookie);
     append_cookie(

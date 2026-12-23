@@ -1,0 +1,9 @@
+- [x] 1.1 Tests first (`tests/web_ui_federation.rs`, `tests/saml_web_hardening.rs`, `tests/federation.rs`).
+- [x] 1.2 Buttons, the way back to the app, and messages on the login page.
+- [x] 1.3 Confirm a link with a fresh sign-in.
+- [x] 2.1 Rules for links: one identity of each provider, the issuer, administrators, mapped addresses.
+- [x] 2.2 Accounts for user IDs that are not usable addresses.
+- [x] 3.1 Refuse `type: microsoft`; update the guides.
+- [x] 3.2 Keep the way back to the app through the e-mail verification of a new account.
+- [x] 3.3 Write a new account and its link in one step.
+- [x] 3.4 Refuse empty user IDs and addresses of disabled accounts.
