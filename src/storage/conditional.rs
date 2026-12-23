@@ -27,6 +27,13 @@ impl Precondition {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InTimeWrite {
+    Written,
+    ConditionUnmet,
+    TooLate,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeaderChain {
     NoCluster,

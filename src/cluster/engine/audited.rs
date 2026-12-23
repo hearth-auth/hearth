@@ -8,7 +8,7 @@ use crate::cluster::types::{
 };
 use crate::cluster::wire;
 use crate::metrics::ForwardedWriteOutcomeLabel as Label;
-use crate::storage::{LeaderChain, StorageError};
+use crate::storage::{ClusterUnavailableCause, LeaderChain, StorageError};
 
 use super::forwarding::MAX_ROUTING_ROUNDS;
 use super::{ClusterEngine, ClusterError, FORWARD_GRACE};
@@ -197,6 +197,10 @@ impl ClusterEngine {
                 crate::metrics::metrics().record_forwarded_write(Label::TooLate);
                 return Outcome::TooLate;
             }
+            Err(StorageError::ClusterUnavailable {
+                cause: ClusterUnavailableCause::LeaderBusy,
+                ..
+            }) => return Outcome::Busy,
             Err(StorageError::ClusterUnavailable { .. }) => return Outcome::NotLeader,
             Err(e @ StorageError::ClusterWriteOutcomeUnknown { .. }) => {
                 return Outcome::Unknown {

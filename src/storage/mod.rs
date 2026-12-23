@@ -30,7 +30,7 @@ pub(crate) mod write_pipeline;
 
 pub use compaction_worker::CompactionWorker;
 pub(crate) use conditional::existing_or_created;
-pub use conditional::{LeaderChain, Precondition};
+pub use conditional::{InTimeWrite, LeaderChain, Precondition};
 pub use counter::decode_u64_counter;
 pub use durability::StorageDurabilityHandle;
 pub(crate) use durability::StorageDurabilityHandleKind;
@@ -187,6 +187,24 @@ pub trait StorageEngine: Send + Sync {
         Ok(Some(StorageDurabilityHandle(
             StorageDurabilityHandleKind::Immediate,
         )))
+    }
+
+    fn write_batch_in_time(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        in_time: &(dyn Fn() -> bool + Sync),
+    ) -> Result<InTimeWrite, StorageError> {
+        if !in_time() {
+            return Ok(InTimeWrite::TooLate);
+        }
+        let written = self.write_batch_if(realm_id, conditions, puts, &[])?;
+        Ok(if written {
+            InTimeWrite::Written
+        } else {
+            InTimeWrite::ConditionUnmet
+        })
     }
 
     fn write_batch_if(

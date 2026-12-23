@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use crate::cluster::types::AuditedWrite;
 use crate::core::RealmId;
-use crate::storage::{EmbeddedStorageEngine, LeaderChain, Precondition, ScanEntry, StorageEngine};
+use crate::storage::{
+    EmbeddedStorageEngine, InTimeWrite, LeaderChain, Precondition, ScanEntry, StorageEngine,
+};
 
 use super::{ClusterEngine, ClusterError, DEFAULT_MAX_WRITES_IN_FLIGHT};
 
@@ -509,6 +511,22 @@ impl StorageEngine for ClusterStorageAdapter {
         Ok(written.then_some(crate::storage::StorageDurabilityHandle(
             crate::storage::StorageDurabilityHandleKind::Immediate,
         )))
+    }
+
+    fn write_batch_in_time(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        in_time: &(dyn Fn() -> bool + Sync),
+    ) -> Result<InTimeWrite, crate::storage::StorageError> {
+        tokio::task::block_in_place(|| {
+            let write = self
+                .engine
+                .write_batch_in_time(realm_id, conditions, puts, in_time);
+            self.engine.runtime().block_on(write)
+        })
+        .map_err(cluster_to_storage_err)
     }
 
     fn increment_u64(

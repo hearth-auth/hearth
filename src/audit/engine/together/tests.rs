@@ -60,6 +60,34 @@ fn a_claim_taken_earlier_in_the_same_entry_does_not_join_it() {
     assert!(engine.verify_integrity(&realm, None, None).expect("verify"));
 }
 
+fn in_time_for(answers: usize) -> InTime {
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    Arc::new(move || asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < answers)
+}
+
+#[test]
+fn a_write_whose_time_runs_out_before_the_proposal_is_not_in_the_entry() {
+    let (_dir, engine, realm) = engine();
+    let late = |key| Waiting {
+        in_time: Some(in_time_for(1)),
+        ..claiming(&realm, key, "late")
+    };
+    let batch = [late("a"), claiming(&realm, "b", "local")];
+    let answers = engine.write_together(&realm, &batch);
+    assert!(matches!(answers[..], [Answer::TooLate, Answer::Written(_)]));
+
+    let alone = Waiting {
+        in_time: Some(in_time_for(0)),
+        ..claiming(&realm, "a", "late")
+    };
+    let answers = engine.write_together(&realm, &[alone]);
+    assert!(matches!(answers[..], [Answer::TooLate]));
+
+    assert_eq!(engine.storage.get(&realm, b"a").expect("row"), None);
+    assert_eq!(engine.count_events(&realm).expect("count"), 1);
+    assert!(engine.verify_integrity(&realm, None, None).expect("verify"));
+}
+
 #[test]
 fn claims_from_many_threads_are_won_once() {
     let (_dir, engine, realm) = engine();
@@ -147,7 +175,7 @@ fn a_writer_that_panics_in_its_turn_does_not_stop_the_chain() {
         panic!("the turn was lost");
     };
     let answer = engine.write_waiting(turn, &realm);
-    let answer = engine.finish(answer, &request("next"), &[], &[]);
+    let answer = engine.finish(answer, &request("next"), &[], &[], None);
     assert_eq!(answer.expect("the next event").resource_id, "next");
     engine.append(&request("after")).expect("append");
     assert_eq!(engine.count_events(&realm).expect("count"), 3);

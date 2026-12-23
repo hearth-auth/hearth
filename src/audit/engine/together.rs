@@ -161,7 +161,7 @@ impl EmbeddedAuditEngine {
             Ok(Message::YourTurn(turn)) => self.write_waiting(turn, &request.realm_id),
             Err(_) => Answer::Failed(writer_stopped()),
         };
-        self.finish(answer, request, conditions, rows)
+        self.finish(answer, request, conditions, rows, None)
     }
 
     pub(super) async fn append_together_async(
@@ -188,10 +188,7 @@ impl EmbeddedAuditEngine {
                 Message::Answered(answer) => answer,
                 Message::YourTurn(turn) => engine.write_waiting(turn, &request.realm_id),
             };
-            if matches!(answer, Answer::Alone) && !in_time() {
-                return Err(AuditError::TooLate);
-            }
-            engine.finish(answer, &request, &conditions, &rows)
+            engine.finish(answer, &request, &conditions, &rows, Some(&in_time))
         })
         .await
         .unwrap_or_else(|_| Err(AuditError::from(writer_stopped())))
@@ -225,6 +222,7 @@ impl EmbeddedAuditEngine {
         request: &CreateAuditEvent,
         conditions: &[Precondition],
         rows: &[Row],
+        in_time: Option<&InTime>,
     ) -> Result<AuditEvent, AuditError> {
         match answer {
             Answer::Written(event) => Ok(event),
@@ -232,7 +230,7 @@ impl EmbeddedAuditEngine {
             Answer::TooLate => Err(AuditError::TooLate),
             Answer::NoRealm => Err(AuditError::UnknownRealm),
             Answer::Failed(e) => Err(AuditError::from(e)),
-            Answer::Alone => self.settle(self.append_here(request, conditions, rows)?),
+            Answer::Alone => self.settle(self.append_here(request, conditions, rows, in_time)?),
         }
     }
 
@@ -261,15 +259,18 @@ impl EmbeddedAuditEngine {
             }
         }
         if let [only] = batch {
-            if only.too_late() {
-                return vec![Answer::TooLate];
-            }
             let written = self
-                .append_here(&only.request, &only.conditions, &only.rows)
+                .append_here(
+                    &only.request,
+                    &only.conditions,
+                    &only.rows,
+                    only.in_time.as_ref(),
+                )
                 .and_then(|pending| self.settle(pending));
             return match written {
                 Ok(event) => vec![Answer::Written(event)],
                 Err(AuditError::WriteRefused) => vec![Answer::Refused],
+                Err(AuditError::TooLate) => vec![Answer::TooLate],
                 Err(AuditError::Storage(e)) => {
                     vec![Answer::Failed(AuditError::Storage(e).into_storage())]
                 }
@@ -282,7 +283,12 @@ impl EmbeddedAuditEngine {
             Ok(answers) => answers,
             Err(AuditError::Storage(e)) => {
                 let e = AuditError::Storage(e).into_storage();
-                batch.iter().map(|_| Answer::Failed(copy_of(&e))).collect()
+                let no_leader = crate::cluster::is_not_leader(&e);
+                let answer = |write: &Waiting| match write.in_time {
+                    None if no_leader => Answer::Alone,
+                    _ => Answer::Failed(copy_of(&e)),
+                };
+                batch.iter().map(answer).collect()
             }
             Err(_) => all_alone(),
         }
@@ -300,6 +306,7 @@ impl EmbeddedAuditEngine {
             let mut conditions = vec![unchanged];
             let mut rows = Vec::new();
             let mut written = HashSet::new();
+            let mut limits: Vec<InTime> = Vec::new();
             let mut answers = Vec::with_capacity(batch.len());
             for write in batch {
                 if write.too_late() {
@@ -314,6 +321,7 @@ impl EmbeddedAuditEngine {
                 head = staged.head;
                 conditions.extend_from_slice(&write.conditions);
                 rows.extend_from_slice(&write.rows);
+                limits.extend(write.in_time.clone());
                 rows.extend(staged.event_rows);
                 written.extend(write.rows.iter().map(|(key, _)| key.as_slice()));
                 answers.push(Answer::Written(staged.event));
@@ -322,9 +330,13 @@ impl EmbeddedAuditEngine {
                 return Ok(answers);
             }
             rows.push((keys::chain_head_key(), Self::head_bytes(&head)?));
+            let all_in_time: Option<InTime> = (!limits.is_empty())
+                .then(|| -> InTime { Arc::new(move || limits.iter().all(|in_time| in_time())) });
             let enqueued =
-                self.storage
-                    .enqueue_write_batch_if(realm_id, &conditions, &rows, &[])?;
+                match self.enqueue_in_time(realm_id, &conditions, &rows, all_in_time.as_ref()) {
+                    Err(AuditError::TooLate) => continue,
+                    enqueued => enqueued?,
+                };
             if let Some(handle) = enqueued {
                 self.storage.await_batch_durable(handle)?;
                 *cached = Some(head);
