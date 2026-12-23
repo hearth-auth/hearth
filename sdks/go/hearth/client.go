@@ -61,6 +61,14 @@ type oidcDiscovery struct {
 	UserinfoEndpoint            string `json:"userinfo_endpoint"`
 }
 
+// hasAnyEndpoint reports whether the document advertises at least one endpoint.
+// A response that names none is not a usable discovery document and must not be
+// cached.
+func (d *oidcDiscovery) hasAnyEndpoint() bool {
+	return d.JwksURI != "" || d.TokenEndpoint != "" || d.DeviceAuthorizationEndpoint != "" ||
+		d.IntrospectionEndpoint != "" || d.UserinfoEndpoint != ""
+}
+
 // DefaultHTTPTimeout bounds every outbound HTTP call of a client built by
 // NewClient, unless WithHTTPTimeout sets another bound.
 const DefaultHTTPTimeout = 10 * time.Second

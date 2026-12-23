@@ -382,6 +382,56 @@ func TestDiscovery_FetchedOncePerClient(t *testing.T) {
 	}
 }
 
+// A discovery document that names no jwks_uri is not a usable document: it must
+// not be cached, so a later call refetches once the server serves a full one.
+func TestDiscovery_IncompleteDocIsNotCached(t *testing.T) {
+	priv, _, x := makeEd25519Key(t)
+	const kid = "k1"
+	var mu sync.Mutex
+	discHits := 0
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			mu.Lock()
+			discHits++
+			first := discHits == 1
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if first {
+				writeJSON(t, w, map[string]any{"issuer": srv.URL})
+			} else {
+				writeJSON(t, w, map[string]any{
+					"issuer":   srv.URL,
+					"jwks_uri": srv.URL + "/.well-known/jwks.json",
+				})
+			}
+		case "/.well-known/jwks.json":
+			w.Header().Set("Content-Type", "application/json")
+			writeBody(t, w, makeJWKS(x, kid))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "r1")
+	token := signJWT(t, priv,
+		map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": kid}, validPayload(srv.URL))
+
+	if _, err := c.VerifyToken(t.Context(), token); err == nil {
+		t.Fatal("expected the first VerifyToken to fail on the incomplete discovery document")
+	}
+	if _, err := c.VerifyToken(t.Context(), token); err != nil {
+		t.Fatalf("second VerifyToken after a complete discovery document: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if discHits < 2 {
+		t.Fatalf("discovery fetched %d times; the incomplete document was cached", discHits)
+	}
+}
+
 // A failed discovery is a *DiscoveryError: the SDK does not post to a token
 // path it built itself.
 func TestClientCredentials_DiscoveryFailureIsDiscoveryError(t *testing.T) {

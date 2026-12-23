@@ -141,6 +141,12 @@ func (c *Client) fetchDiscovery(ctx context.Context) error {
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return &DiscoveryError{URL: discURL, Cause: err}
 	}
+	if !doc.hasAnyEndpoint() {
+		return &DiscoveryError{
+			URL:   discURL,
+			Cause: fmt.Errorf("the discovery document names no endpoints"),
+		}
+	}
 
 	c.discMu.Lock()
 	defer c.discMu.Unlock()

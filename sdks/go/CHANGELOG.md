@@ -83,6 +83,9 @@ All notable changes to `hearth-go` are documented here.
   Hearth to apply changes; read them with `GetRealm`/`ListRealms` (HEA-2171).
 
 ### Fixed
+- **A discovery document that advertises no endpoints is no longer cached.** Such a response is
+  treated as a failed discovery (`*DiscoveryError`), so a later call refetches once the server
+  serves a complete document, instead of the client being wedged for its lifetime.
 - **`CompleteLogin` refuses an empty code verifier** with `*ConfigurationError`, before any request.
 - **The `Authorization` scheme may be written `bearer`** — its case does not count (RFC 9110 §11.1).
 - **Junk tokens no longer cause a key download each** — for tokens that name an unknown
