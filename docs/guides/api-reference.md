@@ -199,6 +199,38 @@ These routes are absent from the default `openapi.json` when the capabilities ar
 Enable the relevant capability in `agent_auth.capabilities` (see [docs/guides/configuration-reference.md](configuration-reference.md#agent_auth))
 before importing the spec into a client that requires them.
 
+### Let an outside agent use tools
+
+An outside app that acts for a user gets the scopes that the user agrees to on the consent page.
+
+1. Declare a scope that names the tool permission, for example `mail:read` with
+   `tool.read_mail.invoke`, under `scopes` in `hearth.yaml`, and give the permission to the users.
+2. The app registers itself at `POST /register`, or you register it, and it sends the user to the
+   authorization endpoint with `scope=mail:read`.
+3. Your API or MCP server checks the `scope` or the `permissions` of the token, or asks
+   `POST /oauth/authorize` or `POST /v1/tools/invoke`.
+
+The consent page lists the tools of each scope. The token carries exactly these tool permissions, as
+far as the user holds them, and no role, group or other permission. What a later change does:
+
+- **You add a tool to a scope.** The app keeps the tools that the user agreed to. Its next token
+  renewal answers `consent_required`: send the user to the authorization endpoint again.
+- **A scope names a whole tool group** (`toolgroup.mail.invoke`). A tool that you add to the group
+  later reaches the app without a new question, and the consent page says so. If you do not want
+  that, name single tools.
+- **You take a scope away from an app** (`declared_scopes`). It is left out of the token from the next
+  renewal on. `POST /oauth/authorize` and `POST /v1/tools/invoke` refuse its tools at once.
+- **The user withdraws the consent.** These two endpoints refuse the app at once.
+- **You change the app from outside to own** (`trust_level: first_party`). From the next renewal on, it
+  gets all permissions of its users, also through refresh tokens that it holds already.
+
+An API that reads the token by itself sees the old permissions until the token ends. Ask one of the
+two endpoints, or use a short token lifetime, where that matters.
+
+Both endpoints use the same rule: a permission through a tool group counts, and a deny wins.
+`POST /oauth/authorize` answers from what the user holds now. `POST /v1/tools/invoke` also needs
+the permission in the token, so a new permission counts there from the next token on.
+
 All `Phase A` routes require a Bearer token in the `Authorization` header. Requests without
 a valid token receive `401 Unauthorized`, not `404`.
 

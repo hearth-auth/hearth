@@ -285,6 +285,37 @@ impl EmbeddedIdentityEngine {
         }
     }
 
+    pub(super) fn keep_what_was_agreed(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        user: &User,
+        app: &OAuthClient,
+        org_id: Option<&OrganizationId>,
+        resolved: &mut ResolvedPermissions,
+    ) -> Result<bool, IdentityError> {
+        if !app.has_consent_step() {
+            return Ok(true);
+        }
+        let key = ConsentKey {
+            user_id: user.id().clone(),
+            client_id: app.client_id().clone(),
+            org_id: org_id.cloned(),
+            resource: claims
+                .aud
+                .resource(&self.config.token.audience)
+                .and_then(|r| Uri::try_from(r.to_string()).ok()),
+        };
+        let Some(row) = self.find_consent(realm_id, app, &key)? else {
+            return Ok(false);
+        };
+        let agreed = &row.disclosure.permissions;
+        resolved
+            .permissions
+            .retain(|p| p.is_tool_deny() || agreed.iter().any(|a| a == p.as_str()));
+        Ok(true)
+    }
+
     pub(super) fn remove_what_denies_cover(
         &self,
         realm_id: &RealmId,

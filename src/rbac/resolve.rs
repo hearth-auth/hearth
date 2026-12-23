@@ -330,13 +330,15 @@ pub(crate) fn resolve_with_scopes<R: Resolver + ?Sized>(
             continue;
         };
         named_bearing = true;
-        if request.mode == ScopeMode::Request
-            && !request.declared.is_empty()
-            && !request.declared.contains(scope)
-        {
-            return Err(invalid_scope(format!(
-                "scope '{scope}' is not in the client's declared_scopes"
-            )));
+        if !request.declared.is_empty() && !request.declared.contains(scope) {
+            if request.mode == ScopeMode::Request {
+                return Err(invalid_scope(format!(
+                    "scope '{scope}' is not in the client's declared_scopes"
+                )));
+            }
+            if !first_party {
+                continue;
+            }
         }
         let grantable = full.is_none() || perms.iter().all(|p| effective.contains(p));
         if grantable {

@@ -56,10 +56,18 @@ pub fn parse_toolgroup_permission(perm: &str) -> Option<(String, ToolPermissionK
     Some((group_name.to_string(), kind))
 }
 
-pub fn is_tool_deny(permission: &str) -> bool {
+fn tool_permission_kind(permission: &str) -> Option<ToolPermissionKind> {
     parse_tool_permission(permission)
         .or_else(|| parse_toolgroup_permission(permission))
-        .is_some_and(|(_, kind)| kind == ToolPermissionKind::Deny)
+        .map(|(_, kind)| kind)
+}
+
+pub fn is_tool_permission(permission: &str) -> bool {
+    tool_permission_kind(permission).is_some()
+}
+
+pub fn is_tool_deny(permission: &str) -> bool {
+    tool_permission_kind(permission) == Some(ToolPermissionKind::Deny)
 }
 
 pub fn remove_denied_tools<P: AsRef<str>>(permissions: &mut Vec<P>, groups: &ToolGroupMap) {
@@ -89,6 +97,36 @@ pub fn remove_denied_tools<P: AsRef<str>>(permissions: &mut Vec<P>, groups: &Too
     });
 }
 
+pub fn tools_for_outside_app<P: AsRef<str>>(
+    permissions: &[P],
+    groups: &ToolGroupMap,
+) -> Vec<String> {
+    let covered = |permission: &str| -> Vec<String> {
+        parse_tool_permission(permission).map_or_else(
+            || {
+                parse_toolgroup_permission(permission)
+                    .and_then(|(group, _)| groups.get(&group).cloned())
+                    .unwrap_or_default()
+            },
+            |(tool, _)| vec![tool],
+        )
+    };
+    let tools = || {
+        permissions
+            .iter()
+            .map(AsRef::as_ref)
+            .filter(|p| is_tool_permission(p))
+    };
+    let granted: HashSet<String> = tools()
+        .filter(|p| !is_tool_deny(p))
+        .flat_map(covered)
+        .collect();
+    tools()
+        .filter(|p| !is_tool_deny(p) || covered(p).iter().any(|tool| granted.contains(tool)))
+        .map(ToString::to_string)
+        .collect()
+}
+
 pub fn permissions_of_both(one: &[String], other: &[String], groups: &ToolGroupMap) -> Vec<String> {
     let mut both: Vec<String> = one
         .iter()
@@ -102,6 +140,15 @@ pub fn permissions_of_both(one: &[String], other: &[String], groups: &ToolGroupM
     }
     remove_denied_tools(&mut both, groups);
     both
+}
+
+pub fn allows(permissions: &[String], asked: &str, groups: &ToolGroupMap) -> bool {
+    match parse_tool_permission(asked) {
+        Some((tool, ToolPermissionKind::Invoke)) => {
+            evaluate_tool_access(permissions, &tool, groups) == ToolAccessDecision::Allow
+        }
+        _ => permissions.iter().any(|held| held == asked),
+    }
 }
 
 pub fn evaluate_tool_access(
@@ -258,5 +305,39 @@ mod tests {
         ];
         let d = evaluate_tool_access(&perms, "tool_a", &groups);
         assert_eq!(d, ToolAccessDecision::Deny);
+    }
+
+    #[test]
+    fn an_outside_app_sees_its_tools_and_only_the_denies_that_touch_them() {
+        let groups = ToolGroupMap::from([
+            (
+                "post".to_string(),
+                vec!["mail".to_string(), "fax".to_string()],
+            ),
+            ("bank".to_string(), vec!["pay".to_string()]),
+            (
+                "office".to_string(),
+                vec!["fax".to_string(), "print".to_string()],
+            ),
+        ]);
+        let shown = |held: &[&str]| tools_for_outside_app(held, &groups);
+        assert_eq!(
+            shown(&[
+                "tool.read.invoke",
+                "tool.pay.deny",
+                "toolgroup.bank.deny",
+                "docs.view",
+                "hearth.admin",
+            ]),
+            ["tool.read.invoke"]
+        );
+        for deny in ["tool.fax.deny", "toolgroup.office.deny"] {
+            let held = ["toolgroup.post.invoke", deny];
+            assert_eq!(shown(&held), held);
+            assert_eq!(
+                evaluate_tool_access(&shown(&held), "fax", &groups),
+                ToolAccessDecision::Deny
+            );
+        }
     }
 }

@@ -2,7 +2,10 @@ use std::collections::BTreeSet;
 
 use crate::core::{RealmId, Uri};
 use crate::identity::{IdentityError, Realm, ScopesByResource};
-use crate::rbac::{ProtectedResource, ScopeBundle};
+use crate::rbac::tool_permissions::{
+    parse_tool_permission, parse_toolgroup_permission, ToolPermissionKind,
+};
+use crate::rbac::{Permission, ProtectedResource, ScopeBundle};
 
 use super::WebState;
 
@@ -11,6 +14,7 @@ pub struct ScopeRow {
     pub name: String,
     pub title: Option<String>,
     pub detail: Option<String>,
+    pub tools: Vec<String>,
 }
 
 #[derive(Default)]
@@ -37,6 +41,9 @@ impl ScopeTexts {
                         .map(str::to_string)
                         .or_else(|| bundle.map(|b| b.display_name.clone())),
                     detail: bundle.and_then(|b| b.description.clone()),
+                    tools: bundle.map_or_else(Vec::new, |b| {
+                        b.permissions.iter().filter_map(tool_label).collect()
+                    }),
                 }
             })
             .collect()
@@ -47,6 +54,10 @@ impl ScopeTexts {
             .iter()
             .flat_map(|(resource, names)| {
                 self.rows(resource.as_deref(), names.iter().map(String::as_str))
+            })
+            .map(|row| ScopeRow {
+                tools: Vec::new(),
+                ..row
             })
             .collect();
         rows.into_iter().collect()
@@ -83,4 +94,50 @@ fn standard_scope(name: &str) -> Option<&'static str> {
         "offline_access" => "Keep this access while you are not using the application",
         _ => return None,
     })
+}
+
+fn tool_label(permission: &Permission) -> Option<String> {
+    let (label, kind) = if let Some((tool, kind)) = parse_tool_permission(permission.as_str()) {
+        (format!("Use the tool {tool}"), kind)
+    } else {
+        let (group, kind) = parse_toolgroup_permission(permission.as_str())?;
+        (
+            format!("Use every tool in the group {group}, also tools added later"),
+            kind,
+        )
+    };
+    match kind {
+        ToolPermissionKind::Invoke => Some(label),
+        ToolPermissionKind::InvokeWithApproval => {
+            Some(format!("{label}, each time after an approval"))
+        }
+        ToolPermissionKind::Deny => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_group_is_shown_as_a_group() {
+        for (permission, shown) in [
+            ("tool.read_mail.invoke", Some("Use the tool read_mail")),
+            (
+                "tool.pay.invoke_with_approval",
+                Some("Use the tool pay, each time after an approval"),
+            ),
+            (
+                "toolgroup.mail.invoke",
+                Some("Use every tool in the group mail, also tools added later"),
+            ),
+            ("toolgroup.mail.deny", None),
+            ("docs.view", None),
+        ] {
+            assert_eq!(
+                tool_label(&Permission::new(permission).unwrap()).as_deref(),
+                shown
+            );
+        }
+    }
 }

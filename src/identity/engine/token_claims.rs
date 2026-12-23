@@ -7,11 +7,12 @@ use crate::identity::claims_config::{
     resolve_claims_for_target, ClaimEvaluationContext, ClaimTarget,
 };
 use crate::identity::error::IdentityError;
-use crate::identity::oidc::OAuthClient;
+use crate::identity::oidc::{ClientTrustLevel, OAuthClient};
 use crate::identity::prelude::*;
 use crate::identity::types::User;
 use crate::identity::validation;
 use crate::rbac::registry::{classify_scope_string, ScopeKind};
+use crate::rbac::tool_permissions::tools_for_outside_app;
 
 use super::EmbeddedIdentityEngine;
 
@@ -131,7 +132,15 @@ impl EmbeddedIdentityEngine {
         let mut claims = resolve_claims_for_target(target, &overrides, &ctx);
         let roles = claims.texts("roles");
         let groups = claims.texts("groups");
-        let permissions = claims.texts("permissions");
+        let mut permissions = claims.texts("permissions");
+        if target == ClaimTarget::AccessToken
+            && client.trust_level() == ClientTrustLevel::ThirdParty
+        {
+            permissions = self
+                .tool_groups(realm_id)
+                .map(|groups| tools_for_outside_app(&resolved.permissions, &groups))
+                .unwrap_or_default();
+        }
         claims.remove("roles");
         claims.remove("groups");
         claims.retain(|name| !crate::rbac::registry::TIER1_CLAIMS.contains(&name));
