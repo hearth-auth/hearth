@@ -668,6 +668,7 @@ class HearthClient:
                 issuer=expected_iss,
                 audience=expected_aud,
                 leeway=_CLOCK_SKEW_SECONDS,
+                options={"require": ["exp"]},
             )
         except jwt.ExpiredSignatureError as exc:
             raise TokenExpiredError(

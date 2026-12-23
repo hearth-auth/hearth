@@ -9,7 +9,7 @@ Within one SDK, every request adapter SHALL give the same answer for the same to
 4. A token that is sent SHALL be valid, also on a route where a token is optional. Only a request without a token is anonymous.
 5. When the token must be verified locally and the discovery document or the JWKS cannot be fetched, the middleware SHALL answer `503 Service Unavailable` without `WWW-Authenticate`. The token was not checked, so the answer SHALL NOT say that it is invalid.
 6. After a refusal, the framework SHALL NOT run the route handler, also when the application registers other hooks, or the client closes the connection early.
-7. The TypeScript middleware SHALL raise `ConfigurationError` at setup for an empty scope, role or permission guard, also one given as `undefined`, and for a guard on a route where a token is optional. The Python ASGI and WSGI middleware and `require_permission` SHALL raise it for an empty permission, `None` included.
+7. The TypeScript middleware SHALL raise `ConfigurationError` at setup for an empty scope, role or permission guard, also one given as `undefined`, and for a guard on a route where a token is optional. The Python ASGI and WSGI middleware and `require_permission` SHALL raise it for an empty permission, `None` included. The Django middleware SHALL raise it at startup when `HEARTH_PERMISSION` is set to an empty value; only an absent setting or `None` means no global check.
 
 #### Scenario: Role removed after issuance, introspection mode
 - **WHEN** the token's `roles` claim holds `editor`, the introspection answer lists no roles, and the route requires the role `editor`
@@ -46,3 +46,18 @@ Within one SDK, every request adapter SHALL give the same answer for the same to
 #### Scenario: Next.js Route Handler in introspection mode
 - **WHEN** `getHearthClaims` runs with a client whose `expectedMode` is `introspection`, and the token's session was revoked
 - **THEN** it returns `null`
+
+#### Scenario: Empty permission in the Django settings
+- **WHEN** a Django project sets `HEARTH_PERMISSION` to an empty string
+- **THEN** the middleware raises `ConfigurationError` at startup
+
+### Requirement: Malformed claims grant nothing
+Every supported SDK SHALL refuse a token without an `exp` claim with `TokenInvalidError`. A `roles`, `permissions` or `groups` claim that is not a list SHALL grant nothing.
+
+#### Scenario: Token without exp
+- **WHEN** an SDK verifies a correctly signed token that has no `exp` claim
+- **THEN** it answers `TokenInvalidError`
+
+#### Scenario: Permissions as a string
+- **WHEN** a verified token has the string `no-docs.edit-here` as its `permissions`
+- **THEN** a check for the permission `docs.edit` fails

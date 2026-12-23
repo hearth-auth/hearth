@@ -197,3 +197,13 @@ describe("Claims.notBefore()", () => {
     expect(new Claims({}).notBefore()).toBeNull();
   });
 });
+
+// ── Lists that are not lists ───────────────────────────────────────────────
+
+describe("Claims.hasPermission() and hasRole()", () => {
+  it.each(["no-docs.edit-here", { "docs.edit": false }, null])("read %j as empty", (held) => {
+    const c = Claims.decode(forgeJwt({ permissions: held, roles: held }));
+    expect(c.hasPermission("docs.edit")).toBe(false);
+    expect(c.hasRole("docs.edit")).toBe(false);
+  });
+});
