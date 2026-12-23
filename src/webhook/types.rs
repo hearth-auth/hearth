@@ -37,7 +37,13 @@ impl std::fmt::Debug for WebhookSubscription {
 
 impl WebhookSubscription {
     pub fn matches(&self, action: &AuditAction) -> bool {
-        self.enabled && (self.event_filters.is_empty() || self.event_filters.contains(action))
+        let per_token = matches!(
+            action,
+            AuditAction::TokenIssued | AuditAction::TokenRefreshed
+        );
+        self.enabled
+            && (self.event_filters.contains(action)
+                || (self.event_filters.is_empty() && !per_token))
     }
 }
 
@@ -113,4 +119,41 @@ pub struct DeliveryQuery {
     pub realm_id: RealmId,
     pub webhook_id: Option<WebhookId>,
     pub limit: Option<usize>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn subscription(event_filters: Vec<AuditAction>) -> WebhookSubscription {
+        WebhookSubscription {
+            id: WebhookId::generate(),
+            realm_id: RealmId::generate(),
+            url: "https://hooks.example/x".to_string(),
+            secret: "a-secret-of-enough-length".to_string(),
+            enabled: true,
+            event_filters,
+            created_at: Timestamp::from_micros(0),
+            updated_at: Timestamp::from_micros(0),
+        }
+    }
+
+    #[test]
+    fn a_webhook_without_a_filter_gets_every_event_but_the_ones_written_per_token() {
+        let left_out: Vec<_> = AuditAction::all()
+            .into_iter()
+            .filter(|action| !subscription(Vec::new()).matches(action))
+            .collect();
+        assert_eq!(
+            left_out,
+            vec![AuditAction::TokenIssued, AuditAction::TokenRefreshed]
+        );
+    }
+
+    #[test]
+    fn a_webhook_gets_a_token_event_that_its_filter_names() {
+        let sub = subscription(vec![AuditAction::TokenIssued]);
+        assert!(sub.matches(&AuditAction::TokenIssued));
+        assert!(!sub.matches(&AuditAction::UserCreated));
+    }
 }

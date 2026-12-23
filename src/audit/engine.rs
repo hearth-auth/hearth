@@ -525,13 +525,18 @@ impl EmbeddedAuditEngine {
         let (new_head, delete_keys, deleted) = Self::plan_prune(&hmac_key, &head, entries.iter())?;
         let head_value = Self::head_bytes(&new_head)?;
 
-        self.storage.write_batch(
+        let handle = self.storage.enqueue_write_batch(
             realm_id,
             &[(keys::chain_head_key(), head_value)],
             &delete_keys,
         )?;
-
         *cached = Some(new_head);
+        drop(cached);
+
+        if let Err(e) = self.storage.await_batch_durable(handle) {
+            *chain_lock.lock().expect("realm chain lock poisoned") = None;
+            return Err(AuditError::from(e));
+        }
         Ok(deleted)
     }
 }
@@ -1335,6 +1340,9 @@ mod property_tests;
 
 #[cfg(test)]
 mod import_concurrency_tests;
+
+#[cfg(test)]
+mod prune_lock_tests;
 
 #[cfg(test)]
 mod bounded_read_tests;

@@ -98,7 +98,7 @@ pub(crate) async fn run_serve(
         .as_ref()
         .filter(|c| c.join_existing)
         .map(join_add_command);
-    let mut engines =
+    let (mut engines, events) =
         identity::load_identity(&config, &node, &joined, add_command.as_deref()).await?;
 
     let onboarding = setup::prepare_onboarding(&mut config, &node, &engines)?;
@@ -106,7 +106,7 @@ pub(crate) async fn run_serve(
     let reconciled = reconcile::reconcile_config(&config, &node, &mut engines, verbose).await?;
 
     let audit_chain =
-        background::start_background_tasks(&config, &node, &engines, &shutdown_signal_rx);
+        background::start_background_tasks(&config, &node, &engines, events, &shutdown_signal_rx);
 
     let guards = guards::build_guards(&config)?;
 

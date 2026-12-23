@@ -677,6 +677,20 @@ fn load_sst_readers(
     Ok(readers)
 }
 
+fn batch_entries(puts: &[(Vec<u8>, Vec<u8>)], deletes: &[Vec<u8>]) -> Vec<BatchEntry> {
+    let puts = puts.iter().map(|(k, v)| BatchEntry {
+        operation: WalOperation::Put,
+        key: k.clone(),
+        value: v.clone(),
+    });
+    let deletes = deletes.iter().map(|k| BatchEntry {
+        operation: WalOperation::Delete,
+        key: k.clone(),
+        value: Vec::new(),
+    });
+    puts.chain(deletes).collect()
+}
+
 impl StorageEngine for EmbeddedStorageEngine {
     fn is_write_fenced(&self) -> bool {
         self.wal.is_fenced()
@@ -917,23 +931,25 @@ impl StorageEngine for EmbeddedStorageEngine {
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<StorageDurabilityHandle, StorageError> {
-        if entries.is_empty() {
+        self.enqueue_write_batch(realm_id, entries, &[])
+    }
+
+    fn enqueue_write_batch(
+        &self,
+        realm_id: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<StorageDurabilityHandle, StorageError> {
+        if puts.is_empty() && deletes.is_empty() {
             return Ok(StorageDurabilityHandle(
                 StorageDurabilityHandleKind::Immediate,
             ));
         }
-        if let Some((entries, _)) = key_count::without_counter_keys(entries, &[]) {
-            return self.enqueue_batch(realm_id, &entries);
+        if let Some((puts, deletes)) = key_count::without_counter_keys(puts, deletes) {
+            return self.enqueue_write_batch(realm_id, &puts, &deletes);
         }
 
-        let sub_entries: Vec<BatchEntry> = entries
-            .iter()
-            .map(|(k, v)| BatchEntry {
-                operation: WalOperation::Put,
-                key: k.clone(),
-                value: v.clone(),
-            })
-            .collect();
+        let sub_entries = batch_entries(puts, deletes);
         let payload = crate::storage::wal::encode_batch_payload(&sub_entries)?;
         let wal_entry = WalEntry {
             timestamp: self.clock.now(),
@@ -946,8 +962,8 @@ impl StorageEngine for EmbeddedStorageEngine {
         let wal_handle = self.wal.enqueue_entry(
             &wal_entry,
             || {
-                self.apply_to_memtable(realm_id, entries, &[])?;
-                for (key, _) in entries {
+                self.apply_to_memtable(realm_id, puts, deletes)?;
+                for key in puts.iter().map(|(key, _)| key).chain(deletes) {
                     self.hot_tier.invalidate(realm_id, key);
                 }
                 Ok(())
@@ -1056,22 +1072,7 @@ impl StorageEngine for EmbeddedStorageEngine {
             .with_label_values(&["write_batch"])
             .start_timer();
 
-        let mut sub_entries: Vec<BatchEntry> = Vec::with_capacity(puts.len() + deletes.len());
-        for (k, v) in puts {
-            sub_entries.push(BatchEntry {
-                operation: WalOperation::Put,
-                key: k.clone(),
-                value: v.clone(),
-            });
-        }
-        for k in deletes {
-            sub_entries.push(BatchEntry {
-                operation: WalOperation::Delete,
-                key: k.clone(),
-                value: Vec::new(),
-            });
-        }
-
+        let sub_entries = batch_entries(puts, deletes);
         let payload = crate::storage::wal::encode_batch_payload(&sub_entries)?;
         let wal_entry = WalEntry {
             timestamp: self.clock.now(),

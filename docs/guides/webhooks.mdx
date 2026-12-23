@@ -76,13 +76,13 @@ Content-Type: application/json
 | `url` | Must be a valid HTTPS or HTTP URL. |
 | `secret` | Minimum 16 bytes. Stored in plaintext; treat as a credential. |
 | `enabled` | Defaults to `true` if omitted. |
-| `event_filters` | Array of event type strings. Empty array (or omitted) subscribes to all events. |
+| `event_filters` | Array of event type strings. Empty array (or omitted) subscribes to all events except `token_issued` and `token_refreshed`. |
 
 ---
 
 ## Event types
 
-Pass any subset of these strings in `event_filters`. An empty array delivers every event type.
+Pass any subset of these strings in `event_filters`. An empty array delivers every event type except `token_issued` and `token_refreshed`: Hearth writes one of those for each token, so name them if you want them.
 
 | Category | Event types |
 |---|---|
