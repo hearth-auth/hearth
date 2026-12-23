@@ -8,6 +8,11 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
 - The published package declares its license as `Apache-2.0`.
 
 ### Changed
+- **`issuerUrl` accepts the realm issuer or the host root.** It may be the realm issuer Hearth
+  advertises (e.g. `https://hearth.example.com/realms/acme`) or the server root; discovery, the
+  expected `iss` and the realm-scoped paths are derived from whichever you set, so both configure
+  every call. A `realmId` that names a different realm than a `/realms/{name}` `issuerUrl` throws
+  `ConfigurationError` at construction.
 - **BREAKING: `finishWebAuthnAuthentication` returns `WebAuthnAuthenticationCompleteResponse`**
   with `credential_id`, `user_id` and `sign_count`, as the server answers. It never returned
   tokens.

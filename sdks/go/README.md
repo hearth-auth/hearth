@@ -21,7 +21,7 @@ still stops at `v1.6.11`; the versions are listed at
 ```go
 import "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 
-client := hearth.NewClient("https://hearth.example.com", "<your-realm-id>")
+client := hearth.NewClient("https://hearth.example.com/realms/<your-realm>", "<your-realm>")
 ```
 
 The second argument is the realm's name or its UUID (Hearth v5.0.0+); both are accepted on every endpoint, magic link included.
@@ -43,7 +43,7 @@ claims of the ID token itself, verify it with an OpenID Connect library: signatu
 `VerifyToken` and every RBAC helper always check the access token's `aud` (RFC 9068 §4); the check cannot be turned off. The expected audience defaults to `hearth.DefaultAudience` (`"hearth"`), the audience Hearth mints when a client names no resource. When `token.audience` is set in `hearth.yaml`, use that value. An API registered as a protected resource sets its resource URI:
 
 ```go
-client := hearth.NewClient("https://hearth.example.com", "<your-realm-id>",
+client := hearth.NewClient("https://hearth.example.com/realms/<your-realm>", "<your-realm>",
     hearth.WithAudience("https://api.example.com"),
 )
 
@@ -60,7 +60,7 @@ An empty `WithAudience` value is ignored and keeps the default. The client ID is
 PKCE is the secure default for every OAuth authorization code flow — required for public clients, recommended for confidential clients.
 
 ```go
-client := hearth.NewClient("https://hearth.example.com", "<your-realm-id>",
+client := hearth.NewClient("https://hearth.example.com/realms/<your-realm>", "<your-realm>",
     hearth.WithClientCredentials("<client-id>", "<client-secret>"), // "" for a public client
 )
 

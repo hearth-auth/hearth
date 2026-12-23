@@ -34,7 +34,7 @@ import { createHearth, HearthClient } from "@hearth-auth/sdk";
 
 // Server-side client: discovery, token verification, OAuth flows
 const client = new HearthClient({
-  issuerUrl: "https://hearth.example.com",
+  issuerUrl: "https://hearth.example.com/realms/<realm-slug>", // the realm issuer, or the host root
   clientId: "<client-id>",
   clientSecret: "<client-secret>", // confidential clients only
   realmId: "<your-realm-id>",
@@ -450,7 +450,7 @@ const admin = new AdminClient("http://127.0.0.1:8420", realm_id, access_token);
 ```typescript
 // HearthClientConfig — constructor argument for HearthClient
 interface HearthClientConfig {
-  issuerUrl: string;            // e.g. "https://hearth.example.com"; endpoints are discovered from it
+  issuerUrl: string;            // e.g. "https://hearth.example.com/realms/<realm-slug>"; endpoints are discovered from it
   clientId?: string;            // needed for login flows, introspection
   audience?: string;            // expected `aud` on verifyToken; default "hearth"; always checked
   clientSecret?: string;        // confidential clients only

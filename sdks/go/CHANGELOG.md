@@ -61,6 +61,11 @@ All notable changes to `hearth-go` are documented here.
   roles, permissions and groups.
 
 ### Changed
+- **The base URL accepts the realm issuer or the host root.** The first argument to `NewClient`
+  may be the realm issuer Hearth advertises (e.g. `https://hearth.example.com/realms/acme`) or
+  the server root; discovery, the expected `iss` and the realm-scoped paths are derived from
+  whichever you set, so both configure every call. A realm argument that names a different realm
+  than a `/realms/{name}` base URL is a `*ConfigurationError`, surfaced from the first call.
 - **BREAKING: `CheckPermissionRequest.OrganizationID` is now `*string`.** A nil pointer omits
   the field, leaving the check unscoped; a non-nil pointer — even to `""` — is sent to the
   server, so an explicit empty organization now makes the decision fail closed, matching the

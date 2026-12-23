@@ -5,6 +5,11 @@ All notable changes to `hearth-python` are documented here.
 ## [Unreleased]
 
 ### Changed
+- **The base URL accepts the realm issuer or the host root.** `base_url` may be the realm
+  issuer Hearth advertises (e.g. `https://hearth.example.com/realms/acme`) or the server root;
+  the realm discovery, the expected `iss` and the realm-scoped paths are derived from whichever
+  you set, so both configure every call. A `realm_id` that names a different realm than a
+  `/realms/{name}` base URL raises `ConfigurationError` at construction.
 - **Breaking: a plaintext `http` base URL on a non-loopback host is refused.** `HearthClient(...)`
   and `AdminClient(...)` raise `ConfigurationError` unless `base_url` is `https`; plaintext `http`
   is allowed only for a loopback host. If your backend uses an internal address such as
