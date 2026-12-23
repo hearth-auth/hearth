@@ -107,6 +107,17 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
+    pub(super) fn require_realm_to_configure(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(), IdentityError> {
+        match self.get_realm(realm_id)?.map(|realm| realm.status()) {
+            None => Err(IdentityError::RealmNotFound),
+            Some(RealmStatus::DeletingInProgress) => Err(IdentityError::RealmSuspended),
+            Some(_) => Ok(()),
+        }
+    }
+
     pub(super) fn check_resource_quota(
         &self,
         realm_id: &RealmId,
@@ -172,10 +183,6 @@ impl EmbeddedIdentityEngine {
                 }
                 precondition(realm)?;
                 if let Some(ref config) = request.config {
-                    if let Some(ref wh) = config.pre_token_webhook {
-                        wh.validate()
-                            .map_err(|reason| IdentityError::InvalidInput { reason })?;
-                    }
                     if let Some(ref wh) = config.approval_webhook {
                         wh.validate()
                             .map_err(|reason| IdentityError::InvalidInput { reason })?;
@@ -261,10 +268,6 @@ impl RealmEngine for EmbeddedIdentityEngine {
         let realm_id = RealmId::generate();
         let config = request.config.clone().unwrap_or_default();
 
-        if let Some(ref wh) = config.pre_token_webhook {
-            wh.validate()
-                .map_err(|reason| IdentityError::InvalidInput { reason })?;
-        }
         if let Some(ref wh) = config.approval_webhook {
             wh.validate()
                 .map_err(|reason| IdentityError::InvalidInput { reason })?;

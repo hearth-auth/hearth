@@ -13,8 +13,8 @@ use hearth::core::{ClientId, RealmId, UserId};
 use hearth::identity::claims_config::{ClaimMapping, ClaimProfile, ClaimSource};
 use hearth::identity::{
     CleartextPassword, ClientTrustLevel, CreateRealmRequest, CreateUserRequest, DcrPolicy,
-    RealmConfig, RegisterClientRequest, RegistrationOptions, SessionContext, TokenIssuanceContext,
-    UpdateUserRequest, UserStatus,
+    RealmConfig, RegisterClientRequest, RegistrationOptions, Rfc8693Request, SessionContext,
+    TokenIssuanceContext, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
@@ -254,6 +254,49 @@ impl Fixture {
     }
 }
 
+fn delegated_token(
+    h: &common::TestHarness,
+    realm: &RealmId,
+    subject_token: &str,
+    scope: &str,
+) -> String {
+    let exchanger = h
+        .identity()
+        .register_client(
+            realm,
+            &RegisterClientRequest {
+                client_name: format!("exchanger-{}", uuid::Uuid::new_v4()),
+                redirect_uris: vec!["https://exchange.example.com/callback".into()],
+                client_secret: Some("exchanger-secret-0123456789".into()),
+                grant_types: vec!["urn:ietf:params:oauth:grant-type:token-exchange".into()],
+                declared_scopes: vec!["openid".into()],
+                ..RegisterClientRequest::default()
+            },
+        )
+        .expect("register exchange client")
+        .client_id()
+        .clone();
+    h.identity()
+        .rfc8693_token_exchange(
+            realm,
+            &Rfc8693Request {
+                client_id: exchanger,
+                subject_token: subject_token.to_string(),
+                subject_token_type: "urn:ietf:params:oauth:token-type:access_token".into(),
+                actor_token: None,
+                actor_token_type: None,
+                requested_token_type: None,
+                scope: Some(scope.to_string()),
+                resource: None,
+                audience: None,
+                dpop_jkt: None,
+                dpop_jti: None,
+            },
+        )
+        .expect("token exchange")
+        .access_token
+}
+
 fn assert_forbidden(status: StatusCode, body: &serde_json::Value, what: &str) {
     assert_eq!(
         status,
@@ -413,24 +456,6 @@ async fn passkey_removal_refuses_a_third_party_clients_token() {
 }
 
 #[tokio::test]
-async fn session_version_feed_refuses_a_third_party_clients_token() {
-    let f = setup().await;
-    for uri in [
-        "/oauth/session-versions?since=0",
-        "/oauth/session-versions/snapshot",
-    ] {
-        let (status, body) = f.call("GET", uri, &f.first_party, None).await;
-        assert_ne!(
-            status,
-            StatusCode::FORBIDDEN,
-            "control: a first-party admin token passes the gate on {uri}; body {body}"
-        );
-        let (status, body) = f.call("GET", uri, &f.third_party, None).await;
-        assert_forbidden(status, &body, uri);
-    }
-}
-
-#[tokio::test]
 async fn dcr_initial_access_refuses_a_third_party_clients_token() {
     let f = setup().await;
     let registration = serde_json::json!({
@@ -500,4 +525,44 @@ async fn passkey_enrolment_refuses_a_third_party_clients_token() {
         .await;
     assert_forbidden(status, &body, "POST /webauthn/register/complete");
     assert_eq!(f.passkey_count(), 0, "no credential may be added");
+}
+
+#[tokio::test]
+async fn a_delegated_token_cannot_use_the_consent_and_passkey_endpoints() {
+    let f = setup().await;
+    let own = register(&f.h, &f.realm, ClientTrustLevel::FirstParty);
+    f.h.identity()
+        .grant_consent(
+            &f.realm,
+            &hearth::identity::ConsentGrant {
+                key: hearth::identity::ConsentKey {
+                    user_id: f.user.clone(),
+                    client_id: own.clone(),
+                    org_id: None,
+                    resource: None,
+                },
+                scopes: vec!["openid".to_string()],
+                via: hearth::identity::ConsentSurface::Web,
+            },
+        )
+        .expect("consent");
+    let own_token = f.token(Some(&own));
+    let own_consent = format!("/oauth/consents/{}", own.as_uuid());
+
+    for subject in [&f.first_party, &own_token] {
+        let delegated = delegated_token(&f.h, &f.realm, subject, "openid");
+        for (method, uri) in [
+            ("GET", "/oauth/consents"),
+            ("GET", "/webauthn/credentials"),
+            ("DELETE", own_consent.as_str()),
+        ] {
+            let (status, body) = f.call(method, uri, &delegated, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {body}");
+            assert_eq!(
+                body["error_description"], "a delegated token cannot use this endpoint",
+                "{method} {uri}"
+            );
+        }
+    }
+    assert!(f.has_consent(&own), "the consent must survive");
 }

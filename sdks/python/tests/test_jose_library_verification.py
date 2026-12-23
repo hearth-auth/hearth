@@ -62,7 +62,9 @@ def _payload(**extra) -> dict:
 
 
 def _sign(private_key, payload: dict, kid: str = KID) -> str:
-    return pyjwt.encode(payload, private_key, algorithm="EdDSA", headers={"kid": kid})
+    return pyjwt.encode(
+        payload, private_key, algorithm="EdDSA", headers={"typ": "at+jwt", "kid": kid}
+    )
 
 
 def _client():

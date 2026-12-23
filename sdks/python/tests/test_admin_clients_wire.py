@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 
 import httpx
+import pytest
 
 from hearth.admin import AdminClient
 from hearth.types import CreateClientRequest, UpdateClientRequest
@@ -81,17 +82,33 @@ def test_update_client_sends_client_name_not_name(respx_mock):
     assert updated.name == "Renamed"
 
 
-def test_update_client_sends_trust_level_as_proto_enum_name(respx_mock):
-    # The spec documents the proto `ClientTrustLevel` enum for this body; the
-    # route accepts both spellings (checked against a live server).
+@pytest.mark.parametrize("prefix", ["", "CLIENT_TRUST_LEVEL_"])
+@pytest.mark.parametrize("trust", ["first_party", "third_party"])
+@pytest.mark.parametrize("mode", ["embedded", "introspection", "decision"])
+def test_update_client_sends_the_words_the_route_reads(respx_mock, prefix, trust, mode):
+    # PATCH reads these words and takes any other string for the default, so the
+    # proto names that create and register use must not be sent here.
     route = respx_mock.patch(f"{BASE}/admin/applications/c-1").mock(
         return_value=httpx.Response(200, json=SERVER_CLIENT)
     )
+    proto = bool(prefix)
 
-    _admin().update_client("c-1", UpdateClientRequest(trust_level="first_party"))
+    _admin().update_client(
+        "c-1",
+        UpdateClientRequest(
+            trust_level=prefix + trust.upper() if proto else trust,
+            access_token_authorization=mode.upper() if proto else mode,
+        ),
+    )
 
     body = json.loads(route.calls.last.request.content)
-    assert body == {"trust_level": "CLIENT_TRUST_LEVEL_FIRST_PARTY"}
+    assert body == {"trust_level": trust, "access_token_authorization": mode}
+
+
+@pytest.mark.parametrize("field", ["trust_level", "access_token_authorization"])
+def test_update_client_refuses_an_unknown_word(field):
+    with pytest.raises(ValueError):
+        UpdateClientRequest(**{field: "first-party"})
 
 
 def test_list_clients_parses_server_shape(respx_mock):

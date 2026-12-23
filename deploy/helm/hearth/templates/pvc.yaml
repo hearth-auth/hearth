@@ -5,6 +5,8 @@ metadata:
   name: {{ include "hearth.fullname" . }}
   labels:
     {{- include "hearth.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
 spec:
   accessModes:
     - {{ .Values.persistence.accessMode | quote }}

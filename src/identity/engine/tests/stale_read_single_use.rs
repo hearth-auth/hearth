@@ -763,6 +763,7 @@ fn pending_device_code(f: &Fixture) -> (ClientId, String, String) {
             &crate::identity::oidc::DeviceAuthorizationRequest {
                 client_id: client.clone(),
                 scope: Some("openid".to_string()),
+                resource: None,
             },
         )
         .expect("device authorize");
@@ -785,7 +786,7 @@ fn a_device_approval_is_not_overwritten_by_a_stale_deny() {
     );
     f.storage.disarm();
     f.engine
-        .poll_device_token(&f.realm, &device_code, &client, None)
+        .poll_device_token(&f.realm, &device_code, &client, None, None)
         .expect("the approved device is served its tokens");
 }
 
@@ -809,7 +810,7 @@ fn a_device_denial_is_not_overwritten_by_a_stale_approve() {
     assert!(
         matches!(
             f.engine
-                .poll_device_token(&f.realm, &device_code, &client, None),
+                .poll_device_token(&f.realm, &device_code, &client, None, None),
             Err(IdentityError::DeviceCodeDenied)
         ),
         "the denied device was not told access_denied"

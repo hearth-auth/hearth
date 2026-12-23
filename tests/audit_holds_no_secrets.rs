@@ -263,6 +263,7 @@ impl Rig {
                     &DeviceAuthorizationRequest {
                         client_id: client.client_id().clone(),
                         scope: Some("openid".to_string()),
+                        resource: None,
                     },
                 )
                 .expect("device codes");
@@ -279,7 +280,13 @@ impl Rig {
                 .expect("approve");
             let tokens = self
                 .identity
-                .poll_device_token(&self.realm, &codes.device_code, client.client_id(), None)
+                .poll_device_token(
+                    &self.realm,
+                    &codes.device_code,
+                    client.client_id(),
+                    None,
+                    None,
+                )
                 .expect("device tokens");
             self.issued("access token", tokens.access_token());
         }

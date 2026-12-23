@@ -19,11 +19,11 @@ use super::{
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
     RevocationExport, ScimMappingExport, Session, SessionContext, SessionId, SignInMethod,
-    SvDeltaResponse, SvSnapshotResponse, Timestamp, TokenClaims, TokenExchangeRequest,
-    TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
-    TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
-    UpdateUserRequest, UpdateWebhookRequest, User, UserId, UserInfoResponse, VerificationOrigin,
-    WebAuthnAuthResult, WebAuthnCredentialInfo, Webhook, WebhookId,
+    Timestamp, TokenClaims, TokenExchangeRequest, TokenIntrospectionRequest, TokenIssuanceContext,
+    TokenPair, TokenRevocationRequest, TotpEnrollment, UpdateClientRequest,
+    UpdateOrganizationRequest, UpdateRealmRequest, UpdateUserRequest, UpdateWebhookRequest, User,
+    UserId, UserInfoResponse, VerificationOrigin, WebAuthnAuthResult, WebAuthnCredentialInfo,
+    Webhook, WebhookId,
 };
 
 mod carried;
@@ -206,6 +206,10 @@ identity_facade! {
         ) -> Result<std::sync::Arc<TokenClaims>, IdentityError>;
     }
     blocking {
+        fn validate_resource_token(
+            realm_id: &RealmId,
+            token: &str,
+        ) -> Result<std::sync::Arc<TokenClaims>, IdentityError>;
         fn create_realm(request: &CreateRealmRequest) -> Result<Realm, IdentityError>;
         fn get_realm(realm_id: &RealmId) -> Result<Option<Realm>, IdentityError>;
         fn get_realm_by_name(name: &str) -> Result<Option<Realm>, IdentityError>;
@@ -424,6 +428,10 @@ identity_facade! {
             client_id: &ClientId,
             assertion: &str,
         ) -> Result<(), IdentityError>;
+        fn session_signed_in_at(
+            realm_id: &RealmId,
+            session_id: &SessionId,
+        ) -> Result<Option<crate::core::Timestamp>, IdentityError>;
         fn verify_jar(
             realm_id: &RealmId,
             client_id: &ClientId,
@@ -458,6 +466,7 @@ identity_facade! {
             device_code: &str,
             client_id: &crate::core::ClientId,
             dpop_jkt: Option<&str>,
+            resource: Option<&str>,
         ) -> Result<OidcTokenResponse, IdentityError>;
         fn push_authorization_request(
             realm_id: &RealmId,
@@ -470,7 +479,7 @@ identity_facade! {
         fn revoke_token(
             realm_id: &RealmId,
             request: &TokenRevocationRequest,
-        ) -> Result<(), IdentityError>;
+        ) -> Result<bool, IdentityError>;
         fn introspect_token(
             realm_id: &RealmId,
             request: &TokenIntrospectionRequest,
@@ -707,10 +716,14 @@ identity_facade! {
             client_id: &crate::core::ClientId,
             request: &UpdateClientRequest,
         ) -> Result<OAuthClient, IdentityError>;
+        fn mark_client_declared(
+            realm_id: &RealmId,
+            client_id: &ClientId,
+        ) -> Result<(), IdentityError>;
         fn update_client_from_config(
             realm_id: &RealmId,
             client_id: &crate::core::ClientId,
-            request: &UpdateClientRequest,
+            declared: &crate::identity::DeclaredClient,
         ) -> Result<OAuthClient, IdentityError>;
         fn regenerate_client_secret(
             realm_id: &RealmId,
@@ -1186,17 +1199,6 @@ identity_facade! {
             otp_hmac_key_bytes: &[u8],
             now_unix_ts: u64,
         ) -> Result<(), IdentityError>;
-        fn sv_list_deltas(
-            realm_id: &RealmId,
-            since: u64,
-            limit: usize,
-        ) -> Result<Option<SvDeltaResponse>, IdentityError>;
-        fn sv_snapshot(realm_id: &RealmId) -> Result<SvSnapshotResponse, IdentityError>;
-        fn sv_bump_session(
-            realm_id: &RealmId,
-            session_id: &SessionId,
-        ) -> Result<u64, IdentityError>;
-        fn sv_bump_all(realm_id: &RealmId) -> Result<usize, IdentityError>;
         fn check_and_record_dpop_jti(
             realm_id: &RealmId,
             jti: &str,

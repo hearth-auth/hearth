@@ -1,5 +1,4 @@
 mod archive;
-mod encryption;
 mod error;
 mod export;
 mod import;
@@ -16,7 +15,6 @@ mod types;
 mod unexported;
 
 pub use archive::{ArchiveReader, ArchiveWriter, BackupArchive, MemberVisitor};
-pub use encryption::{decrypt_archive, encrypt_archive};
 pub use error::BackupError;
 pub use export::{unwrap_dek, wrap_dek, BackupExporter, ExportOptions, SnapshotExporter};
 pub use import::{

@@ -4,12 +4,6 @@ use crate::core::{
     ResourceServerId, SessionId, UserId, WebhookId,
 };
 
-const SSV_SESSION_PREFIX: &str = "ssv:sid:";
-
-const SSV_SEQ_KEY: &str = "ssv:seq";
-
-const SSV_DELTA_PREFIX: &str = "ssv:delta:";
-
 const USER_ID_PREFIX: &str = "usr:id:";
 
 const USER_EMAIL_PREFIX: &str = "usr:email:";
@@ -1217,26 +1211,6 @@ pub(crate) fn ra_generation_scan_prefix() -> Vec<u8> {
 
 pub(crate) fn consumed_marker_scan_prefix() -> Vec<u8> {
     CONSUMED_PREFIX.as_bytes().to_vec()
-}
-
-pub(crate) fn encode_ssv_session(session_id: &SessionId) -> Vec<u8> {
-    format!("{SSV_SESSION_PREFIX}{}", session_id.as_uuid()).into_bytes()
-}
-
-pub(crate) fn ssv_seq_key() -> Vec<u8> {
-    SSV_SEQ_KEY.as_bytes().to_vec()
-}
-
-pub(crate) fn encode_ssv_delta(seq: u64) -> Vec<u8> {
-    format!("{SSV_DELTA_PREFIX}{seq:020}").into_bytes()
-}
-
-pub(crate) fn encode_ssv_session_prefix() -> Vec<u8> {
-    SSV_SESSION_PREFIX.as_bytes().to_vec()
-}
-
-pub(crate) fn ssv_delta_scan_prefix() -> Vec<u8> {
-    SSV_DELTA_PREFIX.as_bytes().to_vec()
 }
 
 pub(crate) fn encode_realm_slug_reservation(slug: &str) -> Vec<u8> {

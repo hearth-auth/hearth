@@ -189,21 +189,40 @@ pub(super) async fn admin_get_client(
     }
 }
 
+fn deserialize_mode<'de, D>(
+    deserializer: D,
+) -> Result<Option<crate::identity::AccessTokenAuthorization>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::IntoDeserializer as _;
+
+    let name = <Option<String> as serde::Deserialize>::deserialize(deserializer)?;
+    name.map(|name| {
+        let name = if name.bytes().any(|b| b.is_ascii_lowercase()) {
+            name
+        } else {
+            name.to_ascii_lowercase()
+        };
+        serde::Deserialize::deserialize(name.into_deserializer())
+    })
+    .transpose()
+}
+
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AdminUpdateClientBody {
     client_name: Option<String>,
-    #[serde(default)]
-    redirect_uris: Vec<String>,
-    #[serde(default)]
-    grant_types: Vec<String>,
+    redirect_uris: Option<Vec<String>>,
+    grant_types: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_nullable_string")]
     backchannel_logout_uri: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_nullable_string")]
     frontchannel_logout_uri: Option<Option<String>>,
     post_logout_redirect_uris: Option<Vec<String>>,
     require_consent: Option<bool>,
-    access_token_authorization: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_mode")]
+    access_token_authorization: Option<crate::identity::AccessTokenAuthorization>,
     #[serde(default)]
     mfa_required: Option<bool>,
     cors_origins: Option<Vec<String>>,
@@ -239,6 +258,36 @@ where
     Ok(Some(Option::<String>::deserialize(d)?))
 }
 
+fn update_request(
+    body: AdminUpdateClientBody,
+) -> Result<crate::identity::UpdateClientRequest, axum::response::Response> {
+    let trust_level = body
+        .trust_level
+        .as_deref()
+        .map(super::oauth::parse_trust_level)
+        .transpose()
+        .map_err(IntoResponse::into_response)?;
+    Ok(crate::identity::UpdateClientRequest {
+        client_name: body.client_name,
+        redirect_uris: body.redirect_uris,
+        grant_types: body.grant_types,
+        backchannel_logout_uri: body.backchannel_logout_uri,
+        frontchannel_logout_uri: body.frontchannel_logout_uri,
+        post_logout_redirect_uris: body.post_logout_redirect_uris,
+        require_consent: body.require_consent,
+        access_token_authorization: body.access_token_authorization,
+        trust_level,
+        mfa_required: body.mfa_required.map(Some),
+        cors_origins: body.cors_origins,
+        assertion_public_key: body.assertion_public_key,
+        id_token_signed_response_alg: body.id_token_signed_response_alg,
+        jwks: body.jwks,
+        dpop_bound_access_tokens: body.dpop_bound_access_tokens,
+        require_pkce: body.require_pkce,
+        ..Default::default()
+    })
+}
+
 pub(super) async fn admin_update_client(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -264,61 +313,36 @@ pub(super) async fn admin_update_client(
         }
     };
 
-    use crate::identity::oidc::AccessTokenAuthorization;
-    let access_token_authorization = body.access_token_authorization.as_deref().map(|s| match s {
-        "introspection" => AccessTokenAuthorization::Introspection,
-        "decision" => AccessTokenAuthorization::Decision,
-        _ => AccessTokenAuthorization::Embedded,
-    });
-    let trust_level = match body
-        .trust_level
-        .as_deref()
-        .map(super::oauth::parse_trust_level)
-        .transpose()
-    {
-        Ok(level) => level,
-        Err(e) => return e.into_response(),
+    let request = match update_request(body) {
+        Ok(request) => request,
+        Err(resp) => return resp,
     };
     let client_id = ClientId::new(client_uuid);
-    if let Err(e) = require_admin_of_app(&state, &auth, &client_id).await {
-        return e;
-    }
-    if let Some(Err(e)) = trust_level.map(|level| require_app_admin(&auth, level)) {
-        return e.into_response();
-    }
-    let request = crate::identity::UpdateClientRequest {
-        client_name: body.client_name,
-        redirect_uris: if body.redirect_uris.is_empty() {
-            None
-        } else {
-            Some(body.redirect_uris)
-        },
-        grant_types: if body.grant_types.is_empty() {
-            None
-        } else {
-            Some(body.grant_types)
-        },
-        backchannel_logout_uri: body.backchannel_logout_uri,
-        frontchannel_logout_uri: body.frontchannel_logout_uri,
-        post_logout_redirect_uris: body.post_logout_redirect_uris,
-        require_consent: body.require_consent,
-        access_token_authorization,
-        trust_level,
-        mfa_required: body.mfa_required.map(Some),
-        cors_origins: body.cors_origins,
-        assertion_public_key: body.assertion_public_key,
-        id_token_signed_response_alg: body.id_token_signed_response_alg,
-        jwks: body.jwks,
-        dpop_bound_access_tokens: body.dpop_bound_access_tokens,
-        require_pkce: body.require_pkce,
-        ..Default::default()
+    let before = match state.identity.get_client(&auth.realm_id, &client_id).await {
+        Ok(before) => before,
+        Err(e) => return identity_error_to_response(&e).into_response(),
     };
-
+    let levels = [
+        before
+            .as_ref()
+            .map(crate::identity::OAuthClient::trust_level),
+        request.trust_level,
+    ];
+    for level in levels.into_iter().flatten() {
+        if let Err(e) = require_app_admin(&auth, level) {
+            return e.into_response();
+        }
+    }
     match state
         .identity
         .update_client(&auth.realm_id, &client_id, &request)
         .await
     {
+        Ok(client) if before.as_ref() == Some(&client) => (
+            StatusCode::OK,
+            Json(proto_to_rest_json(&pb::OAuthClient::from(&client))),
+        )
+            .into_response(),
         Ok(client) => {
             crate::protocol::audit_log::record(
                 state.audit.as_ref(),

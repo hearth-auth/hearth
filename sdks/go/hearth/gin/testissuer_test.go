@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	hearth "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+	hearth "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 )
 
 // testIssuer is an httptest-backed stand-in for a Hearth deployment: it serves
@@ -79,7 +79,7 @@ func (ti *testIssuer) sign(t *testing.T, claims map[string]any) string {
 		body["aud"] = hearth.DefaultAudience
 	}
 
-	hb, err := json.Marshal(map[string]string{"alg": "EdDSA", "typ": "JWT", "kid": ti.kid})
+	hb, err := json.Marshal(map[string]string{"alg": "EdDSA", "typ": "at+jwt", "kid": ti.kid})
 	if err != nil {
 		t.Fatalf("marshal header: %v", err)
 	}

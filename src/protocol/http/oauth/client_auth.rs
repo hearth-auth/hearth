@@ -532,11 +532,9 @@ pub(crate) async fn enforce_confidential_client_auth(
     let Some(client) = client else {
         return Ok(());
     };
-    if client.is_public() {
-        return Ok(());
-    }
     match verified {
         Some(Ok(())) => Ok(()),
+        None if client.is_public() => Ok(()),
         _ => Err((
             StatusCode::UNAUTHORIZED,
             [("www-authenticate", "Basic realm=\"hearth\"")],

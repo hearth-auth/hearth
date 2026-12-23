@@ -127,6 +127,7 @@ fn par_request(client: &ClientId) -> PushedAuthorizationRequest {
         request: None,
         response_mode: None,
         prompt: None,
+        max_age: None,
     }
 }
 
@@ -234,6 +235,7 @@ async fn archived_client_cannot_start_device_authorization() {
     let req = DeviceAuthorizationRequest {
         client_id: client.clone(),
         scope: Some("openid".to_string()),
+        resource: None,
     };
     h.identity()
         .device_authorize(&realm, &req)

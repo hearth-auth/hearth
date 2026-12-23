@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+
+	// Unlike encoding/json, this one tells "sub" from "Sub".
+	josejson "github.com/go-jose/go-jose/v4/json"
 )
 
 // Claims is the spec §4 Claims API — a typed accessor for a decoded JWT payload.
@@ -87,12 +90,12 @@ func ParseClaims(token string) (*Claims, error) {
 	}
 
 	var rc rawClaims
-	if err := json.Unmarshal(payload, &rc); err != nil {
+	if err := josejson.Unmarshal(payload, &rc); err != nil {
 		return nil, &TokenInvalidError{Reason: "JSON unmarshal of payload failed: " + err.Error()}
 	}
 
 	var rawMap map[string]json.RawMessage
-	_ = json.Unmarshal(payload, &rawMap)
+	_ = josejson.Unmarshal(payload, &rawMap)
 
 	scopes := splitScope(rc.Scope)
 

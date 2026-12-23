@@ -19,7 +19,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &RegisterProtectedResourceRequest,
     ) -> Result<ProtectedResource, IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_realm_to_configure(realm_id)?;
         let canonical = Self::validate_protected_resource_request(request)?;
         let uri_key = keys::encode_resource_server_uri_index(canonical.as_str());
         if self
@@ -138,7 +138,7 @@ impl EmbeddedIdentityEngine {
         resource_id: &crate::core::ResourceServerId,
         request: &UpdateProtectedResourceRequest,
     ) -> Result<ProtectedResource, IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_realm_to_configure(realm_id)?;
         let key = keys::encode_resource_server_id(resource_id);
         let bytes = self
             .storage
@@ -190,7 +190,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         resource_id: &crate::core::ResourceServerId,
     ) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_realm_to_configure(realm_id)?;
         let key = keys::encode_resource_server_id(resource_id);
         let bytes = self
             .storage

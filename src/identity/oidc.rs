@@ -238,6 +238,8 @@ pub struct OAuthClient {
     grant_types_enforced: bool,
     #[serde(default = "default_require_pkce")]
     require_pkce: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    yaml_managed: bool,
 }
 
 fn is_unset<T: Default + PartialEq>(value: &T) -> bool {
@@ -297,6 +299,7 @@ impl OAuthClient {
             mfa_required: MfaSetting::default(),
             grant_types_enforced: true,
             require_pkce: true,
+            yaml_managed: false,
         }
     }
 
@@ -335,6 +338,7 @@ impl OAuthClient {
             mfa_required: MfaSetting::default(),
             grant_types_enforced: true,
             require_pkce: true,
+            yaml_managed: false,
         }
     }
 
@@ -370,6 +374,10 @@ impl OAuthClient {
         &self.grant_types
     }
 
+    pub(crate) fn set_default_grant_types(&mut self) {
+        self.grant_types = default_grant_types();
+    }
+
     pub(crate) fn set_grant_types(&mut self, grant_types: Vec<String>) {
         self.grant_types = grant_types;
         self.grant_types_enforced = true;
@@ -402,6 +410,10 @@ impl OAuthClient {
 
     pub(crate) fn set_client_secret_hash(&mut self, hash: String) {
         self.client_secret_hash = Some(hash);
+    }
+
+    pub(crate) fn remove_client_secret(&mut self) {
+        self.client_secret_hash = None;
     }
 
     pub fn require_consent(&self) -> bool {
@@ -568,7 +580,45 @@ impl OAuthClient {
     }
 
     pub fn is_yaml_managed(&self) -> bool {
-        self.client_id.as_uuid().get_version_num() == 5
+        self.yaml_managed
+    }
+
+    pub(crate) fn set_yaml_managed(&mut self, yaml_managed: bool) {
+        self.yaml_managed = yaml_managed;
+    }
+
+    pub(crate) fn changed_keys(&self, before: &Self) -> Vec<&'static str> {
+        macro_rules! changed {
+            ($($field:ident => $key:literal),* $(,)?) => {
+                [$((self.$field != before.$field).then_some($key)),*]
+            };
+        }
+        changed! {
+            client_name => "name",
+            slug => "slug",
+            redirect_uris => "redirect_uris",
+            cors_origins => "cors_origins",
+            client_secret_hash => "client_secret",
+            grant_types => "grant_types",
+            trust_level => "trust_level",
+            require_consent => "require_consent",
+            client_logo_url => "client_logo_url",
+            declared_scopes => "declared_scopes",
+            consent_spans_orgs => "consent_spans_orgs",
+            status => "status",
+            backchannel_logout_uri => "backchannel_logout_uri",
+            frontchannel_logout_uri => "frontchannel_logout_uri",
+            post_logout_redirect_uris => "post_logout_redirect_uris",
+            access_token_authorization => "access_token_authorization",
+            jwks => "jwks",
+            id_token_signed_response_alg => "id_token_signed_response_alg",
+            dpop_bound_access_tokens => "dpop_bound_access_tokens",
+            mfa_required => "mfa_required",
+            require_pkce => "require_pkce",
+        }
+        .into_iter()
+        .flatten()
+        .collect()
     }
 }
 
@@ -595,6 +645,12 @@ pub struct UpdateClientRequest {
     pub mfa_required: Option<Option<bool>>,
     pub cors_origins: Option<Vec<String>>,
     pub require_pkce: Option<bool>,
+}
+
+#[derive(Clone, Default)]
+pub struct DeclaredClient {
+    pub settings: UpdateClientRequest,
+    pub client_secret: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -922,6 +978,41 @@ pub struct JarClaims {
     pub response_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<u32>,
+}
+
+impl JarClaims {
+    pub(crate) fn into_request(
+        self,
+        client_id: ClientId,
+    ) -> Result<PushedAuthorizationRequest, crate::identity::IdentityError> {
+        let code_challenge_method = match self.code_challenge_method.as_deref() {
+            None => None,
+            Some("S256") => Some(CodeChallengeMethod::S256),
+            Some(_) => {
+                return Err(crate::identity::IdentityError::InvalidJar {
+                    reason: "code_challenge_method must be S256".to_string(),
+                })
+            }
+        };
+        Ok(PushedAuthorizationRequest {
+            client_id,
+            redirect_uri: self.redirect_uri.unwrap_or_default(),
+            scope: self.scope.unwrap_or_default(),
+            state: self.state.unwrap_or_default(),
+            resource: self.resource,
+            organization: self.organization,
+            response_type: self.response_type.unwrap_or_default(),
+            code_challenge: self.code_challenge.filter(|c| !c.is_empty()),
+            code_challenge_method,
+            nonce: self.nonce,
+            request: None,
+            response_mode: self.response_mode,
+            prompt: self.prompt,
+            max_age: self.max_age,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -939,6 +1030,39 @@ pub struct PushedAuthorizationRequest {
     pub request: Option<String>,
     pub response_mode: Option<String>,
     pub prompt: Option<String>,
+    pub max_age: Option<u32>,
+}
+
+impl PushedAuthorizationRequest {
+    pub(crate) fn into_authorization_request(
+        self,
+        user_id: crate::core::UserId,
+    ) -> Result<AuthorizationRequest, crate::identity::IdentityError> {
+        let response_mode = self
+            .response_mode
+            .as_deref()
+            .map(str::parse::<ResponseMode>)
+            .transpose()
+            .map_err(|()| crate::identity::IdentityError::InvalidInput {
+                reason: "unsupported_response_mode".to_string(),
+            })?;
+        Ok(AuthorizationRequest {
+            client_id: self.client_id,
+            redirect_uri: self.redirect_uri,
+            scope: self.scope,
+            state: self.state,
+            resource: self.resource,
+            organization: self.organization,
+            response_type: self.response_type,
+            user_id,
+            code_challenge: self.code_challenge,
+            code_challenge_method: self.code_challenge_method,
+            nonce: self.nonce,
+            amr_values: Vec::new(),
+            response_mode,
+            request: None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -968,6 +1092,8 @@ pub struct StoredPushedAuthorizationRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) max_age: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) organization: Option<String>,
     pub(crate) created_at: Timestamp,
     pub(crate) expires_at: Timestamp,
@@ -989,6 +1115,7 @@ pub struct JwtBearerRequest {
     pub client_id: ClientId,
     pub assertion: String,
     pub scope: Option<String>,
+    pub resource: Option<String>,
     pub dpop_jkt: Option<String>,
 }
 
@@ -1036,12 +1163,14 @@ impl ClientCredentialsResponse {
 pub struct PendingDeviceAuthorization {
     pub client_id: ClientId,
     pub scope: Option<String>,
+    pub resource: Option<crate::core::Uri>,
 }
 
 #[derive(Debug, Clone)]
 pub struct DeviceAuthorizationRequest {
     pub client_id: ClientId,
     pub scope: Option<String>,
+    pub resource: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1075,6 +1204,8 @@ pub(crate) struct StoredDeviceCode {
     pub(crate) last_polled_at: Option<Timestamp>,
     #[serde(default)]
     pub(crate) mfa_proof: crate::identity::MfaProof,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) resource: Option<crate::core::Uri>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -7,9 +7,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use hearth::audit::{AuditAction, AuditQuery};
 use hearth::core::RealmId;
-use hearth::identity::{
-    CreateUserRequest, DcrPolicy, RealmConfig, SessionContext, UpdateRealmRequest,
-};
+use hearth::identity::{CreateUserRequest, SessionContext};
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
@@ -417,7 +415,7 @@ async fn cross_realm_patch_realm_config_is_forbidden() {
 }
 
 #[tokio::test]
-async fn dcr_client_credentials_issuance_path_works_end_to_end() {
+async fn a_registered_client_gets_a_client_credentials_token() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
@@ -425,30 +423,17 @@ async fn dcr_client_credentials_issuance_path_works_end_to_end() {
     let realm_uuid = realm.as_uuid().to_string();
     let app = build_app(&h);
 
-    h.identity()
-        .update_realm(
-            &realm,
-            &UpdateRealmRequest {
-                config: Some(RealmConfig {
-                    dcr_policy: Some(DcrPolicy::Authenticated),
-                    ..RealmConfig::default()
-                }),
-                ..UpdateRealmRequest::default()
-            },
-        )
-        .expect("allow registration");
-
     let resp = app
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/register")
+                .uri("/clients")
                 .header("Authorization", format!("Bearer {token}"))
                 .header("X-Realm-ID", realm_uuid.clone())
                 .header("Content-Type", "application/json")
                 .body(Body::from(
-                    r#"{"client_name":"hearth-loadtest-cc","grant_types":["client_credentials"]}"#,
+                    r#"{"client_name":"hearth-loadtest-cc","grant_types":["client_credentials"],"token_endpoint_auth_method":"client_secret_basic"}"#,
                 ))
                 .expect("build"),
         )
@@ -459,7 +444,7 @@ async fn dcr_client_credentials_issuance_path_works_end_to_end() {
     let cc_client_id = reg["client_id"].as_str().expect("client_id").to_string();
     let cc_secret = reg["client_secret"]
         .as_str()
-        .expect("DCR must return a generated client_secret")
+        .expect("a generated client_secret")
         .to_string();
     assert_ne!(cc_secret, "");
 

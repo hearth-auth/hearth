@@ -142,7 +142,7 @@ fn fixture_parses_and_has_all_vectors() {
 }
 
 #[tokio::test]
-async fn res01_resource_indicator_produces_multi_aud() {
+async fn res01_resource_indicator_is_the_only_audience() {
     let doc: Value = serde_json::from_str(VECTORS).expect("parse fixture");
     let v = &doc["aud_binding_vectors"][0];
     assert_eq!(v["id"].as_str().unwrap(), "RES-01");
@@ -169,30 +169,7 @@ async fn res01_resource_indicator_produces_multi_aud() {
     let tokens = authorize_and_exchange(identity, &realm_id, &user_id, &client, Some(resource_uri));
     let claims = decode_claims_unverified(tokens.access_token()).expect("decode access token");
 
-    assert!(
-        matches!(&claims.aud, Audience::Multi(list) if list.len() == 2),
-        "RES-01: aud must be Multi with 2 entries when resource indicator is present; got {:?}",
-        claims.aud
-    );
-
-    let aud_list = match &claims.aud {
-        Audience::Multi(list) => list.clone(),
-        Audience::Single(_) => unreachable!(),
-    };
-
-    let must_contain: Vec<&str> = v["expected_aud_contains"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| s.as_str().unwrap())
-        .collect();
-
-    for uri in must_contain {
-        assert!(
-            aud_list.iter().any(|a| a == uri),
-            "RES-01: aud must contain '{uri}'; actual aud: {aud_list:?}"
-        );
-    }
+    assert_eq!(claims.aud, Audience::single(resource_uri));
 }
 
 #[tokio::test]
@@ -266,28 +243,5 @@ async fn res03_resource_aud_preserved_through_refresh() {
 
     let claims = decode_claims_unverified(refreshed.access_token()).expect("decode refreshed");
 
-    assert!(
-        matches!(&claims.aud, Audience::Multi(list) if list.len() == 2),
-        "RES-03: refreshed access token aud must remain Multi; got {:?}",
-        claims.aud
-    );
-
-    let aud_list = match &claims.aud {
-        Audience::Multi(list) => list.clone(),
-        Audience::Single(_) => unreachable!(),
-    };
-
-    let must_contain: Vec<&str> = v["expected_aud_contains"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| s.as_str().unwrap())
-        .collect();
-
-    for uri in must_contain {
-        assert!(
-            aud_list.iter().any(|a| a == uri),
-            "RES-03: refreshed aud must still contain '{uri}'; actual: {aud_list:?}"
-        );
-    }
+    assert_eq!(claims.aud, Audience::single(resource_uri));
 }
