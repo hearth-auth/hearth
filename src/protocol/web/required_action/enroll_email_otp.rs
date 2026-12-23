@@ -236,9 +236,7 @@ pub async fn enroll_email_otp_verify_submit(
         }
     }
 
-    if let Err(response) =
-        email_otp::record_email_otp_enrolled(&state, &realm, &user_id, &claims).await
-    {
+    if let Err(response) = email_otp::record_email_otp_enrolled(&state, &realm, &user_id).await {
         return response;
     }
 

@@ -160,7 +160,7 @@ export class JwksClient {
     let keySet = await this.getKeySet();
 
     const doVerify = async (ks: JwkKeyResolver) => {
-      const { payload } = await jwtVerify(token, ks, {
+      const { payload, protectedHeader } = await jwtVerify(token, ks, {
         issuer,
         audience,
         // EdDSA only (§25.10). Hearth signs every access token with Ed25519;
@@ -171,6 +171,10 @@ export class JwksClient {
         requiredClaims: ["exp"],
         clockTolerance,
       });
+      // Without a kid, jose uses the only key of a JWKS that holds one.
+      if (!protectedHeader.kid) {
+        throw new TokenInvalidError("The header names no signing key (kid)");
+      }
       // jose checks that `iat` is a number but not that it lies in the past.
       // A token issued "later than now" (beyond the skew) is not yet valid.
       if (

@@ -66,7 +66,9 @@ func WithTokenExtractor(fn func(c *echo.Context) string) MiddlewareOption {
 // no bearer token is found in the request, or the token does not verify. The
 // next handler never runs after it: return an error (for example
 // echo.ErrUnauthorized or an *echo.HTTPError), or write the response yourself
-// (for example with c.JSON) and return its result.
+// (for example with c.JSON) and return its result. The middleware sets
+// WWW-Authenticate first. The handler is not called when the keys cannot be
+// fetched: the middleware then answers 503.
 func WithOnUnauthorized(fn func(c *echo.Context) error) MiddlewareOption {
 	return func(cfg *middlewareConfig) {
 		cfg.onUnauthorized = fn
@@ -85,6 +87,16 @@ func defaultExtractor(c *echo.Context) string {
 // defaultUnauthorized returns echo.ErrUnauthorized (HTTP 401).
 func defaultUnauthorized(_ *echo.Context) error {
 	return echo.ErrUnauthorized
+}
+
+// refuse answers an error of AuthenticateToken.
+func refuse(c *echo.Context, err error, onUnauthorized func(c *echo.Context) error) error {
+	status, challenge := hearth.RefusalResponse(err)
+	if status != http.StatusUnauthorized {
+		return echo.NewHTTPError(status, http.StatusText(status))
+	}
+	c.Response().Header().Set("WWW-Authenticate", challenge)
+	return onUnauthorized(c)
 }
 
 // HearthMiddleware returns an echo.MiddlewareFunc that extracts the bearer token
@@ -118,12 +130,9 @@ func HearthMiddleware(client *hearth.Client, opts ...MiddlewareOption) echo.Midd
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			token := cfg.tokenExtractor(c)
-			if token == "" {
-				return cfg.onUnauthorized(c)
-			}
-			claims, err := client.VerifyToken(c.Request().Context(), token)
+			claims, err := client.AuthenticateToken(c.Request().Context(), token)
 			if err != nil {
-				return cfg.onUnauthorized(c)
+				return refuse(c, err, cfg.onUnauthorized)
 			}
 			c.Set(TokenContextKey, token)
 			c.Set(ClaimsContextKey, claims)
@@ -179,7 +188,7 @@ func RequirePermission(permission string) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			if GetToken(c) == "" {
-				return echo.ErrUnauthorized
+				return refuse(c, hearth.ErrNoToken, defaultUnauthorized)
 			}
 			clientVal := c.Get(ClientContextKey)
 			if clientVal == nil {
@@ -194,7 +203,7 @@ func RequirePermission(permission string) echo.MiddlewareFunc {
 			// exclusively from the verified claims.
 			claims := GetClaims(c)
 			if claims == nil {
-				return echo.ErrUnauthorized
+				return refuse(c, hearth.ErrNoToken, defaultUnauthorized)
 			}
 			if !claims.HasPermission(permission) {
 				return echo.ErrForbidden

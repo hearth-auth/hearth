@@ -55,7 +55,7 @@
 # guard: package=glob lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-qxr8-q827-836c"
-reason = "glob 13.0.6 bundled inside the npm CLI 11.21.3 (release tooling, dev scope); no other copy in a scanned lockfile is in the affected range 13.0.5 to 14.0.5. The fix is glob 14.0.6, a major release (advisory published 2026-11-30), and no npm release bundles it yet; a lockfile cannot change a bundled copy. The flaw: `ignore` patterns lack the braceExpandMax limit that `pattern` has, so a crafted ignore pattern can make brace expansion use much memory. The attacker must supply the ignore pattern; inside npm's bundle glob matches npm's own patterns and the repository's files. Revisit when npm bundles glob >= 14.0.6."
+reason = "glob 13.0.6 bundled inside the npm CLI 11.21.3 (release tooling, dev scope), and glob 13.0.7 pinned by the reflex-search 2.8.4 shrinkwrap (rimraf 6.1.3; dev scope). The fix is glob 14.0.6, a major release (advisory published 2026-11-30), and no npm release bundles it yet; a lockfile cannot change a bundled copy. The flaw: `ignore` patterns lack the braceExpandMax limit that `pattern` has, so a crafted ignore pattern can make brace expansion use much memory. The attacker must supply the ignore pattern; inside npm's bundle glob matches npm's own patterns and the repository's files, and reflex-search calls rimraf.sync without its glob option, so glob never runs there (binary-install.js, read 2026-12-23). Revisit when npm bundles glob >= 14.0.6 and reflex-search updates rimraf."
 
 # zod has no fixed 3.x release, and the root lockfile's only zod 3 dependent is
 # a local developer tool. Revisit when context-mode accepts zod 4.
@@ -80,17 +80,14 @@ reason = "zod 3.25.76 in the root lockfile (dev scope) is required by context-mo
 # three ignores as unused.
 
 # Advisories published on 2026-10-30. docs-site takes the fixed follow-redirects
-# 1.16.2 and joi 17.13.9. The copies below cannot take a fix: reflex-search
-# 2.2.0 (root devDependency, the installer of the Reflex code-search binary for
-# local development; 2.2.0 is its newest release, checked 2026-10-30) pins its
+# 1.16.2 and joi 17.13.9. The follow-redirects ignore for reflex-search was
+# removed on 2026-12-23, when reflex-search 2.8.4 took 1.16.3. The copies below
+# cannot take a fix: reflex-search 2.8.4 (root devDependency, the installer of
+# the Reflex code-search binary for local development; its newest release,
+# checked 2026-12-23) pins its
 # nested versions with an npm-shrinkwrap.json, npm ships its bundled copies
 # inside its tarball, and the minimatch and glob fixes exist only in a new major
 # version that no dependent accepts.
-
-# guard: package=follow-redirects lockfile=package-lock.json
-[[IgnoredVulns]]
-id = "GHSA-mrwp-f3q8-3g9p"
-reason = "follow-redirects 1.16.1 in the root lockfile, pinned by the npm-shrinkwrap.json of reflex-search 2.2.0 (axios 1.20.0; dev scope). A shrinkwrap fixes the nested versions, so a lockfile update cannot change them. The flaw sends custom credentials or sensitiveHeaders to another host after a cross-host redirect. reflex-search makes one axios request, the postinstall download of the Reflex release archive, with no credentials and no custom headers (binary-install.js, read 2026-10-30), and the release workflow installs with --ignore-scripts, so the download never runs in CI. docs-site takes the fixed 1.16.2. Revisit when reflex-search releases a version with follow-redirects >= 1.16.2."
 
 # guard: package=minimatch lockfile=sdks/typescript/package-lock.json
 [[IgnoredVulns]]
@@ -100,7 +97,7 @@ reason = "minimatch below 11.0.1 in dev and build tooling only: sdks/typescript 
 # guard: package=glob lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-3g3m-2fjr-6pw4"
-reason = "glob 13.0.6 bundled inside the npm CLI 11.21.3 (release tooling, dev scope) and glob 13.0.3 pinned by the reflex-search 2.2.0 shrinkwrap (rimraf 6.1.3; dev scope). The fix exists only in glob 14.0.2, outside both dependents' ranges (checked 2026-10-30). The flaw is that a walk continues on the local filesystem after its caller aborts it with an AbortSignal; no input from outside is involved, and the only effect is extra work on a developer machine or the release runner. Revisit when npm bundles glob >= 14.0.2 and reflex-search updates rimraf."
+reason = "glob 13.0.6 bundled inside the npm CLI 11.21.3 (release tooling, dev scope). The reflex-search copy is 13.0.7 since 2026-12-23, outside the affected range. The fix for npm exists only in glob 14.0.2, outside its range (checked 2026-10-30). The flaw is that a walk continues on the local filesystem after its caller aborts it with an AbortSignal; no input from outside is involved, and the only effect is extra work on a developer machine or the release runner. Revisit when npm bundles glob >= 14.0.2."
 
 # Advisories published on 2026-12-01. docs-site takes the fixed
 # http-proxy-middleware 2.0.12, terser 5.51.4, ws 7.5.14 and ws 8.23.1, and the
@@ -119,7 +116,7 @@ reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev sc
 # guard: package=minimatch lockfile=package-lock.json
 [[IgnoredVulns]]
 id = "GHSA-c859-jr93-m5j4"
-reason = "minimatch 7.4.0 up to 11.0.8 in dev and build tooling only: root 10.2.5 bundled inside the npm CLI 11.21.3 and 10.2.6 pinned by the reflex-search 2.2.0 shrinkwrap (glob 13.0.3 via rimraf 6.1.3); sdks/typescript 10.2.6 (eslint 10.14.0 requires ^10.2.6, @eslint/config-array 0.23.5 ^10.2.4). The other copies (sdks/typescript 5.1.9 and 11.0.9, docs-site 3.1.5) are outside the range. The fix exists only in 11.0.8: npm 11.21.3 and 12.2.3 still require ^10.2.5, and reflex-search 2.3.1, its newest release, still pins 10.2.6 (checked 2026-12-01). The flaw is in minimatch.escape() only: it leaves a leading `!` or `#` and some backslash and brace cases unescaped, so an escaped string can match more or less than its literal text. No dependent here calls escape(): npm 11.21.1's bundle, rimraf 6.1.3, eslint 10.14.0 and @eslint/config-array 0.23.5 never do, and glob 13.0.3 and 13.0.6 only re-export it (read 2026-12-01). None ships: the TypeScript SDK's runtime dependencies are jose and openapi-fetch. Revisit when npm bundles minimatch >= 11.0.8 and reflex-search updates its shrinkwrap; the TypeScript SDK copy goes away with eslint 10.16.0, which requires minimatch ^11.0.5 and @eslint/config-array ^0.23.7."
+reason = "minimatch 7.4.0 up to 11.0.8 in dev and build tooling only: root 10.2.5 bundled inside the npm CLI 11.21.3 and 10.2.6 pinned by the reflex-search 2.8.4 shrinkwrap (glob 13.0.7 via rimraf 6.1.3); sdks/typescript 10.2.6 (eslint 10.14.0 requires ^10.2.6, @eslint/config-array 0.23.5 ^10.2.4). The other copies (sdks/typescript 5.1.9 and 11.0.9, docs-site 3.1.5) are outside the range. The fix exists only in 11.0.8: npm 11.21.3 and 12.2.3 still require ^10.2.5, and reflex-search 2.8.4, its newest release, still pins 10.2.6 (checked 2026-12-23). The flaw is in minimatch.escape() only: it leaves a leading `!` or `#` and some backslash and brace cases unescaped, so an escaped string can match more or less than its literal text. No dependent here calls escape(): npm 11.21.1's bundle, rimraf 6.1.3, eslint 10.14.0 and @eslint/config-array 0.23.5 never do, and glob 13.0.6 and 13.0.7 only re-export it (read 2026-12-23). None ships: the TypeScript SDK's runtime dependencies are jose and openapi-fetch. Revisit when npm bundles minimatch >= 11.0.8 and reflex-search updates its shrinkwrap; the TypeScript SDK copy goes away with eslint 10.16.0, which requires minimatch ^11.0.5 and @eslint/config-array ^0.23.7."
 
 # tar advisories published on the evening of 2026-12-01, after the batch above.
 # All hit one copy: tar 7.5.22 bundled inside the npm CLI 11.21.3 in the root
@@ -267,7 +264,7 @@ reason = "Same tar 7.5.22 bundled inside the npm CLI 11.21.3; the fix is tar 8.0
 # guard: package=chrono lockfile=Cargo.lock
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"
-reason = "chrono is unmaintained (RustSec notice, 2026-11-18): all versions, no fixed release, no vulnerability reported. Hearth's own code uses `time`, not chrono. chrono comes in through openraft 0.9, pbjson-types 0.9 and tera 1 (the `builtins` feature gives operator email templates the `date` filter). Revisit when openraft, pbjson-types and tera drop chrono, or when an advisory reports a vulnerability in chrono."
+reason = "chrono is unmaintained (RustSec notice, 2026-11-18): all versions, no fixed release, no vulnerability reported. Hearth's own code uses `time`, not chrono. chrono comes in through openraft 0.9 and tera 1 (the `builtins` feature gives operator email templates the `date` filter). Revisit when openraft and tera drop chrono, or when an advisory reports a vulnerability in chrono."
 
 # guard: package=chrono-tz lockfile=Cargo.lock
 [[IgnoredVulns]]
@@ -281,7 +278,7 @@ reason = "chrono-tz-build is unmaintained (RustSec notice, 2026-11-18): all vers
 
 # Advisories published on 2026-12-04 and 2026-12-05. Same dev and build tooling
 # as the 2026-10-30 and 2026-12-01 batches above: the glob and tar copies are
-# bundled inside the npm CLI 11.21.3 and pinned by the reflex-search 2.2.0
+# bundled inside the npm CLI 11.21.3 and pinned by the reflex-search 2.8.4
 # shrinkwrap; the minimatch copy is a TypeScript SDK dev dependency. The glob and
 # tar fixes exist only in a new major version that no npm release bundles
 # (npm 11.21.3 is the newest 11.x, checked 2026-12-05). None of these packages
@@ -344,3 +341,51 @@ reason = "parse5 7.3.0 in build and test tooling only: docs-site (cheerio 1.2.0 
 [[IgnoredVulns]]
 id = "GHSA-fc4x-77cm-c82f"
 reason = "promzard 3.0.1 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only copy in a scanned lockfile. npm uses it through init-package-json, for the prompts of `npm init`. The flaw: a caller that lets outside input choose the property names of the promzard context can inject JavaScript. The release tooling never runs `npm init`, and init-package-json passes a fixed set of names. The advisory lists no fixed release: promzard 4.0.0, the newest, is in the affected range (checked 2026-12-21), and a lockfile cannot change a copy bundled in npm. Revisit when a fixed promzard exists and an npm release bundles it."
+
+# Advisories first reported here on 2026-12-23 against domutils in docs-site
+# (CVE-2026-145158 and CVE-2026-145164 to -145168) and postcss-selector-parser in
+# the npm CLI's bundle (CVE-2026-144684). The owner approved these exceptions on
+# 2026-12-23. They end by themselves on 2027-02-01: check then whether a fix can
+# be taken, and renew the date only when it cannot.
+
+# guard: package=domutils lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-pvqx-4ghw-x6gp"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "domutils 3.2.2 and 2.8.0 (the copy under renderkid, for dev-server error output) in docs-site build tooling only: cheerio 1.2.0 and 1.0.0-rc.12 (the blog plugin and the local search index), htmlparser2, css-select and cheerio-select. The flaw: compareDocumentPosition() and uniqueSort() take time quadratic in the depth of the document. Every document and selector these tools read comes from this repository, and the docs site ships as static HTML, so no outside input reaches domutils. The fix exists only in domutils 4.1.0, a major release: the newest cheerio (1.2.0) still requires ^3.2.2 (checked 2026-12-23), and there is no fixed 3.x or 2.x. Revisit when cheerio, css-select 5 and 4, htmlparser2 and renderkid releases that Docusaurus uses accept domutils >= 4.1.0."
+
+# guard: package=domutils lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-67qx-9g9r-35qr"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "domutils 3.2.2 and 2.8.0 (the copy under renderkid, for dev-server error output) in docs-site build tooling only: cheerio 1.2.0 and 1.0.0-rc.12 (the blog plugin and the local search index), htmlparser2, css-select and cheerio-select. The flaw: getFeed() collects the media of nested feed items again for each item around them, so a crafted feed can exhaust the heap. Every document and selector these tools read comes from this repository, and the docs site ships as static HTML, so no outside input reaches domutils. The fix exists only in domutils 4.1.0, a major release: the newest cheerio (1.2.0) still requires ^3.2.2 (checked 2026-12-23), and there is no fixed 3.x or 2.x. Revisit when cheerio, css-select 5 and 4, htmlparser2 and renderkid releases that Docusaurus uses accept domutils >= 4.1.0."
+
+# guard: package=domutils lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-42h4-gpjh-8xhf"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "domutils 3.2.2 and 2.8.0 (the copy under renderkid, for dev-server error output) in docs-site build tooling only: cheerio 1.2.0 and 1.0.0-rc.12 (the blog plugin and the local search index), htmlparser2, css-select and cheerio-select. The flaw: removeSubsets() takes time quadratic in the number of nodes, which css-select reaches when a query starts from many nodes. Every document and selector these tools read comes from this repository, and the docs site ships as static HTML, so no outside input reaches domutils. The fix exists only in domutils 4.1.0, a major release: the newest cheerio (1.2.0) still requires ^3.2.2 (checked 2026-12-23), and there is no fixed 3.x or 2.x. Revisit when cheerio, css-select 5 and 4, htmlparser2 and renderkid releases that Docusaurus uses accept domutils >= 4.1.0."
+
+# guard: package=domutils lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-5pwf-qwq7-cwxj"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "domutils 3.2.2 and 2.8.0 (the copy under renderkid, for dev-server error output) in docs-site build tooling only: cheerio 1.2.0 and 1.0.0-rc.12 (the blog plugin and the local search index), htmlparser2, css-select and cheerio-select. The flaw: findOne(), existsOne() and getElementById() recurse once per level, so a deeply nested document overflows the call stack. Every document and selector these tools read comes from this repository, and the docs site ships as static HTML, so no outside input reaches domutils. The fix exists only in domutils 4.1.0, a major release: the newest cheerio (1.2.0) still requires ^3.2.2 (checked 2026-12-23), and there is no fixed 3.x or 2.x. Revisit when cheerio, css-select 5 and 4, htmlparser2 and renderkid releases that Docusaurus uses accept domutils >= 4.1.0."
+
+# guard: package=domutils lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-f3vc-4w2g-4762"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "domutils 3.2.2 and 2.8.0 (the copy under renderkid, for dev-server error output) in docs-site build tooling only: cheerio 1.2.0 and 1.0.0-rc.12 (the blog plugin and the local search index), htmlparser2, css-select and cheerio-select. The flaw: getText(), textContent() and innerText() recurse once per level, so a deeply nested document overflows the call stack. Every document and selector these tools read comes from this repository, and the docs site ships as static HTML, so no outside input reaches domutils. The fix exists only in domutils 4.1.0, a major release: the newest cheerio (1.2.0) still requires ^3.2.2 (checked 2026-12-23), and there is no fixed 3.x or 2.x. Revisit when cheerio, css-select 5 and 4, htmlparser2 and renderkid releases that Docusaurus uses accept domutils >= 4.1.0."
+
+# guard: package=domutils lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-qx47-vpjg-465w"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "domutils 3.2.2 (2.8.0 is outside the affected range) in docs-site build tooling only: cheerio 1.2.0 and 1.0.0-rc.12 (the blog plugin and the local search index), htmlparser2, css-select and cheerio-select. The flaw: find(), findAll() and their helpers take time quadratic in the depth of the document. Every document and selector these tools read comes from this repository, and the docs site ships as static HTML, so no outside input reaches domutils. The fix exists only in domutils 4.1.0, a major release: the newest cheerio (1.2.0) still requires ^3.2.2 (checked 2026-12-23), and there is no fixed 3.x or 2.x. Revisit when cheerio, css-select 5 and 4, htmlparser2 and renderkid releases that Docusaurus uses accept domutils >= 4.1.0."
+
+# guard: package=postcss-selector-parser lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-67xj-gfww-g738"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "postcss-selector-parser 7.1.6 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only affected copy in a scanned lockfile. The flaw: parsing a crafted selector takes quadratic time; the advisory says that use on trusted input is not affected. npm parses a selector only for `npm query` and `npm sbom` (read in the 11.21.3 tarball, 2026-12-23), and in CI this npm runs only `npm version`. The fix is 7.1.8, but npm 11.21.3, the newest 11.x, bundles 7.1.6 (checked 2026-12-23), and a lockfile cannot change a bundled copy. Revisit when npm bundles postcss-selector-parser >= 7.1.8."

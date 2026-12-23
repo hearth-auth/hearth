@@ -342,17 +342,17 @@ fn activate_seed_user(
     user_cfg: &SeedUserYamlConfig,
     user: &User,
 ) {
-    let required_actions = if user_cfg.email_verified {
-        Some(Vec::new())
+    let remove_required_actions = if user_cfg.email_verified {
+        user.required_actions().to_vec()
     } else {
-        None
+        Vec::new()
     };
     if let Err(e) = engine.update_user(
         realm_id,
         user.id(),
         &UpdateUserRequest {
             status: Some(UserStatus::Active),
-            required_actions,
+            remove_required_actions,
             ..Default::default()
         },
     ) {

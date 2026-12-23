@@ -63,7 +63,10 @@ func WithTokenExtractor(fn func(c *gin.Context) string) MiddlewareOption {
 }
 
 // WithOnUnauthorized replaces the default HTTP 401 handler that is called when
-// no bearer token is found in the request.
+// no bearer token is found in the request, or the token does not verify. The
+// middleware sets WWW-Authenticate first and aborts the chain afterwards, so
+// the handler only has to write the response. It is not called when the keys
+// cannot be fetched: the middleware then answers 503.
 func WithOnUnauthorized(fn func(c *gin.Context)) MiddlewareOption {
 	return func(cfg *middlewareConfig) {
 		cfg.onUnauthorized = fn
@@ -82,6 +85,19 @@ func defaultExtractor(c *gin.Context) string {
 // defaultUnauthorized aborts the request chain and writes HTTP 401.
 func defaultUnauthorized(c *gin.Context) {
 	c.AbortWithStatus(http.StatusUnauthorized)
+}
+
+// refuse answers an error of AuthenticateToken and stops the handler chain,
+// also when onUnauthorized does not call Abort itself.
+func refuse(c *gin.Context, err error, onUnauthorized func(c *gin.Context)) {
+	status, challenge := hearth.RefusalResponse(err)
+	if status != http.StatusUnauthorized {
+		c.AbortWithStatus(status)
+		return
+	}
+	c.Header("WWW-Authenticate", challenge)
+	onUnauthorized(c)
+	c.Abort()
 }
 
 // HearthMiddleware returns a gin.HandlerFunc that extracts the bearer token from
@@ -114,13 +130,9 @@ func HearthMiddleware(client *hearth.Client, opts ...MiddlewareOption) gin.Handl
 	}
 	return func(c *gin.Context) {
 		token := cfg.tokenExtractor(c)
-		if token == "" {
-			cfg.onUnauthorized(c)
-			return
-		}
-		claims, err := client.VerifyToken(c.Request.Context(), token)
+		claims, err := client.AuthenticateToken(c.Request.Context(), token)
 		if err != nil {
-			cfg.onUnauthorized(c)
+			refuse(c, err, cfg.onUnauthorized)
 			return
 		}
 		c.Set(TokenContextKey, token)
@@ -174,7 +186,7 @@ func GetToken(c *gin.Context) string {
 func RequirePermission(permission string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if GetToken(c) == "" {
-			c.AbortWithStatus(http.StatusUnauthorized)
+			refuse(c, hearth.ErrNoToken, defaultUnauthorized)
 			return
 		}
 		clientVal, exists := c.Get(ClientContextKey)
@@ -192,7 +204,7 @@ func RequirePermission(permission string) gin.HandlerFunc {
 		// from the verified claims.
 		claims := GetClaims(c)
 		if claims == nil {
-			c.AbortWithStatus(http.StatusUnauthorized)
+			refuse(c, hearth.ErrNoToken, defaultUnauthorized)
 			return
 		}
 		if !claims.HasPermission(permission) {

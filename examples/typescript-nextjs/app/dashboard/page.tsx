@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { createHearth } from "@hearth-auth/sdk";
 import {
-  createHearth,
   HearthProvider,
   useHasPermission,
   useHasRole,
-} from "@hearth-auth/sdk";
+} from "@hearth-auth/sdk/react";
 import Link from "next/link";
 
 const hearth = createHearth({

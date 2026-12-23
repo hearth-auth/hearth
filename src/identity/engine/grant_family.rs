@@ -92,7 +92,7 @@ impl EmbeddedIdentityEngine {
             session_id,
             &keys::encode_consumed_refresh(&presented_hash),
             crate::core::Timestamp::from_micros(claims.exp.saturating_mul(1_000_000)),
-            (family_key.clone(), updated),
+            &(family_key.clone(), updated),
         )?;
         if let refresh_commit::RotationCommit::AlreadyClaimed = commit {
             if self.grant_family_is_revoked(realm_id, &family)? {
