@@ -354,6 +354,9 @@ impl AgentEngine for EmbeddedIdentityEngine {
         let (rows, old_owner) = self.modify_agent(realm_id, agent_id, |rows| {
             let old_owner = rows.agent.owner().clone();
             if let Some(owner) = &request.owner {
+                if rows.agent.status() == AgentStatus::Revoked {
+                    return Err(IdentityError::AgentRevoked);
+                }
                 self.require_active_owner(realm_id, owner)?;
                 rows.agent.set_owner(owner.clone());
             }

@@ -267,3 +267,19 @@ fn deleting_an_organization_deletes_its_agents() {
     assert!(!f.exists(&agent));
     assert!(!f.accepts_aat(&aat));
 }
+
+#[test]
+fn a_revoked_agent_keeps_its_owner() {
+    let f = fixture();
+    let owner = AgentOwner::User(f.user());
+    let agent = f.agent(owner.clone());
+    f.engine.revoke_agent(&f.realm, &agent, None).unwrap();
+    let request = UpdateAgentRequest {
+        owner: Some(AgentOwner::User(f.user())),
+        ..UpdateAgentRequest::default()
+    };
+    let moved = f.engine.update_agent(&f.realm, &agent, &request, None);
+    assert!(matches!(moved, Err(IdentityError::AgentRevoked)));
+    let found = f.engine.get_agent(&f.realm, &agent).unwrap().unwrap();
+    assert_eq!(*found.owner(), owner);
+}
