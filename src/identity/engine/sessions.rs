@@ -9,8 +9,11 @@ use crate::identity::keys;
 use crate::identity::oidc::StoredGrantFamily;
 use crate::identity::prelude::*;
 use crate::identity::types::{Session, SessionContext, SessionLimitPolicy, UserStatus};
+use crate::storage::{Precondition, StorageError};
 
 use super::{advisory_lock, audit_metadata, EmbeddedIdentityEngine};
+
+pub(super) type SessionRows = Vec<(Vec<u8>, Vec<u8>)>;
 
 pub(super) const SESSION_PAGE_WALK_MAX: usize = 2_000;
 
@@ -41,14 +44,43 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<Option<Session>, IdentityError> {
+        Ok(self
+            .load_session_row(realm_id, session_id)?
+            .map(|(session, _)| session))
+    }
+
+    pub(super) fn load_session_row(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Option<(Session, Precondition)>, IdentityError> {
         let key = keys::encode_session_id(session_id);
-        let bytes = self
+        let Some(data) = self
             .storage
             .get(realm_id, &key)
-            .map_err(Self::storage_err)?;
-        match bytes {
-            Some(data) => Ok(Some(Self::deserialize_session(&data)?)),
-            None => Ok(None),
+            .map_err(Self::storage_err)?
+        else {
+            return Ok(None);
+        };
+        let session = Self::deserialize_session(&data)?;
+        Ok(Some((session, Precondition::unchanged(key, data))))
+    }
+
+    pub(super) fn slid_session_rows(session: &Session) -> Result<SessionRows, IdentityError> {
+        Ok(vec![
+            (
+                keys::encode_session_id(session.id()),
+                Self::serialize_session(session)?,
+            ),
+            (keys::encode_live_session(session.id()), Vec::new()),
+        ])
+    }
+
+    pub(super) fn recache_session(&self, realm_id: &RealmId, session: &Session) {
+        if session.is_valid(self.clock.now()) {
+            self.session_cache_insert(realm_id, session);
+        } else {
+            self.session_cache_invalidate(realm_id, session.id());
         }
     }
 
@@ -89,11 +121,7 @@ impl EmbeddedIdentityEngine {
                 .put_batch(realm_id, &batch)
                 .map_err(Self::storage_err)?;
         }
-        if session.is_valid(self.clock.now()) {
-            self.session_cache_insert(realm_id, session);
-        } else {
-            self.session_cache_invalidate(realm_id, session.id());
-        }
+        self.recache_session(realm_id, session);
         Ok(())
     }
 
@@ -924,16 +952,29 @@ impl SessionEngine for EmbeddedIdentityEngine {
     ) -> Result<Session, IdentityError> {
         let row_lock = self.session_row_lock(realm_id, session_id);
         // INVARIANT: guard held only across the sync load + check + persist; no .await in scope.
-        let row = row_lock
+        let _row = row_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut session = self.refreshable_session_locked(realm_id, session_id)?;
-
-        session.refresh(self.clock.now(), self.config.session.ttl_micros);
-        self.persist_session(realm_id, &session)?;
-        drop(row);
-
-        Ok(session)
+        let mut refused: Option<Precondition> = None;
+        loop {
+            let (mut session, unchanged) = self.refreshable_session_locked(realm_id, session_id)?;
+            if refused.as_ref() == Some(&unchanged) {
+                return Err(Self::storage_err(StorageError::Io(std::io::Error::other(
+                    "the session row on this node differs from the leader's",
+                ))));
+            }
+            session.refresh(self.clock.now(), self.config.session.ttl_micros);
+            let rows = Self::slid_session_rows(&session)?;
+            if self
+                .storage
+                .write_batch_if(realm_id, std::slice::from_ref(&unchanged), &rows, &[])
+                .map_err(Self::storage_err)?
+            {
+                self.recache_session(realm_id, &session);
+                return Ok(session);
+            }
+            refused = Some(unchanged);
+        }
     }
 
     fn list_sessions_by_user(
