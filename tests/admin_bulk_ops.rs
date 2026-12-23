@@ -36,6 +36,9 @@ struct Rig {
     admin_session_id: SessionId,
     system_realm_id: RealmId,
     tenant_realm_name: String,
+    tenant: RealmId,
+    identity: Arc<dyn IdentityEngine>,
+    rbac: Arc<dyn RbacEngine>,
     user_id: hearth::core::UserId,
 }
 
@@ -167,6 +170,9 @@ fn build_rig() -> Rig {
         admin_session_id: admin_session.id().clone(),
         system_realm_id,
         tenant_realm_name: "testco".to_string(),
+        tenant: tenant_realm.id().clone(),
+        identity,
+        rbac,
         user_id: test_user.id().clone(),
     }
 }
@@ -264,8 +270,9 @@ async fn bulk_deactivate_redirects() {
     let uid = rig.user_id.as_uuid().to_string();
 
     let body = format!("ids={uid}&bulk_action=deactivate&_csrf={csrf}");
-    let resp = rig
-        .app
+    let app = rig.app;
+    let resp = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -279,15 +286,8 @@ async fn bulk_deactivate_redirects() {
         .expect("test invariant");
 
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    let loc = resp
-        .headers()
-        .get(header::LOCATION)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    assert!(
-        loc.contains("bulk_deactivated"),
-        "redirect should include bulk_deactivated flash"
-    );
+    let page = page_after(app, &cookie, resp).await;
+    assert!(page.contains("Deactivated 1 of 1 users."), "{page}");
 }
 
 #[tokio::test]
@@ -298,8 +298,9 @@ async fn bulk_action_empty_ids_redirects_with_no_users_selected() {
     let realm = &rig.tenant_realm_name;
 
     let body = format!("ids=&bulk_action=deactivate&_csrf={csrf}");
-    let resp = rig
-        .app
+    let app = rig.app;
+    let resp = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -313,10 +314,171 @@ async fn bulk_action_empty_ids_redirects_with_no_users_selected() {
         .expect("test invariant");
 
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    let loc = resp
-        .headers()
-        .get(header::LOCATION)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    assert!(loc.contains("no_users_selected"));
+    let page = page_after(app, &cookie, resp).await;
+    assert!(page.contains("No users were selected."), "{page}");
+}
+
+async fn page_after(app: axum::Router, cookie: &str, answer: axum::response::Response) -> String {
+    let header_text = |name| {
+        let value = answer.headers().get(name).and_then(|v| v.to_str().ok());
+        value.unwrap_or_default().to_owned()
+    };
+    let flash = header_text(header::SET_COOKIE);
+    let flash = flash.split(';').next().unwrap_or_default();
+    let request = Request::builder()
+        .uri(header_text(header::LOCATION))
+        .header(header::COOKIE, format!("{cookie}; {flash}"))
+        .body(Body::empty())
+        .expect("request");
+    text_of(app.oneshot(request).await.expect("page")).await
+}
+
+async fn text_of(answer: axum::response::Response) -> String {
+    assert_eq!(answer.status(), StatusCode::OK);
+    let body = to_bytes(answer.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    String::from_utf8(body.to_vec()).expect("text")
+}
+
+async fn upload(rig: &Rig, list: &str, csv: &str) -> axum::response::Response {
+    let mut body = String::new();
+    for (name, value) in [
+        ("_csrf", "csrf"),
+        ("col_email", "email"),
+        ("col_name", "name"),
+        ("col_role", "role"),
+        ("csv_file\"; filename=\"users.csv", csv),
+    ] {
+        body.push_str("--part\r\nContent-Disposition: form-data; name=\"");
+        body.push_str(name);
+        body.push_str("\"\r\n\r\n");
+        body.push_str(value);
+        body.push_str("\r\n");
+    }
+    body.push_str("--part--\r\n");
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("{list}/import"))
+        .header(header::COOKIE, admin_cookie(rig, "csrf"))
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=part")
+        .body(Body::from(body))
+        .expect("request");
+    rig.app.clone().oneshot(request).await.expect("answer")
+}
+
+fn name_and_roles(rig: &Rig, realm: &RealmId, email: &str) -> Option<(String, Vec<String>)> {
+    let user = rig
+        .identity
+        .get_user_by_email(realm, email)
+        .expect("read")?;
+    let held = rig.rbac.resolve_uncapped(user.id(), realm, None);
+    let roles = held.expect("roles").roles;
+    let roles = roles.iter().map(ToString::to_string).collect();
+    Some((user.display_name().to_owned(), roles))
+}
+
+#[tokio::test]
+async fn csv_import_reads_quoted_fields_and_names_every_row_it_could_not_import() {
+    let rig = build_rig();
+    for email in ["aanna@testco.example", "anna@testco.example"] {
+        let request = CreateUserRequest {
+            email: email.to_owned(),
+            display_name: "Old".to_owned(),
+            ..CreateUserRequest::default()
+        };
+        rig.identity
+            .create_user(&rig.tenant, &request)
+            .expect("user");
+    }
+    let csv = "\u{feff}\"email\",name,role\r\n\
+               doe@testco.example,\"Doe, Jane\",realm.member\r\n\
+               rob@testco.example,Rob,no-such-role\r\n\
+               \r\n\
+               ,Nobody,\r\n\
+               anna@testco.example,\"Anna \"\"A\"\"\",realm.member\r\n\
+               eve@testco.example,Eve,realm.member,more\r\n";
+    let list = "/ui/admin/realms/testco/users";
+    let page = text_of(upload(&rig, list, csv).await).await;
+    assert!(
+        page.contains("1 created, 1 updated, 3 not imported"),
+        "{page}"
+    );
+    for problem in ["Row 3: ", "no-such-role", "Row 5: ", "Row 7: "] {
+        assert!(page.contains(problem), "{problem} is missing: {page}");
+    }
+    let of = |name: &str| name_and_roles(&rig, &rig.tenant, &format!("{name}@testco.example"));
+    let member = vec!["realm.member".to_owned()];
+    assert_eq!(of("doe"), Some(("Doe, Jane".to_owned(), member.clone())));
+    assert_eq!(of("anna"), Some(("Anna \"A\"".to_owned(), member)));
+    assert_eq!(of("aanna"), Some(("Old".to_owned(), Vec::new())));
+    assert_eq!((of("rob"), of("eve")), (None, None));
+
+    let open_quote = "email,name\nzoe@testco.example,\"Zoe\nmax@testco.example,Max\n";
+    let page = text_of(upload(&rig, list, open_quote).await).await;
+    assert!(
+        page.contains("Row 2: a quotation mark is not closed"),
+        "{page}"
+    );
+    assert_eq!((of("zoe"), of("max")), (None, None));
+}
+
+#[tokio::test]
+async fn csv_import_creates_administrators_and_shows_the_result() {
+    let rig = build_rig();
+    let csv = "email,name,role\nsecond@testco.example,Second,realm.admin\n";
+    let answer = upload(&rig, "/ui/admin/admin-users", csv).await;
+    assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+    let page = page_after(rig.app.clone(), &admin_cookie(&rig, "csrf"), answer).await;
+    assert!(page.contains("1 created, 0 updated"), "{page}");
+    let made = name_and_roles(&rig, &rig.system_realm_id, "second@testco.example");
+    assert_eq!(
+        made,
+        Some(("Second".to_owned(), vec!["realm.admin".to_owned()]))
+    );
+}
+
+#[tokio::test]
+async fn a_bulk_action_says_which_users_failed() {
+    let rig = build_rig();
+    let cookie = admin_cookie(&rig, "csrf");
+    let ids = format!("{},{}", rig.user_id.as_uuid(), uuid::Uuid::from_u128(7));
+    let member = rig.rbac.get_role_by_name(&rig.tenant, "realm.member");
+    let member = member.expect("read").expect("role").id;
+    for (action, role, shown) in [
+        ("deactivate", String::new(), "Deactivated 1 of 2 users."),
+        (
+            "send_invite",
+            String::new(),
+            "Sent an email to 0 of 2 users.",
+        ),
+        ("assign_role", "nonsense".to_owned(), "Choose a role."),
+        (
+            "assign_role",
+            uuid::Uuid::from_u128(8).to_string(),
+            "Gave the role to 0 of 2 users.",
+        ),
+        (
+            "assign_role",
+            member.as_uuid().to_string(),
+            "Gave the role to 1 of 2 users.",
+        ),
+    ] {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/ui/admin/realms/testco/users/bulk-action")
+            .header(header::COOKIE, &cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!(
+                "ids={ids}&bulk_action={action}&role_id={role}&_csrf=csrf"
+            )))
+            .expect("request");
+        let answer = rig.app.clone().oneshot(request).await.expect("answer");
+        let page = page_after(rig.app.clone(), &cookie, answer).await;
+        assert!(page.contains(shown), "{action} {role}: {page}");
+        if shown.contains(" 1 of 2") {
+            let missing = uuid::Uuid::from_u128(7).to_string();
+            assert!(page.contains(&format!("{missing}: ")), "{action}: {page}");
+        }
+    }
 }

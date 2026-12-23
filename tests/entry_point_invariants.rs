@@ -1662,8 +1662,8 @@ const GIVING_WRITES: [&str; 9] = [
 const CONSOLE_HELPERS: [&str; 4] = [
     "src/protocol/web/admin/onboarding.rs grant_onboarding_realm_admin",
     "src/protocol/web/admin/user_admin.rs set_user_admin",
-    "src/protocol/web/admin/users/bulk.rs bulk_assign_role",
-    "src/protocol/web/admin/users/import.rs assign_role_by_slug",
+    "src/protocol/web/admin/users/bulk.rs assign_role",
+    "src/protocol/web/admin/users/import.rs give_role",
 ];
 
 #[test]

@@ -171,7 +171,7 @@ fn user_create_attr_fields(
         .collect()
 }
 
-fn user_create_overloaded_page(mut page: Response, retry_after_secs: u64) -> Response {
+pub(super) fn user_create_overloaded_page(mut page: Response, retry_after_secs: u64) -> Response {
     *page.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
     page.headers_mut().insert(
         axum::http::header::RETRY_AFTER,
