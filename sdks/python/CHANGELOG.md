@@ -94,6 +94,10 @@ All notable changes to `hearth-python` are documented here.
 ### Security
 - The JWKS response is read with a 1 MiB cap (`JWKSFetchError` when exceeded), so a hostile or
   broken endpoint cannot exhaust client memory.
+- Every discovered endpoint must share the base URL's origin and use `https`; plaintext `http` is
+  accepted only on a loopback address (`localhost` and `127.0.0.1` are treated as one origin). A
+  realm discovery document that points the token, JWKS or another endpoint at a different host, or
+  serves one over plaintext on a public host, is refused with `DiscoveryError`.
 - `OAuthClient.secret` is kept out of the model's `repr`, so a freshly generated client secret is
   not shown when the object is logged or printed. The value is still readable as `.secret`.
 - **Breaking: `verify_token` accepts only access tokens.** A token whose header `typ` is not

@@ -829,3 +829,36 @@ class TestNewPublicTypes:
 
         names = [*dir(hearth), *dir(hearth.HearthClient)]
         assert [n for n in names if n.lower().startswith("sv")] == []
+
+
+def test_validate_discovery_endpoints():
+    import pytest
+
+    from hearth.client import _validate_discovery_endpoints
+    from hearth.errors import DiscoveryError
+
+    base = "https://auth.example.com"
+    good = {
+        "issuer": base + "/realms/acme",
+        "jwks_uri": base + "/realms/acme/.well-known/jwks.json",
+        "token_endpoint": base + "/realms/acme/token",
+    }
+    _validate_discovery_endpoints(good, base, base)
+
+    with pytest.raises(DiscoveryError):
+        _validate_discovery_endpoints(
+            {"issuer": base, "token_endpoint": "https://evil.example.com/token"}, base, base
+        )
+
+    insecure = "http://auth.example.com"
+    with pytest.raises(DiscoveryError):
+        _validate_discovery_endpoints(
+            {"issuer": insecure, "token_endpoint": insecure + "/token"}, insecure, insecure
+        )
+
+    loop = "http://127.0.0.1:8420"
+    _validate_discovery_endpoints(
+        {"issuer": "http://localhost:8420", "token_endpoint": loop + "/token"},
+        "http://localhost:8420",
+        loop,
+    )

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ipaddress
 from typing import Any
+from urllib.parse import SplitResult, urlsplit
 
 import httpx
 import jwt
@@ -329,7 +331,9 @@ class HearthClient:
                     raise DiscoveryError(
                         f"discovery answered HTTP {resp.status_code}", url=url
                     )
-                self._realm_metadata = resp.json()
+                data = resp.json()
+                _validate_discovery_endpoints(data, self._base, url)
+                self._realm_metadata = data
             except DiscoveryError:
                 raise
             except Exception as exc:  # network or JSON failure
@@ -873,3 +877,58 @@ class HearthClient:
 
     def __exit__(self, *args):
         self.close()
+
+
+def _is_loopback(host: str | None) -> bool:
+    if host is None:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _same_origin(u: SplitResult, base: SplitResult) -> bool:
+    if (u.scheme, u.hostname, u.port) == (base.scheme, base.hostname, base.port):
+        return True
+    return (
+        _is_loopback(u.hostname)
+        and _is_loopback(base.hostname)
+        and u.port == base.port
+    )
+
+
+def _validate_discovery_endpoints(
+    doc: dict[str, Any], base_url: str, disc_url: str
+) -> None:
+    """Refuse a discovery document that points an endpoint off the base URL origin.
+
+    Endpoint paths may differ from the base URL (a realm issuer sits under it);
+    only scheme, host and port must match, and a non-loopback host must use
+    https. ``localhost`` and ``127.0.0.1`` are treated as one loopback origin.
+    """
+    base = urlsplit(base_url)
+    for name in (
+        "issuer",
+        "jwks_uri",
+        "token_endpoint",
+        "device_authorization_endpoint",
+        "introspection_endpoint",
+        "userinfo_endpoint",
+    ):
+        raw = doc.get(name)
+        if not isinstance(raw, str) or not raw:
+            continue
+        u = urlsplit(raw)
+        if not _same_origin(u, base):
+            raise DiscoveryError(
+                f"discovery {name} {raw!r} is not on the base URL origin",
+                url=disc_url,
+            )
+        if u.scheme != "https" and not _is_loopback(u.hostname):
+            raise DiscoveryError(
+                f"discovery {name} {raw!r} must use https (or http on a loopback address)",
+                url=disc_url,
+            )
