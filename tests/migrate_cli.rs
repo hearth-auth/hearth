@@ -87,7 +87,22 @@ fn a_dry_run_shows_the_report_of_the_import_and_writes_nothing() {
         }
         let (last, report) = dry.split_last().expect("a report");
         assert!(last.contains("dry run: nothing was written"), "{last}");
-        assert_eq!(report, real, "{source}");
+        let new_id = |line: &&String| line.contains(": 'shop' ");
+        assert!(
+            report
+                .iter()
+                .any(|line| line.contains("'shop' gets a new one")),
+            "{source}: a dry run names no client ID: {report:#?}"
+        );
+        assert!(real.iter().any(|line| line.contains("'shop' is now")));
+        assert_eq!(
+            report
+                .iter()
+                .filter(|line| !new_id(line))
+                .collect::<Vec<_>>(),
+            real.iter().filter(|line| !new_id(line)).collect::<Vec<_>>(),
+            "{source}"
+        );
     }
 }
 

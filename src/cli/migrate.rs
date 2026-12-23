@@ -80,7 +80,7 @@ fn run_import(
     let (identity, _, rbac) = build_all_engines(&storage, kek)?;
 
     let report = import(identity, rbac, requested_realm)?;
-    print_migration_report(&report);
+    print_migration_report(&report, dry_run);
     if dry_run {
         tracing::info!(
             "dry run: nothing was written; users and applications that are already in your data \
@@ -186,7 +186,7 @@ pub(crate) fn run_migrate_rotate_pepper(
     Ok(needs_rotation == 0)
 }
 
-fn print_migration_report(report: &MigrationReport) {
+fn print_migration_report(report: &MigrationReport, dry_run: bool) {
     tracing::info!("Migration summary:");
     if let Some(tid) = &report.realm_id {
         tracing::info!("  realm:                {tid}");
@@ -206,12 +206,12 @@ fn print_migration_report(report: &MigrationReport) {
     if !report.applications.is_empty() {
         tracing::info!("Client IDs, to change in the configuration of each application:");
         for app in &report.applications {
-            tracing::info!(
-                "  {}: '{}' is now {}",
-                app.name,
-                app.source_client_id,
-                app.client_id
-            );
+            let new_id = if dry_run {
+                "gets a new one in the import".to_string()
+            } else {
+                format!("is now {}", app.client_id)
+            };
+            tracing::info!("  {}: '{}' {new_id}", app.name, app.source_client_id);
         }
     }
     if !report.warnings.is_empty() {
