@@ -848,6 +848,8 @@ const { api_key } = await client.post(`/v1/agents/${agent.agent_id}/credentials/
 ### DPoP-bound tokens (RFC 9449)
 
 > The SDK does not check DPoP proofs yet. It therefore refuses a DPoP-bound access token (one with a `cnf` claim) with `401`, in every mode, and `verifyToken` throws `TokenInvalidError`. An API that uses this SDK cannot be called with a bound token; Hearth's own endpoints check the proof.
+>
+> A direct `introspect()` call does not refuse it: Hearth answers `active: true`, and the answer does not say that the token is bound. Code that makes this call must refuse a token with a `cnf` claim itself.
 
 A bound access token is only good together with a proof signed by its EC key. To request one:
 

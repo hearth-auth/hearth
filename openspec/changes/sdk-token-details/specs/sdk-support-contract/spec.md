@@ -1,11 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Exact reading of a token
-Every supported SDK SHALL refuse a token without an `exp` claim with `TokenInvalidError`. It SHALL match claim names exactly, letter case included, and SHALL read scopes only from the `scope` claim. Server middleware SHALL accept the `Bearer` scheme of the `Authorization` header in any letter case.
-
-#### Scenario: Token without exp
-- **WHEN** an SDK verifies a correctly signed token that has no `exp` claim
-- **THEN** it answers `TokenInvalidError`
+Every supported SDK SHALL match claim names exactly, letter case included, and SHALL read scopes only from the `scope` claim. Server middleware SHALL accept the `Bearer` scheme of the `Authorization` header in any letter case.
 
 #### Scenario: Custom claim with another spelling
 - **WHEN** a verified token has the permissions `docs.view`, and a custom claim `Permissions` with `admin`

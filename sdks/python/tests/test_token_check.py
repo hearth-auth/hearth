@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import httpx
 import pytest
 import respx
+import trio
 from django.conf import settings as _django_settings
 
 if not _django_settings.configured:
@@ -462,6 +464,15 @@ def test_a_permission_that_is_not_set_is_refused_at_setup(permission):
             set_up()
 
 
+@pytest.mark.parametrize("permission", ["", [], 0, False])
+def test_an_empty_django_permission_setting_is_refused_at_startup(permission):
+    with (
+        django_settings(HearthClient(BASE, "acme"), permission),
+        pytest.raises(ConfigurationError, match="permission is empty"),
+    ):
+        HearthDjangoMiddleware(lambda request: HttpResponse())
+
+
 def test_a_token_without_exp_is_refused(hearth):
     import jwt
 
@@ -483,3 +494,89 @@ def test_the_bearer_scheme_ignores_case(run, hearth, monkeypatch):
     client = HearthClient(ISSUER, "acme")
     status, _, seen = run(client, token(permissions=["docs.edit"]), mode="embedded")
     assert (status, len(seen)) == (200, 1)
+
+
+@pytest.mark.parametrize("held", ["no-docs.edit-here", {"docs.edit": False}])
+@every_adapter
+def test_permissions_count_only_as_a_list(run, held, hearth):
+    client = HearthClient(ISSUER, "acme")
+    status, _, seen = run(client, token(permissions=held), mode="embedded")
+    assert status in (401, 403) and seen == []
+    assert not client.has_permission(token(permissions=held), "docs.edit")
+    assert not client.has_role(token(roles=held), "docs.edit")
+    assert not client.in_group(token(groups=held), "docs.edit")
+
+
+def test_an_empty_cnf_is_refused(hearth):
+    with pytest.raises(TokenInvalidError, match="DPoP"):
+        HearthClient(ISSUER, "acme").verify_token(token(cnf={}))
+
+
+@pytest.mark.parametrize("allowed", ["true", 1, None])
+@every_adapter
+def test_decision_mode_accepts_only_a_json_true(run, allowed, hearth):
+    hearth.post(f"{BASE}/oauth/authorize").respond(json={"allowed": allowed})
+    status, _, seen = run(HearthClient(BASE, "acme"), token(), mode="decision")
+    assert (status, seen) == (403, [])
+
+
+@pytest.mark.parametrize("mode", ["embedded", "introspection"])
+def test_the_fastapi_audience_replaces_the_clients(mode, hearth):
+    introspection_answers(hearth, permissions=["docs.edit"])
+    client = HearthClient(ISSUER if mode == "embedded" else BASE, "acme", **CREDS)
+    for aud, status in (("https://api.test", 200), ("hearth", 401)):
+        tok = token(permissions=["docs.edit"], aud=aud)
+        got, _, _ = run_fastapi(client, tok, mode=mode, audience="https://api.test")
+        assert got == status
+
+
+def test_an_odd_key_entry_is_skipped(hearth):
+    odd = {**JWKS["keys"][0], "kid": ["k"]}
+    hearth.get(f"{ISSUER}/.well-known/jwks.json").respond(
+        json={"keys": [odd, *JWKS["keys"]]}
+    )
+    HearthClient(ISSUER, "acme").verify_token(token())
+
+
+def test_a_slow_answer_cannot_outlast_the_timeout():
+    class Drip(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            try:
+                for _ in range(100):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            except OSError:
+                pass
+
+        def log_message(self, *args): ...
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Drip)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        cache = JwksCache(f"http://127.0.0.1:{server.server_port}/", timeout=0.5)
+        began = time.monotonic()
+        with pytest.raises(JWKSFetchError, match="timeout"):
+            cache.get_key("k")
+        assert time.monotonic() - began < 2
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_asgi_middleware_runs_under_trio(hearth):
+    status = []
+
+    async def ok(scope, receive, send):
+        status.append(200)
+
+    mw = RequirePermissionMiddleware(
+        ok, client=HearthClient(ISSUER, "acme"), permission="docs.edit", mode="embedded"
+    )
+    auth = f"Bearer {token(permissions=['docs.edit'])}".encode()
+    scope = {"type": "http", "headers": [(b"authorization", auth)]}
+    trio.run(mw, scope, None, None)
+    assert status == [200]

@@ -129,12 +129,14 @@ export class Claims {
 
   /** Returns true iff the token's `roles` claim contains the given role. */
   hasRole(role: string): boolean {
-    return (this.payload.roles ?? []).includes(role);
+    const roles = this.payload.roles;
+    return Array.isArray(roles) && roles.includes(role);
   }
 
   /** Returns true iff the token's `permissions` claim contains the given permission. */
   hasPermission(permission: string): boolean {
-    return (this.payload.permissions ?? []).includes(permission);
+    const permissions = this.payload.permissions;
+    return Array.isArray(permissions) && permissions.includes(permission);
   }
 
   /** The raw `scope` claim (space-delimited string), or empty string if absent. */

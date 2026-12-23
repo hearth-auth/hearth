@@ -36,10 +36,11 @@ WSGI in ``environ["hearth.claims"]``.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable
 from http import HTTPStatus
 from typing import TYPE_CHECKING, get_args
+
+import anyio.to_thread
 
 from .claims import _SENDER_BOUND, Claims, _refuse_sender_bound
 from .errors import (
@@ -230,8 +231,9 @@ class _Guard:
                 }
             )
 
-        held = claims.get("permissions") or []
-        return self._permission is None or self._permission in held, claims
+        return (
+            self._permission is None or claims.hasPermission(self._permission)
+        ), claims
 
 
 # ---------------------------------------------------------------------------
@@ -287,7 +289,7 @@ class RequirePermissionMiddleware:
 
         try:
             # The check can fetch keys or ask Hearth: keep it off the event loop.
-            claims = await asyncio.to_thread(
+            claims = await anyio.to_thread.run_sync(
                 self._guard.check, _extract_bearer_asgi(scope)
             )
         except _Refused as refusal:

@@ -4,7 +4,6 @@ The SDKs read some details of a token or a request in different ways, and some o
 
 ## What Changes
 
-- Every SDK refuses a token without `exp`.
 - Claim names match exactly, and scopes come only from the `scope` claim.
 - The scheme in the `Authorization` header matches in any case.
 - `completeLogin` refuses an empty code verifier.
@@ -20,5 +19,4 @@ None.
 
 ## Impact
 
-- **Behaviour:** Hearth puts `exp` in every access token, so no access token is refused by mistake.
 - The Go `CheckPermissionRequest` cannot tell an empty organization from an unset one; its documentation says so.

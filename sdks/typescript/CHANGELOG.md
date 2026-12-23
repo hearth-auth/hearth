@@ -31,6 +31,7 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
 - **Admin calls refuse an id that would change the route** — an empty id, `.` or `..` now
   fails with `ConfigurationError` before a request is sent. The HTTP library resolved it as a
   path step, so the call could reach another object.
+- **`hasRole()` and `hasPermission()` read only lists.** A string matched by a part of its text.
 - **A DPoP-bound access token is refused** with `401` in every mode, and
   `verifyToken` throws `TokenInvalidError`. The SDK does not check DPoP proofs yet, so it accepted such
   a token from anyone who held it.

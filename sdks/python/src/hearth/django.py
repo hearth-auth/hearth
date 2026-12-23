@@ -115,14 +115,17 @@ class HearthDjangoMiddleware:
     * ``HEARTH_RESOURCE`` (str) — accept only tokens whose ``aud`` names this
       RFC 8707 resource.
 
-    :raises ConfigurationError: at startup, without a client or with an unknown mode.
+    :raises ConfigurationError: at startup, without a client, with an unknown mode or
+        with an empty ``HEARTH_PERMISSION``.
     """
 
     def __init__(self, get_response: Callable) -> None:
         self.get_response = get_response
-        self._permission: str | None = (
-            getattr(django_settings, "HEARTH_PERMISSION", None) or None
+        self._permission: str | None = getattr(
+            django_settings, "HEARTH_PERMISSION", None
         )
+        if self._permission is not None:
+            _named(self._permission)
         self._guard = _guard_from_settings(self._permission)
 
     def __call__(self, request: HttpRequest) -> HttpResponse:

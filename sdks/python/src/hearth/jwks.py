@@ -11,6 +11,7 @@ endpoint.
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 
@@ -36,7 +37,8 @@ class JwksCache:
     :param jwks_url: Full URL of the JWKS endpoint.
     :param ttl: Override cache TTL in seconds (default: respect ``Cache-Control``,
         fall back to 5 minutes).
-    :param timeout: HTTP request timeout in seconds (default: 10).
+    :param timeout: HTTP request timeout in seconds (default: 10). It also ends an
+        answer that keeps coming slowly.
     """
 
     def __init__(
@@ -51,6 +53,7 @@ class JwksCache:
         self._keys: dict[str, jwt.PyJWK] = {}
         self._fetched_at: float = 0.0
         self._miss_fetched_at: float | None = None  # re-fetch for an unknown kid
+        self._timeout = timeout
         self._http = httpx.Client(timeout=timeout)
         self._lock = threading.Lock()
         self._fetches = 0  # finished fetches, failed ones included
@@ -113,8 +116,15 @@ class JwksCache:
                 raise JWKSFetchError(str(self._error), url=self._url, cause=self._error)
 
     def _fetch(self) -> None:
+        deadline = time.monotonic() + self._timeout
+        body = b""
         try:
-            resp = self._http.get(self._url)
+            with self._http.stream("GET", self._url) as resp:
+                for chunk in resp.iter_bytes():
+                    body += chunk
+                    # httpx limits each read, not the whole answer.
+                    if time.monotonic() > deadline:
+                        raise httpx.ReadTimeout("timeout: the answer is too slow")
         except httpx.HTTPError as exc:
             raise JWKSFetchError(
                 f"JWKS fetch failed: {exc}", url=self._url, cause=exc
@@ -138,7 +148,7 @@ class JwksCache:
         self._ttl = min(ttl, _MAX_AGE)
 
         try:
-            data = resp.json()
+            data = json.loads(body)
         except Exception as exc:
             raise JWKSFetchError(
                 f"JWKS parse failed: {exc}", url=self._url, cause=exc
@@ -150,13 +160,14 @@ class JwksCache:
 
         keys: dict[str, jwt.PyJWK] = {}
         for key in published:
-            if not isinstance(key, dict) or not key.get("kid"):
+            kid = key.get("kid") if isinstance(key, dict) else None
+            if not kid or not isinstance(kid, str):
                 continue
             if key.get("kty") != "OKP" or key.get("crv") != "Ed25519":
                 # Spec §2: skip (do not error on) unrecognised key types.
                 continue
             try:
-                keys[key["kid"]] = jwt.PyJWK(key, algorithm="EdDSA")
+                keys[kid] = jwt.PyJWK(key, algorithm="EdDSA")
             except jwt.PyJWTError:
                 # A malformed key entry is skipped, not fatal.
                 continue
