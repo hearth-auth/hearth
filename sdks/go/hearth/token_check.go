@@ -24,6 +24,28 @@ func (c *Client) AuthenticateToken(ctx context.Context, token string) (*Claims, 
 	if err != nil {
 		return nil, err
 	}
+	return refuseRequiredAction(claims)
+}
+
+// claimsBeforeAsking makes the checks of ModeIntrospection and ModeDecision
+// that Hearth does not make: the answer does not say which API the token was
+// issued for. The signature is not checked here, so the claims may be used
+// only after Hearth accepted the same token.
+func (c *Client) claimsBeforeAsking(token string) (*Claims, error) {
+	if token == "" {
+		return nil, ErrNoToken
+	}
+	claims, err := ParseClaims(token)
+	if err != nil {
+		return nil, err
+	}
+	if want := c.expectedAudience(); !contains(claims.Audiences(), want) {
+		return nil, &TokenAudienceError{Expected: want, Actual: claims.Audiences()}
+	}
+	return refuseRequiredAction(claims)
+}
+
+func refuseRequiredAction(claims *Claims) (*Claims, error) {
 	if claims.TokenType() == "required_action" {
 		var actions []string
 		_ = json.Unmarshal(claims.Get("required_actions"), &actions)

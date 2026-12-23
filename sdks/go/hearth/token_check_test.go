@@ -156,23 +156,19 @@ func TestCancelledCallerDoesNotFailTheOthers(t *testing.T) {
 }
 
 func TestMiddlewareAnswers503WhenKeysCannotBeFetched(t *testing.T) {
-	for _, mode := range []AccessTokenAuthorizationMode{ModeEmbedded, ModeIntrospection, ModeDecision} {
-		cfg := introspectionConfig
-		cfg.ExpectedMode = mode
-		down := httptest.NewServer(http.NotFoundHandler())
-		down.Close()
-		token := newTestIssuer(t).sign(t, map[string]any{"permissions": []string{"docs.edit"}})
-		rr := applyMiddleware(t, NewClient(down.URL, "r1"), "docs.edit", cfg, token)
-		if rr.Code != http.StatusServiceUnavailable {
-			t.Errorf("%s: got %d, want 503", mode, rr.Code)
-		}
-		if got := rr.Header().Get("WWW-Authenticate"); got != "" {
-			t.Errorf("%s: WWW-Authenticate = %q, want none", mode, got)
-		}
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	token := newTestIssuer(t).sign(t, map[string]any{"permissions": []string{"docs.edit"}})
+	rr := applyMiddleware(t, NewClient(down.URL, "r1"), "docs.edit", MiddlewareConfig{ExpectedMode: ModeEmbedded}, token)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Errorf("got %d, want 503", rr.Code)
+	}
+	if got := rr.Header().Get("WWW-Authenticate"); got != "" {
+		t.Errorf("WWW-Authenticate = %q, want none", got)
 	}
 }
 
-func TestMiddlewareVerifiesTokenLocallyInEveryMode(t *testing.T) {
+func TestMiddlewareChecksAudienceInNetworkModes(t *testing.T) {
 	for _, mode := range []AccessTokenAuthorizationMode{ModeIntrospection, ModeDecision} {
 		ti := newTestIssuer(t)
 		ti.introspectionAnswer(t, map[string]any{
@@ -191,6 +187,11 @@ func TestMiddlewareVerifiesTokenLocallyInEveryMode(t *testing.T) {
 		own := ti.sign(t, map[string]any{"aud": []string{"hearth", "https://api.example.com"}})
 		if rr := applyMiddleware(t, c, "docs.edit", cfg, own); rr.Code != http.StatusOK {
 			t.Errorf("%s: token for this API got %d, want 200", mode, rr.Code)
+		}
+		// With the server root as base URL the token's issuer is the realm's.
+		realm := ti.sign(t, map[string]any{"iss": ti.URL() + "/realms/acme", "aud": "https://api.example.com"})
+		if rr := applyMiddleware(t, c, "docs.edit", cfg, realm); rr.Code != http.StatusOK {
+			t.Errorf("%s: base URL is the server root: got %d, want 200", mode, rr.Code)
 		}
 	}
 }

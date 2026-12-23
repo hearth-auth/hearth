@@ -67,7 +67,7 @@ type contextKey struct{ name string }
 var ClaimsContextKey = &contextKey{"hearth-claims"}
 
 // ClaimsFromContext returns the claims of the token that RequirePermission
-// verified for this request, in every mode. In ModeIntrospection the roles,
+// accepted for this request, in every mode. In ModeIntrospection the roles,
 // permissions and groups are the live ones from the introspection answer. It
 // reports false when the request did not pass RequirePermission.
 func ClaimsFromContext(ctx context.Context) (*Claims, bool) {
@@ -97,21 +97,25 @@ func unauthorizedHandler(w http.ResponseWriter, _ *http.Request) {
 // RequirePermission returns a middleware that enforces a permission check before
 // calling next. The check strategy is controlled by cfg.ExpectedMode.
 //
-// In every mode the token is first verified locally (AuthenticateToken): EdDSA
-// signature against the realm's cached JWKS, exp, nbf, iss and aud. No token,
-// or one that does not verify → OnUnauthorized (401 with a WWW-Authenticate
-// challenge). Keys that cannot be fetched → 503. A valid token without the
-// permission → OnDenied (403). The next handler runs only when the check
-// passes, with the verified *Claims in its context (ClaimsFromContext).
+// No token, a token for another audience (WithAudience), or a required_action
+// token → OnUnauthorized (401 with a WWW-Authenticate challenge), in every
+// mode. A valid token without the permission → OnDenied (403). The next handler
+// runs only when the check passes, with the token's *Claims in its context
+// (ClaimsFromContext).
 //
-// The mode then decides where the permission is read:
-//   - ModeEmbedded:      the token's permissions claim. When the client has a
-//     SessionVersionCache configured, the sv claim is validated first (RFC
-//     HEA-930 § 8). Revoked or stale → OnUnauthorized (401).
+// Behavior per mode:
+//   - ModeEmbedded:      verifies the token locally (AuthenticateToken: EdDSA
+//     signature against the realm's cached JWKS, exp, nbf, iss and aud), then
+//     reads its permissions claim. A token that does not verify →
+//     OnUnauthorized (401). Keys that cannot be fetched → 503. When the client
+//     has a SessionVersionCache configured, the sv claim is validated first
+//     (RFC HEA-930 § 8). Revoked or stale → OnUnauthorized (401).
 //   - ModeIntrospection: the live permissions of the introspection answer. An
 //     inactive token → OnUnauthorized (401). An answer whose mode is missing or
 //     is not "introspection" is denied.
-//   - ModeDecision:      POST /oauth/authorize; fail-closed on any error.
+//   - ModeDecision:      POST /oauth/authorize; fail-closed on any error. The
+//     endpoint answers a bad token like a missing permission, so both are
+//     denied with 403.
 //
 // The middleware NEVER silently falls back from decision→embedded or
 // introspection→embedded based on whether `permissions` is absent in the token.
@@ -140,7 +144,13 @@ func RequirePermission(c *Client, permission string, cfg MiddlewareConfig) func(
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			token := extract(r)
-			verified, err := c.AuthenticateToken(r.Context(), token)
+			var claims *Claims
+			var err error
+			if cfg.ExpectedMode == ModeEmbedded {
+				claims, err = c.AuthenticateToken(r.Context(), token)
+			} else {
+				claims, err = c.claimsBeforeAsking(token)
+			}
 			if err != nil {
 				status, value := RefusalResponse(err)
 				var rae *RequiredActionError
@@ -160,19 +170,19 @@ func RequirePermission(c *Client, permission string, cfg MiddlewareConfig) func(
 
 			switch cfg.ExpectedMode {
 			case ModeEmbedded:
-				claims := decodeClaims(token)
-				if claims == nil {
+				raw := decodeClaims(token)
+				if raw == nil {
 					challenge(w, r, invalidTokenChallenge)
 					return
 				}
 				// Session-version check when cache is configured (RFC HEA-930 § 8).
 				if c.svCache != nil {
-					svPresent := claims.SV != nil
+					svPresent := raw.SV != nil
 					var sv uint64
 					if svPresent {
-						sv = *claims.SV
+						sv = *raw.SV
 					}
-					result := c.svCache.Check(svPresent, sv, claims.Sid)
+					result := c.svCache.Check(svPresent, sv, raw.Sid)
 					switch result {
 					case SvRevoked:
 						challenge(w, r, invalidTokenChallenge)
@@ -184,7 +194,7 @@ func RequirePermission(c *Client, permission string, cfg MiddlewareConfig) func(
 						// continue to permission check
 					}
 				}
-				allowed = contains(claims.Permissions, permission)
+				allowed = claims.HasPermission(permission)
 
 			case ModeIntrospection:
 				resp, err := c.Introspect(r.Context(), IntrospectRequest{
@@ -209,7 +219,7 @@ func RequirePermission(c *Client, permission string, cfg MiddlewareConfig) func(
 					return
 				}
 				allowed = contains(resp.Permissions, permission)
-				verified = verified.withLiveRBAC(resp)
+				claims = claims.withLiveRBAC(resp)
 
 			case ModeDecision:
 				// CheckPermission is fail-closed: network errors return Allowed=false.
@@ -228,7 +238,7 @@ func RequirePermission(c *Client, permission string, cfg MiddlewareConfig) func(
 				deny(w, r)
 				return
 			}
-			r = r.WithContext(context.WithValue(r.Context(), ClaimsContextKey, verified))
+			r = r.WithContext(context.WithValue(r.Context(), ClaimsContextKey, claims))
 			next.ServeHTTP(w, r)
 		})
 	}

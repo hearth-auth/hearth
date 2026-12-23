@@ -476,15 +476,16 @@ no per-request network call. A token that fails verification is rejected with
 HTTP 401 before any permission is read. The handler reads the verified claims
 with `hearth.ClaimsFromContext(r.Context())`.
 
-In every mode the middleware first verifies the token locally, including the
-audience, and the handler can read the claims with `ClaimsFromContext`:
+In every mode the middleware checks the token's audience, and the handler can
+read the claims with `ClaimsFromContext`:
 
 - No token: `401` with `WWW-Authenticate: Bearer realm="hearth"`.
-- A token that does not verify, or that introspection reports inactive: `401`
-  with `error="invalid_token"` added.
-- Keys that cannot be fetched (Hearth is unreachable): `503`. The token was not
+- A token for another audience, one that does not verify (`ModeEmbedded`), or one
+  that introspection reports inactive: `401` with `error="invalid_token"` added.
+- In `ModeEmbedded`, keys that cannot be fetched (Hearth is unreachable): `503`. The token was not
   checked, so the answer does not say that it is invalid.
-- A valid token without the permission: `403`.
+- A valid token without the permission: `403`. In `ModeDecision` the server
+  answers a bad token like a missing permission, so it gets `403` too.
 
 The gin and echo adapters give the same answers. To write an adapter for another
 framework, call `client.AuthenticateToken(ctx, token)` and answer its error with

@@ -8,9 +8,9 @@ All notable changes to `hearth-go` are documented here.
 - **A signing key that Hearth withdraws stops working** — each JWKS fetch replaces
   the whole key set, so no restart is needed after a key rotation. A token whose header
   names no `kid` is refused.
-- **`RequirePermission` verifies the token locally in every mode** — `ModeIntrospection` and
-  `ModeDecision` now also check the signature, the times and the audience (`WithAudience`)
-  before they call Hearth. An introspection answer without a `mode` is denied.
+- **`RequirePermission` checks the audience in every mode** — `ModeIntrospection` and
+  `ModeDecision` now also refuse a token whose `aud` does not contain the client's audience
+  (`WithAudience`). An introspection answer without a `mode` is denied.
 - **gin: a custom `WithOnUnauthorized` handler no longer has to call `Abort`** — the
   middleware stops the handler chain itself.
 
@@ -28,13 +28,13 @@ All notable changes to `hearth-go` are documented here.
   keeps the default.
 
 ### Changed
-- **`503`, not `401` or `403`, when Hearth's keys cannot be fetched** — the `net/http`, gin
-  and echo middleware answer `503 Service Unavailable` without `WWW-Authenticate`, because
+- **`503`, not `401` or `403`, when Hearth's keys cannot be fetched** — the `net/http` (in
+  `ModeEmbedded`), gin and echo middleware answer `503 Service Unavailable` without `WWW-Authenticate`, because
   the token was not checked.
 - **gin and echo answer `401` with a `WWW-Authenticate` header**, and refuse a
   `required_action` token, as the `net/http` middleware does.
-- **`OnRequiredAction` runs only for a token that verifies.** A forged one goes to
-  `OnUnauthorized`.
+- **In `ModeEmbedded`, `OnRequiredAction` runs only for a token that verifies.** A forged
+  one goes to `OnUnauthorized`.
 - **`StartWebAuthnRegistration` now requires a step-up proof (audit 2026-08-28 §4.18#2)** —
   the server refuses passkey enrolment carried by an access token alone with
   `403 step_up_required`, because a stolen token would otherwise mint a permanent

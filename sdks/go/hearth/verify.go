@@ -211,10 +211,7 @@ func (c *Client) VerifyToken(ctx context.Context, token string, audience ...stri
 	// openspec/specs/sdk-support-contract/spec.md step 3: compare with the CONFIGURED issuer (the client's
 	// base URL), never with what discovery reports.
 	issuer := strings.TrimRight(c.baseURL, "/")
-	wantAud := c.audience
-	if wantAud == "" {
-		wantAud = DefaultAudience
-	}
+	wantAud := c.expectedAudience()
 	if len(audience) > 0 && audience[0] != "" {
 		wantAud = audience[0]
 	}
@@ -236,6 +233,14 @@ func (c *Client) VerifyToken(ctx context.Context, token string, audience ...stri
 	default:
 		return nil, &TokenInvalidError{Reason: "invalid registered claims: " + err.Error()}
 	}
+}
+
+// expectedAudience is the client's audience, or DefaultAudience.
+func (c *Client) expectedAudience() string {
+	if c.audience == "" {
+		return DefaultAudience
+	}
+	return c.audience
 }
 
 // errKidNotFound marks a JWKS lookup whose kid is absent after the re-fetch.
