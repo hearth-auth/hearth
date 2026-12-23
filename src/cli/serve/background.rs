@@ -38,11 +38,13 @@ pub(super) fn start_background_tasks(
         spawn_compaction(&node.inner, &config.storage.compaction, wakes);
     }
 
-    let webhook_engine: Arc<dyn WebhookEngine> =
-        Arc::new(hearth::webhook::EmbeddedWebhookEngine::new(
+    let webhook_engine: Arc<dyn WebhookEngine> = Arc::new(
+        hearth::webhook::EmbeddedWebhookEngine::new(
             Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
             Arc::clone(&node.clock),
-        ));
+        )
+        .with_known_realms_only(),
+    );
     let (webhook_tx, webhook_rx) = hearth::webhook::dispatcher::audit_event_channel();
 
     let raw_audit: Arc<dyn AuditEngine> = Arc::new(

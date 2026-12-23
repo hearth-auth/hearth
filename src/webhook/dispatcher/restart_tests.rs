@@ -18,6 +18,7 @@ struct Server {
 
 struct Node {
     _dir: tempfile::TempDir,
+    storage: Arc<dyn StorageEngine>,
     clock: Arc<FakeClock>,
     engine: Arc<dyn WebhookEngine>,
     sub: WebhookSubscription,
@@ -31,13 +32,21 @@ impl Node {
                 .expect("storage"),
         ) as Arc<dyn StorageEngine>;
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
-        let engine = Arc::new(EmbeddedWebhookEngine::new(
-            storage,
-            Arc::clone(&clock) as Arc<dyn Clock>,
-        )) as Arc<dyn WebhookEngine>;
+        let engine = Arc::new(
+            EmbeddedWebhookEngine::new(Arc::clone(&storage), Arc::clone(&clock) as Arc<dyn Clock>)
+                .with_known_realms_only(),
+        ) as Arc<dyn WebhookEngine>;
+        let realm_id = RealmId::generate();
+        storage
+            .put(
+                &RealmId::system(),
+                &crate::core::encode_realm_id(&realm_id),
+                b"realm",
+            )
+            .expect("realm record");
         let sub = engine
             .create(&CreateWebhookRequest {
-                realm_id: RealmId::generate(),
+                realm_id,
                 url: "https://127.0.0.1:9/hook".to_string(),
                 secret: "a-secret-of-enough-length".to_string(),
                 enabled: true,
@@ -46,6 +55,7 @@ impl Node {
             .expect("webhook");
         Self {
             _dir: dir,
+            storage,
             clock,
             engine,
             sub,
@@ -91,6 +101,39 @@ impl Node {
                 limit: None,
             })
             .expect("deliveries")
+    }
+
+    fn waiting_retry(&self, webhook_id: &crate::core::WebhookId, event: AuditEvent) {
+        self.storage
+            .put(
+                &event.realm_id.clone(),
+                &crate::webhook::keys::pending_key(webhook_id, &event.id),
+                &serde_json::to_vec(&PendingDelivery {
+                    webhook_id: webhook_id.clone(),
+                    event,
+                    next_attempt: 1,
+                    due_at: self.clock.now(),
+                })
+                .expect("row"),
+            )
+            .expect("pending row");
+    }
+
+    fn rows_of_the_realm(&self) -> Vec<String> {
+        self.storage
+            .scan(&self.sub.realm_id, &[], &[0xFF; 64])
+            .expect("scan")
+            .into_iter()
+            .map(|row| String::from_utf8_lossy(&row.key).into_owned())
+            .collect()
+    }
+
+    fn wait_until_nothing_is_pending(&self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self.engine.list_pending().expect("list").is_empty() {
+            assert!(Instant::now() < deadline, "a delivery is still pending");
+            std::thread::yield_now();
+        }
     }
 
     fn wait_for_attempts(&self, n: usize) -> Vec<WebhookDelivery> {
@@ -153,10 +196,9 @@ fn a_pending_delivery_of_a_disabled_webhook_is_dropped_at_the_start() {
         )
         .expect("disable");
 
-    let resumed = deliveries_to_resume(node.engine.as_ref()).expect("resume");
-
-    assert_eq!(resumed.len(), 0);
-    assert_eq!(node.engine.list_pending().expect("list").len(), 0);
+    let _server = node.start();
+    node.wait_until_nothing_is_pending();
+    assert_eq!(node.deliveries(), []);
 }
 
 #[test]
@@ -201,4 +243,122 @@ fn a_wait_is_never_longer_than_the_backoff_of_its_attempt() {
     assert_eq!(wait_before_attempt(1, soon, now), Duration::from_secs(2));
     let past = Timestamp::from_micros(1);
     assert_eq!(wait_before_attempt(1, past, now), Duration::ZERO);
+}
+
+#[test]
+fn an_unreadable_webhook_does_not_stop_the_retries_of_others() {
+    let node = Node::with_an_unreachable_receiver();
+    let damaged = crate::core::WebhookId::generate();
+    let other_realm = RealmId::generate();
+    for realm in [&node.sub.realm_id, &other_realm] {
+        node.storage
+            .put(realm, &crate::webhook::keys::sub_key(&damaged), b"damaged")
+            .expect("damaged webhook");
+        let event = AuditEvent {
+            realm_id: realm.clone(),
+            ..node.event()
+        };
+        node.waiting_retry(&damaged, event);
+    }
+    node.waiting_retry(&node.sub.id, node.event());
+
+    let server = node.start();
+    node.wait_for_attempts(1);
+    server.events.send(node.event()).expect("dispatcher runs");
+    node.wait_for_attempts(2);
+}
+
+async fn first_failed_attempt(node: &Node) {
+    let (events, rx) = audit_event_channel();
+    let (_stop, stopped) = tokio::sync::watch::channel(());
+    events.send(node.event()).expect("receiver");
+    drop(events);
+    run_dispatcher(
+        Arc::clone(&node.engine),
+        Arc::clone(&node.clock) as Arc<dyn Clock>,
+        rx,
+        stopped,
+    )
+    .await;
+    let mut poll = tokio::time::interval(Duration::from_millis(100));
+    while node.deliveries().is_empty() {
+        poll.tick().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_retry_uses_the_address_that_the_webhook_has_by_then() {
+    let node = Node::with_an_unreachable_receiver();
+    first_failed_attempt(&node).await;
+    node.engine
+        .update(
+            &node.sub.realm_id,
+            &node.sub.id,
+            &UpdateWebhookRequest {
+                url: Some("https://10.9.8.7/new".to_string()),
+                ..UpdateWebhookRequest::default()
+            },
+        )
+        .expect("new address");
+    let mut poll = tokio::time::interval(Duration::from_secs(1));
+    while node.deliveries().len() < 2 {
+        poll.tick().await;
+    }
+    let errors: Vec<_> = node
+        .deliveries()
+        .into_iter()
+        .map(|d| (d.attempt, d.error_message.unwrap_or_default()))
+        .collect();
+    let second = errors.iter().find(|(n, _)| *n == 2).expect("attempt 2");
+    assert!(second.1.contains("10.9.8.7"), "{errors:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_retry_writes_nothing_into_a_removed_realm() {
+    let node = Node::with_an_unreachable_receiver();
+    first_failed_attempt(&node).await;
+    let realm = &node.sub.realm_id;
+    node.storage
+        .delete(&RealmId::system(), &crate::core::encode_realm_id(realm))
+        .expect("realm record");
+    for row in node.storage.scan(realm, &[], &[0xFF; 64]).expect("scan") {
+        node.storage.delete(realm, &row.key).expect("realm row");
+    }
+    let longest_wait: Duration = (0..MAX_DELIVERY_ATTEMPTS).map(backoff).sum();
+    tokio::time::sleep(longest_wait * 2).await;
+    assert_eq!(node.rows_of_the_realm(), Vec::<String>::new());
+}
+
+#[test]
+fn an_attempt_that_ends_after_the_realm_is_removed_leaves_no_row() {
+    let node = Node::with_an_unreachable_receiver();
+    let pending = PendingDelivery {
+        webhook_id: node.sub.id.clone(),
+        event: node.event(),
+        next_attempt: 1,
+        due_at: node.clock.now(),
+    };
+    node.engine.save_pending(&pending).expect("save");
+    node.storage
+        .delete(
+            &RealmId::system(),
+            &crate::core::encode_realm_id(&node.sub.realm_id),
+        )
+        .expect("realm record");
+    let delivery = make_delivery(
+        node.sub.id.clone(),
+        node.sub.realm_id.clone(),
+        pending.event.id.clone(),
+        1,
+        DeliveryStatus::Failed,
+        None,
+        None,
+        node.clock.now(),
+    );
+    node.engine
+        .record_attempt(&delivery, &pending)
+        .expect("nothing to write");
+    let left = node.rows_of_the_realm();
+    assert_eq!(left.len(), 1, "only the webhook's own row: {left:?}");
+    assert!(left[0].starts_with("wh:sub:"), "{left:?}");
 }

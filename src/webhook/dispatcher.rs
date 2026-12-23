@@ -93,14 +93,14 @@ fn dispatch_event(engine: &Arc<dyn WebhookEngine>, clock: &Arc<dyn Clock>, event
             if let Err(e) = eng.save_pending(&pending) {
                 error!("failed to store a webhook delivery; a restart would lose it: {e}");
             }
-            deliver_with_retry(eng, clk, sub, pending).await;
+            deliver_with_retry(eng, clk, pending).await;
         });
     }
 }
 
 async fn resume_pending(engine: &Arc<dyn WebhookEngine>, clock: &Arc<dyn Clock>) {
     let eng = Arc::clone(engine);
-    let resumed = tokio::task::spawn_blocking(move || deliveries_to_resume(eng.as_ref()))
+    let resumed = tokio::task::spawn_blocking(move || eng.list_pending())
         .await
         .unwrap_or_else(|e| {
             Err(WebhookError::Storage {
@@ -120,35 +120,41 @@ async fn resume_pending(engine: &Arc<dyn WebhookEngine>, clock: &Arc<dyn Clock>)
             "resuming webhook deliveries that a restart interrupted"
         );
     }
-    for (sub, pending) in resumed {
+    for pending in resumed {
         tokio::spawn(deliver_with_retry(
             Arc::clone(engine),
             Arc::clone(clock),
-            sub,
             pending,
         ));
     }
 }
 
-fn deliveries_to_resume(
-    engine: &dyn WebhookEngine,
-) -> Result<Vec<(WebhookSubscription, PendingDelivery)>, WebhookError> {
-    let mut resumed = Vec::new();
-    for pending in engine.list_pending()? {
-        match engine.get(&pending.event.realm_id, &pending.webhook_id) {
-            Ok(sub) if sub.enabled => resumed.push((sub, pending)),
-            Ok(_) | Err(WebhookError::NotFound { .. }) => {
-                warn!(
-                    webhook_id = %pending.webhook_id,
-                    event_id = %pending.event.id,
-                    "webhook is gone or disabled; its pending delivery is dropped"
-                );
-                engine.drop_pending(&pending)?;
-            }
-            Err(e) => return Err(e),
+async fn webhook_now(
+    engine: &Arc<dyn WebhookEngine>,
+    pending: &PendingDelivery,
+) -> Option<WebhookSubscription> {
+    let realm_id = pending.event.realm_id.clone();
+    match super::off_thread::get(engine, realm_id, pending.webhook_id.clone()).await {
+        Ok(sub) if sub.enabled => return Some(sub),
+        Ok(_) | Err(WebhookError::NotFound { .. }) => {}
+        Err(e) => {
+            error!(
+                webhook_id = %pending.webhook_id,
+                event_id = %pending.event.id,
+                "failed to read a webhook; its delivery waits for the next restart: {e}"
+            );
+            return None;
         }
     }
-    Ok(resumed)
+    debug!(
+        webhook_id = %pending.webhook_id,
+        event_id = %pending.event.id,
+        "webhook is gone or disabled; its pending delivery is dropped"
+    );
+    if let Err(e) = engine.drop_pending(pending) {
+        error!("failed to drop the delivery of a webhook that is gone: {e}");
+    }
+    None
 }
 
 fn wait_before_attempt(attempt: u32, due_at: Timestamp, now: Timestamp) -> Duration {
@@ -164,7 +170,6 @@ fn backoff(attempt: u32) -> Duration {
 async fn deliver_with_retry(
     engine: Arc<dyn WebhookEngine>,
     clock: Arc<dyn Clock>,
-    sub: WebhookSubscription,
     mut pending: PendingDelivery,
 ) {
     let event = pending.event.clone();
@@ -181,6 +186,9 @@ async fn deliver_with_retry(
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
+        let Some(sub) = webhook_now(&engine, &pending).await else {
+            return;
+        };
 
         let delivery_id = WebhookDeliveryId::generate();
         let sent_at_secs = clock.now().as_micros() / 1_000_000;
@@ -412,6 +420,7 @@ mod tests {
     }
 
     struct SignallingWebhookEngine {
+        sub: WebhookSubscription,
         recorded: tokio::sync::mpsc::UnboundedSender<()>,
     }
 
@@ -427,7 +436,7 @@ mod tests {
             _realm_id: &crate::core::RealmId,
             _id: &crate::core::WebhookId,
         ) -> Result<super::super::types::WebhookSubscription, super::super::WebhookError> {
-            unimplemented!("not exercised by the permit test")
+            Ok(self.sub.clone())
         }
         fn update(
             &self,
@@ -520,7 +529,11 @@ mod tests {
     #[tokio::test]
     async fn delivery_takes_a_permit_before_the_http_attempt() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let engine = Arc::new(SignallingWebhookEngine { recorded: tx });
+        let sub = permit_test_subscription();
+        let engine = Arc::new(SignallingWebhookEngine {
+            sub: sub.clone(),
+            recorded: tx,
+        });
         let clock = Arc::new(crate::core::SystemClock) as Arc<dyn Clock>;
 
         let hog = DELIVERY_PERMITS
@@ -529,7 +542,6 @@ mod tests {
             .expect("the pool is never closed");
         assert_eq!(DELIVERY_PERMITS.available_permits(), 0);
 
-        let sub = permit_test_subscription();
         let pending = PendingDelivery {
             webhook_id: sub.id.clone(),
             event: permit_test_event(),
@@ -539,7 +551,6 @@ mod tests {
         let task = tokio::spawn(deliver_with_retry(
             Arc::clone(&engine) as Arc<dyn WebhookEngine>,
             clock,
-            sub,
             pending,
         ));
 
