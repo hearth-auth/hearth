@@ -215,7 +215,7 @@ the default 8420), or on port 80 when `port: 443`. The unit grants `CAP_NET_BIND
 443 + 80 pair can bind as the unprivileged `hearth` user.
 
 Turning TLS on or off needs a restart (`sudo systemctl restart hearth`). Renewed certificate
-files are picked up without downtime (Hearth handles `SIGHUP`):
+files are picked up within a minute, without downtime. To load them at once:
 
 ```bash
 sudo systemctl kill --signal=SIGHUP hearth
@@ -305,7 +305,8 @@ Open `my-values.yaml` and replace the placeholders:
 > Secret), drop `trust_forwarded_proto`, and add the ingress annotation
 > `nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"`. The chart then points
 > `server.tls_cert_path` / `tls_key_path` at the mounted certificate and switches the liveness
-> and readiness probes to HTTPS.
+> and readiness probes to HTTPS. When the Secret is renewed, Hearth uses the new certificate
+> within a minute after Kubernetes has updated the mounted files; no pod restart is needed.
 
 > **Security note:** Do not commit plaintext secret values. Use the
 > [External Secrets Operator](https://external-secrets.io/) or
