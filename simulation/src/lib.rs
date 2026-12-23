@@ -7,6 +7,11 @@ use std::time::Duration;
 
 use hearth::storage::fs::{Fs, FsFile};
 
+mod durable;
+
+pub use durable::Unsynced;
+use durable::{DurableDisk, FileId};
+
 pub trait WalOracle {
     fn verify_recovery(&self, committed: &[Vec<u8>], recovered: &[Vec<u8>]) -> bool;
 }
@@ -263,6 +268,7 @@ pub struct FaultFs {
     pub config: FaultConfig,
     partial_writes: Mutex<HashMap<PathBuf, Vec<u8>>>,
     dir_syncs: Mutex<Vec<PathBuf>>,
+    disk: Option<Arc<Mutex<DurableDisk>>>,
 }
 
 impl FaultFs {
@@ -271,6 +277,7 @@ impl FaultFs {
             config: FaultConfig::default(),
             partial_writes: Mutex::new(HashMap::new()),
             dir_syncs: Mutex::new(Vec::new()),
+            disk: None,
         }
     }
 
@@ -283,7 +290,31 @@ impl FaultFs {
             config,
             partial_writes: Mutex::new(HashMap::new()),
             dir_syncs: Mutex::new(Vec::new()),
+            disk: None,
         }
+    }
+
+    pub fn with_power_loss(unsynced: Unsynced) -> Self {
+        Self {
+            disk: Some(Arc::new(Mutex::new(DurableDisk::new(unsynced)))),
+            ..Self::new()
+        }
+    }
+
+    pub fn disk_after_power_loss(&self, into: &Path) -> io::Result<()> {
+        lock_disk(&self.disk)?
+            .ok_or_else(|| io::Error::other("this FaultFs does not track unsynced data"))?
+            .write_to(into)
+    }
+
+    fn wrap(&self, inner: Box<dyn FsFile>, path: &Path) -> io::Result<Box<dyn FsFile>> {
+        let id = lock_disk(&self.disk)?.map(|mut disk| disk.open(path));
+        Ok(Box::new(FaultFsFile {
+            inner,
+            config: self.config.clone(),
+            path: path.to_path_buf(),
+            disk: self.disk.clone().zip(id),
+        }))
     }
 
     fn should_fail_write(&self) -> bool {
@@ -293,6 +324,14 @@ impl FaultFs {
         let count = self.config.write_count.fetch_add(1, Ordering::SeqCst);
         count >= self.config.writes_before_failure.load(Ordering::SeqCst)
     }
+}
+
+fn lock_disk(
+    disk: &Option<Arc<Mutex<DurableDisk>>>,
+) -> io::Result<Option<std::sync::MutexGuard<'_, DurableDisk>>> {
+    disk.as_ref()
+        .map(|disk| disk.lock().map_err(|_| io::Error::other("mutex poisoned")))
+        .transpose()
 }
 
 impl Default for FaultFs {
@@ -305,6 +344,29 @@ struct FaultFsFile {
     inner: Box<dyn FsFile>,
     config: FaultConfig,
     path: PathBuf,
+    disk: Option<(Arc<Mutex<DurableDisk>>, FileId)>,
+}
+
+impl FaultFsFile {
+    fn on_disk(
+        &self,
+        change: impl FnOnce(&mut DurableDisk, FileId) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some((disk, id)) = &self.disk else {
+            return Ok(());
+        };
+        let mut disk = disk
+            .lock()
+            .map_err(|_| io::Error::other("mutex poisoned"))?;
+        change(&mut disk, *id)
+    }
+
+    fn sync_with(&self, sync: impl FnOnce(&dyn FsFile) -> io::Result<()>) -> io::Result<()> {
+        if self.disk.is_some() {
+            return self.on_disk(DurableDisk::sync_file);
+        }
+        sync(&*self.inner)
+    }
 }
 
 impl FsFile for FaultFsFile {
@@ -357,7 +419,7 @@ impl FsFile for FaultFsFile {
         {
             return Err(io::Error::other("injected WAL header sync fault"));
         }
-        let result = self.inner.sync_all();
+        let result = self.sync_with(|file| file.sync_all());
         if result.is_ok() {
             self.config.sync_count.fetch_add(1, Ordering::Relaxed);
         }
@@ -370,7 +432,7 @@ impl FsFile for FaultFsFile {
         if self.config.fail_next_sync.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other("injected sync fault"));
         }
-        let result = self.inner.sync_data();
+        let result = self.sync_with(|file| file.sync_data());
         if result.is_ok() {
             self.config.sync_count.fetch_add(1, Ordering::Relaxed);
             self.config.datasync_count.fetch_add(1, Ordering::Relaxed);
@@ -384,7 +446,11 @@ impl FsFile for FaultFsFile {
 
     fn set_len(&self, size: u64) -> io::Result<()> {
         self.config.tick(&self.path)?;
-        self.inner.set_len(size)
+        self.inner.set_len(size)?;
+        self.on_disk(|disk, id| {
+            disk.set_len(id, size);
+            Ok(())
+        })
     }
 }
 
@@ -392,22 +458,14 @@ impl Fs for FaultFs {
     fn open_append(&self, path: &Path) -> io::Result<Box<dyn FsFile>> {
         self.config.tick(path)?;
         let real = hearth::storage::RealFs.open_append(path)?;
-        Ok(Box::new(FaultFsFile {
-            inner: real,
-            config: self.config.clone(),
-            path: path.to_path_buf(),
-        }))
+        self.wrap(real, path)
     }
 
     fn create(&self, path: &Path) -> io::Result<Box<dyn FsFile>> {
         self.config.tick(path)?;
         let real = hearth::storage::RealFs.create(path)?;
         self.config.note_created(path);
-        Ok(Box::new(FaultFsFile {
-            inner: real,
-            config: self.config.clone(),
-            path: path.to_path_buf(),
-        }))
+        self.wrap(real, path)
     }
 
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn FsFile>> {
@@ -420,6 +478,7 @@ impl Fs for FaultFs {
             inner: real,
             config: self.config.clone(),
             path: path.to_path_buf(),
+            disk: None,
         }))
     }
 
@@ -446,7 +505,11 @@ impl Fs for FaultFs {
             }
             return Err(io::Error::other("injected write fault"));
         }
-        hearth::storage::RealFs.write(path, data)
+        hearth::storage::RealFs.write(path, data)?;
+        if let Some(mut disk) = lock_disk(&self.disk)? {
+            disk.open(path);
+        }
+        Ok(())
     }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
@@ -467,12 +530,19 @@ impl Fs for FaultFs {
         {
             return Err(io::Error::other("injected remove_file fault"));
         }
-        hearth::storage::RealFs.remove_file(path)
+        hearth::storage::RealFs.remove_file(path)?;
+        if let Some(mut disk) = lock_disk(&self.disk)? {
+            disk.remove(path);
+        }
+        Ok(())
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.config.tick(to)?;
         hearth::storage::RealFs.rename(from, to)?;
+        if let Some(mut disk) = lock_disk(&self.disk)? {
+            disk.rename(from, to);
+        }
         self.config.note_created(to);
         if self.config.fail_next_rename.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other(
@@ -489,6 +559,9 @@ impl Fs for FaultFs {
         }
         if let Ok(mut g) = self.dir_syncs.lock() {
             g.push(dir.to_path_buf());
+        }
+        if let Some(mut disk) = lock_disk(&self.disk)? {
+            return disk.sync_dir(dir);
         }
         hearth::storage::RealFs.sync_dir(dir)
     }

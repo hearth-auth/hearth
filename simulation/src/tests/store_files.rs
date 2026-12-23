@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hearth::core::RealmId;
+use hearth::storage::fs::Fs;
 use hearth::storage::wal::SyncMode;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-use crate::{FaultConfig, FaultFs};
+use crate::{FaultConfig, FaultFs, Unsynced};
 
 fn config(dir: &Path) -> StorageConfig {
     let mut config = StorageConfig::dev(dir.to_path_buf());
@@ -371,6 +372,37 @@ fn a_kill_at_any_change_during_the_upgrade_leaves_a_store_that_starts() {
         [(false, format(6)), (false, format(7)), (true, format(7))],
         "a killed upgrade must not leave FORMAT 6 next to a MANIFEST"
     );
+}
+
+#[test]
+fn a_power_loss_at_any_change_during_the_upgrade_leaves_a_store_that_starts() {
+    let intact = copy_of_the_format_6_store();
+    let expected = rows_of_the_format_6_store(&open(intact.path()));
+
+    for unsynced in [Unsynced::Lost, Unsynced::DeletionsKept] {
+        for cut in 0.. {
+            let dir = copy_of_the_format_6_store();
+            let fs = Arc::new(FaultFs::with_power_loss(unsynced));
+            fs.sync_dir(dir.path()).expect("take over the files");
+            fs.config.kill_after_ops(cut);
+            drop(EmbeddedStorageEngine::open_with_fs(
+                config(dir.path()),
+                Arc::clone(&fs) as Arc<dyn Fs>,
+            ));
+            let disk = tempfile::tempdir().expect("tempdir");
+            fs.disk_after_power_loss(disk.path())
+                .expect("write the disk");
+            assert_eq!(
+                rows_of_the_format_6_store(&open(disk.path())),
+                expected,
+                "{unsynced:?}, power loss at change {cut}"
+            );
+            if !fs.config.killed() {
+                assert!(cut > 6, "the upgrade changes the disk, {cut} changes");
+                break;
+            }
+        }
+    }
 }
 
 #[test]
