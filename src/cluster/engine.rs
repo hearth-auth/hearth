@@ -452,6 +452,10 @@ impl ClusterEngine {
         }
     }
 
+    pub fn end_reason(&self) -> Option<String> {
+        self.forming.as_ref()?.end_reason()
+    }
+
     pub async fn must_end(&self) -> String {
         let never_joins = async {
             match &self.forming {

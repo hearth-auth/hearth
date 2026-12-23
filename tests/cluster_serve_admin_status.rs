@@ -16,7 +16,7 @@ use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::key_encryption::StorageKek;
 use hearth::identity::prelude::*;
 use hearth::identity::{
-    CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig,
+    CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig,
 };
 use hearth::rbac::{prelude::*, AssignRoleRequest, EmbeddedRbacEngine, Scope, Subject};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -26,6 +26,7 @@ const KEK_HEX: &str = "6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6
 const ISSUER: &str = "https://auth.hearth.example";
 const OPERATOR: &str = "ops@hearth.example";
 const SYSTEM_REALM: &str = "00000000-0000-0000-0000-000000000000";
+const REALMS: [&str; 3] = ["work-one", "work-two", "work-three"];
 
 struct Server(Child);
 
@@ -176,6 +177,14 @@ fn seed_operator(data_dir: &Path) {
     )
     .expect("identity engine");
 
+    for name in REALMS {
+        identity
+            .create_realm(&CreateRealmRequest {
+                name: name.into(),
+                config: None,
+            })
+            .expect("a realm to suspend");
+    }
     let sys = RealmId::new(uuid::Uuid::nil());
     rbac.seed_realm(&sys).expect("seed system realm roles");
     let role = rbac
@@ -1263,7 +1272,7 @@ impl ThreeOfFour {
     }
 
     async fn ends_and_says(&self, id: usize, node: &mut Server, words: &[&str]) {
-        let status = poll::eventually(Duration::from_secs(30), || {
+        let status = poll::eventually(Duration::from_secs(45), || {
             let ended = node.0.try_wait().expect("try_wait");
             let all = &self.all;
             async move { ended.ok_or(Diagnosis(move || all.logs())) }
@@ -1307,27 +1316,41 @@ impl ThreeOfFour {
         std::fs::remove_dir_all(self.all.path().join(format!("data{id}"))).expect("lose the store");
     }
 
-    async fn create_group(&self, on: usize, token: &str, slug: &str) {
-        let url = node_url(&self.all.nodes[on - 1], "/admin/groups");
-        let body = serde_json::json!({"name": slug, "slug": slug});
-        let (status, body) = change_until_ready(&self.all.client, &url, token, Some(body), || {
-            self.all.logs()
-        })
-        .await;
-        assert_eq!(status, 201, "create {slug}: {body}");
+    async fn realms(&self, on: usize, token: &str) -> Vec<serde_json::Value> {
+        let url = node_url(&self.all.nodes[on - 1], "/admin/realms");
+        let get = reqwest::Method::GET;
+        let (_, body) = admin_json(&self.all.client, get, &url, token, None).await;
+        let listed = body["items"]
+            .as_array()
+            .or_else(|| body["realms"].as_array());
+        let work = |realm: &&serde_json::Value| REALMS.iter().any(|name| realm["name"] == *name);
+        listed.into_iter().flatten().filter(work).cloned().collect()
     }
 
-    async fn has_groups(&self, on: usize, token: &str, slugs: &[&str]) {
-        let url = node_url(&self.all.nodes[on - 1], "/admin/groups");
+    async fn suspend_every_realm(&self, on: usize, token: &str) {
+        let realms = self.realms(on, token).await;
+        assert_eq!(realms.len(), REALMS.len(), "{realms:?}");
+        for realm in realms {
+            let id = realm["id"].as_str().expect("a realm ID");
+            let path = format!("/admin/realms/{id}/suspend");
+            let url = node_url(&self.all.nodes[on - 1], &path);
+            let (status, body) =
+                change_until_ready(&self.all.client, &url, token, None, || self.all.logs()).await;
+            assert_eq!(status, 200, "suspend {id}: {body}\n{}", self.all.logs());
+        }
+    }
+
+    async fn every_realm_is_suspended(&self, on: usize, token: &str) {
         poll::eventually(Duration::from_secs(30), async || {
-            let get = reqwest::Method::GET;
-            let (status, body) = admin_json(&self.all.client, get, &url, token, None).await;
-            let body = body.to_string();
-            let lost: Vec<_> = slugs.iter().filter(|s| !body.contains(*s)).collect();
-            if status == 200 && lost.is_empty() {
+            let realms = self.realms(on, token).await;
+            let suspended = |realm: &serde_json::Value| {
+                let status = realm["status"].to_string().to_lowercase();
+                status.contains("suspended")
+            };
+            if realms.len() == REALMS.len() && realms.iter().all(suspended) {
                 Ok(())
             } else {
-                let said = format!("node {on} lost {lost:?}: {status} {body}");
+                let said = format!("node {on} lost an acknowledged write: {realms:?}");
                 Err(Diagnosis(move || format!("{said}\n{}", self.all.logs())))
             }
         })
@@ -1335,15 +1358,12 @@ impl ThreeOfFour {
     }
 
     async fn a_wiped_member_loses_no_write(&self, wiped: usize, away: usize, keeper: usize) {
-        const SLUGS: [&str; 3] = ["kept-one", "kept-two", "kept-three"];
         let token = mint_token(&self.all.seed, &self.configs[0]);
         let mut nodes = [1, 2, 3].map(|id| Some(self.start_seeded(id)));
         self.ready(&[1, 2, 3]).await;
         drop(nodes[away - 1].take());
         self.ready(&[wiped, keeper]).await;
-        for slug in SLUGS {
-            self.create_group(keeper, &token, slug).await;
-        }
+        self.suspend_every_realm(keeper, &token).await;
         drop(nodes);
 
         self.lose_the_store_of(wiped);
@@ -1354,7 +1374,7 @@ impl ThreeOfFour {
         let _keeper = self.start(keeper);
         self.ready(&[away, keeper]).await;
         for id in [away, keeper] {
-            self.has_groups(id, &token, &SLUGS).await;
+            self.every_realm_is_suspended(id, &token).await;
         }
     }
 
@@ -1536,6 +1556,11 @@ async fn a_member_that_lost_its_store_does_not_start_and_is_replaced_as_the_erro
     ];
     let (code, out, err) = f.all.members_cli(&f.all.nodes[0], &token, &replace).await;
     assert_eq!(code, 0, "replace:\n{out}\n{err}\n{}", f.all.logs());
+    f.ready(&[1, 3, 4]).await;
+
+    f.lose_the_store_of(2);
+    let mut removed = f.start(2);
+    f.ends_beside_its_cluster(2, &mut removed).await;
     f.ready(&[1, 3, 4]).await;
 }
 

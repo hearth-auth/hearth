@@ -333,6 +333,7 @@ async fn the_engine_counts_an_append_entries_only_from_a_valid_echo() {
     let ca = TestCa::new();
     let dir = tempdir().unwrap();
     let engine = Arc::new(clustered_node_of(&ca, dir.path(), 2, &[1, 3]).await);
+    engine.forming.as_ref().unwrap().every_peer_has_answered();
     let gate = Arc::clone(engine.read_gate.as_ref().unwrap());
     let handler = RaftRpcHandler::new(2, Arc::clone(&engine));
     assert!(!gate.allows(), "open before any contact");
@@ -377,6 +378,7 @@ async fn a_pristine_node_adopts_a_cluster_id_only_from_an_append_entries_raft_ac
     let ca = TestCa::new();
     let dir = tempdir().unwrap();
     let engine = Arc::new(clustered_node_of(&ca, dir.path(), 2, &[1, 3]).await);
+    engine.forming.as_ref().unwrap().every_peer_has_answered();
     let handler = RaftRpcHandler::new(2, Arc::clone(&engine));
     let mut md = MetadataMap::new();
     PeerClaim {

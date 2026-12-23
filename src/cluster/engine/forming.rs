@@ -152,6 +152,15 @@ impl Forming {
         self.ended.send_replace(Some(reason.to_string()));
     }
 
+    pub(super) fn end_reason(&self) -> Option<String> {
+        self.ended.borrow().clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn every_peer_has_answered(&self) {
+        self.first_start.send_replace(FirstStart::Over);
+    }
+
     pub(super) async fn ended(&self) -> String {
         let mut ended = self.ended.subscribe();
         let reason = ended.wait_for(Option::is_some).await;

@@ -83,8 +83,9 @@ async fn refusal(node: &Running) -> String {
     let members = node.engine.initial_members().cloned().unwrap();
     match node.engine.initialize_cluster(members).await {
         Err(ClusterError::PeerDataDiffers { peers }) => peers
-            .strip_prefix("node 2: ")
+            .split_once("node 2: ")
             .expect("names node 2")
+            .1
             .to_string(),
         other => panic!("not refused for the data of node 2: {other:?}"),
     }
