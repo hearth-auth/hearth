@@ -8,11 +8,12 @@ use crate::identity::keys;
 use crate::identity::oidc::{GeneratedClientSecret, OAuthClient};
 use crate::identity::prelude::*;
 use crate::identity::types::{
-    Agent, AgentLoginRequest, AgentOwner, AgentStatus, CreateAgentRequest, CreatedAgent,
+    Agent, AgentLoginRequest, AgentNotServed, AgentStatus, CreateAgentRequest, CreatedAgent,
     ListAgentsQuery, Page, UpdateAgentLoginRequest, UpdateAgentRequest,
 };
 
 use super::agent_login::{encode_agent_row, encode_login_row, login_id, new_agent_login};
+use super::agent_owner::owner_index_key;
 use super::EmbeddedIdentityEngine;
 
 pub(super) fn validate_agent_capabilities(
@@ -119,13 +120,15 @@ impl EmbeddedIdentityEngine {
         let raw = sub
             .strip_prefix("agent:agt_")
             .or_else(|| sub.strip_prefix("agt_"))
+            .or_else(|| sub.strip_prefix("client_"))
             .unwrap_or(sub);
         let Ok(uuid) = uuid::Uuid::parse_str(raw) else {
             return Ok(false);
         };
         let agent_id = crate::core::AgentId::new(uuid);
         match self.get_agent(realm_id, &agent_id)? {
-            Some(agent) => Ok(!matches!(agent.status(), AgentStatus::Active)),
+            Some(agent) => Ok(agent.status() != AgentStatus::Active
+                || self.owner_problem(realm_id, agent.owner())?.is_some()),
             None => Ok(explicit_agent),
         }
     }
@@ -250,18 +253,7 @@ impl AgentEngine for EmbeddedIdentityEngine {
         validate_agent_capabilities(&request.capabilities)?;
         let endpoint_url = super::validation::agent_endpoint_url(request.endpoint_url.as_deref())?;
 
-        match &request.owner {
-            AgentOwner::User(uid) => {
-                if self.get_user(realm_id, uid)?.is_none() {
-                    return Err(IdentityError::UserNotFound);
-                }
-            }
-            AgentOwner::Organization(oid) => {
-                if self.get_organization(realm_id, oid)?.is_none() {
-                    return Err(IdentityError::OrganizationNotFound);
-                }
-            }
-        }
+        self.require_active_owner(realm_id, &request.owner)?;
 
         self.check_client_registration_allowed(realm_id)?;
         if let Some(realm) = self.get_realm(realm_id)? {
@@ -293,18 +285,13 @@ impl AgentEngine for EmbeddedIdentityEngine {
 
         self.refuse_unknown_scopes(realm_id, &login.scopes)?;
         let (login, client_secret) = new_agent_login(&agent, login, now)?;
-        let owner_index_key = keys::encode_agent_owner_index(
-            request.owner.storage_tag(),
-            &request.owner.uuid_str(),
-            &agent_id,
-        );
 
         self.storage
             .put_batch(
                 realm_id,
                 &[
                     encode_agent_row(&agent)?,
-                    (owner_index_key, vec![]),
+                    (owner_index_key(&request.owner, &agent_id), vec![]),
                     encode_login_row(&login)?,
                 ],
             )
@@ -341,6 +328,17 @@ impl AgentEngine for EmbeddedIdentityEngine {
         }
     }
 
+    fn agents_not_served(
+        &self,
+        realm_id: &RealmId,
+        agents: &[Agent],
+    ) -> Result<Vec<Option<AgentNotServed>>, IdentityError> {
+        agents
+            .iter()
+            .map(|agent| self.owner_problem(realm_id, agent.owner()))
+            .collect()
+    }
+
     fn update_agent(
         &self,
         realm_id: &RealmId,
@@ -353,7 +351,15 @@ impl AgentEngine for EmbeddedIdentityEngine {
             .as_deref()
             .map(|url| super::validation::agent_endpoint_url(Some(url)))
             .transpose()?;
-        let (rows, ()) = self.modify_agent(realm_id, agent_id, |rows| {
+        let (rows, old_owner) = self.modify_agent(realm_id, agent_id, |rows| {
+            let old_owner = rows.agent.owner().clone();
+            if let Some(owner) = &request.owner {
+                if rows.agent.status() == AgentStatus::Revoked {
+                    return Err(IdentityError::AgentRevoked);
+                }
+                self.require_active_owner(realm_id, owner)?;
+                rows.agent.set_owner(owner.clone());
+            }
             self.apply_agent_update(&mut rows.agent, request)?;
             if let Some(url) = &endpoint_url {
                 rows.agent.set_endpoint_url(url.clone());
@@ -362,9 +368,12 @@ impl AgentEngine for EmbeddedIdentityEngine {
             if let Some(login) = &mut rows.login {
                 login.set_client_name(rows.agent.display_name().to_string());
             }
-            Ok(())
+            Ok(old_owner)
         })?;
-        self.audit_agent_change(realm_id, agent_id, caller, AuditAction::AgentUpdated, &[])?;
+        if *rows.agent.owner() != old_owner {
+            self.cut_off_agent_of_stopped_owner(realm_id, &rows.agent)?;
+        }
+        self.audit_agent_update(realm_id, &rows.agent, &old_owner, caller)?;
         Ok(rows.agent)
     }
 
@@ -375,7 +384,7 @@ impl AgentEngine for EmbeddedIdentityEngine {
         caller: Option<&crate::core::UserId>,
     ) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
-        self.remove_agent_rows(realm_id, agent_id)?;
+        self.remove_agent_rows(realm_id, agent_id, None)?;
         self.audit_agent_change(realm_id, agent_id, caller, AuditAction::AgentDeleted, &[])
     }
 
@@ -437,8 +446,8 @@ impl AgentEngine for EmbeddedIdentityEngine {
                     }
                 })?;
                 match self.get_agent(realm_id, &AgentId::new(uuid))? {
-                    Some(a) => a,
-                    None => continue,
+                    Some(a) if Some(a.owner()) == query.owner_id.as_ref() => a,
+                    _ => continue,
                 }
             } else {
                 serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {

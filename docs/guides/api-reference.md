@@ -199,6 +199,58 @@ These routes are absent from the default `openapi.json` when the capabilities ar
 Enable the relevant capability in `agent_auth.capabilities` (see [docs/guides/configuration-reference.md](configuration-reference.md#agent_auth))
 before importing the spec into a client that requires them.
 
+### Approving a tool call
+
+A user or a role that holds `tool.<name>.invoke_with_approval` (or the `toolgroup.` form) may use the
+tool only after a person approves each call.
+
+1. The agent gets a delegated token by token exchange and sends `POST /v1/approval-requests` with it:
+
+   ```json
+   {"tool": "delete_email", "action": "invoke", "parameters": {"id": 42}, "context": "Clean-up you asked for"}
+   ```
+
+   `action` is `invoke` unless given. `expires_in_secs` is at most 3600, the default. Hearth takes the
+   agent and the user from the token; a body that names them is refused.
+2. The user decides under **Account → Approvals**, or with `POST /v1/approval-requests/{id}/approve` or
+   `/deny` and an own token. A holder of `hearth.agents.admin` can decide every request. A delegated
+   token and an agent's own token cannot decide.
+3. The agent reads `GET /v1/approval-requests/{id}` with its own token (`client_credentials`). After the
+   approval the answer carries `capability_token`, valid for `capability_ttl_secs` after the decision
+   (300 by default, at most 3600).
+4. The agent sends `POST /v1/tools/invoke` with the delegated token, the capability token in
+   `X-Capability-Token`, and the same `tool`, `action` and `parameters`.
+
+One approval covers one call with exactly these parameters. Hearth compares them by value: the order of
+keys does not matter, and `1` equals `1.0`. It refuses duplicate keys, numbers beyond ±(2^53 − 1), more
+than 16 levels, and more than 16 KiB. The call is refused when the user no longer may use the tool, or
+when the agent was suspended after the approval.
+
+### The owner of an agent
+
+Hearth serves an agent only while its owner is active. While the owning user is disabled, or the
+owning organization is suspended:
+
+- the agent cannot sign in or exchange a token (`invalid_client`), and its tool calls answer `403`
+  with `error_code: agent_owner_inactive`;
+- nobody can create an agent for that owner, or issue a new client secret for the agent (`403`);
+- its tokens, and the tokens users delegated to it, introspect `active: false` and are refused at
+  `/userinfo` and `/v1/me/permissions`;
+- the agent answers carry `not_served_reason: owner_disabled` (`owner_deleted` when the owner is
+  gone). The `status` of the agent does not change, and it is served again when the owner is active.
+
+An agent whose owner is enabled again less than 60 seconds after it was disabled answers
+`503 temporarily_unavailable` with a `Retry-After` header first. This is not a fault: it is the same
+wait as for [a suspended agent that is active again](#grant_typeclient_credentials-and-other-endpoint-authenticated-grant-types), because the clocks of
+two nodes can differ. The tokens from before stay refused.
+
+A service that checks the signature of a token itself, without introspection, accepts the token
+until it expires. Use introspection, or a short token lifetime, where that matters.
+
+To give an agent a new owner, send `owner_type` and `owner_id` together to `PATCH /v1/agents/{id}`.
+The new owner must be active, and the agent must not be revoked (`403` if not). Deleting an owner still deletes its agents, so change
+the owner first.
+
 ### Let an outside agent use tools
 
 An outside app that acts for a user gets the scopes that the user agrees to on the consent page.
@@ -229,7 +281,15 @@ two endpoints, or use a short token lifetime, where that matters.
 
 Both endpoints use the same rule: a permission through a tool group counts, and a deny wins.
 `POST /oauth/authorize` answers from what the user holds now. `POST /v1/tools/invoke` also needs
-the permission in the token, so a new permission counts there from the next token on.
+the permission in the token, so a new permission counts there from the next token on. A refusal
+there answers `403 tool_access_denied`, and `error_description` names the missing permission.
+
+### Trust policies
+
+A policy at `/v1/cross-realm-policies` limits what administrators of the system realm may do in your
+realm, so `source_realm_id` must be the system realm; another source answers `400`. After
+`expires_in_secs` the policy permits nothing. Delete it to return to the default, which permits
+the system realm.
 
 All `Phase A` routes require a Bearer token in the `Authorization` header. Requests without
 a valid token receive `401 Unauthorized`, not `404`.
@@ -622,6 +682,26 @@ session stays live. Being named in a token's `aud` does not make a resource serv
 a session that no client owns, use the admin session API (`DELETE /admin/sessions/{id}`).
 Discovery lists the accepted methods in `introspection_endpoint_auth_methods_supported`
 and `revocation_endpoint_auth_methods_supported`.
+
+### Token exchange: acting for a user
+
+A service or an agent exchanges a user's access token (`subject_token`) for a delegated token
+(RFC 8693). The delegated token names the user in `sub` and the caller in `act.sub`.
+
+- The caller may exchange its own tokens, and the tokens of an application that lists the caller in
+  `token_exchange_clients`. Any other exchange answers `unauthorized_client`. A delegated token
+  belongs to the client in its `act.sub`. For an agent, set the list with
+  `PATCH /v1/agents/{id}/login`.
+- `permissions` holds only the tool permissions (`tool.*`, `toolgroup.*`) that the scopes of the
+  delegated token name and that the user has now. A tool deny of the user stays.
+  Ask for a scope that names a tool: with `openid` alone, the list is empty. By default a token of a
+  third-party application carries no permissions, and neither does a token delegated from it.
+- With `resource` or `audience` for another target, each scope is resolved again there. A scope that
+  the target does not define is left out; if none is left, the answer is `invalid_scope`. For a
+  third-party application, the user must have agreed to the scopes for that target, or the answer is
+  `invalid_grant`.
+- After the user revokes the delegation, the same caller cannot exchange the same subject token
+  again (`invalid_grant`).
 
 ### Realm-scoped token endpoint
 

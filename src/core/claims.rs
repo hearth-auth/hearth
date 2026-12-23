@@ -28,6 +28,11 @@ impl ClaimValue {
     }
 
     #[must_use]
+    pub fn as_text(&self) -> Option<&str> {
+        self.0.as_str()
+    }
+
+    #[must_use]
     pub fn number(number: i64) -> Self {
         Self(serde_json::Value::from(number))
     }

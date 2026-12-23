@@ -307,23 +307,21 @@ impl EmbeddedIdentityEngine {
         Ok(true)
     }
 
-    fn introspected_token_is_live(
+    pub(super) fn introspected_token_is_live(
         &self,
         realm_id: &RealmId,
         claims: &TokenClaims,
     ) -> Result<bool, IdentityError> {
         let alive = self
             .check_token_alive(realm_id, claims)
-            .and_then(|()| self.active_agent_of_token(realm_id, claims));
+            .and_then(|()| self.refuse_unserved_agents(realm_id, claims));
         match alive {
-            Ok(_) => Ok(true),
+            Ok(()) => Ok(true),
             Err(
                 IdentityError::InvalidToken
                 | IdentityError::TokenExpired
                 | IdentityError::RealmSuspended
-                | IdentityError::DPopJktBlocked
-                | IdentityError::AgentRevoked
-                | IdentityError::AgentNotFound,
+                | IdentityError::DPopJktBlocked,
             ) => Ok(false),
             Err(e) => Err(e),
         }
@@ -827,6 +825,7 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
     ) -> Result<crate::identity::oidc::LiveTokenAuthority, IdentityError> {
         use crate::identity::oidc::LiveTokenAuthority;
 
+        self.refuse_unserved_agents(realm_id, claims)?;
         let Some((user, issued_to, mut resolved)) = self.token_grant(realm_id, claims, org_id)?
         else {
             return Ok(LiveTokenAuthority::default());
@@ -889,17 +888,10 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
         access_token: &str,
     ) -> Result<crate::identity::oidc::UserInfoResponse, IdentityError> {
         let claims = self.validate_token(realm_id, access_token)?;
-        self.active_agent_of_token(realm_id, &claims)
-            .map_err(|e| match e {
-                IdentityError::AgentRevoked | IdentityError::AgentNotFound => {
-                    IdentityError::InvalidToken
-                }
-                e => e,
-            })?;
-
         if claims.token_type != "access" {
             return Err(IdentityError::InvalidToken);
         }
+        self.refuse_unserved_agents(realm_id, &claims)?;
 
         let user_id = Self::parse_user_id_claim(&claims)?;
 

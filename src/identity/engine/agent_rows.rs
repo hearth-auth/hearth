@@ -4,10 +4,11 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::OAuthClient;
 use crate::identity::tokens::TokenClaims;
-use crate::identity::types::{Agent, AgentStatus};
+use crate::identity::types::{Agent, AgentOwner, AgentStatus};
 use crate::storage::Precondition;
 
 use super::agent_login::{encode_agent_row, encode_login_row, login_id, login_status};
+use super::agent_owner::owner_index_key;
 use super::control::decode_revoked_jti_expiry;
 use super::token_validation::{agent_cut_off_at, agent_cut_off_value, AGENT_CUT_OFF_PREFIX};
 use super::{audit_metadata, EmbeddedIdentityEngine};
@@ -65,12 +66,18 @@ impl EmbeddedIdentityEngine {
         loop {
             let (agent, agent_unchanged) = self.agent_row(realm_id, agent_id)?;
             let (login, login_unchanged) = self.login_row(realm_id, agent_id)?;
+            let old_owner = agent.owner().clone();
             let old_status = agent.status();
             let mut rows = AgentRows { agent, login };
             let done = change(&mut rows)?;
 
             let status = rows.agent.status();
             let mut puts = vec![encode_agent_row(&rows.agent)?];
+            let mut deletes = Vec::new();
+            if *rows.agent.owner() != old_owner {
+                puts.push((owner_index_key(rows.agent.owner(), agent_id), Vec::new()));
+                deletes.push(owner_index_key(&old_owner, agent_id));
+            }
             if let Some(login) = &mut rows.login {
                 login.set_status(login_status(status));
                 puts.push(encode_login_row(login)?);
@@ -87,7 +94,12 @@ impl EmbeddedIdentityEngine {
             }
             if self
                 .storage
-                .write_batch_if(realm_id, &[agent_unchanged, login_unchanged], &puts, &[])
+                .write_batch_if(
+                    realm_id,
+                    &[agent_unchanged, login_unchanged],
+                    &puts,
+                    &deletes,
+                )
                 .map_err(Self::storage_err)?
             {
                 if let Some((id, value)) = &cut_off {
@@ -102,7 +114,15 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
+        only_of: Option<&AgentOwner>,
     ) -> Result<(), IdentityError> {
+        self.modify_agent(realm_id, agent_id, |rows| {
+            if only_of.is_some_and(|owner| owner != rows.agent.owner()) {
+                return Err(IdentityError::AgentNotFound);
+            }
+            rows.agent.set_status(AgentStatus::Revoked);
+            Ok(())
+        })?;
         loop {
             let (agent, agent_unchanged) = self.agent_row(realm_id, agent_id)?;
             let (login, login_unchanged) = self.login_row(realm_id, agent_id)?;
@@ -112,11 +132,7 @@ impl EmbeddedIdentityEngine {
             }
             self.purge_agent_leftovers(realm_id, agent_id)?;
             let deletes = [
-                keys::encode_agent_owner_index(
-                    agent.owner().storage_tag(),
-                    &agent.owner().uuid_str(),
-                    agent_id,
-                ),
+                owner_index_key(agent.owner(), agent_id),
                 keys::encode_agent_id(agent_id),
             ];
             let (id, value) = self.cut_off_of_stopped_agent(agent_id);
@@ -157,6 +173,30 @@ impl EmbeddedIdentityEngine {
             .map_err(|e| IdentityError::Internal {
                 reason: format!("rbac cascade failed during delete_agent: {e}"),
             })
+    }
+
+    pub(super) fn cut_off_active_agent(
+        &self,
+        realm_id: &RealmId,
+        agent_id: &AgentId,
+    ) -> Result<(), IdentityError> {
+        loop {
+            let (agent, agent_unchanged) = self.agent_row(realm_id, agent_id)?;
+            if agent.status() != AgentStatus::Active {
+                return Ok(());
+            }
+            let id = agent_cut_off_id(agent_id);
+            let value = agent_cut_off_value(self.clock.now().as_micros() / 1_000_000);
+            let puts = [(keys::encode_revoked_jti(&id), value.to_le_bytes().to_vec())];
+            if self
+                .storage
+                .write_batch_if(realm_id, &[agent_unchanged], &puts, &[])
+                .map_err(Self::storage_err)?
+            {
+                self.insert_revoked_jti_cache(realm_id, &id, value);
+                return Ok(());
+            }
+        }
     }
 
     fn cut_off_of_stopped_agent(&self, agent_id: &AgentId) -> (String, i64) {

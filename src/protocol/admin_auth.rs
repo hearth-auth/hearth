@@ -1062,7 +1062,6 @@ pub async fn admin_realm_scope(
     identity: &crate::identity::IdentityFacade,
     caller_realm: &RealmId,
     target_realm: &RealmId,
-    now_micros: i64,
 ) -> Result<AdminRealmScope, crate::identity::IdentityError> {
     if caller_realm == target_realm {
         return Ok(AdminRealmScope::Permitted);
@@ -1076,12 +1075,11 @@ pub async fn admin_realm_scope(
     {
         return Ok(AdminRealmScope::Permitted);
     }
-    let now = crate::core::Timestamp::from_micros(now_micros);
     let governed = identity
         .list_cross_realm_policies(target_realm)
         .await?
         .iter()
-        .any(|p| &p.source_realm_id == caller_realm && p.expires_at.is_none_or(|exp| now < exp));
+        .any(|p| &p.source_realm_id == caller_realm);
     if governed {
         tracing::warn!(
             source_realm = %caller_realm.as_uuid(),

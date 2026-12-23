@@ -1,4 +1,4 @@
-use hearth_test_support::common;
+use hearth_test_support::{approvals, common};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -8,7 +8,8 @@ use hearth::audit::{AuditAction, AuditQuery};
 use hearth::core::{AgentId, ClientId, Clock, FakeClock, RealmId, SystemClock, UserId};
 use hearth::identity::{
     AgentLoginRequest, AgentOwner, AgentStatus, ClientCredentialsRequest, CreateAgentRequest,
-    CreateUserRequest, IdentityError, SessionContext, TokenIssuanceContext,
+    CreateUserRequest, IdentityError, SessionContext, TokenIntrospectionRequest,
+    TokenIssuanceContext, UpdateUserRequest, UserStatus,
 };
 use hearth::rbac::{
     AssignRoleRequest, CreateRoleRequest, Permission, RoleId, Scope, ScopeSpec, Subject,
@@ -170,6 +171,8 @@ impl Fixture {
     }
 
     async fn exchange(&self, login: &Login, subject: &str) -> (StatusCode, Value) {
+        let exchanger = login.id.parse().unwrap();
+        common::list_exchanger(self.h.identity(), &self.realm, subject, &exchanger);
         self.token(&[
             ("grant_type", EXCHANGE),
             ("client_id", &login.id),
@@ -246,6 +249,7 @@ impl Fixture {
                 &user,
                 session.id(),
                 &TokenIssuanceContext {
+                    client_id: Some(common::issuing_app(identity, &self.realm)),
                     granted_scopes: std::iter::once("docs:read".to_string()).collect(),
                     ..TokenIssuanceContext::default()
                 },
@@ -334,7 +338,12 @@ async fn an_agent_signs_in_with_the_secret_of_its_login() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body,
-        json!({"client_id": login.id, "authentication": "client_secret", "scopes": ["docs:read"]})
+        json!({
+            "client_id": login.id,
+            "authentication": "client_secret",
+            "scopes": ["docs:read"],
+            "token_exchange_clients": [],
+        })
     );
 }
 
@@ -741,6 +750,8 @@ async fn every_path_that_serves_an_agent_counts() {
             )
         };
         let first = aat().unwrap().aat;
+        let permission = "tool.t.invoke_with_approval";
+        let user = approvals::user_with(id, f.h.rbac(), &f.realm, permission);
         let request = || -> Result<(), IdentityError> {
             match path {
                 "aat" => aat().map(drop),
@@ -757,19 +768,16 @@ async fn every_path_that_serves_an_agent_counts() {
                     )
                     .map(drop),
                 "validate" => id.validate_aat(&f.realm, &first, None).map(drop),
-                "approval" => id
-                    .create_approval_request(
-                        &f.realm,
-                        &CreateApprovalRequestInput {
-                            agent_id: agent.clone(),
-                            tool: "t".into(),
-                            action: "a".into(),
-                            context: json!(null),
-                            delegation_chain: vec![],
-                            expires_in_secs: None,
-                        },
-                    )
-                    .map(drop),
+                "approval" => {
+                    let input = CreateApprovalRequestInput {
+                        call: approvals::call("t"),
+                        context: None,
+                        expires_in_secs: None,
+                    };
+                    let claims = approvals::delegated_claims(&f.realm, &user, &agent, permission);
+                    id.create_approval_request(&f.realm, &claims, &input)
+                        .map(drop)
+                }
                 "transaction" => transaction(&agent, &other).map(drop),
                 _ => {
                     let token = transaction(&other, &agent)?.token;
@@ -851,18 +859,28 @@ async fn no_agent_signs_in_while_agents_are_switched_off() {
 
 #[tokio::test]
 async fn a_cut_off_ends_every_token_of_the_agent_everywhere() {
-    use hearth::identity::TokenIntrospectionRequest;
-
-    let f = fixture().await;
-    let id = f.h.identity();
-    for action in ["suspend", "revoke", "delete", "suspend and reactivate"] {
+    for action in [
+        "suspend",
+        "revoke",
+        "delete",
+        "suspend and reactivate",
+        "disable the owner",
+        "disable and enable the owner",
+    ] {
+        let f = fixture().await;
+        let id = f.h.identity();
         let depth = json!({"scopes": ["docs:read"], "max_delegation_depth": 3});
-        let cut = f.agent_with(depth.clone()).await;
+        let owner = user(&f.h, &f.realm);
+        let mut fields = depth.clone();
+        fields["owner_id"] = json!(owner.as_uuid().to_string());
+        let cut = f.agent_with(fields).await;
         let last = f.agent_with(depth.clone()).await;
         let next = f.agent_with(json!({"max_delegation_depth": 3})).await;
         let (_, own) = f.sign_in(&cut, Some("docs:read")).await;
         let (_, delegated) = f.exchange(&cut, &f.subject_token()).await;
         let (_, chained) = f.exchange(&last, access(&delegated)).await;
+        let onward = next.id.parse().unwrap();
+        common::list_exchanger(id, &f.realm, access(&delegated), &onward);
         let tokens = [
             ("own", access(&own)),
             ("delegated", access(&delegated)),
@@ -917,6 +935,11 @@ async fn a_cut_off_ends_every_token_of_the_agent_everywhere() {
             "suspend and reactivate" => {
                 f.transition(&cut, "suspend").await;
                 f.transition(&cut, "reactivate").await;
+            }
+            "disable the owner" => set_status(&f, &owner, UserStatus::Disabled),
+            "disable and enable the owner" => {
+                set_status(&f, &owner, UserStatus::Disabled);
+                set_status(&f, &owner, UserStatus::Active);
             }
             _ => f.transition(&cut, action).await,
         }
@@ -1024,6 +1047,8 @@ async fn an_exchange_refuses_a_cut_off_actor_token() {
     let (f, clock) = fixture_with_clock().await;
     let login = f.agent(&["docs:read"]).await;
     let subject = f.subject_token();
+    let exchanger = login.id.parse().unwrap();
+    common::list_exchanger(f.h.identity(), &f.realm, &subject, &exchanger);
     let (_, before) = f.sign_in(&login, Some("docs:read")).await;
     f.transition(&login, "suspend").await;
     clock.advance(61 * SECOND);
@@ -1305,4 +1330,287 @@ async fn a_scope_that_nothing_declares_is_refused() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     let (status, _) = f.sign_in(&login, Some("docs:read")).await;
     assert_eq!(status, StatusCode::OK, "nothing changed");
+}
+
+fn set_status(f: &Fixture, user: &UserId, status: UserStatus) {
+    f.h.identity()
+        .update_user(
+            &f.realm,
+            user,
+            &UpdateUserRequest {
+                status: Some(status),
+                ..UpdateUserRequest::default()
+            },
+        )
+        .unwrap();
+}
+
+fn active(f: &Fixture, token: &str) -> bool {
+    f.h.identity()
+        .introspect_token(
+            &f.realm,
+            &TokenIntrospectionRequest {
+                token: token.to_string(),
+                token_type_hint: None,
+                introspecting_client_id: None,
+            },
+        )
+        .unwrap()
+        .active
+}
+
+async fn invoke_status(f: &Fixture, token: &str) -> StatusCode {
+    let body = json!({"tool": "search", "action": "invoke"});
+    f.call(Method::POST, "/v1/tools/invoke", token, Some(body))
+        .await
+        .0
+}
+
+#[tokio::test]
+async fn an_agent_is_served_only_while_its_owner_is_active() {
+    let (f, clock) = fixture_with_clock().await;
+    let owner = user(&f.h, &f.realm);
+    let fields = json!({"scopes": ["docs:read"], "owner_id": owner.as_uuid().to_string()});
+    let login = f.agent_with(fields.clone()).await;
+    let path = format!("/v1/agents/{}", login.id);
+    let (_, own) = f.sign_in(&login, Some("docs:read")).await;
+    let (_, delegated) = f.exchange(&login, &f.subject_token()).await;
+    let tokens = [access(&own), access(&delegated)];
+    assert!(tokens.iter().all(|t| active(&f, t)), "control");
+    let userinfo = |token: &str| f.h.identity().userinfo(&f.realm, token).is_ok();
+    assert!(userinfo(tokens[1]), "control");
+    let served_answer = invoke_status(&f, tokens[1]).await;
+
+    set_status(&f, &owner, UserStatus::Disabled);
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"], "invalid_client", "{body}");
+    let (status, body) = f.exchange(&login, &f.subject_token()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert!(tokens.iter().all(|t| !active(&f, t)), "introspection");
+    assert!(!userinfo(tokens[1]), "userinfo");
+    let (status, body) = f
+        .call(
+            Method::POST,
+            "/v1/tools/invoke",
+            tokens[1],
+            Some(json!({"tool": "search", "action": "invoke"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let other = f.agent(&["docs:read"]).await;
+    for token in tokens {
+        let (status, body) = f.exchange(&other, token).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "as subject: {body}");
+        assert_eq!(body["error"], "invalid_grant", "as subject: {body}");
+    }
+    let (_, body) = f.admin(Method::GET, &path, None).await;
+    assert_eq!(body["status"], "active", "{body}");
+    assert_eq!(body["not_served_reason"], "owner_disabled", "{body}");
+    let (_, body) = f.admin(Method::GET, "/v1/agents", None).await;
+    let reasons: Vec<_> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a.get("not_served_reason"))
+        .collect();
+    assert_eq!(reasons, ["owner_disabled"], "{body}");
+    let mut request = fields;
+    request["display_name"] = "Second".into();
+    request["owner_type"] = "user".into();
+    let (status, body) = f.admin(Method::POST, "/v1/agents", Some(request)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a new agent: {body}");
+
+    set_status(&f, &owner, UserStatus::Active);
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    clock.advance(61 * SECOND);
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(tokens.iter().all(|t| !active(&f, t)), "the old tokens");
+    let subject = f.subject_token();
+    let (status, delegated) = f.exchange(&login, &subject).await;
+    assert_eq!(status, StatusCode::OK, "{delegated}");
+    assert_eq!(invoke_status(&f, access(&delegated)).await, served_answer);
+    let (_, body) = f.admin(Method::GET, &path, None).await;
+    assert!(body.get("not_served_reason").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn an_agent_gets_a_new_owner() {
+    let (f, clock) = fixture_with_clock().await;
+    let (old, new) = (user(&f.h, &f.realm), user(&f.h, &f.realm));
+    let login = f
+        .agent_with(json!({"scopes": ["docs:read"], "owner_id": old.as_uuid().to_string()}))
+        .await;
+    let path = format!("/v1/agents/{}", login.id);
+    set_status(&f, &old, UserStatus::Disabled);
+    let give = |id: &UserId| json!({"owner_type": "user", "owner_id": id.as_uuid().to_string()});
+
+    let (status, body) = f
+        .admin(
+            Method::PATCH,
+            &path,
+            Some(json!({"owner_id": new.as_uuid().to_string()})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "half an owner: {body}");
+    let (status, body) = f.admin(Method::PATCH, &path, Some(give(&old))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a disabled owner: {body}");
+    let (status, body) = f.admin(Method::PATCH, &path, Some(give(&new))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["owner"]["id"], new.as_uuid().to_string(), "{body}");
+    clock.advance(61 * SECOND);
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let events =
+        f.h.audit()
+            .query(&AuditQuery {
+                action: Some(AuditAction::AgentUpdated),
+                ..AuditQuery::for_realm(f.realm.clone())
+            })
+            .unwrap();
+    assert_eq!(events.len(), 1, "one accepted change");
+    let event = &events[0];
+    assert_eq!(event.actor, f.admin.as_uuid().to_string());
+    let metadata = event.metadata.as_ref().unwrap().to_string();
+    for id in [&old, &new] {
+        assert!(metadata.contains(&id.as_uuid().to_string()), "{metadata}");
+    }
+
+    f.h.identity().delete_user(&f.realm, &old).unwrap();
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK, "the old owner is gone: {body}");
+    f.h.identity().delete_user(&f.realm, &new).unwrap();
+    let (status, _) = f.admin(Method::GET, &path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "deleted with its owner");
+}
+
+#[tokio::test]
+async fn an_agent_left_behind_by_its_deleted_owner_is_not_served() {
+    let f = fixture().await;
+    let owner = user(&f.h, &f.realm);
+    let login = f
+        .agent_with(json!({"scopes": ["docs:read"], "owner_id": owner.as_uuid().to_string()}))
+        .await;
+    f.h.storage()
+        .delete(&f.realm, format!("usr:id:{}", owner.as_uuid()).as_bytes())
+        .unwrap();
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let path = format!("/v1/agents/{}", login.id);
+    let (_, body) = f.admin(Method::GET, &path, None).await;
+    assert_eq!(body["not_served_reason"], "owner_deleted", "{body}");
+}
+
+#[tokio::test]
+async fn suspending_an_organization_ends_the_tokens_of_its_agents() {
+    use hearth::identity::{
+        CreateOrganizationRequest, OrganizationStatus, UpdateOrganizationRequest,
+    };
+
+    let f = fixture().await;
+    let request = CreateOrganizationRequest {
+        name: "Org".into(),
+        slug: "org".into(),
+        ..CreateOrganizationRequest::default()
+    };
+    let identity = f.h.identity();
+    let org = identity.create_organization(&f.realm, &request).unwrap();
+    let owned = json!({
+        "scopes": ["docs:read"], "owner_type": "organization",
+        "owner_id": org.id().as_uuid().to_string(),
+    });
+    let login = f.agent_with(owned).await;
+    let (_, own) = f.sign_in(&login, Some("docs:read")).await;
+    let (_, delegated) = f.exchange(&login, &f.subject_token()).await;
+    let tokens = [access(&own), access(&delegated)];
+    assert!(tokens.iter().all(|t| f.accepted(t)), "control");
+    let suspend = UpdateOrganizationRequest {
+        status: Some(OrganizationStatus::Suspended),
+        ..UpdateOrganizationRequest::default()
+    };
+    identity
+        .update_organization(&f.realm, org.id(), &suspend)
+        .unwrap();
+    assert!(tokens.iter().all(|t| !f.accepted(t)));
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+}
+
+#[tokio::test]
+async fn disabling_the_owner_of_a_suspended_agent_keeps_its_tokens_refused() {
+    let (f, clock) = fixture_with_clock().await;
+    let owner = user(&f.h, &f.realm);
+    let fields = json!({"scopes": ["docs:read"], "owner_id": owner.as_uuid().to_string()});
+    let login = f.agent_with(fields).await;
+    clock.advance(600 * SECOND);
+    let (_, late) = f.sign_in(&login, Some("docs:read")).await;
+    clock.advance(-600 * SECOND);
+    f.transition(&login, "suspend").await;
+    set_status(&f, &owner, UserStatus::Disabled);
+    clock.advance(600 * SECOND);
+    assert!(!f.accepted(access(&late)));
+}
+
+#[tokio::test]
+async fn an_agent_lists_who_may_exchange_the_tokens_users_delegated_to_it() {
+    let f = fixture().await;
+    let extra = json!({"scopes": ["docs:read"], "max_delegation_depth": 3});
+    let first = f.agent_with(extra.clone()).await;
+    let second = f.agent_with(extra).await;
+    let (status, body) = f.exchange(&first, &f.subject_token()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let delegated = access(&body).to_string();
+    let onward = [
+        ("grant_type", EXCHANGE),
+        ("client_id", second.id.as_str()),
+        ("client_secret", second.secret.as_str()),
+        ("subject_token", delegated.as_str()),
+        ("subject_token_type", ACCESS),
+    ];
+    let (status, body) = f.token(&onward).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "unauthorized_client");
+
+    let path = format!("/v1/agents/{}/login", first.id);
+    let list = json!({"token_exchange_clients": [second.id]});
+    let (status, body) = f.admin(Method::PATCH, &path, Some(list.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["token_exchange_clients"],
+        list["token_exchange_clients"]
+    );
+    assert_eq!(body["scopes"], json!(["docs:read"]));
+    let (status, body) = f.token(&onward).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn an_owner_who_waits_for_verification_counts_as_active() {
+    let f = fixture().await;
+    let owner = user(&f.h, &f.realm);
+    set_status(&f, &owner, UserStatus::PendingVerification);
+    let fields = json!({"scopes": ["docs:read"], "owner_id": owner.as_uuid().to_string()});
+    let login = f.agent_with(fields).await;
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn a_token_without_a_cut_off_is_refused_when_the_owner_is_gone() {
+    let f = fixture().await;
+    let owner = user(&f.h, &f.realm);
+    let fields = json!({"scopes": ["docs:read"], "owner_id": owner.as_uuid().to_string()});
+    let login = f.agent_with(fields).await;
+    let (_, body) = f.exchange(&login, &f.subject_token()).await;
+    let delegated = access(&body);
+    let path = "/v1/me/permissions";
+    let (status, body) = f.call(Method::GET, path, delegated, None).await;
+    assert_eq!(status, StatusCode::OK, "control: {body}");
+    let row = format!("usr:id:{}", owner.as_uuid());
+    f.h.storage().delete(&f.realm, row.as_bytes()).unwrap();
+    let (status, body) = f.call(Method::GET, path, delegated, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 }

@@ -104,28 +104,15 @@ async fn wildcard_cross_realm_policy_allows_the_system_operator() {
 
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
-async fn unrelated_cross_realm_policy_leaves_the_default_permissive() {
+async fn without_a_policy_the_system_operator_is_permitted() {
     const BODY: &str = r#"{"add":["VERIFY_EMAIL"],"remove":[]}"#;
 
-    let f = cross_realm_fixture("xrealm-policy-unrelated").await;
-    store_cross_realm_policy(
-        &f.state,
-        &f.peer_realm_id,
-        &f.dev_realm_id,
-        &["agents:read"],
-    )
-    .await;
-
+    let f = cross_realm_fixture("xrealm-policy-none").await;
     let uri = peer_user_actions_uri(&f);
     let status =
         admin_patch_status(&f.state, &uri, &f.system_token, &f.system_realm_id, BODY).await;
 
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "a policy naming another source realm must not govern the system \
-         operator's crossing"
-    );
+    assert_eq!(status, StatusCode::OK);
 }
 
 struct XRealmWriteFixture {
@@ -248,7 +235,7 @@ async fn system_realm_actor_may_author_a_system_source_cross_realm_policy() {
 
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
-async fn tenant_to_tenant_cross_realm_policy_is_unaffected() {
+async fn a_policy_between_two_tenants_is_refused() {
     let f = xrealm_write_fixture("xrealm-write-tenant").await;
 
     let status =
@@ -256,8 +243,8 @@ async fn tenant_to_tenant_cross_realm_policy_is_unaffected() {
 
     assert_eq!(
         status,
-        StatusCode::CREATED,
-        "a policy naming another tenant realm as source must still be accepted"
+        StatusCode::BAD_REQUEST,
+        "a policy naming another tenant realm as source has no effect"
     );
 }
 

@@ -1345,10 +1345,6 @@ pub(crate) fn encode_capability_jti(jti: &str) -> Vec<u8> {
 
 const APPROVAL_WEBHOOK_OUTBOX_PREFIX: &str = "appreq:outbox:";
 
-pub(crate) fn encode_approval_webhook_outbox(request_id: &str) -> Vec<u8> {
-    format!("{APPROVAL_WEBHOOK_OUTBOX_PREFIX}{request_id}").into_bytes()
-}
-
 pub(crate) fn approval_webhook_outbox_scan_prefix() -> Vec<u8> {
     APPROVAL_WEBHOOK_OUTBOX_PREFIX.as_bytes().to_vec()
 }

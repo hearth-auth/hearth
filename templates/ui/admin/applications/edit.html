@@ -185,6 +185,14 @@
     </div>
 
     <div>
+      <label for="token_exchange_clients" class="block text-sm font-medium text-ht-content-secondary">Clients that may exchange this application's tokens <span class="text-ht-content-muted">(optional)</span></label>
+      <textarea id="token_exchange_clients" name="token_exchange_clients" rows="3"
+                aria-describedby="token_exchange_clients_hint"
+                class="mt-1 input font-mono">{{ form_token_exchange_clients }}</textarea>
+      <p id="token_exchange_clients_hint" class="mt-1 text-xs text-ht-content-muted">One client ID on each line. For an agent, use its agent ID. This application may always exchange its own tokens.</p>
+    </div>
+
+    <div>
       <label for="client_logo_url" class="block text-sm font-medium text-ht-content-secondary">Logo URL <span class="text-ht-content-muted">(optional)</span></label>
       <input type="url" id="client_logo_url" name="client_logo_url"
              value="{{ form_client_logo_url }}"

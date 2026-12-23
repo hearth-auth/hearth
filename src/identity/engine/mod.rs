@@ -7,6 +7,7 @@ mod access_cut;
 mod account_email;
 mod advisory_lock;
 mod agent_login;
+mod agent_owner;
 mod agent_rows;
 mod agents;
 pub(super) mod approval;

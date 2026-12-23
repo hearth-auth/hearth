@@ -553,6 +553,10 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /account/consents/revoke-all revoke_all_consents",
             "POST /account/applications/revoke-all revoke_all_consents",
             "POST /account/consents/{client_id}/revoke revoke_consent",
+            "GET /account/approvals approvals_index",
+            "GET /account/approvals/{request_id} approval_detail",
+            "POST /account/approvals/{request_id}/approve approve",
+            "POST /account/approvals/{request_id}/deny deny",
             "POST /account/applications/{client_id}/revoke revoke_consent",
             "GET /consent/delegations delegations_index",
             "POST /consent/delegations/{delegation_id}/revoke revoke_delegation",
@@ -1337,11 +1341,6 @@ const MACHINE_GRANTS: &[&str] = &[
 ];
 
 const TRACKED: &[(&str, Invariant, &str)] = &[
-    ("aat-issue", Invariant::UserStatus, "#770"),
-    ("aat-derive", Invariant::UserStatus, "#770"),
-    ("transaction-token", Invariant::UserStatus, "#770"),
-    ("agent-create", Invariant::UserStatus, "#770"),
-    ("agent-secret", Invariant::UserStatus, "#770"),
     ("token[authorization_code]", Invariant::MfaPolicy, "#767"),
     (
         "token[authorization_code, org]",

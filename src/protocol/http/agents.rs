@@ -6,10 +6,11 @@ use axum::response::IntoResponse;
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
-use crate::core::{AgentId, ClientId};
+use crate::core::{AgentId, ClientId, RealmId};
 use crate::identity::{
-    AgentLoginRequest, AgentOwner, AgentStatus, CreateAgentRequest, GeneratedClientSecret,
-    IdentityError, ListAgentsQuery, OAuthClient, UpdateAgentLoginRequest, UpdateAgentRequest,
+    Agent, AgentLoginRequest, AgentNotServed, AgentOwner, AgentStatus, CreateAgentRequest,
+    GeneratedClientSecret, IdentityError, ListAgentsQuery, OAuthClient, UpdateAgentLoginRequest,
+    UpdateAgentRequest,
 };
 
 use super::admin::{deserialize_nullable_jwks, Admin, AdminPermission};
@@ -49,6 +50,8 @@ struct AgentResponse {
     description: String,
     capabilities: Vec<String>,
     status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    not_served_reason: Option<AgentNotServed>,
     max_delegation_depth: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     endpoint_url: Option<String>,
@@ -73,7 +76,38 @@ struct AgentCard {
     version: u32,
 }
 
-fn agent_to_wire(a: &crate::identity::Agent) -> AgentResponse {
+async fn agents_to_wire(
+    state: &AppState,
+    realm_id: &RealmId,
+    agents: &[Agent],
+) -> Result<Vec<AgentResponse>, IdentityError> {
+    let reasons = state.identity.agents_not_served(realm_id, agents).await?;
+    Ok(agents
+        .iter()
+        .zip(reasons)
+        .map(|(agent, reason)| agent_to_wire(agent, reason))
+        .collect())
+}
+
+async fn agent_answer(
+    state: &AppState,
+    realm_id: &RealmId,
+    agent: Agent,
+) -> axum::response::Response {
+    let reason = state
+        .identity
+        .agents_not_served(realm_id, std::slice::from_ref(&agent))
+        .await;
+    match reason {
+        Ok(reasons) => {
+            let reason = reasons.into_iter().next().flatten();
+            Json(agent_to_wire(&agent, reason)).into_response()
+        }
+        Err(e) => identity_error_to_response(&e).into_response(),
+    }
+}
+
+fn agent_to_wire(a: &Agent, not_served_reason: Option<AgentNotServed>) -> AgentResponse {
     let (owner_type, owner_id) = match a.owner() {
         AgentOwner::User(uid) => ("user", uid.as_uuid().to_string()),
         AgentOwner::Organization(oid) => ("organization", oid.as_uuid().to_string()),
@@ -93,6 +127,7 @@ fn agent_to_wire(a: &crate::identity::Agent) -> AgentResponse {
             AgentStatus::Suspended => "suspended",
             AgentStatus::Revoked => "revoked",
         },
+        not_served_reason,
         max_delegation_depth: a.max_delegation_depth(),
         endpoint_url: a.endpoint_url().map(str::to_string),
         created_at: a.created_at().as_micros(),
@@ -224,7 +259,7 @@ async fn create_agent(
         Ok(created) => (
             StatusCode::CREATED,
             Json(CreatedAgentResponse {
-                agent: agent_to_wire(&created.agent),
+                agent: agent_to_wire(&created.agent, None),
                 login: login_to_wire(&created.login, created.client_secret.as_ref()),
             }),
         )
@@ -304,7 +339,10 @@ async fn list_agents(
 
     match result {
         Ok(page) => {
-            let items: Vec<_> = page.items.iter().map(agent_to_wire).collect();
+            let items = match agents_to_wire(&state, &realm_id, &page.items).await {
+                Ok(items) => items,
+                Err(e) => return identity_error_to_response(&e).into_response(),
+            };
             (
                 StatusCode::OK,
                 Json(serde_json::json!({"items": items, "next_cursor": page.next_cursor})),
@@ -332,11 +370,7 @@ async fn get_agent(
     let result = identity.get_agent(&realm_id, &agent_id).await;
 
     match result {
-        Ok(Some(agent)) => (
-            StatusCode::OK,
-            Json(serde_json::to_value(agent_to_wire(&agent)).unwrap_or_default()),
-        )
-            .into_response(),
+        Ok(Some(agent)) => agent_answer(&state, &realm_id, agent).await,
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "agent not found"})),
@@ -354,6 +388,8 @@ struct UpdateAgentBody {
     capabilities: Option<Vec<String>>,
     max_delegation_depth: Option<u8>,
     endpoint_url: Option<String>,
+    owner_type: Option<String>,
+    owner_id: Option<String>,
 }
 
 async fn update_agent(
@@ -370,7 +406,24 @@ async fn update_agent(
             .into_response();
     };
 
+    let owner = match (&body.owner_type, &body.owner_id) {
+        (None, None) => Ok(None),
+        (Some(kind), Some(id)) => parse_owner(kind, id).map(Some),
+        _ => Err("owner_type and owner_id go together"),
+    };
+    let owner = match owner {
+        Ok(owner) => owner,
+        Err(msg) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": msg})),
+            )
+                .into_response()
+        }
+    };
+
     let request = UpdateAgentRequest {
+        owner,
         display_name: body.display_name,
         description: body.description,
         capabilities: body.capabilities,
@@ -385,11 +438,7 @@ async fn update_agent(
         .await;
 
     match result {
-        Ok(agent) => (
-            StatusCode::OK,
-            Json(serde_json::to_value(agent_to_wire(&agent)).unwrap_or_default()),
-        )
-            .into_response(),
+        Ok(agent) => agent_answer(&state, &realm_id, agent).await,
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
@@ -462,11 +511,7 @@ async fn agent_lifecycle_transition(
     };
 
     match result {
-        Ok(agent) => (
-            StatusCode::OK,
-            Json(serde_json::to_value(agent_to_wire(&agent)).unwrap_or_default()),
-        )
-            .into_response(),
+        Ok(agent) => agent_answer(state, realm_id, agent).await,
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
@@ -500,6 +545,7 @@ struct LoginResponse {
     client_id: String,
     authentication: &'static str,
     scopes: Vec<String>,
+    token_exchange_clients: Vec<ClientId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     client_secret: Option<String>,
 }
@@ -527,6 +573,7 @@ fn login_to_wire(
             "private_key_jwt"
         },
         scopes: login.declared_scopes().to_vec(),
+        token_exchange_clients: login.token_exchange_clients().to_vec(),
         client_secret: client_secret.map(|s| s.expose().to_string()),
     }
 }
@@ -559,6 +606,7 @@ async fn get_login(
 #[serde(deny_unknown_fields)]
 struct UpdateLoginBody {
     scopes: Option<Vec<String>>,
+    token_exchange_clients: Option<Vec<ClientId>>,
     #[serde(default, deserialize_with = "deserialize_nullable_jwks")]
     jwks: Option<Option<String>>,
 }
@@ -583,6 +631,7 @@ async fn update_login(
     }
     let request = UpdateAgentLoginRequest {
         scopes: body.scopes,
+        token_exchange_clients: body.token_exchange_clients,
         jwks: body.jwks.flatten(),
     };
     match state

@@ -473,6 +473,21 @@ fn agent_capabilities_without_identity_are_refused() {
 }
 
 #[test]
+fn dev_mode_keeps_an_explicit_agent_capability() {
+    let switches = |capabilities: &str, dev: bool| {
+        let yaml = format!("agent_auth:\n  capabilities: {capabilities}\n");
+        let cfg = Config::from_yaml_str_unchecked(&yaml).expect("parse");
+        let on = cfg.agent_auth.capabilities.switches(dev);
+        (on.identity, on.approval, on.advanced)
+    };
+    assert_eq!(switches("{}", true), (true, true, true));
+    assert_eq!(switches("{advanced: false}", true), (true, true, false));
+    assert_eq!(switches("{identity: false}", true), (false, false, false));
+    assert_eq!(switches("{}", false), (false, false, false));
+    assert_eq!(switches("{identity: true}", false), (true, false, false));
+}
+
+#[test]
 fn sec10_dev_mode_with_public_bind_fails_validate() {
     let yaml = "server:\n  bind_address: \"0.0.0.0\"\n";
     let mut config = Config::from_yaml_str_unchecked(yaml).expect("parse");

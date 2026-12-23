@@ -194,10 +194,6 @@ impl EmbeddedIdentityEngine {
                 }
                 precondition(realm)?;
                 if let Some(ref config) = request.config {
-                    if let Some(ref wh) = config.approval_webhook {
-                        wh.validate()
-                            .map_err(|reason| IdentityError::InvalidInput { reason })?;
-                    }
                     self.check_realm_argon2_floor(config)?;
                     realm.set_config(config.clone());
                 }
@@ -282,10 +278,6 @@ impl RealmEngine for EmbeddedIdentityEngine {
         let realm_id = RealmId::generate();
         let config = request.config.clone().unwrap_or_default();
 
-        if let Some(ref wh) = config.approval_webhook {
-            wh.validate()
-                .map_err(|reason| IdentityError::InvalidInput { reason })?;
-        }
         self.check_realm_argon2_floor(&config)?;
 
         let realm_signing_key = SigningKey::generate()?;

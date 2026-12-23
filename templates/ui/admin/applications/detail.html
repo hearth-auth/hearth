@@ -148,6 +148,16 @@
       </dd>
     </div>
     {% endif %}
+    {% if !app.token_exchange_clients().is_empty() %}
+    <div>
+      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">May exchange its tokens</dt>
+      <dd class="mt-2 flex flex-wrap gap-1.5">
+        {% for client in app.token_exchange_clients() %}
+          <span class="rounded-full bg-ht-surface-elevated px-2 py-0.5 font-mono text-[11px] text-ht-content-secondary ring-1 ring-divider-subtle">{{ client }}</span>
+        {% endfor %}
+      </dd>
+    </div>
+    {% endif %}
   </dl>
 </div>
 

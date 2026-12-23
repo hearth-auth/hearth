@@ -274,7 +274,7 @@ impl Config {
         }
 
         self.validate_onboarding_and_security(&mut issues);
-        validate_agent_auth_all(&self.agent_auth, &mut issues);
+        validate_agent_auth_all(&self.agent_auth, self.dev_mode, &mut issues);
 
         if !self.dev_mode {
             let mut env_issues = Vec::new();
@@ -1195,8 +1195,12 @@ fn validate_realm_web_configs_all(
     }
 }
 
-fn validate_agent_auth_all(agent_auth: &AgentAuthConfig, issues: &mut Vec<ValidationIssue>) {
-    let on = &agent_auth.capabilities;
+fn validate_agent_auth_all(
+    agent_auth: &AgentAuthConfig,
+    dev_mode: bool,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let on = agent_auth.capabilities.switches(dev_mode);
     for (name, enabled) in [("approval", on.approval), ("advanced", on.advanced)] {
         if enabled && !on.identity {
             issues.push(ValidationIssue {
@@ -1330,6 +1334,24 @@ fn validate_app_consent(
     });
 }
 
+fn validate_app_exchange_clients(
+    prefix: &str,
+    app: &super::types::ApplicationYamlConfig,
+    apps: &std::collections::HashMap<String, super::types::ApplicationYamlConfig>,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    for entry in app.token_exchange_clients.iter().flatten() {
+        if !apps.contains_key(entry) && entry.parse::<crate::core::ClientId>().is_err() {
+            issues.push(ValidationIssue {
+                field: format!("{prefix}.token_exchange_clients"),
+                reason: format!(
+                    "'{entry}' is neither an application of this realm nor a client ID"
+                ),
+            });
+        }
+    }
+}
+
 fn validate_app_jwks(
     prefix: &str,
     app: &super::types::ApplicationYamlConfig,
@@ -1376,6 +1398,7 @@ fn validate_realm_applications_all(
                     }
                 }
             }
+            validate_app_exchange_clients(&prefix, app, apps, issues);
             validate_app_id_token_alg(&prefix, app, issues);
             validate_app_jwks(&prefix, app, issues);
             validate_app_require_pkce(&prefix, app, issues);

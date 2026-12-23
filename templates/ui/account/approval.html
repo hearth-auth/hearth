@@ -1,0 +1,30 @@
+{% extends "ui/_layout.html" %}
+{% block title %}{{ product_name }} · Agent approval{% endblock %}
+{% block body %}
+<div class="mb-8 flex items-start justify-between gap-6">
+  <div>
+    <h1 class="font-display text-2xl font-medium text-ht-content-primary">Review an agent's request</h1>
+    <p class="mt-1 text-sm text-ht-content-muted">An agent that acts for you wants to make one tool call.</p>
+  </div>
+  <a href="/ui/account/approvals" class="text-sm text-ht-content-muted hover:text-ht-content-secondary">Back to approvals</a>
+</div>
+
+<div class="space-y-4">
+  {% include "ui/approvals/_request.html" %}
+
+  {% if req.is_pending %}
+  <div class="flex items-center gap-3" data-testid="approval-decision">
+    <form method="post" action="/ui/account/approvals/{{ req.request_id }}/approve">
+      {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
+      <button type="submit" class="btn-ember rounded px-4 py-2 text-sm font-semibold">Approve this call once</button>
+    </form>
+    <form method="post" action="/ui/account/approvals/{{ req.request_id }}/deny">
+      {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
+      <button type="submit" class="rounded border border-danger/50 bg-danger/[0.08] px-4 py-2 text-sm font-semibold text-danger-fg hover:bg-danger/[0.14]">Deny</button>
+    </form>
+  </div>
+  {% else %}
+  <p class="text-sm text-ht-content-secondary">This request is {{ req.status }}. It can no longer be decided.</p>
+  {% endif %}
+</div>
+{% endblock %}

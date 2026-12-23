@@ -67,6 +67,7 @@ fn make_subject_token(
     h: &common::TestHarness,
     realm_id_str: &str,
     user_id: &hearth::core::UserId,
+    client_id: &str,
 ) -> String {
     use std::collections::BTreeSet;
     let realm_id = RealmId::new(uuid::Uuid::parse_str(realm_id_str).expect("parse realm uuid"));
@@ -81,7 +82,7 @@ fn make_subject_token(
             session.id(),
             &TokenIssuanceContext {
                 amr: Vec::new(),
-                client_id: None,
+                client_id: Some(client_id.parse().expect("client id")),
                 granted_scopes: BTreeSet::from(["openid".to_string()]),
                 oid: None,
                 resource: None,
@@ -97,7 +98,7 @@ fn make_subject_token(
 async fn m2_01_token_exchange_without_client_auth_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_id, client_id, _secret, user_id) = setup_realm_and_client(&h);
-    let subject_token = make_subject_token(&h, &realm_id, &user_id);
+    let subject_token = make_subject_token(&h, &realm_id, &user_id, &client_id);
 
     let state = Arc::new(AppState::new(
         h.identity_arc(),
@@ -145,7 +146,7 @@ async fn m2_01_token_exchange_without_client_auth_is_rejected() {
 async fn m2_02_token_exchange_with_wrong_secret_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_id, client_id, _correct_secret, user_id) = setup_realm_and_client(&h);
-    let subject_token = make_subject_token(&h, &realm_id, &user_id);
+    let subject_token = make_subject_token(&h, &realm_id, &user_id, &client_id);
 
     let state = Arc::new(AppState::new(
         h.identity_arc(),
@@ -186,7 +187,7 @@ async fn m2_02_token_exchange_with_wrong_secret_is_rejected() {
 async fn m2_03_token_exchange_with_correct_credentials_succeeds() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_id, client_id, secret, user_id) = setup_realm_and_client(&h);
-    let subject_token = make_subject_token(&h, &realm_id, &user_id);
+    let subject_token = make_subject_token(&h, &realm_id, &user_id, &client_id);
 
     let state = Arc::new(AppState::new(
         h.identity_arc(),
@@ -249,7 +250,7 @@ async fn m2_03_token_exchange_with_correct_credentials_succeeds() {
 async fn m2_04_token_exchange_via_basic_auth_succeeds() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_id, client_id, secret, user_id) = setup_realm_and_client(&h);
-    let subject_token = make_subject_token(&h, &realm_id, &user_id);
+    let subject_token = make_subject_token(&h, &realm_id, &user_id, &client_id);
 
     let state = Arc::new(AppState::new(
         h.identity_arc(),

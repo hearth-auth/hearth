@@ -176,6 +176,7 @@ impl Fx {
                 &self.user,
                 session.id(),
                 &TokenIssuanceContext {
+                    client_id: Some(self.exchanger.clone()),
                     granted_scopes: BTreeSet::from(["tools".to_string()]),
                     ..TokenIssuanceContext::default()
                 },

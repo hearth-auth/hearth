@@ -413,6 +413,10 @@ impl Agent {
         self.max_delegation_depth = depth;
     }
 
+    pub(crate) fn set_owner(&mut self, owner: AgentOwner) {
+        self.owner = owner;
+    }
+
     pub(crate) fn set_endpoint_url(&mut self, endpoint_url: Option<String>) {
         self.endpoint_url = endpoint_url;
     }
@@ -439,6 +443,14 @@ pub struct UpdateAgentRequest {
     pub capabilities: Option<Vec<String>>,
     pub max_delegation_depth: Option<u8>,
     pub endpoint_url: Option<String>,
+    pub owner: Option<AgentOwner>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentNotServed {
+    OwnerDisabled,
+    OwnerDeleted,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -457,6 +469,7 @@ pub struct AgentLoginRequest {
 #[derive(Clone, Debug, Default)]
 pub struct UpdateAgentLoginRequest {
     pub scopes: Option<Vec<String>>,
+    pub token_exchange_clients: Option<Vec<ClientId>>,
     pub jwks: Option<String>,
 }
 
@@ -557,28 +570,6 @@ pub struct DelegationGrantEntry {
     pub granted_scopes: Vec<String>,
     pub created_at: Timestamp,
     pub expires_at: Timestamp,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ApprovalRequestStatus {
-    Pending,
-    Approved,
-    Denied,
-    Expired,
-}
-
-#[derive(Clone, Debug)]
-pub struct CapabilityTokenInfo {
-    pub token: String,
-    pub expires_in_secs: i64,
-}
-
-#[derive(Clone, Debug)]
-pub struct ApprovalRequestResponse {
-    pub request_id: String,
-    pub status: ApprovalRequestStatus,
-    pub capability_token: Option<CapabilityTokenInfo>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

@@ -89,13 +89,22 @@ fn archive(h: &common::TestHarness, realm: &RealmId) {
 }
 
 fn store_policy(h: &common::TestHarness, target: &RealmId, capability: &str) {
+    store_policy_for(h, target, capability, None);
+}
+
+fn store_policy_for(
+    h: &common::TestHarness,
+    target: &RealmId,
+    capability: &str,
+    expires_in_secs: Option<i64>,
+) {
     h.identity()
         .create_cross_realm_policy(
             target,
             &CreateCrossRealmPolicyRequest {
                 source_realm_id: system_realm(),
                 allowed_capabilities: vec![capability.to_string()],
-                expires_in_secs: None,
+                expires_in_secs,
             },
         )
         .expect("store policy");
@@ -194,6 +203,17 @@ async fn get_realm_permitted_when_ungoverned_or_granted() {
         assert_eq!(status, StatusCode::OK, "crossing must be permitted: {body}");
         assert_eq!(body["id"], target.as_uuid().to_string(), "{body}");
     }
+}
+
+#[tokio::test]
+async fn an_expired_grant_ends_access() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let token = system_admin_token(&h);
+    let target = tenant_realm(&h);
+    store_policy_for(&h, &target, "hearth.admin", Some(0));
+
+    let (status, body) = rest_realm(&h, "GET", &token, &target).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
 #[tokio::test]

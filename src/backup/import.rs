@@ -416,6 +416,8 @@ struct BackupClient {
     #[serde(default)]
     post_logout_redirect_uris: Vec<String>,
     #[serde(default)]
+    token_exchange_clients: Vec<ClientId>,
+    #[serde(default)]
     cors_origins: Vec<String>,
     #[serde(default)]
     assertion_public_key: Option<String>,
@@ -512,6 +514,7 @@ impl BackupClient {
             backchannel_logout_uri: self.backchannel_logout_uri,
             frontchannel_logout_uri: self.frontchannel_logout_uri,
             post_logout_redirect_uris: self.post_logout_redirect_uris,
+            token_exchange_clients: self.token_exchange_clients,
             cors_origins: self.cors_origins,
             assertion_public_key: self.assertion_public_key,
             access_token_authorization: self.access_token_authorization,

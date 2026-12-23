@@ -359,6 +359,15 @@ impl Fixture {
             .unwrap()
             .client_id()
             .clone();
+        id.update_client(
+            &self.realm,
+            &app.id,
+            &UpdateClientRequest {
+                token_exchange_clients: Some(vec![service.clone()]),
+                ..UpdateClientRequest::default()
+            },
+        )
+        .unwrap();
         let tokens = self
             .tokens(&[
                 ("grant_type", EXCHANGE),
@@ -476,7 +485,12 @@ async fn an_outside_agent_calls_the_tools_that_the_user_agreed_to_and_no_other()
     let refreshed = text(&f.refreshed(&app).await, "access_token");
     let by_an_outside_service = f.delegated(&app, ClientTrustLevel::ThirdParty).await;
     let by_an_own_service = f.delegated(&app, ClientTrustLevel::FirstParty).await;
-    for (what, token) in [("own", &app.token), ("refreshed", &refreshed)] {
+    for (what, token) in [
+        ("own", &app.token),
+        ("refreshed", &refreshed),
+        ("exchanged by an outside service", &by_an_outside_service),
+        ("exchanged by an own service", &by_an_own_service),
+    ] {
         assert_eq!(permissions(token), [READ_MAIL], "{what}");
         assert_eq!(f.introspected(token), [READ_MAIL], "{what}");
         assert!(f.decides(token, READ_MAIL), "{what}");
@@ -487,12 +501,8 @@ async fn an_outside_agent_calls_the_tools_that_the_user_agreed_to_and_no_other()
         }
         let (status, body) = f.call(token, "send_mail").await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{what}: {body}");
-    }
-    for token in [&by_an_outside_service, &by_an_own_service] {
-        assert_eq!(permissions(token), Vec::<String>::new());
-        assert!(!f.decides(token, READ_MAIL));
-        let (status, body) = f.call(token, "read_mail").await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let hint = text(&body, "error_description");
+        assert!(hint.contains("tool.send_mail.invoke"), "{hint}");
     }
 }
 
@@ -530,20 +540,27 @@ async fn an_outside_agent_loses_a_tool_with_what_gave_it() {
 async fn a_wider_scope_gives_an_outside_agent_nothing_new_without_a_new_consent() {
     let f = fixture().await;
     let app = f.signed_in_app().await;
+    let delegated = f.delegated(&app, ClientTrustLevel::FirstParty).await;
     f.change(&app, "scope widened");
     let refreshed = f.refreshed(&app).await;
     assert_eq!(refreshed["error"], "invalid_grant");
     assert_eq!(refreshed["error_description"], "consent_required");
-    assert!(f.decides(&app.token, READ_MAIL));
-    assert_eq!(f.introspected(&app.token), [READ_MAIL]);
-    assert_eq!(f.call(&app.token, "read_mail").await.0, StatusCode::OK);
-    assert!(!f.decides(&app.token, SEND_MAIL));
-    assert!(!f.introspected(&app.token).iter().any(|p| p == SEND_MAIL),);
-    assert!(!permissions(&app.token).iter().any(|p| p == SEND_MAIL));
-    assert_eq!(
-        f.call(&app.token, "send_mail").await.0,
-        StatusCode::FORBIDDEN,
-    );
+    for (what, token) in [("own", &app.token), ("exchanged", &delegated)] {
+        assert!(f.decides(token, READ_MAIL), "{what}");
+        assert_eq!(f.introspected(token), [READ_MAIL], "{what}");
+        assert_eq!(f.call(token, "read_mail").await.0, StatusCode::OK, "{what}");
+        assert!(!f.decides(token, SEND_MAIL), "{what}");
+        assert!(
+            !f.introspected(token).iter().any(|p| p == SEND_MAIL),
+            "{what}"
+        );
+        assert!(!permissions(token).iter().any(|p| p == SEND_MAIL), "{what}");
+        assert_eq!(
+            f.call(token, "send_mail").await.0,
+            StatusCode::FORBIDDEN,
+            "{what}"
+        );
+    }
 }
 
 #[tokio::test]

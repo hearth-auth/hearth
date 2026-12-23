@@ -101,6 +101,7 @@ pub struct ImportClientRequest {
     pub backchannel_logout_uri: Option<String>,
     pub frontchannel_logout_uri: Option<String>,
     pub post_logout_redirect_uris: Vec<String>,
+    pub token_exchange_clients: Vec<crate::core::ClientId>,
     pub cors_origins: Vec<String>,
     pub assertion_public_key: Option<String>,
     pub access_token_authorization: crate::identity::AccessTokenAuthorization,

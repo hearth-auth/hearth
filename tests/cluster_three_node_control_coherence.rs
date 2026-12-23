@@ -2499,7 +2499,7 @@ fn change_agent(engine: &dyn IdentityEngine, realm: &RealmId, agent: &AgentId, r
         0 => {
             let scopes = UpdateAgentLoginRequest {
                 scopes: Some(vec!["openid".into()]),
-                jwks: None,
+                ..UpdateAgentLoginRequest::default()
             };
             engine
                 .update_agent_login(realm, agent, &scopes, None)
@@ -2517,7 +2517,10 @@ fn change_agent(engine: &dyn IdentityEngine, realm: &RealmId, agent: &AgentId, r
     assert!(
         matches!(
             done,
-            Ok(()) | Err(IdentityError::AgentNotFound | IdentityError::ClientNotFound)
+            Ok(())
+                | Err(IdentityError::AgentNotFound
+                    | IdentityError::AgentRevoked
+                    | IdentityError::ClientNotFound)
         ),
         "{done:?}"
     );

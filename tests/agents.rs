@@ -122,6 +122,7 @@ async fn agent_update_metadata() {
             &realm_id,
             agent.id(),
             &UpdateAgentRequest {
+                owner: None,
                 display_name: Some("Updated Name".to_string()),
                 description: Some("Updated description".to_string()),
                 capabilities: None,

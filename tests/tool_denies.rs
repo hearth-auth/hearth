@@ -242,8 +242,12 @@ impl Fixture {
         let session = identity
             .create_session(&self.realm, &self.user, &SessionContext::default())
             .unwrap();
+        let context = TokenIssuanceContext {
+            client_id: Some(self.exchanger.clone()),
+            ..context.clone()
+        };
         identity
-            .issue_tokens_with_context(&self.realm, &self.user, session.id(), context)
+            .issue_tokens_with_context(&self.realm, &self.user, session.id(), &context)
             .unwrap()
             .access_token()
             .to_string()
@@ -322,8 +326,24 @@ impl Fixture {
     }
 
     async fn calls(&self, token: &str, tool: &str) -> bool {
+        let response = self.call(token, tool).await;
+        let status = response.status();
+        if status == 403 {
+            let body: serde_json::Value = response.json().await.unwrap();
+            let hint = body["error_description"].as_str().unwrap_or_default();
+            assert!(
+                body["error"] != "tool_access_denied"
+                    || hint.contains(&format!("tool.{tool}.invoke")),
+                "{body}"
+            );
+        }
+        assert!(status == 200 || status == 403, "{status}");
+        status == 200
+    }
+
+    async fn call(&self, token: &str, tool: &str) -> reqwest::Response {
         let url = format!("{}/v1/tools/invoke", self.h.base_url().unwrap());
-        let status = reqwest::Client::new()
+        reqwest::Client::new()
             .post(url)
             .bearer_auth(token)
             .header("X-Realm-ID", self.realm.as_uuid().to_string())
@@ -331,9 +351,6 @@ impl Fixture {
             .send()
             .await
             .unwrap()
-            .status();
-        assert!(status == 200 || status == 403, "{status}");
-        status == 200
     }
 
     fn userinfo(&self, token: &str) -> Vec<String> {
@@ -397,7 +414,11 @@ async fn a_deny_holds_everywhere_however_the_user_got_it() {
                 ("exchanged token", f.in_token(&exchanged)),
                 ("introspection", f.introspected(&exchanged)),
             ] {
-                assert_eq!(permissions, [deny], "{way}, {place}");
+                let mut left = permissions;
+                left.sort();
+                let mut expected = [deny, READ];
+                expected.sort_unstable();
+                assert_eq!(left, expected, "{way}, {place}");
             }
         }
     }
@@ -533,4 +554,27 @@ async fn an_operator_token_does_not_list_a_denied_tool() {
     assert!(in_token(), "control");
     assign(role("tool.mail.deny"));
     assert!(!in_token());
+}
+
+#[tokio::test]
+async fn the_general_question_and_the_tool_endpoint_give_the_same_answer() {
+    for (held, allowed) in [
+        (&["tool.fax.invoke"][..], true),
+        (&["toolgroup.post.invoke"], true),
+        (&["tool.fax.invoke_with_approval"], false),
+        (&["toolgroup.post.invoke_with_approval"], false),
+        (&["toolgroup.post.invoke", "tool.fax.deny"], false),
+        (&["tool.fax.invoke", "toolgroup.post.deny"], false),
+        (&["toolgroup.post.invoke", "toolgroup.post.deny"], false),
+        (&["toolgroup.other.invoke"], false),
+    ] {
+        let f = fixture().await;
+        for permission in held {
+            let role = f.role(&[permission], &[]);
+            f.assign(Subject::User(f.user.clone()), role, Scope::Realm);
+        }
+        let token = f.token_for(&TokenIssuanceContext::default());
+        assert_eq!(f.decides(&token, "tool.fax.invoke"), allowed, "{held:?}");
+        assert_eq!(f.calls(&token, "fax").await, allowed, "{held:?}");
+    }
 }
