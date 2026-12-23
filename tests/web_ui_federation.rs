@@ -2598,6 +2598,11 @@ fn a_refused_first_sign_in_reads_the_same_with_and_without_an_account() {
         pages[0]
     );
     assert!(pages[0].contains("ask an administrator"), "{}", pages[0]);
+    assert!(
+        pages[0].contains("href=\"/ui/realms/demo/login\""),
+        "{}",
+        pages[0]
+    );
 }
 
 #[test]
@@ -3142,4 +3147,152 @@ fn a_mailed_link_stops_counting_once_the_account_has_another_address_or_is_not_a
         assert!(!has_session(&resp), "{change:?}");
         assert_eq!(person.linked(), None, "{change:?}");
     }
+}
+
+fn refuse_every_address(rig: &Rig, mode: LinkMode, refuse: bool) {
+    let deny = if refuse {
+        vec!["0.0.0.0/0".to_string(), "::/0".to_string()]
+    } else {
+        Vec::new()
+    };
+    rig.identity
+        .update_realm(
+            &rig.realm_id,
+            &UpdateRealmRequest {
+                config: Some(RealmConfig {
+                    federation_link_mode: Some(mode),
+                    cidr_policy: Some(hearth::identity::CidrPolicy {
+                        allow: Vec::new(),
+                        deny,
+                    }),
+                    ..RealmConfig::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("update realm");
+}
+
+#[test]
+fn a_refused_address_links_no_account_and_the_provider_answer_stays_usable() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    let existing = rig
+        .identity
+        .create_user(
+            &rig.realm_id,
+            &CreateUserRequest {
+                email: "alice@example.com".to_string(),
+                display_name: "Alice".to_string(),
+                ..Default::default()
+            },
+        )
+        .expect("create user");
+    seed_state(&rig, "state-net", "nonce-net");
+    stub_successful_oidc_callback(
+        &stub,
+        "code-net",
+        "nonce-net",
+        "ext-net",
+        "alice@example.com",
+        true,
+    );
+    let callback = || {
+        send(
+            &rig.app,
+            Request::builder()
+                .header("cookie", fed_bind_cookie("state-net"))
+                .uri("/ui/realms/demo/federation/callback/upstream?state=state-net&code=code-net")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .status()
+    };
+    let linked = || {
+        rig.identity
+            .find_user_by_external_identity(&rig.realm_id, &rig.idp_id, "ext-net")
+            .expect("lookup link")
+    };
+
+    refuse_every_address(&rig, LinkMode::Auto, true);
+    assert_eq!(callback(), StatusCode::FORBIDDEN);
+    assert_eq!(linked(), None);
+    refuse_every_address(&rig, LinkMode::Auto, false);
+    assert_eq!(callback(), StatusCode::SEE_OTHER);
+    assert_eq!(linked(), Some(existing.id().clone()));
+}
+
+#[test]
+fn a_refused_address_does_not_spend_the_confirm_ticket() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    add_second_realm(&rig);
+    let (uri, cookie_header, csrf, ticket) = confirm_page_context(&rig, &stub);
+    refuse_every_address(&rig, LinkMode::Confirm, true);
+    let resp = send(
+        &rig.app,
+        Request::builder()
+            .method("POST")
+            .header("cookie", cookie_header)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .uri(&uri)
+            .body(Body::from(format!(
+                "ticket={ticket}&password=not-the-password&_csrf={csrf}"
+            )))
+            .unwrap(),
+    );
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    rig.identity
+        .take_confirm_link_ticket(&rig.realm_id, &ticket)
+        .expect("the ticket is still there");
+}
+
+#[test]
+fn an_overloaded_confirm_link_can_be_tried_again() {
+    assert!(hearth::identity::init_gate(
+        hearth::identity::KdfGateConfig {
+            max_in_flight: 1,
+            max_queue_wait: std::time::Duration::from_millis(20),
+            retry_after: std::time::Duration::from_secs(1),
+        }
+    ));
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    add_second_realm(&rig);
+    let (uri, cookies, csrf, ticket) = confirm_page_context(&rig, &stub);
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let (held, holding) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = runtime.spawn(hearth::identity::gate().run(move || {
+        held.send(()).expect("test waits");
+        released.recv().expect("test releases");
+    }));
+    holding.recv().expect("the only permit is taken");
+
+    let submit = Request::builder()
+        .method("POST")
+        .header("cookie", cookies.clone())
+        .header("content-type", "application/x-www-form-urlencoded")
+        .uri(&uri)
+        .body(Body::from(format!(
+            "ticket={ticket}&password=irrelevant&_csrf={csrf}"
+        )))
+        .unwrap();
+    let shed = send(&rig.app, submit);
+    assert_eq!(shed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let page = body_text(shed);
+    assert!(page.contains(&format!("href=\"{uri}\"")), "{page}");
+
+    release.send(()).expect("holder waits");
+    runtime.block_on(holder).expect("join").expect("holder ran");
+    let again = send(
+        &rig.app,
+        Request::builder()
+            .header("cookie", cookies)
+            .uri(&uri)
+            .body(Body::empty())
+            .unwrap(),
+    );
+    assert_eq!(again.status(), StatusCode::OK);
+    assert!(body_text(again).contains(&ticket));
 }

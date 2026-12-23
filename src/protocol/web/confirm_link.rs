@@ -13,7 +13,7 @@ use crate::identity::federation::{
     compute_confirm_ticket_mac, verify_confirm_ticket_mac, ConfirmLinkTicket,
 };
 use crate::identity::{IdentityError, UserStatus};
-use crate::protocol::client_info::{build_session_context, PeerAddr};
+use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 
 use super::auth;
 use super::federation::{
@@ -239,10 +239,7 @@ async fn confirm_link_page_impl(
         .await
         .ok()
         .flatten();
-    let form_action = match realm_name.as_deref() {
-        Some(name) => format!("/ui/realms/{name}/federation/confirm-link"),
-        None => "/ui/federation/confirm-link".to_string(),
-    };
+    let form_action = confirm_link_path(realm_name.as_deref());
     let sign_in_url = {
         let back = form_urlencoded::byte_serialize(form_action.as_bytes()).collect::<String>();
         format!("{login_url}?return_to={back}")
@@ -302,6 +299,13 @@ pub async fn confirm_link_submit(
     confirm_link_submit_impl(state, None, headers, peer_addr, form).await
 }
 
+fn confirm_link_path(realm_name: Option<&str>) -> String {
+    match realm_name {
+        Some(name) => format!("/ui/realms/{name}/federation/confirm-link"),
+        None => "/ui/federation/confirm-link".to_string(),
+    }
+}
+
 async fn prove_account(
     state: &Arc<WebState>,
     headers: &HeaderMap,
@@ -312,7 +316,7 @@ async fn prove_account(
     match required_proof(state, ticket).await {
         Ok(AccountProof::Password) => {
             let (realm_id, user_id) = (&ticket.realm_id, &ticket.user_id);
-            verify_link_password(state, headers, realm_id, realm_name, user_id, password).await
+            verify_link_password(state, realm_id, realm_name, user_id, password).await
         }
         Ok(AccountProof::MailedLink { token, .. }) if holds_mailed_link(headers, &token) => Ok(()),
         Ok(AccountProof::MailedLink { .. }) => Err(handlers_common::bad_request(MAILED_LINK_COPY)),
@@ -325,32 +329,42 @@ async fn prove_account(
 
 async fn verify_link_password(
     state: &Arc<WebState>,
-    headers: &HeaderMap,
     realm_id: &RealmId,
     realm_name: &str,
     user_id: &UserId,
     password: &FormSecret,
 ) -> Result<(), Response> {
     let cleartext = crate::identity::CleartextPassword::new(password.as_bytes().to_vec());
-    let (identity, realm, user) = (state.identity.clone(), realm_id.clone(), user_id.clone());
-    match crate::identity::gate()
-        .admitted(identity.verify_password(&realm, &user, cleartext))
+    match state
+        .identity
+        .verify_password(realm_id, user_id, cleartext)
         .await
     {
-        Ok(Ok(true)) => Ok(()),
-        Ok(Err(crate::identity::IdentityError::RateLimited)) => {
-            Err(locked_account_response(state, realm_id, user_id))
-        }
-        Err(crate::identity::KdfGateError::Overloaded { retry_after }) => Err(
-            super::handlers::kdf_shed_html_response(state, headers, retry_after, None, None, None),
-        ),
-        other => {
-            if let Err(crate::identity::KdfGateError::Join(e)) = other {
-                tracing::warn!(error = %e, "confirm-link verify_password KDF task panicked");
-            }
-            Err(login_error(realm_name, "fed_link_failed", None))
-        }
+        Ok(true) => Ok(()),
+        Err(IdentityError::RateLimited) => Err(locked_account_response(state, realm_id, user_id)),
+        _ => Err(login_error(realm_name, "fed_link_failed", None)),
     }
+}
+
+async fn take_confirmed_ticket(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    realm_id: &RealmId,
+    realm_name: &str,
+    form: &ConfirmLinkForm,
+) -> Result<(ConfirmLinkTicket, bool), Response> {
+    let Ok(ticket) = state
+        .identity
+        .take_confirm_link_ticket(realm_id, &form.ticket)
+        .await
+    else {
+        return Err(Redirect::to(&login_page(Some(realm_name))).into_response());
+    };
+    let signed_in = signed_in_since(state, headers, &ticket);
+    if !signed_in {
+        prove_account(state, headers, realm_name, &ticket, &form.password).await?;
+    }
+    Ok((ticket, signed_in))
 }
 
 fn locked_account_response(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> Response {
@@ -427,7 +441,7 @@ async fn confirm_link_submit_impl(
     else {
         return Redirect::to(&login_url).into_response();
     };
-    let client_ip = build_session_context(&headers, peer_addr, &state.trusted_proxies).ip_address;
+    let client_ip = readable_client_ip(&headers, peer_addr, &state.trusted_proxies);
     if state
         .identity
         .check_realm_network_policy(&realm_id, client_ip.as_deref())
@@ -446,24 +460,27 @@ async fn confirm_link_submit_impl(
             }
         };
         if !mailed {
-            let confirm_page = format!("/ui/realms/{realm}/federation/confirm-link");
+            let confirm_page = confirm_link_path(Some(&realm));
             return Redirect::to(&confirm_page).into_response();
         }
     }
-    let Ok(ticket_rec) = state
-        .identity
-        .take_confirm_link_ticket(&realm_id, &form.ticket)
-        .await
-    else {
-        return Redirect::to(&login_url).into_response();
-    };
-    let signed_in = signed_in_since(&state, &headers, &ticket_rec);
-    if !signed_in {
-        let password = &form.password;
-        if let Err(refusal) = prove_account(&state, &headers, &realm, &ticket_rec, password).await {
-            return refusal;
+    let taken = crate::identity::gate()
+        .admitted(take_confirmed_ticket(
+            &state, &headers, &realm_id, &realm, &form,
+        ))
+        .await;
+    let (ticket_rec, signed_in) = match taken {
+        Ok(Ok(proven)) => proven,
+        Ok(Err(refusal)) => return refusal,
+        Err(crate::identity::KdfGateError::Overloaded { retry_after }) => {
+            let page = confirm_link_path(realm_name.as_deref());
+            return super::handlers::kdf_shed_html_response(&state, retry_after, Some(page));
         }
-    }
+        Err(crate::identity::KdfGateError::Join(e)) => {
+            tracing::warn!(error = %e, "confirm-link verify_password KDF task panicked");
+            return handlers_common::server_error();
+        }
+    };
     if let Err(e) = state
         .identity
         .link_external_identity(

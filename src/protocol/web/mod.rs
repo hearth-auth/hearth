@@ -16,6 +16,7 @@ pub mod handlers;
 pub(crate) mod handlers_common;
 pub mod link_token;
 pub mod mailcatcher;
+mod network_gate;
 mod not_found;
 pub mod oauth_consent;
 pub mod openapi;

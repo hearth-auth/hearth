@@ -16,7 +16,7 @@ use crate::identity::federation::{
 };
 use crate::identity::SessionContext;
 use crate::identity::{CreateUserRequest, IdentityError, RealmStatus, UserStatus};
-use crate::protocol::client_info::{build_session_context, PeerAddr};
+use crate::protocol::client_info::{build_session_context, readable_client_ip, PeerAddr};
 
 use super::auth;
 use super::confirm_link::confirm_link_redirect;
@@ -358,7 +358,7 @@ pub(super) async fn complete_federation_outcome(
     return_to: &str,
     secure: bool,
 ) -> Response {
-    let client_ip = build_session_context(headers, peer_addr, &state.trusted_proxies).ip_address;
+    let client_ip = readable_client_ip(headers, peer_addr, &state.trusted_proxies);
     if let Err(e) = state
         .identity
         .check_realm_network_policy(realm_id, client_ip.as_deref())
@@ -541,7 +541,7 @@ async fn refused_first_sign_in(
                 "federation: first sign-in refused: {}",
                 refusal_hint(has_account, unverified)
             );
-            handlers_common::forbidden(REFUSED_COPY)
+            handlers_common::sign_in_refused(realm_name, REFUSED_COPY)
         }
         IdentityError::DuplicateEmail | IdentityError::EmailReserved if unverified => {
             let hint = if matches!(refusal, IdentityError::DuplicateEmail) {
@@ -571,7 +571,7 @@ async fn refused_first_sign_in(
         }
         IdentityError::DuplicateEmail | IdentityError::EmailReserved => {
             tracing::warn!(%idp, realm = realm_name, reason = %refusal, "federation: no account created");
-            handlers_common::forbidden(REFUSED_COPY)
+            handlers_common::sign_in_refused(realm_name, REFUSED_COPY)
         }
         e => {
             tracing::warn!(error = %e, "JIT user create failed");
