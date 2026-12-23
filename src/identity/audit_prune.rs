@@ -123,8 +123,7 @@ pub fn prune_realm_audit(
         .or_else(|| retention.as_ref().map(|r| r.retention_days))
         .filter(|d| *d > 0)
     {
-        let window_micros = i64::from(days) * 86_400 * 1_000_000;
-        let cutoff = Timestamp::from_micros(now.as_micros().saturating_sub(window_micros));
+        let cutoff = crate::audit::retention_cutoff(days, now);
         match audit.prune_before(realm.id(), cutoff) {
             Ok(0) => {}
             Ok(n) => {

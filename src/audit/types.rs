@@ -345,6 +345,11 @@ impl Default for AuditRetentionConfig {
     }
 }
 
+pub(crate) fn retention_cutoff(retention_days: u32, now: Timestamp) -> Timestamp {
+    let window = i64::from(retention_days).saturating_mul(86_400 * 1_000_000);
+    Timestamp::from_micros(now.as_micros().saturating_sub(window).max(0))
+}
+
 #[derive(Clone, Debug)]
 pub struct AuditQuery {
     pub realm_id: RealmId,
