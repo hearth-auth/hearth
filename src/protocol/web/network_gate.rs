@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::{MatchedPath, RawPathParams, Request, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 
@@ -9,8 +9,11 @@ use crate::core::RealmId;
 use crate::identity::ra_token;
 use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 
-use super::auth::{cookie_value_from_headers, parse_mfa_pending_cookie, MFA_PENDING_COOKIE};
-use super::required_action::forbidden_page;
+use super::auth::{
+    cookie_value_from_headers, login_url_for_realm, parse_mfa_pending_cookie, MFA_PENDING_COOKIE,
+    SYSTEM_REALM_SENTINEL,
+};
+use super::handlers_common::ForbiddenTemplate;
 use super::{realm_resolver, WebState};
 
 pub(super) async fn refuse_denied_networks(
@@ -34,10 +37,23 @@ pub(super) async fn refuse_denied_networks(
                 realm_id = %realm.as_uuid(),
                 "sign-in page: the realm's network policy refuses this address"
             );
-            return forbidden_page();
+            return refused_page(&state, &realm).await;
         }
     }
     next.run(request).await
+}
+
+pub(super) async fn refused_page(state: &WebState, realm: &RealmId) -> Response {
+    let sign_in = if realm == &crate::identity::keys::system_realm_id() {
+        login_url_for_realm(Some(SYSTEM_REALM_SENTINEL))
+    } else {
+        let realm = state.identity.get_realm(realm).await.ok().flatten();
+        login_url_for_realm(realm.as_ref().map(crate::identity::Realm::name))
+    };
+    super::templates::render_status(
+        &ForbiddenTemplate::refused_network(sign_in),
+        StatusCode::FORBIDDEN,
+    )
 }
 
 async fn realm_of(

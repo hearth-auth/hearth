@@ -402,6 +402,8 @@ paths:
           description: >
             The caller is challenged: resend with a solved `captcha_token`.
             `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`.
+            Or the realm's network list refuses the caller's address: the body
+            has no such code, and a `captcha_token` does not help.
         "429":
           description: >
             Rate limited (`HEARTH_RATE_LIMITED`); retry after `Retry-After`
@@ -545,6 +547,8 @@ paths:
       responses:
         "200":
           description: PublicKeyCredentialRequestOptions JSON
+        "403":
+          description: The realm's network list refuses the caller's address
 
   /webauthn/auth/complete:
     post:
@@ -589,6 +593,8 @@ paths:
           description: >
             The caller is challenged: resend with a solved `captcha_token`.
             `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`.
+            Or the realm's network list refuses the caller's address: the body
+            has no such code, and a `captcha_token` does not help.
         "429":
           description: >
             Rate limited (`HEARTH_RATE_LIMITED`); retry after `Retry-After`

@@ -188,6 +188,7 @@ pub async fn device_approve_submit(
         &session.user_id,
         &code,
         session.mfa_proof,
+        session.client_ip.as_deref(),
     )
     .await
 }
@@ -198,6 +199,7 @@ pub(in crate::protocol::web) async fn finish_device_approval(
     user_id: &crate::core::UserId,
     code: &str,
     mfa_proof: MfaProof,
+    client_ip: Option<&str>,
 ) -> Response {
     let guard_key = format!("{}:{}", realm.as_uuid(), user_id.as_uuid());
     if let Err(resp) = record_device_consent(state, realm, user_id, code).await {
@@ -205,7 +207,7 @@ pub(in crate::protocol::web) async fn finish_device_approval(
     }
     match state
         .identity
-        .approve_device_from_session(realm, code, user_id, mfa_proof)
+        .approve_device_from_session(realm, code, user_id, mfa_proof, client_ip)
         .await
     {
         Ok(()) => {

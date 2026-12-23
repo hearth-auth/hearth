@@ -566,12 +566,7 @@ async fn a_refused_network_cannot_detour_a_login_through_a_required_action() {
             &[],
         )
         .await;
-    let status = resp.status();
-    let body = body_text(resp).await;
-    assert!(
-        !body.contains("/required-action/"),
-        "a login from a refused network must not start a required-action flow: {status} {body}"
-    );
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN, "passkey complete");
     assert!(!browser.has_cookie("hearth_ra_session"));
     assert!(!browser.has_cookie("hearth_ui_session"));
 }

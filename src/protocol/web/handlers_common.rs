@@ -41,6 +41,9 @@ impl NotFoundTemplate {
 #[derive(Template)]
 #[template(path = "ui/errors/forbidden.html")]
 pub(crate) struct ForbiddenTemplate {
+    pub(crate) detail: &'static str,
+    pub(crate) back_href: String,
+    pub(crate) back_label: &'static str,
     pub(crate) chrome: bool,
     pub(crate) active: &'static str,
     pub(crate) user_email: Option<String>,
@@ -57,6 +60,9 @@ pub(crate) struct ForbiddenTemplate {
 impl ForbiddenTemplate {
     pub(crate) fn new(user_email: Option<String>) -> Self {
         Self {
+            detail: "You do not have permission to view this page.",
+            back_href: "/ui/".to_string(),
+            back_label: "Return to the dashboard",
             chrome: true,
             active: "",
             user_email,
@@ -68,6 +74,17 @@ impl ForbiddenTemplate {
             logo_url: super::DEFAULT_LOGO_URL.to_string(),
             realm_theme_url: None,
             inline_theme_css: None,
+        }
+    }
+
+    pub(crate) fn refused_network(sign_in: String) -> Self {
+        Self {
+            detail: "Your organization does not allow access from your current network. \
+                     Connect to an allowed network, then sign in again.",
+            back_href: sign_in,
+            back_label: "Back to sign-in",
+            chrome: false,
+            ..Self::new(None)
         }
     }
 }

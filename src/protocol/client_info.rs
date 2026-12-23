@@ -64,7 +64,7 @@ pub fn readable_client_ip(
         }
     }
 
-    Some(peer.ip().to_canonical().to_string())
+    None
 }
 
 fn parse_forwarded_hop(hop: &str) -> Option<IpAddr> {
@@ -124,7 +124,7 @@ pub fn build_session_context(
     peer: SocketAddr,
     trusted_proxies: &TrustedProxies,
 ) -> SessionContext {
-    let ip_address = Some(extract_client_ip(headers, peer, trusted_proxies));
+    let ip_address = readable_client_ip(headers, peer, trusted_proxies);
 
     let ua_raw = headers
         .get(axum::http::header::USER_AGENT)

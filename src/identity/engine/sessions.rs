@@ -509,11 +509,13 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         mfa_proof: crate::identity::MfaProof,
+        ip_address: Option<String>,
     ) -> Result<Session, IdentityError> {
         self.create_session_gated(
             realm_id,
             user_id,
             &SessionContext {
+                ip_address,
                 mfa_proof,
                 ..SessionContext::default()
             },
@@ -540,8 +542,10 @@ impl EmbeddedIdentityEngine {
         }
 
         if !derived {
-            self.check_realm_network_policy(realm_id, context.ip_address.as_deref())
-                .inspect_err(|_| self.audit_network_refusal(realm_id, user_id, context))?;
+            if self.network_list_refuses(realm_id, context.ip_address.as_deref())? {
+                self.audit_network_refusal(realm_id, user_id, context);
+                return Err(IdentityError::Unauthorized);
+            }
             self.check_session_mfa_policy(realm_id, user_id, context)?;
         }
 

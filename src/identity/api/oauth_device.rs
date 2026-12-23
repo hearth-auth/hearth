@@ -24,6 +24,7 @@ pub trait DeviceFlowEngine: Send + Sync {
         user_code: &str,
         user_id: &UserId,
         mfa_proof: MfaProof,
+        client_ip: Option<&str>,
     ) -> Result<(), IdentityError>;
 
     fn pending_device_authorization(

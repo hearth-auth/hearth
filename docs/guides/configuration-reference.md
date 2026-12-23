@@ -1225,12 +1225,37 @@ Per-realm security policy.
 
 #### `realms.<name>.security.cidr_policy` (A-9)
 
-Tenant-managed network allow/deny lists. Every sign-in, sign-up and recovery page,
-every pending second-factor or required-action page, and the passkey and magic-link
-sign-in API check them before they change anything, and answer `403` to a refused
-address. The list checks the browser that signs in; the server that exchanges a code
-for tokens is not checked. When a trusted proxy forwards an address that cannot be
-read, a realm with a list refuses the request. Evaluation is deny first, then allow: a `deny` match refuses
+Tenant-managed network allow/deny lists. These answer `403` to a refused address before
+they change anything:
+
+- every sign-in, sign-up and recovery page, and every pending second-factor or
+  required-action page
+- sign-in through an outside provider (OIDC and SAML), before an account is created or linked
+- the passkey and magic-link sign-in API
+- every page that needs a web session, the account and device pages, the authorization
+  endpoint and the admin console included. The session ends, and the user signs in again
+  from an allowed address. A silent authorization request (`prompt=none`) answers
+  `login_required` to the app instead.
+
+The list checks the address of the browser, never of an app's server: the code exchange,
+`client_credentials`, token exchange, SCIM and the admin API with a token are not checked by
+the caller's address. An app or device session keeps the address of the browser that approved
+it. Each refresh checks that address against the current list, so a stricter list ends the
+session at its next refresh (`invalid_grant`). Access tokens that are already issued work until
+they expire. A session that holds no address ends too when the realm has a list.
+
+Behind a reverse proxy, list the proxy in `server.trusted_proxies` and let it send
+`X-Forwarded-For`. Without the first, every user has the proxy's address. A request from a
+trusted proxy with no client address, or with one that cannot be read, is refused in a realm
+with a list.
+
+A refusal writes a `login_failed` audit event with `metadata.reason` `network_policy` and the
+address in `metadata.ip`.
+
+**If you locked yourself out:** the list lives in `hearth.yaml`, so no sign-in is needed to
+change it. Edit `cidr_policy` on the server and restart Hearth or send `SIGHUP`.
+
+Evaluation is deny first, then allow: a `deny` match refuses
 outright; otherwise a non-empty `allow` list refuses every address it does not
 contain. Both lists empty means no network restriction. (Both lists are empty by
 default.) A `deny` entry inside an allowed range therefore carves an exception
@@ -1266,8 +1291,8 @@ realms:
           - "198.51.100.0/24"
 ```
 
-> A refused login renders the same generic page as any other failure, so the
-> policy is not an account-enumeration oracle.
+> The check runs before any account is looked up, and the `403` is the same with or
+> without an account, so the policy is not an account-enumeration oracle.
 
 ### `realms.<name>.web`
 

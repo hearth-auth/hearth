@@ -19,6 +19,7 @@ impl EmbeddedIdentityEngine {
         user_code: &str,
         user_id: &UserId,
         mfa_proof: crate::identity::MfaProof,
+        client_ip: Option<&str>,
     ) -> Result<(), IdentityError> {
         use crate::identity::oidc::DeviceCodeStatus;
 
@@ -71,6 +72,7 @@ impl EmbeddedIdentityEngine {
             user_id: user_id.clone(),
         };
         stored.mfa_proof = mfa_proof;
+        stored.browser_address = client_ip.map(str::to_string);
         let updated_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
@@ -199,7 +201,12 @@ impl EmbeddedIdentityEngine {
             self.get_or_load_realm_signing_key(realm_id)?,
         )?;
 
-        let session = self.create_derived_session(realm_id, user_id, stored.mfa_proof)?;
+        let session = self.create_derived_session(
+            realm_id,
+            user_id,
+            stored.mfa_proof,
+            stored.browser_address.clone(),
+        )?;
         let token_pair = self.issue_tokens_with_context(
             realm_id,
             user_id,
@@ -337,6 +344,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             interval,
             last_polled_at: None,
             mfa_proof: crate::identity::MfaProof::None,
+            browser_address: None,
         };
         let stored_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -521,6 +529,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             user_code,
             user_id,
             crate::identity::MfaProof::None,
+            None,
         )
     }
 
@@ -530,7 +539,8 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         user_code: &str,
         user_id: &UserId,
         mfa_proof: crate::identity::MfaProof,
+        client_ip: Option<&str>,
     ) -> Result<(), IdentityError> {
-        self.approve_device_code(realm_id, user_code, user_id, mfa_proof)
+        self.approve_device_code(realm_id, user_code, user_id, mfa_proof, client_ip)
     }
 }

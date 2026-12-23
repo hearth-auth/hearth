@@ -91,11 +91,22 @@ struct ConsentTemplate {
 
 pub async fn authorize_get(
     State(state): State<Arc<WebState>>,
-    session: UiSession,
+    session: Result<UiSession, Response>,
     headers: axum::http::HeaderMap,
     axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
     Query(q): Query<AuthorizeQuery>,
 ) -> Response {
+    let session = match session {
+        Ok(session) => session,
+        Err(to_sign_in) => {
+            let Ok(realm) = super::realm_resolver::resolve(&state, None).await else {
+                return to_sign_in;
+            };
+            return refuse_silent_without_session(&state, realm.name(), &q)
+                .await
+                .unwrap_or(to_sign_in);
+        }
+    };
     let realm = session.realm_id.clone();
     authorize_get_impl(&state, &session, &realm, &q, raw_query.as_deref(), &headers).await
 }
@@ -181,6 +192,7 @@ async fn authorize_get_impl(
     params.mfa_proof = session.mfa_proof;
     params.sign_in = session.sign_in;
     params.session_id = Some(session.session_id.clone());
+    params.browser_address.clone_from(&session.client_ip);
     let max_age = if q.request_uri.is_some() {
         None
     } else {
@@ -346,6 +358,7 @@ async fn plain_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        browser_address: None,
     })
 }
 
@@ -403,6 +416,7 @@ async fn par_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        browser_address: None,
     })
 }
 
@@ -659,6 +673,7 @@ async fn approve_consent(
         mfa_proof: session.mfa_proof,
         sign_in: session.sign_in,
         session_id: Some(session.session_id.clone()),
+        browser_address: session.client_ip.clone(),
     };
     let refusal = consent_gate_refusal(state, session, headers, &params).await;
     if let Some(mut refusal) = refusal {
@@ -906,6 +921,7 @@ async fn jar_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        browser_address: None,
     })
 }
 

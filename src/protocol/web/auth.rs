@@ -12,7 +12,8 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::core::{RealmId, SessionId, Timestamp, UserId};
-use crate::identity::{IdentityFacade, Session};
+use crate::identity::{IdentityError, IdentityFacade, Session};
+use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 
 use super::handlers_common::ForbiddenTemplate;
 use super::templates::render_status;
@@ -543,6 +544,7 @@ pub struct UiSession {
     pub mfa_proof: crate::identity::MfaProof,
     pub sign_in: crate::identity::SignInMethod,
     pub authenticated_at: crate::core::Timestamp,
+    pub client_ip: Option<String>,
 }
 
 #[must_use]
@@ -608,6 +610,23 @@ where
             }
         };
 
+        let Ok(PeerAddr(peer)) = PeerAddr::from_request_parts(parts, state).await;
+        let client_ip = readable_client_ip(&parts.headers, peer, &web_state.trusted_proxies);
+        match web_state
+            .identity
+            .check_session_network(&realm_id, &session_id, client_ip.as_deref())
+            .await
+        {
+            Ok(()) => {}
+            Err(IdentityError::Unauthorized) => {
+                return Err(super::network_gate::refused_page(&web_state, &realm_id).await);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "UiSession: the network check failed");
+                return Err(redirect_to_login(parts));
+            }
+        }
+
         let Ok(Some(user)) = web_state.identity.get_user(&realm_id, session.user_id()) else {
             return Err(redirect_to_login(parts));
         };
@@ -622,6 +641,7 @@ where
             mfa_proof: session.mfa_proof(),
             sign_in: session.sign_in(),
             authenticated_at: session.created_at(),
+            client_ip,
         })
     }
 }

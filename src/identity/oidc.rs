@@ -823,6 +823,8 @@ pub(crate) struct StoredAuthorizationCode {
     pub(crate) issued_session_id: Option<crate::core::SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) auth_time: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) browser_address: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1075,6 +1077,8 @@ pub(crate) struct StoredDeviceCode {
     pub(crate) last_polled_at: Option<Timestamp>,
     #[serde(default)]
     pub(crate) mfa_proof: crate::identity::MfaProof,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) browser_address: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

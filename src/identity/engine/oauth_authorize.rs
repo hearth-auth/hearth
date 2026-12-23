@@ -53,6 +53,7 @@ impl EmbeddedIdentityEngine {
         bearer: Option<&TokenClaims>,
         browser_proof: crate::identity::MfaProof,
         browser_session: Option<&SessionId>,
+        browser_address: Option<&str>,
     ) -> Result<AuthorizationResponse, IdentityError> {
         let bearer_session = bearer
             .map(|claims| Self::bearer_session_for(claims, request))
@@ -125,6 +126,8 @@ impl EmbeddedIdentityEngine {
         let ttl_micros = self.config.oidc.authorization_code_ttl_secs * 1_000_000;
         let expires_at = now.add_micros(ttl_micros);
 
+        let browser_address =
+            self.approving_address(realm_id, bearer_session.as_ref(), browser_address)?;
         let (authorizing_session_id, auth_time) =
             self.authorizing_session(realm_id, request, bearer_session, browser_session)?;
 
@@ -147,6 +150,7 @@ impl EmbeddedIdentityEngine {
             authorizing_session_id,
             issued_session_id: None,
             auth_time,
+            browser_address,
         };
 
         let code_key = keys::encode_oauth_code(&code_hash);
@@ -368,6 +372,20 @@ impl EmbeddedIdentityEngine {
                 reason: "failed to generate random bytes for authorization code".to_string(),
             })?;
         Ok(URL_SAFE_NO_PAD.encode(code_bytes))
+    }
+
+    fn approving_address(
+        &self,
+        realm_id: &RealmId,
+        bearer_session: Option<&SessionId>,
+        browser_address: Option<&str>,
+    ) -> Result<Option<String>, IdentityError> {
+        Ok(match bearer_session {
+            Some(id) => self
+                .get_session(realm_id, id)?
+                .and_then(|session| session.ip_address().map(str::to_string)),
+            None => browser_address.map(str::to_string),
+        })
     }
 
     fn authorizing_session(
@@ -849,6 +867,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
             None,
             crate::identity::MfaProof::None,
             None,
+            None,
         )
     }
 
@@ -877,8 +896,9 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         request: &AuthorizationRequest,
         mfa_proof: crate::identity::MfaProof,
         session_id: Option<&SessionId>,
+        client_ip: Option<&str>,
     ) -> Result<AuthorizationResponse, IdentityError> {
-        self.run_authorization(realm_id, request, None, mfa_proof, session_id)
+        self.run_authorization(realm_id, request, None, mfa_proof, session_id, client_ip)
     }
 
     fn authorize_non_interactive(
@@ -892,6 +912,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
             request,
             Some(bearer),
             crate::identity::MfaProof::None,
+            None,
             None,
         )
     }

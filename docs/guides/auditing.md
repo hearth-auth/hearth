@@ -30,6 +30,10 @@ Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (use
 
 A refused sign-in writes `login_failed` with the client's address in `metadata.ip`. `metadata.method` is `password`, `passkey` or `email_link`; for the second step, `metadata.stage` is `mfa` and `metadata.factor` names the factor instead (`totp`, `recovery_code`, `email_code`, `passkey`). A name that matches no account is recorded as `unknown_account`, never as typed. If `metadata.account` is `claimed`, the refused passkey or link named this account, but nobody proved to be its owner. A fault of the server itself, such as a storage error, is not recorded as a failed sign-in.
 
+An address that the realm's network list refuses writes `login_failed` with `metadata.reason` `network_policy`: on every page and API that checks the list, when a live session ends because of it, and when a refresh is refused. The event names the user only when a session or a finished sign-in proves it.
+
+An address that the realm's network list refuses writes `login_failed` with `metadata.reason` `network_policy`, on every page and API that checks the list, when it ends a live session, and when it refuses a refresh. The user is named only when a session or a finished sign-in proves it.
+
 To keep an attack from filling the disk, a realm records at most 600 failed sign-ins of these kinds in 10 minutes, known and unknown accounts together. Further ones are counted, and the next recorded event holds their number in `metadata.not_recorded`. `login_locked` and wrong second-factor codes are always recorded. The limit counts per server, so a cluster of three can record up to three times as many.
 
 `session_created` holds the method in `metadata.method` and, when one was used, the second factor in `metadata.second_factor`.

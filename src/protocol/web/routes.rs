@@ -55,11 +55,12 @@ fn ui_routes(shared: &Arc<WebState>) -> WebRouter {
     let routes = recovery_and_registration_routes(routes, shared);
     let routes = realm_scoped_sign_in_routes(routes, shared);
     let routes = admin_sign_in_routes(routes, shared);
+    let routes = provider_sign_in_routes(routes);
     let routes = behind_network_gate(routes, shared);
     let routes = setup_and_home_routes(routes, shared);
     let routes = account_security_routes(routes);
     let routes = account_grant_routes(routes);
-    let routes = federation_and_oauth_routes(routes);
+    let routes = oauth_routes(routes);
     let routes = admin_onboarding_and_operator_routes(routes);
     let routes = admin_user_routes(routes);
     let routes = admin_realm_and_rbac_routes(routes);
@@ -414,8 +415,7 @@ fn account_grant_routes(routes: WebRouter) -> WebRouter {
         )
 }
 
-fn federation_and_oauth_routes(routes: WebRouter) -> WebRouter {
-    let cont = axum::middleware::from_fn(continue_page::end_form_navigation);
+fn provider_sign_in_routes(routes: WebRouter) -> WebRouter {
     routes
         .route("/federation/begin", axum::routing::get(federation::begin))
         .route(
@@ -440,10 +440,6 @@ fn federation_and_oauth_routes(routes: WebRouter) -> WebRouter {
                 .post(federation::confirm_link_submit_scoped),
         )
         .route(
-            "/realms/{realm}/federation/saml/metadata",
-            axum::routing::get(saml::sp_metadata),
-        )
-        .route(
             "/realms/{realm}/federation/saml/acs",
             axum::routing::post(saml::sp_acs).route_layer(axum::extract::DefaultBodyLimit::max(
                 crate::protocol::http::BODY_LIMIT_SAML,
@@ -452,6 +448,15 @@ fn federation_and_oauth_routes(routes: WebRouter) -> WebRouter {
         .route(
             "/realms/{realm}/federation/saml/begin",
             axum::routing::get(saml::sp_begin),
+        )
+}
+
+fn oauth_routes(routes: WebRouter) -> WebRouter {
+    let cont = axum::middleware::from_fn(continue_page::end_form_navigation);
+    routes
+        .route(
+            "/realms/{realm}/federation/saml/metadata",
+            axum::routing::get(saml::sp_metadata),
         )
         .route(
             "/oauth/authorize",

@@ -8,7 +8,7 @@ use hearth::core::{ClientId, Clock as _, RealmId, SessionId, SystemClock, UserId
 use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    CidrPolicy, CleartextPassword, ClientExtensionResults, ClientTrustLevel, CreateRealmRequest,
+    CleartextPassword, ClientExtensionResults, ClientTrustLevel, CreateRealmRequest,
     CreateUserRequest, DeviceAuthorizationRequest, MfaProof, RealmConfig, RegisterClientRequest,
     RegistrationOptions, RequiredAction, SessionContext, SignInMethod, TokenExchangeRequest,
     UpdateRealmRequest, UpdateUserRequest, UserStatus,
@@ -895,33 +895,4 @@ async fn a_withdrawn_totp_with_nothing_to_replace_it_gets_an_explanation() {
         [("code", totp_code(&totp.secret, 1)), ("_csrf", csrf)].map(|(k, v)| (k.to_string(), v));
     browser.post_form(TOTP_STEP, &fields).await;
     assert!(!browser.has_cookie(SESSION));
-}
-
-#[tokio::test]
-async fn the_network_list_checks_the_browser_and_not_the_app_server() {
-    let rig = rig(&[], false).await;
-    rig.set_password();
-    let client = rig.client("authorization_code", false);
-    let config = RealmConfig {
-        cidr_policy: Some(CidrPolicy {
-            allow: vec!["127.0.0.1".to_string()],
-            deny: Vec::new(),
-        }),
-        ..realm_config(&[], false)
-    };
-    rig.h
-        .identity()
-        .update_realm(
-            &rig.realm,
-            &UpdateRealmRequest {
-                config: Some(config),
-                ..Default::default()
-            },
-        )
-        .expect("update realm");
-    let (mut browser, _) = rig.password_step().await;
-    assert!(browser.has_cookie(SESSION));
-    let callback = rig.authorize(&mut browser, &client).await;
-    assert!(param(&callback, "code").is_some(), "{callback}");
-    rig.amr(&client, &callback);
 }

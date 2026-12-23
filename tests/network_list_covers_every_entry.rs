@@ -2,12 +2,16 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use hearth::core::{RealmId, TrustedProxies, UserId};
+use axum::response::Response;
+use hearth::audit::{AuditAction, AuditQuery};
+use hearth::core::{ClientId, RealmId, SessionId, TrustedProxies, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    CidrPolicy, CleartextPassword, CreateRealmRequest, CreateUserRequest, RealmConfig,
-    RequiredAction, SessionContext, UpdateUserRequest, UserStatus,
+    CidrPolicy, CleartextPassword, ClientTrustLevel, CreateRealmRequest, CreateUserRequest,
+    DeviceAuthorizationRequest, IdentityError, OidcTokenResponse, RealmConfig,
+    RegisterClientRequest, RequiredAction, SessionContext, TokenExchangeRequest,
+    UpdateRealmRequest, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::http::{router as http_router, AppState};
 use hearth::protocol::web::{self, CookieSecret, WebState};
@@ -23,7 +27,10 @@ const PROXY: &str = "127.0.0.1";
 const OFFICE: &str = "198.51.100.7";
 const CAFE: &str = "203.0.113.9";
 const UNREADABLE: &str = "unknown";
-const REFUSED: [&str; 2] = [CAFE, UNREADABLE];
+const BRANCH: &str = "198.51.100.200";
+const REFUSED: [&str; 3] = [CAFE, UNREADABLE, ""];
+const CALLBACK: &str = "https://app.example.com/cb";
+const VERIFIER: &str = "network-list-verifier-network-list-verifier";
 const FORWARDED: &str = "x-forwarded-for";
 const TOTP_SET_UP: &str = "/ui/mfa-enroll-required";
 const TOTP_ACTIVATE: &str = "/ui/mfa-enroll-required/activate";
@@ -128,7 +135,143 @@ async fn rig(mfa_required: bool) -> Rig {
     }
 }
 
+fn authorize_url(client: &ClientId, extra: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, VERIFIER.as_bytes());
+    format!(
+        "/oauth/authorize?response_type=code&client_id={}&scope=openid&state=s1\
+         &redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&nonce={}\
+         &code_challenge={}&code_challenge_method=S256{extra}",
+        client.as_uuid(),
+        uuid::Uuid::new_v4().simple(),
+        data_encoding::BASE64URL_NOPAD.encode(digest.as_ref()),
+    )
+}
+
 impl Rig {
+    fn set_list(&self, allow: &[&str]) {
+        let policy = CidrPolicy {
+            allow: allow.iter().map(ToString::to_string).collect(),
+            deny: Vec::new(),
+        };
+        self.h
+            .identity()
+            .update_realm(
+                &self.realm,
+                &UpdateRealmRequest {
+                    config: Some(RealmConfig {
+                        cidr_policy: Some(policy),
+                        ..RealmConfig::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("update the list");
+    }
+
+    fn client(&self, grant: &str) -> ClientId {
+        self.h
+            .identity()
+            .register_client(
+                &self.realm,
+                &RegisterClientRequest {
+                    client_name: "Office App".to_string(),
+                    redirect_uris: vec![CALLBACK.to_string()],
+                    grant_types: vec![grant.to_string(), "refresh_token".to_string()],
+                    trust_level: ClientTrustLevel::FirstParty,
+                    ..Default::default()
+                },
+            )
+            .expect("register client")
+            .client_id()
+            .clone()
+    }
+
+    async fn signed_in(&self, address: &str) -> Browser {
+        let mut browser = self.browser(address);
+        self.open_magic_link(&mut browser).await;
+        assert!(browser.has_cookie(SESSION));
+        browser
+    }
+
+    fn session_is_live(&self, browser: &Browser) -> bool {
+        let cookie = browser.cookie(SESSION).expect("session cookie");
+        let id = cookie.split('.').next().expect("session id");
+        let id = SessionId::new(uuid::Uuid::parse_str(id).expect("uuid"));
+        self.h
+            .identity()
+            .get_session(&self.realm, &id)
+            .expect("read session")
+            .is_some()
+    }
+
+    async fn code(&self, browser: &mut Browser, client: &ClientId) -> String {
+        let url = format!("/ui/realms/{REALM}{}", authorize_url(client, ""));
+        let callback = location(&browser.get(&url).await).expect("redirect to the app");
+        callback
+            .split(['?', '&'])
+            .find_map(|part| part.strip_prefix("code="))
+            .unwrap_or_else(|| panic!("no code in {callback}"))
+            .to_string()
+    }
+
+    async fn code_tokens(&self, browser: &mut Browser, client: &ClientId) -> OidcTokenResponse {
+        let code = self.code(browser, client).await;
+        self.h
+            .identity()
+            .exchange_authorization_code(
+                &self.realm,
+                &TokenExchangeRequest {
+                    client_id: client.clone(),
+                    code,
+                    redirect_uri: CALLBACK.to_string(),
+                    code_verifier: Some(VERIFIER.to_string()),
+                    dpop_jkt: None,
+                    client_assertion_type: None,
+                    client_assertion: None,
+                    resource: None,
+                },
+            )
+            .expect("exchange")
+    }
+
+    async fn device_tokens(&self, browser: &mut Browser, client: &ClientId) -> OidcTokenResponse {
+        let ids = self.h.identity();
+        let started = ids
+            .device_authorize(
+                &self.realm,
+                &DeviceAuthorizationRequest {
+                    client_id: client.clone(),
+                    scope: Some("openid".to_string()),
+                },
+            )
+            .expect("start device flow");
+        let csrf = browser.cookie("hearth_ui_csrf").expect("csrf cookie");
+        let fields = [
+            ("user_code", started.user_code.as_str()),
+            ("decision", "approve"),
+            ("csrf_token", csrf.as_str()),
+        ]
+        .map(|(name, value)| (name.to_string(), value.to_string()));
+        browser.post_form("/ui/device", &fields).await;
+        ids.poll_device_token(&self.realm, &started.device_code, client, None)
+            .expect("device tokens")
+    }
+
+    fn refused_addresses(&self) -> Vec<String> {
+        let mut query = AuditQuery::for_realm(self.realm.clone());
+        query.action = Some(AuditAction::LoginFailed);
+        self.h
+            .audit()
+            .query(&query)
+            .expect("audit query")
+            .iter()
+            .filter_map(|event| event.metadata.as_ref())
+            .map(|metadata| serde_json::to_value(metadata).expect("JSON"))
+            .filter(|metadata| metadata["reason"] == "network_policy")
+            .map(|metadata| metadata["ip"].as_str().unwrap_or("none").to_string())
+            .collect()
+    }
+
     fn browser(&self, address: &str) -> Browser {
         let mut browser = Browser::new(self.web.clone());
         browser.set_header(FORWARDED, address);
@@ -166,18 +309,17 @@ impl Rig {
     }
 
     async fn api_status(&self, address: &str, path: &str, body: serde_json::Value) -> StatusCode {
+        self.api_answer(address, path, body).await.status()
+    }
+
+    async fn api_answer(&self, address: &str, path: &str, body: serde_json::Value) -> Response {
         let request = Request::post(path)
             .header("x-realm-id", self.realm.as_uuid().to_string())
             .header("content-type", "application/json")
             .header(FORWARDED, address)
             .body(Body::from(body.to_string()))
             .expect("request");
-        self.api
-            .clone()
-            .oneshot(request)
-            .await
-            .expect("response")
-            .status()
+        self.api.clone().oneshot(request).await.expect("response")
     }
 }
 
@@ -352,4 +494,229 @@ async fn a_sign_in_without_an_address_gets_no_session() {
         );
     }
     open(Some(OFFICE)).expect("the office signs in");
+}
+
+#[tokio::test]
+async fn a_live_session_ends_at_its_next_use_from_a_refused_address() {
+    for page in ["account", "device", "oauth/consent", "scoped", "bare"] {
+        let rig = rig(false).await;
+        let client = rig.client("authorization_code");
+        let page = match page {
+            "scoped" => format!("/ui/realms/{REALM}{}", authorize_url(&client, "")),
+            "bare" => format!("/ui{}", authorize_url(&client, "")),
+            page => format!("/ui/{page}"),
+        };
+        for address in REFUSED {
+            let mut browser = rig.signed_in(OFFICE).await;
+            browser.set_header(FORWARDED, address);
+            let refused = browser.get(&page).await;
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{address} {page}");
+            let html = body_text(refused).await;
+            assert!(
+                html.contains(&format!("href=\"/ui/realms/{REALM}/login\"")),
+                "the page leads back to the sign-in: {html}"
+            );
+            assert!(!rig.session_is_live(&browser), "{address} {page}: ended");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_silent_request_from_a_refused_address_answers_login_required() {
+    let rig = rig(false).await;
+    let client = rig.client("authorization_code");
+    for prefix in ["/ui".to_string(), format!("/ui/realms/{REALM}")] {
+        let mut browser = rig.signed_in(OFFICE).await;
+        browser.set_header(FORWARDED, CAFE);
+        let url = format!("{prefix}{}", authorize_url(&client, "&prompt=none"));
+        let to = location(&browser.get(&url).await).expect("answer to the app");
+        assert!(to.starts_with(CALLBACK), "{to}");
+        assert!(to.contains("error=login_required"), "{to}");
+        assert!(!rig.session_is_live(&browser));
+    }
+}
+
+#[tokio::test]
+async fn a_stricter_list_ends_an_app_session_at_its_next_refresh() {
+    let rig = rig(false).await;
+    let app = rig.client("authorization_code");
+    let tv = rig.client("urn:ietf:params:oauth:grant-type:device_code");
+    let mut browser = rig.signed_in(OFFICE).await;
+    browser.set_header(FORWARDED, BRANCH);
+    let ids = rig.h.identity();
+
+    let refresh = |token: &str| {
+        ids.refresh_tokens(&rig.realm, token, None, None)
+            .map(|pair| pair.refresh_token().to_string())
+    };
+    let mut tokens = Vec::new();
+    for issued in [
+        rig.code_tokens(&mut browser, &app).await,
+        rig.device_tokens(&mut browser, &tv).await,
+    ] {
+        tokens.push(refresh(issued.refresh_token()).expect("the branch is on the list"));
+    }
+    rig.set_list(&[BRANCH]);
+    for token in &mut tokens {
+        *token = refresh(token).expect("the address of the approval counts, not of the sign-in");
+    }
+    rig.set_list(&[OFFICE]);
+    for token in &tokens {
+        assert!(matches!(
+            refresh(token),
+            Err(IdentityError::InvalidGrant { .. })
+        ));
+    }
+    rig.set_list(&[]);
+    for token in &tokens {
+        assert!(
+            matches!(refresh(token), Err(IdentityError::TokenRevoked)),
+            "the session has ended for good: {:?}",
+            refresh(token)
+        );
+    }
+    let refused = rig.refused_addresses();
+    assert_eq!(refused, [BRANCH, BRANCH]);
+}
+
+#[tokio::test]
+async fn a_refusal_is_in_the_audit_log_with_its_address() {
+    let rig = rig(false).await;
+    let page = format!("/ui/realms/{REALM}/login");
+    rig.browser(CAFE).get(&page).await;
+    rig.browser(OFFICE).get(&page).await;
+    assert_eq!(rig.refused_addresses(), [CAFE]);
+    let mut browser = rig.signed_in(OFFICE).await;
+    browser.set_header(FORWARDED, UNREADABLE);
+    browser.get("/ui/account").await;
+    let mut refused = rig.refused_addresses();
+    refused.sort();
+    assert_eq!(refused, [CAFE, "none"]);
+}
+
+#[tokio::test]
+async fn provider_sign_in_checks_the_address_before_anything_else() {
+    let rig = rig(false).await;
+    for prefix in ["/ui".to_string(), format!("/ui/realms/{REALM}")] {
+        for page in [
+            "federation/begin?idp=x",
+            "federation/callback?state=a&code=b",
+            "federation/confirm-link",
+        ] {
+            let page = format!("{prefix}/{page}");
+            for address in REFUSED {
+                let status = rig.browser(address).get(&page).await.status();
+                assert_eq!(status, StatusCode::FORBIDDEN, "{address} {page}");
+            }
+            let status = rig.browser(OFFICE).get(&page).await.status();
+            assert_ne!(status, StatusCode::FORBIDDEN, "the office opens {page}");
+        }
+    }
+    let saml = format!("/ui/realms/{REALM}/federation/saml");
+    for address in REFUSED {
+        let mut browser = rig.browser(address);
+        let begin = browser.get(&format!("{saml}/begin?idp=x")).await;
+        assert_eq!(begin.status(), StatusCode::FORBIDDEN, "{address}");
+        let answer = [("SAMLResponse", "AA"), ("RelayState", "x")]
+            .map(|(name, value)| (name.to_string(), value.to_string()));
+        let acs = browser.post_form(&format!("{saml}/acs"), &answer).await;
+        assert_eq!(acs.status(), StatusCode::FORBIDDEN, "{address}");
+        let metadata = browser.get(&format!("{saml}/metadata")).await;
+        assert_ne!(
+            metadata.status(),
+            StatusCode::FORBIDDEN,
+            "the provider's server reads this"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_list_checks_the_browser_and_never_the_apps_server() {
+    let rig = rig(false).await;
+    let client = rig.client("authorization_code");
+    let mut browser = rig.signed_in(OFFICE).await;
+    let code = rig.code(&mut browser, &client).await;
+    let id = client.as_uuid().to_string();
+    let answer = rig
+        .api_answer(
+            CAFE,
+            "/token",
+            serde_json::json!({
+                "grant_type": "authorization_code", "client_id": id, "code": code,
+                "redirect_uri": CALLBACK, "code_verifier": VERIFIER,
+            }),
+        )
+        .await;
+    assert_eq!(
+        answer.status(),
+        StatusCode::OK,
+        "the server is off the list"
+    );
+    let refresh_token = |body: &str| {
+        let body: serde_json::Value = serde_json::from_str(body).expect("JSON");
+        body["refresh_token"].as_str().expect("token").to_string()
+    };
+    let refresh = |address: &'static str, token: String| {
+        rig.api_answer(
+            address,
+            "/token",
+            serde_json::json!({
+                "grant_type": "refresh_token", "client_id": id, "refresh_token": token,
+            }),
+        )
+    };
+    let token = refresh_token(&body_text(answer).await);
+    let answer = refresh(CAFE, token).await;
+    assert_eq!(
+        answer.status(),
+        StatusCode::OK,
+        "nor does a refresh check it"
+    );
+    let token = refresh_token(&body_text(answer).await);
+    rig.set_list(&[CAFE]);
+    let answer = refresh(CAFE, token).await;
+    assert_eq!(
+        answer.status(),
+        StatusCode::BAD_REQUEST,
+        "a server on the list does not help a browser that is not"
+    );
+}
+
+#[tokio::test]
+async fn an_app_session_without_an_address_ends_where_a_list_is_set() {
+    let rig = rig(false).await;
+    let ids = rig.h.identity();
+    rig.set_list(&[]);
+    let session = ids
+        .create_session(&rig.realm, &rig.user, &SessionContext::default())
+        .expect("a session from before the address was kept");
+    let client = rig.client("urn:ietf:params:oauth:grant-type:device_code");
+    let started = ids
+        .device_authorize(
+            &rig.realm,
+            &DeviceAuthorizationRequest {
+                client_id: client.clone(),
+                scope: Some("openid".to_string()),
+            },
+        )
+        .expect("start device flow");
+    ids.approve_device_from_session(
+        &rig.realm,
+        &started.user_code,
+        &rig.user,
+        session.mfa_proof(),
+        None,
+    )
+    .expect("approve");
+    let tokens = ids
+        .poll_device_token(&rig.realm, &started.device_code, &client, None)
+        .expect("tokens");
+    let tokens = ids
+        .refresh_tokens(&rig.realm, tokens.refresh_token(), None, None)
+        .expect("no list, no check");
+    rig.set_list(&[OFFICE]);
+    assert!(matches!(
+        ids.refresh_tokens(&rig.realm, tokens.refresh_token(), None, None),
+        Err(IdentityError::InvalidGrant { .. })
+    ));
 }

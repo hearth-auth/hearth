@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{ExpiringMap, RealmId, UserId};
-use crate::identity::types::SessionContext;
+use crate::identity::prelude::*;
+use crate::identity::types::{Session, SessionContext};
 use crate::identity::IdentityError;
 
 use super::{AuditGap, EmbeddedIdentityEngine};
@@ -71,6 +72,7 @@ pub(super) enum Account<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) enum Step<'a> {
+    Unnamed,
     First(&'a str),
     Second(&'a str),
 }
@@ -133,6 +135,7 @@ impl EmbeddedIdentityEngine {
             return;
         };
         let (method, factor) = match step {
+            Step::Unnamed => (None, None),
             Step::First(method) => (Some(method), None),
             Step::Second(factor) => (None, Some(factor)),
         };
@@ -160,6 +163,43 @@ impl EmbeddedIdentityEngine {
             user.as_deref().unwrap_or("unknown"),
         )
         .unwrap_or_else(AuditGap::already_failing);
+    }
+
+    pub(super) fn network_list_refuses(
+        &self,
+        realm_id: &RealmId,
+        address: Option<&str>,
+    ) -> Result<bool, IdentityError> {
+        let Some(realm) = self.get_realm(realm_id)? else {
+            return Ok(false);
+        };
+        let address = address.and_then(|text| text.parse().ok());
+        Ok(realm
+            .config()
+            .cidr_policy
+            .as_ref()
+            .is_some_and(|policy| crate::abuse::runtime::cidr_policy_denies(policy, address)))
+    }
+
+    pub(super) fn end_session_on_refused_network(
+        &self,
+        realm_id: &RealmId,
+        session: &Session,
+        address: Option<&str>,
+    ) -> Result<(), IdentityError> {
+        if !self.network_list_refuses(realm_id, address)? {
+            return Ok(());
+        }
+        let method = session.sign_in().label().unwrap_or("session");
+        self.audit_failed_sign_in(
+            realm_id,
+            Account::Known(session.user_id()),
+            Step::First(method),
+            "network_policy",
+            address,
+        );
+        self.revoke_session(realm_id, session.id())?;
+        Err(IdentityError::Unauthorized)
     }
 
     pub(super) fn audit_network_refusal(
