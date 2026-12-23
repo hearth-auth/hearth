@@ -4,12 +4,6 @@ use crate::core::{
     ResourceServerId, SessionId, UserId, WebhookId,
 };
 
-const SSV_SESSION_PREFIX: &str = "ssv:sid:";
-
-const SSV_SEQ_KEY: &str = "ssv:seq";
-
-const SSV_DELTA_PREFIX: &str = "ssv:delta:";
-
 const USER_ID_PREFIX: &str = "usr:id:";
 
 const USER_EMAIL_PREFIX: &str = "usr:email:";
@@ -72,6 +66,8 @@ const PASSWORD_RESET_PREFIX: &str = "rst:token:";
 
 const PASSWORD_RESET_WATERMARK_PREFIX: &str = "rst:wm:";
 const LEFT_WAITING_PREFIX: &str = "usr:lw:";
+const LINK_MARK_PREFIX: &str = "usr:link_mark:";
+const SIGN_IN_REMOVAL_PREFIX: &str = "usr:sign_in_removal:";
 
 const ORG_ID_PREFIX: &str = "org:id:";
 
@@ -580,6 +576,14 @@ pub(crate) fn encode_password_reset_watermark(user_id: &UserId) -> Vec<u8> {
 
 pub(crate) fn encode_left_waiting(user_id: &UserId) -> Vec<u8> {
     format!("{LEFT_WAITING_PREFIX}{}", user_id.as_uuid().as_hyphenated()).into_bytes()
+}
+
+pub(crate) fn encode_link_mark(user_id: &UserId) -> Vec<u8> {
+    format!("{LINK_MARK_PREFIX}{}", user_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn encode_sign_in_removal(user_id: &UserId) -> Vec<u8> {
+    format!("{SIGN_IN_REMOVAL_PREFIX}{}", user_id.as_uuid()).into_bytes()
 }
 
 pub(crate) fn encode_revoked_jti(jti: &str) -> Vec<u8> {
@@ -1222,26 +1226,6 @@ pub(crate) fn ra_generation_scan_prefix() -> Vec<u8> {
 
 pub(crate) fn consumed_marker_scan_prefix() -> Vec<u8> {
     CONSUMED_PREFIX.as_bytes().to_vec()
-}
-
-pub(crate) fn encode_ssv_session(session_id: &SessionId) -> Vec<u8> {
-    format!("{SSV_SESSION_PREFIX}{}", session_id.as_uuid()).into_bytes()
-}
-
-pub(crate) fn ssv_seq_key() -> Vec<u8> {
-    SSV_SEQ_KEY.as_bytes().to_vec()
-}
-
-pub(crate) fn encode_ssv_delta(seq: u64) -> Vec<u8> {
-    format!("{SSV_DELTA_PREFIX}{seq:020}").into_bytes()
-}
-
-pub(crate) fn encode_ssv_session_prefix() -> Vec<u8> {
-    SSV_SESSION_PREFIX.as_bytes().to_vec()
-}
-
-pub(crate) fn ssv_delta_scan_prefix() -> Vec<u8> {
-    SSV_DELTA_PREFIX.as_bytes().to_vec()
 }
 
 pub(crate) fn encode_realm_slug_reservation(slug: &str) -> Vec<u8> {

@@ -185,21 +185,43 @@ impl EmbeddedIdentityEngine {
             Uri::try_from(resource.to_string()).map_err(|reason| IdentityError::InvalidTarget {
                 reason: format!("not a resource indicator: {reason}"),
             })?;
-        let registered = self
-            .storage
-            .get(
-                realm_id,
-                &keys::encode_resource_server_uri_index(canonical.as_str()),
-            )
-            .map_err(Self::storage_err)?
-            .is_some();
-        if registered {
+        if self.is_registered_resource(realm_id, &canonical)? {
             Ok(canonical)
         } else {
             Err(IdentityError::InvalidTarget {
                 reason: "not a registered protected resource".to_string(),
             })
         }
+    }
+
+    fn is_registered_resource(&self, realm_id: &RealmId, uri: &Uri) -> Result<bool, IdentityError> {
+        Ok(self
+            .storage
+            .get(
+                realm_id,
+                &keys::encode_resource_server_uri_index(uri.as_str()),
+            )
+            .map_err(Self::storage_err)?
+            .is_some())
+    }
+
+    pub(super) fn is_for_hearth_or_a_resource(
+        &self,
+        realm_id: &RealmId,
+        aud: &Audience,
+    ) -> Result<bool, IdentityError> {
+        if aud.contains(&self.config.token.audience) {
+            return Ok(true);
+        }
+        for member in aud.members() {
+            let Ok(uri) = Uri::try_from(member.clone()) else {
+                continue;
+            };
+            if self.is_registered_resource(realm_id, &uri)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(super) fn resolve_exchange_target(
@@ -219,15 +241,7 @@ impl EmbeddedIdentityEngine {
         if subject_aud.contains(canonical.as_str()) {
             return Ok(canonical.as_str().to_string());
         }
-        let registered = self
-            .storage
-            .get(
-                realm_id,
-                &keys::encode_resource_server_uri_index(canonical.as_str()),
-            )
-            .map_err(Self::storage_err)?
-            .is_some();
-        if registered {
+        if self.is_registered_resource(realm_id, &canonical)? {
             Ok(canonical.as_str().to_string())
         } else {
             Err(rejected())
@@ -258,6 +272,23 @@ impl EmbeddedIdentityEngine {
         self.revoke_grant_families_where(realm_id, |family| {
             family.client_id.as_ref() == Some(client_id)
         })
+    }
+
+    pub(super) fn issued_before_client_cutoff(
+        &self,
+        realm_id: &RealmId,
+        code: &crate::identity::oidc::StoredAuthorizationCode,
+    ) -> Result<bool, IdentityError> {
+        let cutoff_id = Self::client_token_cutoff_id(&code.client_id);
+        let stored = self
+            .storage
+            .get(realm_id, &keys::encode_revoked_jti(&cutoff_id))
+            .map_err(Self::storage_err)?;
+        let expires = (code.created_at.as_micros() / 1_000_000)
+            .saturating_add(self.config.token.access_token_ttl_secs);
+        Ok(stored
+            .and_then(|v| v.as_slice().try_into().ok().map(i64::from_le_bytes))
+            .is_some_and(|cutoff_exp| expires <= cutoff_exp))
     }
 
     pub(super) fn revoke_grant_families_where(

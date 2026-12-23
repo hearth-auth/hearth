@@ -1,4 +1,5 @@
 mod api;
+mod chain;
 mod engine;
 pub mod error;
 pub(crate) mod keys;
@@ -29,12 +30,6 @@ pub use types::{
     RoleStatus, RoleSubject, Scope, ScopeBundle, ScopeExport, ScopeMode, ScopeRequest, ScopeSpec,
     Subject, TraversalKind, UpdateGroupRequest, UpdateRoleRequest, UserPermissionGrant,
 };
-
-use crate::core::{RealmId, UserId};
-
-pub trait SvBumper: Send + Sync {
-    fn bump_user_sessions(&self, realm_id: &RealmId, user_id: &UserId);
-}
 
 pub trait RbacEngine:
     AssignmentEngine

@@ -572,36 +572,6 @@ fn cascade_user_sessions_and_memberships_reports_each_kind_of_row() {
 }
 
 #[test]
-fn issued_access_token_carries_the_current_session_version() {
-    let (_dir, engine, _clock) = setup_engine();
-    let mut config = RealmConfig::default();
-    config.session_version.enabled = true;
-    let realm_id = engine
-        .create_realm(&CreateRealmRequest {
-            name: format!("test-realm-{}", uuid::Uuid::new_v4()),
-            config: Some(config),
-        })
-        .expect("create realm")
-        .id()
-        .clone();
-    let user = create_test_user(&engine, &realm_id);
-    let session = engine
-        .create_session(&realm_id, user.id(), &SessionContext::default())
-        .expect("session");
-    let bumped = engine
-        .sv_store
-        .bump(&realm_id, session.id(), 3600)
-        .expect("bump");
-    assert!(bumped > 1, "setup: the bump must move the version past 1");
-
-    let tokens = engine
-        .issue_tokens(&realm_id, user.id(), session.id())
-        .expect("issue tokens");
-    let claims = tokens::decode_claims_unverified(tokens.access_token()).expect("decode");
-    assert_eq!(claims.sv, Some(bumped));
-}
-
-#[test]
 fn sweep_expired_sessions_evicts_every_expired_session_past_the_first_page() {
     let (_dir, engine, clock) = setup_engine();
     let realm_id = engine

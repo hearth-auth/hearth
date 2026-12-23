@@ -110,6 +110,7 @@ async fn suspended_realm_refuses_jwt_bearer_grant() {
                 assertion: "not-a-real-assertion".to_string(),
                 scope: None,
                 dpop_jkt: None,
+                resource: None,
             },
         )
         .expect_err("a suspended realm must not mint tokens (audit §4.19#6)");

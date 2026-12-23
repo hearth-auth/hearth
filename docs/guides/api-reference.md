@@ -254,7 +254,7 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 | WebAuthn | `POST` | `/webauthn/register/begin` | Start passkey registration ceremony |
 | WebAuthn | `POST` | `/webauthn/register/complete` | Complete passkey registration |
 | WebAuthn | `POST` | `/webauthn/auth/begin` | Start passkey authentication ceremony |
-| WebAuthn | `POST` | `/webauthn/auth/complete` | Complete passkey authentication |
+| WebAuthn | `POST` | `/webauthn/auth/complete` | Check a passkey assertion and name its user (issues no token) |
 | WebAuthn | `GET` | `/webauthn/credentials` | List the caller's registered credentials |
 | WebAuthn | `DELETE` | `/webauthn/credentials/{credential_id}` | Remove a passkey credential |
 | SCIM 2.0 | `GET` | `/realms/{realm_name}/scim/v2/ServiceProviderConfig` | SCIM capability advertisement |
@@ -270,7 +270,7 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 
 All `/admin/*` routes require a bearer token whose `permissions` claim contains `hearth.admin` for the target realm (typically via the seed `realm.admin` role). SCIM routes use a realm-scoped bearer token. The path names the realm, so an IdP needs only the base URL `/realms/{realm_name}/scim/v2` and the token. The same SCIM routes are also served under `/scim/v2`, where the `X-Realm-ID` header selects the realm (see the [SCIM Provisioning guide](scim-provisioning.md)).
 
-Per-realm variants of the core OAuth/OIDC endpoints are available at `/realms/{realm_name}/{endpoint}` for multi-realm deployments where callers cannot send `X-Realm-ID`.
+Every OAuth endpoint also answers under the realm's own address, `/realms/{realm_name}/{endpoint}`, without `X-Realm-ID` and with the same behaviour: `/authorize`, `/as/par`, `/token`, `/revoke`, `/introspect`, `/device_authorization`, `/userinfo`, `/end_session`, `/register`, `/clients`, `/v1/me/permissions`, `/oauth/authorize` and `/oauth/consents`.
 
 ---
 
@@ -345,7 +345,8 @@ curl -s -X POST http://127.0.0.1:8420/admin/applications \
 ```
 
 Store the secret when you receive it: no later read (`GET /admin/applications/{id}`, the list, the
-console) returns it. To replace a lost or leaked secret, regenerate it:
+console) returns it. To replace a lost or leaked secret, regenerate it. An application that
+`hearth.yaml` declares answers `409`: change its `client_secret` in the file.
 
 ```bash
 curl -s -X POST "http://127.0.0.1:8420/admin/applications/$CLIENT_ID/regenerate-secret" \
@@ -377,6 +378,9 @@ refused with `400 invalid_dpop_proof`. The issued tokens are bound to the proof 
 setting is available in `hearth.yaml` as
 `realms.<name>.applications.<app>.dpop_bound_access_tokens`.
 
+The Hearth SDKs do not check DPoP proofs yet and refuse a bound token with `401`. Turn this on
+only for a client whose tokens go to Hearth itself, or to an API that checks the proof on its own.
+
 ### Clients without the PKCE requirement (`require_pkce`)
 
 `POST /admin/applications`, `POST /clients` and `PATCH /admin/applications/{id}` accept
@@ -392,7 +396,7 @@ the `PATCH` is refused with `409`; set it in `hearth.yaml` as
 With `false`, a request that carries `code_challenge` is still checked as for every other
 client. A token request that sends `code_verifier` for a code issued without `code_challenge` is
 refused with `invalid_grant` (RFC 9700 §4.8.2). Dynamic client registration (`POST /register`)
-does not accept `require_pkce`: a registered client always needs PKCE.
+refuses `require_pkce`: a client that registers itself always needs PKCE.
 
 ### Unauthenticated dynamic client registration
 
@@ -410,7 +414,20 @@ curl -s -X POST http://127.0.0.1:8420/register \
   }'
 ```
 
-The realm-scoped equivalent is `POST /realms/<realm-name>/register`. Whether DCR is
+`POST /realms/<realm-name>/register` does the same without `X-Realm-ID`. The answer holds a
+`client_secret`, shown once: without `token_endpoint_auth_method` a client is registered as
+`client_secret_basic`. An app that cannot keep a secret, such as a browser or native app, sends
+`"token_endpoint_auth_method": "none"`. Metadata that Hearth does not know is ignored.
+The settings of an administrator (`require_pkce`, `trust_level`, `require_consent`,
+`access_token_authorization`, `declared_scopes`, `consent_spans_orgs`, `mfa_required`,
+`cors_origins`) are refused with `400 invalid_client_metadata`.
+
+A registered client works for users who sign in. `client_credentials`, `jwt-bearer` and
+`token-exchange` in `grant_types` are refused with `400 invalid_client_metadata`, whatever the
+`dcr_policy`: an administrator registers such a client with `POST /admin/applications`, in the
+console or in `hearth.yaml`.
+
+Whether DCR is
 open, token-gated, or disabled is controlled by `realms.<name>.auth.dcr.mode` in
 `hearth.yaml` (see [docs/guides/configuration-reference.md — `realms.<name>.auth.dcr`](configuration-reference.md#realmsnameauthdcr)).
 
@@ -584,8 +601,18 @@ Content-Type: application/json
 
 **Step-up is required.** An access token alone is one factor. Enrolling with it
 would turn a stolen token into a permanent credential, so the request must carry
-exactly one of `password`, `totp_code`, or `assertion`. An account that holds no
-password, no TOTP factor and no passkey has nothing to prove and needs no field.
+the strongest proof that the account has:
+
+| The account holds | Accepted proof |
+|---|---|
+| TOTP or a passkey | `totp_code`, or an `assertion` that verified the user (PIN or biometric). A `password` is refused. |
+| Only a password | `password` |
+| None of them | No field, if the user signed in within the last 5 minutes. After that, the user must sign in again. |
+
+A sign-in within the last 5 minutes that used TOTP, a recovery code or a passkey
+also counts, with no field. The token of an app or a device is as old as the
+sign-in that approved it, not as old as the token. A method that the realm no
+longer offers still counts as held: its owner confirms with it.
 
 The `assertion` object carries the result of a `navigator.credentials.get()`
 ceremony started at `POST /webauthn/auth/begin`. All fields are base64url, no
@@ -604,7 +631,8 @@ padding:
 ```
 
 **Response `403 Forbidden`:** `{"error": "step_up_required"}` — no proof was
-supplied, or the proof did not verify.
+supplied, the proof did not verify, or the account has a stronger one. The
+`error_description` says what to supply, or to sign in again.
 
 **Response `429 Too Many Requests`:**
 `{"error": "too_many_attempts", "error_code": "HEARTH_RATE_LIMITED"}` with a
@@ -763,7 +791,9 @@ Content-Type: application/json
 }
 ```
 
-On success, issue a Hearth session or token using the returned `user_id`.
+The answer tells your server which user holds the passkey. It carries no token and starts no Hearth
+session. To sign a user in to Hearth with a passkey, send the browser through the authorization code
+flow: the hosted sign-in page accepts passkeys.
 
 **Common error responses:**
 
@@ -772,4 +802,6 @@ On success, issue a Hearth session or token using the returned `user_id`.
 | `400` | `invalid_credential` | `clientDataJSON.origin` does not match the server-pinned origin (derived from `oidc.issuer`). |
 | `400` | `invalid_credential` | `authenticatorData.rpIdHash` does not match the server-pinned RP ID. |
 | `400` | `invalid_credential` | Signature verification failed. |
+| `401` | `invalid credential` | The user is not active. |
+| `403` | `forbidden` | The realm is suspended, or its `allowed_auth_methods` leaves out `passkey`. |
 | `404` | `not_found` | Credential ID is not registered in this realm. |

@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata, CreateAuditEvent};
-use crate::core::{RealmId, SessionId, UserId};
+use crate::core::{RealmId, SessionId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::StoredGrantFamily;
@@ -27,6 +27,12 @@ pub(super) struct CreatedIndexWalk {
 }
 
 pub(super) const SESSION_CACHE_MAX: usize = 4096;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SessionOrigin {
+    SignIn,
+    Grant { signed_in_at: Option<Timestamp> },
+}
 
 impl EmbeddedIdentityEngine {
     pub(super) fn serialize_session(session: &Session) -> Result<Vec<u8>, IdentityError> {
@@ -236,12 +242,6 @@ impl EmbeddedIdentityEngine {
         evicted.revoke();
         self.persist_session(realm_id, &evicted)?;
         self.session_cache_invalidate(realm_id, evicted.id());
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            if realm.config().session_version.enabled {
-                let retention = realm.config().session_version.delta_retention_seconds;
-                let _ = self.sv_store.bump(realm_id, evicted.id(), retention);
-            }
-        }
         let ctx = crate::audit::context::AuditContext {
             actor: crate::audit::context::Actor::System,
             metadata: Some(AuditMetadata::of(&audit_metadata::SessionPolicyEviction {
@@ -509,6 +509,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         mfa_proof: crate::identity::MfaProof,
+        signed_in_at: Option<Timestamp>,
     ) -> Result<Session, IdentityError> {
         self.create_session_gated(
             realm_id,
@@ -517,7 +518,7 @@ impl EmbeddedIdentityEngine {
                 mfa_proof,
                 ..SessionContext::default()
             },
-            true,
+            SessionOrigin::Grant { signed_in_at },
         )
     }
 
@@ -526,7 +527,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         context: &SessionContext,
-        derived: bool,
+        origin: SessionOrigin,
     ) -> Result<Session, IdentityError> {
         self.require_active_realm(realm_id)?;
 
@@ -542,7 +543,7 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        if !derived {
+        if origin == SessionOrigin::SignIn {
             self.check_session_mfa_policy(realm_id, user_id, context)?;
         }
 
@@ -555,13 +556,16 @@ impl EmbeddedIdentityEngine {
             UserStatus::Disabled => return Err(IdentityError::Unauthorized),
         }
 
-        if !derived {
+        if origin == SessionOrigin::SignIn {
             self.check_held_second_factors(realm_id, user_id, context)?;
         }
 
         loop {
             let admission = self.enforce_session_limit(realm_id, user_id)?;
-            let session = self.new_session(realm_id, user_id, context);
+            let mut session = self.new_session(realm_id, user_id, context);
+            if let SessionOrigin::Grant { signed_in_at } = origin {
+                session = session.with_sign_in_time(signed_in_at);
+            }
             if self.persist_new_session(realm_id, user_id, context, &session, admission.as_ref())? {
                 return Ok(session);
             }
@@ -596,29 +600,11 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         context: &SessionContext,
     ) -> Result<(), IdentityError> {
-        match context.mfa_proof {
-            crate::identity::MfaProof::Proved | crate::identity::MfaProof::ProvedWebAuthn => {}
-            crate::identity::MfaProof::None => {
-                if self.held_second_factors(realm_id, user_id)?.any() {
-                    return Err(IdentityError::MfaRequired);
-                }
-            }
-            crate::identity::MfaProof::EmailOtp => {
-                if self
-                    .held_second_factors(realm_id, user_id)?
-                    .any_besides_email_otp()
-                {
-                    return Err(IdentityError::MfaRequired);
-                }
-            }
-            crate::identity::MfaProof::PasskeyPossession => {
-                if self
-                    .held_second_factors(realm_id, user_id)?
-                    .any_besides_webauthn()
-                {
-                    return Err(IdentityError::MfaRequired);
-                }
-            }
+        let owed =
+            self.second_factors(realm_id, user_id)?
+                .owed(context.sign_in, context.mfa_proof, false);
+        if owed.is_some() {
+            return Err(IdentityError::MfaRequired);
         }
         Ok(())
     }
@@ -882,7 +868,7 @@ impl SessionEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         context: &SessionContext,
     ) -> Result<Session, IdentityError> {
-        self.create_session_gated(realm_id, user_id, context, false)
+        self.create_session_gated(realm_id, user_id, context, SessionOrigin::SignIn)
     }
 
     fn get_session(
@@ -946,19 +932,6 @@ impl SessionEngine for EmbeddedIdentityEngine {
                             }
                         }
                     }
-                }
-            }
-        }
-
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            if realm.config().session_version.enabled {
-                let retention = realm.config().session_version.delta_retention_seconds;
-                if let Err(e) = self.sv_store.bump(realm_id, session_id, retention) {
-                    tracing::warn!(
-                        session = %session_id.as_uuid(),
-                        error = %e,
-                        "sv bump failed on session revoke"
-                    );
                 }
             }
         }
@@ -1153,33 +1126,5 @@ impl SessionEngine for EmbeddedIdentityEngine {
         }
 
         Ok(revoked)
-    }
-
-    fn sv_list_deltas(
-        &self,
-        realm_id: &RealmId,
-        since: u64,
-        limit: usize,
-    ) -> Result<Option<crate::identity::session_version::SvDeltaResponse>, IdentityError> {
-        self.list_sv_deltas(realm_id, since, limit)
-    }
-
-    fn sv_snapshot(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<crate::identity::session_version::SvSnapshotResponse, IdentityError> {
-        self.sv_store.snapshot(realm_id)
-    }
-
-    fn sv_bump_session(
-        &self,
-        realm_id: &RealmId,
-        session_id: &SessionId,
-    ) -> Result<u64, IdentityError> {
-        self.bump_session_sv(realm_id, session_id)
-    }
-
-    fn sv_bump_all(&self, realm_id: &RealmId) -> Result<usize, IdentityError> {
-        self.bump_realm_sv(realm_id)
     }
 }

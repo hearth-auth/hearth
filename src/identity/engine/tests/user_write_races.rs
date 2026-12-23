@@ -1,5 +1,7 @@
 use super::*;
 
+mod account_takeover;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -151,14 +153,15 @@ impl Fixture {
         });
         let shared = Arc::clone(&storage) as Arc<dyn StorageEngine>;
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+        let shared_clock = Arc::clone(&clock) as Arc<dyn Clock>;
         let audit = Arc::new(EmbeddedAuditEngine::new(
             Arc::clone(&shared),
-            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::clone(&shared_clock),
         ));
         let engine = Arc::new(
             EmbeddedIdentityEngine::new(
                 shared,
-                Arc::clone(&clock) as Arc<dyn Clock>,
+                shared_clock,
                 IdentityConfig {
                     credential: CredentialConfig::fast_for_testing(),
                     ..IdentityConfig::default()
@@ -362,18 +365,20 @@ fn disabling_a_user_during_an_email_verification_is_kept() {
         disable(engine, realm, &target);
     });
 
-    f.engine
-        .verify_email_token_from(
-            &f.realm,
-            &token,
-            crate::identity::VerificationOrigin::Elsewhere,
-        )
-        .expect("verify");
+    let opened = f.engine.verify_email_token_from(
+        &f.realm,
+        &token,
+        crate::identity::VerificationOrigin::Elsewhere,
+    );
+    assert!(matches!(
+        opened,
+        Err(IdentityError::VerificationTokenInvalid)
+    ));
 
     f.assert_hook_ran();
     let stored = f.stored(&user).expect("stored");
     assert_eq!(stored.status(), UserStatus::Disabled);
-    assert!(stored.email_verified());
+    assert!(!stored.email_verified());
 }
 
 #[test]

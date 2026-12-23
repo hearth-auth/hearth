@@ -1,5 +1,5 @@
 {% extends "ui/_layout.html" %}
-{% block title %}{{ product_name }} · Two-factor authentication{% endblock %}
+{% block title %}{{ product_name }} · {% if recovery %}Use a recovery code{% else %}Two-factor authentication{% endif %}{% endblock %}
 {% block body %}
 <div class="rounded-md bg-ht-surface-elevated p-8 ring-1 ring-divider-subtle">
   <div class="mb-6 flex items-center justify-center">
@@ -7,11 +7,25 @@
   </div>
 
   <h1 class="mb-2 text-center font-display text-xl font-medium text-ht-content-primary">
-    Two-factor authentication
+    {% if recovery %}Use a recovery code{% else %}Two-factor authentication{% endif %}
   </h1>
-  <p class="mb-6 text-center text-sm text-ht-content-muted">
-    Open your authenticator app and enter the 6-digit code.
+  {% if !closed %}
+  {% if withdrawn %}
+  <p class="mb-4 text-center text-sm text-ht-content-secondary">
+    Authenticator apps are no longer used here. Enter one last code, then set up another
+    method on the next page. If you can no longer use it, your administrator can reset your
+    two-factor authentication.
   </p>
+  {% endif %}
+  <p class="mb-6 text-center text-sm text-ht-content-muted">
+    {% if recovery %}
+    Enter one of the recovery codes you saved when you set up two-factor authentication.
+    Each code works once.
+    {% else %}
+    Open your authenticator app and enter the 6-digit code.
+    {% endif %}
+  </p>
+  {% endif %}
 
   {% match error %}
     {% when Some with (msg) %}
@@ -30,6 +44,14 @@
     {% when None %}
   {% endmatch %}
 
+  {% if closed %}
+  <div class="text-center">
+    <a href="/ui/login"
+       class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand rounded">
+      Back to sign in
+    </a>
+  </div>
+  {% else %}
   <form method="post" action="{{ form_action }}" class="space-y-4" autocomplete="off">
     {% match return_to %}
       {% when Some with (r) %}
@@ -42,6 +64,19 @@
       {% when None %}
     {% endmatch %}
 
+    {% if recovery %}
+    <div>
+      <label for="code" class="block text-sm font-medium text-ht-content-secondary">
+        Recovery code
+      </label>
+      <input type="text" id="code" name="code"
+             required autofocus
+             autocomplete="off"
+             autocapitalize="characters"
+             spellcheck="false"
+             class="mt-1 input py-3 text-center font-mono">
+    </div>
+    {% else %}
     <div>
       <label for="code" class="block text-sm font-medium text-ht-content-secondary">
         Authentication code
@@ -55,6 +90,7 @@
              placeholder="000000"
              class="mt-1 input py-3 text-center font-mono text-2xl tracking-[0.4em]">
     </div>
+    {% endif %}
 
     <button type="submit"
             class="w-full btn-ember rounded px-4 py-2.5 text-sm font-semibold">
@@ -62,11 +98,12 @@
     </button>
 
     <div class="text-center">
-      <a href="{{ recovery_code_url }}"
+      <a href="{% if recovery %}{{ form_action }}{% else %}{{ recovery_code_url }}{% endif %}"
          class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand rounded">
-        Use a recovery code instead
+        {% if recovery %}Use an authenticator code instead{% else %}Use a recovery code instead{% endif %}
       </a>
     </div>
   </form>
+  {% endif %}
 </div>
 {% endblock %}

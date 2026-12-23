@@ -13,8 +13,8 @@ use subtle::ConstantTimeEq;
 use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{ClientId, RealmId, UserId};
 use crate::identity::{
-    canonicalize_scopes, CodeChallengeMethod, IdentityError, MfaProof, PendingAuthorizationRequest,
-    ResponseMode, SignInMethod,
+    canonicalize_scopes, IdentityError, MfaProof, PendingAuthorizationRequest, ResponseMode,
+    SignInMethod,
 };
 
 use super::auth::{CookieSecret, UiSession};
@@ -145,7 +145,7 @@ async fn refuse_silent_without_session(
         return None;
     };
     let params = match authorize_params(state, realm.id(), q).await {
-        Ok(params) => params,
+        Ok((params, _)) => params,
         Err(refusal) => return Some(refusal),
     };
     let error_return = ErrorReturn {
@@ -174,36 +174,38 @@ async fn authorize_get_impl(
     headers: &axum::http::HeaderMap,
 ) -> Response {
     let now = state.clock.now();
-    let mut params = match authorize_params(state, realm, q).await {
+    let (mut params, max_age) = match authorize_params(state, realm, q).await {
         Ok(p) => p,
         Err(resp) => return resp,
     };
     params.mfa_proof = session.mfa_proof;
     params.sign_in = session.sign_in;
     params.session_id = Some(session.session_id.clone());
-    let max_age = if q.request_uri.is_some() {
-        None
-    } else {
-        q.max_age.as_deref()
-    };
-    let Ok(freshness) = super::reauthentication::SignInFreshness::parse(&params.prompt, max_age)
+    let Ok(freshness) =
+        super::reauthentication::SignInFreshness::parse(&params.prompt, max_age.as_deref())
     else {
         return super::reauthentication::invalid_max_age(state, realm, &params).await;
     };
+    let single_use = (q.request.is_some() || q.request_uri.is_some())
+        .then(|| super::reauthentication::plain_query(&params, max_age.as_deref()));
+    if q.request_uri.is_none() {
+        params.resume = single_use.clone().or(raw_query.map(str::to_string));
+    }
     if let Some(resp) = super::reauthentication::reauthentication_gate(
         state,
         realm,
         session,
         &params,
         freshness,
-        raw_query.unwrap_or_default(),
+        single_use.as_deref().or(raw_query).unwrap_or_default(),
         now,
     )
     .await
     {
         return resp;
     }
-    if let Some(refusal) = super::authorize_gate::mfa_use_gate(state, realm, session, &params).await
+    if let Some(refusal) =
+        super::authorize_gate::mfa_use_gate(state, realm, &session.user_id, &params).await
     {
         return refusal;
     }
@@ -224,7 +226,12 @@ async fn authorize_params(
     state: &Arc<WebState>,
     realm: &RealmId,
     q: &AuthorizeQuery,
-) -> Result<AuthorizeParams, Response> {
+) -> Result<(AuthorizeParams, Option<String>), Response> {
+    if q.request.is_some() && q.request_uri.is_some() {
+        return Err(handlers_common::bad_request(
+            "request and request_uri must not be used together",
+        ));
+    }
     if let Some(ref request_uri) = q.request_uri {
         return par_params(state, realm, q, request_uri).await;
     }
@@ -243,9 +250,10 @@ async fn authorize_params(
     };
 
     if let Some(ref request_jwt) = q.request {
-        return jar_params(state, realm, &client, q, request_jwt).await;
+        return jar_params(state, realm, &client, request_jwt).await;
     }
-    plain_params(state, realm, &client, q).await
+    let params = plain_params(state, realm, &client, q).await?;
+    Ok((params, q.max_age.clone()))
 }
 
 async fn plain_params(
@@ -345,6 +353,7 @@ async fn plain_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        resume: None,
     })
 }
 
@@ -353,7 +362,7 @@ async fn par_params(
     realm: &RealmId,
     q: &AuthorizeQuery,
     request_uri: &str,
-) -> Result<AuthorizeParams, Response> {
+) -> Result<(AuthorizeParams, Option<String>), Response> {
     let stored = match state.identity.consume_par(realm, request_uri).await {
         Ok(s) => s,
         Err(IdentityError::InvalidPushedAuthorizationRequest) => {
@@ -387,7 +396,8 @@ async fn par_params(
         Some(r) => Some(registered_resource_or_refusal(state, realm, r).await?),
     };
 
-    Ok(AuthorizeParams {
+    let max_age = stored.max_age.map(|secs| secs.to_string());
+    let params = AuthorizeParams {
         client_id: stored.client_id,
         redirect_uri: stored.redirect_uri,
         scope: stored.scope,
@@ -402,7 +412,9 @@ async fn par_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
-    })
+        resume: None,
+    };
+    Ok((params, max_age))
 }
 
 fn pending_consent_key(
@@ -658,6 +670,7 @@ async fn approve_consent(
         mfa_proof: session.mfa_proof,
         sign_in: session.sign_in,
         session_id: Some(session.session_id.clone()),
+        resume: None,
     };
     let refusal = consent_gate_refusal(state, session, headers, &params).await;
     if let Some(mut refusal) = refusal {
@@ -701,7 +714,9 @@ async fn consent_gate_refusal(
     headers: &axum::http::HeaderMap,
     params: &AuthorizeParams,
 ) -> Option<Response> {
-    match super::authorize_gate::mfa_use_gate(state, &session.realm_id, session, params).await {
+    match super::authorize_gate::mfa_use_gate(state, &session.realm_id, &session.user_id, params)
+        .await
+    {
         Some(refusal) => Some(refusal),
         None => {
             super::required_action::required_action_intercept(
@@ -830,80 +845,69 @@ async fn jar_params(
     state: &Arc<WebState>,
     realm: &RealmId,
     client: &crate::identity::OAuthClient,
-    q: &AuthorizeQuery,
     request_jwt: &str,
-) -> Result<AuthorizeParams, Response> {
+) -> Result<(AuthorizeParams, Option<String>), Response> {
     let client_id = client.client_id();
-    let jar = match state
+    let verified = state
         .identity
         .verify_jar(realm, client_id, request_jwt)
         .await
-    {
-        Ok(jar) => jar,
+        .and_then(|jar| {
+            let max_age = jar.max_age;
+            Ok((jar.into_request(client_id.clone())?, max_age))
+        });
+    let (signed, max_age) = match verified {
+        Ok(verified) => verified,
         Err(e) => {
             tracing::warn!(error = %e, "authorize_get(JAR): request object rejected");
             return Err(handlers_common::bad_request("invalid request object"));
         }
     };
 
-    let redirect_uri = jar.redirect_uri.unwrap_or_else(|| q.redirect_uri.clone());
-    let response_type = jar.response_type.unwrap_or_else(|| q.response_type.clone());
-    let state_param = jar.state.unwrap_or_else(|| q.state.clone());
-    let code_challenge = jar
-        .code_challenge
-        .unwrap_or_else(|| q.code_challenge.clone());
-
-    if response_type != "code" {
+    if signed.response_type != "code" {
         return Err(handlers_common::bad_request("response_type must be 'code'"));
     }
-    if state_param.is_empty() {
+    if signed.state.is_empty() {
         return Err(handlers_common::bad_request(
             "state parameter is required for CSRF protection",
         ));
     }
-    if !client.redirect_uris().iter().any(|u| u == &redirect_uri) {
+    if !client.redirect_uris().contains(&signed.redirect_uri) {
         return Err(handlers_common::bad_request("invalid redirect_uri"));
     }
-    let code_challenge_method = match jar.code_challenge_method.as_deref() {
-        Some("S256") => Some(CodeChallengeMethod::S256),
-        _ => None,
-    };
-    let pkce_missing =
-        code_challenge.is_empty() && (client.pkce_required() || code_challenge_method.is_some());
-    if pkce_missing || (!code_challenge.is_empty() && code_challenge_method.is_none()) {
+    if signed.code_challenge.is_some() != signed.code_challenge_method.is_some()
+        || (signed.code_challenge.is_none() && client.pkce_required())
+    {
         return Err(handlers_common::bad_request(
             "PKCE is required (code_challenge with code_challenge_method=S256)",
         ));
     }
-    let Some(response_mode) =
-        parse_response_mode(jar.response_mode.as_deref().or(q.response_mode.as_deref()))
-    else {
+    let Some(response_mode) = parse_response_mode(signed.response_mode.as_deref()) else {
         return Err(handlers_common::bad_request("unsupported response_mode"));
     };
-    let resource = match jar.resource.as_deref() {
+    let resource = match signed.resource.as_deref() {
         None => None,
         Some(r) => Some(registered_resource_or_refusal(state, realm, r).await?),
     };
 
-    Ok(AuthorizeParams {
-        client_id: client_id.clone(),
-        redirect_uri,
-        scope: jar.scope.unwrap_or_else(|| q.scope.clone()),
-        state: state_param,
-        code_challenge: (!code_challenge.is_empty()).then_some(code_challenge),
-        code_challenge_method,
-        nonce: optional(&jar.nonce.unwrap_or_else(|| q.nonce.clone())),
-        prompt: jar.prompt.unwrap_or_else(|| q.prompt.clone()),
+    let params = AuthorizeParams {
+        client_id: signed.client_id,
+        redirect_uri: signed.redirect_uri,
+        scope: signed.scope,
+        state: signed.state,
+        code_challenge: signed.code_challenge,
+        code_challenge_method: signed.code_challenge_method,
+        nonce: signed.nonce.filter(|n| !n.is_empty()),
+        prompt: signed.prompt.unwrap_or_default(),
         response_mode,
         resource,
-        organization: jar
-            .organization
-            .or_else(|| q.organization.clone())
-            .filter(|o| !o.is_empty()),
+        organization: signed.organization.filter(|o| !o.is_empty()),
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
-    })
+        resume: None,
+    };
+    Ok((params, max_age.map(|secs| secs.to_string())))
 }
 
 async fn registered_resource_or_refusal(

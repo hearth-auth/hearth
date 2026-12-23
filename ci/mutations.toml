@@ -184,13 +184,15 @@ find = '''
             UserStatus::Disabled => return Err(IdentityError::Unauthorized),
         }
 
-        if !derived {
+        if origin == SessionOrigin::SignIn {
+            self.check_held_second_factors(realm_id, user_id, context)?;
 '''
 replace = '''
             UserStatus::Disabled => {}
         }
 
-        if !derived {
+        if origin == SessionOrigin::SignIn {
+            self.check_held_second_factors(realm_id, user_id, context)?;
 '''
 
 [[mutation]]
@@ -222,24 +224,4 @@ find = '''
 '''
 replace = '''
     if let Some(client_id) = client_id {
-'''
-
-[[mutation]]
-id = "invariant-pre-token-webhook"
-file = "src/identity/engine/token_claims.rs"
-test = "a_failing_fail_closed_webhook_stops_the_token"
-cargo_args = "--features hearth/dev-endpoints --test entry_point_invariants"
-why = "A failing pre-token webhook with on_error fail_closed must stop the token."
-find = '''
-                PreTokenWebhookErrorPolicy::FailClosed => {
-                    Err(IdentityError::PreTokenWebhookFailed {
-                        reason: e.to_string(),
-                    })
-                }
-'''
-replace = '''
-                PreTokenWebhookErrorPolicy::FailClosed => {
-                    let _ = e;
-                    Ok(CustomClaims::new())
-                }
 '''

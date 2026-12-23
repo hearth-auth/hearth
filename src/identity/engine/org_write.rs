@@ -4,7 +4,7 @@ use crate::identity::keys;
 use crate::identity::types::Organization;
 use crate::storage::Precondition;
 
-use super::scim_ids::LinkedRows;
+use super::user_write::LinkedRows;
 use super::EmbeddedIdentityEngine;
 
 impl EmbeddedIdentityEngine {

@@ -107,6 +107,17 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
+    pub(super) fn require_realm_to_configure(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(), IdentityError> {
+        match self.get_realm(realm_id)?.map(|realm| realm.status()) {
+            None => Err(IdentityError::RealmNotFound),
+            Some(RealmStatus::DeletingInProgress) => Err(IdentityError::RealmSuspended),
+            Some(_) => Ok(()),
+        }
+    }
+
     pub(super) fn check_resource_quota(
         &self,
         realm_id: &RealmId,
@@ -172,10 +183,6 @@ impl EmbeddedIdentityEngine {
                 }
                 precondition(realm)?;
                 if let Some(ref config) = request.config {
-                    if let Some(ref wh) = config.pre_token_webhook {
-                        wh.validate()
-                            .map_err(|reason| IdentityError::InvalidInput { reason })?;
-                    }
                     if let Some(ref wh) = config.approval_webhook {
                         wh.validate()
                             .map_err(|reason| IdentityError::InvalidInput { reason })?;
@@ -261,10 +268,6 @@ impl RealmEngine for EmbeddedIdentityEngine {
         let realm_id = RealmId::generate();
         let config = request.config.clone().unwrap_or_default();
 
-        if let Some(ref wh) = config.pre_token_webhook {
-            wh.validate()
-                .map_err(|reason| IdentityError::InvalidInput { reason })?;
-        }
         if let Some(ref wh) = config.approval_webhook {
             wh.validate()
                 .map_err(|reason| IdentityError::InvalidInput { reason })?;
@@ -443,7 +446,6 @@ impl RealmEngine for EmbeddedIdentityEngine {
             })?
             .map(|(before, _)| before);
         let realm_exists = existing_realm.is_some();
-        let sys_realm = keys::system_realm_id();
         if realm_exists {
             self.publish_control(Some(control::ControlOp::SetRealmStatus(
                 realm_id.clone(),
@@ -465,6 +467,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
 
         if cascade_count > background_threshold {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                self.record_realm_deleted(realm_id)?;
                 self.spawn_realm_cascade(
                     &handle,
                     realm_id,
@@ -501,13 +504,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::RealmNotFound);
         }
 
-        self.record_audit(
-            &sys_realm,
-            None,
-            AuditAction::RealmDeleted,
-            "realm",
-            &realm_id.as_uuid().to_string(),
-        )?;
+        self.record_realm_deleted(realm_id)?;
 
         Ok(())
     }

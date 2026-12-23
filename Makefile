@@ -845,6 +845,9 @@ seed-large-reset:
 
 HELM ?= helm
 HELM_CHART := deploy/helm/hearth
+# The config checksum is ignored: release-bump.sh changes the version labels that
+# it covers, and the ConfigMap itself is in the snapshot.
+HELM_SNAPSHOT_DIFF := diff -I '^ *checksum/config: [0-9a-f]*$$'
 
 ## Lint the Hearth Helm chart. Exits non-zero on any warning or error.
 helm-lint:
@@ -864,18 +867,18 @@ helm-template:
 			> $(HELM_CHART)/tests/prod.yaml; \
 		echo "✓ Snapshots updated: $(HELM_CHART)/tests/"; \
 	else \
-		tmp_dir=$$(mktemp -d); \
 		$(HELM) template hearth $(HELM_CHART) --namespace hearth \
-			> $$tmp_dir/default.yaml; \
+			| $(HELM_SNAPSHOT_DIFF) $(HELM_CHART)/tests/default.yaml - \
+			|| { echo "ERROR: default.yaml snapshot drift. Run: make helm-template UPDATE=1"; exit 1; }; \
 		$(HELM) template hearth $(HELM_CHART) -f $(HELM_CHART)/values-prod.yaml --namespace hearth \
-			> $$tmp_dir/prod.yaml; \
-		diff $(HELM_CHART)/tests/default.yaml $$tmp_dir/default.yaml \
-			|| (echo "ERROR: default.yaml snapshot drift. Run: make helm-template UPDATE=1" && rm -rf $$tmp_dir && exit 1); \
-		diff $(HELM_CHART)/tests/prod.yaml $$tmp_dir/prod.yaml \
-			|| (echo "ERROR: prod.yaml snapshot drift. Run: make helm-template UPDATE=1" && rm -rf $$tmp_dir && exit 1); \
-		rm -rf $$tmp_dir; \
+			| $(HELM_SNAPSHOT_DIFF) $(HELM_CHART)/tests/prod.yaml - \
+			|| { echo "ERROR: prod.yaml snapshot drift. Run: make helm-template UPDATE=1"; exit 1; }; \
 		echo "✓ Helm snapshots match."; \
 	fi
+	@echo "Checking that helm uninstall keeps the data volume..."
+	@$(HELM) template hearth $(HELM_CHART) --show-only templates/pvc.yaml \
+		| grep -qE '^ +"?helm\.sh/resource-policy"?: keep$$' \
+		|| (echo "ERROR: the PVC has no 'helm.sh/resource-policy: keep' annotation, so helm uninstall deletes all data." && exit 1)
 	@echo "Checking single-writer guard (replicaCount > 1 must fail to render)..."
 	@if $(HELM) template hearth $(HELM_CHART) --set replicaCount=2 --namespace hearth >/dev/null 2>&1; then \
 		echo "ERROR: chart rendered with replicaCount=2. Hearth is single-writer (exclusive"; \

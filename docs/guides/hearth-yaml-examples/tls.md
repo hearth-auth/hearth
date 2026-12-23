@@ -5,7 +5,7 @@ Return to the [example index](./index.md) for a full list of all examples.
 
 Hearth can terminate TLS itself using a PEM certificate and key. When `tls_cert_path` is set,
 Hearth automatically starts an HTTP→HTTPS redirect listener on `port - 1` (or port 80 when
-`port: 443`). Send `SIGHUP` to hot-reload the certificate without restarting the process.
+`port: 443`). Renewed files are used within a minute; send `SIGHUP` to load them at once.
 
 For deployments that already terminate TLS at a load balancer or ingress, leave these fields
 absent and configure `server.trusted_proxies` + `server.trust_forwarded_proto` instead.

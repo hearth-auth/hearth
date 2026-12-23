@@ -319,7 +319,9 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param null|\Hearth\Generated\Admin\Model\AdminAddGroupMemberRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberRequestEntityTooLargeException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminGroupMembership : \Psr\Http\Message\ResponseInterface)
      */
@@ -576,16 +578,6 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     }
     /**
      * @param string $realmId
-     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
-     *
-     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
-     */
-    public function adminSvBumpAll(string $realmId, string $fetch = self::FETCH_OBJECT)
-    {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminSvBumpAll($realmId), $fetch);
-    }
-    /**
-     * @param string $realmId
      * @param string $userId
      * @param null|\stdClass $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
@@ -615,6 +607,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleRequestEntityTooLargeException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRole : \Psr\Http\Message\ResponseInterface)
      */
@@ -653,7 +646,10 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $id
      * @param null|\Hearth\Generated\Admin\Model\AdminUpdateRoleRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleRequestEntityTooLargeException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRole : \Psr\Http\Message\ResponseInterface)
      */
@@ -674,16 +670,6 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     public function adminListRoleMembers(string $id, array $queryParameters = [], string $fetch = self::FETCH_OBJECT)
     {
         return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminListRoleMembers($id, $queryParameters), $fetch);
-    }
-    /**
-     * @param string $sessionId
-     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
-     *
-     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
-     */
-    public function adminSvBumpSession(string $sessionId, string $fetch = self::FETCH_OBJECT)
-    {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminSvBumpSession($sessionId), $fetch);
     }
     /**
      * @param array{

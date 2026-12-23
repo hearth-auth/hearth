@@ -1,4 +1,5 @@
 use super::*;
+use crate::audit::{acting_as, Actor, AuditContext, AuditQuery};
 
 #[test]
 fn create_realm_returns_assigned_id() {
@@ -213,142 +214,6 @@ fn update_nonexistent_realm_returns_not_found() {
         )
         .expect_err("should fail");
     assert!(matches!(err, IdentityError::RealmNotFound));
-}
-
-#[test]
-fn update_realm_rejects_webhook_config_without_hmac_secret() {
-    use crate::identity::types::{PreTokenWebhookConfig, PreTokenWebhookErrorPolicy};
-
-    let (_dir, engine, _clock) = setup_engine();
-    let realm = engine
-        .create_realm(&CreateRealmRequest {
-            name: "webhook-realm".to_string(),
-            config: None,
-        })
-        .expect("create realm");
-
-    let err = engine
-        .update_realm(
-            realm.id(),
-            &UpdateRealmRequest {
-                config: Some(RealmConfig {
-                    pre_token_webhook: Some(PreTokenWebhookConfig {
-                        url: "https://localhost:9999/enrich".to_string(),
-                        timeout_ms: 1000,
-                        on_error: PreTokenWebhookErrorPolicy::FailOpen,
-                        hmac_secret: None,
-                    }),
-                    ..RealmConfig::default()
-                }),
-                ..UpdateRealmRequest::default()
-            },
-        )
-        .expect_err("must reject webhook without hmac_secret");
-
-    assert!(
-        matches!(err, IdentityError::InvalidInput { .. }),
-        "expected InvalidInput, got {err:?}"
-    );
-    if let IdentityError::InvalidInput { reason } = err {
-        assert!(
-            reason.contains("hmac_secret"),
-            "error reason must mention hmac_secret, got: {reason}"
-        );
-    }
-}
-
-#[test]
-fn update_realm_rejects_webhook_config_with_empty_hmac_secret() {
-    use crate::identity::types::{PreTokenWebhookConfig, PreTokenWebhookErrorPolicy};
-
-    let (_dir, engine, _clock) = setup_engine();
-    let realm = engine
-        .create_realm(&CreateRealmRequest {
-            name: "webhook-realm-empty".to_string(),
-            config: None,
-        })
-        .expect("create realm");
-
-    let err = engine
-        .update_realm(
-            realm.id(),
-            &UpdateRealmRequest {
-                config: Some(RealmConfig {
-                    pre_token_webhook: Some(PreTokenWebhookConfig {
-                        url: "https://localhost:9999/enrich".to_string(),
-                        timeout_ms: 1000,
-                        on_error: PreTokenWebhookErrorPolicy::FailOpen,
-                        hmac_secret: Some(String::new()),
-                    }),
-                    ..RealmConfig::default()
-                }),
-                ..UpdateRealmRequest::default()
-            },
-        )
-        .expect_err("must reject webhook with empty hmac_secret");
-
-    assert!(
-        matches!(err, IdentityError::InvalidInput { .. }),
-        "expected InvalidInput, got {err:?}"
-    );
-}
-
-#[test]
-fn update_realm_accepts_webhook_config_with_hmac_secret() {
-    use crate::identity::types::{PreTokenWebhookConfig, PreTokenWebhookErrorPolicy};
-
-    let (_dir, engine, _clock) = setup_engine();
-    let realm = engine
-        .create_realm(&CreateRealmRequest {
-            name: "webhook-realm-ok".to_string(),
-            config: None,
-        })
-        .expect("create realm");
-
-    engine
-        .update_realm(
-            realm.id(),
-            &UpdateRealmRequest {
-                config: Some(RealmConfig {
-                    pre_token_webhook: Some(PreTokenWebhookConfig {
-                        url: "https://localhost:9999/enrich".to_string(),
-                        timeout_ms: 1000,
-                        on_error: PreTokenWebhookErrorPolicy::FailOpen,
-                        hmac_secret: Some("my-strong-secret".to_string()),
-                    }),
-                    ..RealmConfig::default()
-                }),
-                ..UpdateRealmRequest::default()
-            },
-        )
-        .expect("webhook config with hmac_secret must be accepted");
-}
-
-#[test]
-fn create_realm_rejects_webhook_config_without_hmac_secret() {
-    use crate::identity::types::{PreTokenWebhookConfig, PreTokenWebhookErrorPolicy};
-
-    let (_dir, engine, _clock) = setup_engine();
-
-    let err = engine
-        .create_realm(&CreateRealmRequest {
-            name: "webhook-realm-create".to_string(),
-            config: Some(RealmConfig {
-                pre_token_webhook: Some(PreTokenWebhookConfig {
-                    url: "https://localhost:9999/enrich".to_string(),
-                    timeout_ms: 1000,
-                    on_error: PreTokenWebhookErrorPolicy::FailOpen,
-                    hmac_secret: None,
-                }),
-                ..RealmConfig::default()
-            }),
-        })
-        .expect_err("must reject webhook without hmac_secret on create");
-
-    assert!(
-        matches!(err, IdentityError::InvalidInput { .. }),
-        "expected InvalidInput, got {err:?}"
-    );
 }
 
 #[test]
@@ -896,4 +761,95 @@ fn populate_realm_status_cache_fails_hard_on_corrupted_record() {
              (fail-closed, not fail-open)"
         );
     }
+}
+
+#[tokio::test]
+async fn a_realm_deletion_in_the_background_names_the_admin_before_it_starts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = StorageConfig::dev(dir.path().to_path_buf());
+    let storage =
+        Arc::new(EmbeddedStorageEngine::open(config).expect("open")) as Arc<dyn StorageEngine>;
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000))) as Arc<dyn Clock>;
+    let audit = Arc::new(EmbeddedAuditEngine::new(
+        Arc::clone(&storage),
+        Arc::clone(&clock),
+    ));
+    let engine = EmbeddedIdentityEngine::new(
+        storage,
+        clock,
+        IdentityConfig {
+            credential: CredentialConfig::fast_for_testing(),
+            cascade_background_threshold: 0,
+            ..IdentityConfig::default()
+        },
+        Arc::clone(&audit) as Arc<dyn AuditEngine>,
+    )
+    .expect("engine creation");
+    let realm = create_test_realm(&engine);
+    archive_test_realm(&engine, &realm);
+    let admin = UserId::generate();
+    let who = AuditContext {
+        actor: Actor::User(admin.clone()),
+        metadata: None,
+    };
+
+    acting_as(Some(who), || engine.delete_realm(&realm)).expect("delete realm");
+
+    let query = AuditQuery {
+        action: Some(AuditAction::RealmDeleted),
+        ..AuditQuery::for_realm(keys::system_realm_id())
+    };
+    let events = || audit.query(&query).expect("audit query");
+    assert_eq!(events().len(), 1, "recorded before the deletion runs");
+    assert_eq!(events()[0].actor, admin.as_uuid().to_string());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while engine.get_realm(&realm).expect("get realm").is_some() {
+        assert!(tokio::time::Instant::now() < deadline, "the deletion ends");
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(events().len(), 1, "one event for one deletion");
+}
+
+#[tokio::test]
+async fn a_realm_stays_untouched_when_its_deletion_cannot_be_recorded() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = StorageConfig::dev(dir.path().to_path_buf());
+    let storage =
+        Arc::new(EmbeddedStorageEngine::open(config).expect("open")) as Arc<dyn StorageEngine>;
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000))) as Arc<dyn Clock>;
+    let audit = super::delegation_audit_required::RefusesOneAction {
+        inner: Arc::new(EmbeddedAuditEngine::new(
+            Arc::clone(&storage),
+            Arc::clone(&clock),
+        )),
+        action: AuditAction::RealmDeleted,
+    };
+    let engine = EmbeddedIdentityEngine::new(
+        storage,
+        clock,
+        IdentityConfig {
+            credential: CredentialConfig::fast_for_testing(),
+            cascade_background_threshold: 0,
+            ..IdentityConfig::default()
+        },
+        Arc::new(audit) as Arc<dyn AuditEngine>,
+    )
+    .expect("engine creation");
+    let realm = create_test_realm(&engine);
+    let user = create_test_user(&engine, &realm);
+    archive_test_realm(&engine, &realm);
+
+    let refused = engine.delete_realm(&realm).expect_err("not recorded");
+    assert!(
+        matches!(refused, IdentityError::AuditFailure { .. }),
+        "{refused:?}"
+    );
+    assert!(engine.get_realm(&realm).expect("get realm").is_some());
+    assert!(
+        engine
+            .get_user(&realm, user.id())
+            .expect("get user")
+            .is_some(),
+        "nothing was deleted"
+    );
 }

@@ -14,7 +14,7 @@
     <a href="/ui/admin/realms/{{ realm_name }}/users" class="text-ht-content-secondary hover:text-ht-content-primary">Users</a>
   {% endif %}
   <span class="text-ht-content-muted">›</span>
-  <a href="/ui/admin/realms/{{ realm_name }}/users/{{ user.id().as_uuid() }}{% if realm_name == "system" %}?admin_target=system{% endif %}" class="text-ht-content-secondary hover:text-ht-content-primary">{{ user.display_name() }}</a>
+  <a href="/ui/admin/realms/{{ realm_name }}/users/{{ user.id().as_uuid() }}" class="text-ht-content-secondary hover:text-ht-content-primary">{{ user.display_name() }}</a>
   <span class="text-ht-content-muted">›</span>
   <span class="font-medium text-ht-content-secondary" aria-current="page">Edit</span>
 </nav>
@@ -158,7 +158,7 @@
               class="btn-ember rounded px-4 py-2 text-sm font-semibold">
         Save changes
       </button>
-      <a href="/ui/admin/realms/{{ realm_name }}/users/{{ user.id().as_uuid() }}{% if realm_name == "system" %}?admin_target=system{% endif %}" class="text-sm font-medium text-ht-content-muted hover:text-ht-content-secondary">Cancel</a>
+      <a href="/ui/admin/realms/{{ realm_name }}/users/{{ user.id().as_uuid() }}" class="text-sm font-medium text-ht-content-muted hover:text-ht-content-secondary">Cancel</a>
     </div>
   </form>
 </div>

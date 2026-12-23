@@ -100,6 +100,7 @@ pub struct ImportClientRequest {
     pub mfa_required: Option<bool>,
     pub created_at: Option<Timestamp>,
     pub require_pkce: Option<bool>,
+    pub yaml_managed: bool,
 }
 
 #[derive(Clone, Debug)]

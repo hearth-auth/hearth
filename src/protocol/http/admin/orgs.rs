@@ -20,7 +20,7 @@ use crate::identity::{
     CreateOrganizationRequest, OrgMfaSetting, Organization, OrganizationConfig, OrganizationStatus,
     UpdateOrganizationRequest,
 };
-use crate::protocol::role_ceiling::Grant;
+use crate::protocol::role_ceiling::{Grant, Recipient};
 
 #[derive(Debug, Serialize)]
 struct OrganizationDto {
@@ -379,7 +379,15 @@ pub(super) async fn admin_add_additional_role(
         }
         Err(e) => return rbac_error_to_response(&e).into_response(),
     };
-    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [Grant::Role(&role.id)]) {
+    if let Err(refusal) = auth
+        .may_grant(
+            &state,
+            &auth.realm_id,
+            [Grant::Role(&role.id)],
+            Recipient::User(&user_id),
+        )
+        .await
+    {
         return refusal;
     }
     match state

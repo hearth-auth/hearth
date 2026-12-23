@@ -1,9 +1,10 @@
 use crate::core::{OrganizationId, RealmId, Uri, UserId};
 use crate::identity::oidc::OAuthClient;
 use crate::identity::prelude::*;
-use crate::identity::types::{AuthorizationScopes, ConsentKey};
+use crate::identity::tokens::{parse_issued_client_id, TokenClaims};
+use crate::identity::types::{AuthorizationScopes, ConsentKey, User};
 use crate::identity::{ClientTrustLevel, IdentityError};
-use crate::rbac::{RbacError, ResolvedPermissions, ScopeMode, ScopeRequest};
+use crate::rbac::{Permission, RbacError, ResolvedPermissions, ScopeMode, ScopeRequest};
 
 use super::EmbeddedIdentityEngine;
 
@@ -192,5 +193,74 @@ impl EmbeddedIdentityEngine {
             consent,
             org_id,
         })
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    pub(super) fn token_grant(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        org_id: Option<&OrganizationId>,
+    ) -> Result<Option<(User, Option<OAuthClient>, ResolvedPermissions)>, IdentityError> {
+        let Ok(user_id) = Self::parse_user_id_claim(claims) else {
+            return Ok(None);
+        };
+        let Some(user) = self.get_user(realm_id, &user_id)? else {
+            return Ok(None);
+        };
+        let client = match claims.client_id() {
+            None => None,
+            Some(raw) => {
+                let Some(client_id) = parse_issued_client_id(raw) else {
+                    return Ok(None);
+                };
+                let Some(client) = self.get_client(realm_id, &client_id)? else {
+                    return Ok(None);
+                };
+                Some(client)
+            }
+        };
+        let resource = claims
+            .aud
+            .resource(&self.config.token.audience)
+            .and_then(|r| Uri::try_from(r.to_string()).ok());
+        match self.grant_scopes(
+            realm_id,
+            &ScopeGrant {
+                user_id: Some(&user_id),
+                client: client.as_ref(),
+                requested: &scope_list(claims.scope.as_deref()),
+                resource: resource.as_ref(),
+                org_id,
+                mode: ScopeMode::Reissue,
+                narrowed: self.grant_family_narrowed(realm_id, claims.fid.as_deref()),
+                issuing: true,
+            },
+        ) {
+            Ok(resolved) => Ok(Some((user, client, resolved))),
+            Err(IdentityError::InvalidGrant { .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(super) fn permissions_within_token(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        permissions: &[Permission],
+    ) -> Result<bool, IdentityError> {
+        let org_id = self.active_org_context(
+            realm_id,
+            claims.oid.as_deref().and_then(|oid| oid.parse().ok()),
+        );
+        let held = self
+            .token_grant(realm_id, claims, org_id.as_ref())?
+            .map(|(_, _, resolved)| resolved.permissions)
+            .unwrap_or_default();
+        let delegated = claims.act.is_some();
+        Ok(permissions.iter().all(|p| {
+            held.contains(p) && (!delegated || claims.permissions.iter().any(|c| c == p.as_str()))
+        }))
     }
 }

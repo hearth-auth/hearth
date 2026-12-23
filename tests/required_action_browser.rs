@@ -42,6 +42,17 @@ impl EmailSender for CapturingMail {
 }
 
 impl Outbox {
+    async fn wait_for(&self, needle: &str) {
+        let arrived = async {
+            while !self.mail.lock().unwrap().iter().any(|m| m.contains(needle)) {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), arrived)
+            .await
+            .unwrap_or_else(|_| panic!("no mail says {needle:?}"));
+    }
+
     fn last_mail(&self) -> String {
         self.mail
             .lock()
@@ -491,7 +502,7 @@ async fn totp_enrolment_completes_in_a_real_browser() {
     let html = open(&mut browser, &page).await;
     let secret = rig
         .identity
-        .load_pending_totp_secret(&rig.realm_id, &user)
+        .load_pending_totp_secret(&rig.realm_id, &user, None)
         .expect("load secret")
         .expect("a pending enrolment");
     let resp = submit(&mut browser, &html, &page, &[("code", &totp_now(&secret))]).await;
@@ -510,7 +521,7 @@ async fn totp_enrolment_refuses_a_forged_post() {
     let html = open(&mut browser, &page).await;
     let secret = rig
         .identity
-        .load_pending_totp_secret(&rig.realm_id, &user)
+        .load_pending_totp_secret(&rig.realm_id, &user, None)
         .expect("load secret")
         .expect("a pending enrolment");
     let forged = submit_forged(&mut browser, &html, &page, &[("code", &totp_now(&secret))]).await;
@@ -695,7 +706,7 @@ async fn completing_enrol_mfa_clears_it_from_the_account() {
     let html = open(&mut browser, &page).await;
     let secret = rig
         .identity
-        .load_pending_totp_secret(&rig.realm_id, &user)
+        .load_pending_totp_secret(&rig.realm_id, &user, None)
         .expect("load secret")
         .expect("a pending enrolment");
     let resp = submit(&mut browser, &html, &page, &[("code", &totp_now(&secret))]).await;
@@ -854,6 +865,13 @@ async fn begin_registration(browser: &mut Browser, csrf: &str) -> Vec<u8> {
         opts["authenticatorSelection"]["userVerification"], "required",
         "a login-time passkey must prove user verification: {opts}"
     );
+    let algorithms: Vec<_> = opts["pubKeyCredParams"]
+        .as_array()
+        .expect("algorithms")
+        .iter()
+        .map(|offer| offer["alg"].as_i64())
+        .collect();
+    assert_eq!(algorithms, [Some(-7), Some(-8)], "{opts}");
     data_encoding::BASE64URL_NOPAD
         .decode(opts["challenge"].as_str().expect("challenge").as_bytes())
         .expect("b64 challenge")
@@ -968,6 +986,7 @@ async fn a_totp_holder_in_a_passkey_realm_enrols_a_passkey_too() {
         "the authorization resumes: {body}"
     );
     assert_eq!(passkeys(&rig, &user), 1);
+    rig.outbox.wait_for("A passkey was added").await;
 }
 
 #[tokio::test]
@@ -1220,7 +1239,7 @@ async fn enrol_email_otp(rig: &Rig, browser: &mut Browser, page: &str) -> axum::
 }
 
 #[tokio::test]
-async fn an_email_otp_enrolled_after_a_magic_link_is_not_a_second_factor() {
+async fn an_email_otp_enrolled_after_a_magic_link_signs_in_and_is_not_a_second_factor() {
     let rig = build_rig(&["email_otp"]);
     let email = "jar-magic-emailotp@example.com";
     user_with_actions(&rig, email, vec![RequiredAction::EnrollEmailOtp]);
@@ -1250,14 +1269,11 @@ async fn an_email_otp_enrolled_after_a_magic_link_is_not_a_second_factor() {
     let page = location(&resp).expect("the link redirects");
     let resp = enrol_email_otp(&rig, &mut browser, &page).await;
 
+    assert_eq!(location(&resp).as_deref(), Some("/ui"));
     assert_eq!(
-        resp.status(),
-        StatusCode::FORBIDDEN,
-        "a magic link plus an email OTP from the same inbox is one factor: no session"
-    );
-    assert!(
-        !browser.has_cookie("hearth_ui_session"),
-        "no session was opened on the strength of the same inbox twice"
+        jar_session_proof(&rig, &browser),
+        hearth::identity::MfaProof::None,
+        "a magic link plus an email OTP from the same inbox is one factor"
     );
 }
 
@@ -1286,4 +1302,5 @@ async fn an_email_otp_enrolled_after_a_password_login_proves_the_inbox() {
         jar_session_proof(&rig, &browser),
         hearth::identity::MfaProof::EmailOtp
     );
+    rig.outbox.wait_for("E-mail codes were turned on").await;
 }

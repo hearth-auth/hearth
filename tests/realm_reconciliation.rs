@@ -252,7 +252,7 @@ async fn reconcile_federation_wires_claim_mappings_to_idp() {
                 "https://login.microsoftonline.com/tenant-id/discovery/v2.0/keys".to_string(),
             ),
             client_id: Some("app-id".to_string()),
-            client_secret: Some("app-secret".to_string()),
+            client_secret: Some(hearth::core::FormSecret::new("app-secret".to_string())),
             scopes: None,
             claim_mappings: Some(claim_mappings.clone()),
             leeway_seconds: None,
@@ -703,6 +703,55 @@ realms:
 }
 
 #[tokio::test]
+async fn a_reload_moves_a_role_to_the_other_end_of_the_longest_chain() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let config = |names: &[String]| {
+        let mut roles: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| hearth::config::RoleYamlConfig {
+                name: name.clone(),
+                description: None,
+                permissions: vec![],
+                parents: i
+                    .checked_sub(1)
+                    .map(|p| names[p].clone())
+                    .into_iter()
+                    .collect(),
+                scope_kind: None,
+            })
+            .collect();
+        if names[0] != "r00" {
+            roles.reverse();
+        }
+        let realm = RealmYamlConfig {
+            roles: Some(roles),
+            ..RealmYamlConfig::default()
+        };
+        config_with_realms(Some(HashMap::from([("portal".to_string(), realm)])))
+    };
+    let mut names: Vec<String> = (0..10).map(|i| format!("r{i:02}")).collect();
+    reconcile_realms(harness.identity(), harness.authz(), &config(&names)).expect("first");
+    names.rotate_right(1);
+    reconcile_realms(harness.identity(), harness.authz(), &config(&names)).expect("reload");
+
+    let realm = harness
+        .identity()
+        .get_realm_by_name("portal")
+        .expect("get")
+        .expect("portal");
+    let role = |name: &str| {
+        harness
+            .rbac()
+            .get_role_by_name(realm.id(), name)
+            .expect("lookup")
+            .expect("role")
+    };
+    assert_eq!(role("r09").parent_roles, []);
+    assert_eq!(role("r00").parent_roles, [role("r09").id]);
+}
+
+#[tokio::test]
 async fn no_file_can_archive_an_organization_that_was_created_at_runtime() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();
@@ -738,4 +787,122 @@ async fn no_file_can_archive_an_organization_that_was_created_at_runtime() {
             .expect("the organization is still there");
         assert_eq!(stored.status(), OrganizationStatus::Active, "{file}");
     }
+}
+
+#[derive(Clone, Default)]
+struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_reload_logs_how_many_holders_it_takes_over_a_token_limit() {
+    use hearth::core::{OrganizationId, UserId};
+    use hearth::rbac::{AssignRoleRequest, CreateGroupRequest, GroupMember, Scope, Subject};
+
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let reload = |permissions: usize| {
+        let names: Vec<String> = (0..permissions).map(|n| format!("docs.p{n}")).collect();
+        let role =
+            |name: &str, permissions: &[String], parents: &[&str]| hearth::config::RoleYamlConfig {
+                name: name.to_string(),
+                description: None,
+                permissions: permissions.to_vec(),
+                parents: parents.iter().map(ToString::to_string).collect(),
+                scope_kind: Some("any".to_string()),
+            };
+        let realm = RealmYamlConfig {
+            permissions: Some(
+                names
+                    .iter()
+                    .map(|name| hearth::config::PermissionYamlConfig {
+                        name: name.clone(),
+                        display_name: name.clone(),
+                        description: None,
+                        category: None,
+                    })
+                    .collect(),
+            ),
+            roles: Some(vec![
+                role("base", &names, &[]),
+                role("editor", &[], &["base"]),
+                role("other", &names[..1], &[]),
+            ]),
+            ..RealmYamlConfig::default()
+        };
+        let config = config_with_realms(Some(HashMap::from([("portal".to_string(), realm)])));
+        let log = CapturedLog::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            reconcile_realms(harness.identity(), harness.authz(), &config).expect("reload");
+        });
+        let bytes = log.0.lock().expect("log").clone();
+        let text = String::from_utf8(bytes).expect("utf8");
+        text.lines()
+            .filter(|line| line.contains("over a token limit"))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(reload(50), [] as [&str; 0]);
+
+    let realm = harness.identity().get_realm_by_name("portal");
+    let realm = realm.expect("get").expect("portal").id().clone();
+    let rbac = harness.rbac();
+    let assign = |subject: Subject, role: &str| {
+        let role = rbac.get_role_by_name(&realm, role).expect("lookup");
+        let req = AssignRoleRequest {
+            subject,
+            role_id: role.expect("role").id,
+            scope: Scope::Realm,
+            assigned_by: None,
+        };
+        rbac.assign_role(&realm, &req).expect("assign");
+    };
+    let users: Vec<UserId> = (0..4).map(|_| UserId::generate()).collect();
+    assign(Subject::User(users[0].clone()), "editor");
+    let req = CreateGroupRequest {
+        name: "staff".to_string(),
+        slug: "staff".to_string(),
+        description: None,
+    };
+    let group = rbac.create_group(&realm, &req).expect("group").id;
+    let member = GroupMember::User(users[1].clone());
+    rbac.add_group_member(&realm, &group, &member)
+        .expect("member");
+    assign(Subject::Group(group), "base");
+    rbac.add_additional_role(
+        &realm,
+        &OrganizationId::generate(),
+        &users[2],
+        "editor",
+        None,
+    )
+    .expect("extra role");
+    assign(Subject::User(users[3].clone()), "other");
+
+    let logged = reload(101);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    for part in ["users=3", "limit=permissions_per_token", "limit_value=100"] {
+        assert!(logged[0].contains(part), "{part}: {logged:?}");
+    }
+    for user in &users[..3] {
+        assert!(!logged[0].contains(&user.to_string()), "{logged:?}");
+    }
+    assert_eq!(
+        reload(101),
+        [] as [&str; 0],
+        "an unchanged file says nothing"
+    );
 }

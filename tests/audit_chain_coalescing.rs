@@ -30,6 +30,8 @@ fn make_request(realm_id: RealmId, i: usize) -> CreateAuditEvent {
 #[test]
 fn concurrent_appends_coalesce_fsyncs() {
     const N: usize = 8;
+    const APPENDS_PER_THREAD: usize = 50;
+    const TOTAL: usize = N * APPENDS_PER_THREAD;
 
     let tmp = tempfile::tempdir().expect("tempdir");
     let storage_engine = prod_storage(&tmp);
@@ -53,9 +55,11 @@ fn concurrent_appends_coalesce_fsyncs() {
             let b = Arc::clone(&start_barrier);
             std::thread::spawn(move || {
                 b.wait();
-                audit
-                    .append(&make_request(realm, i + 1))
-                    .expect("concurrent append")
+                for n in 0..APPENDS_PER_THREAD {
+                    audit
+                        .append(&make_request(realm.clone(), i * APPENDS_PER_THREAD + n + 1))
+                        .expect("concurrent append");
+                }
             })
         })
         .collect();
@@ -68,11 +72,11 @@ fn concurrent_appends_coalesce_fsyncs() {
     let fsyncs = sync_after - sync_before;
 
     assert!(
-        fsyncs < N as u64,
-        "expected WAL fsyncs to coalesce: got {fsyncs} for {N} concurrent appends. \
+        fsyncs < TOTAL as u64,
+        "expected WAL fsyncs to coalesce: got {fsyncs} for {TOTAL} concurrent appends. \
          With the chain lock released before the fsync wait, concurrent appenders \
-         should share a single group-commit batch (fsyncs < N). \
-         If fsyncs == N the chain lock is still held across the fsync wait (HEA-1948)."
+         should share a single group-commit batch (fsyncs < appends). \
+         If the numbers are equal, the chain lock is still held across the fsync wait (HEA-1948)."
     );
 }
 

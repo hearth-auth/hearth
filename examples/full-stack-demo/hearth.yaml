@@ -41,6 +41,7 @@ realms:
     applications:
       hearth-hub:
         name: "Hearth Hub"
+        trust_level: first_party
         # Public client — no client secret; PKCE is required.
         confidential: false
         redirect_uris:
@@ -61,6 +62,7 @@ realms:
       # DEMO_API_CLIENT_SECRET to override it (demo.sh passes it to both sides).
       notes-api:
         name: "Hearth Hub API"
+        trust_level: first_party
         confidential: true
         client_secret: "${DEMO_API_CLIENT_SECRET:-hearth-demo-api-secret-not-for-production}"
         grant_types:

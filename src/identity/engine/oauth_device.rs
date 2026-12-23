@@ -8,7 +8,9 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{OAuthClient, OidcTokenResponse, StoredDeviceCode};
 use crate::identity::prelude::*;
+use crate::identity::step_up::SignedIn;
 use crate::identity::tokens::{issued_client_id, Audience, TokenClaims};
+use crate::identity::MfaProof;
 
 use super::EmbeddedIdentityEngine;
 
@@ -18,7 +20,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_code: &str,
         user_id: &UserId,
-        mfa_proof: crate::identity::MfaProof,
+        signed_in: Option<SignedIn>,
     ) -> Result<(), IdentityError> {
         use crate::identity::oidc::DeviceCodeStatus;
 
@@ -70,7 +72,8 @@ impl EmbeddedIdentityEngine {
         stored.status = DeviceCodeStatus::Approved {
             user_id: user_id.clone(),
         };
-        stored.mfa_proof = mfa_proof;
+        stored.mfa_proof = signed_in.map_or(MfaProof::None, |s| s.proof);
+        stored.signed_in_at = signed_in.map(|s| s.at);
         let updated_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
@@ -199,7 +202,8 @@ impl EmbeddedIdentityEngine {
             self.get_or_load_realm_signing_key(realm_id)?,
         )?;
 
-        let session = self.create_derived_session(realm_id, user_id, stored.mfa_proof)?;
+        let session =
+            self.create_derived_session(realm_id, user_id, stored.mfa_proof, stored.signed_in_at)?;
         let token_pair = self.issue_tokens_with_context(
             realm_id,
             user_id,
@@ -212,6 +216,7 @@ impl EmbeddedIdentityEngine {
                     .map(|s| s.split_whitespace().map(str::to_string).collect())
                     .unwrap_or_default(),
                 dpop_jkt: dpop_jkt.map(str::to_string),
+                resource: stored.resource.clone(),
                 ..Default::default()
             },
         )?;
@@ -241,7 +246,6 @@ impl EmbeddedIdentityEngine {
             amr: Vec::new(),
             cnf: None,
             custom: CustomClaims::new(),
-            sv: None,
         };
         let id_token =
             id_token_signer
@@ -290,6 +294,11 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         }
 
         Self::validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
+        let resource = request
+            .resource
+            .as_deref()
+            .map(|r| self.resolve_authorization_resource(realm_id, r))
+            .transpose()?;
         let requested_scopes = super::scope_grant::scope_list(request.scope.as_deref());
         self.grant_scopes(
             realm_id,
@@ -297,7 +306,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
                 user_id: None,
                 client: Some(&client),
                 requested: &requested_scopes,
-                resource: None,
+                resource: resource.as_ref(),
                 org_id: None,
                 mode: crate::rbac::ScopeMode::Request,
                 narrowed: false,
@@ -336,7 +345,9 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             ),
             interval,
             last_polled_at: None,
-            mfa_proof: crate::identity::MfaProof::None,
+            mfa_proof: MfaProof::None,
+            resource,
+            signed_in_at: None,
         };
         let stored_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -373,6 +384,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
                 |(_, stored)| crate::identity::oidc::PendingDeviceAuthorization {
                     client_id: stored.client_id,
                     scope: stored.scope,
+                    resource: stored.resource,
                 },
             ))
     }
@@ -431,6 +443,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         device_code: &str,
         client_id: &ClientId,
         dpop_jkt: Option<&str>,
+        resource: Option<&str>,
     ) -> Result<OidcTokenResponse, IdentityError> {
         use crate::identity::oidc::DeviceCodeStatus;
 
@@ -464,6 +477,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         if now >= stored.expires_at {
             return Err(IdentityError::DeviceCodeExpired);
         }
+        self.require_grant_resource(realm_id, resource, stored.resource.as_ref())?;
 
         if let Some(last_polled) = stored.last_polled_at {
             let elapsed_secs = (now.as_micros() - last_polled.as_micros()) / 1_000_000;
@@ -516,12 +530,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         user_code: &str,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
-        self.approve_device_code(
-            realm_id,
-            user_code,
-            user_id,
-            crate::identity::MfaProof::None,
-        )
+        self.approve_device_code(realm_id, user_code, user_id, None)
     }
 
     fn approve_device_from_session(
@@ -529,8 +538,8 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_code: &str,
         user_id: &UserId,
-        mfa_proof: crate::identity::MfaProof,
+        signed_in: SignedIn,
     ) -> Result<(), IdentityError> {
-        self.approve_device_code(realm_id, user_code, user_id, mfa_proof)
+        self.approve_device_code(realm_id, user_code, user_id, Some(signed_in))
     }
 }

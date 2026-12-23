@@ -110,6 +110,7 @@ async fn jwt_bearer_valid_assertion_issues_token() {
                 assertion,
                 scope: Some("read".to_string()),
                 dpop_jkt: None,
+                resource: None,
             },
         )
         .expect("jwt bearer token");
@@ -117,6 +118,94 @@ async fn jwt_bearer_valid_assertion_issues_token() {
     assert!(!resp.access_token().is_empty(), "must return access token");
     assert_eq!(resp.token_type(), "Bearer");
     assert!(resp.expires_in() > 0);
+}
+
+#[tokio::test]
+async fn jwt_bearer_token_for_a_resource_names_only_that_resource() {
+    let harness = common::TestHarness::in_process()
+        .await
+        .expect("harness setup");
+    let realm = create_realm(&harness);
+
+    let assertion_key = SigningKey::generate().expect("generate key");
+    let pk_b64 = URL_SAFE_NO_PAD.encode(assertion_key.public_key_bytes());
+
+    let client = harness
+        .identity()
+        .register_client(
+            &realm,
+            &RegisterClientRequest {
+                client_name: "JWT Bearer Client".to_string(),
+                redirect_uris: vec![],
+                client_secret: None,
+                grant_types: vec![JWT_BEARER_GRANT.to_string()],
+                trust_level: hearth::identity::ClientTrustLevel::FirstParty,
+                require_consent: false,
+                ..Default::default()
+            },
+        )
+        .expect("register client");
+
+    harness
+        .identity()
+        .update_client(
+            &realm,
+            client.client_id(),
+            &UpdateClientRequest {
+                assertion_public_key: Some(Some(pk_b64)),
+                ..Default::default()
+            },
+        )
+        .expect("set assertion key");
+
+    let audience = realm_issuer(&harness, &realm);
+
+    harness
+        .identity()
+        .register_protected_resource(
+            &realm,
+            &hearth::identity::RegisterProtectedResourceRequest {
+                resource_uri: "https://mcp.example.com".into(),
+                display_name: "MCP".into(),
+                scopes: vec![],
+                required_claims: vec![],
+                introspection_client_id: None,
+            },
+        )
+        .expect("register resource");
+    let request = |resource: &str| {
+        harness.identity().jwt_bearer_token(
+            &realm,
+            &JwtBearerRequest {
+                client_id: client.client_id().clone(),
+                assertion: make_assertion(
+                    &assertion_key,
+                    &client.client_id().as_uuid().to_string(),
+                    &audience,
+                    60,
+                    Some(uuid::Uuid::new_v4().to_string()),
+                ),
+                scope: None,
+                resource: Some(resource.to_string()),
+                dpop_jkt: None,
+            },
+        )
+    };
+    let refused = request("https://unknown.example.com");
+    assert!(
+        matches!(
+            refused,
+            Err(hearth::identity::IdentityError::InvalidTarget { .. })
+        ),
+        "an unregistered resource"
+    );
+    let token = request("https://mcp.example.com").expect("token");
+    assert_eq!(
+        hearth::identity::tokens::decode_claims_unverified(token.access_token())
+            .expect("claims")
+            .aud,
+        hearth::identity::tokens::Audience::single("https://mcp.example.com")
+    );
 }
 
 #[tokio::test]
@@ -173,6 +262,7 @@ async fn jwt_bearer_expired_assertion_rejected() {
                 assertion,
                 scope: None,
                 dpop_jkt: None,
+                resource: None,
             },
         )
         .expect_err("expired assertion must be rejected");
@@ -241,6 +331,7 @@ async fn jwt_bearer_jti_replay_rejected() {
                 assertion: assertion.clone(),
                 scope: Some("read".to_string()),
                 dpop_jkt: None,
+                resource: None,
             },
         )
         .expect("first use must succeed");
@@ -254,6 +345,7 @@ async fn jwt_bearer_jti_replay_rejected() {
                 assertion,
                 scope: None,
                 dpop_jkt: None,
+                resource: None,
             },
         )
         .expect_err("replay must be rejected");
@@ -323,6 +415,7 @@ async fn jwt_bearer_wrong_issuer_rejected() {
                 assertion,
                 scope: None,
                 dpop_jkt: None,
+                resource: None,
             },
         )
         .expect_err("wrong issuer must be rejected");
@@ -389,6 +482,7 @@ async fn jwt_bearer_wrong_audience_rejected() {
                 assertion,
                 scope: None,
                 dpop_jkt: None,
+                resource: None,
             },
         )
         .expect_err("wrong audience must be rejected");
@@ -443,6 +537,7 @@ async fn jwt_bearer_no_registered_key_rejected() {
                 assertion,
                 scope: None,
                 dpop_jkt: None,
+                resource: None,
             },
         )
         .expect_err("missing key must be rejected");
@@ -513,6 +608,7 @@ async fn jwt_bearer_tampered_signature_rejected() {
                 assertion: tampered,
                 scope: None,
                 dpop_jkt: None,
+                resource: None,
             },
         )
         .expect_err("tampered assertion must be rejected");
@@ -580,6 +676,7 @@ async fn jwt_bearer_no_jti_rejected() {
                 assertion,
                 scope: None,
                 dpop_jkt: None,
+                resource: None,
             },
         )
         .expect_err("assertion without jti must be rejected");
@@ -650,6 +747,7 @@ async fn jwt_bearer_sub_mismatch_rejected() {
                 assertion,
                 scope: None,
                 dpop_jkt: None,
+                resource: None,
             },
         )
         .expect_err("sub != client_id must be rejected");
@@ -717,6 +815,7 @@ async fn jwt_bearer_exp_too_far_future_rejected() {
                 assertion,
                 scope: None,
                 dpop_jkt: None,
+                resource: None,
             },
         )
         .expect_err("assertion with exp > 10 min must be rejected");
@@ -785,6 +884,7 @@ async fn jwt_bearer_corrupted_jti_bytes_returns_internal_error() {
                 assertion: assertion.clone(),
                 scope: Some("read".to_string()),
                 dpop_jkt: None,
+                resource: None,
             },
         )
         .expect("first use must succeed");
@@ -804,6 +904,7 @@ async fn jwt_bearer_corrupted_jti_bytes_returns_internal_error() {
                 assertion,
                 scope: None,
                 dpop_jkt: None,
+                resource: None,
             },
         )
         .expect_err("corrupted JTI bytes must produce an error");

@@ -257,6 +257,13 @@ async fn unlink_is_idempotent_second_call_errors() {
         )
         .unwrap();
     h.identity()
+        .set_password(
+            &realm,
+            user.id(),
+            &hearth::identity::CleartextPassword::from_string("another-way-to-sign-in".to_string()),
+        )
+        .expect("another way to sign in");
+    h.identity()
         .link_external_identity(&realm, user.id(), &idp, "s")
         .unwrap();
     h.identity()

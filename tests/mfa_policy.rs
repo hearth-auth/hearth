@@ -426,7 +426,7 @@ async fn an_org_mfa_change_is_audited() {
     });
     let events = mfa_events(&h, realm.id());
     assert_eq!(events.len(), 1, "{events:?}");
-    assert_eq!(events[0].resource_type, "organization");
+    assert_eq!(events[0].resource_type, "org");
     assert_eq!(events[0].resource_id, o.id().as_uuid().to_string());
     let meta = events[0].metadata.as_ref().expect("metadata");
     assert_eq!(meta["old"], false, "{meta}");

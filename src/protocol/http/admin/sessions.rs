@@ -11,7 +11,7 @@ use super::super::{
     extract_admin_auth, identity_error_to_response, require_admin_permission,
     require_user_admin_ceiling, AdminAuth, AppState,
 };
-use super::common::{require_user_in_realm, scoped_realm, PaginationParams};
+use super::common::{require_user_in_realm, PaginationParams};
 
 async fn require_session_owner_ceiling(
     state: &AppState,
@@ -24,97 +24,6 @@ async fn require_session_owner_ceiling(
         }
         Ok(None) => Ok(()),
         Err(e) => Err(identity_error_to_response(&e)),
-    }
-}
-
-pub(super) async fn admin_sv_bump_session(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(session_id_str): Path<String>,
-) -> Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-
-    let Ok(uuid) = uuid::Uuid::parse_str(&session_id_str) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "invalid session_id"})),
-        )
-            .into_response();
-    };
-    let session_id = crate::core::SessionId::new(uuid);
-    if let Err(e) = require_session_owner_ceiling(&state, &auth, &session_id).await {
-        return e.into_response();
-    }
-
-    let result = {
-        let identity = state.identity.clone();
-        let realm_id = auth.realm_id.clone();
-        identity.sv_bump_session(&realm_id, &session_id).await
-    };
-
-    match result {
-        Ok(new_min_sv) => Json(serde_json::json!({"new_min_sv": new_min_sv})).into_response(),
-        Err(crate::identity::IdentityError::SessionVersionDisabled) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "session versioning disabled for realm"})),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response(),
-    }
-}
-
-pub(super) async fn admin_sv_bump_all(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(realm_id_str): Path<String>,
-) -> Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.admin") {
-        return e.into_response();
-    }
-
-    let Ok(uuid) = uuid::Uuid::parse_str(&realm_id_str) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "invalid realm_id"})),
-        )
-            .into_response();
-    };
-    let realm_id = match scoped_realm(&state, &auth, RealmId::new(uuid)).await {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-
-    let result = {
-        let identity = state.identity.clone();
-        identity.sv_bump_all(&realm_id).await
-    };
-
-    match result {
-        Ok(bumped) => Json(serde_json::json!({"bumped": bumped})).into_response(),
-        Err(crate::identity::IdentityError::SessionVersionDisabled) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "session versioning disabled for realm"})),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e.to_string()})),
-        )
-            .into_response(),
     }
 }
 
@@ -141,6 +50,9 @@ pub(super) async fn admin_list_user_sessions(
     let user_id = crate::core::UserId::new(uuid);
     if let Err(resp) = require_user_in_realm(&state, &auth.realm_id, &user_id) {
         return resp;
+    }
+    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &user_id).await {
+        return e.into_response();
     }
     match state
         .identity

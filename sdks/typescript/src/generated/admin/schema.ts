@@ -681,23 +681,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/admin/realms/{realm_id}/sv-bump-all": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Bump all session versions in a realm */
-        post: operations["adminSvBumpAll"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/admin/realms/{realm_id}/users/{user_id}/required-actions": {
         parameters: {
             query?: never;
@@ -771,23 +754,6 @@ export interface paths {
         get: operations["adminListRoleMembers"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/sessions/{session_id}/sv-bump": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Bump session version (invalidates existing tokens) */
-        post: operations["adminSvBumpSession"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2603,8 +2569,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminGroupMembership"];
                 };
             };
-            /** @description Invalid member type or id */
+            /** @description Invalid member type or id, or `cycle_detected`: the group would contain itself */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The group holds permissions the caller lacks, or the member holds admin permissions the caller lacks */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2612,6 +2585,13 @@ export interface operations {
             };
             /** @description No such group in the realm */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `resource_exhausted`: the nested groups would be more than 10 levels deep */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2668,7 +2648,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The role holds permissions the caller lacks */
+            /** @description The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2880,7 +2860,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The role holds permissions the caller lacks */
+            /** @description The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3214,26 +3194,6 @@ export interface operations {
             };
         };
     };
-    adminSvBumpAll: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                realm_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description All session versions bumped */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
     adminPatchUserRequiredActions: {
         parameters: {
             query?: never;
@@ -3313,6 +3273,13 @@ export interface operations {
             };
             /** @description A role with this name exists */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `resource_exhausted`: the chain of parent roles would be more than 10 levels deep */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3410,8 +3377,29 @@ export interface operations {
                     "application/json": components["schemas"]["AdminRole"];
                 };
             };
+            /** @description Invalid field, or `cycle_detected`: the role would inherit from itself */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The role would hold permissions the caller lacks, or the change takes an admin permission from somebody who outranks the caller, or takes such a holder over a token limit */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description No such role in the realm */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `resource_exhausted`: the chain of parent roles would be more than 10 levels deep */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3435,26 +3423,6 @@ export interface operations {
         responses: {
             /** @description `{items: [{subject_type, subject_id}], next_cursor}` */
             200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    adminSvBumpSession: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Session version bumped */
-            204: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3754,7 +3722,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The caller does not hold the permission */
+            /** @description The caller does not hold the permission, or the user holds admin permissions the caller lacks */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3853,7 +3821,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminRoleAssignment"];
                 };
             };
-            /** @description The role holds permissions the caller lacks */
+            /** @description The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks */
             403: {
                 headers: {
                     [name: string]: unknown;

@@ -114,7 +114,7 @@ pub(super) fn user_detail_flash_message(flash: &str) -> String {
 pub(super) fn available_role_rows(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableRole> {
     state
         .rbac
-        .list_roles(realm_id, None, 200)
+        .list_roles(realm_id, None, usize::MAX)
         .map(|p| p.items)
         .unwrap_or_default()
         .into_iter()

@@ -25,7 +25,7 @@ async function sign(
   payload: Record<string, unknown>,
 ): Promise<string> {
   return new SignJWT({ sub: "u1", iss: ISSUER, aud: "hearth", ...payload })
-    .setProtectedHeader({ alg: "EdDSA", kid: kp.kid })
+    .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: kp.kid })
     .sign(kp.privateKey);
 }
 

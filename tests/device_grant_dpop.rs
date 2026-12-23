@@ -84,6 +84,7 @@ impl Fx {
                 &DeviceAuthorizationRequest {
                     client_id: client.clone(),
                     scope: Some(SCOPE.to_string()),
+                    resource: None,
                 },
             )
             .expect("device authorize");
@@ -119,7 +120,7 @@ async fn device_poll_with_dpop_binds_the_token_pair() {
 
     let resp =
         fx.h.identity()
-            .poll_device_token(&fx.realm, &code, &client, Some(JKT))
+            .poll_device_token(&fx.realm, &code, &client, Some(JKT), None)
             .expect("poll with DPoP");
 
     assert_eq!(resp.token_type(), "DPoP", "a bound pair is a DPoP pair");
@@ -150,7 +151,7 @@ async fn device_bound_refresh_token_rotates_only_with_the_same_key() {
     let code = fx.approved_device_code(&client);
     let resp =
         fx.h.identity()
-            .poll_device_token(&fx.realm, &code, &client, Some(JKT))
+            .poll_device_token(&fx.realm, &code, &client, Some(JKT), None)
             .expect("poll with DPoP");
 
     for (jkt, what) in [(None, "no proof"), (Some(OTHER_JKT), "another key")] {
@@ -182,7 +183,7 @@ async fn device_poll_without_dpop_in_a_standard_realm_stays_bearer() {
     let code = fx.approved_device_code(&client);
     let resp =
         fx.h.identity()
-            .poll_device_token(&fx.realm, &code, &client, None)
+            .poll_device_token(&fx.realm, &code, &client, None, None)
             .expect("poll without DPoP");
     assert_eq!(resp.token_type(), "Bearer");
     let access =

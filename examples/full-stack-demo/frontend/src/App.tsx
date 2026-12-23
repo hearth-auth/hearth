@@ -18,7 +18,9 @@ export default function App() {
     if (!restoring) return;
     hearthAuth
       .refreshAccessToken()
-      .catch(() => hearthAuth.clearTokens())
+      // The SDK drops a refused token itself; after any other failure the
+      // session is still good, and the next reload tries again.
+      .catch(() => {})
       .finally(() => setRestoring(false));
   }, [restoring]);
 

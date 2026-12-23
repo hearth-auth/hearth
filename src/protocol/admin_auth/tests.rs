@@ -520,13 +520,7 @@ fn every_admin_permission_is_seeded() {
 
 #[test]
 fn non_admin_permissions_are_not_admin_grade() {
-    for name in [
-        "hearth.export",
-        "hearth.sv_feed",
-        "realm.admin",
-        "user.write",
-        "",
-    ] {
+    for name in ["hearth.export", "realm.admin", "user.write", ""] {
         assert!(!is_admin_permission(name), "{name} must not be admin-grade");
     }
 }

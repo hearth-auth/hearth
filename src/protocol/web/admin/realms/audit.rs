@@ -449,7 +449,7 @@ pub async fn admin_audit_verify_integrity(
         return resp;
     }
 
-    match state.audit.verify_integrity(target.id(), None, None) {
+    match crate::audit::off_thread::verify_integrity(&state.audit, target.id().clone()).await {
         Ok(true) => render(&AuditListTemplate {
             events: Vec::new(),
             realm_name: target.0.name().to_string(),
@@ -690,35 +690,6 @@ pub async fn admin_api_audit_config_get(
     }
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateAuditRetentionBody {
-    pub retention_days: u32,
-    #[serde(default)]
-    pub max_rows: Option<u64>,
-}
-
-pub async fn admin_api_audit_config_put(
-    State(state): State<Arc<WebState>>,
-    RequireAdmin(_session): RequireAdmin,
-    _csrf: RequireCsrf,
-    target: TargetRealm,
-    AxumPath(_realm_name): AxumPath<String>,
-    axum::Json(body): axum::Json<UpdateAuditRetentionBody>,
-) -> Response {
-    let config = crate::audit::AuditRetentionConfig {
-        retention_days: body.retention_days,
-        max_rows: body.max_rows,
-    };
-    match state.audit.set_retention_config(target.id(), &config) {
-        Ok(()) => axum::response::Json(config).into_response(),
-        Err(e) => {
-            tracing::warn!(error = %e, "audit config update failed");
-            super::handlers_common::server_error()
-        }
-    }
-}
-
 pub async fn admin_api_audit_prune(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -736,7 +707,7 @@ pub async fn admin_api_audit_prune(
     if config.retention_days == 0 {
         return axum::response::Json(serde_json::json!({"deleted": 0})).into_response();
     }
-    let cutoff = prune_cutoff_timestamp(config.retention_days, state.clock.now());
+    let cutoff = crate::audit::retention_cutoff(config.retention_days, state.clock.now());
 
     let prune_event = crate::audit::CreateAuditEvent {
         realm_id: target.id().clone(),
@@ -767,16 +738,6 @@ pub async fn admin_api_audit_prune(
             super::handlers_common::server_error()
         }
     }
-}
-
-pub fn prune_cutoff_timestamp(
-    retention_days: u32,
-    now: crate::core::Timestamp,
-) -> crate::core::Timestamp {
-    let now_micros = now.as_micros();
-    let window_micros = i64::from(retention_days) * 86_400 * 1_000_000;
-    let cutoff_micros = now_micros.saturating_sub(window_micros);
-    crate::core::Timestamp::from_micros(cutoff_micros)
 }
 
 fn csv_append_field(out: &mut String, value: &str) {

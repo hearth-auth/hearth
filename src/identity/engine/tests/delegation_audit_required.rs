@@ -3,18 +3,21 @@ use super::*;
 use crate::audit::{AuditAction, AuditError};
 use crate::identity::Rfc8693Request;
 
-struct FailsDelegationAudit {
-    inner: Arc<EmbeddedAuditEngine>,
+pub(super) struct RefusesOneAction {
+    pub(super) inner: Arc<EmbeddedAuditEngine>,
+    pub(super) action: AuditAction,
 }
 
-fn refuse_delegation(action: &AuditAction) -> Result<(), AuditError> {
-    if *action == AuditAction::AgentDelegation {
-        return Err(AuditError::Storage("audit store unavailable".into()));
+impl RefusesOneAction {
+    fn check(&self, action: &AuditAction) -> Result<(), AuditError> {
+        if *action == self.action {
+            return Err(AuditError::Storage("audit store unavailable".into()));
+        }
+        Ok(())
     }
-    Ok(())
 }
 
-impl AuditEngine for FailsDelegationAudit {
+impl AuditEngine for RefusesOneAction {
     fn recent(
         &self,
         query: &crate::audit::AuditQuery,
@@ -26,7 +29,7 @@ impl AuditEngine for FailsDelegationAudit {
         &self,
         event: &crate::audit::CreateAuditEvent,
     ) -> Result<crate::audit::AuditEvent, AuditError> {
-        refuse_delegation(&event.action)?;
+        self.check(&event.action)?;
         self.inner.append(event)
     }
 
@@ -52,10 +55,9 @@ impl AuditEngine for FailsDelegationAudit {
     fn import_event_stream(
         &self,
         realm_id: &RealmId,
-        plan: &crate::audit::AuditImportPlan,
         events: &mut dyn Iterator<Item = crate::audit::AuditEvent>,
     ) -> Result<crate::audit::AuditImportOutcome, AuditError> {
-        self.inner.import_event_stream(realm_id, plan, events)
+        self.inner.import_event_stream(realm_id, events)
     }
 
     fn query(
@@ -106,7 +108,7 @@ impl AuditEngine for FailsDelegationAudit {
         request: &crate::audit::CreateAuditEvent,
         enqueue_fn: crate::audit::AuditEnqueueFn<'_>,
     ) -> Result<crate::audit::AuditPendingWrite, AuditError> {
-        refuse_delegation(&request.action)?;
+        self.check(&request.action)?;
         self.inner.with_pending_append(request, enqueue_fn)
     }
 }
@@ -118,11 +120,12 @@ fn a_delegation_whose_audit_write_fails_issues_no_token() {
         EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf())).expect("open"),
     ) as Arc<dyn StorageEngine>;
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
-    let audit = Arc::new(FailsDelegationAudit {
+    let audit = Arc::new(RefusesOneAction {
         inner: Arc::new(EmbeddedAuditEngine::new(
             Arc::clone(&storage),
             Arc::clone(&clock) as Arc<dyn Clock>,
         )),
+        action: AuditAction::AgentDelegation,
     });
     let engine = EmbeddedIdentityEngine::new(
         Arc::clone(&storage),

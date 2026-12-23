@@ -1,13 +1,14 @@
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::Arc;
 
 use crate::core::Clock;
 
 use super::store::RbacStore;
 use super::types::{AssignmentId, Role, RoleAssignment};
-use super::{RbacEngine, SvBumper};
+use super::RbacEngine;
 
 mod assignments;
 mod groups;
+mod holders;
 mod lifecycle;
 mod lookups;
 mod records;
@@ -21,7 +22,6 @@ mod user_grants;
 pub struct EmbeddedRbacEngine {
     store: RbacStore,
     clock: Arc<dyn Clock>,
-    sv_bumper: OnceLock<Weak<dyn SvBumper>>,
     assign_write_lock: std::sync::Mutex<()>,
 }
 

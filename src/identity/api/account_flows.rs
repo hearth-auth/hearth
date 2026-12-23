@@ -51,7 +51,19 @@ pub trait AccountFlowEngine: Send + Sync {
         user_id: &UserId,
     ) -> Result<String, IdentityError>;
 
-    fn admit_provider_mail(&self, realm_id: &RealmId, email: &str) -> Result<(), IdentityError>;
+    fn issue_provider_verification_token(
+        &self,
+        realm_id: &RealmId,
+        user: &User,
+        identity: &crate::identity::federation::ExternalIdentity,
+    ) -> Result<String, IdentityError>;
+
+    fn admit_provider_mail(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+        vouched: bool,
+    ) -> Result<(), IdentityError>;
 
     fn verify_email_token(&self, realm_id: &RealmId, token: &str) -> Result<UserId, IdentityError> {
         self.verify_email_token_from(realm_id, token, VerificationOrigin::Elsewhere)

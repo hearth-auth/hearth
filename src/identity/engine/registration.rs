@@ -221,7 +221,7 @@ impl EmbeddedIdentityEngine {
             &user.id().as_uuid().to_string(),
         )?;
 
-        let verification_token = self.issue_email_verification_token(realm_id, user.id())?;
+        let verification_token = self.store_verification_token(realm_id, &user, None)?;
 
         let new_user_id = user.id().clone();
         self.record_audit(

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::core::{OrganizationId, RealmId, Uri, UserId};
 
@@ -13,6 +13,7 @@ use crate::rbac::types::{
 };
 use crate::storage::existing_or_created;
 
+use super::roles::distinct;
 use super::EmbeddedRbacEngine;
 
 impl EmbeddedRbacEngine {
@@ -37,7 +38,7 @@ impl EmbeddedRbacEngine {
             created_at: now,
             updated_at: now,
         };
-        self.check_role_parents_no_cycle(realm_id, &role.id, &role.parent_roles)?;
+        self.check_first_role_parents(realm_id, &role.parent_roles)?;
         let row = (keys::encode_role(&role.id), Self::ser(&role)?);
         let name = (
             keys::encode_role_name(realm_id, &role.name),
@@ -238,6 +239,15 @@ impl LifecycleEngine for EmbeddedRbacEngine {
         Ok(())
     }
 
+    fn holders_over_a_token_limit(
+        &self,
+        realm_id: &RealmId,
+        roles: &[RoleId],
+        max_holders: usize,
+    ) -> Result<BTreeMap<(String, usize), usize>, RbacError> {
+        self.count_holders_over_a_limit(realm_id, roles, max_holders)
+    }
+
     fn reconcile_roles(&self, realm_id: &RealmId, specs: &[RoleSpec]) -> Result<(), RbacError> {
         let now = self.clock.now();
         let _guard = self.lock_writes();
@@ -270,6 +280,8 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                 }
             }
 
+            let parent_roles = distinct(&parent_roles);
+
             let (role_id, created) = existing_or_created(
                 || self.load_role_id_by_name(realm_id, &spec.name),
                 || self.create_declared_role(realm_id, spec, &permissions, &parent_roles),
@@ -288,6 +300,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                 || was_archived
                 || !role.yaml_managed;
             if drift {
+                self.check_new_role_parents(realm_id, &role, &parent_roles)?;
                 role.description.clone_from(&spec.description);
                 role.permissions = permissions;
                 role.parent_roles = parent_roles;
@@ -295,7 +308,6 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                 role.status = RoleStatus::Active;
                 role.yaml_managed = true;
                 role.updated_at = now;
-                self.check_role_parents_no_cycle(realm_id, &role.id, &role.parent_roles)?;
                 let role_key = keys::encode_role(&role.id);
                 self.store.put(realm_id, &role_key, &Self::ser(&role)?)?;
             }

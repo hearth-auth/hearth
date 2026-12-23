@@ -16,7 +16,7 @@ use super::{
     ChangedRole, PaginationParams,
 };
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::protocol::role_ceiling::Grant;
+use crate::protocol::role_ceiling::{Grant, Recipient};
 use crate::rbac::{
     AssignRoleRequest, Permission, RoleSubject, Scope, Subject, UserPermissionGrant,
 };
@@ -140,7 +140,15 @@ pub(super) async fn admin_assign_group_role(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [Grant::Role(&role_id)]) {
+    if let Err(refusal) = auth
+        .may_grant(
+            &state,
+            &auth.realm_id,
+            [Grant::Role(&role_id)],
+            Recipient::Group(&group_id),
+        )
+        .await
+    {
         return refusal;
     }
     let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
@@ -262,7 +270,15 @@ pub(super) async fn admin_grant_user_permission(
     let Ok(permission) = Permission::new(&body.permission) else {
         return bad_request("invalid permission name");
     };
-    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [Grant::Permission(&permission)]) {
+    if let Err(refusal) = auth
+        .may_grant(
+            &state,
+            &auth.realm_id,
+            [Grant::Permission(&permission)],
+            Recipient::User(&user_id),
+        )
+        .await
+    {
         return refusal;
     }
     let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
@@ -372,7 +388,9 @@ pub(super) async fn admin_verify_audit(
         Ok(a) => a,
         Err(e) => return e,
     };
-    let ok = match state.audit.verify_integrity(&auth.realm_id, None, None) {
+    let checked =
+        crate::audit::off_thread::verify_integrity(&state.audit, auth.realm_id.clone()).await;
+    let ok = match checked {
         Ok(ok) => ok,
         Err(e) => {
             tracing::error!(error = %e, realm_id = %auth.realm_id, "audit integrity check failed");

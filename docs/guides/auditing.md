@@ -15,16 +15,17 @@ Every significant identity operation emits an audit event:
 | Category | Examples |
 |---|---|
 | Authentication | login success, login failure, MFA enroll/verify, magic link sent |
-| Users | user created, updated, deleted, password changed |
+| Users | user created, updated, deleted, password changed, password e-mail sent by an administrator |
 | Sessions | session created, revoked |
 | Tokens | access token issued, refresh token rotated, token revoked |
 | Clients | OAuth client registered, updated, deleted |
-| Roles / Groups | role created, assigned, unassigned; group created, membership changed |
+| Roles / Groups | role created, updated, deleted, assigned, unassigned; group created, membership changed |
 | Organizations | org created, updated, deleted, member added/removed, invitation sent |
 | Realms | realm created, updated, deleted |
-| Admin | admin API calls, integrity verification |
+| Webhooks | webhook created, updated, deleted |
+| Settings | reload of the configuration requested from the console (`config_updated`: `reload_requested`) |
 
-Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (user ID or "system"), `resource_type`, `resource_id`, and an optional `metadata` object.
+Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (user ID or "system"; for a change made in the admin console, the admin's user ID, with the affected user in `metadata.subject`), `resource_type`, `resource_id`, and an optional `metadata` object.
 
 ### Failed sign-ins
 
@@ -42,9 +43,12 @@ To keep an attack from filling the disk, a realm records at most 600 failed sign
 
 `GET /admin/realms/{realm}/audit` — the audit log page. Filter by actor, action, or date range. Each row expands to show full metadata. The page shows the newest events first.
 
-### REST API
+### Console API
 
-`GET /admin/api/realms/{realm}/audit/events`
+This route takes a console session, see [Retention](#retention). For a bearer token, use
+[`GET /admin/audit`](#admin-api-bearer-token).
+
+`GET /ui/admin/api/realms/{realm}/audit/events`
 
 Returns a JSON object:
 
@@ -56,7 +60,7 @@ Returns a JSON object:
     {
       "id": "<uuid>",
       "timestamp": 1716163200000000,
-      "action": "user.created",
+      "action": "user_created",
       "actor": "<user-uuid>",
       "resource_type": "user",
       "resource_id": "<user-uuid>",
@@ -71,7 +75,7 @@ Returns a JSON object:
 | Parameter | Description |
 |---|---|
 | `actor` | Filter by actor (user UUID or "system") |
-| `action` | Filter by action name (e.g., `user.created`) |
+| `action` | Filter by action name (e.g., `user_created`) |
 | `start_date` | Start of date range, `YYYY-MM-DD` (inclusive) |
 | `end_date` | End of date range, `YYYY-MM-DD` (inclusive) |
 | `limit` | Max events to return (default 200, max 1 000) |
@@ -85,10 +89,10 @@ script can read the log page by page: start the next request at the timestamp of
 **Example:**
 
 ```bash
-curl https://auth.example.com/admin/api/realms/production/audit/events \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
+curl https://auth.example.com/ui/admin/api/realms/production/audit/events \
+  -b "hearth_ui_session=$SESSION; hearth_ui_csrf=$CSRF" \
   -G \
-  --data-urlencode "action=user.created" \
+  --data-urlencode "action=user_created" \
   --data-urlencode "start_date=2026-05-01" \
   --data-urlencode "limit=100"
 ```
@@ -113,7 +117,7 @@ NDJSON (newline-delimited JSON) is the default and is suitable for streaming int
 ```bash
 curl -s "https://auth.example.com/admin/realms/production/audit/export" \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
-  | jq -r 'select(.action == "user.login_failed") | [.timestamp, .actor, .metadata.ip] | @tsv'
+  | jq -r 'select(.action == "login_failed") | [.timestamp, .actor, .metadata.ip] | @tsv'
 ```
 
 **Example — download CSV:**
@@ -130,13 +134,24 @@ Accepts the same `actor`, `action`, `start_date`, `end_date`, and `limit` query 
 
 ## Retention
 
-### Read the current retention policy
-
-`GET /admin/api/realms/{realm}/audit/config`
+The retention, prune and events routes under `/ui/admin/api/` belong to the admin console. They take the
+session of a signed-in operator, not a bearer token, and a `POST` also needs the console's
+CSRF value in `X-CSRF-Token`. Copy both from the browser's cookies after you sign in:
 
 ```bash
-curl https://auth.example.com/admin/api/realms/production/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
+SESSION="<value of the hearth_ui_session cookie>"
+CSRF="<value of the hearth_ui_csrf cookie>"
+```
+
+`{realm}` is the realm's name. The period is set in `hearth.yaml`; the console and its API only read it.
+
+### Read the current retention policy
+
+`GET /ui/admin/api/realms/{realm}/audit/config`
+
+```bash
+curl https://auth.example.com/ui/admin/api/realms/production/audit/config \
+  -b "hearth_ui_session=$SESSION; hearth_ui_csrf=$CSRF"
 ```
 
 Response:
@@ -164,23 +179,26 @@ realms:
 |---|---|
 | `90` | Default — keep events for 90 days |
 | `0` | Unlimited — never automatically prune |
-| `N` | Keep events for N days; prune older on next scheduled run |
+| `N` | Keep events for N days, at most `36500`; prune older on next scheduled run |
 
 ### Scheduled vs. manual pruning
 
 Automatic background pruning runs according to Hearth's internal maintenance schedule. To immediately delete all events older than the configured window, call the manual prune endpoint.
 
+Events are removed in the order they were recorded, so that the chain of the events left can still be checked. After a clock change this has two limits: an event dated too early stays until the events recorded before it are old enough, and an event dated in the future goes together with the next old enough event recorded after it.
+
 ---
 
 ## Manual prune
 
-`POST /admin/api/realms/{realm}/audit/prune`
+`POST /ui/admin/api/realms/{realm}/audit/prune`
 
 Immediately deletes all audit events older than `retention_days`. Returns the count of deleted records.
 
 ```bash
-curl -X POST https://auth.example.com/admin/api/realms/production/audit/prune \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
+curl -X POST https://auth.example.com/ui/admin/api/realms/production/audit/prune \
+  -b "hearth_ui_session=$SESSION; hearth_ui_csrf=$CSRF" \
+  -H "X-CSRF-Token: $CSRF"
 ```
 
 Response:
@@ -214,6 +232,8 @@ Recomputes the HMAC-SHA256 hash chain for the realm's audit log and reports any 
 curl -X POST https://auth.example.com/admin/realms/production/audit/verify \
   -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
+
+The check follows the order in which the events were recorded, not their times, so a changed server clock does not make it fail. It does not hold up new events. One check per realm runs at a time.
 
 A clean result returns `200 OK` with a summary of the verified event count. A broken chain returns a non-2xx status with the position of the first inconsistency.
 

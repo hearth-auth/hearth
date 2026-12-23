@@ -314,19 +314,20 @@ pub(super) async fn complete_federation_outcome(
         tracing::warn!(error = %e, "federation: refused by the realm's network policy");
         return Redirect::to("/ui/login?error=fed_link_failed").into_response();
     }
-    if let FederationOutcome::ExistingUser(user_id) | FederationOutcome::AutoLinked(user_id) =
-        &outcome
+    if let FederationOutcome::ExistingUser(user_id, identity)
+    | FederationOutcome::AutoLinked(user_id, identity) = &outcome
     {
         if let Some(user) = waiting_user(state, realm_id, user_id) {
-            return verify_address_first(state, headers, realm_id, realm_name, &user).await;
+            return verify_address_first(state, headers, realm_id, realm_name, &user, identity)
+                .await;
         }
     }
     match outcome {
-        FederationOutcome::ExistingUser(user_id) => {
+        FederationOutcome::ExistingUser(user_id, _) => {
             audit_federation_completed(state, realm_id, bag_idp_id, &user_id, false);
             complete_login(state, headers, peer_addr, realm_id, &user_id, return_to).await
         }
-        FederationOutcome::AutoLinked(user_id) => {
+        FederationOutcome::AutoLinked(user_id, _) => {
             audit_federation_linked(state, realm_id, bag_idp_id, &user_id, "auto");
             audit_federation_completed(state, realm_id, bag_idp_id, &user_id, true);
             complete_login(state, headers, peer_addr, realm_id, &user_id, return_to).await
@@ -338,7 +339,7 @@ pub(super) async fn complete_federation_outcome(
             .await
         }
         FederationOutcome::ConfirmLinkRequired(ticket) => {
-            confirm_link_redirect(state, headers, realm_name, &ticket, secure).await
+            confirm_link_redirect(state, realm_name, &ticket, secure).await
         }
     }
 }
@@ -409,7 +410,8 @@ async fn provision_jit_user_and_login(
     audit_federation_jit(state, realm_id, &identity.idp_id, new_user.id());
     audit_federation_linked(state, realm_id, &identity.idp_id, new_user.id(), "initial");
     if new_user.status() == UserStatus::PendingVerification {
-        return verify_address_first(state, headers, realm_id, realm_name, &new_user).await;
+        return verify_address_first(state, headers, realm_id, realm_name, &new_user, identity)
+            .await;
     }
     audit_federation_completed(state, realm_id, &identity.idp_id, new_user.id(), true);
     complete_login(
@@ -463,14 +465,16 @@ async fn refused_first_sign_in(
                 reason = %refusal,
                 "federation: no account created: {hint}"
             );
-            let token = crate::core::random_secret_hex();
+            let token = may_mail(state, realm_id, &identity.email, false)
+                .await
+                .then(crate::core::random_secret_hex);
             await_email_verification(
                 state,
                 headers,
                 realm_id,
                 realm_name,
                 &identity.email,
-                &token,
+                token.as_deref(),
             )
             .await
         }
@@ -558,7 +562,6 @@ fn holds_mailed_link(headers: &HeaderMap, token: &str) -> bool {
 
 async fn mail_provider_link(
     state: &Arc<WebState>,
-    headers: &HeaderMap,
     realm_name: &str,
     ticket: &ConfirmLinkTicket,
 ) -> Result<(), IdentityError> {
@@ -574,10 +577,10 @@ async fn mail_provider_link(
         tracing::warn!("provider link email: no email transport configured");
         return Ok(());
     };
-    if !may_mail(state, &ticket.realm_id, &recipient).await {
+    if !may_mail(state, &ticket.realm_id, &recipient, true).await {
         return Ok(());
     }
-    let base = super::handlers::email_base_url(state, headers);
+    let base = state.public_base_url();
     email_service.send_provider_link_off_request_path(
         crate::identity::email::OutboundCheck {
             guards: Arc::clone(&state.abuse_guards),
@@ -596,12 +599,11 @@ async fn mail_provider_link(
 
 async fn confirm_link_redirect(
     state: &Arc<WebState>,
-    headers: &HeaderMap,
     realm_name: &str,
     ticket: &ConfirmLinkTicket,
     secure: bool,
 ) -> Response {
-    if let Err(e) = mail_provider_link(state, headers, realm_name, ticket).await {
+    if let Err(e) = mail_provider_link(state, realm_name, ticket).await {
         tracing::warn!(error = %e, "federation: could not prepare the account link");
         return handlers_common::server_error();
     }
@@ -1038,27 +1040,44 @@ async fn verify_address_first(
     realm_id: &RealmId,
     realm_name: &str,
     user: &crate::identity::User,
+    identity: &ExternalIdentity,
 ) -> Response {
-    match state
-        .identity
-        .issue_email_verification_token(realm_id, user.id())
-        .await
+    let mut token = None;
+    if may_mail(
+        state,
+        realm_id,
+        user.email(),
+        identity.vouches_for(user.email()),
+    )
+    .await
     {
-        Ok(token) => {
-            await_email_verification(state, headers, realm_id, realm_name, user.email(), &token)
-                .await
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "federation: verification token issue failed");
-            handlers_common::server_error()
+        match state
+            .identity
+            .issue_provider_verification_token(realm_id, user, identity)
+            .await
+        {
+            Ok(issued) => token = Some(issued),
+            Err(e) => {
+                tracing::warn!(error = %e, "federation: verification token issue failed");
+                return handlers_common::server_error();
+            }
         }
     }
+    await_email_verification(
+        state,
+        headers,
+        realm_id,
+        realm_name,
+        user.email(),
+        token.as_deref(),
+    )
+    .await
 }
 
-async fn may_mail(state: &WebState, realm_id: &RealmId, recipient: &str) -> bool {
+async fn may_mail(state: &WebState, realm_id: &RealmId, recipient: &str, vouched: bool) -> bool {
     let admitted = state
         .identity
-        .admit_provider_mail(realm_id, recipient)
+        .admit_provider_mail(realm_id, recipient, vouched)
         .await;
     if let Err(e) = &admitted {
         tracing::warn!(reason = %e, "federation: no mail sent");
@@ -1072,7 +1091,7 @@ async fn await_email_verification(
     realm_id: &RealmId,
     realm_name: &str,
     recipient: &str,
-    token: &str,
+    token: Option<&str>,
 ) -> Response {
     let clear_bind = format!("{FED_BIND_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0");
     let Ok(Some(realm)) = state.identity.get_realm(realm_id).await else {
@@ -1082,14 +1101,13 @@ async fn await_email_verification(
     let action_prefix = format!("/ui/realms/{realm_name}");
     let mut response = Redirect::to(&format!("{action_prefix}/register/sent")).into_response();
     super::handlers::append_cookie(&mut response, &clear_bind);
-    if may_mail(state, realm_id, recipient).await {
+    if let Some(token) = token {
         super::handlers::send_verification_email_off_path(
             state,
             &realm,
             recipient.to_string(),
             token,
             &action_prefix,
-            headers,
         );
         super::handlers::append_cookie(
             &mut response,

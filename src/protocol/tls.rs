@@ -28,6 +28,10 @@ pub enum TlsError {
     InvalidPrivateKey {
         reason: String,
     },
+    KeyMismatch {
+        cert_path: PathBuf,
+        key_path: PathBuf,
+    },
     ConfigBuild {
         reason: String,
     },
@@ -55,6 +59,15 @@ impl std::fmt::Display for TlsError {
             Self::InvalidPrivateKey { reason } => {
                 write!(f, "invalid private key: {reason}")
             }
+            Self::KeyMismatch {
+                cert_path,
+                key_path,
+            } => write!(
+                f,
+                "the private key in '{}' does not belong to the certificate in '{}'",
+                key_path.display(),
+                cert_path.display()
+            ),
             Self::ConfigBuild { reason } => {
                 write!(f, "failed to build TLS config: {reason}")
             }
@@ -75,6 +88,7 @@ impl std::error::Error for TlsError {
             Self::NoCertificates { .. }
             | Self::NoPrivateKey { .. }
             | Self::InvalidPrivateKey { .. }
+            | Self::KeyMismatch { .. }
             | Self::ConfigBuild { .. }
             | Self::ClientCa { .. }
             | Self::CrlLoad { .. } => None,
@@ -159,7 +173,19 @@ fn build_certified_key(cert_path: &Path, key_path: &Path) -> Result<Arc<Certifie
         }
     })?;
 
-    Ok(Arc::new(CertifiedKey::new(certs, signing_key)))
+    let certified_key = CertifiedKey::new(certs, signing_key);
+    match certified_key.keys_match() {
+        Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {
+            Ok(Arc::new(certified_key))
+        }
+        Err(rustls::Error::InconsistentKeys(_)) => Err(TlsError::KeyMismatch {
+            cert_path: cert_path.to_path_buf(),
+            key_path: key_path.to_path_buf(),
+        }),
+        Err(e) => Err(TlsError::ConfigBuild {
+            reason: format!("certificate '{}': {e}", cert_path.display()),
+        }),
+    }
 }
 
 pub struct ReloadableTlsConfig {
@@ -184,6 +210,16 @@ impl ReloadableTlsConfig {
         self.certified_key.store(new_key);
         info!("TLS certificate reloaded successfully");
         Ok(())
+    }
+
+    pub fn reload_if_changed(&self) -> Result<bool, TlsError> {
+        let on_disk = build_certified_key(&self.cert_path, &self.key_path)?;
+        if on_disk.cert == self.certified_key.load().cert {
+            return Ok(false);
+        }
+        self.certified_key.store(on_disk);
+        info!("TLS certificate files changed, new certificate in use");
+        Ok(true)
     }
 
     pub fn resolver(&self) -> ReloadableResolver {
@@ -571,6 +607,37 @@ mod tests {
             original_der, still_original_der,
             "failed reload should preserve old cert"
         );
+    }
+
+    #[test]
+    fn a_certificate_and_key_that_do_not_match_are_refused() {
+        let dir = TempDir::new().expect("tempdir");
+        let (cert_path, key_path) = generate_test_certs(dir.path());
+        let config =
+            ReloadableTlsConfig::load(cert_path.clone(), key_path.clone()).expect("initial load");
+        let served = config.certified_key.load().cert.clone();
+        let matching_key = fs::read_to_string(&key_path).expect("read key");
+
+        let ((other_cert, other_key), _) = self_signed_pem();
+        fs::write(&key_path, &other_key).expect("write another key");
+        for refused in [
+            config.reload(),
+            config.reload_if_changed().map(|_| ()),
+            ReloadableTlsConfig::load(cert_path.clone(), key_path.clone()).map(|_| ()),
+        ] {
+            assert!(
+                matches!(refused, Err(TlsError::KeyMismatch { .. })),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(config.certified_key.load().cert, served);
+
+        fs::write(&key_path, matching_key).expect("restore key");
+        assert!(!config.reload_if_changed().expect("same pair"));
+        fs::write(&cert_path, other_cert).expect("write the other certificate");
+        fs::write(&key_path, other_key).expect("write the other key");
+        assert!(config.reload_if_changed().expect("new pair"));
+        assert_ne!(config.certified_key.load().cert, served);
     }
 
     #[test]

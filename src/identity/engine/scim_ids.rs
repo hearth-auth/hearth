@@ -5,20 +5,8 @@ use crate::identity::prelude::*;
 use crate::identity::types::{ExternalIdChange, User};
 use crate::storage::Precondition;
 
+use super::user_write::LinkedRows;
 use super::EmbeddedIdentityEngine;
-
-#[derive(Default)]
-pub(super) struct LinkedRows {
-    pub(super) conditions: Vec<Precondition>,
-    pub(super) puts: Vec<(Vec<u8>, Vec<u8>)>,
-    pub(super) deletes: Vec<Vec<u8>>,
-}
-
-impl LinkedRows {
-    pub(super) fn is_empty(&self) -> bool {
-        self.puts.is_empty() && self.deletes.is_empty()
-    }
-}
 
 #[derive(Clone, Copy)]
 pub(super) enum ScimSubject<'a> {

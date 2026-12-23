@@ -1,5 +1,9 @@
-import type { HearthApiClient } from "./client.js";
-import { startLogin } from "./pkce.js";
+import { HearthApiClient, HearthError } from "./client.js";
+import {
+  generateCodeChallenge as sha256,
+  generateCodeVerifier as randomId,
+  startLogin,
+} from "./pkce.js";
 import type { TokenResponse } from "./types.js";
 
 // ── Token storage ───────────────────────────────────────────────────────────
@@ -30,6 +34,27 @@ const DEFAULT_PREFIX = "hearth_";
 /** Keys earlier SDK releases wrote to `localStorage`, removed at init. */
 const LEGACY_LOCAL_STORAGE_KEYS = ["hearth_refresh_token", "hearth_id_token"];
 
+const FIRST_RETRY_MS = 5_000;
+const MAX_RETRY_MS = 60_000;
+/** How long a tab keeps its turn after it told the others the result. */
+const HANDOVER_MS = 100;
+/** shortcut: how many sessions `localStorage` remembers; raise it if one browser holds more. */
+const MAX_SESSIONS = 100;
+
+/** Sent to the other tabs of this origin; `previous` names the session. */
+interface TabMessage {
+  previous: string;
+  tokens: TokenResponse | null;
+}
+
+/** Whether Hearth refused the refresh token itself, so that no retry can help. */
+function isInvalidGrant(err: unknown): boolean {
+  return (
+    err instanceof HearthError &&
+    (err.body as { error?: unknown } | null)?.error === "invalid_grant"
+  );
+}
+
 function memoryStorage(): TokenStorage {
   const data = new Map<string, string>();
   return {
@@ -50,6 +75,15 @@ function resolveStorage(option: AuthStorage | undefined): TokenStorage {
   return option;
 }
 
+/** `localStorage`, or `null` outside a browser and where the user blocks storage. */
+function sharedStorage(): Storage | null {
+  try {
+    return localStorage;
+  } catch {
+    return null;
+  }
+}
+
 // ── Auth config ──────────────────────────────────────────────────────────────
 
 /** Configuration for {@link createHearthAuth}. */
@@ -58,7 +92,7 @@ export interface AuthConfig {
   clientId: string;
   /** Redirect URI registered for this client. */
   redirectUri: string;
-  /** Hearth server base URL, e.g. `http://localhost:8420`. */
+  /** Hearth server base URL, e.g. `http://localhost:8420`. The realm's own address works too. */
   hearthUrl: string;
   /** Realm name (slug), e.g. `"demo"`. */
   realmSlug: string;
@@ -100,6 +134,11 @@ export interface HearthBrowserAuth {
  * Handles the full PKCE login flow, token storage, silent refresh, and
  * RP-initiated logout. No custom crypto or OIDC endpoint logic required.
  *
+ * A scheduled refresh that fails is tried again until it works. When Hearth
+ * refuses the refresh token, the facade drops every token, and
+ * `isAuthenticated()` turns `false`. With `sessionStorage` and `localStorage`,
+ * tabs that share a session share each refresh and the logout.
+ *
  * At creation it removes the refresh and ID tokens earlier SDK releases kept
  * in `localStorage`, unless `localStorage` is the configured store and those
  * are its own keys.
@@ -112,13 +151,20 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
     id: `${prefix}id_token`,
     verifier: `${prefix}pkce_verifier`,
     state: `${prefix}oauth_state`,
+    session: `${prefix}session`,
   };
 
-  if (typeof localStorage !== "undefined") {
-    const ownKeys: string[] = store === localStorage ? [key.refresh, key.id] : [];
-    for (const legacy of LEGACY_LOCAL_STORAGE_KEYS) {
-      if (!ownKeys.includes(legacy)) localStorage.removeItem(legacy);
-    }
+  // Login and logout are browser navigations, so they need the realm's own
+  // endpoints: those at the server root want an X-Realm-ID header.
+  const hearthUrl = config.hearthUrl.replace(/\/$/, "");
+  const realmPath = `/realms/${config.realmSlug}`;
+  const realmUrl = hearthUrl.endsWith(realmPath) ? hearthUrl : `${hearthUrl}${realmPath}`;
+  const realm = new HearthApiClient({ baseUrl: realmUrl, realmId: config.realmSlug });
+
+  const shared = sharedStorage();
+  const ownKeys: string[] = store === shared ? [key.refresh, key.id] : [];
+  for (const legacy of LEGACY_LOCAL_STORAGE_KEYS) {
+    if (!ownKeys.includes(legacy)) shared?.removeItem(legacy);
   }
 
   let accessToken: string | null = null;
@@ -136,8 +182,10 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
   function clearTokens(): void {
     accessToken = null;
     expiresAt = null;
+    heldRefresh = null;
     store.removeItem(key.refresh);
     store.removeItem(key.id);
+    store.removeItem(key.session);
     if (refreshTimer !== null) {
       clearTimeout(refreshTimer);
       refreshTimer = null;
@@ -146,38 +194,136 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
 
   function storeTokens(tokens: TokenResponse, fallbackRefresh?: string): void {
     accessToken = tokens.access_token;
-    expiresAt = Date.now() / 1000 + (tokens.expires_in ?? 3600);
+    const expiresIn = tokens.expires_in ?? 3600;
+    expiresAt = Date.now() / 1000 + expiresIn;
     const rt = tokens.refresh_token ?? fallbackRefresh;
     if (rt) store.setItem(key.refresh, rt);
+    heldRefresh = rt ?? null;
     if (tokens.id_token) store.setItem(key.id, tokens.id_token);
+    refreshIn(Math.max(expiresIn * 0.8, expiresIn - 60) * 1000);
   }
 
-  function scheduleRefresh(expiresIn: number): void {
+  /** Refresh after `delayMs`. A failure is tried again, with a growing pause. */
+  function refreshIn(delayMs: number, retryMs = FIRST_RETRY_MS): void {
     if (refreshTimer !== null) clearTimeout(refreshTimer);
-    const delayMs = Math.max(expiresIn * 0.8, expiresIn - 60) * 1000;
     refreshTimer = setTimeout(() => {
-      void refreshAccessToken().catch(() => {
-        /* re-auth on next action */
+      refreshAccessToken().catch(() => {
+        // A refused token is gone from the store: there is nothing to retry.
+        if (getRefreshToken()) refreshIn(retryMs, Math.min(retryMs * 2, MAX_RETRY_MS));
       });
     }, delayMs);
   }
 
-  // One refresh at a time. Hearth rotates the refresh token on each use and
-  // revokes the whole token family when a rotated token comes back, so two
-  // overlapping requests with the same token would sign the user out (React's
-  // StrictMode runs a session-restore effect twice). A call while a refresh
-  // runs shares it; the promise is cleared when it settles, so a failed
-  // refresh is not cached.
+  // Hearth rotates the refresh token on each use and revokes the whole token
+  // family when a rotated token comes back. So one refresh runs at a time, in
+  // this page (React's StrictMode runs a session-restore effect twice) and
+  // across tabs: a duplicated tab gets a copy of `sessionStorage`, and
+  // `localStorage` is shared. Tabs take turns through a Web Lock, and tell each
+  // other the result, so that a tab never sends a token another tab has used.
+  const sharing =
+    config.storage === undefined ||
+    config.storage === "sessionStorage" ||
+    config.storage === "localStorage";
+  const sessionName = `hearth:${realmUrl}:${config.clientId}:${prefix}`;
+  const tabs =
+    sharing && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(sessionName) : null;
+  // The refresh token this tab's session belongs to. With `localStorage`,
+  // another tab may already have replaced it in the store.
+  let heldRefresh: string | null = null;
+
+  /** Tell tabs that hold `previous` what replaced it; `null` ends the session. */
+  function tellTabs(previous: string | null, tokens: TokenResponse | null): void {
+    if (previous) tabs?.postMessage({ previous, tokens } satisfies TabMessage);
+  }
+
+  if (tabs) {
+    tabs.onmessage = ({ data }: MessageEvent<TabMessage>) => {
+      if (data.previous !== heldRefresh && data.previous !== getRefreshToken()) return;
+      if (!data.tokens) return clearTokens();
+      storeTokens(data.tokens, data.previous);
+    };
+  }
+
+  /** Run `task` while no other tab runs one. */
+  function takeTurn(task: () => Promise<void>): Promise<void> {
+    if (!tabs || typeof navigator === "undefined" || !navigator.locks) return task();
+    return new Promise((resolve, reject) => {
+      navigator.locks
+        .request(sessionName, async () => {
+          await task().then(resolve, reject);
+          // The next tab must have read the result before it takes its turn.
+          await new Promise((done) => setTimeout(done, HANDOVER_MS));
+        })
+        .catch(reject);
+    });
+  }
+
+  // A copied tab that did not run while the other tab refreshed got no message,
+  // and holds a used token. So `localStorage` keeps, per session, the SHA-256 of
+  // the newest refresh token: a tab whose token differs must not send it.
+  const newestStore =
+    config.storage === undefined || config.storage === "sessionStorage" ? shared : null;
+  const newestKey = `${sessionName}:newest`;
+
+  function newestTokens(): [session: string, digest: string][] {
+    try {
+      const list: unknown = JSON.parse(newestStore?.getItem(newestKey) ?? "[]");
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function newestDigest(): string | undefined {
+    const session = store.getItem(key.session);
+    return newestTokens().find(([id]) => id === session)?.[1];
+  }
+
+  function rememberNewest(digest: string): void {
+    const session = store.getItem(key.session) ?? randomId();
+    const others = newestTokens().filter(([id]) => id !== session);
+    const list = [...others, [session, digest]].slice(-MAX_SESSIONS);
+    try {
+      store.setItem(key.session, session);
+      newestStore?.setItem(newestKey, JSON.stringify(list));
+    } catch {
+      // Storage is full. The old digest would sign this tab out, so go on without any.
+      newestStore?.removeItem(newestKey);
+    }
+  }
+
   let refreshInFlight: Promise<void> | null = null;
 
+  // Overlapping calls share one request; the promise is cleared when it
+  // settles, so a failed refresh is not cached.
   function refreshAccessToken(): Promise<void> {
-    refreshInFlight ??= (async () => {
+    const before = accessToken;
+    refreshInFlight ??= takeTurn(async () => {
+      if (accessToken !== before && accessToken !== null) return; // another tab did it
       const rt = getRefreshToken();
       if (!rt) throw new Error("No refresh token stored");
-      const tokens = await client.refreshTokens(config.clientId, rt);
-      storeTokens(tokens, rt);
-      scheduleRefresh(tokens.expires_in ?? 3600);
-    })().finally(() => {
+      const newest = newestDigest();
+      if (newest !== undefined && newest !== (await sha256(rt))) {
+        clearTokens();
+        throw new Error("Another tab continued this session; sign in again");
+      }
+      try {
+        const tokens = await client.refreshTokens(config.clientId, rt);
+        const digest = newestStore && (await sha256(tokens.refresh_token ?? rt));
+        // The session ended while the request ran, for example by logout.
+        if (getRefreshToken() !== rt) return;
+        // No `await` from here on: a reload must find the token and its digest together.
+        storeTokens(tokens, rt);
+        if (digest) rememberNewest(digest);
+        tellTabs(rt, tokens);
+      } catch (err) {
+        if (isInvalidGrant(err)) {
+          clearTokens();
+          tellTabs(rt, null);
+        }
+        throw err;
+      }
+    }).finally(() => {
       refreshInFlight = null;
     });
     return refreshInFlight;
@@ -185,7 +331,7 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
 
   return {
     async startLogin(): Promise<void> {
-      const { url, state, codeVerifier } = await startLogin(client, {
+      const { url, state, codeVerifier } = await startLogin(realm, {
         clientId: config.clientId,
         redirectUri: config.redirectUri,
       });
@@ -199,28 +345,36 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
       const codeVerifier = store.getItem(key.verifier) ?? undefined;
       store.removeItem(key.state);
       store.removeItem(key.verifier);
-      if (storedState !== state) throw new Error("State mismatch — possible CSRF");
+      if (!storedState || storedState !== state) throw new Error("State mismatch — possible CSRF");
       const tokens = await client.handleCallback({
         callbackUrl: window.location.href,
         clientId: config.clientId,
         redirectUri: config.redirectUri,
         codeVerifier,
       });
+      // A copied tab that signs in again starts a session of its own.
+      if (newestStore) store.setItem(key.session, randomId());
       storeTokens(tokens);
-      scheduleRefresh(tokens.expires_in ?? 3600);
     },
 
     refreshAccessToken,
 
     async logout(): Promise<void> {
       const idToken = getIdToken();
+      tellTabs(getRefreshToken(), null);
       clearTokens();
-      const doc = await client.discovery().catch(() => null);
+      if (!idToken) {
+        // Hearth ends a session only for its ID token, and answers 400 without one.
+        window.location.href = window.location.origin;
+        return;
+      }
+      const doc = await realm.discovery().catch(() => null);
       const end =
-        (doc?.["end_session_endpoint"] as string | undefined) ??
-        `${config.hearthUrl}/realms/${config.realmSlug}/end_session`;
-      const params = new URLSearchParams({ post_logout_redirect_uri: window.location.origin });
-      if (idToken) params.set("id_token_hint", idToken);
+        (doc?.["end_session_endpoint"] as string | undefined) ?? `${realmUrl}/end_session`;
+      const params = new URLSearchParams({
+        post_logout_redirect_uri: window.location.origin,
+        id_token_hint: idToken,
+      });
       window.location.href = `${end}?${params}`;
     },
 

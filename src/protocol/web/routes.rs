@@ -106,6 +106,10 @@ fn sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {
                 .route_layer(cont.clone()),
         )
         .route(
+            "/mfa-recovery",
+            axum::routing::get(handlers::mfa_recovery_form),
+        )
+        .route(
             "/mfa-otp-challenge",
             axum::routing::get(handlers::mfa_otp_challenge_form)
                 .post(handlers::mfa_otp_challenge_submit)
@@ -863,8 +867,7 @@ fn admin_application_session_and_audit_routes(routes: WebRouter) -> WebRouter {
         )
         .route(
             "/admin/api/realms/{realm}/audit/config",
-            axum::routing::get(admin::admin_api_audit_config_get)
-                .put(admin::admin_api_audit_config_put),
+            axum::routing::get(admin::admin_api_audit_config_get),
         )
         .route(
             "/admin/api/realms/{realm}/audit/prune",
@@ -1012,7 +1015,29 @@ fn required_action_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRoute
             "/required-action/enroll-mfa",
             axum::routing::get(required_action::enroll_mfa_page)
                 .post(required_action::enroll_mfa_submit)
-                .route_layer(cont),
+                .route_layer(cont.clone()),
+        )
+        .route(
+            "/required-action/enroll-mfa/old-code",
+            axum::routing::get(required_action::old_code_form)
+                .post(required_action::old_code_submit)
+                .route_layer(cont.clone()),
+        )
+        .route(
+            "/required-action/enroll-mfa/old-recovery-code",
+            axum::routing::get(required_action::old_recovery_code_form),
+        )
+        .route(
+            "/required-action/enroll-mfa/old-passkey",
+            axum::routing::get(required_action::old_passkey_form),
+        )
+        .route(
+            "/required-action/enroll-mfa/old-passkey/begin",
+            axum::routing::post(required_action::old_passkey_begin),
+        )
+        .route(
+            "/required-action/enroll-mfa/old-passkey/complete",
+            axum::routing::post(required_action::old_passkey_complete),
         )
         .route(
             "/required-action/enroll-mfa/passkey/begin",

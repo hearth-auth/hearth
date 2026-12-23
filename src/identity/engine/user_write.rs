@@ -6,10 +6,22 @@ use crate::identity::types::User;
 use crate::identity::user_index::index_writes;
 use crate::storage::Precondition;
 
-use super::scim_ids::LinkedRows;
 use super::{EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICROS};
 
 pub(super) type Row = (Vec<u8>, Vec<u8>);
+
+#[derive(Default)]
+pub(super) struct LinkedRows {
+    pub(super) conditions: Vec<Precondition>,
+    pub(super) puts: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(super) deletes: Vec<Vec<u8>>,
+}
+
+impl LinkedRows {
+    pub(super) fn is_empty(&self) -> bool {
+        self.puts.is_empty() && self.deletes.is_empty()
+    }
+}
 
 impl EmbeddedIdentityEngine {
     pub(super) fn load_user_row(
@@ -146,7 +158,6 @@ impl EmbeddedIdentityEngine {
             };
             let mut user = before.clone();
             change(&mut user)?;
-
             let mut conditions = vec![unchanged];
             let (mut puts, mut deletes) = index_writes(Some(&before), Some(&user));
             puts.push((keys::encode_user_id(user_id), Self::serialize_user(&user)?));

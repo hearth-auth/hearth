@@ -45,21 +45,15 @@ fn html_escape(value: &str) -> String {
 
 async fn deliver_password_email(
     state: &WebState,
+    session: &super::auth::UiSession,
     realm_id: &crate::core::RealmId,
     user_id: &crate::core::UserId,
 ) -> Result<crate::identity::PasswordEmailKind, String> {
     use crate::protocol::password_email::{send_password_email, PasswordEmailError};
 
-    let base = state
-        .config
-        .as_ref()
-        .and_then(|c| c.onboarding.base_url.as_deref())
-        .map_or_else(
-            || state.fallback_base_url(),
-            |b| b.trim_end_matches('/').to_string(),
-        );
+    let base = state.public_base_url();
     send_password_email(
-        &state.identity,
+        &state.identity_as(session),
         state.email.as_deref(),
         &state.abuse_guards,
         state.audit.as_ref(),
@@ -317,7 +311,7 @@ pub async fn admin_user_send_reset(
     };
 
     let user_email = user.email().to_string();
-    let delivery = deliver_password_email(&state, target.id(), &uid).await;
+    let delivery = deliver_password_email(&state, &session, target.id(), &uid).await;
     match &delivery {
         Ok(_) => {
             tracing::info!(user_id = %uid, admin = %crate::identity::email::mask_email_address(&session.user_email), "admin triggered password reset");
@@ -388,7 +382,11 @@ pub async fn admin_user_disable_mfa(
         Err(_) => return super::handlers_common::not_found("User not found"),
     };
 
-    match state.identity.disable_mfa(target.id(), &uid).await {
+    match state
+        .identity_as(&session)
+        .disable_mfa(target.id(), &uid)
+        .await
+    {
         Ok(()) => {
             tracing::info!(user_id = %uid, admin = %crate::identity::email::mask_email_address(&session.user_email), "admin disabled MFA");
         }
@@ -441,7 +439,7 @@ pub async fn admin_user_reset_mfa_codes(
     let uid_str = uid.as_uuid().to_string();
 
     let realm_id = target.id().clone();
-    let identity = state.identity.clone();
+    let identity = state.identity_as(&admin_session);
     let result = identity.regenerate_recovery_codes(&realm_id, &uid).await;
 
     match result {
@@ -497,7 +495,11 @@ pub async fn admin_user_revoke_session(
         Err(_) => return super::handlers_common::not_found("Session not found"),
     };
 
-    match state.identity.revoke_session(target.id(), &sid).await {
+    match state
+        .identity_as(&session)
+        .revoke_session(target.id(), &sid)
+        .await
+    {
         Ok(()) => {
             tracing::info!(session_id = %session_id, admin = %crate::identity::email::mask_email_address(&session.user_email), "admin revoked session");
         }
@@ -535,7 +537,7 @@ pub async fn admin_user_revoke_webauthn(
     };
 
     match state
-        .identity
+        .identity_as(&session)
         .revoke_webauthn_credential(target.id(), &uid, &cred_id_bytes)
         .await
     {
@@ -691,7 +693,7 @@ pub async fn admin_user_consent_revoke(
     let client_id = ClientId::new(uuid_c);
 
     match state
-        .identity
+        .identity_as(&session)
         .revoke_consent(
             target_realm.id(),
             &user_id,
@@ -770,9 +772,11 @@ pub async fn admin_users_bulk_action(
 
     match form.bulk_action.as_str() {
         "deactivate" => {
-            bulk::bulk_deactivate_users(&state, target.id(), &realm_name, &user_ids).await
+            bulk::bulk_deactivate_users(&state, &session, target.id(), &realm_name, &user_ids).await
         }
-        "send_invite" => bulk::bulk_send_invites(&state, target.id(), &realm_name, &user_ids).await,
+        "send_invite" => {
+            bulk::bulk_send_invites(&state, &session, target.id(), &realm_name, &user_ids).await
+        }
         "assign_role" => bulk::bulk_assign_role(
             &state,
             &session,
@@ -907,6 +911,7 @@ pub async fn admin_users_import_submit(
 
     let summary = match process_csv_import_admitted(
         Arc::clone(&state),
+        session.clone(),
         target.id().clone(),
         text,
         col_email,
@@ -968,6 +973,7 @@ impl CsvImportRefusal {
 
 async fn process_csv_import_admitted(
     state: Arc<WebState>,
+    session: super::auth::UiSession,
     realm_id: crate::core::RealmId,
     text: String,
     col_email: String,
@@ -976,7 +982,7 @@ async fn process_csv_import_admitted(
 ) -> Result<ImportSummary, CsvImportRefusal> {
     match crate::identity::user_create_gate()
         .admitted(import::process_csv_import(
-            &state, &realm_id, &text, &col_email, &col_name, &col_role,
+            &state, &session, &realm_id, &text, &col_email, &col_name, &col_role,
         ))
         .await
     {
@@ -1081,6 +1087,7 @@ pub async fn admin_admin_users_import_submit(
 
     let summary = match process_csv_import_admitted(
         Arc::clone(&state),
+        session.clone(),
         system_realm.clone(),
         text,
         col_email,

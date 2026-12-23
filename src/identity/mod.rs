@@ -29,12 +29,11 @@ pub mod onboarding;
 pub mod operator_token;
 pub(crate) mod otp;
 mod paging;
-pub mod pre_token_webhook;
 pub mod prelude;
 pub mod ra_token;
 pub mod search;
 pub(crate) mod search_index;
-pub mod session_version;
+pub mod second_factors;
 pub mod sessions;
 pub mod signing_key_probe;
 pub mod step_up;
@@ -83,7 +82,7 @@ pub use mfa_policy::{realm_requires_mfa, realms_with_mfa_off, MfaSetting, OrgMfa
 pub use oidc::{
     fuzz_parse_token_exchange, AccessTokenAuthorization, ApplicationStatus, AuthorizationRequest,
     AuthorizationResponse, ClientCredentialsRequest, ClientCredentialsResponse, ClientTrustLevel,
-    CodeChallengeMethod, DecidePermissionRequest, DecidePermissionResponse,
+    CodeChallengeMethod, DecidePermissionRequest, DecidePermissionResponse, DeclaredClient,
     DeviceAuthorizationRequest, DeviceAuthorizationResponse, DeviceCodeStatus,
     GeneratedClientSecret, IdTokenSigningAlg, IntrospectionResponse, JarClaims, JwtBearerRequest,
     LiveTokenAuthority, OAuthClient, OidcConfig, OidcDiscoveryDocument, OidcTokenResponse,
@@ -96,10 +95,13 @@ pub use operator_token::{
     OPERATOR_TOKEN_MIN_TTL,
 };
 pub use paging::{cap_page_size, credential_scan_prefix_for_migration, MAX_PAGE_SIZE};
-pub use session_version::{SessionVersionStore, SvDeltaEntry, SvDeltaResponse, SvSnapshotResponse};
+pub use second_factors::{
+    FactorEnrolment, OfferedMethods, SecondFactor, SecondFactors, SignInStep,
+};
 pub use step_up::{
-    has_step_up_credential, password_retry_after, totp_retry_after, verify_operator_step_up,
-    verify_step_up, SecondFactorProof, StepUpAssertion, StepUpError, StepUpProof,
+    password_retry_after, set_up_needs_new_sign_in, step_up_need, step_up_takes_a_tap,
+    totp_retry_after, verify_operator_step_up, verify_step_up, SecondFactorProof, SignedIn,
+    StepUpAssertion, StepUpError, StepUpNeed, StepUpProof,
 };
 pub use tokens::{
     decode_claims_unverified, validate_token_with_time, verify_assertion_signature,
@@ -107,7 +109,7 @@ pub use tokens::{
     JwksDocument, JwtAssertionClaims, RsaIdTokenSigningKey, SigningKey, TokenClaims, TokenConfig,
     TokenPair, RSA_ID_TOKEN_MIN_MODULUS_BITS, RSA_ID_TOKEN_MODULUS_BITS,
 };
-pub use totp::{RecoveryCodes, TotpEnrollment};
+pub use totp::{is_totp_code, RecoveryCodes, TotpEnrollment};
 pub use types::{
     canonicalize_scopes, ApprovalWebhookConfig, AttributeDefinition, AttributeDefinitions,
     AttributeType, AuthorizationScopes, BreachCheckConfig, BulkResult, CidrPolicy, ConsentDecision,
@@ -118,11 +120,10 @@ pub use types::{
     FederationLinkExport, ImportClientRequest, ImportRecords, ImportUserRequest, InvitationStatus,
     MfaFactorExport, MfaProof, MigrationReport, Organization, OrganizationConfig,
     OrganizationInvitation, OrganizationMembership, OrganizationRole, OrganizationStatus, Page,
-    PasswordEmail, PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest,
-    PreTokenWebhookConfig, PreTokenWebhookErrorPolicy, RawCredential, Realm, RealmConfig,
-    RealmQuotaConfig, RealmStatus, RegisterUserRequest, RegisterUserResponse, RegistrationPolicy,
-    RequiredAction, RestoredUserState, ScimMappingExport, ScimMappingKind, ScimMembersStored,
-    Session, SessionContext, SessionLimitPolicy, SessionVersionConfig, SignInMethod,
+    PasswordEmail, PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest, RawCredential,
+    Realm, RealmConfig, RealmQuotaConfig, RealmStatus, RegisterUserRequest, RegisterUserResponse,
+    RegistrationPolicy, RequiredAction, RestoredUserState, ScimMappingExport, ScimMappingKind,
+    ScimMembersStored, Session, SessionContext, SessionLimitPolicy, SignInMethod,
     UpdateOrganizationRequest, UpdateRealmRequest, UpdateScimOrganizationRequest,
     UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest, User, UserStatus,
     VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
@@ -145,7 +146,8 @@ pub use user_create_gate::{
     DEFAULT_USER_CREATE_MAX_QUEUE_WAIT_MS,
 };
 pub use validation::fuzz_validate_redirect_uri;
-pub(crate) use validation::{validate_realm_name, validate_realm_name_form};
+pub(crate) use validation::{validate_cors_origin, validate_logout_uri, validate_realm_name};
+pub(crate) use webauthn::PASSKEY_ALGORITHMS;
 pub use webauthn::{
     fuzz_parse_webauthn, AuthenticationOptions, ClientExtensionResults,
     CompleteAuthenticationParams, LargeBlobInputs, LargeBlobOutputs, PrfInputs,

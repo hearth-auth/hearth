@@ -1,7 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 
 use crate::core::{RealmId, UserId};
 
+use crate::rbac::chain::chain_levels;
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
 use crate::rbac::resolve::{self, Resolver, ScopeLookup};
@@ -11,7 +13,22 @@ use crate::rbac::types::{
     RoleStatus, Subject, TraversalKind, UserPermissionGrant,
 };
 
+use crate::storage::ScanEntry;
+
 use super::EmbeddedRbacEngine;
+
+type RoleLinks<'a> = HashMap<&'a RoleId, HashSet<&'a RoleId>>;
+
+fn linked<'a, C: FromIterator<&'a RoleId>>(links: &RoleLinks<'a>, id: &RoleId) -> C {
+    links.get(id).into_iter().flatten().copied().collect()
+}
+
+fn refuse_deeper(depth: usize, limit: usize, kind: TraversalKind) -> Result<(), RbacError> {
+    if depth > limit {
+        return Err(RbacError::DepthExceeded { kind, limit });
+    }
+    Ok(())
+}
 
 impl EmbeddedRbacEngine {
     pub(super) fn load_role(
@@ -111,55 +128,78 @@ impl EmbeddedRbacEngine {
         Ok(())
     }
 
-    pub(super) fn check_role_parents_no_cycle(
+    pub(super) fn check_first_role_parents(
         &self,
         realm_id: &RealmId,
-        start: &RoleId,
         parents: &[RoleId],
     ) -> Result<(), RbacError> {
-        let mut visited: HashSet<RoleId> = HashSet::new();
-        for p in parents {
-            if p == start {
-                return Err(RbacError::CycleDetected {
-                    kind: CycleKind::RoleComposition,
-                    entity: start.to_string(),
-                });
-            }
-            self.walk_role_parents(realm_id, start, p, &mut visited, 1)?;
-        }
-        Ok(())
+        let above = chain_levels::<_, RbacError>(
+            parents.iter().cloned().collect(),
+            resolve::MAX_ROLE_DEPTH,
+            |id| {
+                Ok(self
+                    .load_role(realm_id, id)?
+                    .map_or_else(Vec::new, |r| r.parent_roles))
+            },
+        )?;
+        refuse_deeper(
+            above.len(),
+            resolve::MAX_ROLE_DEPTH,
+            TraversalKind::RoleComposition,
+        )
     }
 
-    fn walk_role_parents(
+    pub(super) fn check_new_role_parents(
         &self,
         realm_id: &RealmId,
-        start: &RoleId,
-        current: &RoleId,
-        visited: &mut HashSet<RoleId>,
-        depth: usize,
+        role: &Role,
+        parents: &[RoleId],
     ) -> Result<(), RbacError> {
-        if depth > resolve::MAX_ROLE_DEPTH {
-            return Err(RbacError::DepthExceeded {
-                kind: TraversalKind::RoleComposition,
-                limit: resolve::MAX_ROLE_DEPTH,
+        if parents.iter().all(|p| role.parent_roles.contains(p)) {
+            return Ok(());
+        }
+        let prefix = keys::role_scan_prefix();
+        let rows = self
+            .store
+            .scan(realm_id, prefix, &keys::prefix_end(prefix))?;
+        let all = rows
+            .iter()
+            .filter(|row| !keys::is_role_name(&row.key))
+            .map(|row| Self::de::<Role>(&row.value))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut parents_of = RoleLinks::new();
+        let mut children_of = RoleLinks::new();
+        for child in &all {
+            for parent in &child.parent_roles {
+                parents_of.entry(&child.id).or_default().insert(parent);
+                children_of.entry(parent).or_default().insert(&child.id);
+            }
+        }
+        let above = chain_levels::<_, RbacError>(parents.iter().collect(), all.len(), |id| {
+            Ok(linked(&parents_of, id))
+        })?;
+        if above.iter().any(|level| level.contains(&role.id)) {
+            return Err(RbacError::CycleDetected {
+                kind: CycleKind::RoleComposition,
+                entity: role.id.to_string(),
             });
         }
-        if !visited.insert(current.clone()) {
+        let before =
+            chain_levels::<_, RbacError>(role.parent_roles.iter().collect(), all.len(), |id| {
+                Ok(linked(&parents_of, id))
+            })?;
+        if above.len() <= before.len() {
             return Ok(());
         }
-        let Some(role) = self.load_role(realm_id, current)? else {
-            return Ok(());
-        };
-        for parent in &role.parent_roles {
-            if parent == start {
-                return Err(RbacError::CycleDetected {
-                    kind: CycleKind::RoleComposition,
-                    entity: start.to_string(),
-                });
-            }
-            self.walk_role_parents(realm_id, start, parent, visited, depth + 1)?;
-        }
-        Ok(())
+        let below =
+            chain_levels::<_, RbacError>(linked(&children_of, &role.id), all.len(), |id| {
+                Ok(linked(&children_of, id))
+            })?;
+        refuse_deeper(
+            above.len() + below.len(),
+            resolve::MAX_ROLE_DEPTH,
+            TraversalKind::RoleComposition,
+        )
     }
 
     pub(super) fn load_group(
@@ -192,52 +232,71 @@ impl EmbeddedRbacEngine {
         }
     }
 
-    pub(super) fn check_group_no_cycle(
+    pub(super) fn check_nested_group(
         &self,
         realm_id: &RealmId,
-        target_group: &GroupId,
-        member: &GroupMember,
+        target: &GroupId,
+        nested: &GroupId,
     ) -> Result<(), RbacError> {
-        let GroupMember::Group(member_group) = member else {
-            return Ok(());
-        };
-        if member_group == target_group {
-            return Err(RbacError::CycleDetected {
-                kind: CycleKind::GroupMembership,
-                entity: target_group.to_string(),
-            });
-        }
-
-        let mut visited: HashSet<GroupId> = HashSet::new();
-        let mut stack: Vec<(GroupId, usize)> = vec![(member_group.clone(), 0)];
-
-        while let Some((cur, depth)) = stack.pop() {
-            if depth > resolve::MAX_GROUP_DEPTH {
-                return Err(RbacError::DepthExceeded {
-                    kind: TraversalKind::GroupMembership,
-                    limit: resolve::MAX_GROUP_DEPTH,
-                });
-            }
-            if !visited.insert(cur.clone()) {
-                continue;
-            }
-            let prefix = keys::gm_forward_scan_prefix(&cur);
+        let limit = resolve::MAX_GROUP_DEPTH;
+        let below = chain_levels::<_, RbacError>(HashSet::from([nested.clone()]), limit, |id| {
+            let prefix = keys::gm_forward_scan_prefix(id);
             let end = keys::prefix_end(&prefix);
+            let mut groups = Vec::new();
             for entry in self.store.scan(realm_id, &prefix, &end)? {
-                let decoded: GroupMember = Self::de(&entry.value)?;
-                if let GroupMember::Group(child) = decoded {
-                    if &child == target_group {
-                        return Err(RbacError::CycleDetected {
-                            kind: CycleKind::GroupMembership,
-                            entity: target_group.to_string(),
-                        });
-                    }
-                    stack.push((child, depth + 1));
+                if let GroupMember::Group(child) = Self::de(&entry.value)? {
+                    groups.push(child);
                 }
             }
+            Ok(groups)
+        })?;
+        if below.iter().any(|level| level.contains(target)) {
+            return Err(RbacError::CycleDetected {
+                kind: CycleKind::GroupMembership,
+                entity: target.to_string(),
+            });
         }
+        let above = chain_levels::<_, RbacError>(HashSet::from([target.clone()]), limit, |id| {
+            self.parent_groups_of(realm_id, &GroupMember::Group(id.clone()))
+        })?;
+        refuse_deeper(
+            above.len() + below.len(),
+            limit,
+            TraversalKind::GroupMembership,
+        )
+    }
 
-        Ok(())
+    pub(super) fn page_of(
+        &self,
+        realm_id: &RealmId,
+        prefix: &[u8],
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<ScanEntry>, Option<String>), RbacError> {
+        let start = match cursor {
+            Some(last) => [prefix, last.as_bytes(), &[0]].concat(),
+            None => prefix.to_vec(),
+        };
+        let end = keys::prefix_end(prefix);
+        let mut entries: Vec<ScanEntry> = Vec::new();
+        let mut more = false;
+        self.store
+            .visit_entries(realm_id, &start, &end, &mut |key, value| {
+                if entries.len() == limit {
+                    more = true;
+                    return ControlFlow::Break(());
+                }
+                entries.push(ScanEntry {
+                    key: key.to_vec(),
+                    value: value.to_vec(),
+                });
+                ControlFlow::Continue(())
+            })?;
+        let next = entries
+            .last()
+            .filter(|_| more)
+            .map(|last| String::from_utf8_lossy(&last.key[prefix.len()..]).into_owned());
+        Ok((entries, next))
     }
 
     pub(super) fn load_assignment(

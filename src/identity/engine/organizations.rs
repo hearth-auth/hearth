@@ -11,7 +11,8 @@ use crate::identity::{keys, validation};
 use crate::storage::Precondition;
 
 use super::memberships::MemberStep;
-use super::scim_ids::{LinkedRows, ScimSubject};
+use super::scim_ids::ScimSubject;
+use super::user_write::LinkedRows;
 use super::{audit_metadata, EmbeddedIdentityEngine, StoredSlugReservation};
 
 impl EmbeddedIdentityEngine {
@@ -239,7 +240,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                 realm_id,
                 Some(&ctx),
                 AuditAction::MfaRequirementChanged,
-                "organization",
+                "org",
                 &org_id.as_uuid().to_string(),
             )?;
         }

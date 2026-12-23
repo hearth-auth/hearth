@@ -25,6 +25,7 @@ impl IdentityError {
             Self::InvalidMfaCode => Some("HEARTH_MFA_INVALID_CODE"),
             Self::MfaNotEnabled => Some("HEARTH_MFA_NOT_ENABLED"),
             Self::MfaAlreadyEnabled => Some("HEARTH_MFA_ALREADY_ENABLED"),
+            Self::LastSignInMethod => Some("HEARTH_LAST_SIGN_IN_METHOD"),
 
             Self::WebAuthnRegistrationFailed { .. } => Some("HEARTH_WEBAUTHN_REGISTRATION_FAILED"),
             Self::WebAuthnAuthenticationFailed { .. } => {
@@ -59,7 +60,6 @@ impl IdentityError {
             | Self::ConsentNotFound
             | Self::DelegationGrantNotFound => Some("HEARTH_NOT_FOUND"),
             Self::SessionNotFound => Some("HEARTH_SESSION_NOT_FOUND"),
-            Self::SessionVersionDisabled => Some("HEARTH_SESSION_VERSION_DISABLED"),
 
             Self::RealmSuspended => Some("HEARTH_REALM_SUSPENDED"),
 
@@ -144,8 +144,6 @@ impl IdentityError {
             Self::AgentRevoked => Some("agent_revoked"),
             Self::AgentRateLimitExceeded => Some("agent_rate_limit_exceeded"),
             Self::AgentCredentialNotFound => Some("agent_credential_not_found"),
-
-            Self::PreTokenWebhookFailed { .. } => Some("HEARTH_PRE_TOKEN_WEBHOOK_FAILED"),
 
             Self::Saml(e) => e.wire_error_code(),
 

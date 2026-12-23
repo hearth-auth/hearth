@@ -15,7 +15,7 @@ use crate::identity::types::{
 use crate::identity::{keys, validation};
 use crate::storage::Precondition;
 
-use super::scim_ids::LinkedRows;
+use super::user_write::LinkedRows;
 use super::{audit_metadata, hex_encode, EmbeddedIdentityEngine};
 
 const MEMBERS_PER_WRITE: usize = 1_000;

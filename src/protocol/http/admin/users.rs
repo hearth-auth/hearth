@@ -521,7 +521,7 @@ pub(super) async fn admin_send_password_email(
         (status, Json(serde_json::json!({ "error": error }))).into_response()
     };
     match send_password_email(
-        &state.identity,
+        &auth.identity(&state),
         state.email.as_deref(),
         &state.abuse_guards,
         state.audit.as_ref(),

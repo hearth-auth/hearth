@@ -1,7 +1,6 @@
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use crate::audit::{AuditAction, AuditContext};
+use crate::audit::{Actor, AuditAction, AuditContext};
 use crate::core::{AgentId, IdpId, RealmId, SessionId, UserId};
 use crate::identity::credentials::{self, CleartextPassword};
 use crate::identity::error::IdentityError;
@@ -17,7 +16,7 @@ use crate::identity::{keys, validation};
 
 use super::scim_ids::ScimSubject;
 use super::user_write::Row;
-use super::{scim_ids::LinkedRows, user_search, EmbeddedIdentityEngine};
+use super::{user_search, user_write::LinkedRows, EmbeddedIdentityEngine};
 
 pub(super) struct NewUser<'a> {
     pub(super) status: UserStatus,
@@ -282,14 +281,14 @@ impl EmbeddedIdentityEngine {
     ) -> Result<User, IdentityError> {
         self.require_active_realm(realm_id)?;
 
-        let removed_methods = RefCell::new(None);
+        let actor = audit_ctx.map_or(Actor::System, |ctx| ctx.actor.clone());
         let (_, user) = self
             .modify_user_and(realm_id, user_id, change, |before, after| {
                 let mut rows = linked()?;
-                let (waiting, removed) = self.waiting_change_rows(realm_id, before, after)?;
+                let waiting = self.waiting_change_rows(realm_id, before, after, actor.clone())?;
+                rows.conditions.extend(waiting.conditions);
                 rows.puts.extend(waiting.puts);
                 rows.deletes.extend(waiting.deletes);
-                removed_methods.replace(removed);
                 Ok(rows)
             })?
             .ok_or(IdentityError::UserNotFound)?;
@@ -303,9 +302,7 @@ impl EmbeddedIdentityEngine {
             &user_id.as_uuid().to_string(),
         )?;
 
-        if let Some(removed) = removed_methods.into_inner() {
-            self.record_removed_sign_in(realm_id, user_id, &removed, audit_ctx)?;
-        }
+        self.record_removed_sign_in(realm_id, user_id)?;
 
         self.end_sessions_of_changed_address(realm_id, user_id)?;
 
@@ -447,6 +444,8 @@ impl EmbeddedIdentityEngine {
             keys::encode_password_reset_watermark(user_id),
             keys::encode_left_waiting(user_id),
             keys::encode_address_change_sessions(user_id),
+            keys::encode_link_mark(user_id),
+            keys::encode_sign_in_removal(user_id),
             keys::encode_latest_session(user_id),
         ] {
             if self
@@ -785,7 +784,7 @@ impl UserEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<Vec<&'static str>, IdentityError> {
-        Ok(self.collect_sign_in(realm_id, user_id)?.kinds)
+        self.sign_in_kinds(realm_id, user_id)
     }
 
     fn unproven_sign_in_methods(
@@ -797,7 +796,7 @@ impl UserEngine for EmbeddedIdentityEngine {
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
         Ok(if self.is_unproven(realm_id, &user)? {
-            self.collect_sign_in(realm_id, user_id)?.kinds
+            self.sign_in_kinds(realm_id, user_id)?
         } else {
             Vec::new()
         })

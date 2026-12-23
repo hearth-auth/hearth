@@ -74,8 +74,12 @@ impl EmbeddedIdentityEngine {
         let id_token_signer =
             self.id_token_signer(realm_id, Some(&client), std::sync::Arc::clone(&signing_key))?;
 
-        let session =
-            self.create_derived_session(realm_id, &stored_code.user_id, stored_code.mfa_proof)?;
+        let session = self.create_derived_session(
+            realm_id,
+            &stored_code.user_id,
+            stored_code.mfa_proof,
+            stored_code.auth_time,
+        )?;
         if let Some(authorizing) = stored_code.authorizing_session_id.as_ref() {
             self.link_token_session(realm_id, session.id(), authorizing)?;
         }
@@ -168,6 +172,11 @@ impl EmbeddedIdentityEngine {
         Self::refuse_inactive_client(&client)?;
         if !client.allows_grant_type(crate::identity::oidc::GRANT_AUTHORIZATION_CODE) {
             return Err(IdentityError::UnsupportedGrantType);
+        }
+        if !client.redirect_uris().contains(&stored_code.redirect_uri)
+            || self.issued_before_client_cutoff(realm_id, stored_code)?
+        {
+            return Err(IdentityError::InvalidAuthorizationCode);
         }
 
         Self::require_dpop_for_bound_client(Some(&client), request.dpop_jkt.as_deref())?;
@@ -375,7 +384,7 @@ impl EmbeddedIdentityEngine {
             &empty_resolved
         };
 
-        let (access_roles, access_groups, access_permissions, access_custom) = self
+        let (access_roles, access_groups, access_permissions, mut access_custom) = self
             .apply_claim_profile(
                 realm_id,
                 user,
@@ -408,20 +417,6 @@ impl EmbeddedIdentityEngine {
             );
         }
 
-        let webhook_extra = self.fire_pre_token_webhook(
-            realm_id,
-            &stored_code.user_id.to_string(),
-            &issued_client_id(&request.client_id),
-            "authorization_code",
-            (!scope_value.is_empty()).then_some(scope_value.as_str()),
-            None,
-            &access_roles,
-            &access_groups,
-            &access_permissions,
-            &access_custom,
-        )?;
-        let mut access_custom =
-            crate::identity::pre_token_webhook::merge_extra_claims(access_custom, webhook_extra);
         TokenClaims::insert_client_id(&mut access_custom, &request.client_id);
 
         Ok(CodeGrantClaims {
@@ -458,7 +453,6 @@ impl EmbeddedIdentityEngine {
 
         let org_groups = self.code_grant_org_groups(realm_id, stored_code, &grant.access_groups)?;
 
-        let sv_claim = self.session_version_claim(realm_id, session_id);
         let scope = (!grant.scope_value.is_empty()).then(|| grant.scope_value.clone());
         let cnf = request
             .dpop_jkt
@@ -469,7 +463,7 @@ impl EmbeddedIdentityEngine {
         let access_claims = TokenClaims {
             sub: stored_code.user_id.to_string(),
             iss: self.realm_issuer_url(realm_id),
-            aud: aud.clone(),
+            aud: Audience::for_access(&self.config.token.audience, resource_uri),
             exp: iat + access_ttl_secs,
             iat,
             nbf: None,
@@ -490,7 +484,6 @@ impl EmbeddedIdentityEngine {
             amr: stored_code.amr_values.clone(),
             cnf: cnf.clone(),
             custom: grant.access_custom,
-            sv: sv_claim,
         };
         let refresh_claims = TokenClaims {
             sub: stored_code.user_id.to_string(),
@@ -516,7 +509,6 @@ impl EmbeddedIdentityEngine {
             amr: Vec::new(),
             cnf,
             custom: access_claims.custom.clone(),
-            sv: None,
         };
         let id_token_claims = TokenClaims {
             sub: stored_code.user_id.to_string(),
@@ -542,26 +534,8 @@ impl EmbeddedIdentityEngine {
             amr: stored_code.amr_values.clone(),
             cnf: None,
             custom: grant.id_custom,
-            sv: None,
         };
         Ok((access_claims, refresh_claims, id_token_claims))
-    }
-
-    pub(super) fn session_version_claim(
-        &self,
-        realm_id: &RealmId,
-        session_id: &SessionId,
-    ) -> Option<u64> {
-        let enabled = self
-            .get_realm(realm_id)
-            .ok()
-            .flatten()
-            .is_some_and(|r| r.config().session_version.enabled);
-        if enabled {
-            Some(self.get_session_sv(realm_id, session_id))
-        } else {
-            None
-        }
     }
 
     fn store_code_grant_family(
@@ -779,10 +753,7 @@ impl EmbeddedIdentityEngine {
         let access_claims = self.client_access_claims(
             realm_id,
             &request.client_id,
-            cc_resource.as_ref().map_or_else(
-                || Audience::single(self.config.token.audience.clone()),
-                |r| Audience::with_resource(self.config.token.audience.clone(), r),
-            ),
+            Audience::for_access(&self.config.token.audience, cc_resource.as_ref()),
             iat,
             scope.clone(),
             Vec::new(),
@@ -848,6 +819,11 @@ impl EmbeddedIdentityEngine {
             }
         })?;
 
+        let resource = request
+            .resource
+            .as_deref()
+            .map(|r| self.resolve_authorization_resource(realm_id, r))
+            .transpose()?;
         self.check_and_consume_jwt_bearer_jti(realm_id, jti, assertion_claims.exp)?;
 
         Self::validate_client_scope_request(&client, request.scope.as_deref().unwrap_or(""))?;
@@ -858,7 +834,7 @@ impl EmbeddedIdentityEngine {
                 user_id: None,
                 client: Some(&client),
                 requested: &requested_scopes,
-                resource: None,
+                resource: resource.as_ref(),
                 org_id: None,
                 mode: crate::rbac::ScopeMode::Request,
                 narrowed: false,
@@ -875,7 +851,7 @@ impl EmbeddedIdentityEngine {
         let access_claims = self.client_access_claims(
             realm_id,
             &request.client_id,
-            Audience::single(self.config.token.audience.clone()),
+            Audience::for_access(&self.config.token.audience, resource.as_ref()),
             iat,
             scope.clone(),
             vec!["jwtbearer".to_string()],
@@ -965,6 +941,8 @@ impl EmbeddedIdentityEngine {
         amr: Vec<String>,
         dpop_jkt: Option<&str>,
     ) -> TokenClaims {
+        let mut custom = CustomClaims::new();
+        TokenClaims::insert_client_id(&mut custom, client_id);
         TokenClaims {
             sub: crate::core::TokenSubject::Client(client_id.clone()).to_string(),
             iss: self.realm_issuer_url(realm_id),
@@ -990,8 +968,7 @@ impl EmbeddedIdentityEngine {
             cnf: dpop_jkt.map(|jkt| crate::identity::tokens::CnfClaim {
                 jkt: jkt.to_string(),
             }),
-            custom: CustomClaims::new(),
-            sv: None,
+            custom,
         }
     }
 }

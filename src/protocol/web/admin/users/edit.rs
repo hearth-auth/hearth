@@ -1,5 +1,4 @@
 use super::*;
-use crate::audit::{Actor, AuditContext};
 
 #[derive(Template)]
 #[template(path = "ui/admin/users/edit.html")]
@@ -258,20 +257,15 @@ pub async fn admin_user_edit_submit(
             return super::handlers_common::server_error();
         }
     };
-    let still_waits = status == Some(UserStatus::PendingVerification);
+    let still_waits = status.is_none_or(|status| status == UserStatus::PendingVerification);
     if let Err(refusal) =
         check_password(&state, target.id(), &uid, &form, sign_in, still_waits).await
     {
         return render_edit_error(&state, &session, &target.0, &uid, &refusal, &form).await;
     }
-    let by_admin = AuditContext {
-        actor: Actor::User(session.user_id.clone()),
-        metadata: None,
-    };
-
     match state
-        .identity
-        .update_user_attributed(target.id(), &uid, &req, &by_admin)
+        .identity_as(&session)
+        .update_user(target.id(), &uid, &req)
         .await
     {
         Ok(_updated) => {
@@ -324,10 +318,13 @@ async fn finish_user_edit(
             }
         }
     }
-    audit_user_event(state, session, realm, uid, "update");
     if !form.password.is_empty() {
         let password = CleartextPassword::new(form.password.as_bytes().to_vec());
-        if let Err(e) = state.identity.set_password(realm.id(), uid, password).await {
+        let set = state
+            .identity_as(session)
+            .set_password(realm.id(), uid, password)
+            .await;
+        if let Err(e) = set {
             let msg = format!("The changes are saved, but the password is not set: {e}");
             return render_edit_error(state, session, realm, uid, &msg, form).await;
         }
@@ -411,9 +408,12 @@ pub async fn admin_user_delete(
         Err(_) => return super::handlers_common::not_found("User not found"),
     };
 
-    match state.identity.delete_user(target.id(), &uid).await {
+    match state
+        .identity_as(&session)
+        .delete_user(target.id(), &uid)
+        .await
+    {
         Ok(()) => {
-            audit_user_event(&state, &session, &target.0, &uid, "delete");
             Redirect::to(&format!("/ui/admin/realms/{}/users", target.0.name())).into_response()
         }
         Err(IdentityError::UserNotFound) => super::handlers_common::not_found("User not found"),

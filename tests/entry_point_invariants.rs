@@ -117,10 +117,10 @@ const ENTRY_POINTS: &[EntryPoint] = &[
     ep("authorize-browser-realm", WEB, ("GET", "/realms/{realm}/oauth/authorize", "authorize_get_scoped"), "/ui/realms/{realm}/oauth/authorize", Code, Always),
     ep("consent", WEB, ("POST", "/oauth/consent", "consent_submit"), "/ui/oauth/consent", Code, Always),
     ep("authorize-api", OAUTH, ("POST", "/authorize", "authorize"), "/authorize", Code, Always),
-    ep("authorize-api-realm", OAUTH, ("POST", "/authorize", "realm_authorize"), "/realms/{realm_name}/authorize", Code, Always),
+    ep("authorize-api-realm", OAUTH, ("POST", "/authorize", "authorize"), "/realms/{realm_name}/authorize", Code, Always),
     ep("device-approval", WEB, ("POST", "/device", "device_approve_submit"), "/ui/device", DeviceApproval, Always),
     ep("token", OAUTH, ("POST", "/token", "token_exchange"), "/token", Token, Always),
-    ep("token-realm", OAUTH, ("POST", "/token", "realm_token_exchange"), "/realms/{realm_name}/token", Token, Always),
+    ep("token-realm", OAUTH, ("POST", "/token", "token_exchange"), "/realms/{realm_name}/token", Token, Always),
     ep("aat-issue", ADVANCED, ("POST", "/v1/aats", "issue_aat"), "/v1/aats", Token, Always),
     ep("aat-derive", ADVANCED, ("POST", "/v1/aats/derive", "derive_aat"), "/v1/aats/derive", Token, Always),
     ep("transaction-token", ADVANCED, ("POST", "/v1/transaction-tokens", "issue_transaction_token"), "/v1/transaction-tokens", Token, Always),
@@ -301,10 +301,8 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /realms/{realm_id}/cross-realm-policies admin_list_cross_realm_policies",
             "POST /realms/{realm_id}/cross-realm-policies admin_create_cross_realm_policy",
             "DELETE /realms/{realm_id}/cross-realm-policies/{policy_id} admin_delete_cross_realm_policy",
-            "POST /sessions/{session_id}/sv-bump admin_sv_bump_session",
             "DELETE /sessions/{id} admin_revoke_session",
             "GET /users/{id}/sessions admin_list_user_sessions",
-            "POST /realms/{realm_id}/sv-bump-all admin_sv_bump_all",
             "POST /cluster/bootstrap admin_cluster_bootstrap",
             "GET /cluster/status admin_cluster_status",
             "POST /cluster/transfer-leadership admin_cluster_transfer_leadership",
@@ -385,13 +383,13 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /register register_client_dynamic",
             "GET /authorize authorize_browser_redirect",
             "POST /as/par pushed_authorization_request",
-            "OPTIONS /token token_preflight",
+            "OPTIONS /token preflight",
             "POST /revoke token_revocation",
-            "OPTIONS /revoke token_preflight",
+            "OPTIONS /revoke preflight",
             "POST /introspect token_introspection",
-            "OPTIONS /introspect token_preflight",
+            "OPTIONS /introspect preflight",
             "POST /device_authorization device_authorization",
-            "OPTIONS /device_authorization token_preflight",
+            "OPTIONS /device_authorization preflight",
             "GET /userinfo userinfo",
             "POST /userinfo userinfo",
             "GET /v1/me/permissions me_permissions",
@@ -401,18 +399,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /clients register_client",
             "GET /.well-known/openid-configuration realm_oidc_discovery",
             "GET /.well-known/jwks.json realm_jwks",
-            "GET /authorize realm_authorize_browser_redirect",
-            "POST /as/par realm_pushed_authorization_request",
-            "OPTIONS /token realm_token_preflight",
-            "POST /revoke realm_token_revocation",
-            "OPTIONS /revoke realm_token_preflight",
-            "POST /introspect realm_token_introspection",
-            "OPTIONS /introspect realm_token_preflight",
-            "POST /device_authorization realm_device_authorization",
-            "OPTIONS /device_authorization realm_token_preflight",
-            "GET /userinfo realm_userinfo",
-            "POST /userinfo realm_userinfo",
-            "POST /register realm_register_client_dynamic",
         ],
     ),
     (
@@ -420,8 +406,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
         &[
             "GET /end_session end_session",
             "POST /end_session end_session",
-            "GET /oauth/session-versions oauth_sv_delta_feed",
-            "GET /oauth/session-versions/snapshot oauth_sv_snapshot",
             "GET /end_session realm_end_session",
             "POST /end_session realm_end_session",
         ],
@@ -499,6 +483,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /login login_form",
             "GET /login/passkey-begin passkey_login_begin",
             "GET /mfa-challenge mfa_challenge_form",
+            "GET /mfa-recovery mfa_recovery_form",
             "GET /mfa-otp-challenge mfa_otp_challenge_form",
             "GET /mfa-passkey-challenge mfa_passkey_challenge_form",
             "POST /mfa-passkey-challenge/begin mfa_passkey_challenge_begin",
@@ -683,7 +668,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /admin/realms/{realm}/audit/export admin_audit_export",
             "GET /admin/api/realms/{realm}/audit/events admin_api_audit_events",
             "GET /admin/api/realms/{realm}/audit/config admin_api_audit_config_get",
-            "PUT /admin/api/realms/{realm}/audit/config admin_api_audit_config_put",
             "POST /admin/api/realms/{realm}/audit/prune admin_api_audit_prune",
             "GET /admin/settings admin_system_info",
             "GET /admin/settings/editor admin_config_editor",
@@ -717,6 +701,12 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /required-action/UPDATE_PASSWORD update_password_page",
             "POST /required-action/ENROLL_EMAIL_OTP/send enroll_email_otp_send",
             "POST /required-action/enroll-mfa/passkey/begin passkey_begin",
+            "GET /required-action/enroll-mfa/old-code old_code_form",
+            "POST /required-action/enroll-mfa/old-code old_code_submit",
+            "GET /required-action/enroll-mfa/old-recovery-code old_recovery_code_form",
+            "GET /required-action/enroll-mfa/old-passkey old_passkey_form",
+            "POST /required-action/enroll-mfa/old-passkey/begin old_passkey_begin",
+            "POST /required-action/enroll-mfa/old-passkey/complete old_passkey_complete",
         ],
     ),
     (
@@ -1249,16 +1239,14 @@ enum Invariant {
     UserStatus,
     ClientStatus,
     MfaPolicy,
-    PreTokenWebhook,
 }
 
-const INVARIANTS: [Invariant; 6] = [
+const INVARIANTS: [Invariant; 5] = [
     Invariant::RealmStatus,
     Invariant::OrgStatus,
     Invariant::UserStatus,
     Invariant::ClientStatus,
     Invariant::MfaPolicy,
-    Invariant::PreTokenWebhook,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1345,26 +1333,6 @@ const TRACKED: &[(&str, Invariant, &str)] = &[
     ("aat-derive", Invariant::UserStatus, "#770"),
     ("transaction-token", Invariant::UserStatus, "#770"),
     ("agent-api-key", Invariant::UserStatus, "#770"),
-    (
-        "token[client_credentials]",
-        Invariant::PreTokenWebhook,
-        "#766",
-    ),
-    (
-        "token-realm[client_credentials]",
-        Invariant::PreTokenWebhook,
-        "#766",
-    ),
-    (
-        "token[urn:ietf:params:oauth:grant-type:jwt-bearer]",
-        Invariant::PreTokenWebhook,
-        "#766",
-    ),
-    (
-        "token-realm[urn:ietf:params:oauth:grant-type:jwt-bearer]",
-        Invariant::PreTokenWebhook,
-        "#766",
-    ),
     ("token[authorization_code]", Invariant::MfaPolicy, "#767"),
     (
         "token[authorization_code, org]",
@@ -1416,8 +1384,6 @@ const NO_CLIENT: &str = "acts for no OAuth client";
 const NO_USER: &str = "a machine grant: the client acts for itself, with no user";
 const IS_FACTOR: &str = "the entry point is the second factor";
 const PASSKEY_UV: &str = "a user-verified passkey is a multi-factor proof by itself";
-const NO_ACCESS_TOKEN: &str =
-    "issues no access token; the webhook runs before an access token is issued";
 const DEV_ONLY: &str = "dev-endpoints builds only; never in a release build";
 const SYSTEM_REALM: &str = "the system realm cannot be suspended";
 const ENROLS_FACTOR: &str = "the entry point enrols the second factor";
@@ -1500,8 +1466,6 @@ fn base_rule(case: Case, inv: Invariant) -> Rule {
         Invariant::MfaPolicy if e.starts_with("passkey-login") => Na(PASSKEY_UV),
         Invariant::MfaPolicy if machine => Na(NO_USER),
         Invariant::MfaPolicy => Applies,
-        Invariant::PreTokenWebhook if grant.is_some() => Applies,
-        Invariant::PreTokenWebhook => Na(NO_ACCESS_TOKEN),
     }
 }
 
@@ -1515,7 +1479,6 @@ fn violations(inv: Invariant, case: Case) -> Vec<Violation> {
         Invariant::UserStatus => vec![Violation::UserDisabled],
         Invariant::ClientStatus => vec![Violation::ClientArchived],
         Invariant::MfaPolicy => vec![Violation::MfaRequired],
-        Invariant::PreTokenWebhook => vec![Violation::WebhookDenies],
     }
 }
 
@@ -1611,11 +1574,6 @@ async fn required_mfa_is_never_skipped() {
     check(Invariant::MfaPolicy).await;
 }
 
-#[tokio::test]
-async fn a_failing_fail_closed_webhook_stops_the_token() {
-    check(Invariant::PreTokenWebhook).await;
-}
-
 #[test]
 fn every_case_has_an_applicable_invariant() {
     let unchecked: Vec<String> = cases()
@@ -1652,4 +1610,92 @@ fn every_tracked_row_names_a_case() {
             "TRACKED row {case} {inv:?} ({issue}) is for an invariant that does not apply"
         );
     }
+}
+
+fn functions(source: &str) -> impl Iterator<Item = (&str, &str)> {
+    let starts: Vec<usize> = source
+        .match_indices("fn ")
+        .map(|(at, _)| at)
+        .filter(|at| {
+            let line = source[..*at].rfind('\n').map_or(0, |n| n + 1);
+            let before = &source[line..*at];
+            before.is_empty() || before.starts_with("pub") || before == "async "
+        })
+        .collect();
+    let ends: Vec<usize> = starts
+        .iter()
+        .skip(1)
+        .copied()
+        .chain([source.len()])
+        .collect();
+    starts.into_iter().zip(ends).map(|(from, to)| {
+        let body = &source[from..to];
+        let name = body["fn ".len()..].split(['(', '<']).next();
+        (name.unwrap_or_default(), body)
+    })
+}
+
+const GIVING_WRITES: [&str; 6] = [
+    "::assign_role(",
+    ".assign_role(",
+    ".grant_user_permission(",
+    ".add_group_member(",
+    ".add_additional_role(",
+    ".update_role(",
+];
+
+const CONSOLE_HELPERS: [&str; 4] = [
+    "src/protocol/web/admin/onboarding.rs grant_onboarding_realm_admin",
+    "src/protocol/web/admin/user_admin.rs set_user_admin",
+    "src/protocol/web/admin/users/bulk.rs bulk_assign_role",
+    "src/protocol/web/admin/users/import.rs assign_role_by_slug",
+];
+
+#[test]
+fn every_write_that_gives_somebody_rights_names_who_receives_them() {
+    let mut files = Vec::new();
+    rust_sources(&repo_root().join("src/protocol"), &mut files);
+    let mut unchecked = Vec::new();
+    let mut console_helpers = Vec::new();
+    let mut checked = 0;
+    for file in files {
+        let source = std::fs::read_to_string(&file).expect("read source");
+        let path = file.strip_prefix(repo_root()).expect("in the repository");
+        let path = path.to_str().expect("utf8");
+        if ["src/protocol/admin_auth.rs", "src/protocol/dev_accounts.rs"].contains(&path) {
+            continue;
+        }
+        for (name, body) in functions(strip_test_module(&source)) {
+            let inside = body.find('{').map_or("", |at| &body[at..]);
+            let Some(write) = GIVING_WRITES.iter().filter_map(|w| inside.find(w)).min() else {
+                continue;
+            };
+            let head = &body[..body.len() - inside.len()];
+            if path.starts_with("src/protocol/web/") {
+                if !head.contains(": RequireAdmin") && !head.contains("RequireAdmin(") {
+                    console_helpers.push(format!("{path} {name}"));
+                }
+            } else if inside[..write].contains(".may_grant(")
+                && !inside.contains("Recipient::Nobody")
+            {
+                checked += 1;
+            } else {
+                unchecked.push(format!("{path} {name}"));
+            }
+        }
+    }
+    assert_eq!(
+        unchecked,
+        [] as [&str; 0],
+        "these write rights without AdminAuth::may_grant and a Recipient before it"
+    );
+    assert_eq!(
+        checked, 6,
+        "REST ways to give rights; add a new one to tests/rest_stronger_holders.rs"
+    );
+    assert_eq!(
+        console_helpers, CONSOLE_HELPERS,
+        "console code that writes rights without RequireAdmin in its own arguments; \
+         a helper is listed here once all its callers take RequireAdmin"
+    );
 }
