@@ -72,6 +72,8 @@ fn make_idp_config(leeway_seconds: u32) -> hearth::identity::federation::IdpConf
         client_secret: FederationSecret::new("secret".to_string()),
         claim_mappings: BTreeMap::new(),
         leeway_seconds,
+        sign_authn_requests: false,
+        portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
         apple: None,

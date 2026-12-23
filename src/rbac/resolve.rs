@@ -360,7 +360,7 @@ pub(crate) fn resolve_with_scopes<R: Resolver + ?Sized>(
     let permissions: Vec<Permission> = if named_bearing {
         full.permissions
             .into_iter()
-            .filter(|p| admitted.contains(p))
+            .filter(|p| admitted.contains(p) || p.is_tool_deny())
             .collect()
     } else if first_party {
         full.permissions
@@ -579,7 +579,10 @@ fn narrow_by_scope<R: Resolver + ?Sized>(
         return Ok(perms.into_iter().collect());
     }
 
-    Ok(perms.into_iter().filter(|p| allowed.contains(p)).collect())
+    Ok(perms
+        .into_iter()
+        .filter(|p| allowed.contains(p) || p.is_tool_deny())
+        .collect())
 }
 
 #[cfg(test)]

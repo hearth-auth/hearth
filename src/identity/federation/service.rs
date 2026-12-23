@@ -33,6 +33,14 @@ pub enum FederationOutcome {
     AutoLinked(UserId),
 }
 
+#[must_use]
+pub fn connector_callback_url(realm_callback_url: &str, idp_name: &str) -> String {
+    format!(
+        "{realm_callback_url}/{}",
+        super::saml::binding::url_encode(idp_name)
+    )
+}
+
 impl FederationService {
     pub fn new(
         identity: &crate::identity::IdentityFacade,
@@ -44,10 +52,6 @@ impl FederationService {
             http,
             redirect_uri,
         }
-    }
-
-    pub fn redirect_uri(&self) -> &str {
-        &self.redirect_uri
     }
 
     pub fn begin(
@@ -81,6 +85,7 @@ impl FederationService {
     pub async fn callback(
         &self,
         realm_id: &RealmId,
+        idp_name: &str,
         state_token: &str,
         code: &str,
         iss_hint: Option<&str>,
@@ -97,6 +102,9 @@ impl FederationService {
             .get_idp(realm_id, &bag.idp_id)?
             .ok_or(IdentityError::FederationUnknownConnector)?;
 
+        if cfg.name != idp_name {
+            return Err(IdentityError::FederationIdpMixup);
+        }
         verify_iss_param(iss_hint, &cfg.issuer)?;
 
         let connector = self.connector_for(&cfg)?;
@@ -176,21 +184,22 @@ impl FederationService {
     }
 
     fn connector_for(&self, cfg: &IdpConfig) -> Result<Box<dyn IdpConnector>, IdentityError> {
+        let redirect_uri = connector_callback_url(&self.redirect_uri, &cfg.name);
         match cfg.kind {
             IdpKind::Oidc => Ok(Box::new(GenericOidcConnector::new(
                 cfg.clone(),
                 self.http.clone(),
-                self.redirect_uri.clone(),
+                redirect_uri,
             ))),
             IdpKind::GitHub => Ok(Box::new(GithubConnector::new(
                 cfg.clone(),
                 self.http.clone(),
-                self.redirect_uri.clone(),
+                redirect_uri,
             ))),
             IdpKind::Apple => Ok(Box::new(AppleConnector::new(
                 cfg.clone(),
                 self.http.clone(),
-                self.redirect_uri.clone(),
+                redirect_uri,
             )?)),
             IdpKind::Saml => Err(IdentityError::InvalidInput {
                 reason: "SAML IdPs use a dedicated SP service path — \
